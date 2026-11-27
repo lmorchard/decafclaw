@@ -65,9 +65,11 @@ async def run_concurrent(
                 entry = await worker(idx, item)
         except Exception as exc:
             # Workers are expected to catch their own errors; this is purely
-            # defensive against bugs in the worker path.
+            # defensive against bugs in the worker path. A failed item still
+            # counts as completed: it advances the done counter and emits its
+            # progress event, matching the pre-refactor tool behavior.
             log.warning("run_concurrent: item %d raised unexpectedly: %s", idx, exc)
-            return {"index": idx, "ok": False, "error": failure_text(idx, exc)}
+            entry = {"index": idx, "ok": False, "error": failure_text(idx, exc)}
 
         async with progress_lock:
             progress["done"] += 1

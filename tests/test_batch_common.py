@@ -121,6 +121,34 @@ class TestRunConcurrent:
         assert results[2] == {"index": 2, "ok": True, "text": "done c"}
 
     @pytest.mark.asyncio
+    async def test_failed_item_still_publishes_progress(self):
+        """A worker that raises still advances the done counter and emits its
+        completion event. Pre-refactor, both tools published progress on the
+        error path too; a failed item must not stall the counter."""
+
+        async def worker(idx, item):
+            if idx == 1:
+                raise RuntimeError("kaboom")
+            return {"index": idx, "ok": True, "text": f"done {item}"}
+
+        published: list[tuple[int, int]] = []
+
+        async def publish(done, total):
+            published.append((done, total))
+
+        results, summary = await run_concurrent(
+            worker,
+            ["a", "b", "c"],
+            2,
+            publish,
+            failure_text=lambda i, exc: f"boom {i}: {exc}",
+        )
+
+        assert summary == {"total": 3, "ok": 2, "failed": 1}
+        # One progress event per completed item — including the failed one.
+        assert sorted(published) == [(1, 3), (2, 3), (3, 3)]
+
+    @pytest.mark.asyncio
     async def test_default_failure_text(self):
         """Without a custom failure_text, leaked exceptions use the default wording."""
 
