@@ -100,7 +100,7 @@ export class ChatControls extends LitElement {
   }
 
   // The context meter summons the context inspector. The inspector is owned
-  // by the sidebar, so we dispatch an event it listens for.
+  // by conversation-controls, which listens for this event on document.
   #handleContextClick() {
     this.dispatchEvent(new CustomEvent('toggle-context-inspector', {
       detail: { convId: this.store?.currentConvId || '' },
