@@ -1584,16 +1584,34 @@ def env_sync(
             remote_cmd = f"tar -czf - -C {home_shell_path(ws)} ."
         else:
             c_name = res.container_name or f"scavenger-env-{res.env_id}"
-            remote_cmd = remote_argv(container_exec_raw_args(host, c_name, ["tar", "-czf", "-", "-C", "/workspace"]))
+            remote_cmd = remote_argv(
+                container_exec_raw_args(host, c_name, ["tar", "-czf", "-", "-C", "/workspace", "."])
+            )
         ssh_cmd = ["ssh", "-o", "BatchMode=yes", host.ssh_alias, remote_cmd]
 
-        ssh_proc = subprocess.Popen(ssh_cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        # stderr goes to a temp file, not a pipe: reading a pipe stderr while
+        # stdout is still streaming into tar can deadlock once the stderr
+        # buffer fills, and a remote tar that warns per file will fill it.
+        err_file = tempfile.TemporaryFile()
+        ssh_proc = subprocess.Popen(ssh_cmd, stdout=subprocess.PIPE, stderr=err_file)
         untar_proc = subprocess.Popen(["tar", "-xzf", "-", "-C", local_path], stdin=ssh_proc.stdout)
         if ssh_proc.stdout:
             ssh_proc.stdout.close()
         untar_proc.communicate(timeout=300)
+        ssh_proc.wait(timeout=300)
+        err_file.seek(0)
+        ssh_err = err_file.read().decode("utf-8", "replace")
+        err_file.close()
         if untar_proc.returncode != 0:
-            raise RuntimeError("Sync-down untar failed")
+            # Report both halves: a bad remote command and a bad local tar look
+            # identical otherwise, and the message alone sends you hunting in
+            # the wrong place.
+            detail = f"; remote: {ssh_err.strip()}" if ssh_err.strip() else ""
+            raise RuntimeError(
+                f"Sync-down untar failed (tar exit {untar_proc.returncode}, ssh exit {ssh_proc.returncode}){detail}"
+            )
+        if ssh_proc.returncode != 0 and ssh_err.strip():
+            raise RuntimeError(f"Sync-down failed: {ssh_err.strip()}")
 
 
 def env_destroy(fleet: Dict[str, HostConfig], env_id: str) -> bool:
