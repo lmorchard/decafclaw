@@ -294,13 +294,27 @@ def build_tool_list(ctx: "Context", *, all_defs: list | None = None) -> tuple[li
     trusted_guidelines = collect_trusted_tool_guidelines(ctx)
 
     ctx.tools.deferred_pool = deferred
+
+    # `tool_search` is the escape hatch out of a restricted tool list as well as
+    # the way to reach deferred tools. Those are different conditions, and the
+    # escape hatch used to depend on the wrong one: the append sat inside the
+    # deferred branch below, so a *tight* allowlist — which defers nothing —
+    # shipped no `tool_search` at all. `schedules._SCHEDULE_ESCAPE_HATCH_TOOLS`
+    # and `calendar_policy._ESCAPE_HATCH_TOOLS` both add the name to the
+    # allowlist on the stated assumption that the tool is then reachable; it
+    # was not (#2051).
+    #
+    # Added for a restricted context, not for an unrestricted one: an
+    # unrestricted turn with no deferral gains nothing from the schema and
+    # should not pay its tokens every turn.
+    wants_search = bool(deferred) or allowed is not None
+    if wants_search and "tool_search" not in disallowed:
+        active = active + SEARCH_TOOL_DEFINITIONS
+
     if not deferred:
         return _strip_catalogue_metadata(active), None, build_tool_guidance_text(active, trusted_guidelines)
 
-    # Deferred mode: set the pool on ctx and add tool_search
-    active = active + SEARCH_TOOL_DEFINITIONS
-
-    # Build deferred list text for system prompt
+    # Deferred mode: build the catalogue text for the system prompt.
     core_names = {td.get("function", {}).get("name", "") for td in TOOL_DEFINITIONS}
     deferred_text = build_deferred_list_text(deferred, core_names=core_names)
     guidance_text = build_tool_guidance_text(active, trusted_guidelines)

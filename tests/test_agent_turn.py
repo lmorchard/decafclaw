@@ -133,6 +133,50 @@ def test_build_tool_list_with_extra_tools(ctx):
     assert "custom_tool" in names
 
 
+def test_tool_search_present_under_restricted_allowlist(ctx):
+    """`tool_search` must reach a turn whose tool list is narrowed (#2051).
+
+    Reconstructs `schedule-meta-ingest-20261127-161531`: a tight allowlist
+    defers nothing, and the exit from that state is `tool_search`. The tool was
+    absent because the append lived inside the deferred branch.
+    """
+    ctx.tools.allowed = {"vault_read", "workspace_read", "tool_search"}
+    ctx.config.agent.tool_context_budget_pct = 0.001  # ensure deferral is not the cause
+
+    tools, _, _ = build_tool_list(ctx)
+    names = {t["function"]["name"] for t in tools}
+
+    assert "tool_search" in names
+    assert names <= {"vault_read", "workspace_read", "tool_search"}
+
+
+def test_tool_search_absent_from_unrestricted_undeferred_turn(ctx):
+    """An unrestricted turn with nothing deferred pays no tokens for the hatch.
+
+    The converse of #2051: widening the condition must not widen it to every
+    interactive turn.
+    """
+    assert ctx.tools.allowed is None
+    ctx.config.compaction.max_tokens = 300000
+    ctx.config.agent.tool_context_budget_pct = 0.99
+
+    tools, deferred_text, _ = build_tool_list(ctx)
+
+    names = {t["function"]["name"] for t in tools}
+    assert deferred_text is None
+    assert "tool_search" not in names
+
+
+def test_tool_search_blocked_when_disallowed(ctx):
+    """Blocklist semantics win: a context that blocks tool_search does not get it."""
+    ctx.tools.allowed = {"vault_read", "workspace_read"}
+    ctx.tools.disallowed = {"tool_search"}
+
+    tools, _, _ = build_tool_list(ctx)
+
+    assert "tool_search" not in {t["function"]["name"] for t in tools}
+
+
 # -- execute_tool_calls tests --------------------------------------------------
 
 
