@@ -13,22 +13,19 @@ import { ApiError } from './api-client/index.js';
  */
 
 /**
+ * One result shape for every generated client call. Exactly one of `data`
+ * and `error` is set: a resolved call carries the decoded body, a rejected
+ * one (HTTP status, transport, or decode failure) carries its error.
+ *
+ * A single object type rather than a discriminated union: the project's
+ * non-strict tsconfig does not narrow on boolean-literal discriminants in
+ * JSDoc, so callers branch on `ok` and read the matching property.
+ *
  * @template T
- * @typedef {object} ApiCallOk<T>
- * @property {true} ok - the call resolved with a decoded body
- * @property {T} data - the decoded response body
- */
-
-/**
- * @template [T=undefined]
- * @typedef {object} ApiCallFail<T>
- * @property {false} ok - the call rejected (HTTP, transport, or decode failure)
- * @property {Error} error - the ApiError for HTTP status failures; the original rejection otherwise
- */
-
-/**
- * @template T
- * @typedef {ApiCallOk<T> | ApiCallFail<T>} ApiCallResult<T>
+ * @typedef {object} ApiCallResult<T>
+ * @property {boolean} ok - false when the call rejected (HTTP, transport, or decode failure)
+ * @property {Error} [error] - set when ok is false: the ApiError for HTTP status failures; the original rejection otherwise
+ * @property {T} [data] - set when ok is true: the decoded response body
  */
 
 /**
