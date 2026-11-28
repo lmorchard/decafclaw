@@ -341,6 +341,13 @@ const STALE_DREAM = {
   ...DREAM, source_tier: 'admin', has_overlay: true, channel: 'dream-channel',
 };
 
+/** Approve the branded reset confirmation dialog (#1417). */
+function approveResetConfirm() {
+  const message = document.querySelector('.dc-confirm-dialog .dc-confirm-message');
+  expect(message?.textContent).toBe('Reset "dream" to its skill default?');
+  document.querySelector('.dc-confirm-dialog .dc-confirm-ok')?.click();
+}
+
 /** @param {any} el */
 function expectPanelShowsGarden(el) {
   expect(el._data.name).toBe('garden');
@@ -528,7 +535,6 @@ describe('schedule-page responses after a selection change', () => {
   });
 
   it('ignores a dream reset reload that arrives after garden', async () => {
-    vi.stubGlobal('confirm', () => true);
     const el = /** @type {any} */ (document.createElement('schedule-page'));
     el.name = 'dream';
     document.body.appendChild(el);
@@ -537,6 +543,7 @@ describe('schedule-page responses after a selection change', () => {
     await el.updateComplete;
 
     el.querySelector('.schedule-reset-btn').click();
+    approveResetConfirm();
     await settle();
     await server.respond('DELETE', '/api/schedules/dream/overlay', {});
     await selectGarden(el);
@@ -550,7 +557,6 @@ describe('schedule-page responses after a selection change', () => {
   });
 
   it('does not reload or remount garden when a dream reset finishes after garden', async () => {
-    vi.stubGlobal('confirm', () => true);
     const el = /** @type {any} */ (document.createElement('schedule-page'));
     el.name = 'dream';
     document.body.appendChild(el);
@@ -559,6 +565,7 @@ describe('schedule-page responses after a selection change', () => {
     await el.updateComplete;
 
     el.querySelector('.schedule-reset-btn').click();
+    approveResetConfirm();
     await selectGarden(el);
     await server.respond('GET', '/api/schedules/garden', { schedule: GARDEN });
     await el.updateComplete;
@@ -613,7 +620,6 @@ describe('schedule-page without a selection change', () => {
   });
 
   it('reset remounts the editor with the default body', async () => {
-    vi.stubGlobal('confirm', () => true);
     const el = /** @type {any} */ (document.createElement('schedule-page'));
     el.name = 'dream';
     document.body.appendChild(el);
@@ -623,6 +629,7 @@ describe('schedule-page without a selection change', () => {
     const editor = el.querySelector('wiki-editor');
 
     el.querySelector('.schedule-reset-btn').click();
+    approveResetConfirm();
     await settle();
     await server.respond('DELETE', '/api/schedules/dream/overlay', {});
     await server.respond('GET', '/api/schedules/dream', { schedule: DREAM });
