@@ -1175,6 +1175,80 @@ def test_browser_canvas_background_creation_keeps_current_view(built_static, chr
         page.wait_for_function("() => document.querySelectorAll('.canvas-tab').length === 3")
 
 
+def test_browser_canvas_tab_close_uses_branded_dialog(built_static, chromium, config):
+    """Closing a canvas tab from the UI confirms through the branded dialog (#1417).
+
+    The tab [×] routes through ``closeTabFromUi``; the confirmation must be
+    the DOM-assertable branded dialog, not native ``window.confirm``.
+    """
+    conv_id = seed_conversation(config, "Canvas tab close")
+    with browser_scenario(built_static, chromium, config, viewport={"width": 1280, "height": 800}) as scenario:
+        page = scenario.page
+        page.goto(scenario.base + f"/?conv={conv_id}")
+        page.wait_for_selector("#chat-layout:not(.hidden)", timeout=15000)
+        # The test app has no ConversationManager, so REST mutations do not
+        # broadcast canvas_update over the socket; refetch to render the strip,
+        # as the other canvas scenarios do.
+        page.evaluate(
+            """async (convId) => {
+            const canvas = await import('/static/lib/canvas-state.js');
+            window.__canvasReload = async (id) => {
+              await canvas.setActiveConv(id);
+              return canvas.currentSnapshot();
+            };
+        }""",
+            conv_id,
+        )
+
+        def create_tab(label):
+            return page.evaluate(
+                """async ([convId, label]) => {
+                const response = await fetch(`/api/canvas/${convId}/new_tab`, {
+                  method: 'POST',
+                  headers: {'Content-Type': 'application/json'},
+                  body: JSON.stringify({
+                    widget_type: 'markdown_document',
+                    data: {content: `# ${label}`},
+                    label,
+                  }),
+                });
+                if (!response.ok) throw new Error(`new_tab failed: ${response.status}`);
+                return (await response.json()).tab_id;
+            }""",
+                [conv_id, label],
+            )
+
+        create_tab("Keep")
+        closing = create_tab("Close me")
+        page.evaluate("(convId) => window.__canvasReload(convId)", conv_id)
+        page.wait_for_function("() => document.querySelectorAll('.canvas-tab').length === 2")
+
+        # Click [×] on the tab → branded dialog with the generic prompt.
+        page.get_by_role("button", name="Close tab Close me").click()
+        message = page.wait_for_selector(".dc-confirm-dialog .dc-confirm-message")
+        assert message.inner_text() == 'Close tab "Close me"?'
+
+        # Approve → the tab closes (optimistic local update).
+        page.click(".dc-confirm-dialog .dc-confirm-ok")
+        page.wait_for_function("() => document.querySelectorAll('.canvas-tab').length === 1")
+
+        # Click [×] again → cancel → the tab remains.
+        page.get_by_role("button", name="Close tab Keep").click()
+        message = page.wait_for_selector(".dc-confirm-dialog .dc-confirm-message")
+        assert message.inner_text() == 'Close tab "Keep"?'
+        page.click(".dc-confirm-dialog .dc-confirm-cancel")
+        page.wait_for_function("() => document.querySelectorAll('.dc-confirm-backdrop').length === 0")
+        assert page.evaluate("() => document.querySelectorAll('.canvas-tab').length") == 1
+
+        close_posts = [
+            request
+            for request in scenario.requests
+            if request.method == "POST" and request.url_path == f"/api/canvas/{conv_id}/close_tab"
+        ]
+        assert len(close_posts) == 1
+        assert close_posts[0].json() == {"tab_id": closing}
+
+
 def test_browser_canvas_resize_drag_survives_iframe(built_static, chromium, config):
     """The canvas divider keeps tracking after the pointer enters an iframe (#1577).
 

@@ -592,7 +592,8 @@ conversation does not resolve.
 
 **Tab strip (desktop):** horizontal strip above the content area.
 Each tab has a label (truncated) + `[×]` close button. Click a tab body
-→ switch active; click `[×]` → close that tab. Active tab highlighted with
+→ switch active; click `[×]` → confirm through the branded dialog (terminal
+tabs warn that the shell session dies), then close. Active tab highlighted with
 a bottom border.
 
 **Tab list (mobile ≤639px):** the strip is replaced by a "Tabs (N) ▼"
@@ -693,9 +694,9 @@ Service layer: `AuthClient`, `WebSocketClient`, `ConversationStore`, `MessageSto
 
 Branded dialogs: `lib/confirm.js` provides `showConfirm()` / `showPrompt()`,
 replacements for the native `confirm()` / `prompt()` (blocking, unbranded, and
-invisible to browser tests). Folder, file, page, and schedule mutation flows
-use them; `lib/toast.js` toasts replace native `alert()` for their error paths
-(#1417). The dialog card is a DOM element tests can assert on.
+invisible to browser tests). Folder, file, page, schedule mutation flows and
+canvas tab close use them; `lib/toast.js` toasts replace native `alert()` for
+their error paths (#1417). The dialog card is a DOM element tests can assert on.
 
 #### The wiki-editor host contract
 
