@@ -32,8 +32,10 @@ def _where_to_run_section() -> str:
 def test_frontmatter_contract():
     result = validate_skill_md(SKILL)
     assert result.ok is True, result.first_failure
-    assert result.meta["name"] == "opencode"
-    assert result.meta["user-invocable"] is True
+    meta = result.meta
+    assert meta is not None
+    assert meta["name"] == "opencode"
+    assert meta["user-invocable"] is True
 
 
 def test_where_to_run_it_precedes_tool_docs():
