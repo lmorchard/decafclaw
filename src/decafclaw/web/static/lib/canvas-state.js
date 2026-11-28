@@ -14,6 +14,7 @@
  */
 
 import { ApiError, DefaultService } from './api-client/index.js';
+import { apiCall, apiErrorMessage } from './api.js';
 
 /** @typedef {import('./api-client/index.js').CanvasTabResponse} CanvasTab */
 /** @typedef {{tabs: CanvasTab[], activeTabId: string|null, dismissed: boolean, unreadDot: boolean}} CanvasConversationState */
@@ -88,12 +89,18 @@ export async function setActiveConv(convId) {
   if (!convId) { _publish(); return; }
   const s = _ensure(convId);
   s.unreadDot = false;
-  try {
-    const data = await DefaultService.getCanvasStateApiCanvasConvIdGet(convId);
-    s.tabs = data.tabs.map(t => ({...t}));
-    s.activeTabId = data.active_tab || null;
-  } catch (err) {
-    if (!(err instanceof ApiError)) console.warn('canvas state load failed', err);
+  const result = await apiCall(() => DefaultService.getCanvasStateApiCanvasConvIdGet(convId));
+  if (result.ok) {
+    const data = result.data;
+    if (data) {
+      s.tabs = data.tabs.map(t => ({...t}));
+      s.activeTabId = data.active_tab || null;
+    }
+  } else if (result.error instanceof ApiError) {
+    // An expected HTTP status is recorded at debug: never silent, no warn noise.
+    console.debug('canvas state load failed', apiErrorMessage(result.error));
+  } else {
+    console.warn('canvas state load failed', result.error);
   }
   _publish();
 }
@@ -177,11 +184,12 @@ export async function switchToTab(tabId) {
   const s = _ensure(convId);
   s.activeTabId = tabId;
   _publish();
-  try {
-    await DefaultService.postCanvasActiveTabApiCanvasConvIdActiveTabPost(
-      convId, { tab_id: tabId }, true);
-  } catch (err) {
-    if (!(err instanceof ApiError)) console.warn('canvas active_tab POST failed', err);
+  const result = await apiCall(() => DefaultService.postCanvasActiveTabApiCanvasConvIdActiveTabPost(
+    convId, { tab_id: tabId }, true));
+  if (!result.ok) {
+    // Optimistic switch already applied; record the failed confirm, never silent.
+    if (result.error instanceof ApiError) console.debug('canvas active_tab POST failed', apiErrorMessage(result.error));
+    else console.warn('canvas active_tab POST failed', result.error);
   }
 }
 
@@ -224,11 +232,12 @@ export async function closeTabById(convId, tabId) {
       conv_id: convId, kind: 'close_tab', closed_tab_id: tabId, active_tab: active,
     });
   }
-  try {
-    await DefaultService.postCanvasCloseTabApiCanvasConvIdCloseTabPost(
-      convId, { tab_id: tabId }, true);
-  } catch (err) {
-    if (!(err instanceof ApiError)) console.warn('canvas close_tab POST failed', err);
+  const result = await apiCall(() => DefaultService.postCanvasCloseTabApiCanvasConvIdCloseTabPost(
+    convId, { tab_id: tabId }, true));
+  if (!result.ok) {
+    // Optimistic close already applied; record the failed confirm, never silent.
+    if (result.error instanceof ApiError) console.debug('canvas close_tab POST failed', apiErrorMessage(result.error));
+    else console.warn('canvas close_tab POST failed', result.error);
   }
 }
 

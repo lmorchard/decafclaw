@@ -10,6 +10,7 @@
  */
 
 import { ApiError, DefaultService } from './api-client/index.js';
+import { apiCall, apiErrorMessage } from './api.js';
 
 const COLLAPSE_KEY_PREFIX = 'sticky-collapsed.';
 const MOBILE_MAX = 639;
@@ -72,12 +73,18 @@ export async function setActiveConv(convId) {
   _state.active = convId;
   if (!convId) { _publish(); return; }
   const s = _ensure(convId);
-  try {
-    const data = await DefaultService.getStickyStateApiStickyConvIdGet(convId);
-    s.widgetType = data.widget_type || null;
-    s.data = data.data || null;
-  } catch (err) {
-    if (!(err instanceof ApiError)) console.warn('sticky state load failed', err);
+  const result = await apiCall(() => DefaultService.getStickyStateApiStickyConvIdGet(convId));
+  if (result.ok) {
+    const data = result.data;
+    if (data) {
+      s.widgetType = data.widget_type || null;
+      s.data = data.data || null;
+    }
+  } else if (result.error instanceof ApiError) {
+    // An expected HTTP status is recorded at debug: never silent, no warn noise.
+    console.debug('sticky state load failed', apiErrorMessage(result.error));
+  } else {
+    console.warn('sticky state load failed', result.error);
   }
   _publish();
 }

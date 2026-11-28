@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 let sticky;
 let fetchMock;
 let warn;
+let debug;
 const payload = { content: '# Doc', extra: { rows: [1, true, null, { label: 'nested' }] } };
 const json = (body, status = 200) => new Response(JSON.stringify(body), {
   status, headers: { 'Content-Type': 'application/json' },
@@ -16,6 +17,7 @@ beforeEach(async () => {
   fetchMock = vi.fn().mockResolvedValue(json({ widget_type: null, data: null }));
   vi.stubGlobal('fetch', fetchMock);
   warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+  debug = vi.spyOn(console, 'debug').mockImplementation(() => {});
   sticky = await import('./sticky-state.js');
 });
 
@@ -66,7 +68,7 @@ describe('sticky lookup through the generated client', () => {
     });
   });
 
-  it.each([401, 404, 500])('retains cached state and publishes silently on HTTP %s', async (status) => {
+  it.each([401, 404, 500])('retains cached state and records at debug on HTTP %s', async (status) => {
     sticky.applyEvent({ type: 'sticky_set', conv_id: 'a', widget_type: 'markdown_document', data: payload });
     // Even a non-JSON error body must not become a decoding warning.
     fetchMock.mockResolvedValue(new Response('not JSON', { status, headers: { 'Content-Type': 'application/json' } }));
@@ -75,6 +77,9 @@ describe('sticky lookup through the generated client', () => {
     await sticky.setActiveConv('a');
     expect(sticky.currentSnapshot()).toMatchObject({ widgetType: 'markdown_document', data: payload });
     expect(subscriber).toHaveBeenCalledExactlyOnceWith(sticky.currentSnapshot());
+    // #1415 — an expected HTTP status is recorded (never silent) at debug with
+    // the wrapper's wording; it must not become a warning.
+    expect(debug).toHaveBeenCalledExactlyOnceWith('sticky state load failed', `Request failed (HTTP ${status})`);
     expect(warn).not.toHaveBeenCalled();
   });
 
