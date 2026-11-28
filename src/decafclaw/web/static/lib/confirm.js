@@ -24,12 +24,14 @@
  * @returns {Promise<boolean>} `true` when the user confirms.
  */
 export function showConfirm(message, options = {}) {
-  return openDialog({
+  // With `input: false`, openDialog only ever settles with `true` (OK) or
+  // `false` (Cancel / Escape / backdrop), so the union narrows to boolean.
+  return /** @type {Promise<boolean>} */ (openDialog({
     message,
     input: false,
     confirmLabel: options.confirmLabel || 'OK',
     cancelLabel: options.cancelLabel || 'Cancel',
-  });
+  }));
 }
 
 /**
@@ -39,7 +41,16 @@ export function showConfirm(message, options = {}) {
  * @returns {Promise<string|null>} The trimmed input, or `null` on cancel/empty.
  */
 export function showPrompt(message, defaultValue = '') {
-  return openDialog({ message, input: true, initialValue: defaultValue, confirmLabel: 'OK', cancelLabel: 'Cancel' });
+  // With `input: true`, openDialog only ever settles with the trimmed input
+  // or `null` (Cancel / Escape / backdrop / empty), so the union narrows to
+  // string | null — the same falsy contract native prompt() gives callers.
+  return /** @type {Promise<string|null>} */ (openDialog({
+    message,
+    input: true,
+    initialValue: defaultValue,
+    confirmLabel: 'OK',
+    cancelLabel: 'Cancel',
+  }));
 }
 
 /**
