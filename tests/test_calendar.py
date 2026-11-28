@@ -19,7 +19,7 @@ from decafclaw.calendar_events import (
     save_calendar_events,
     validate_session_key,
 )
-from decafclaw.calendar_manager import CalendarManager, ensure_dedicated_session
+from decafclaw.calendar_manager import CalendarManager, _build_prompt, ensure_dedicated_session
 from decafclaw.calendar_recurrence import next_occurrence
 from decafclaw.context import TaskMode
 from decafclaw.conversation_paths import calendar_path, conversation_dir, delete_conversation_files
@@ -105,6 +105,62 @@ async def mock_manager(config):
     mgr.calendar = CalendarManager(config, manager=mgr)
     yield mgr
     await mgr.calendar.shutdown()
+
+
+# -- wake prompt (#2030) ------------------------------------------------------
+
+
+def test_build_prompt_frames_execution_event_as_work():
+    event = _event("conv-prompt", reason="Draft and publish the weeknotes", required_skills=["weeknotes-composer"])
+    prompt = _build_prompt(event)
+
+    assert "Carry out the work described above." in prompt
+    assert "This is a calendar reminder." not in prompt
+
+
+def test_build_prompt_keeps_reminder_line_for_reminder_event():
+    event = _event("conv-prompt", reason="Buy milk", required_skills=[])
+    prompt = _build_prompt(event)
+
+    assert "This is a calendar reminder. Respond to the user with the reminder or the action they requested." in prompt
+    assert "Carry out the work described above." not in prompt
+
+
+def test_build_prompt_execution_escape_hatch_requires_naming_the_blocker():
+    event = _event("conv-prompt", reason="Draft and publish the weeknotes", required_skills=["weeknotes-composer"])
+    prompt = _build_prompt(event)
+
+    assert "If you cannot complete it, say precisely what blocked you and what remains." in prompt
+
+
+@pytest.mark.parametrize(
+    ("reason", "expected"),
+    [
+        ("Do the thing.", "Reason: Do the thing. Due:"),
+        ("Do the thing?", "Reason: Do the thing? Due:"),
+        ("Do the thing!", "Reason: Do the thing! Due:"),
+        ("Do the thing", "Reason: Do the thing. Due:"),
+    ],
+)
+def test_build_prompt_does_not_double_punctuate_the_reason(reason, expected):
+    prompt = _build_prompt(_event("conv-prompt", reason=reason, required_skills=[]))
+
+    assert expected in prompt
+    assert ".." not in prompt
+    assert "??" not in prompt
+    assert "!!" not in prompt
+
+
+def test_build_prompt_execution_reason_not_double_punctuated():
+    event = _event(
+        "conv-prompt",
+        reason="Follow the weeknotes instructions start to finish, do not stop to ask questions.",
+        required_skills=["weeknotes-composer"],
+    )
+    prompt = _build_prompt(event)
+
+    assert "questions.." not in prompt
+    assert "questions. Due:" in prompt
 
 
 # -- store --------------------------------------------------------------------
