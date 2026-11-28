@@ -463,8 +463,9 @@ def test_reconcile_rebuilds_missing_cache_from_hosts(mock_fleet, cache):
         {"scavenger-desktop": _listing(containers=[("e1", 5000, 1000, 4000)]), "scavenger-laptop": _listing()}
     )
     with patch.object(sc, "run_ssh", ssh):
-        leases, unreachable = sc.reconcile_leases(mock_fleet)
+        leases, unreachable, dropped = sc.reconcile_leases(mock_fleet)
     assert unreachable == []
+    assert dropped == []
     assert leases["e1"].host == "desktop-linux"
     assert "e1" in sc.load_leases()
 
@@ -478,16 +479,43 @@ def test_reconcile_drops_stale_cache_entries_and_keeps_unreachable_hosts(mock_fl
     )
     ssh = FakeSSH({"scavenger-desktop": _listing(), "scavenger-laptop": None})
     with patch.object(sc, "run_ssh", ssh):
-        leases, unreachable = sc.reconcile_leases(mock_fleet)
+        leases, unreachable, _ = sc.reconcile_leases(mock_fleet)
     assert unreachable == ["laptop-mac"]
     assert set(leases) == {"away"}
+
+
+def test_reconcile_drops_entry_for_host_absent_from_roster(mock_fleet, cache, caplog):
+    """A record on a host removed from fleet.json can never be verified or destroyed: drop it."""
+    sc.save_leases(
+        {"e1": EnvReservation("e1", "box", "container", 1000.0, 9000.0, 7200, container_name="scavenger-env-e1")}
+    )
+    ssh = FakeSSH({"scavenger-desktop": _listing(), "scavenger-laptop": _listing()})
+    with patch.object(sc, "run_ssh", ssh), caplog.at_level("WARNING"):
+        leases, unreachable, dropped = sc.reconcile_leases(mock_fleet)
+    assert unreachable == []
+    assert "e1" not in leases
+    assert "e1" not in sc.load_leases()
+    assert dropped == [("e1", "box")]
+    # The removal is reported, naming the host, so a roster typo is visible rather than silent loss.
+    assert "box" in caplog.text
+
+
+def test_reconcile_drops_expired_entry_for_host_absent_from_roster(mock_fleet, cache):
+    """An expired record whose host left the roster is dropped by the same rule."""
+    past = sc.time.time() - 7200
+    sc.save_leases({"e1": EnvReservation("e1", "box", "container", past - 7200, past, 7200)})
+    ssh = FakeSSH({"scavenger-desktop": _listing(), "scavenger-laptop": _listing()})
+    with patch.object(sc, "run_ssh", ssh):
+        leases, _, dropped = sc.reconcile_leases(mock_fleet)
+    assert "e1" not in leases
+    assert dropped == [("e1", "box")]
 
 
 def test_reconcile_host_expiry_overrides_cache(mock_fleet, cache):
     sc.save_leases({"e1": EnvReservation("e1", "desktop-linux", "container", 1.0, 2.0, 1, image="img")})
     ssh = FakeSSH({"scavenger-desktop": _listing(containers=[("e1", 9999, 1000, 100)]), "scavenger-laptop": _listing()})
     with patch.object(sc, "run_ssh", ssh):
-        leases, _ = sc.reconcile_leases(mock_fleet)
+        leases, _, _ = sc.reconcile_leases(mock_fleet)
     assert leases["e1"].expires_at == 9999
 
 
@@ -499,7 +527,7 @@ def test_corrupt_cache_is_logged_and_rebuilt_not_dropped(mock_fleet, cache, capl
         {"scavenger-desktop": _listing(containers=[("e1", 5000, 1000, 4000)]), "scavenger-laptop": _listing()}
     )
     with patch.object(sc, "run_ssh", ssh), caplog.at_level("ERROR"):
-        leases, _ = sc.reconcile_leases(mock_fleet)
+        leases, _, _ = sc.reconcile_leases(mock_fleet)
     assert "e1" in leases
     assert "unreadable" in caplog.text
     # The corrupt file is preserved for inspection, and the live cache is valid again.
@@ -518,7 +546,7 @@ def test_env_list_and_reap_work_with_deleted_cache(mock_fleet, cache, monkeypatc
         }
     )
     with patch.object(sc, "run_ssh", ssh):
-        leases, _ = sc.reconcile_leases(mock_fleet)
+        leases, _, _ = sc.reconcile_leases(mock_fleet)
         assert set(leases) == {"live", "dead"}
         os.remove(cache)
         reaped = sc.env_reap(mock_fleet)
@@ -597,9 +625,9 @@ def test_container_create_labels_container_and_volume(mock_fleet, cache):
     ):
         res = sc.env_create(mock_fleet, "c1", host_name="desktop-linux", ttl="1h")
     script = next(c for _, c in ssh.commands if "run -d" in c)
-    assert script.count('scavenger.env_id="c1"') == 2  # container and volume
-    assert 'scavenger.ttl_seconds="3600"' in script
-    assert f'scavenger.expires_at="{int(res.expires_at)}"' in script
+    assert script.count("scavenger.env_id=c1") == 2  # container and volume
+    assert "scavenger.ttl_seconds=3600" in script
+    assert f"scavenger.expires_at={int(res.expires_at)}" in script
     assert sc.load_leases()["c1"].container_name == "scavenger-env-c1"
 
 
@@ -639,7 +667,50 @@ def test_scavenger_env_list_tool_reports_host_state(mock_fleet, cache):
     ):
         out = scavenger_env_list(ctx)
     assert "e1" in out
-    assert "laptop-mac" in out  # flagged unreachable
+    assert "laptop-mac" in out  # flagged as unlistable
+
+
+def test_scavenger_env_list_caveat_names_only_failed_hosts(mock_fleet, cache):
+    """A healthy host is not implicated in the caveat; only the host that failed is named."""
+    ctx = MagicMock()
+    sc.save_leases({"away": EnvReservation("away", "laptop-mac", "container", 1.0, 9999.0, 1)})
+    ssh = FakeSSH({"scavenger-desktop": _listing(containers=[("e1", 5000, 1000, 4000)]), "scavenger-laptop": None})
+    with (
+        patch("contrib.skills.scavenger.tools.load_fleet_config", return_value=mock_fleet),
+        patch.object(sc, "run_ssh", ssh),
+    ):
+        out = scavenger_env_list(ctx)
+    caveat = next(line for line in out.splitlines() if line.startswith("("))
+    assert "laptop-mac" in caveat
+    assert "desktop-linux" not in caveat
+    assert "unreachable" not in caveat
+
+
+def test_scavenger_env_list_no_caveat_when_every_host_lists(mock_fleet, cache):
+    """A reachable host with no environments is not a listing failure."""
+    ctx = MagicMock()
+    ssh = FakeSSH({"scavenger-desktop": _listing(), "scavenger-laptop": _listing()})
+    with (
+        patch("contrib.skills.scavenger.tools.load_fleet_config", return_value=mock_fleet),
+        patch.object(sc, "run_ssh", ssh),
+    ):
+        out = scavenger_env_list(ctx)
+    assert "could not list" not in out
+    assert "unreachable" not in out
+
+
+def test_scavenger_env_list_reports_phantom_host_eviction(mock_fleet, cache):
+    """The eviction is surfaced, naming the host that is absent from the roster."""
+    ctx = MagicMock()
+    sc.save_leases({"e1": EnvReservation("e1", "box", "container", 1.0, 9999.0, 1)})
+    ssh = FakeSSH({"scavenger-desktop": _listing(), "scavenger-laptop": _listing()})
+    with (
+        patch("contrib.skills.scavenger.tools.load_fleet_config", return_value=mock_fleet),
+        patch.object(sc, "run_ssh", ssh),
+    ):
+        out = scavenger_env_list(ctx)
+    assert "box" in out
+    assert "e1" not in out
 
 
 def test_scavenger_env_lifecycle(mock_fleet, cache):
@@ -771,7 +842,7 @@ def test_env_create_container_limit_flags_in_script(mock_fleet, cache):
     create_script = next(command for _, command in ssh.commands if "run -d" in command)
     assert "--network=none" in create_script
     assert "--pids-limit=4096" in create_script
-    assert create_script.count('scavenger.env_id="limit-env"') == 2
+    assert create_script.count("scavenger.env_id=limit-env") == 2
 
 
 def test_scavenger_run_tool_network_none(mock_fleet):

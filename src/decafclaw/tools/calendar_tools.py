@@ -17,6 +17,7 @@ from ..calendar_events import (
     validate_session_key,
 )
 from ..calendar_manager import CalendarManager
+from ..calendar_policy import validate_tool_names
 from ..calendar_recurrence import validate_recurrence, validate_timezone
 from ..media import ToolResult, WidgetRequest
 from .schedule_tools import _is_disallowed_task_mode
@@ -91,8 +92,18 @@ async def tool_calendar_create(
     recurrence: str = "",
     timezone: str = "",
     recurrence_until: str = "",
+    allowed_tools: list[str] | None = None,
+    disallowed_tools: list[str] | None = None,
+    required_skills: list[str] | None = None,
+    model: str = "",
 ) -> ToolResult:
-    """Create a calendar event, optionally recurring."""
+    """Create a calendar event, optionally recurring.
+
+    Tool policy here can only *restrict*: ``allowed_tools`` and
+    ``disallowed_tools`` narrow what the wake turn may use, and
+    ``required_skills`` pre-activates skill bodies. Nothing on this path grants
+    preapproval — that requires a human, and lives on the web route (#1971).
+    """
     error = _guard(ctx)
     if error is not None:
         return error
@@ -161,6 +172,13 @@ async def tool_calendar_create(
                 data={"error": "missing_session_title"},
             )
 
+    try:
+        allowed = validate_tool_names(allowed_tools or [], field_name="allowed_tools")
+        disallowed = validate_tool_names(disallowed_tools or [], field_name="disallowed_tools")
+        skills = validate_tool_names(required_skills or [], field_name="required_skills")
+    except ValueError as exc:
+        return ToolResult(text=f"[error: {exc}]", data={"error": "invalid_policy"})
+
     event = CalendarEvent(
         event_id=new_event_id(),
         conv_id=ctx.conv_id,
@@ -183,6 +201,13 @@ async def tool_calendar_create(
         recurrence_start=fire_at_iso if recurrence_text else "",
         occurrence_at=fire_at_iso if recurrence_text else "",
         recurrence_until=until_text,
+        allowed_tools=allowed,
+        disallowed_tools=disallowed,
+        required_skills=skills,
+        # Deliberately never set: provenance for preapproval is the web route's
+        # to grant.
+        policy_granted=False,
+        model=str(model or "").strip(),
     )
 
     mgr = _get_calendar_manager(ctx)
@@ -421,6 +446,31 @@ async def tool_calendar_update(
     if not changes:
         return ToolResult(text="[error: No changes were supplied]", data={"error": "no_changes"})
 
+    # A human grant is authored per-content, so editing the content voids it (#2018).
+    #
+    # `policy_granted` says "a human wrote this on the web surface, so its wake may
+    # install preapprovals". The agent cannot set that flag itself, but it can
+    # rewrite everything the flag covers: `_build_prompt` renders the title and
+    # reason as the turn's instructions, `session_*` decides which conversation
+    # receives the preapprovals, and `fire_at` decides when. Left alone, `reason`
+    # is the sharpest edge — replacing it substitutes agent-authored text into a
+    # turn that then runs preapproved shell patterns with no confirmation.
+    #
+    # Stripping on *any* change rather than diffing for "meaningful" edits is
+    # deliberate: a title edit is instruction-adjacent too, and a content diff
+    # would be a heuristic an attacker is invited to study. The cost is that an
+    # agent tidying a granted event drops it back to un-preapproved, which is the
+    # safe direction to be wrong in. The human re-grants in the editor.
+    cleared_grant = False
+    if event.policy_granted:
+        changes["policy_granted"] = False
+        cleared_grant = True
+        log.info(
+            "Calendar event %s: agent edit cleared the human policy grant (#2018) — "
+            "the preapproval was authored for content that just changed",
+            event_key,
+        )
+
     try:
         updated = await mgr.update(ctx.conv_id, event_key, **changes)
     except ValueError as exc:
@@ -437,10 +487,16 @@ async def tool_calendar_update(
     if updated is None:
         return ToolResult(text=f"[error: Calendar event '{event_key}' not found]", data={"error": "not_found"})
     await _publish_changed(ctx, updated, "updated")
-    return ToolResult(
-        text=f"Updated calendar event '{updated.event_id}' to fire at {updated.fire_at}: {updated.title}",
-        data=asdict(updated),
-    )
+    summary = f"Updated calendar event '{updated.event_id}' to fire at {updated.fire_at}: {updated.title}"
+    if cleared_grant:
+        # Say it out loud. An agent that quietly loses a preapproval would blame
+        # the scheduler later; and the human needs to know to re-grant.
+        summary += (
+            " — note: this edit cleared the event's human-granted preapproval, because"
+            " the grant was authored for the previous content. Re-grant it in the"
+            " calendar editor if the wake should keep running preapproved commands."
+        )
+    return ToolResult(text=summary, data=asdict(updated))
 
 
 async def tool_calendar_cancel(ctx: "Context", event_id: str) -> ToolResult:
@@ -577,6 +633,29 @@ CALENDAR_TOOL_DEFINITIONS = [
                     "session_title": {
                         "type": "string",
                         "description": "Display title for a dedicated session",
+                    },
+                    "allowed_tools": {
+                        "type": "array",
+                        "items": {"type": "string"},
+                        "description": (
+                            "Restrict the wake turn to these tools. Accepts shell(pattern) "
+                            "entries, which only take effect if a human grants preapproval "
+                            "from the web UI; requested here they are dropped."
+                        ),
+                    },
+                    "disallowed_tools": {
+                        "type": "array",
+                        "items": {"type": "string"},
+                        "description": "Tools the wake turn must not use",
+                    },
+                    "required_skills": {
+                        "type": "array",
+                        "items": {"type": "string"},
+                        "description": "Skill bodies to pre-activate for the wake turn",
+                    },
+                    "model": {
+                        "type": "string",
+                        "description": "Named model config for the wake turn; empty inherits the conversation's",
                     },
                 },
                 "required": ["title", "reason", "fire_at"],

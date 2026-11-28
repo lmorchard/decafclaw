@@ -13,6 +13,7 @@ import shlex
 import sys
 import time
 import uuid
+from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -487,6 +488,51 @@ async def _record_approval(
         )
 
 
+async def record_shell_approval(
+    ctx: "Context",
+    *,
+    command: str,
+    risk: str,
+    reason: str,
+    approved: bool,
+    purpose: str = "",
+    tool_label: str,
+    extra_lines: tuple[str, ...] = (),
+) -> None:
+    """Write the shell_approval archive entry and publish its event.
+
+    Shared by the aux-LLM allow/decline branches, which otherwise repeat the
+    same archive write and publish. ``tool_label`` is the human-facing verdict
+    ("shell auto-approval: ALLOWED" / "DECLINED"); ``extra_lines`` are the
+    branch-specific additions (advisory, risk category). The archive write is
+    skipped when ``ctx.skip_archive``; the publish always runs.
+    """
+    msg_content = f"Command: {command}\nRisk: {risk}\nReason: {reason}"
+    if _single_line(purpose):
+        msg_content += f"\nPurpose: {_single_line(purpose)}"
+    for line in extra_lines:
+        if line:
+            msg_content += f"\n{line}"
+    if not ctx.skip_archive:
+        try:
+            from decafclaw.archive import append_message
+
+            append_message(
+                ctx.config,
+                ctx.conv_id,
+                {"role": "shell_approval", "tool": tool_label, "content": msg_content},
+            )
+        except Exception as e:
+            log.error(f"Archive write failed for shell_approval: {e}")
+    await ctx.publish(
+        "shell_approval",
+        command=command,
+        risk=risk,
+        reason=reason,
+        approved=approved,
+    )
+
+
 async def _request_confirmation_timed(
     ctx: "Context",
     *,
@@ -878,105 +924,84 @@ def build_aux_approval_prompt(
     )
 
 
-async def check_shell_approval(
-    ctx: "Context",
-    command: str,
-    tool_name: str = "shell",
-    message: str = "",
-    cwd: str | None = None,
-    purpose: str = "",
-) -> dict:
-    """Check whether a shell command is approved (shared by shell + background tools).
+@dataclass
+class _AuxOutcome:
+    """Result of the aux-LLM judge attempt.
 
-    ``cwd`` is the directory the command will run in, when known. It does not
-    change the workspace boundary the security monitor enforces; it is shown to
-    the auto-approval judge and the human so the same command text in a
-    different directory is evaluated in context.
-
-    ``purpose`` is the agent's stated intent (#1559). It is untrusted metadata:
-    Tier 1 blocks ignore it, the Tier 2 classifier and the aux auto-approval
-    judge use it to check command/purpose congruence, and the confirmation card
-    shows it to the human. A denial may carry ``feedback`` — the aux judge's
-    safer-alternative advice or the human reviewer's — which the tool result
-    surfaces back to the agent.
-
-    Optional return ``{"approved": False, "redirected": True, "feedback": ...}``
-    means the aux judge declined with actionable advice and nobody was
-    prompted: the caller must return the redirect text, not execute the
-    command. Everything else is ``{"approved": True}`` or the user's
-    confirmation result.
+    ``decision`` is a final approval decision to return (an aux allow or an
+    aux-judge redirect), or None when the judge declined and the command must
+    fall through to a human confirmation. The ``decline_*`` fields carry the
+    judge's advice for that fall-through path; they are empty when the judge
+    allowed, errored without a named risk, or aux approval is disabled.
     """
-    # Show the working directory only when it differs from the workspace root:
-    # the same command text means something different in a subproject. It rides
-    # in the message for transports that show it, and in action_data so the web
-    # and Mattermost confirm cards can render it next to the command.
-    cwd_note = ""
-    cwd_action: dict = {}
-    if cwd:
-        try:
-            differs = Path(cwd).resolve() != ctx.config.workspace_path.resolve()
-        except OSError:
-            differs = True
-        if differs:
-            cwd_note = f"\nWorking directory: `{cwd}`"
-            cwd_action = {"action_data": {"cwd": cwd}}
 
-    # Direction is derived once for every decision below so audit events carry
-    # it and the judge sees the same activity the read-only/ask tiers did.
-    activity = derive_activity(ctx, command, cwd)
-    if getattr(ctx.config.shell, "direction_shadow_mode", False):
-        # Shadow mode (#1661): observe what direction would do, change nothing.
-        # `defer` is the unattended case (no human can answer); `pass` means the
-        # command is in an established activity and would proceed to the judge.
-        if activity.established:
-            would_decide = "pass"
-        elif ctx.is_unattended:
-            would_decide = "defer"
-        else:
-            would_decide = "prompt"
-        await _publish_approval_event(
-            ctx,
-            "direction_shadow",
-            command=_single_line(command),
-            cwd=_single_line(cwd or ""),
-            would_decide=would_decide,
-            tier="activity_new" if not activity.established else "aux_judge",
-            **_activity_fields(activity),
-        )
-    try:
-        shell_cwd = _resolve_shell_cwd(ctx, cwd) if cwd else ctx.config.workspace_path.resolve()
-    except ValueError:
-        shell_cwd = ctx.config.workspace_path.resolve()
-    # Kill switch for the silent read-only tier. Defaults to enabled when the
-    # key is absent or unreadable, but an explicit False always wins — an
-    # operator turning this off must never be overridden by a config typo.
-    read_only_enabled = getattr(ctx.config.shell, "read_only_enabled", True) is not False
+    decision: dict | None = None
+    decline_reason: str = ""
+    decline_risk: str = ""
+    decline_feedback: str = ""
 
-    # 1. Tier 1 fast path: Immediately block catastrophically dangerous commands
+
+async def _approve_by_security_monitor(
+    ctx: "Context",
+    *,
+    command: str,
+    cwd: str | None,
+    activity: Activity,
+    tool_name: str,
+) -> dict | None:
+    """Tier 1 fast path: block catastrophically dangerous commands.
+
+    Runs the security monitor's synchronous pattern checks before any model
+    call, so a catastrophic command never spends LLM latency. Returns the block
+    decision, or None when the command is not blocked and evaluation continues
+    to the next tier.
+    """
     tier1 = evaluate_command(
         command,
         workspace_path=ctx.config.workspace_path,
         is_autonomous=ctx.is_unattended,
+        opaque_arg_commands=ctx.config.shell.opaque_arg_commands,
     )
-    if tier1.status == SecurityStatus.BLOCK:
-        log.warning(f"[{tool_name}] blocked by security monitor: {command} (reason: {tier1.reason})")
-        await _record_approval(
-            ctx,
-            command=command,
-            cwd=cwd,
-            decision="block",
-            tier="tier1_block",
-            reason=tier1.reason,
-            activity=activity,
-        )
-        return {
-            "approved": False,
-            "decision": "block",
-            "tier": "tier1_block",
-            "reason": f"Blocked by security monitor: {tier1.reason}",
-        }
+    if tier1.status != SecurityStatus.BLOCK:
+        return None
+    log.warning(f"[{tool_name}] blocked by security monitor: {command} (reason: {tier1.reason})")
+    await _record_approval(
+        ctx,
+        command=command,
+        cwd=cwd,
+        decision="block",
+        tier="tier1_block",
+        reason=tier1.reason,
+        activity=activity,
+    )
+    return {
+        "approved": False,
+        "decision": "block",
+        "tier": "tier1_block",
+        "reason": f"Blocked by security monitor: {tier1.reason}",
+    }
 
-    # 2. Explicit allow patterns take precedence and bypass Tier 2 LLM latency (#966)
+
+async def _approve_by_patterns(
+    ctx: "Context",
+    *,
+    command: str,
+    cwd: str | None,
+    activity: Activity,
+    shell_cwd: Path,
+    read_only_enabled: bool,
+    tool_name: str,
+) -> dict | None:
+    """Deterministic allow tiers: explicit patterns, then the read-only tier.
+
+    Explicit allow patterns take precedence and bypass Tier 2 LLM latency
+    (#966). The read-only tier runs before the security monitor's soft LLM
+    classifier: a provably read-only command whose paths stay inside the
+    workspace never reaches a model. It is gated by ``shell.read_only_enabled``
+    (kill switch) — the only tier that executes with no human and no model.
+    Returns an allow decision, or None when nothing matched and evaluation
+    continues to the next tier.
+    """
     if _command_matches_pattern(command, ctx.tools.preapproved_shell_patterns):
         log.info(f"[{tool_name}] pre-approved by scoped pattern: {command}")
         await _record_approval(
@@ -992,25 +1017,33 @@ async def check_shell_approval(
         )
         return {"approved": True, "decision": "allow", "tier": "persisted_pattern"}
 
-    # 3. Deterministic read-only tier (#1641 Phase 1): a provably read-only
-    # command whose paths stay inside the workspace never reaches a model.
-    #
-    # This deliberately runs BEFORE the security monitor. The monitor's Tier 2
-    # classifier is soft and stateless: `is_ambiguous_command` treats any `#` as
-    # ambiguous, so `grep '#1641' src/` would spend a model call and could come
-    # back ASK — costing a human prompt in exactly the category this tier
-    # exists to silence. Tier 1's hard BLOCK above still wins, and allow
-    # patterns are unchanged; only the soft classifier is bypassed.
-    #
-    # Gated by `shell.read_only_enabled` (kill switch): this is the only tier
-    # that executes with no human and no model, so a suspect classifier must be
-    # neutralizable by config rather than by reverting a deploy.
     if read_only_enabled and is_read_only_command(command, cwd=shell_cwd, workspace=ctx.config.workspace_path):
         log.info(f"[{tool_name}] auto-approved as read-only: {command}")
         await _record_approval(ctx, command=command, cwd=cwd, decision="allow", tier="read_only", activity=activity)
         return {"approved": True, "decision": "allow", "tier": "read_only"}
 
-    # 4. Security monitor evaluation (Tier 1 sensitive patterns + Tier 2 LLM classification)
+    return None
+
+
+async def _tier2_llm(
+    ctx: "Context",
+    *,
+    command: str,
+    cwd: str | None,
+    purpose: str,
+    activity: Activity,
+    message: str,
+    tool_name: str,
+    cwd_note: str,
+    cwd_action: dict,
+) -> dict | None:
+    """Security monitor evaluation (Tier 1 sensitive patterns + Tier 2 LLM).
+
+    Runs the full security monitor, which re-checks sensitive patterns and then
+    classifies ambiguous commands with an LLM. A BLOCK returns a block decision;
+    an ASK resolves to a venv redirect, an unattended denial, or a human prompt;
+    an ALLOW returns None so evaluation continues to the next tier.
+    """
     decision = await evaluate_command_llm(
         command,
         ctx=ctx,
@@ -1036,117 +1069,141 @@ async def check_shell_approval(
             "reason": f"Blocked by security monitor: {decision.reason}",
         }
 
-    if decision.status == SecurityStatus.ASK:
-        log.info(
-            f"[{tool_name}] security monitor requires explicit confirmation: {command} (reason: {decision.reason})"
-        )
-        venv_path = venv_executable_path(command, ctx.config.workspace_path)
-        if venv_path and _claim_shell_redirect(ctx, command=command, cwd=cwd, purpose=purpose):
-            log.info(f"[{tool_name}] redirecting virtualenv invocation to uv run: {command}")
-            await _record_approval(
-                ctx,
-                command=command,
-                cwd=cwd,
-                decision="redirect",
-                tier="venv_redirect",
-                reason=f"virtualenv binary: {venv_path}",
-                activity=activity,
-            )
-            return {
-                "approved": False,
-                "decision": "redirect",
-                "tier": "venv_redirect",
-                "redirected": True,
-                "feedback": _VENV_REDIRECT_FEEDBACK,
-            }
-        if ctx.is_unattended:
-            log.warning(f"[{tool_name}] denied on unattended turn (security monitor ASK decision): {command}")
-            await _record_approval(
-                ctx,
-                command=command,
-                cwd=cwd,
-                decision="deny",
-                tier="security_monitor_unattended",
-                reason=decision.reason,
-                activity=activity,
-            )
-            denial: dict = {
-                "approved": False,
-                "decision": "deny",
-                "tier": "security_monitor_unattended",
-                "reason": f"Security monitor requires explicit confirmation: {decision.reason}",
-            }
-            if venv_path:
-                denial["feedback"] = _VENV_REDIRECT_FEEDBACK
-            return denial
-        suggested_pattern = _suggest_pattern(command)
-        ask_message = f"Shell command (security review requested): `{command}`{cwd_note}"
-        if decision.reason:
-            ask_message += f"\nReason: {decision.reason}"
-        if venv_path:
-            ask_message += f"\nSuggestion: {_VENV_REDIRECT_FEEDBACK}"
+    if decision.status != SecurityStatus.ASK:
+        return None
+
+    log.info(f"[{tool_name}] security monitor requires explicit confirmation: {command} (reason: {decision.reason})")
+    venv_path = venv_executable_path(command, ctx.config.workspace_path)
+    if venv_path and _claim_shell_redirect(ctx, command=command, cwd=cwd, purpose=purpose):
+        log.info(f"[{tool_name}] redirecting virtualenv invocation to uv run: {command}")
         await _record_approval(
             ctx,
             command=command,
             cwd=cwd,
-            decision="prompt",
-            tier="security_monitor_ask",
-            reason=decision.reason,
+            decision="redirect",
+            tier="venv_redirect",
+            reason=f"virtualenv binary: {venv_path}",
             activity=activity,
         )
-        action_data = dict(cwd_action.get("action_data", {}))
-        action_data.update(
-            {
-                "tier": "security_monitor_ask",
-                "decline_reason": decision.reason,
-                "reason": decision.reason,
-            }
-        )
-        result = await _request_confirmation_timed(
+        return {
+            "approved": False,
+            "decision": "redirect",
+            "tier": "venv_redirect",
+            "redirected": True,
+            "feedback": _VENV_REDIRECT_FEEDBACK,
+        }
+    if ctx.is_unattended:
+        log.warning(f"[{tool_name}] denied on unattended turn (security monitor ASK decision): {command}")
+        await _record_approval(
             ctx,
-            tier="security_monitor_ask",
             command=command,
             cwd=cwd,
-            activity=activity,
-            tool_name=tool_name,
-            message=message or ask_message,
-            suggested_pattern=suggested_pattern,
-            decline_reason=decision.reason,
+            decision="deny",
+            tier="security_monitor_unattended",
             reason=decision.reason,
-            purpose=purpose,
-            feedback=_VENV_REDIRECT_FEEDBACK if venv_path else "",
-            action_data=action_data,
+            activity=activity,
         )
-        result.setdefault("tier", "security_monitor_ask")
-        if result.get("approved") and result.get("add_pattern"):
-            _save_allow_pattern(ctx.config, suggested_pattern)
-        return _finalize_denial(
-            ctx,
-            result,
-            command=command,
-            purpose=purpose,
-            fallback_feedback=_VENV_REDIRECT_FEEDBACK if venv_path else "",
-        )
+        denial: dict = {
+            "approved": False,
+            "decision": "deny",
+            "tier": "security_monitor_unattended",
+            "reason": f"Security monitor requires explicit confirmation: {decision.reason}",
+        }
+        if venv_path:
+            denial["feedback"] = _VENV_REDIRECT_FEEDBACK
+        return denial
+    suggested_pattern = _suggest_pattern(command)
+    ask_message = f"Shell command (security review requested): `{command}`{cwd_note}"
+    if decision.reason:
+        ask_message += f"\nReason: {decision.reason}"
+    if venv_path:
+        ask_message += f"\nSuggestion: {_VENV_REDIRECT_FEEDBACK}"
+    await _record_approval(
+        ctx,
+        command=command,
+        cwd=cwd,
+        decision="prompt",
+        tier="security_monitor_ask",
+        reason=decision.reason,
+        activity=activity,
+    )
+    action_data = dict(cwd_action.get("action_data", {}))
+    action_data.update(
+        {
+            "tier": "security_monitor_ask",
+            "decline_reason": decision.reason,
+            "reason": decision.reason,
+        }
+    )
+    result = await _request_confirmation_timed(
+        ctx,
+        tier="security_monitor_ask",
+        command=command,
+        cwd=cwd,
+        activity=activity,
+        tool_name=tool_name,
+        message=message or ask_message,
+        suggested_pattern=suggested_pattern,
+        decline_reason=decision.reason,
+        reason=decision.reason,
+        purpose=purpose,
+        feedback=_VENV_REDIRECT_FEEDBACK if venv_path else "",
+        action_data=action_data,
+    )
+    result.setdefault("tier", "security_monitor_ask")
+    if result.get("approved") and result.get("add_pattern"):
+        _save_allow_pattern(ctx.config, suggested_pattern)
+    return _finalize_denial(
+        ctx,
+        result,
+        command=command,
+        purpose=purpose,
+        fallback_feedback=_VENV_REDIRECT_FEEDBACK if venv_path else "",
+    )
 
-    # 5. Blanket tool pre-approval (e.g. allowed-tools: shell without scoped patterns)
+
+async def _blanket_preapproval(
+    ctx: "Context",
+    *,
+    command: str,
+    cwd: str | None,
+    activity: Activity,
+    tool_name: str,
+) -> dict | None:
+    """Blanket tool pre-approval (e.g. allowed-tools: shell without scoped patterns).
+
+    Returns an allow decision when the tool is pre-approved, else None.
+    """
     if "shell" in ctx.tools.preapproved or tool_name in ctx.tools.preapproved:
         log.info(f"[{tool_name}] pre-approved by command: {command}")
         await _record_approval(
             ctx, command=command, cwd=cwd, decision="allow", tier="blanket_preapproval", activity=activity
         )
         return {"approved": True, "decision": "allow", "tier": "blanket_preapproval"}
+    return None
 
-    # 6. Direction (#1641 Phase 3): a command that starts a new activity asks
-    # once, with the direction stated. Drift is priced at one prompt, never
-    # blocked; once the operator answers, the activity is established.
-    #
-    # Unattended turns have nobody to ask, but they must NOT hard-deny here:
-    # scheduled work legitimately starts fresh activity every run (a new
-    # newsletter, a new ingest target), and this tier's whole premise is that
-    # the command is plausible-but-unfamiliar, not risky. A deny would be
-    # strictly worse than the judge decline it replaced — that at least fed a
-    # redirect back to the agent. So on unattended turns direction abstains and
-    # the command proceeds to the judge, which keeps the last word on risk.
+
+async def _direction_decision(
+    ctx: "Context",
+    *,
+    command: str,
+    cwd: str | None,
+    purpose: str,
+    activity: Activity,
+    message: str,
+    tool_name: str,
+    cwd_note: str,
+    cwd_action: dict,
+) -> dict | None:
+    """Direction (#1641 Phase 3): a command that starts a new activity asks once.
+
+    A command outside the conversation's established activity prompts with the
+    direction stated; drift is priced at one prompt, never blocked. Unattended
+    turns have nobody to ask, so direction abstains (recording a defer) and the
+    command proceeds to the judge, which keeps the last word on risk. Returns the
+    prompt result when it asked, or None to continue (established activity, or an
+    unattended turn that deferred).
+    """
     if not activity.established and not ctx.is_unattended:
         reason = activity.reason()
         suggested_pattern = _suggest_pattern(command)
@@ -1204,141 +1261,152 @@ async def check_shell_approval(
             reason=activity.reason(),
             activity=activity,
         )
+    return None
+
+
+async def _aux_llm_attempt(
+    ctx: "Context",
+    *,
+    command: str,
+    cwd: str | None,
+    purpose: str,
+    activity: Activity,
+    tool_name: str,
+) -> _AuxOutcome:
+    """The aux-LLM auto-approval judge (#1641 Phase 2).
+
+    Gated by ``shell.aux_approval_enabled``. A command already in the session's
+    aux-LLM memory is allowed without a model call; otherwise the judge decides.
+    A decline needs a named, concrete risk — a judge that merely prefers a native
+    tool is advisory and the command runs. Returns an ``_AuxOutcome``: a final
+    decision (aux allow) to return, or the decline advice for the fall-through
+    confirmation. A judge error falls through with a synthesized reason.
+    """
+    if not ctx.config.shell.aux_approval_enabled:
+        return _AuxOutcome()
+
+    if _command_matches_pattern(command, ctx.tools.llm_approved_shell_patterns):
+        log.info(f"[{tool_name}] auto-approved by session aux-LLM memory: {command}")
+        await _record_approval(ctx, command=command, cwd=cwd, decision="allow", tier="aux_memory", activity=activity)
+        return _AuxOutcome(decision={"approved": True, "decision": "allow", "tier": "aux_memory"})
 
     decline_reason = ""
-    decline_risk = ""
-    decline_feedback = ""
-    if ctx.config.shell.aux_approval_enabled:
-        if _command_matches_pattern(command, ctx.tools.llm_approved_shell_patterns):
-            log.info(f"[{tool_name}] auto-approved by session aux-LLM memory: {command}")
-            await _record_approval(
-                ctx, command=command, cwd=cwd, decision="allow", tier="aux_memory", activity=activity
-            )
-            return {"approved": True, "decision": "allow", "tier": "aux_memory"}
+    try:
+        had_guidance = bool(resolve_scope_rule_guidance(ctx, command=command, activity=activity))
+        prompt = build_aux_approval_prompt(ctx, command, cwd=cwd, purpose=purpose, activity=activity)
+        messages = [{"role": "user", "content": prompt}]
+        response = await ctx.aux_approval_llm()(messages)
+        raw_text = response.get("content", "").strip()
 
-        try:
-            had_guidance = bool(resolve_scope_rule_guidance(ctx, command=command, activity=activity))
-            prompt = build_aux_approval_prompt(ctx, command, cwd=cwd, purpose=purpose, activity=activity)
-            messages = [{"role": "user", "content": prompt}]
-            response = await ctx.aux_approval_llm()(messages)
-            raw_text = response.get("content", "").strip()
+        if "```" in raw_text:
+            raw_text = re.sub(r"^```(?:json)?\n?", "", raw_text, flags=re.MULTILINE)
+            raw_text = re.sub(r"```$", "", raw_text, flags=re.MULTILINE).strip()
 
-            import re as re_mod
+        data = json.loads(raw_text)
 
-            if "```" in raw_text:
-                raw_text = re_mod.sub(r"^```(?:json)?\n?", "", raw_text, flags=re_mod.MULTILINE)
-                raw_text = re_mod.sub(r"```$", "", raw_text, flags=re_mod.MULTILINE).strip()
+        # A decline needs a named, concrete risk (#1641 Phase 2). A judge that
+        # merely prefers a native tool returns auto_approve false with no risk
+        # category; that is advisory, and the command runs.
+        raw_category = str(data.get("risk_category") or "").strip().lower()
+        risk_category = raw_category if raw_category in AUX_RISK_CATEGORIES else ""
+        advisory = str(data.get("feedback") or "").strip()
 
-            import json as json_mod
-
-            data = json_mod.loads(raw_text)
-
-            # A decline needs a named, concrete risk (#1641 Phase 2). A judge
-            # that merely prefers a native tool returns auto_approve false with
-            # no risk category; that is advisory, and the command runs.
-            raw_category = str(data.get("risk_category") or "").strip().lower()
-            risk_category = raw_category if raw_category in AUX_RISK_CATEGORIES else ""
-            advisory = str(data.get("feedback") or "").strip()
-
-            gap = data.get("tool_gap")
-            if isinstance(gap, dict) and str(gap.get("proposed_tool") or "").strip():
-                _record_tool_gap(
-                    ctx,
-                    command=command,
-                    purpose=purpose,
-                    proposed_tool=str(gap.get("proposed_tool")).strip(),
-                    rationale=str(gap.get("rationale") or "").strip(),
-                    trigger="shell_tool_review",
-                )
-
-            if not risk_category:
-                log.info(
-                    f"[{tool_name}] auto-approved by aux LLM (risk: {data.get('risk')}): {command} - {data.get('reason')}"
-                )
-                suggested_pattern = _suggest_aux_approval_pattern(command, has_guidance=had_guidance)
-                ctx.tools.llm_approved_shell_patterns.append(suggested_pattern)
-
-                msg_content = f"Command: {command}\nRisk: {data.get('risk')}\nReason: {data.get('reason')}"
-                if _single_line(purpose):
-                    msg_content += f"\nPurpose: {_single_line(purpose)}"
-                if advisory:
-                    msg_content += f"\nAdvisory: {advisory}"
-                if not ctx.skip_archive:
-                    try:
-                        from decafclaw.archive import append_message
-
-                        append_message(
-                            ctx.config,
-                            ctx.conv_id,
-                            {"role": "shell_approval", "tool": "shell auto-approval: ALLOWED", "content": msg_content},
-                        )
-                    except Exception as e:
-                        log.error(f"Archive write failed for shell_approval: {e}")
-                await ctx.publish(
-                    "shell_approval",
-                    command=command,
-                    risk=data.get("risk", ""),
-                    reason=data.get("reason", ""),
-                    approved=True,
-                )
-                await _record_approval(
-                    ctx, command=command, cwd=cwd, decision="allow", tier="aux_allow", activity=activity
-                )
-
-                allowed: dict = {"approved": True, "decision": "allow", "tier": "aux_allow"}
-                if advisory:
-                    allowed["advisory"] = advisory
-                return allowed
-
-            log.info(
-                f"[{tool_name}] aux LLM declined auto-approval ({risk_category}): {command} - {data.get('reason')}"
-            )
-
-            decline_reason = str(data.get("reason") or "").strip()
-            decline_risk = str(data.get("risk") or "").strip()
-            decline_feedback = advisory
-            await _record_approval(
+        gap = data.get("tool_gap")
+        if isinstance(gap, dict) and str(gap.get("proposed_tool") or "").strip():
+            _record_tool_gap(
                 ctx,
                 command=command,
-                cwd=cwd,
-                decision="decline",
-                tier="aux_decline",
-                reason=decline_reason or risk_category,
-                activity=activity,
+                purpose=purpose,
+                proposed_tool=str(gap.get("proposed_tool")).strip(),
+                rationale=str(gap.get("rationale") or "").strip(),
+                trigger="shell_tool_review",
             )
 
-            msg_content = f"Command: {command}\nRisk: {data.get('risk')}\nReason: {data.get('reason')}"
-            if _single_line(purpose):
-                msg_content += f"\nPurpose: {_single_line(purpose)}"
-            if risk_category:
-                msg_content += f"\nRisk category: {risk_category}"
-            if not ctx.skip_archive:
-                try:
-                    from decafclaw.archive import append_message
+        if not risk_category:
+            log.info(
+                f"[{tool_name}] auto-approved by aux LLM (risk: {data.get('risk')}): {command} - {data.get('reason')}"
+            )
+            suggested_pattern = _suggest_aux_approval_pattern(command, has_guidance=had_guidance)
+            ctx.tools.llm_approved_shell_patterns.append(suggested_pattern)
 
-                    append_message(
-                        ctx.config,
-                        ctx.conv_id,
-                        {"role": "shell_approval", "tool": "shell auto-approval: DECLINED", "content": msg_content},
-                    )
-                except Exception as e:
-                    log.error(f"Archive write failed for shell_approval: {e}")
-            await ctx.publish(
-                "shell_approval",
+            extra_lines = (f"Advisory: {advisory}",) if advisory else ()
+            await record_shell_approval(
+                ctx,
                 command=command,
                 risk=data.get("risk", ""),
                 reason=data.get("reason", ""),
-                approved=False,
+                approved=True,
+                purpose=purpose,
+                tool_label="shell auto-approval: ALLOWED",
+                extra_lines=extra_lines,
             )
-        except Exception as e:
-            log.warning(f"[{tool_name}] aux LLM approval failed, falling through: {e}")
-            if not decline_reason:
-                decline_reason = f"Auto-approval judge error ({e}); confirmation requested"
+            await _record_approval(ctx, command=command, cwd=cwd, decision="allow", tier="aux_allow", activity=activity)
 
-    # Self-correction before interruption (#1626): a judge decline carrying
-    # actionable advice returns a redirect instead of prompting a human. One
-    # redirect per (command, purpose) fingerprint per turn — a repeat, or a
-    # fourth unrelated redirect, falls through and the human decides.
+            allowed: dict = {"approved": True, "decision": "allow", "tier": "aux_allow"}
+            if advisory:
+                allowed["advisory"] = advisory
+            return _AuxOutcome(decision=allowed)
+
+        log.info(f"[{tool_name}] aux LLM declined auto-approval ({risk_category}): {command} - {data.get('reason')}")
+
+        decline_reason = str(data.get("reason") or "").strip()
+        decline_risk = str(data.get("risk") or "").strip()
+        await _record_approval(
+            ctx,
+            command=command,
+            cwd=cwd,
+            decision="decline",
+            tier="aux_decline",
+            reason=decline_reason or risk_category,
+            activity=activity,
+        )
+
+        extra_lines = (f"Risk category: {risk_category}",) if risk_category else ()
+        await record_shell_approval(
+            ctx,
+            command=command,
+            risk=data.get("risk", ""),
+            reason=data.get("reason", ""),
+            approved=False,
+            purpose=purpose,
+            tool_label="shell auto-approval: DECLINED",
+            extra_lines=extra_lines,
+        )
+        return _AuxOutcome(
+            decline_reason=decline_reason,
+            decline_risk=decline_risk,
+            decline_feedback=advisory,
+        )
+    except Exception as e:
+        log.warning(f"[{tool_name}] aux LLM approval failed, falling through: {e}")
+        if not decline_reason:
+            decline_reason = f"Auto-approval judge error ({e}); confirmation requested"
+        return _AuxOutcome(decline_reason=decline_reason)
+
+
+async def _final_confirmation(
+    ctx: "Context",
+    *,
+    command: str,
+    cwd: str | None,
+    purpose: str,
+    activity: Activity,
+    message: str,
+    tool_name: str,
+    cwd_note: str,
+    cwd_action: dict,
+    decline_reason: str,
+    decline_risk: str,
+    decline_feedback: str,
+) -> dict:
+    """Last-resort confirmation after every auto-approval tier has passed.
+
+    A judge decline carrying actionable advice returns a redirect instead of
+    prompting (one per command/purpose fingerprint per turn, #1626). Unattended
+    turns deny rather than block on a prompt. Otherwise the human is asked, with
+    the judge's risk/reason/feedback surfaced; a denial keeps the human's
+    feedback, falling back to the judge's advice.
+    """
     if decline_feedback and _claim_shell_redirect(ctx, command=command, cwd=cwd, purpose=purpose):
         log.info(f"[{tool_name}] redirecting agent after aux-judge decline: {command}")
         await _record_approval(
@@ -1414,6 +1482,155 @@ async def check_shell_approval(
     # A human's denial feedback wins; otherwise pass along the judge's
     # safer-alternative advice so the agent can self-correct.
     return _finalize_denial(ctx, result, command=command, purpose=purpose, fallback_feedback=decline_feedback)
+
+
+async def check_shell_approval(
+    ctx: "Context",
+    command: str,
+    tool_name: str = "shell",
+    message: str = "",
+    cwd: str | None = None,
+    purpose: str = "",
+) -> dict:
+    """Check whether a shell command is approved (shared by shell + background tools).
+
+    ``cwd`` is the directory the command will run in, when known. It does not
+    change the workspace boundary the security monitor enforces; it is shown to
+    the auto-approval judge and the human so the same command text in a
+    different directory is evaluated in context.
+
+    ``purpose`` is the agent's stated intent (#1559). It is untrusted metadata:
+    Tier 1 blocks ignore it, the Tier 2 classifier and the aux auto-approval
+    judge use it to check command/purpose congruence, and the confirmation card
+    shows it to the human. A denial may carry ``feedback`` — the aux judge's
+    safer-alternative advice or the human reviewer's — which the tool result
+    surfaces back to the agent.
+
+    Optional return ``{"approved": False, "redirected": True, "feedback": ...}``
+    means the aux judge declined with actionable advice and nobody was
+    prompted: the caller must return the redirect text, not execute the
+    command. Everything else is ``{"approved": True}`` or the user's
+    confirmation result.
+    """
+    # Show the working directory only when it differs from the workspace root:
+    # the same command text means something different in a subproject. It rides
+    # in the message for transports that show it, and in action_data so the web
+    # and Mattermost confirm cards can render it next to the command.
+    cwd_note = ""
+    cwd_action: dict = {}
+    if cwd:
+        try:
+            differs = Path(cwd).resolve() != ctx.config.workspace_path.resolve()
+        except OSError:
+            differs = True
+        if differs:
+            cwd_note = f"\nWorking directory: `{cwd}`"
+            cwd_action = {"action_data": {"cwd": cwd}}
+
+    # Direction is derived once for every decision below so audit events carry
+    # it and the judge sees the same activity the read-only/ask tiers did.
+    activity = derive_activity(ctx, command, cwd)
+    if getattr(ctx.config.shell, "direction_shadow_mode", False):
+        # Shadow mode (#1661): observe what direction would do, change nothing.
+        # `defer` is the unattended case (no human can answer); `pass` means the
+        # command is in an established activity and would proceed to the judge.
+        if activity.established:
+            would_decide = "pass"
+        elif ctx.is_unattended:
+            would_decide = "defer"
+        else:
+            would_decide = "prompt"
+        await _publish_approval_event(
+            ctx,
+            "direction_shadow",
+            command=_single_line(command),
+            cwd=_single_line(cwd or ""),
+            would_decide=would_decide,
+            tier="activity_new" if not activity.established else "aux_judge",
+            **_activity_fields(activity),
+        )
+    try:
+        shell_cwd = _resolve_shell_cwd(ctx, cwd) if cwd else ctx.config.workspace_path.resolve()
+    except ValueError:
+        shell_cwd = ctx.config.workspace_path.resolve()
+    # Kill switch for the silent read-only tier. Defaults to enabled when the
+    # key is absent or unreadable, but an explicit False always wins — an
+    # operator turning this off must never be overridden by a config typo.
+    read_only_enabled = getattr(ctx.config.shell, "read_only_enabled", True) is not False
+
+    # 1. Tier 1 fast path: block catastrophically dangerous commands before any
+    # model call, so they never spend LLM latency.
+    if decision := await _approve_by_security_monitor(
+        ctx, command=command, cwd=cwd, activity=activity, tool_name=tool_name
+    ):
+        return decision
+
+    # 2-3. Deterministic allow tiers: explicit patterns, then the read-only tier.
+    if decision := await _approve_by_patterns(
+        ctx,
+        command=command,
+        cwd=cwd,
+        activity=activity,
+        shell_cwd=shell_cwd,
+        read_only_enabled=read_only_enabled,
+        tool_name=tool_name,
+    ):
+        return decision
+
+    # 4. Security monitor evaluation (sensitive patterns + LLM classification).
+    if decision := await _tier2_llm(
+        ctx,
+        command=command,
+        cwd=cwd,
+        purpose=purpose,
+        activity=activity,
+        message=message,
+        tool_name=tool_name,
+        cwd_note=cwd_note,
+        cwd_action=cwd_action,
+    ):
+        return decision
+
+    # 5. Blanket tool pre-approval (e.g. allowed-tools: shell without scoped patterns).
+    if decision := await _blanket_preapproval(ctx, command=command, cwd=cwd, activity=activity, tool_name=tool_name):
+        return decision
+
+    # 6. Direction (#1641 Phase 3): a command that starts a new activity asks once.
+    if decision := await _direction_decision(
+        ctx,
+        command=command,
+        cwd=cwd,
+        purpose=purpose,
+        activity=activity,
+        message=message,
+        tool_name=tool_name,
+        cwd_note=cwd_note,
+        cwd_action=cwd_action,
+    ):
+        return decision
+
+    # 7. Aux-LLM auto-approval judge (#1641 Phase 2).
+    outcome = await _aux_llm_attempt(
+        ctx, command=command, cwd=cwd, purpose=purpose, activity=activity, tool_name=tool_name
+    )
+    if outcome.decision is not None:
+        return outcome.decision
+
+    # 8. Last-resort confirmation (redirect / unattended denial / human prompt).
+    return await _final_confirmation(
+        ctx,
+        command=command,
+        cwd=cwd,
+        purpose=purpose,
+        activity=activity,
+        message=message,
+        tool_name=tool_name,
+        cwd_note=cwd_note,
+        cwd_action=cwd_action,
+        decline_reason=outcome.decline_reason,
+        decline_risk=outcome.decline_risk,
+        decline_feedback=outcome.decline_feedback,
+    )
 
 
 def _resolve_shell_cwd(ctx: "Context", cwd: str | None) -> Path:
@@ -1695,8 +1912,473 @@ def _native_read_redirect(ctx: "Context", command: str, cwd: str | None) -> Tool
     return ToolResult(text=prefix + text)
 
 
+# --- Read-only shell gate (#87) -------------------------------------------
+#
+# A read-only child keeps `shell`, because `gh`, `git`, and `grep` live there and
+# the tool's single `writes: True` flag cannot express "read-only use". The flag
+# is coarse by necessity, so the gate below decides per command.
+#
+# Design stance: deny by default. A command that is not recognised as a known
+# read-only form is refused, so a new tool or an unusual flag combination fails
+# closed rather than slipping through. The cost is over-blocking a legitimate
+# read; a read-only child can still fall back to workspace_read/workspace_search.
+
+# Whole commands that only ever inspect. Matched on the first word.
+_READ_ONLY_VERBS = frozenset(
+    {
+        "cat",
+        "head",
+        "tail",
+        "wc",
+        "ls",
+        "find",
+        "grep",
+        "egrep",
+        "fgrep",
+        "rg",
+        "ag",
+        "which",
+        "whoami",
+        "pwd",
+        "date",
+        "basename",
+        "dirname",
+        "realpath",
+        "stat",
+        "file",
+        "du",
+        "df",
+        "sort",
+        "uniq",
+        "cut",
+        "tr",
+        "jq",
+        "diff",
+        "comm",
+        "join",
+        "column",
+        "tree",
+        "less",
+        "more",
+        "md5sum",
+        "sha1sum",
+        "sha256sum",
+        "readlink",
+        "nl",
+        "awk",
+        "sed",
+    }
+)
+
+# `sed`/`awk` are only read-only without an in-place / write form.
+_READ_ONLY_SED_FORBIDDEN = ("-i", "--in-place")
+_READ_ONLY_AWK_FORBIDDEN = ("-i", "--in-place")
+
+# git subcommands that only inspect history/state.
+_READ_ONLY_GIT = frozenset(
+    {
+        "log",
+        "show",
+        "status",
+        "diff",
+        "blame",
+        "grep",
+        "ls-files",
+        "ls-tree",
+        "rev-parse",
+        "rev-list",
+        "cat-file",
+        "describe",
+        "shortlog",
+        "show-ref",
+        "branch",
+        "tag",
+        "remote",
+        "config",
+        "whatchanged",
+        "for-each-ref",
+        "merge-base",
+        "name-rev",
+        "symbolic-ref",
+        "count-objects",
+        "fsck",
+    }
+)
+# git subcommands that write, even though some spellings look like reads.
+_GIT_WRITES = frozenset(
+    {
+        "commit",
+        "push",
+        "pull",
+        "fetch",
+        "merge",
+        "rebase",
+        "reset",
+        "checkout",
+        "switch",
+        "restore",
+        "clean",
+        "add",
+        "rm",
+        "mv",
+        "apply",
+        "am",
+        "cherry-pick",
+        "revert",
+        "stash",
+        "tag",
+        "gc",
+        "prune",
+        "update-ref",
+        "filter-branch",
+        "init",
+        "clone",
+        "worktree",
+        "submodule",
+        "notes",
+        "bisect",
+        "replace",
+    }
+)
+# `git branch`, `git tag`, `git remote`, `git config` are reads only in their
+# listing forms; any argument that adds/removes/deletes is a write.
+_GIT_WRITE_FLAGS = frozenset(
+    {
+        "-d",
+        "-D",
+        "--delete",
+        "-m",
+        "-M",
+        "--move",
+        "-c",
+        "-C",
+        "--copy",
+        "-f",
+        "--force",
+        "-u",
+        "--unset",
+        "--add",
+        "--replace-all",
+        "--edit",
+        "-e",
+        "--rename",
+        "--set-upstream-to",
+        "--set",
+        "--global",
+        "--system",
+        "--local",
+        "-a",
+        "--append",
+        "--create",
+        "--annotate",
+        "--sign",
+    }
+)
+
+# gh subcommands that write. `gh api` is handled separately by method.
+_GH_WRITES = frozenset(
+    {
+        "close",
+        "reopen",
+        "edit",
+        "create",
+        "delete",
+        "merge",
+        "comment",
+        "review",
+        "lock",
+        "unlock",
+        "transfer",
+        "pin",
+        "unpin",
+        "approve",
+        "ready",
+        "draft",
+        "rerun",
+        "cancel",
+        "upload",
+        "release",
+        "set",
+        "add",
+        "remove",
+        "sync",
+        "fork",
+        "clone",
+        "rename",
+        "archive",
+        "unarchive",
+        "restore",
+        "watch",
+        "unwatch",
+        "subscribe",
+        "unsubscribe",
+        "disable",
+        "enable",
+        "download",
+    }
+)
+# `gh <group> <verb>` pairs where the verb is the third word.
+_GH_WRITE_PAIRS = {
+    ("pr", "merge"),
+    ("pr", "create"),
+    ("pr", "edit"),
+    ("pr", "close"),
+    ("pr", "reopen"),
+    ("pr", "review"),
+    ("pr", "comment"),
+    ("pr", "ready"),
+    ("pr", "lock"),
+    ("pr", "unlock"),
+    ("pr", "checkout"),
+    ("pr", "update-branch"),
+    ("issue", "create"),
+    ("issue", "edit"),
+    ("issue", "close"),
+    ("issue", "reopen"),
+    ("issue", "comment"),
+    ("issue", "delete"),
+    ("issue", "transfer"),
+    ("issue", "lock"),
+    ("issue", "unlock"),
+    ("issue", "pin"),
+    ("issue", "unpin"),
+    ("label", "create"),
+    ("label", "edit"),
+    ("label", "delete"),
+    ("label", "clone"),
+    ("project", "create"),
+    ("project", "edit"),
+    ("project", "delete"),
+    ("project", "item-add"),
+    ("project", "item-edit"),
+    ("project", "item-archive"),
+    ("project", "field-create"),
+    ("project", "field-delete"),
+    ("run", "rerun"),
+    ("run", "cancel"),
+    ("run", "delete"),
+    ("repo", "create"),
+    ("repo", "delete"),
+    ("repo", "edit"),
+    ("repo", "fork"),
+    ("release", "create"),
+    ("release", "edit"),
+    ("release", "delete"),
+    ("release", "upload"),
+    ("gist", "create"),
+    ("gist", "edit"),
+    ("gist", "delete"),
+    ("secret", "set"),
+    ("secret", "remove"),
+    ("variable", "set"),
+    ("variable", "remove"),
+    ("workflow", "enable"),
+    ("workflow", "disable"),
+    ("auth", "login"),
+    ("auth", "logout"),
+    ("auth", "switch"),
+    ("cache", "delete"),
+    ("extension", "install"),
+    ("extension", "remove"),
+}
+
+# Separators that introduce another command in the same string. A read-only
+# child may pipe between read-only verbs; anything that sequences commands is
+# refused, because the second half is not inspected deeply enough to trust.
+_SEQUENCING_SEPARATORS = (";", "&&", "||", "&", "\n", "`", "$(", ">", "<")
+
+# A redirection into a file is a write. `>&` / `2>` also. `<<` heredoc feeds a
+# command but does not itself modify the filesystem, yet a heredoc usually
+# accompanies a write, so it is refused as well.
+_WRITE_REDIRECT_RE = re.compile(r"(?:^|[^0-9])>{1,2}|>>|<{2}|\btee\b")
+
+
+def _read_only_denial(command: str) -> str | None:
+    """Return a denial reason when ``command`` may mutate; None when it is a read.
+
+    Deny-by-default: only explicitly recognised read-only shapes pass. Anything
+    that sequences commands, redirects to a file, or names an unknown verb is
+    refused, so an unrecognised command fails closed.
+    """
+    text = (command or "").strip()
+    if not text:
+        return "read-only mode: empty command"
+
+    # A pipe is allowed only when every segment is itself read-only.
+    if "|" in text and not any(sep in text for sep in _SEQUENCING_SEPARATORS):
+        segments = [part.strip() for part in text.split("|")]
+        for segment in segments:
+            reason = _read_only_segment_denial(segment)
+            if reason:
+                return reason
+        return None
+
+    if any(sep in text for sep in _SEQUENCING_SEPARATORS):
+        return (
+            "read-only mode: command chaining, redirection, and substitution are "
+            "not permitted; run a single read-only command"
+        )
+
+    return _read_only_segment_denial(text)
+
+
+def _read_only_segment_denial(segment: str) -> str | None:
+    """Decide whether one command segment (no pipes, no sequencing) is a read."""
+    segment = segment.strip()
+    if not segment:
+        return "read-only mode: empty command segment"
+    if _WRITE_REDIRECT_RE.search(segment):
+        return "read-only mode: output redirection is not permitted"
+
+    try:
+        words = shlex.split(segment)
+    except ValueError:
+        return "read-only mode: command could not be parsed safely"
+    if not words:
+        return "read-only mode: empty command segment"
+
+    # Strip a leading `sudo`/`env VAR=x` style prefix; both are refused unless
+    # the underlying verb is read-only, and `sudo` itself is never read-only.
+    while words and words[0] in ("sudo", "doas", "nice", "time"):
+        words = words[1:]
+        if not words:
+            return "read-only mode: privilege or timing wrapper with no command"
+    while words and re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*=.*", words[0]):
+        words = words[1:]
+        if not words:
+            return "read-only mode: environment assignment with no command"
+
+    verb = os.path.basename(words[0])
+    args = words[1:]
+
+    if verb == "git":
+        return _read_only_git_denial(args)
+    if verb == "gh":
+        return _read_only_gh_denial(args)
+    if verb == "sed":
+        if any(flag in args for flag in _READ_ONLY_SED_FORBIDDEN):
+            return "read-only mode: `sed -i` modifies files"
+        return None
+    if verb == "awk":
+        if any(flag in args for flag in _READ_ONLY_AWK_FORBIDDEN):
+            return "read-only mode: `awk -i` modifies files"
+        return None
+    if verb in _READ_ONLY_VERBS:
+        return None
+
+    return f"read-only mode: `{verb}` is not recognised as read-only; use a read-only verb or a read-only tool instead"
+
+
+def _read_only_git_denial(args: list[str]) -> str | None:
+    if not args:
+        return "read-only mode: bare `git` is ambiguous"
+    # Skip global options like `-C <dir>` / `--no-pager`.
+    idx = 0
+    while idx < len(args) and args[idx].startswith("-"):
+        if args[idx] in ("-C", "-c"):
+            idx += 2
+        else:
+            idx += 1
+    if idx >= len(args):
+        return "read-only mode: `git` with only global options"
+    sub = args[idx]
+    if sub in _GIT_WRITES:
+        if sub in ("branch", "tag", "remote", "config"):
+            pass  # handled below, but they are in both sets; decide by flags
+        else:
+            return f"read-only mode: `git {sub}` modifies the repository"
+    if sub not in _READ_ONLY_GIT:
+        return f"read-only mode: `git {sub}` is not recognised as read-only"
+    rest = args[idx + 1 :]
+    if sub in ("branch", "tag", "remote", "config"):
+        for token in rest:
+            if token in _GIT_WRITE_FLAGS:
+                return f"read-only mode: `git {sub} {token}` modifies state"
+    return None
+
+
+def _read_only_gh_denial(args: list[str]) -> str | None:
+    if not args:
+        return "read-only mode: bare `gh` is ambiguous"
+    group = args[0]
+    if group.startswith("-"):
+        return "read-only mode: `gh` with only flags"
+
+    if group == "api":
+        # `gh api` defaults to GET. It is a read unless a method or request
+        # body is named, so the absence of a write indicator is what makes it
+        # safe — the default is not a guess about intent.
+        rest = args[1:]
+        for index, token in enumerate(rest):
+            if token in ("-X", "--method"):
+                if index + 1 >= len(rest):
+                    return "read-only mode: `gh api` with a dangling method flag"
+                method = rest[index + 1].upper()
+                if method and method != "GET":
+                    return "read-only mode: `gh api` non-GET method may write"
+                continue
+            if token.startswith("--method="):
+                method = token.split("=", 1)[1].upper()
+                if method and method != "GET":
+                    return "read-only mode: `gh api` non-GET method may write"
+                continue
+            if token.startswith("-X") and len(token) > 2:
+                method = token[2:].lstrip("=").upper()
+                if method and method != "GET":
+                    return "read-only mode: `gh api` non-GET method may write"
+                continue
+            if token in ("-f", "--field", "-F", "--raw-field", "--input", "--raw-field=", "--field="):
+                return "read-only mode: `gh api` with a request body may write"
+        return None
+    if group == "search" or group == "browse":
+        return None
+    if group == "auth" and len(args) > 1 and args[1] == "status":
+        return None
+    if group == "config" and len(args) > 1 and args[1] in ("get", "list"):
+        return None
+    if group == "status":
+        return None
+    if len(args) > 1 and (group, args[1]) in _GH_WRITE_PAIRS:
+        return f"read-only mode: `gh {group} {args[1]}` modifies GitHub state"
+    if group in _GH_WRITES:
+        return f"read-only mode: `gh {group}` may modify GitHub state"
+
+    # `gh pr view`, `gh issue view`, `gh run list`, etc.
+    if len(args) > 1 and args[1] in ("view", "list", "diff", "checks", "status", "get"):
+        return None
+    if len(args) > 1 and args[1] in (
+        "merge",
+        "create",
+        "edit",
+        "close",
+        "reopen",
+        "comment",
+        "delete",
+        "review",
+        "ready",
+        "draft",
+        "rerun",
+        "cancel",
+        "upload",
+        "set",
+        "add",
+        "remove",
+    ):
+        return f"read-only mode: `gh {group} {args[1]}` modifies GitHub state"
+    if len(args) == 1:
+        # A bare group such as `gh pr` prints help; harmless, treat as read.
+        return None
+    return f"read-only mode: `gh {group} {args[1]}` is not recognised as read-only"
+
+
 async def tool_shell(ctx: "Context", command: str, cwd: str | None = None, purpose: str = "") -> ToolResult:
     """Run a shell command after user confirmation, optionally inside a workspace subdirectory."""
+    if getattr(ctx.tools, "read_only", False):
+        denial = _read_only_denial(command)
+        if denial:
+            log.info(f"[tool:shell] denied by read-only gate: {command} ({denial})")
+            return ToolResult(text=f"[error: {denial}]")
+
     if rewritten := _rewrite_cd_chain(command, cwd):
         command, cwd = rewritten
         log.info(f"[tool:shell] rewrote cd chain to cwd={cwd}: {command}")

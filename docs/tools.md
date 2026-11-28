@@ -2,6 +2,8 @@
 
 All built-in tools the agent can call, grouped by module. Skills and MCP servers provide additional tools on demand.
 
+Each module exports its tool functions (`*_TOOLS` dict) and schema definitions (`*_TOOL_DEFINITIONS` list). The registry in `tools/__init__.py` derives both the dispatch table and the definition list from one per-module source (`_TOOL_SOURCES`), so registering a module is a single entry and the two collections cannot silently diverge — tests assert every registered tool has a definition and vice versa. The one documented exception is the dispatch-only `delegate_tasks` alias (registered but definition-less after #1003 consolidated it into `delegate_task`; see [Sub-Agent Delegation](delegation.md)).
+
 Tools marked **critical** (✓) are always sent to the LLM — these are the minimum set needed for common tasks. Other tools are `normal` priority (filled in as budget allows) or `low` (fetched on demand via `tool_search`). See [Tool Priority System](tool-priority.md) and [Tool Search](tool-search.md).
 
 Tools can return rich visual presentations in the web UI via DecafClaw's widget framework (`dc-widget-host`). See [Widgets](widgets.md) and [Tool Widget Opportunities](tool-widget-opportunities.md) for the survey and integration patterns.
@@ -142,7 +144,7 @@ revalidation).
 
 | Tool | Always | What it does |
 |------|:------:|--------------|
-| `update_system_prompt` | | Rewrite `USER.md` (user context) or `CUSTOM.md` (custom standing instructions) in `data/{agent_id}/` (requires confirmation). `SOUL.md` is guarded and rejected; any other name is rejected as an invalid section |
+| `update_system_prompt` | | Rewrite `USER.md` (user context) or `CUSTOM.md` (custom standing instructions) in `data/{agent_id}/` (requires confirmation). Any other name is rejected as an invalid section |
 
 Updated text is picked up by `load_system_prompt` on the next server restart
 or skill refresh — system prompt assembly is not per-turn
@@ -357,6 +359,8 @@ Background process management (`shell_background_start/status/stop/list`) lives 
    - Tier 1 sensitive command checks (`npm/pip/cargo install`, `git push`, sensitive filesystem modifications) and Tier 2 LLM classification require human confirmation (`SecurityStatus.ASK`), or are denied outright on unattended turns.
    - Any malicious construct classified as `SecurityStatus.BLOCK` by Tier 2 is blocked.
    - Path tokens are classified with command context (#1690): the program/pattern argument of `sed`, `awk`, `grep`/`egrep`/`fgrep`, and `perl -e` is data even when it starts with `/` (for example `sed -n '/Failed Tests/p'`). Later positional arguments remain file paths, so `sed -n '/x/p' /etc/shadow` still asks.
+   - Bare positional arguments of configured commands are opaque keys, not paths (#2038). `shell.opaque_arg_commands` lists command prefixes whose positionals address a store (`tv resource json get /measurements`); those tokens skip the containment check. Option values are never exempt, so `--file ~/.ssh/id_rsa` beside an opaque key still asks. See [Configuration — `shell`](config.md#shell).
+   - A variable-led path (`$HOME/.ssh/id_rsa`, `${CACHE}/x`) cannot be resolved at scan time, so it asks rather than passing silently (#2038). The rule requires a path separator, which keeps data arguments such as `$n`, `$!` and curl's `%{http_code}` out of it. Two cases are knowingly left to the later tiers: a variable holding an absolute path with no separator (`X=/etc/passwd; cat $X`) and a bare `cat $X` whose value comes from an earlier assignment.
    - Heredoc bodies are data too (#1796): `<<`, `<<-`, quoted delimiters, and multiple heredocs on one line are recognized per line, and the body lines are excluded from the path check. That stops a JavaScript `/\s+/g` literal in `agent-browser eval --stdin <<'EOF'` from being read as a path. Redirects and arguments outside the body still ask (`cat /etc/passwd <<'EOF'`, `cat <<'EOF' > /etc/passwd`). Catastrophic and sensitive patterns still scan the raw command, and a heredoc fed to a shell or interpreter (`bash <<EOF`, `python3 - <<EOF`) is classified as ambiguous so the Tier 2 classifier reviews the opaque script.
    - Leading `NAME=value` assignments are skipped when identifying the executable (#1693), so `PYTHONPATH="src" /usr/bin/python script.py` is recognized as a trusted system binary rather than an out-of-workspace path.
 6. **Blanket tool pre-approval:** If the command passed the security monitor checks and `shell` (or the tool name) is in `ctx.tools.preapproved` (blanket approval from `allowed-tools`), it is approved. Placing this after the security monitor ensures that blanket tool approvals cannot run unvetted package installations or out-of-workspace file mutations without confirmation.

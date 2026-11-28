@@ -38,6 +38,14 @@ Real-time streaming chat over WebSocket. Messages stream token-by-token as the L
 - Cancel in-progress turns
 - Confirmation prompts for shell commands and skill activation
 
+**Upload progress (#136).** The composer adds the attachment chip as soon as a
+file is selected, then shows a spinner and byte percentage until the server
+answers, and keeps the Send action disabled while any upload is in flight. The
+progress events come from `lib/upload-client.js#uploadFileWithProgress`, which
+uses `XMLHttpRequest` because `fetch` cannot observe request-body progress. The
+queued-send path (`conversation-store.js`) still uses the generated fetch
+client.
+
 **Connection loss (#1683).** The chat WebSocket reconnects on its own with
 exponential backoff (1s doubling to a 30s cap). While it is down, a full-screen
 overlay dims the app, spins, and narrates the next retry attempt; the rest of
@@ -45,6 +53,16 @@ the layout is `inert`, so a dead UI cannot be clicked or tabbed into. It hides
 as soon as the socket reopens. The overlay is a sibling of `#chat-layout`
 (`lib/connection-overlay.js`), and `WebSocketClient` emits `reconnecting` with
 `{attempt, delayMs}` so the attempt line stays current.
+
+**Outbound queue (#1416).** `WebSocketClient.send()` never drops: while the
+socket is not open it buffers the frame (`pendingCount` tracks the queue) and
+flushes the buffer in order on `open`, ahead of reconnect housekeeping. A frame
+that cannot be delivered — the flush throws, or a deliberate `disconnect()`
+discards the queue — fires `send-failed` with the message as detail. The store
+tracks queued SEND frames and, on `send-failed`, marks the optimistic user echo
+`failed` (rendered as a "⚠️ Not sent" note on the bubble) and releases the turn
+busy state if that send set it. On `open` the tracking list is cleared, since
+the queue was just flushed or failed.
 
 **In-session links (#1485).** Markdown links rendered in a conversation open
 in the side panel instead of a new tab. `[[Page]]` and `vault://Notes/Page`
@@ -369,11 +387,11 @@ The tab auto-refreshes on activation. Save/reset actions dispatch a `schedule-sa
 
 The **Calendar** tab lists the user's pending calendar events across conversations, grouped by date. Each row shows the time, title, and target session. **New event** opens the editor in the shared `#wiki-main` side panel.
 
-The editor has title, reason, date/time, timezone, an optional RRULE, an optional repeat-until, and a target selector. The target defaults to the selected conversation; **Dedicated session** takes a session key and title. Existing events can be saved, snoozed (15 minutes, 1 hour, 1 day), or cancelled.
+The editor has title, reason, date/time, timezone, an optional RRULE, an optional repeat-until, and a target selector. The target defaults to the selected conversation; **Dedicated session** takes a session key and title. Existing events can be saved, snoozed (15 minutes, 1 hour, 1 day), cancelled, or **run now**. Run now rehearses the event immediately and returns without advancing its schedule, so it is safe to press repeatedly on a recurring event; it is a fire-and-forget action, so open the target conversation to watch the turn. It is disabled for events that are no longer pending.
 
 The tab has four views: **Day**, **Week**, **Month**, and **Agenda**. Previous, next, and today move the range for the selected view. The Month view is a grid; clicking a day opens that day in the Day view. The selected view and date live in the URL (`?calendar_view=week&calendar_date=2026-11-25`), so a reload or deep link restores them.
 
-Occurrences are expanded from recurring events, so every occurrence in the range appears. Clicking an occurrence opens the event editor; the `↗` action opens its target conversation. On narrow screens, Day and Agenda are the practical views; Week and Month may scroll horizontally.
+Occurrences are expanded from recurring events, so every occurrence in the range appears. Clicking an occurrence opens the event editor; the conversation chip on each row opens its target conversation, and the editor carries the same chip under **Runs in**. On narrow screens, Day and Agenda are the practical views; Week and Month may scroll horizontally.
 
 The tab refreshes when it becomes active and after each mutation. Agent tool changes publish `calendar_changed`; every open tab refreshes without a page reload. See [Calendar](calendar.md#web-ui) for the API.
 
@@ -422,8 +440,21 @@ The sidebar list rows in the Chats, Vault, Files, Tags, and Schedules tabs work 
 
 ### Model picker
 
-When model configs are available, one shared `<model-picker>` element
-(`components/model-picker.js`) serves every conversation model selector:
+Model selection splits into a generic popup primitive and two thin consumers
+(#2011). The primitive knows nothing about models or conversations; each
+consumer owns its own semantics and event.
+
+**`<picker-popup>`** (`components/picker-popup.js`) owns the mechanism: the
+trigger, the viewport-anchored panel with flip/clamp placement, the search
+field, row rendering, keyboard navigation, and open/close lifecycle. It takes
+`items` (flat) or `groups` (with headings), plus an optional `emptyItem`
+pinned above the list while the search box is empty, and dispatches one
+bubbling `pick` with `{ value, item }` per chosen row — including the
+already-selected row and including `emptyItem`. It decides nothing about what
+a value means; a caller's `""` passes through like any other. It performs no
+fetches and holds no caller domain state.
+
+**`<model-picker>`** is the conversation consumer:
 
 - The desktop control strip above the composer.
 - The mobile conversation menu (rendered inline, without a popup).
@@ -441,9 +472,17 @@ closes the panel and returns focus to the trigger. A click outside also closes
 it. The panel is anchored below the trigger on wide screens and becomes a
 viewport-bounded sheet on narrow screens. Picking a different model dispatches
 one bubbling `set-model` event; picking the current model only closes the
-panel. All visible state re-renders from properties, so session switches and
-mid-session model changes stay in sync (#1440). See
-[Model Selection](model-selection.md).
+panel. A conversation switch closes the panel. All visible state re-renders
+from properties, so session switches and mid-session model changes stay in
+sync (#1440). See [Model Selection](model-selection.md).
+
+**`<model-select>`** is the settings consumer, used by the four model pointers
+in **⚙ Agent Config → Models** (default, auto-approval, reflection, verifier).
+It renders a flat `picker_models` list plus that field's own empty/inherit
+label, and dispatches `model-select` with `{ value }`. Because it is a
+separate element with no `convId`, a settings pointer has no path to
+`store.setModel` — the two concerns cannot be crossed by getting a mode flag
+wrong.
 
 ### Context inspector
 
@@ -457,6 +496,7 @@ Click the context usage bar in the sidebar to see a popover with:
 - **Raw tab:**
   - View the canonical model request payload (`last_request.json`) prepared for the provider on the most recent LLM call
   - Model name, messages count, and tools count
+  - Slot-grouped contributions (HEAD, DELTA, TAIL, EPILOGUE, WORKING MEMORY) with extension attribution badges and a **KV cache boundary** divider after HEAD (#1509)
   - Full formatted canonical messages and tools JSON
   - Copy button to copy the request JSON to the clipboard
   - **Conversation copy** — two adjacent buttons (Copy MD / Copy JSONL) mounted alongside the raw copy; each exports the full conversation transcript via the same export endpoint
@@ -488,7 +528,7 @@ confirmation prompts/responses, cancel/wake markers) are skipped.
 
 ### Config editor
 
-Edit admin config files (`SOUL.md`, `AGENT.md`, `HEARTBEAT.md`, etc.) directly in the browser. Changes are written to `data/{agent_id}/`.
+Edit admin config files (`AGENT.md`, `HEARTBEAT.md`, etc.) directly in the browser. Changes are written to `data/{agent_id}/`.
 The panel's file list and reads, plus the shared editor's config read/write
 operations, use the generated API client. Config paths are encoded one segment
 at a time so allowed nested schedule paths retain their `/` separators. Missing
@@ -552,7 +592,8 @@ conversation does not resolve.
 
 **Tab strip (desktop):** horizontal strip above the content area.
 Each tab has a label (truncated) + `[×]` close button. Click a tab body
-→ switch active; click `[×]` → close that tab. Active tab highlighted with
+→ switch active; click `[×]` → confirm through the branded dialog (terminal
+tabs warn that the shell session dies), then close. Active tab highlighted with
 a bottom border.
 
 **Tab list (mobile ≤639px):** the strip is replaced by a "Tabs (N) ▼"
@@ -634,7 +675,7 @@ Lit web components in `src/decafclaw/web/static/`:
 | Component | File | Purpose |
 |-----------|------|---------|
 | `chat-view` | `components/chat-view.js` | Main chat area with message list |
-| `chat-input` | `components/chat-input.js` | Message input with file upload and command autocomplete |
+| `chat-input` | `components/chat-input.js` | Message input with file upload progress and command autocomplete |
 | `chat-message` | `components/chat-message.js` | Individual message rendering |
 | `chat-controls` | `components/chat-controls.js` | Conversation control strip: model/context controls plus the conversation action cluster (issue #1190); on mobile (≤639px) the strip is replaced by the conversation-actions menu (issue #1192) |
 | `conversation-sidebar` | `components/conversation-sidebar.js` | Conversation list, folders, vault browser, model picker |
@@ -651,6 +692,12 @@ Lit web components in `src/decafclaw/web/static/`:
 
 Service layer: `AuthClient`, `WebSocketClient`, `ConversationStore`, `MessageStore`, `ToolStatusStore`, `CanvasState`.
 
+Branded dialogs: `lib/confirm.js` provides `showConfirm()` / `showPrompt()`,
+replacements for the native `confirm()` / `prompt()` (blocking, unbranded, and
+invisible to browser tests). Folder, file, page, schedule mutation flows and
+canvas tab close use them; `lib/toast.js` toasts replace native `alert()` for
+their error paths (#1417). The dialog card is a DOM element tests can assert on.
+
 #### The wiki-editor host contract
 
 `<wiki-editor>` is shared by three hosts, each pointing it at a different API
@@ -666,8 +713,8 @@ Every request the editor makes — autosave, force-save, and the conflict
 banner's **Reload** — goes to `{saveEndpoint}{page}`. A host that sets
 `save-endpoint` must therefore serve both verbs there, and both responses must
 put the editor's fields at the **top level**, since the component knows nothing
-about any per-endpoint envelope. All three branches call their generated
-operations directly while retaining this host contract:
+about any per-endpoint envelope. A `SAVE_ENDPOINTS` table (one row per endpoint)
+drives the editor's GET/PUT while retaining this host contract:
 
 - Vault `GET` returns the editable markdown as `body` and its mtime as
   `modified`; the generated vault branch reads those fields directly.
