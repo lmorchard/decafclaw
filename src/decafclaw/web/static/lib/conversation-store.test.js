@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-// The store toasts failed mutations (#1415); mock it so tests can assert the
-// surfaced message instead of touching a toast container.
+// The store toasts a failed fork (pre-existing UX); mock it so tests can
+// assert the surfaced message instead of touching a toast container.
 vi.mock('./toast.js', () => ({ showToast: vi.fn() }));
 
 import { ConversationStore, parentConvIdOf } from './conversation-store.js';
@@ -441,8 +441,10 @@ describe('conversation creation transport', () => {
     expect(store.currentConvId).toBe('existing');
     expect(store.currentMessages).toBe(messages);
     expect(change).not.toHaveBeenCalled();
-    if (failure === 'http') expect(log).not.toHaveBeenCalled();
-    else expect(log).toHaveBeenCalledWith('Failed to create conversation:', expect.any(Error));
+    // #1415 — every failure is recorded with the wrapper's wording; none vanish.
+    if (failure === 'http') expect(log).toHaveBeenCalledWith('Failed to create conversation:', 'Request failed (HTTP 403)');
+    else if (failure === 'network') expect(log).toHaveBeenCalledWith('Failed to create conversation:', 'offline');
+    else expect(log).toHaveBeenCalledWith('Failed to create conversation:', 'Invalid response from server');
   });
 });
 
@@ -513,8 +515,9 @@ describe.each([
     expect(store.currentConvId).toBe(id);
     expect(store.currentMessages).toBe(messages);
     expect(change).not.toHaveBeenCalled();
-    if (status === 'network') expect(log).toHaveBeenCalledWith(`Failed to ${method.replace('Conversation', '')} conversation:`, expect.any(Error));
-    else expect(log).not.toHaveBeenCalled();
+    // #1415 — every failure is recorded with the wrapper's wording; none vanish.
+    if (status === 'network') expect(log).toHaveBeenCalledWith(`Failed to ${method.replace('Conversation', '')} conversation:`, 'offline');
+    else expect(log).toHaveBeenCalledWith(`Failed to ${method.replace('Conversation', '')} conversation:`, `Request failed (HTTP ${status})`);
   });
 });
 
@@ -1477,7 +1480,8 @@ describe('listing response ordering', () => {
 });
 
 // #1415 — REST error policy: a failed listing records an error state the
-// sidebar can render, and a failed mutation toasts instead of swallowing.
+// sidebar can render, and a failed mutation records with the wrapper's
+// wording instead of swallowing (toast UX is out of scope for #1415).
 describe('REST error policy (#1415)', () => {
   /** @type {import('./conversation-store.js').ConversationStore} */
   let store;
@@ -1576,30 +1580,33 @@ describe('REST error policy (#1415)', () => {
   });
 
   it.each([
-    ['createConversation', 'Could not create conversation:'],
-    ['renameConversation', 'Could not rename conversation:'],
-    ['archiveConversation', 'Could not archive conversation:'],
-    ['deleteConversation', 'Could not delete conversation:'],
-    ['unarchiveConversation', 'Could not unarchive conversation:'],
-  ])('toasts a failed %s instead of swallowing it', async (method, prefix) => {
+    ['createConversation', 'Failed to create conversation:'],
+    ['renameConversation', 'Failed to rename conversation:'],
+    ['archiveConversation', 'Failed to archive conversation:'],
+    ['deleteConversation', 'Failed to delete conversation:'],
+    ['unarchiveConversation', 'Failed to unarchive conversation:'],
+  ])('records a failed %s with the wrapper wording instead of swallowing it', async (method, prefix) => {
     const id = 'c1';
     // rename fails with the server's `error` field; the rest with a FastAPI detail.
     fetchMock.mockResolvedValueOnce(httpFailure(409, method === 'renameConversation' ? { error: 'conflict' } : { detail: 'boom' }));
     await store[method](id);
-    // The custom adapter discards these endpoints' error bodies, so the toast
+    // The custom adapter discards these endpoints' error bodies, so the record
     // carries the status rather than a server message.
-    expect(/** @type {any} */ (showToast)).toHaveBeenCalledWith(`${prefix} Request failed (HTTP 409)`);
+    expect(log).toHaveBeenCalledWith(prefix, 'Request failed (HTTP 409)');
+    // Toast/notification UX is out of scope for #1415; the in-place error
+    // state (listings) is the requirement.
+    expect(/** @type {any} */ (showToast)).not.toHaveBeenCalled();
     // A failed mutation changes no state and emits nothing.
     expect(change).not.toHaveBeenCalled();
   });
 
-  it('logs an unexpected create failure but not a server error status', async () => {
+  it('records every failed create, server status and transport alike', async () => {
     fetchMock.mockResolvedValueOnce(httpFailure(500, { detail: 'boom' }));
     await store.createConversation();
-    expect(log).not.toHaveBeenCalled();
+    expect(log).toHaveBeenCalledWith('Failed to create conversation:', 'Request failed (HTTP 500)');
     fetchMock.mockRejectedValueOnce(new Error('offline'));
     await store.createConversation();
-    expect(log).toHaveBeenCalledWith('Failed to create conversation:', expect.any(Error));
+    expect(log).toHaveBeenCalledWith('Failed to create conversation:', 'offline');
   });
 
   it('keeps the fork toast on failure', async () => {

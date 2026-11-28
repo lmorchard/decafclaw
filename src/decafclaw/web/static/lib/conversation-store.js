@@ -559,9 +559,9 @@ export class ConversationStore extends EventTarget {
     }));
     if (!result.ok) {
       // A failed create used to vanish silently: the + Chat button (or a send
-      // with no conversation selected) did nothing at all.
-      if (!(result.error instanceof ApiError)) console.error('Failed to create conversation:', result.error);
-      showToast(`Could not create conversation: ${apiErrorMessage(result.error)}`);
+      // with no conversation selected) did nothing at all. Toast UX is out of
+      // scope for #1415; the wrapper's wording is the record.
+      console.error('Failed to create conversation:', apiErrorMessage(result.error));
       return;
     }
     const conv = result.data;
@@ -634,8 +634,7 @@ export class ConversationStore extends EventTarget {
     const result = await apiCall(() => DefaultService.renameConversationApiConversationsIdPatch(convId, { title }));
     if (!result.ok) {
       // The rename prompt was accepted; a failure must not vanish silently.
-      if (!(result.error instanceof ApiError)) console.error('Failed to rename conversation:', result.error);
-      showToast(`Could not rename conversation: ${apiErrorMessage(result.error)}`);
+      console.error('Failed to rename conversation:', apiErrorMessage(result.error));
       return;
     }
     const updated = result.data;
@@ -685,8 +684,7 @@ export class ConversationStore extends EventTarget {
     const result = await apiCall(() => DefaultService.archiveConversationApiConversationsIdArchivePost(convId, true));
     if (!result.ok) {
       // The row's archive action must not vanish silently.
-      if (!(result.error instanceof ApiError)) console.error('Failed to archive conversation:', result.error);
-      showToast(`Could not archive conversation: ${apiErrorMessage(result.error)}`);
+      console.error('Failed to archive conversation:', apiErrorMessage(result.error));
       return;
     }
     // If we're viewing the archived conversation, deselect it
@@ -706,8 +704,7 @@ export class ConversationStore extends EventTarget {
     const result = await apiCall(() => DefaultService.deleteConversationApiConversationsIdDelete(convId, true));
     if (!result.ok) {
       // The row's delete action must not vanish silently.
-      if (!(result.error instanceof ApiError)) console.error('Failed to delete conversation:', result.error);
-      showToast(`Could not delete conversation: ${apiErrorMessage(result.error)}`);
+      console.error('Failed to delete conversation:', apiErrorMessage(result.error));
       return;
     }
     // If we're viewing the deleted conversation, deselect it
@@ -727,8 +724,7 @@ export class ConversationStore extends EventTarget {
     const result = await apiCall(() => DefaultService.unarchiveConversationApiConversationsIdUnarchivePost(convId, true));
     if (!result.ok) {
       // The row's unarchive action must not vanish silently.
-      if (!(result.error instanceof ApiError)) console.error('Failed to unarchive conversation:', result.error);
-      showToast(`Could not unarchive conversation: ${apiErrorMessage(result.error)}`);
+      console.error('Failed to unarchive conversation:', apiErrorMessage(result.error));
       return;
     }
     // Re-fetch archived listing
