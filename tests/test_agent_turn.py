@@ -177,6 +177,51 @@ def test_tool_search_blocked_when_disallowed(ctx):
     assert "tool_search" not in {t["function"]["name"] for t in tools}
 
 
+def test_tool_search_not_advertised_when_allowlist_omits_it(ctx):
+    """A restricted context that did not grant tool_search is not offered it.
+
+    `execute_tool` refuses any name missing from `ctx.tools.allowed`. Appending
+    the schema on "an allowlist exists" alone would advertise a tool that errors
+    the moment the model calls it — the case for eval runners and delegated
+    children, which narrow tools without granting search.
+    """
+    ctx.tools.allowed = {"vault_read", "workspace_read"}
+
+    tools, _, _ = build_tool_list(ctx)
+
+    assert "tool_search" not in {t["function"]["name"] for t in tools}
+
+
+def test_tool_search_covers_deferral_when_allowlist_permits_it(ctx):
+    """Under an allowlist, deferred tools stay reachable through the hatch.
+
+    The allowlist filter narrows `deferred` as well as `active`, so a two-name
+    allowlist is not enough to produce a deferral. Grant enough tools that some
+    are deferred, then check the hatch is present to reach them.
+    """
+    ctx.tools.allowed = {
+        "tool_search",
+        "current_time",
+        "workspace_read",
+        "workspace_write",
+        "workspace_search",
+        "workspace_glob",
+        "workspace_list",
+        "notes_append",
+        "notes_read",
+        "web_fetch",
+        "delegate_task",
+        "checklist_create",
+    }
+    ctx.config.agent.tool_context_budget_pct = 0.001  # force real deferral
+
+    tools, deferred_text, _ = build_tool_list(ctx)
+
+    assert ctx.tools.deferred_pool, "expected some tools deferred under a tiny budget"
+    assert "tool_search" in {t["function"]["name"] for t in tools}
+    assert deferred_text is not None
+
+
 # -- execute_tool_calls tests --------------------------------------------------
 
 
