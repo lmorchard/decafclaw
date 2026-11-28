@@ -50,6 +50,68 @@ OpenCode will run the full develop/test/debug cycle internally, iterating until 
 - If there's a debug/fix loop involved, say so explicitly: "If tests fail, diagnose and fix. Repeat until green."
 - Trust OpenCode to figure out the implementation details — it has the full codebase.
 
+## Where to run it: local or scavenger
+
+`opencode_start` runs OpenCode as a **local subprocess** on the DecafClaw host. That host is small (4 vCPU, ~3.8 GB RAM) and already shares memory with MCP servers, so a big coding session can crowd it into swap or an OOM kill. The `scavenger` skill reaches a persistent container on the LAN fleet instead, using the `opencode-dev` recipe. You do not need to have read the runbook to choose: follow this rule.
+
+- **Quick work — a single-file edit, a short review, a fast test run:** stay **local**. `opencode_start` / `opencode_send` give you session continuity and per-send cost with no setup.
+- **Heavy or long sessions — full test gates, large refactors, multi-minute builds, anything likely to churn memory:** use a **scavenger** environment. Leave the small host only the coordination work.
+
+### Run OpenCode in a scavenger environment
+
+Run `scavenger_probe()` first to see which hosts are online. Then:
+
+1. **Reserve a warm environment.** Credentials belong in `env_vars`; they are kept on the controller and injected into each exec.
+
+   ```python
+   scavenger_env_create(
+       env_id="oc-my-task",
+       recipe="opencode-dev",
+       mem="16g",
+       cpus=8,
+       ttl="4h",
+       sync_dir="<local repo path>",   # optional: seed the volume from here
+       env_vars={
+           "OPENAI_API_KEY": ...,
+           "OPENAI_BASE_URL": ...,
+           "GH_TOKEN": ...,
+       },
+   )
+   ```
+
+   If you prefer not to seed the volume with `sync_dir`, clone inside the environment with `scavenger_env_exec` before the run.
+
+2. **Run the task in the background.** `scavenger_env_exec` runs inside the warm container at `/workspace`. Pass the same OpenCode CLI shape a local run uses:
+
+   ```python
+   scavenger_env_exec(
+       "oc-my-task",
+       "cd /workspace/<repo> && opencode run --dir /workspace/<repo> "
+       "--format json --auto 'Implement the change, run make check, and fix failures until it is green.'",
+       bg=True,
+       wake_on="exit",
+   )
+   ```
+
+   `bg=True` alone leaves nothing to notice the run finishing; pair it with `wake_on="exit"` (or `wake_on="pattern:<regex>"` / `wake_on="file:<path>"`). The bundled runner at `contrib/skills/scavenger/runners/opencode_scavenger_runner.py` speaks this same shape, so the command is interchangeable with a local `opencode run` and with external orchestrators such as ghflow (`--worker-cmd` / `GHFLOW_WORKER_CMD`); `scavenger_runner_path()` returns its absolute path. The `opencode-dev` recipe ships the model `otari/deepseek-v4.1-flash-1017`, so pass that to `--model` if you need to be explicit.
+
+3. **Bring results back** with `scavenger_env_sync(env_id, direction="down", local_path="...")` for logs, diffs, or artifacts.
+
+4. **Destroy the environment when done — on failure paths too.** A lease left behind holds a container and a volume until its TTL expires:
+
+   ```python
+   scavenger_env_destroy("oc-my-task")
+   ```
+
+### What this path does not do
+
+Do not assume parity with the local tools:
+
+- **No `opencode_send` equivalent.** The local path keeps one session alive across sends and reports per-send cost, duration, and diffs. The scavenger path gives you *environment* continuity — the container, filesystem, and toolchains stay warm — but every `scavenger_env_exec` starts a fresh OpenCode invocation inside it. Follow-ups need their own context; read the streamed JSON events (`text`, `tool`, `step_finish`) and the exec log to see what happened. There is no `opencode_exec` or `opencode_pull_file` across environments either; use `scavenger_env_exec` and `scavenger_env_sync`.
+- **Cost is per invocation, not accumulated per session.** Read the `step_finish` events rather than expecting the session `cost_usd` field.
+
+**Credentials.** Put keys and tokens in `env_vars` on the controller. Never write them to a file in the `/workspace` volume: the volume outlives the run and leaves the secret on the target disk. See the `scavenger` skill for fleet setup and the full environment tool surface.
+
 ## Available Tools
 
 ### 1. `opencode_start` — Start a new coding session
