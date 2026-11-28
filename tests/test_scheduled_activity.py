@@ -338,6 +338,122 @@ def test_extract_degradations_refusal_then_workaround(tmp_path):
     assert isinstance(degradations[0]["message_index"], int)
 
 
+def test_extract_degradations_ignores_marker_in_successful_result(tmp_path):
+    """A successful result that merely quotes a refusal phrase is not a refusal.
+
+    Reconstructed from `schedule-dream-20261127-190004`: a run with 41 tool
+    calls and zero denials reported four degradations, because each successful
+    result happened to contain one of the marker phrases (#2050). The `vault_edit`
+    case is the worst of them — it was reported as a refusal *because* it
+    documented this very bug.
+    """
+    path = tmp_path / "archive.jsonl"
+    _write_jsonl(
+        path,
+        [
+            {
+                "role": "assistant",
+                "content": "",
+                "tool_calls": [
+                    {
+                        "id": "c1",
+                        "type": "function",
+                        "function": {
+                            "name": "vault_read",
+                            "arguments": json.dumps({"page": "agent/journal/2026/2026-11-26"}),
+                        },
+                    }
+                ],
+            },
+            {
+                "role": "tool",
+                "tool_call_id": "c1",
+                "content": "500| Nothing reaps, so `os.kill(pid, 0)` still succeeds; the token was denied by user policy.",
+            },
+            {
+                "role": "assistant",
+                "content": "",
+                "tool_calls": [
+                    {
+                        "id": "c2",
+                        "type": "function",
+                        "function": {"name": "vault_edit", "arguments": json.dumps({"page": "agent/pages/Some Page"})},
+                    }
+                ],
+            },
+            {
+                "role": "tool",
+                "tool_call_id": "c2",
+                "content": (
+                    "Edited vault page 'agent/pages/Some Page': replaced 1 occurrence(s)\n"
+                    "+ error string `activation of skill 'X' was denied by user` is emitted "
+                    "for unattended-turn denials where no user exists"
+                ),
+            },
+            {
+                "role": "assistant",
+                "content": "",
+                "tool_calls": [
+                    {
+                        "id": "c3",
+                        "type": "function",
+                        "function": {"name": "conversation_search", "arguments": json.dumps({"query": "kindle"})},
+                    }
+                ],
+            },
+            {
+                "role": "tool",
+                "tool_call_id": "c3",
+                "content": "Found 10 matching conversation entries: ... was denied ...",
+            },
+            {"role": "assistant", "content": "Consolidated 3 pages."},
+        ],
+    )
+
+    assert extract_degradations(path) == []
+
+
+def test_extract_degradations_ignores_assistant_marker_without_error(tmp_path):
+    """Marker in a non-error *tool* result is not a refusal, error or not."""
+    path = tmp_path / "archive.jsonl"
+    _write_jsonl(
+        path,
+        [
+            {
+                "role": "assistant",
+                "content": "",
+                "tool_calls": [
+                    {
+                        "id": "c1",
+                        "type": "function",
+                        "function": {"name": "dream_recent_runs", "arguments": "{}"},
+                    }
+                ],
+            },
+            {
+                "role": "tool",
+                "tool_call_id": "c1",
+                "content": "Found 8 dream run(s) in the last 7 day(s): ... activation denied by user ...",
+            },
+            {
+                "role": "assistant",
+                "content": "",
+                "tool_calls": [
+                    {
+                        "id": "c2",
+                        "type": "function",
+                        "function": {"name": "vault_list", "arguments": "{}"},
+                    }
+                ],
+            },
+            {"role": "tool", "tool_call_id": "c2", "content": "1211 page(s)"},
+            {"role": "assistant", "content": "Done."},
+        ],
+    )
+
+    assert extract_degradations(path) == []
+
+
 def test_extract_degradations_visible_failure_is_not_degraded(tmp_path):
     path = tmp_path / "archive.jsonl"
     _write_jsonl(

@@ -95,6 +95,22 @@ def extract_activity(
 ) -> tuple[str, list[str]] | tuple[str, list[str], list[str]] | tuple[str, list[str], list[str], bool, list[str]]: ...
 
 
+def _is_error_result(content: str) -> bool:
+    """True when a tool result is an error rather than a successful payload.
+
+    Every refusal the agent can act on is delivered as ``[error: ...]``. A bare
+    marker substring proves nothing: a successful result can quote the phrase —
+    a vault page about a credential denial, a search hit, or a page that
+    *documents* the refusal-message bug. Treating those as refusals fabricated
+    four degradations out of a run that had none (#2050).
+
+    Both detectors below must agree on this, or the newsletter reports faults
+    that ``extract_activity`` does not see as errors. One predicate, so the two
+    cannot drift.
+    """
+    return "[error:" in content
+
+
 def extract_activity(
     path: Path,
     include_workspace_files: bool = False,
@@ -118,7 +134,7 @@ def extract_activity(
                 role = rec.get("role")
                 if role == "tool":
                     tool_content = str(rec.get("content") or "")
-                    if "[error:" in tool_content:
+                    if _is_error_result(tool_content):
                         err_line = next(
                             (line_item.strip() for line_item in tool_content.splitlines() if "[error:" in line_item),
                             tool_content.strip(),
@@ -183,11 +199,14 @@ REFUSAL_MARKERS = (
 def extract_degradations(path: Path) -> list[dict]:
     """Return silent-degradation evidence from one scheduled-run archive.
 
-    A run is degraded when a tool result contains a refusal marker and a later
-    tool result in the same run does not contain ``[error:`` — the agent hit a
-    refusal, worked around it, and continued. A refusal followed only by a final
-    message is a visible failure, not silent degradation. Final prose is never
-    consulted (#1651).
+    A run is degraded when an *error* tool result contains a refusal marker and
+    a later tool result in the same run does not contain ``[error:`` — the agent
+    hit a refusal, worked around it, and continued. A refusal followed only by a
+    final message is a visible failure, not silent degradation. Final prose is
+    never consulted (#1651).
+
+    The error gate is load-bearing: without it a successful result that merely
+    quotes a refusal phrase reads as a refusal (#2050). See ``_is_error_result``.
     """
     records: list[dict] = []
     try:
@@ -221,6 +240,8 @@ def extract_degradations(path: Path) -> list[dict]:
 
     degradations: list[dict] = []
     for pos, (index, call_id, content) in enumerate(tool_results):
+        if not _is_error_result(content):
+            continue
         marker = next((candidate for candidate in REFUSAL_MARKERS if candidate in content), None)
         if marker is None:
             continue
