@@ -76,8 +76,7 @@ def test_run_remote_opencode_missing_lease(tmp_path):
     leases_file = tmp_path / "leases.json"
     leases_file.write_text("{}", encoding="utf-8")
 
-    code = runner.run_remote_opencode(["run", "--format", "json", "hi"], env_id="ghost-env",
-                                      leases_file=leases_file)
+    code = runner.run_remote_opencode(["run", "--format", "json", "hi"], env_id="ghost-env", leases_file=leases_file)
     assert code == 2
 
 
