@@ -691,6 +691,12 @@ Lit web components in `src/decafclaw/web/static/`:
 
 Service layer: `AuthClient`, `WebSocketClient`, `ConversationStore`, `MessageStore`, `ToolStatusStore`, `CanvasState`.
 
+Branded dialogs: `lib/confirm.js` provides `showConfirm()` / `showPrompt()`,
+replacements for the native `confirm()` / `prompt()` (blocking, unbranded, and
+invisible to browser tests). Folder, file, page, and schedule mutation flows
+use them; `lib/toast.js` toasts replace native `alert()` for their error paths
+(#1417). The dialog card is a DOM element tests can assert on.
+
 #### The wiki-editor host contract
 
 `<wiki-editor>` is shared by three hosts, each pointing it at a different API
