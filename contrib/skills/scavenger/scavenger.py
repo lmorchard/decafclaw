@@ -578,23 +578,35 @@ def _merge_record(host_rec: EnvReservation, cached: Optional[EnvReservation]) ->
     return EnvReservation(**merged)
 
 
-def reconcile_leases(fleet: Dict[str, HostConfig]) -> Tuple[Dict[str, EnvReservation], List[str]]:
+def reconcile_leases(
+    fleet: Dict[str, HostConfig],
+) -> Tuple[Dict[str, EnvReservation], List[str], List[Tuple[str, str]]]:
     """Rebuild the cache from what each reachable host reports.
 
-    Entries on unreachable hosts are kept as cached. Returns (leases, unreachable host names).
+    Entries on hosts that could not be listed are kept as cached. Entries naming a
+    host absent from ``fleet`` are dropped: the operator removed that host from the
+    roster, so its leases can never be verified or destroyed. Returns
+    (leases, unlisted host names, (env_id, host) pairs dropped from the cache).
     """
     started = time.time()
     listings: Dict[str, Dict[str, EnvReservation]] = {}
-    unreachable: List[str] = []
+    unlisted: List[str] = []
     for name, host in fleet.items():
         envs = list_host_envs(host)
         if envs is None:
-            unreachable.append(name)
+            unlisted.append(name)
         else:
             listings[name] = {e.env_id: e for e in envs}
 
+    dropped: List[Tuple[str, str]] = []
+
     def apply(cache: Dict[str, EnvReservation]) -> None:
         for env_id, res in list(cache.items()):
+            if res.host not in fleet:
+                log.warning("Dropping cached lease %s: host %s is not in fleet.json", env_id, res.host)
+                dropped.append((env_id, res.host))
+                del cache[env_id]
+                continue
             listing = listings.get(res.host)
             # An entry created after the scan began may simply be newer than the listing.
             if listing is not None and env_id not in listing and res.created_at < started:
@@ -603,7 +615,7 @@ def reconcile_leases(fleet: Dict[str, HostConfig]) -> Tuple[Dict[str, EnvReserva
             for env_id, rec in listing.items():
                 cache[env_id] = _merge_record(rec, cache.get(env_id))
 
-    return update_leases(apply), unreachable
+    return update_leases(apply), unlisted, dropped
 
 
 def find_lease(fleet: Dict[str, HostConfig], env_id: str) -> Optional[EnvReservation]:
@@ -611,7 +623,7 @@ def find_lease(fleet: Dict[str, HostConfig], env_id: str) -> Optional[EnvReserva
     res = load_leases().get(env_id)
     if res:
         return res
-    leases, _ = reconcile_leases(fleet)
+    leases, _, _ = reconcile_leases(fleet)
     return leases.get(env_id)
 
 
@@ -1631,14 +1643,14 @@ def env_destroy(fleet: Dict[str, HostConfig], env_id: str) -> bool:
 
 def env_reap(fleet: Dict[str, HostConfig]) -> List[str]:
     """Sweep and purge all expired environments, as reported by each reachable host."""
-    leases, unreachable = reconcile_leases(fleet)
-    for name in unreachable:
-        log.warning("Host %s unreachable; its environments were not reaped", name)
+    leases, unlisted, _ = reconcile_leases(fleet)
+    for name in unlisted:
+        log.warning("Could not list environments on %s; its environments were not reaped", name)
     now = time.time()
     reaped = []
 
     for env_id, res in list(leases.items()):
-        if res.host in unreachable:
+        if res.host in unlisted:
             continue
         if res.expires_at < now:
             try:
@@ -2098,9 +2110,12 @@ def cmd_env_destroy(args: argparse.Namespace) -> int:
 def cmd_env_list(args: argparse.Namespace) -> int:
     fleet = load_fleet_config(args.config)
     if fleet:
-        leases, unreachable = reconcile_leases(fleet)
-        for name in unreachable:
-            print(f"Warning: host {name} unreachable; showing cached records for it", file=sys.stderr)
+        leases, unlisted, dropped = reconcile_leases(fleet)
+        for name in unlisted:
+            print(f"Warning: could not list environments on {name}; showing cached records for it", file=sys.stderr)
+        if dropped:
+            hosts = ", ".join(sorted({host for _, host in dropped}))
+            print(f"Warning: dropped cached records for hosts absent from fleet.json: {hosts}", file=sys.stderr)
     else:
         leases = load_leases()
     now = time.time()
