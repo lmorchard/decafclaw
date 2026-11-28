@@ -109,6 +109,8 @@ Scavenger provides an OpenCode CLI-compatible runner adapter at `contrib/skills/
 This adapter allows DecafClaw and external orchestrators like `ghflow` to offload resource-intensive coding agent sessions to a remote container:
 - Translates `opencode run --dir <dir> --model <model> --auto --format json "<prompt>"` into `podman exec` / `docker exec` over SSH into a reserved container (default `SCAVENGER_ENV_ID="ghflow-worker"`).
 - Injects provider credentials (`OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `GH_TOKEN`) dynamically into the remote container process without persisting secrets to remote storage.
+- Resolves credentials from the environment's `env_vars` store first, then the controller process environment, then provider keys in `~/.decafclaw/decafclaw/config.json`. A run satisfied entirely from `env_vars` is quiet.
+- Logs every implicit fallback with its source and destination: a `gh auth token` fallback warns with the borrowed `gh` identity, and a provider key read from `config.json` warns with the file path and receiving host (plus its mode when group- or world-readable).
 - Streams real-time JSON events (`step_start`, `tool`, `step_finish`, `text`) back on standard output for live progress tracking.
 
 ### Driving with ghflow

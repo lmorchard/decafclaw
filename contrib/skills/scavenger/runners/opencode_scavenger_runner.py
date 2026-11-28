@@ -6,6 +6,7 @@ import json
 import logging
 import os
 import shlex
+import stat
 import subprocess
 import sys
 from pathlib import Path
@@ -16,21 +17,99 @@ log = logging.getLogger(__name__)
 DEFAULT_ENV_ID = "ghflow-worker"
 
 
-def get_token() -> Optional[str]:
-    """Retrieve GitHub token from environment or gh auth token."""
+def _import_scavenger():
+    """Import the scavenger module from either package or direct-script execution."""
+    try:
+        from contrib.skills.scavenger import scavenger as scavenger_mod
+    except ImportError:
+        repo_root = str(Path(__file__).resolve().parents[4])
+        if repo_root not in sys.path:
+            sys.path.insert(0, repo_root)
+        from contrib.skills.scavenger import scavenger as scavenger_mod
+    return scavenger_mod
+
+
+def _load_env_vars_store(env_id: str) -> Dict[str, str]:
+    """Read the controller's 0600 env-vars store, the documented credential channel."""
+    try:
+        return _import_scavenger().load_env_vars(env_id)
+    except Exception as e:
+        log.warning("Could not read scavenger env_vars store for %r (%s); falling back to environment", env_id, e)
+        return {}
+
+
+def _gh_auth_identity() -> Optional[str]:
+    """Return the login of the controller's active `gh` account, when it can be resolved."""
+    try:
+        res = subprocess.run(
+            ["gh", "api", "user", "--jq", ".login"],
+            capture_output=True,
+            text=True,
+            check=True,
+            timeout=10,
+        )
+    except Exception as e:
+        log.debug("Could not resolve the `gh auth token` identity: %s", e)
+        return None
+    return res.stdout.strip() or None
+
+
+def get_token(destination: Optional[str] = None) -> Optional[str]:
+    """Retrieve GitHub token from the environment, else loudly from `gh auth token`.
+
+    The `gh auth token` fallback borrows the controller's active account, which
+    may not be the identity this job should use. It stays for compatibility but
+    is logged with the resolved identity so a wrong-account run is visible.
+    """
     token = os.environ.get("GH_TOKEN") or os.environ.get("GITHUB_TOKEN")
+    if token:
+        return token
+
+    try:
+        res = subprocess.run(["gh", "auth", "token"], capture_output=True, text=True, check=True)
+        token = res.stdout.strip()
+    except Exception:
+        token = None
     if not token:
-        try:
-            res = subprocess.run(["gh", "auth", "token"], capture_output=True, text=True, check=True)
-            token = res.stdout.strip()
-        except Exception:
-            token = None
+        return None
+
+    identity = _gh_auth_identity()
+    log.warning(
+        "GH_TOKEN resolved from the `gh auth token` fallback (active identity %r); forwarding to %s. "
+        "Store the token in the scavenger env_vars store for that environment to pin the identity explicitly.",
+        identity or "unknown",
+        destination or "the remote container",
+    )
     return token
 
 
-def collect_env_vars(config_path: Optional[Path] = None) -> Dict[str, str]:
-    """Collect runtime credentials to forward in-memory into the remote container."""
-    env_vars: Dict[str, str] = {}
+def _config_permission_warning(cfg_file: Path) -> Optional[str]:
+    """Return a warning clause when the config file is group- or world-readable."""
+    try:
+        mode = stat.S_IMODE(cfg_file.stat().st_mode)
+    except OSError as e:
+        log.warning("Could not stat %s while checking credential permissions: %s", cfg_file, e)
+        return None
+    if mode & (stat.S_IRGRP | stat.S_IROTH):
+        return f"mode {mode:04o} is group- or world-readable"
+    return None
+
+
+def collect_env_vars(
+    config_path: Optional[Path] = None,
+    env_id: Optional[str] = None,
+    destination: Optional[str] = None,
+) -> Dict[str, str]:
+    """Collect runtime credentials to forward in-memory into the remote container.
+
+    Resolution order is the scavenger ``env_vars`` store first, then the process
+    environment, then provider keys from decafclaw's config file. Values taken
+    from the implicit config-file path are logged with their destination; the
+    documented ``env_vars`` and environment paths are quiet.
+    """
+    stored = _load_env_vars_store(env_id) if env_id else {}
+    env_vars: Dict[str, str] = dict(stored)
+
     for key in (
         "ANTHROPIC_API_KEY",
         "ANTHROPIC_BASE_URL",
@@ -39,6 +118,8 @@ def collect_env_vars(config_path: Optional[Path] = None) -> Dict[str, str]:
         "GEMINI_API_KEY",
         "OPENCODE_MODEL",
     ):
+        if key in env_vars:
+            continue
         val = os.environ.get(key)
         if val:
             env_vars[key] = val
@@ -48,11 +129,13 @@ def collect_env_vars(config_path: Optional[Path] = None) -> Dict[str, str]:
         try:
             cfg_data = json.loads(cfg_file.read_text(encoding="utf-8"))
             providers = cfg_data.get("providers", {})
+            from_config: List[str] = []
             if "OPENAI_API_KEY" not in env_vars:
                 openai_cfg = providers.get("openai", {})
                 openai_key = openai_cfg.get("api_key")
                 if openai_key:
                     env_vars["OPENAI_API_KEY"] = openai_key
+                    from_config.append("OPENAI_API_KEY")
                     if openai_cfg.get("url") and "OPENAI_BASE_URL" not in env_vars:
                         # Normalize OpenAI responses URL down to standard v1 base
                         url = str(openai_cfg["url"]).replace("/responses", "")
@@ -64,15 +147,31 @@ def collect_env_vars(config_path: Optional[Path] = None) -> Dict[str, str]:
                 anthropic_key = anthropic_cfg.get("api_key")
                 if anthropic_key:
                     env_vars["ANTHROPIC_API_KEY"] = anthropic_key
+                    from_config.append("ANTHROPIC_API_KEY")
                     if anthropic_cfg.get("url") and "ANTHROPIC_BASE_URL" not in env_vars:
                         env_vars["ANTHROPIC_BASE_URL"] = str(anthropic_cfg["url"])
+            if from_config:
+                permission_clause = _config_permission_warning(cfg_file)
+                suffix = f"; {permission_clause}" if permission_clause else ""
+                log.warning(
+                    "Forwarding %s from plaintext config file %s to %s%s",
+                    ", ".join(from_config),
+                    cfg_file,
+                    destination or "the remote container",
+                    suffix,
+                )
         except Exception as e:
             log.warning(f"Failed to read provider keys from {cfg_file}: {e}")
 
-    gh_tok = get_token()
-    if gh_tok:
-        env_vars["GH_TOKEN"] = gh_tok
-        env_vars["GITHUB_TOKEN"] = gh_tok
+    stored_gh = stored.get("GH_TOKEN") or stored.get("GITHUB_TOKEN")
+    if stored_gh:
+        env_vars["GH_TOKEN"] = stored_gh
+        env_vars["GITHUB_TOKEN"] = stored_gh
+    else:
+        gh_tok = get_token(destination)
+        if gh_tok:
+            env_vars["GH_TOKEN"] = gh_tok
+            env_vars["GITHUB_TOKEN"] = gh_tok
 
     return env_vars
 
@@ -141,7 +240,7 @@ def run_remote_opencode(
         except Exception as e:
             log.warning(f"Could not load fleet from {f_file}: {e}")
 
-    env_vars = collect_env_vars(config_path)
+    env_vars = collect_env_vars(config_path, env_id=target_env, destination=host_name)
 
     # Fast-path for session cleanup: opencode session delete <id>
     if len(args) >= 3 and args[0] == "session" and args[1] == "delete":
