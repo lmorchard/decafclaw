@@ -8,6 +8,7 @@
 
 import { LitElement, html, nothing } from 'lit';
 import { ApiError, DefaultService } from '../lib/api-client/index.js';
+import { showConfirm } from '../lib/confirm.js';
 import './wiki-editor.js';
 import './schedule-metadata.js';
 import { responseError } from '../lib/utils.js';
@@ -147,7 +148,7 @@ export class SchedulePage extends LitElement {
 
   async #resetOverlay() {
     const name = this.name;
-    if (!confirm(`Reset "${name}" to its skill default?`)) return;
+    if (!(await showConfirm(`Reset "${name}" to its skill default?`))) return;
     try {
       await DefaultService.wrapperApiSchedulesNameOverlayDelete(name, true);
       window.dispatchEvent(new CustomEvent('schedule-saved'));

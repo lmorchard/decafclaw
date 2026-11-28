@@ -3,6 +3,7 @@ import { ApiError, DefaultService } from '../lib/api-client/index.js';
 import { parentConvIdOf } from '../lib/conversation-store.js';
 import { STATUS_LABELS, STATUS_TITLE_LABELS } from '../lib/constants.js';
 import { activateOnEnterOrSpace } from '../lib/row-activation.js';
+import { showConfirm, showPrompt } from '../lib/confirm.js';
 import { showToast } from '../lib/toast.js';
 
 /**
@@ -148,17 +149,15 @@ export class ConversationList extends LitElement {
   }
 
   async #createChatFolder() {
-    const name = prompt('New folder name:');
-    if (!name || !name.trim()) return;
-    if (name.trim().startsWith('_')) {
-      alert('Folder names starting with "_" are reserved.');
+    const name = await showPrompt('New folder name:');
+    if (!name) return;
+    if (name.startsWith('_')) {
+      showToast('Folder names starting with "_" are reserved.');
       return;
     }
-    const path = this._chatFolder
-      ? `${this._chatFolder}/${name.trim()}`
-      : name.trim();
+    const path = this._chatFolder ? `${this._chatFolder}/${name}` : name;
     const ok = await this.store?.createFolder(path);
-    if (!ok) alert('Failed to create folder.');
+    if (!ok) showToast('Failed to create folder.');
   }
 
   /**
@@ -166,25 +165,25 @@ export class ConversationList extends LitElement {
    * @param {string} folderName
    */
   async #renameChatFolder(folderPath, folderName) {
-    const newName = prompt('Rename folder:', folderName);
-    if (!newName || !newName.trim() || newName.trim() === folderName) return;
-    if (newName.trim().startsWith('_')) {
-      alert('Folder names starting with "_" are reserved.');
+    const newName = await showPrompt('Rename folder:', folderName);
+    if (!newName || newName === folderName) return;
+    if (newName.startsWith('_')) {
+      showToast('Folder names starting with "_" are reserved.');
       return;
     }
     // Build new path: replace last segment
     const parts = folderPath.split('/');
-    parts[parts.length - 1] = newName.trim();
+    parts[parts.length - 1] = newName;
     const newPath = parts.join('/');
     const ok = await this.store?.renameFolder(folderPath, newPath);
-    if (!ok) alert('Failed to rename folder.');
+    if (!ok) showToast('Failed to rename folder.');
   }
 
   /** @param {string} folderPath */
   async #deleteChatFolder(folderPath) {
-    if (!confirm(`Delete folder "${folderPath}"? It must be empty.`)) return;
+    if (!(await showConfirm(`Delete folder "${folderPath}"? It must be empty.`))) return;
     const ok = await this.store?.deleteFolder(folderPath);
-    if (!ok) alert('Failed to delete folder. It may not be empty.');
+    if (!ok) showToast('Failed to delete folder. It may not be empty.');
   }
 
   #renderChatBreadcrumbs() {
@@ -468,8 +467,8 @@ export class ConversationList extends LitElement {
    * @param {string} convId
    * @param {string} currentTitle
    */
-  #handleRename(convId, currentTitle) {
-    const newTitle = prompt('Rename conversation:', currentTitle);
+  async #handleRename(convId, currentTitle) {
+    const newTitle = await showPrompt('Rename conversation:', currentTitle);
     if (newTitle && newTitle !== currentTitle) {
       this.store?.renameConversation(convId, newTitle);
     }
@@ -623,8 +622,8 @@ export class ConversationList extends LitElement {
   }
 
   /** @param {string} convId */
-  #handleDelete(convId) {
-    if (!confirm('Permanently delete this conversation? This cannot be undone.')) return;
+  async #handleDelete(convId) {
+    if (!(await showConfirm('Permanently delete this conversation? This cannot be undone.'))) return;
     this.store?.deleteConversation(convId);
   }
 
