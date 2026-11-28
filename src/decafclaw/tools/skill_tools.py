@@ -780,13 +780,23 @@ async def tool_activate_skill(ctx: "Context", name: str) -> str | ToolResult:
             # Nobody can answer a prompt on this turn, so it would block for the
             # 60s timeout and end in this same denial. An unattended turn gets a
             # workspace skill only via a standing "always" grant, handled above.
+            #
+            # The message must name the actual cause (#1863). Saying "denied by
+            # user" on a turn with no user sent triage hunting for a permissions
+            # decision that nobody made. "denied on an unattended turn" is also a
+            # REFUSAL_MARKERS entry, so the degradation detector still sees it.
             log.warning(
                 f"[tool:activate_skill] denied on unattended turn "
                 f"(task_mode={ctx.task_mode.value}): workspace-tier skill "
                 f"'{name}' has no standing grant or its code was modified"
             )
             ctx.skills.activation_denials.append(name)
-            return ToolResult(text=f"[error: activation of skill '{name}' was denied by user]")
+            return ToolResult(
+                text=(
+                    f"[error: activation of skill '{name}' was denied on an unattended "
+                    f"turn: workspace-tier skill with no standing grant]"
+                )
+            )
         approved, always = await _request_skill_confirmation(ctx, name)
         if not approved:
             return ToolResult(text=f"[error: activation of skill '{name}' was denied by user]")
