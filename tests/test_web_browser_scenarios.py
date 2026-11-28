@@ -416,8 +416,11 @@ def test_browser_workspace_file_writes(built_static, chromium, config):
         )
         page.wait_for_function("document.querySelector('#browser-file-page .file-delete-btn') !== null")
         expect_window_event(page, "workspace-file-deleted", "workspaceFileDeleted")
-        page.once("dialog", lambda dialog: dialog.accept())
         page.locator("#browser-file-page .file-delete-btn").click()
+        # The branded confirm replaces the native one (#1417).
+        message = page.wait_for_selector(".dc-confirm-dialog .dc-confirm-message")
+        assert message is not None and message.inner_text() == f'Delete "{renamed_workspace_rel_path}"?'
+        page.click(".dc-confirm-dialog .dc-confirm-ok")
         page.wait_for_function("window.workspaceFileDeleted === true")
         # The standalone test page has no app-level close handler; route
         # completion and the sidebar's refresh are the observable results.
@@ -780,6 +783,55 @@ def test_browser_conversation_folders(built_static, chromium, config):
             ("PUT", "/api/conversations/folders/" + folder_path, {"path": renamed_path}, True),
             ("DELETE", "/api/conversations/folders/" + renamed_path, None, True),
         ]
+
+
+def test_browser_folder_rename_branded_dialogs(built_static, chromium, config):
+    """#1417: folder create/rename/delete drive the branded prompt/confirm dialogs.
+
+    Native ``prompt()``/``confirm()`` block the page and are invisible to
+    Playwright, so a scenario that can drive these flows proves the replacement.
+    """
+    folder_name = "Browser 日本語 & #?"
+    renamed_name = "Renamed browser + %?"
+    with browser_scenario(built_static, chromium, config) as scenario:
+        page = scenario.page
+        page.goto(scenario.base + "/")
+        page.locator("#chat-layout:not(.hidden)").wait_for()
+
+        # Create the folder through the branded prompt.
+        page.click("conversation-list .wiki-new-folder-btn")
+        message = page.wait_for_selector(".dc-confirm-dialog .dc-confirm-message")
+        assert message is not None and message.inner_text() == "New folder name:"
+        page.fill(".dc-confirm-input", folder_name)
+        page.click(".dc-confirm-dialog .dc-confirm-ok")
+        page.locator(".dc-confirm-backdrop").wait_for(state="detached")
+        # The virtual `_archived`/`_system` rows are always present, so select
+        # the real folder by its `title` (its path).
+        row = page.wait_for_selector(f"conversation-list .wiki-folder-item[title='{folder_name}']")
+        assert row is not None and folder_name in row.inner_text()
+
+        # Rename through the branded prompt opened by double-clicking the row.
+        page.locator(f"conversation-list .wiki-folder-item[title='{folder_name}']").dispatch_event("dblclick")
+        message = page.wait_for_selector(".dc-confirm-dialog .dc-confirm-message")
+        assert message is not None and message.inner_text() == "Rename folder:"
+        input_el = page.wait_for_selector(".dc-confirm-input")
+        assert input_el is not None and input_el.input_value() == folder_name
+        page.fill(".dc-confirm-input", renamed_name)
+        page.click(".dc-confirm-dialog .dc-confirm-ok")
+        page.locator(".dc-confirm-backdrop").wait_for(state="detached")
+        renamed_row = page.wait_for_selector(f"conversation-list .wiki-folder-item[title='{renamed_name}']")
+        assert renamed_row is not None
+
+        # Delete through the branded confirm. The button only appears on row
+        # hover, so hover first like a user would.
+        folder_row = f"conversation-list .wiki-folder-item[title='{renamed_name}']"
+        page.hover(folder_row)
+        page.click(f"{folder_row} .conv-archive")
+        message = page.wait_for_selector(".dc-confirm-dialog .dc-confirm-message")
+        assert message is not None and message.inner_text() == f'Delete folder "{renamed_name}"? It must be empty.'
+        page.click(".dc-confirm-dialog .dc-confirm-ok")
+        # The virtual rows remain, so wait for this specific row to detach.
+        page.locator(folder_row).wait_for(state="detached")
 
 
 def test_browser_conversation_lifecycle(built_static, chromium, config):
@@ -1348,8 +1400,12 @@ def test_browser_vault_sidebars(built_static, chromium, config):
             const sidebar = document.querySelector('#browser-vault-sidebar');
             return sidebar.querySelector('.wiki-new-page-btn') !== null && !sidebar._loading;
         }""")
-        page.once("dialog", lambda dialog: dialog.accept("Created #1"))
         page.locator("#browser-vault-sidebar .wiki-new-page-btn").click()
+        # The branded prompt replaces the native one (#1417).
+        message = page.wait_for_selector(".dc-confirm-dialog .dc-confirm-message")
+        assert message is not None and message.inner_text() == "New page name:"
+        page.fill(".dc-confirm-input", "Created #1")
+        page.click(".dc-confirm-dialog .dc-confirm-ok")
         created_vault_page = config.vault_root / "agent/pages/Created #1.md"
         page.wait_for_function("""() => {
             const sidebar = document.querySelector('#browser-vault-sidebar');
@@ -1358,8 +1414,11 @@ def test_browser_vault_sidebars(built_static, chromium, config):
         }""")
         assert created_vault_page.exists()
 
-        page.once("dialog", lambda dialog: dialog.accept("Folder #1"))
         page.locator("#browser-vault-sidebar .wiki-new-folder-btn").click()
+        message = page.wait_for_selector(".dc-confirm-dialog .dc-confirm-message")
+        assert message is not None and message.inner_text() == "New folder name:"
+        page.fill(".dc-confirm-input", "Folder #1")
+        page.click(".dc-confirm-dialog .dc-confirm-ok")
         page.wait_for_function("""() => {
             const sidebar = document.querySelector('#browser-vault-sidebar');
             return sidebar._vaultFolder === 'agent/pages/Folder #1' && !sidebar._loading;
@@ -1510,10 +1569,13 @@ def test_browser_vault_page_metadata_rename_delete(built_static, chromium, confi
         page.wait_for_function("""() => document.querySelector('wiki-page')._loaded
             && document.querySelector('wiki-page').page
                 === 'agent/archive/Renamed 日本語 #1'""")
-        page.once("dialog", lambda dialog: dialog.accept())
         expect_window_event(page, "wiki-close", "vaultPageClosed")
+        page.locator("wiki-page .wiki-delete-btn").click()
+        # The branded confirm replaces the native one (#1417).
+        message = page.wait_for_selector(".dc-confirm-dialog .dc-confirm-message")
+        assert message is not None and message.inner_text() == f'Delete "{renamed_vault_name}"?'
         with page.expect_response("**/api/vault/agent/archive/Renamed**") as delete_response:
-            page.locator("wiki-page .wiki-delete-btn").click()
+            page.click(".dc-confirm-dialog .dc-confirm-ok")
         assert delete_response.value.status == 200
         page.wait_for_function("window.vaultPageClosed === true")
         assert not renamed_vault_path.exists()
@@ -1919,8 +1981,11 @@ def test_browser_schedule_overlay_reset(built_static, chromium, config):
             document.querySelector('#browser-schedule-page wiki-editor')
                 .dataset.beforeReset = 'true';
         }""")
-        page.once("dialog", lambda dialog: dialog.accept())
         page.locator("#browser-schedule-page .schedule-reset-btn").click()
+        # The branded confirm replaces the native one (#1417).
+        message = page.wait_for_selector(".dc-confirm-dialog .dc-confirm-message")
+        assert message is not None and message.inner_text() == 'Reset "dream" to its skill default?'
+        page.click(".dc-confirm-dialog .dc-confirm-ok")
         page.wait_for_function("""() => {
             const schedulePage = document.querySelector('#browser-schedule-page');
             const editor = schedulePage.querySelector('wiki-editor');
