@@ -730,9 +730,9 @@ async def test_respond_to_confirmation_rolls_back_claim_on_archive_failure(manag
     def boom(*args, **kwargs):
         raise RuntimeError("archive write failed")
 
-    # respond_to_confirmation does a function-level `from .archive
-    # import append_message`, so patch the source module.
-    monkeypatch.setattr("decafclaw.archive.append_message", boom)
+    # respond_to_confirmation resolves the slot through the shared helper,
+    # which uses conversation_manager's module-level append_message binding.
+    monkeypatch.setattr("decafclaw.conversation_manager.append_message", boom)
 
     with pytest.raises(RuntimeError, match="archive write failed"):
         await manager.respond_to_confirmation(conv_id, request.confirmation_id, approved=True)
@@ -774,7 +774,10 @@ async def test_cancel_pending_confirmation_rolls_back_on_archive_failure(manager
     def boom(*args, **kwargs):
         raise RuntimeError("archive write failed")
 
-    monkeypatch.setattr("decafclaw.archive.append_message", boom)
+    # cancel_pending_confirmation resolves the slot through the shared
+    # helper, which uses conversation_manager's module-level append_message
+    # binding.
+    monkeypatch.setattr("decafclaw.conversation_manager.append_message", boom)
 
     with pytest.raises(RuntimeError, match="archive write failed"):
         await manager.cancel_pending_confirmation(conv_id)
