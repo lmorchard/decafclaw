@@ -1,3 +1,4 @@
+#!/usr/bin/env python3
 """OpenCode Scavenger Runner — transparent proxy to remote Scavenger containers."""
 
 from __future__ import annotations
@@ -15,6 +16,11 @@ from typing import Any, Dict, List, Optional
 log = logging.getLogger(__name__)
 
 DEFAULT_ENV_ID = "ghflow-worker"
+
+# Reported by `--version` when no environment is leased. The recipe the fleet
+# builds (opencode-dev) ships OpenCode 2.x, which is what decides whether
+# callers pass --standalone. Bump this when the recipe's base version moves.
+ADAPTER_TARGET_VERSION = "2.4.2"
 
 
 def _import_scavenger():
@@ -201,6 +207,14 @@ def run_remote_opencode(
     """Execute opencode command inside remote scavenger container over SSH."""
     target_env = env_id or os.environ.get("SCAVENGER_ENV_ID") or DEFAULT_ENV_ID
 
+    # `--version` answers a question about the ADAPTER's worker, and callers such
+    # as ghflow's worker_major() probe it before any environment exists. OpenCode
+    # 2.x needs --standalone while 1.x rejects it, so answering "environment is
+    # not active" here makes the caller fall back to 1.x and omit --standalone for
+    # a 2.x worker. Report the real container version when one is leased, and the
+    # adapter's declared target otherwise.
+    version_probe = bool(args and args[0] in ("--version", "-V"))
+
     l_file = leases_file or (Path.home() / ".config/scavenger/leases.json")
     if not l_file.is_file():
         l_file = Path.home() / ".local/state/scavenger/leases.json"
@@ -214,6 +228,9 @@ def run_remote_opencode(
             log.warning(f"Could not load leases from {l_file}: {e}")
 
     if not active_res:
+        if version_probe:
+            sys.stdout.write(f"{ADAPTER_TARGET_VERSION}\n")
+            return 0
         sys.stderr.write(
             f"Error: Scavenger environment '{target_env}' is not active.\n"
             f"Create it first with: scavenger_env_create or ./scripts/scavenger.py env-create\n"

@@ -201,7 +201,44 @@ def is_ambiguous_command(command: str) -> bool:
 # tokenization emits these even when the source has no spaces around them.
 _SEGMENT_SEPARATORS = frozenset({"|", "||", "&&", "&", ";", "\n", "(", ")"})
 _ENV_ASSIGN_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
+_ASSIGNMENT_HEAD_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=")
 _REDIRECT_PREFIX_RE = re.compile(r"^\d*[<>]")
+
+# Words that introduce a persistent shell assignment. ``export X=/etc`` and
+# friends set a variable for the rest of the command; a bare ``X=/etc`` segment
+# does the same. Both feed the assignment dataflow below (#2041).
+_ASSIGNMENT_COMMANDS = frozenset({"export", "local", "declare", "readonly"})
+
+# Shell keywords that can precede the command word inside a segment. The
+# tokenizer preserves them (``for ...; do echo $n``), so command-position
+# helpers look past them before deciding what the command is.
+_SHELL_KEYWORDS = frozenset({"do", "then", "else", "elif", "if", "while", "until", "!", "{", "time"})
+
+# Commands whose positional arguments are values or data, never filesystem
+# paths. An unresolved variable in one of these positions must not ask: this is
+# the noise floor for the fail-closed rule (#2041), and ``echo $FOO`` is its
+# pinned regression guard. A missing entry costs one prompt, never an allow.
+_DATA_ARGUMENT_COMMANDS = frozenset(
+    {
+        ":",
+        "[",
+        "[[",
+        "declare",
+        "echo",
+        "exit",
+        "export",
+        "false",
+        "local",
+        "printf",
+        "readonly",
+        "return",
+        "seq",
+        "sleep",
+        "test",
+        "true",
+        "unset",
+    }
+)
 
 # A heredoc operator after ``shlex`` has already removed quoting:
 # ``<<'EOF'`` and ``<<"EOF"`` both arrive as ``<<EOF``. A bare ``<<`` (as in
@@ -328,6 +365,211 @@ def _executable_index(segment: list[str]) -> int | None:
             continue
         return index
     return None
+
+
+def _raw_command_segments(command: str) -> list[tuple[str, str]]:
+    """Split raw command text into ``(segment, preceding_separator)`` pairs.
+
+    Separators inside quotes are ignored. The tokenizer works on quoted text,
+    so it cannot tell ``X=/etc`` (an assignment) from ``"X=/etc"`` (a string
+    argument). Assignment detection needs the original quoting, and this keeps
+    it without changing token indices used elsewhere.
+    """
+    segments: list[tuple[str, str]] = []
+    current: list[str] = []
+    quote: str | None = None
+    separator = ""
+    index = 0
+    length = len(command)
+    while index < length:
+        char = command[index]
+        if quote:
+            current.append(char)
+            if char == "\\" and quote == '"' and index + 1 < length:
+                current.append(command[index + 1])
+                index += 2
+                continue
+            if char == quote:
+                quote = None
+            index += 1
+            continue
+        if char in "'\"":
+            quote = char
+            current.append(char)
+            index += 1
+            continue
+        if char == "\\" and index + 1 < length:
+            current.append(char)
+            current.append(command[index + 1])
+            index += 2
+            continue
+        if char in "|&;()\n":
+            operator = char
+            if char in "|&" and index + 1 < length and command[index + 1] == char:
+                operator = char * 2
+                index += 1
+            segments.append(("".join(current), separator))
+            current = []
+            separator = operator
+            index += 1
+            continue
+        current.append(char)
+        index += 1
+    segments.append(("".join(current), separator))
+    return [(segment, preceding) for segment, preceding in segments if segment.strip()]
+
+
+def _read_assignment_value(text: str, start: int) -> tuple[str, int]:
+    """Read one assignment value from ``start``, removing shell quoting."""
+    value: list[str] = []
+    quote: str | None = None
+    index = start
+    length = len(text)
+    while index < length:
+        char = text[index]
+        if quote:
+            if char == quote:
+                quote = None
+                index += 1
+                continue
+            if char == "\\" and quote == '"' and index + 1 < length:
+                value.append(text[index + 1])
+                index += 2
+                continue
+            value.append(char)
+            index += 1
+            continue
+        if char in " \t\r":
+            break
+        if char in "'\"":
+            quote = char
+            index += 1
+            continue
+        if char == "\\" and index + 1 < length:
+            value.append(text[index + 1])
+            index += 2
+            continue
+        value.append(char)
+        index += 1
+    return "".join(value), index
+
+
+def _segment_assignments(segment: str) -> tuple[list[tuple[str, str]], bool]:
+    """Leading ``NAME=value`` pairs in one raw segment and whether it is only those.
+
+    Returns ``(assignments, assignment_only)``. ``export X=/etc`` counts, and a
+    quoted lookalike (``"X=/etc"``) does not: the segment then starts with a
+    quote and cannot match the assignment shape.
+    """
+    assignments: list[tuple[str, str]] = []
+    position = 0
+    length = len(segment)
+
+    def skip_space(at: int) -> int:
+        while at < length and segment[at] in " \t\r":
+            at += 1
+        return at
+
+    position = skip_space(position)
+    for word in _ASSIGNMENT_COMMANDS:
+        end = position + len(word)
+        if segment.startswith(word, position) and (end >= length or segment[end] in " \t\r"):
+            position = skip_space(end)
+            break
+
+    while position < length:
+        match = _ASSIGNMENT_HEAD_RE.match(segment, position)
+        if not match:
+            return assignments, False
+        name = match.group(0)[:-1]
+        value, position = _read_assignment_value(segment, match.end())
+        assignments.append((name, value))
+        position = skip_space(position)
+    return assignments, True
+
+
+def _command_assignments(command: str) -> dict[str, str | None]:
+    """Map variable names to the value a command assigns them.
+
+    Only assignment-only segments (and ``export``) persist, matching shell
+    semantics: ``X=/etc cat $X`` exports X to that one command but does not
+    expand ``$X`` in the same command. An assignment behind a conditional,
+    pipe, or subshell separator may not run at all, so it is recorded as
+    ambiguous. A name with two different recorded values is ambiguous too;
+    both cases map to ``None`` and make a use site fail closed.
+    """
+    candidates: dict[str, set[str]] = {}
+    ambiguous: set[str] = set()
+    # A segment preceded by any operator other than ``;``/newline may not run.
+    # A segment followed by ``&``/``|``/subshell runs in a child shell, so its
+    # assignments do not reach later segments (``X=/tmp & cat $X``).
+    conditional_leading = frozenset({"&", "|", "&&", "||", "(", ")"})
+    subshell_trailing = frozenset({"&", "|", "(", ")"})
+    segments = _raw_command_segments(command)
+    for position, (segment, separator) in enumerate(segments):
+        assignments, assignment_only = _segment_assignments(segment)
+        if not assignment_only:
+            continue
+        following = segments[position + 1][1] if position + 1 < len(segments) else ""
+        conditional = separator in conditional_leading or following in subshell_trailing
+        for name, value in assignments:
+            if conditional:
+                ambiguous.add(name)
+            else:
+                candidates.setdefault(name, set()).add(value)
+    resolved: dict[str, str | None] = {}
+    for name, values in candidates.items():
+        resolved[name] = next(iter(values)) if len(values) == 1 and name not in ambiguous else None
+    for name in ambiguous:
+        resolved[name] = None
+    return resolved
+
+
+def _command_word_index(segment: list[str], exe_index: int | None) -> int | None:
+    """Index of the actual command after shell keywords and wrapper chains."""
+    index = exe_index
+    while index is not None and index < len(segment) and os.path.basename(segment[index]) in _SHELL_KEYWORDS:
+        index += 1
+    if index is None or index >= len(segment):
+        return None
+    wrapped = _wrapped_executable_index(segment, index)
+    return None if wrapped in (None, -1) else wrapped
+
+
+def _data_argument_indices(segment: list[str], exe_index: int | None) -> set[int]:
+    """Indices of arguments to commands whose arguments are data, not paths."""
+    word = _command_word_index(segment, exe_index)
+    if word is None or os.path.basename(segment[word]) not in _DATA_ARGUMENT_COMMANDS:
+        return set()
+    indices: set[int] = set()
+    for offset in range(word + 1, len(segment)):
+        token = segment[offset]
+        if _REDIRECT_PREFIX_RE.match(token):
+            # A redirection target is a path, even after ``echo``.
+            break
+        indices.add(offset)
+    return indices
+
+
+def _resolve_variables(token: str, assignments: dict[str, str | None]) -> tuple[str, set[str]]:
+    """Substitute known variable references and report names left unresolved."""
+    unresolved: set[str] = set()
+    resolved = token
+    for _ in range(4):
+
+        def substitute(match: re.Match[str]) -> str:
+            name = match.group("braced") or match.group("plain")
+            value = assignments.get(name)
+            if value is None:
+                unresolved.add(name)
+                return match.group(0)
+            return value
+
+        replaced = _VARIABLE_REF_RE.sub(substitute, resolved)
+        if replaced == resolved:
+            break
+        resolved = replaced
+    return resolved, unresolved
 
 
 _WRAPPERS = frozenset({"sudo", "env", "command", "nohup", "timeout"})
@@ -697,6 +939,12 @@ def _expression_argument_indices(segment: list[str], exe_index: int | None) -> s
 # and PIDs rather than paths.
 _VARIABLE_PATH_RE = re.compile(r"^\$(?:\{[A-Za-z_][A-Za-z0-9_]*\}|[A-Za-z_][A-Za-z0-9_]*)/")
 
+# A shell variable reference whose value a local assignment may resolve
+# (``$X`` or ``${X}``). Positional and special parameters (``$1``, ``$!``,
+# ``$?``) are intentionally not matched: they are never filesystem paths a
+# command could have laundered through an assignment (#2041).
+_VARIABLE_REF_RE = re.compile(r"\$(?:\{(?P<braced>[A-Za-z_][A-Za-z0-9_]*)\}|(?P<plain>[A-Za-z_][A-Za-z0-9_]*))")
+
 _VENV_DIR_NAMES = frozenset({".venv", "venv"})
 _VENV_BIN_DIR_NAMES = frozenset({"bin", "Scripts"})
 
@@ -819,12 +1067,15 @@ def evaluate_command(
     # Tier 1: Check out-of-workspace file operations
     resolved_workspace = Path(workspace_path or Path.cwd()).resolve()
 
-    tokens = _tokenize_command(_mask_heredoc_bodies(command))
+    masked_command = _mask_heredoc_bodies(command)
+    tokens = _tokenize_command(masked_command)
+    assignments = _command_assignments(masked_command)
     executable_indices: set[int] = set()
     wrapped_executable_indices: set[int] = set()
     unresolved_wrapper = False
     expression_indices: set[int] = set()
     opaque_indices: set[int] = set()
+    data_indices: set[int] = set()
     for start, segment in _command_segments(tokens):
         exe_index = _executable_index(segment)
         if exe_index is not None:
@@ -838,6 +1089,7 @@ def evaluate_command(
         opaque_indices.update(
             start + i for i in _opaque_argument_indices(segment, exe_index, opaque_arg_commands or [])
         )
+        data_indices.update(start + i for i in _data_argument_indices(segment, exe_index))
 
     for idx, token in enumerate(tokens):
         if idx in expression_indices or idx in opaque_indices:
@@ -854,18 +1106,34 @@ def evaluate_command(
         if cleaned.startswith("-") and not cleaned.startswith("-/") and not cleaned.startswith("-~"):
             continue
 
-        # A token led by a variable that contains a path separator cannot be
-        # resolved here: the value is decided at run time, and the scan below
-        # only understands literal ``/``, ``~`` and ``..``. Without this branch
+        # Leading ``NAME=value`` tokens are assignments, not path arguments at
+        # this site. Their values feed the dataflow collector above (#2041).
+        if _ENV_ASSIGN_RE.match(cleaned):
+            continue
+
+        # Resolve references to variables assigned earlier in the command
+        # (#2041): ``X=/etc/passwd; cat $X`` must reach the containment check
+        # below as ``/etc/passwd``. A name with no visible assignment cannot be
+        # resolved here, so a use in path position fails closed.
+        resolved, unresolved = _resolve_variables(cleaned, assignments)
+        if unresolved and _VARIABLE_PATH_RE.match(resolved):
+            return SecurityDecision(
+                SecurityStatus.ASK,
+                f"Attempted operation on an unresolvable variable-led path: {token}",
+            )
+        if unresolved and idx not in data_indices:
+            return SecurityDecision(
+                SecurityStatus.ASK,
+                f"Attempted operation on an unresolvable variable: {token}",
+            )
+        cleaned = resolved
+
+        # A token led by a variable that still contains a path separator cannot
+        # be resolved: the value is decided at run time, and the scan below only
+        # understands literal ``/``, ``~`` and ``..``. Without this branch
         # ``cat "$HOME/.ssh/id_rsa"`` passes Tier 1 untouched, because the
         # literal token begins with ``$`` and matches none of the path shapes.
         # Ask rather than allow: the containment check cannot see the target.
-        #
-        # Known residual gaps, left open deliberately (they need dataflow, not
-        # a token scan): a variable holding an absolute path with no separator
-        # (``X=/etc/passwd; cat $X``) and a bare ``cat $X`` whose value is only
-        # known from an earlier assignment. Both fail closed to the later tiers
-        # rather than to a silent allow.
         if _VARIABLE_PATH_RE.match(cleaned):
             return SecurityDecision(
                 SecurityStatus.ASK,

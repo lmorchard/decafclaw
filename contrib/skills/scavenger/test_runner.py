@@ -217,7 +217,31 @@ def test_run_remote_opencode_missing_lease(tmp_path):
     leases_file = tmp_path / "leases.json"
     leases_file.write_text("{}", encoding="utf-8")
 
+    code = runner.run_remote_opencode(["run", "--format", "json", "hi"], env_id="ghost-env", leases_file=leases_file)
+    assert code == 2
+
+
+def test_version_probe_answers_without_a_lease(tmp_path, capsys):
+    """ghflow's worker_major() probes --version before any env exists.
+
+    Answering "environment is not active" made it fall back to OpenCode 1.x and
+    omit --standalone for a 2.x worker.
+    """
+    leases_file = tmp_path / "leases.json"
+    leases_file.write_text("{}", encoding="utf-8")
+
     code = runner.run_remote_opencode(["--version"], env_id="ghost-env", leases_file=leases_file)
+    assert code == 0
+    assert capsys.readouterr().out.strip() == runner.ADAPTER_TARGET_VERSION
+    assert runner.ADAPTER_TARGET_VERSION.split(".")[0] == "2"
+
+
+def test_version_probe_does_not_swallow_a_real_command(tmp_path):
+    """A run command with no lease must still fail, not report a version."""
+    leases_file = tmp_path / "leases.json"
+    leases_file.write_text("{}", encoding="utf-8")
+
+    code = runner.run_remote_opencode(["run", "hi"], env_id="ghost-env", leases_file=leases_file)
     assert code == 2
 
 

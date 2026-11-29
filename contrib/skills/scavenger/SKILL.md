@@ -95,7 +95,7 @@ Tears down the container and volume (or removes the native workspace directory) 
 ### `scavenger_env_list()` / `scavenger_reap()`
 Lists active reservations with remaining TTL; `scavenger_reap()` cleans up any expired leases across the fleet. Expired environments are also reaped automatically by `scavenger_probe()` and `scavenger_env_create()`, so a manual reap is only needed to force an immediate sweep.
 
-Each host is the record of its environments. Listing and reaping read the `decafclaw.*` labels on containers and volumes (and the native lease files) on every reachable host. `~/.config/scavenger/leases.json` is only a cache: it is rebuilt from the hosts, a corrupt copy is logged and moved aside as `leases.json.corrupt-<time>`, and writes take a file lock. An unreachable host keeps its cached records and is skipped by reap.
+Each host is the record of its environments. Listing and reaping read the `decafclaw.*` labels on containers and volumes (and the native lease files) on every reachable host. `~/.config/scavenger/leases.json` is only a cache: it is rebuilt from the hosts, a corrupt copy is logged and moved aside as `leases.json.corrupt-<time>`, and writes take a file lock. A host that cannot be listed keeps its cached records and is skipped by reap; the listing caveat names only the hosts whose listing actually failed. A cached record whose host is absent from `fleet.json` is unreachable by construction, so it is dropped on the next sweep and the removal is reported (logged, and noted by `scavenger_env_list`/`env-list`) rather than silently retained.
 
 ### `scavenger_runner_path()`
 Returns the absolute path to the bundled OpenCode scavenger runner adapter (`contrib/skills/scavenger/runners/opencode_scavenger_runner.py`). Use this to configure external workflow runners (such as `ghflow` with `--worker-cmd` or `GHFLOW_WORKER_CMD`) to execute tasks transparently inside a Scavenger container on the LAN compute fleet.
@@ -114,10 +114,19 @@ This adapter allows DecafClaw and external orchestrators like `ghflow` to offloa
 - Streams real-time JSON events (`step_start`, `tool`, `step_finish`, `text`) back on standard output for live progress tracking.
 
 ### Driving with ghflow
-Point `ghflow`'s `--worker-cmd` directly at the runner script:
+
+`--worker-cmd` takes a **single executable path** passed straight to `Popen`, so the adapter must have its exec bit set (it carries a `#!/usr/bin/env python3` shebang):
+
+```bash
+chmod +x contrib/skills/scavenger/runners/opencode_scavenger_runner.py
+```
+
+This is arrangement **(A)**: `run_queue` on the controller, the adapter reaching into a container over SSH. If you are running `run_queue` *inside* the container instead (arrangement B), pass plain `opencode` and skip the adapter entirely — see §5.
+
 ```bash
 python3 projects/ghflow/scripts/run_queue.py \
   --worker-cmd "$(python3 -c 'import decafclaw; from contrib.skills.scavenger.tools import scavenger_runner_path; print(scavenger_runner_path(None))')" \
+  --worker-skill-dir /workspace/ghflow \
   --model openai/gpt-5.4
 ```
 Or via environment variable:
@@ -130,25 +139,61 @@ python3 projects/ghflow/scripts/run_queue.py --model openai/gpt-5.4
 
 ## 5. Remote Burndown Composition
 
-Running a whole unattended delivery loop (`ghflow`'s `run_queue.py`) on a scavenger host instead of the controller. Every piece already exists; this is the shape to assemble them in.
+Running a whole unattended delivery loop (`ghflow`'s `run_queue.py`) with the worker's filesystem somewhere other than where `run_queue` runs.
+
+**Decide which arrangement you are in before writing a single flag.** They need different `--worker-cmd` values, and mixing them produces confusing failures rather than a cleanup error.
+
+| | (A) Runner on the controller | (B) Runner inside the container |
+|---|---|---|
+| `run_queue.py` runs | on the controller (this VM) | inside the scavenger container |
+| `--worker-cmd` | the **adapter** (`opencode_scavenger_runner.py`) | plain **`opencode`** |
+| `--worker-skill-dir` | set — path to ghflow *inside the container* | **omit** |
+| Worker's filesystem | disjoint from the runner's | the same one the runner sees |
+| Worktree created by | the worker, via the `worktree ensure` bookend | the runner (local mode) |
+| Needs ghflow ≥ | #297 (worker owns its workspace) | any version with `--skill-dir` |
+
+Symptom of mixing them: choosing (B) but configuring (A) makes the adapter try to `ssh <host>` **from inside the container**, where there is no route. It also reports itself as OpenCode 1.x, because the version probe could not reach a container.
+
+Arrangement (A) is the one that needs the bookends from ghflow#293/#297. Arrangement (B) is simpler and is what the tool sequence below shows.
 
 ### Prerequisites
 
 - An `opencode-dev` container recipe, already cached on the target host.
-- The worker command path reachable from **inside** the container (not just on the controller).
-- A model id the container's `opencode.json` knows about. The bundled recipe ships one that resolves its API key from `OPENAI_API_KEY` at runtime.
+- A model id the container's `opencode.json` knows about; the bundled recipe ships one that resolves its API key from `OPENAI_API_KEY` at runtime.
+- A ghflow identity, in the container, **before the first run** (see below).
 
-### Tool sequence
+### Seed the ghflow identity
+
+`run_queue` refuses to start when `ghflow identity` reports `ready: false`:
+
+```
+Monitor stop: identity: The configured identity is not ready.
+```
+
+It resolves from `<repo>/.ghflow/identity.json`, then `~/.config/ghflow/identity.json`. A container has neither, so write the second one. **Omit `token_file`** so the token falls back to `GH_TOKEN` in the environment and no secret is written to the target disk:
+
+```json
+{ "login": "MokaGnome", "name": "MokaGnome", "email": "me+mokagnome@lmorchard.com" }
+```
+
+Verify with `python3 /workspace/ghflow/cli/ghflow.py identity` — it must report `"ready": true` and `"token_file": null`.
+
+### Tool sequence — arrangement (B)
 
 ```
 scavenger_env_create(env_id="ghflow-1940", recipe="opencode-dev",
+                     recipes_dir="<workspace>/decafclaw/contrib/skills/scavenger/dockerfiles",
                      env_vars={"OPENAI_API_KEY": ..., "OPENAI_BASE_URL": ..., "GH_TOKEN": ...})
 scavenger_env_exec("ghflow-1940", "git clone … /workspace/decafclaw && git clone … /workspace/ghflow")
-scavenger_env_exec("ghflow-1940", "cd /workspace/decafclaw && python3 /workspace/ghflow/scripts/run_queue.py …",
+scavenger_env_exec("ghflow-1940", "mkdir -p ~/.config/ghflow && cat > ~/.config/ghflow/identity.json …")
+scavenger_env_exec("ghflow-1940", "cd /workspace/decafclaw && python3 /workspace/ghflow/scripts/run_queue.py "
+                                 "--issue <url> --skill-dir /workspace/ghflow --worker-cmd opencode …",
                    bg=True, wake_on="exit")
 scavenger_env_sync("ghflow-1940", direction="down", local_path="tmp/run-1940")   # when you want the logs
 scavenger_env_destroy("ghflow-1940")
 ```
+
+`--recipes-dir` matters: recipes resolve from the flag, then `fleet.json`, then `./dockerfiles`, then the **installed** skill directory. A workspace checkout is never searched implicitly, so an edited Dockerfile silently does not build. Confirm the image tag digest changed before trusting the edit.
 
 ### Gotchas worth knowing up front
 
@@ -156,15 +201,23 @@ scavenger_env_destroy("ghflow-1940")
 - **`bg=True` needs a wake condition.** Without `wake_on="exit"` (or `env_watch`), the turn ends and nothing notices the run finished.
 - **Scope the run.** Use `--issue N` (ghflow ≥ #266) for a single issue. `--exclude` denylists go stale.
 - **The runner needs both checkouts.** `run_queue.py --skill-dir /workspace/ghflow` reads its own skill directory; the target repo is a separate clone under `/workspace`.
+- **`--review-model` is required**, not optional, even when it equals `--model`.
+- **Remote models need `--allow-remote-models`.** The runner prefers local providers by design and refuses otherwise.
 - **Destroy on failure too.** A lease left behind holds a container and a volume until TTL expiry.
+- **A host blip kills the orchestrator, not the state.** The container, volume, and worktree survive an SSH outage. Before concluding a run was lost, check `git log` in the worktree — a session can finish and commit while the runner dies before publishing.
+- **An empty exec log is not evidence of inactivity.** Confirm with `opencode session list` timestamps, the session log under `~/.local/state/ghflow/notes/`, or `git status` in the worktree.
 
 ### Failure modes
 
 | Symptom | Cause |
 |---|---|
 | `Environment 'x' is not active` | Lease missing, expired, or reaped; re-create it. |
+| `identity: The configured identity is not ready.` | No `~/.config/ghflow/identity.json` in the container; see above. |
+| Adapter reports "OpenCode 1.x" inside a container | Arrangement (A) configured while running (B), or no lease for the version probe. |
+| `PermissionError` on `--worker-cmd <runner>` | Adapter lacks the exec bit (`chmod +x`); `worker_cmd` is a single string passed to `Popen`. |
+| `.env is not a file in the primary checkout` | Project facts declare a `.env` copy; a fresh container clone has none. Non-fatal — the worktree is created anyway. |
 | Image pull at create time | Recipe not cached on that host yet; the first create builds it. |
-| Run exits 0 but no PR appears | Agent produced no commits; read the session log before assuming success. |
+| Run exits 0 but no PR appears | Agent produced no commits, or `build complete` failed at publish. Read the session log before assuming success. |
 | Wake never fires | `env_exec` without `wake_on`; re-arm with `env_watch`. |
 
 ---
