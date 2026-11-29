@@ -330,11 +330,17 @@ def test_env_info_json_and_missing(tmp_path, leases_file, capsys):
     assert "ghost" in json.loads(out)["error"]
 
 
-def test_env_list_json_and_text(leases_file, capsys):
+def test_env_list_json_and_text(tmp_path, leases_file, capsys):
     sc.save_leases({"e1": _lease()})
-    code, out, _ = run_cli(capsys, "env-list", "--json")
+    # Must point at the fixture fleet: env-list reconciles leases against the
+    # configured hosts and drops records for hosts that are absent. Without
+    # --config it reads the operator's real fleet.json, where the fixture host
+    # "box" does not exist, so the record is correctly pruned and the
+    # assertion fails for a reason that has nothing to do with env-list.
+    cfg = _write_fleet(tmp_path / "fleet.json")
+    code, out, _ = run_cli(capsys, "--config", cfg, "env-list", "--json")
     assert code == 0 and "e1" in json.loads(out)
-    code, out, _ = run_cli(capsys, "env-list")
+    code, out, _ = run_cli(capsys, "--config", cfg, "env-list")
     assert code == 0 and "ENV_ID" in out
 
 
