@@ -228,8 +228,11 @@ and **+ Page / + Folder** on the Vault tab's browse view (#1524).
 scaffolding. After each completed agent turn the server checks in the
 background whether that conversation's user-turn count has just hit a
 cadence point (turns 2, 5, 10, 15, 20 — each attempted at most once per
-server process). When it has, a short LLM call refines the title and the
-result is pushed to open clients as a `conv_renamed` WebSocket event, so
+server process). When it has, a short LLM call refines the title — the prompt
+samples the opening messages (where the user states the goal) and the most
+recent ones, with an omitted-middle marker when the two windows do not
+overlap (#1979) — and the result is pushed to open clients as a
+`conv_renamed` WebSocket event, so
 the flat-list sidebar entry updates in place (re-sorted by `updated_at`)
 without a refetch; the session hierarchy (#1274) gets a debounced refresh
 when the renamed conversation is present in it. Only web conversations known

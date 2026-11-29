@@ -40,10 +40,14 @@ TITLE_PROMPT = (
     "punctuation."
 )
 
-# History sent to the model: only the most recent messages, each truncated,
-# to keep the call light.
-MAX_HISTORY_MESSAGES = 40
+# History sent to the model: sample the opening messages (where the user
+# states the goal) and the most recent ones (current work), each truncated,
+# to keep the call light. The two windows together stay near the previous
+# single-window budget (#1979).
+HEAD_HISTORY_MESSAGES = 12
+TAIL_HISTORY_MESSAGES = 28
 MAX_MESSAGE_CHARS = 400
+GAP_MARKER = "[… middle of conversation omitted …]"
 
 # In-memory dedup for one process: conv_id -> cadence points for which an
 # attempt already started or completed. The check-and-reserve below is sync
@@ -79,10 +83,14 @@ def count_user_turns(config, conv_id: str) -> int:
     return sum(1 for m in read_archive(config, conv_id) if m.get("role") == "user" and not is_synthetic_user_message(m))
 
 
-def _history_text(config, conv_id: str) -> str:
-    """Render the recent user/assistant history as a flat text block."""
+def _render_history_lines(messages: list[dict]) -> list[str]:
+    """Render user/assistant messages as ``role: content`` lines.
+
+    Applies the shared filters (non-chat roles, synthetic user messages,
+    empty content) and per-message truncation to every message given.
+    """
     lines = []
-    for m in read_archive(config, conv_id)[-MAX_HISTORY_MESSAGES:]:
+    for m in messages:
         role = m.get("role")
         if role not in ("user", "assistant"):
             continue
@@ -94,7 +102,26 @@ def _history_text(config, conv_id: str) -> str:
         if len(content) > MAX_MESSAGE_CHARS:
             content = content[:MAX_MESSAGE_CHARS] + "…"
         lines.append(f"{role}: {content}")
-    return "\n".join(lines)
+    return lines
+
+
+def _history_text(config, conv_id: str) -> str:
+    """Render the conversation history as a flat text block.
+
+    Short conversations render whole, in order, exactly as before. Longer
+    ones sample the opening and the tail, separated by ``GAP_MARKER`` when
+    the two windows do not overlap, so the model does not read the blocks as
+    contiguous (#1979).
+    """
+    messages = read_archive(config, conv_id)
+    if len(messages) <= HEAD_HISTORY_MESSAGES + TAIL_HISTORY_MESSAGES:
+        return "\n".join(_render_history_lines(messages))
+
+    head = _render_history_lines(messages[:HEAD_HISTORY_MESSAGES])
+    tail = _render_history_lines(messages[-TAIL_HISTORY_MESSAGES:])
+    if head and tail:
+        return "\n".join([*head, GAP_MARKER, *tail])
+    return "\n".join(head or tail)
 
 
 def _clean_title(raw: str) -> str:

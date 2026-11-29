@@ -372,6 +372,127 @@ def test_synthetic_messages_excluded_from_history_text(config):
     assert "button clicked" not in history
 
 
+# -- head + tail history window (#1979) ---------------------------------------
+
+
+def _seed_distinct(config, conv_id: str, count: int) -> None:
+    """Seed `count` alternating messages whose content names their index."""
+    for i in range(count):
+        role = "user" if i % 2 == 0 else "assistant"
+        append_message(config, conv_id, {"role": role, "content": f"message-{i:03d}"})
+
+
+def test_short_conversation_history_unchanged(config):
+    """An archive shorter than head + tail renders once, in order, with no
+    marker (#1979). This is today's behaviour and must not change."""
+    conv_id = "web-alice-00000000"
+    _seed_distinct(config, conv_id, 6)
+
+    history = auto_titling._history_text(config, conv_id)
+
+    assert auto_titling.GAP_MARKER not in history
+    assert history.splitlines() == [
+        "user: message-000",
+        "assistant: message-001",
+        "user: message-002",
+        "assistant: message-003",
+        "user: message-004",
+        "assistant: message-005",
+    ]
+
+
+def test_history_at_exact_window_size_renders_once_without_marker(config):
+    """When the archive is exactly head + tail, the windows are contiguous:
+    every message appears once and there is no gap to mark (#1979)."""
+    conv_id = "web-alice-00000000"
+    total = auto_titling.HEAD_HISTORY_MESSAGES + auto_titling.TAIL_HISTORY_MESSAGES
+    _seed_distinct(config, conv_id, total)
+
+    history = auto_titling._history_text(config, conv_id)
+
+    lines = history.splitlines()
+    assert auto_titling.GAP_MARKER not in history
+    assert len(lines) == total
+    assert lines[0] == "user: message-000"
+    assert lines[-1] == f"assistant: message-{total - 1:03d}"
+
+
+def test_long_conversation_includes_both_ends_and_omits_middle(config):
+    """A long archive samples the opening and the tail, and the middle is
+    absent — proving this is two windows, not a widened tail (#1979)."""
+    conv_id = "web-alice-00000000"
+    _seed_distinct(config, conv_id, 100)
+
+    history = auto_titling._history_text(config, conv_id)
+
+    # Opening message and final message survive.
+    assert "message-000" in history
+    assert "message-099" in history
+    # Middle messages are sliced away on both sides.
+    assert "message-050" not in history
+    assert "message-012" not in history
+    assert "message-071" not in history
+    # The window boundary messages are present.
+    assert f"message-{auto_titling.HEAD_HISTORY_MESSAGES - 1:03d}" in history
+    assert f"message-{100 - auto_titling.TAIL_HISTORY_MESSAGES:03d}" in history
+    # Exactly one gap marker separates the two windows.
+    assert history.splitlines().count(auto_titling.GAP_MARKER) == 1
+
+
+def test_gap_marker_absent_when_windows_overlap(config):
+    """A conversation just under head + tail has contiguous windows, so the
+    two blocks are rendered as one and no marker is inserted (#1979)."""
+    conv_id = "web-alice-00000000"
+    total = auto_titling.HEAD_HISTORY_MESSAGES + auto_titling.TAIL_HISTORY_MESSAGES
+    _seed_distinct(config, conv_id, total - 1)
+
+    history = auto_titling._history_text(config, conv_id)
+
+    assert auto_titling.GAP_MARKER not in history
+    assert history.splitlines() == [
+        f"{'user' if i % 2 == 0 else 'assistant'}: message-{i:03d}" for i in range(total - 1)
+    ]
+
+
+def test_head_window_skips_synthetic_messages(config):
+    """A synthetic user message among the opening messages is skipped, so the
+    head window cannot leak session preamble into the title prompt (#1979)."""
+    conv_id = "web-alice-00000000"
+    append_message(
+        config,
+        conv_id,
+        {"role": "user", "source": "system_update", "content": "[System Update: session preamble]"},
+    )
+    _seed_distinct(config, conv_id, 60)
+
+    history = auto_titling._history_text(config, conv_id)
+
+    assert "session preamble" not in history
+    assert "[System Update:" not in history
+    # The real opening message still anchors the head window.
+    assert "message-000" in history
+    assert auto_titling.GAP_MARKER in history
+
+
+def test_per_message_truncation_applies_in_both_windows(config):
+    """The 400-character truncation applies to head and tail messages alike
+    (#1979)."""
+    conv_id = "web-alice-00000000"
+    long_head = "H" * (auto_titling.MAX_MESSAGE_CHARS + 50)
+    long_tail = "T" * (auto_titling.MAX_MESSAGE_CHARS + 50)
+    append_message(config, conv_id, {"role": "user", "content": long_head})
+    for i in range(50):
+        append_message(config, conv_id, {"role": "user", "content": f"middle-{i:03d}"})
+    append_message(config, conv_id, {"role": "assistant", "content": long_tail})
+
+    history = auto_titling._history_text(config, conv_id)
+
+    assert long_head not in history
+    assert long_tail not in history
+    assert f"user: {'H' * auto_titling.MAX_MESSAGE_CHARS}…" in history
+    assert f"assistant: {'T' * auto_titling.MAX_MESSAGE_CHARS}…" in history
+
+
 @pytest.mark.asyncio
 async def test_superseded_older_cadence_discarded_when_resolved_out_of_order(config, monkeypatch):
     """If a titling request for turn 15 finishes after a request for turn 20,
