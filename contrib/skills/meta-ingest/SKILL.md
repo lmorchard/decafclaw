@@ -5,7 +5,7 @@ effort: default
 auto-approve: true
 required-skills:
   - tabstack
-allowed-tools: shell($SKILL_DIR/fetch.sh), shell($SKILL_DIR/fetch.sh *), workspace_read, vault_read, vault_write, vault_search, vault_list, vault_backlinks, vault_journal_append, tabstack_extract_markdown, current_time, delegate_tasks
+allowed-tools: shell($SKILL_DIR/fetch.sh), shell($SKILL_DIR/fetch.sh *), workspace_read, vault_read, vault_write, vault_search, vault_list, vault_backlinks, vault_journal_append, tabstack_extract_markdown, current_time, delegate_task, tool_output_read
 user-invocable: true
 ---
 
@@ -60,26 +60,26 @@ You do **not** read these files yourself — each is handed to its own child age
 
 If the manifest is empty or every file is below the empty-header threshold, start your final summary with `HEARTBEAT_OK` on its own line and stop.
 
-## Step 2: Delegate one child per source with `delegate_tasks`
+## Step 2: Delegate one child per source with `delegate_task`
 
-One `delegate_tasks` call, one task per source file. The children run **in parallel** and each writes to a **different** vault folder, so there are no cross-source conflicts. Call `delegate_tasks` with:
+One `delegate_task(task=[...])` call, one task per source file. The children run **in parallel** and each writes to a **different** vault folder, so there are no cross-source conflicts. Call `delegate_task` with:
 
 - `allow_vault_read: true` — children must browse the vault for context.
 - `return_schema`: the shape shown below.
-- `tasks`: a flat JSON **array of plain strings** — one string per delegated source, each being the fully-substituted per-source prompt from the template below. It is **NOT** a list of objects: pass `["<prompt for github>", "<prompt for linkding>", …]`, never `[{"prompt": "…"}]`. At most 6 sources — well under the 10-task cap — so a single call covers them all.
+- `task`: a flat JSON **array of plain strings** — one string per delegated source, each being the fully-substituted per-source prompt from the template below. It is **NOT** a list of objects: pass `["<prompt for github>", "<prompt for linkding>", …]`, never `[{"prompt": "…"}]`. At most 6 sources — well under the 10-task cap — so a single call covers them all.
 
-The call looks like this (only `tasks` varies per source; the other three params are shared across the whole batch):
+The call looks like this (only the `task` array varies per source; the other two params are shared across the whole batch):
 
 ```
-delegate_tasks(
-    allow_vault_read=true,
-    return_schema={ …the shape shown below… },
-    tasks=[
+delegate_task(
+    task=[
         "<github prompt, fully substituted>",
         "<linkding prompt, fully substituted>",
         "<mastodon prompt, fully substituted>",
         …one string per remaining source…
     ],
+    allow_vault_read=true,
+    return_schema={ …the shape shown below… },
 )
 ```
 
@@ -165,7 +165,9 @@ date is YYYY-MM-DD. If an item has no URL, omit its sources entry and just note 
 
 ## Step 3: Apply the writes
 
-`delegate_tasks` returns a `ToolResult` whose `data` field has the shape `{summary: {...}, results: [...]}`. Each entry in `results` is one child: `{index, ok, text, data}`, with `data.writes` and `data.notes` matching the return schema.
+`delegate_task` returns a `ToolResult` whose `data` field has the shape `{summary: {...}, results: [...]}`. Each entry in `results` is one child: `{index, ok, text, data}`, with `data.writes` and `data.notes` matching the return schema.
+
+A batch large enough to exceed the output cap comes back **truncated to a `tool_output://` handle**, with the plan body unreachable in this turn. Page it back with `tool_output_read(handle)`. Do not go looking for the saved file on disk — the handle is the supported route and `tool_output_read` is in this skill's allowlist for exactly this case.
 
 Iterate `data.results`. For each entry where `ok` is true, walk that entry's `data.writes` and call `vault_write(page=<page>, content=<content>)` for each item. The child already synthesized and merged with existing content — don't second-guess.
 

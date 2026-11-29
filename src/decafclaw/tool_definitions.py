@@ -293,16 +293,43 @@ def build_tool_list(ctx: "Context", *, all_defs: list | None = None) -> tuple[li
 
     trusted_guidelines = collect_trusted_tool_guidelines(ctx)
 
+    # `tool_search` is the escape hatch out of a restricted tool list as well as
+    # the way to reach deferred tools. Those are different conditions, and the
+    # escape hatch used to depend on the wrong one: the append sat inside the
+    # deferred branch below, so a *tight* allowlist — which defers nothing —
+    # shipped no `tool_search` at all. `schedules._SCHEDULE_ESCAPE_HATCH_TOOLS`
+    # and `calendar_policy._ESCAPE_HATCH_TOOLS` both add the name to the
+    # allowlist on the stated assumption that the tool is then reachable; it
+    # was not (#2051).
+    #
+    # The append must respect the allowlist, not just notice that one exists.
+    # `execute_tool` refuses any name missing from `ctx.tools.allowed`, so
+    # advertising the schema to a context that did not grant it would hand the
+    # model a tool that errors the moment it is called (eval runner, delegated
+    # children).
+    search_permitted = (allowed is None or "tool_search" in allowed) and "tool_search" not in disallowed
+
     ctx.tools.deferred_pool = deferred
+
+    # Deferred tools need the hatch to be reachable at all. A restricted turn
+    # needs it even with nothing deferred, because the way out of a tight
+    # toolset is the search itself. An unrestricted, undeferred turn gains
+    # nothing from the schema and should not pay its tokens every turn.
+    if search_permitted and (deferred or allowed is not None):
+        active = active + SEARCH_TOOL_DEFINITIONS
+
     if not deferred:
         return _strip_catalogue_metadata(active), None, build_tool_guidance_text(active, trusted_guidelines)
 
-    # Deferred mode: set the pool on ctx and add tool_search
-    active = active + SEARCH_TOOL_DEFINITIONS
-
-    # Build deferred list text for system prompt
-    core_names = {td.get("function", {}).get("name", "") for td in TOOL_DEFINITIONS}
-    deferred_text = build_deferred_list_text(deferred, core_names=core_names)
+    # Deferred mode: build the catalogue text for the system prompt. When the
+    # hatch was not permitted above, the deferred tools are unreachable this
+    # turn and the catalogue is suppressed rather than promising tools the
+    # context cannot call.
+    if search_permitted:
+        core_names = {td.get("function", {}).get("name", "") for td in TOOL_DEFINITIONS}
+        deferred_text = build_deferred_list_text(deferred, core_names=core_names)
+    else:
+        deferred_text = None
     guidance_text = build_tool_guidance_text(active, trusted_guidelines)
 
     return _strip_catalogue_metadata(active), deferred_text, guidance_text

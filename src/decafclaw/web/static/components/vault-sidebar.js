@@ -2,6 +2,8 @@ import { LitElement, html, nothing } from 'lit';
 import { ApiError, DefaultService } from '../lib/api-client/index.js';
 import { activateOnEnterOrSpace } from '../lib/row-activation.js';
 import { isBookmarked, load as loadBookmarks, subscribe as subscribeBookmarks, toggle as toggleBookmark } from '../lib/bookmarks-store.js';
+import { showPrompt } from '../lib/confirm.js';
+import { showToast } from '../lib/toast.js';
 import { responseError } from '../lib/utils.js';
 
 export class VaultSidebar extends LitElement {
@@ -153,29 +155,25 @@ export class VaultSidebar extends LitElement {
     }));
   }
 
-  #createWikiPage() {
-    const name = prompt('New page name:');
-    if (!name || !name.trim()) return;
-    const fullName = this._vaultFolder
-      ? `${this._vaultFolder}/${name.trim()}`
-      : name.trim();
-    this.#createPageInFolder(fullName);
+  async #createWikiPage() {
+    const name = await showPrompt('New page name:');
+    if (!name) return;
+    const fullName = this._vaultFolder ? `${this._vaultFolder}/${name}` : name;
+    await this.#createPageInFolder(fullName);
   }
 
   async #createVaultFolder() {
-    const name = prompt('New folder name:');
-    if (!name || !name.trim()) return;
-    const folderPath = this._vaultFolder
-      ? `${this._vaultFolder}/${name.trim()}`
-      : name.trim();
+    const name = await showPrompt('New folder name:');
+    if (!name) return;
+    const folderPath = this._vaultFolder ? `${this._vaultFolder}/${name}` : name;
     try {
       await DefaultService.wrapperApiVaultFoldersPost({ folder: folderPath }, true);
       this.#navigateToFolder(folderPath);
     } catch (e) {
       if (e instanceof ApiError) {
         /** @type {unknown} */ const body = e.body;
-        alert(responseError(body) || `Failed to create folder (${e.status})`);
-      } else alert('Failed to create folder.');
+        showToast(responseError(body) || `Failed to create folder (${e.status})`);
+      } else showToast('Failed to create folder.');
     }
   }
 
@@ -192,8 +190,8 @@ export class VaultSidebar extends LitElement {
     } catch (e) {
       if (e instanceof ApiError) {
         /** @type {unknown} */ const body = e.body;
-        alert(responseError(body) || `Failed to create page (${e.status})`);
-      } else alert('Failed to create page.');
+        showToast(responseError(body) || `Failed to create page (${e.status})`);
+      } else showToast('Failed to create page.');
     }
   }
 

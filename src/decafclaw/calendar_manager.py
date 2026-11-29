@@ -36,6 +36,25 @@ if TYPE_CHECKING:
 
 log = logging.getLogger(__name__)
 
+_REMINDER_CLOSING = "This is a calendar reminder. Respond to the user with the reminder or the action they requested."
+_EXECUTION_CLOSING = (
+    "Carry out the work described above. This runs unattended: do not stop to ask questions. "
+    "If you cannot complete it, say precisely what blocked you and what remains."
+)
+
+
+def _sentence(text: str) -> str:
+    """End a prompt fragment with a period unless it already ends in punctuation.
+
+    A reason can arrive as a full sentence ("do not stop to ask questions."),
+    a question, or an exclamation. Appending a period unconditionally produced
+    "questions.." (#2030).
+    """
+    text = text.rstrip()
+    if not text or text.endswith((".", "!", "?")):
+        return text
+    return f"{text}."
+
 
 def ensure_dedicated_session(config, user_id: str, session_key: str, session_title: str) -> str:
     """Upsert the web conversation for a dedicated calendar session.
@@ -56,20 +75,22 @@ def _build_prompt(event: CalendarEvent, config: Any = None) -> str:
     from .calendar_policy import resolve_event_skill_dir
     from .skills import substitute_skill_placeholders
 
-    reason = event.reason or ""
+    reason = (event.reason or "").strip()
     if reason:
         skill_dir = resolve_event_skill_dir(config, event) if config else ""
         reason = substitute_skill_placeholders(reason, skill_dir=skill_dir)
 
     lines = [f"Calendar event: {event.title}."]
     if reason:
-        lines.append(f"Reason: {reason}.")
+        lines.append(f"Reason: {_sentence(reason)}")
     lines.append(f"Due: {event.fire_at}.")
     if event.session_mode == "dedicated" and event.session_title:
         lines.append(f"Target session: {event.session_title}.")
     if time.time() > event.fire_at_ts + 60:
         lines.append("This event became due while the server was offline. It is firing late.")
-    lines.append("This is a calendar reminder. Respond to the user with the reminder or the action they requested.")
+    # An event with required skills executes work; framing it as a reminder
+    # invited a report instead of the action (#2030).
+    lines.append(_EXECUTION_CLOSING if event.required_skills else _REMINDER_CLOSING)
     return " ".join(lines)
 
 

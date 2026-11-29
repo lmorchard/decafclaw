@@ -54,6 +54,16 @@ as soon as the socket reopens. The overlay is a sibling of `#chat-layout`
 (`lib/connection-overlay.js`), and `WebSocketClient` emits `reconnecting` with
 `{attempt, delayMs}` so the attempt line stays current.
 
+**Outbound queue (#1416).** `WebSocketClient.send()` never drops: while the
+socket is not open it buffers the frame (`pendingCount` tracks the queue) and
+flushes the buffer in order on `open`, ahead of reconnect housekeeping. A frame
+that cannot be delivered — the flush throws, or a deliberate `disconnect()`
+discards the queue — fires `send-failed` with the message as detail. The store
+tracks queued SEND frames and, on `send-failed`, marks the optimistic user echo
+`failed` (rendered as a "⚠️ Not sent" note on the bubble) and releases the turn
+busy state if that send set it. On `open` the tracking list is cleared, since
+the queue was just flushed or failed.
+
 **In-session links (#1485).** Markdown links rendered in a conversation open
 in the side panel instead of a new tab. `[[Page]]` and `vault://Notes/Page`
 open the Vault editor; `workspace://drafts/post.md` opens the Files editor.
@@ -582,7 +592,8 @@ conversation does not resolve.
 
 **Tab strip (desktop):** horizontal strip above the content area.
 Each tab has a label (truncated) + `[×]` close button. Click a tab body
-→ switch active; click `[×]` → close that tab. Active tab highlighted with
+→ switch active; click `[×]` → confirm through the branded dialog (terminal
+tabs warn that the shell session dies), then close. Active tab highlighted with
 a bottom border.
 
 **Tab list (mobile ≤639px):** the strip is replaced by a "Tabs (N) ▼"
@@ -680,6 +691,12 @@ Lit web components in `src/decafclaw/web/static/`:
 | `theme-toggle` | `components/theme-toggle.js` | Light/dark mode switch |
 
 Service layer: `AuthClient`, `WebSocketClient`, `ConversationStore`, `MessageStore`, `ToolStatusStore`, `CanvasState`.
+
+Branded dialogs: `lib/confirm.js` provides `showConfirm()` / `showPrompt()`,
+replacements for the native `confirm()` / `prompt()` (blocking, unbranded, and
+invisible to browser tests). Folder, file, page, schedule mutation flows and
+canvas tab close use them; `lib/toast.js` toasts replace native `alert()` for
+their error paths (#1417). The dialog card is a DOM element tests can assert on.
 
 #### The wiki-editor host contract
 

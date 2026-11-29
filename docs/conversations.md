@@ -74,7 +74,7 @@ If the agent loop happened to archive a complete assistant message before the ca
 
 ### Aborted turns (unexpected exceptions)
 
-When an agent turn aborts via an unexpected exception (issue #517, follow-up to #491), the generic `except Exception` branch in `_start_turn`'s run task persists the same shape as the cancel marker, with its own role and latch:
+When an agent turn aborts via an unexpected exception (issue #517, follow-up to #491), the generic `except Exception` branch in `_TurnLifecycle.run` (dispatched from `_start_turn`) persists the same shape as the cancel marker, with its own role and latch:
 
 1. Any streamed partial assistant text (skipped if the agent loop already archived it, same `partial_assistant_archived` flag as cancel).
 2. A `turn_aborted` row carrying `TURN_ABORTED_MARKER_TEXT`: `"[The previous turn failed unexpectedly. Treat the prior request as not fulfilled and wait for the user to clarify.]"`.
