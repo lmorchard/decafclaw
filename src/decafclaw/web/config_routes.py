@@ -36,7 +36,6 @@ from starlette.responses import JSONResponse
 from .http_auth import _authenticated
 from .openapi_helpers import _request_schema
 
-
 # -- Constants -----------------------------------------------------------------
 
 _CONFIG_FILES = [
