@@ -1785,8 +1785,8 @@ def _check_semicolon_rejection(command: str) -> str | None:
 
 _SHELL_INTERPRETER = "/bin/sh (POSIX sh)"
 
-# Constructs worth naming explicitly. Ordered so a more specific match wins
-# (the array pattern would otherwise also match inside a `[[ ... ]]` line).
+# Constructs worth naming explicitly, in the order they are reported: the first
+# one present usually explains the failure, and `[[ ... ]]` reads clearest.
 _BASH_ONLY_CONSTRUCT_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("[[ ]]", re.compile(r"\[\[(?=\s|$)")),
     ("<<<", re.compile(r"<<<")),
