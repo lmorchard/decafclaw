@@ -235,6 +235,30 @@ describe('conversation-list kebab visibility (#2013)', () => {
       expect(selectors.filter((s) => s.includes(gone))).toEqual([]);
     }
   });
+
+  // Pico styles every `details summary::after` with a floating chevron, which
+  // landed beside the kebab's own `⋮` as a second, meaningless control. jsdom
+  // loads no Pico stylesheet, so assert the app's suppression rule is declared
+  // rather than probing a computed pseudo-element.
+  it('suppresses the injected summary chevron on the row kebab', async () => {
+    await mountStyled();
+    const rule = styleRules(styleEl.sheet)
+      .flatMap((r) => r.selectors.map((selector) => ({ selector, style: r.style })))
+      .find((r) => r.selector === `${REST}::after`);
+    expect(rule).toBeTruthy();
+    expect(rule.style.display).toBe('none');
+  });
+
+  // Scoped narrowly to session rows on purpose: the thought block and
+  // model-catalog provider are summaries too, and there Pico's chevron is the
+  // only expand affordance.
+  it('limits the summary-chevron suppression to session rows', async () => {
+    await mountStyled();
+    const offenders = styleRules(styleEl.sheet)
+      .flatMap((r) => r.selectors)
+      .filter((selector) => selector.endsWith('::after') && !selector.startsWith(REST));
+    expect(offenders).toEqual([]);
+  });
 });
 
 // #1277 — moving a session root into a folder by drag and drop, or through

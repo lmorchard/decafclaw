@@ -177,6 +177,17 @@ conversation-sidebar .conv-menu > summary::-webkit-details-marker {
   display: none;
 }
 
+/* Pico styles every `details summary::after` with a floating chevron. The
+   kebab is a summary and already carries its own `⋮`, so that injected
+   chevron renders beside it as a second, meaningless control — the trailing
+   glyph #2013 set out to remove. Suppressing it here is narrow on purpose:
+   the thought block and model-catalog provider are also summaries, and
+   there Pico's chevron is their only expand affordance. */
+conversation-sidebar .conv-menu > summary::after {
+  display: none;
+  content: none;
+}
+
 /* Desktop reveals the kebab on hover, focus, or while its menu is open
    (#2013). Hiding through opacity rather than display keeps the row geometry
    stable, so hovering does not reflow the title. focus-within keeps a keyboard
