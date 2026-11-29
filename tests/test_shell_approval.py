@@ -731,6 +731,18 @@ async def test_read_only_chain_is_auto_approved_in_unattended_turn(ctx):
 
 
 @pytest.mark.asyncio
+async def test_unattended_chain_denial_names_segment_and_split(ctx):
+    """With nobody to confirm, the chain denial still tells the agent how to split (#2080)."""
+    ctx.task_mode = TaskMode.HEARTBEAT
+    result = await check_shell_approval(ctx, "uptime; free -m; git status")
+
+    assert result["approved"] is False
+    assert result["tier"] == "security_monitor_unattended"
+    assert "`free -m`" in result["reason"]
+    assert "uptime && free -m && git status" in result["reason"]
+
+
+@pytest.mark.asyncio
 async def test_security_monitor_llm_ask_prompts_before_later_tiers(ctx):
     """A security-monitor ASK decision prompts a human before the later tiers run."""
     with (
