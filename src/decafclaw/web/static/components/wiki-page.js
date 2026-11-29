@@ -13,6 +13,8 @@ import { encodePagePath, responseError } from '../lib/utils.js';
 import { WikiWriteMutex } from '../lib/wiki-page-write-mutex.js';
 import { ApiError, DefaultService } from '../lib/api-client/index.js';
 import { isBookmarked, load as loadBookmarks, subscribe as subscribeBookmarks, toggle as toggleBookmark } from '../lib/bookmarks-store.js';
+import { showConfirm } from '../lib/confirm.js';
+import { showToast } from '../lib/toast.js';
 import './wiki-editor.js';
 import { hasMetadata } from './wiki-metadata.js';
 
@@ -532,15 +534,15 @@ export class WikiPage extends LitElement {
   }
 
   async #deletePage() {
-    if (!confirm(`Delete "${this.page}"?`)) return;
+    if (!(await showConfirm(`Delete "${this.page}"?`))) return;
     try {
       await DefaultService.wrapperApiVaultPageDelete(this.page, true);
       this._close();
     } catch (error) {
       if (error instanceof ApiError) {
         /** @type {unknown} */ const body = error.body;
-        alert(responseError(body) || `Delete failed (${error.status})`);
-      } else alert('Delete failed.');
+        showToast(responseError(body) || `Delete failed (${error.status})`);
+      } else showToast('Delete failed.');
     }
   }
 

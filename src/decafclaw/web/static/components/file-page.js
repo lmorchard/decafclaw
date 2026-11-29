@@ -11,6 +11,8 @@ import { LitElement, html, nothing } from 'lit';
 import { ApiError, DefaultService } from '../lib/api-client/index.js';
 import { buildNativeWorkspaceUrl } from '../lib/api-client/index.js';
 import { isBookmarked, load as loadBookmarks, subscribe as subscribeBookmarks, toggle as toggleBookmark } from '../lib/bookmarks-store.js';
+import { showConfirm } from '../lib/confirm.js';
+import { showToast } from '../lib/toast.js';
 import { responseError } from '../lib/utils.js';
 import './file-editor.js';
 
@@ -312,7 +314,7 @@ export class FilePage extends LitElement {
 
   // ── Delete ─────────────────────────────────────────────────────────────
   async #deleteFile() {
-    if (!confirm(`Delete "${this.path}"?`)) return;
+    if (!(await showConfirm(`Delete "${this.path}"?`))) return;
     try {
       await DefaultService.wrapperApiWorkspacePathDelete(this.path, true);
       window.dispatchEvent(new CustomEvent('workspace-file-deleted', {
@@ -323,9 +325,9 @@ export class FilePage extends LitElement {
       if (error instanceof ApiError) {
         /** @type {unknown} */
         const body = error.body;
-        alert(responseError(body) || `Delete failed (${error.status})`);
+        showToast(responseError(body) || `Delete failed (${error.status})`);
       } else {
-        alert('Delete failed.');
+        showToast('Delete failed.');
       }
     }
   }

@@ -22,18 +22,22 @@ describe('vault generated write callers', () => {
         ? jsonResponse({ folder: 'agent/日本語', folders: [], pages: [] })
         : jsonResponse({ ok: true }));
     vi.stubGlobal('fetch', fetchMock);
-    vi.stubGlobal('prompt', vi.fn()
-      .mockReturnValueOnce('Page #1')
-      .mockReturnValueOnce('Folder #1'));
     const sidebar = document.createElement('vault-sidebar');
     sidebar._vaultFolder = 'agent/日本語';
     document.body.append(sidebar);
     await sidebar.updateComplete;
 
+    // The branded prompt replaces the native one (#1417).
     sidebar.querySelector('.wiki-new-page-btn').click();
+    /** @type {HTMLInputElement} */ (document.querySelector('.dc-confirm-dialog .dc-confirm-input')).value =
+      'Page #1';
+    document.querySelector('.dc-confirm-dialog .dc-confirm-ok')?.click();
     await vi.waitFor(() => expect(fetchMock.mock.calls.some(
       ([, options]) => options.method === 'POST')).toBe(true));
     sidebar.querySelector('.wiki-new-folder-btn').click();
+    /** @type {HTMLInputElement} */ (document.querySelector('.dc-confirm-dialog .dc-confirm-input')).value =
+      'Folder #1';
+    document.querySelector('.dc-confirm-dialog .dc-confirm-ok')?.click();
     await vi.waitFor(() => expect(fetchMock.mock.calls.filter(
       ([, options]) => options.method === 'POST')).toHaveLength(2));
 
@@ -66,8 +70,6 @@ describe('vault generated write callers', () => {
         frontmatter_raw: 'nested: [1, true, null]', frontmatter_error: '' });
     });
     vi.stubGlobal('fetch', fetchMock);
-    vi.stubGlobal('confirm', vi.fn(() => true));
-    vi.stubGlobal('alert', vi.fn());
     const page = document.createElement('wiki-page');
     page.page = 'agent/pages/Old #1';
     page._editing = false;
@@ -92,6 +94,8 @@ describe('vault generated write callers', () => {
     page.querySelector('.wiki-rename-ok').click();
     await vi.waitFor(() => expect(requests.some(item => item.body?.rename_to)).toBe(true));
     page.querySelector('.wiki-delete-btn').click();
+    // The branded confirm replaces the native one (#1417).
+    document.querySelector('.dc-confirm-dialog .dc-confirm-ok')?.click();
     await vi.waitFor(() => expect(requests.some(item => item.method === 'DELETE')).toBe(true));
 
     const writes = requests.filter(item => item.method !== 'GET');

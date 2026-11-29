@@ -656,10 +656,13 @@ def scavenger_env_destroy(ctx: Any, env_id: str) -> str:
 def scavenger_env_list(ctx: Any) -> str:
     """List all active environment reservations across the fleet, as reported by each host."""
     fleet = load_fleet_config()
-    leases, unreachable = reconcile_leases(fleet)
+    leases, unlisted, dropped = reconcile_leases(fleet)
     now = time.time()
     if not leases:
-        return "No active environment reservations."
+        parts = ["No active environment reservations."]
+        if dropped:
+            parts.append(_dropped_note(dropped))
+        return "\n".join(parts)
 
     lines = [
         f"{'ENV_ID':<24} {'HOST':<12} {'KIND':<10} {'EXPIRES_IN':<12} {'TARGET'}",
@@ -670,10 +673,18 @@ def scavenger_env_list(ctx: Any) -> str:
         rem_str = f"{rem}s" if rem > 0 else "EXPIRED"
         target = v.container_name if v.kind == "container" else (v.workspace_path or "")
         lines.append(f"{k:<24} {v.host:<12} {v.kind:<10} {rem_str:<12} {target}")
-    if unreachable:
-        lines.append(f"(unreachable, showing cached records: {', '.join(unreachable)})")
+    if unlisted:
+        lines.append(f"(could not list, showing cached records: {', '.join(unlisted)})")
+    if dropped:
+        lines.append(_dropped_note(dropped))
 
     return "\n".join(lines)
+
+
+def _dropped_note(dropped: List[Tuple[str, str]]) -> str:
+    """Name the hosts whose cached records were evicted, so a roster typo is visible."""
+    hosts = ", ".join(sorted({host for _, host in dropped}))
+    return f"(dropped cached records for hosts absent from fleet.json: {hosts})"
 
 
 def scavenger_reap(ctx: Any) -> str:

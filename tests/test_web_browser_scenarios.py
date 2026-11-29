@@ -416,8 +416,11 @@ def test_browser_workspace_file_writes(built_static, chromium, config):
         )
         page.wait_for_function("document.querySelector('#browser-file-page .file-delete-btn') !== null")
         expect_window_event(page, "workspace-file-deleted", "workspaceFileDeleted")
-        page.once("dialog", lambda dialog: dialog.accept())
         page.locator("#browser-file-page .file-delete-btn").click()
+        # The branded confirm replaces the native one (#1417).
+        message = page.wait_for_selector(".dc-confirm-dialog .dc-confirm-message")
+        assert message is not None and message.inner_text() == f'Delete "{renamed_workspace_rel_path}"?'
+        page.click(".dc-confirm-dialog .dc-confirm-ok")
         page.wait_for_function("window.workspaceFileDeleted === true")
         # The standalone test page has no app-level close handler; route
         # completion and the sidebar's refresh are the observable results.
@@ -782,6 +785,55 @@ def test_browser_conversation_folders(built_static, chromium, config):
         ]
 
 
+def test_browser_folder_rename_branded_dialogs(built_static, chromium, config):
+    """#1417: folder create/rename/delete drive the branded prompt/confirm dialogs.
+
+    Native ``prompt()``/``confirm()`` block the page and are invisible to
+    Playwright, so a scenario that can drive these flows proves the replacement.
+    """
+    folder_name = "Browser 日本語 & #?"
+    renamed_name = "Renamed browser + %?"
+    with browser_scenario(built_static, chromium, config) as scenario:
+        page = scenario.page
+        page.goto(scenario.base + "/")
+        page.locator("#chat-layout:not(.hidden)").wait_for()
+
+        # Create the folder through the branded prompt.
+        page.click("conversation-list .wiki-new-folder-btn")
+        message = page.wait_for_selector(".dc-confirm-dialog .dc-confirm-message")
+        assert message is not None and message.inner_text() == "New folder name:"
+        page.fill(".dc-confirm-input", folder_name)
+        page.click(".dc-confirm-dialog .dc-confirm-ok")
+        page.locator(".dc-confirm-backdrop").wait_for(state="detached")
+        # The virtual `_archived`/`_system` rows are always present, so select
+        # the real folder by its `title` (its path).
+        row = page.wait_for_selector(f"conversation-list .wiki-folder-item[title='{folder_name}']")
+        assert row is not None and folder_name in row.inner_text()
+
+        # Rename through the branded prompt opened by double-clicking the row.
+        page.locator(f"conversation-list .wiki-folder-item[title='{folder_name}']").dispatch_event("dblclick")
+        message = page.wait_for_selector(".dc-confirm-dialog .dc-confirm-message")
+        assert message is not None and message.inner_text() == "Rename folder:"
+        input_el = page.wait_for_selector(".dc-confirm-input")
+        assert input_el is not None and input_el.input_value() == folder_name
+        page.fill(".dc-confirm-input", renamed_name)
+        page.click(".dc-confirm-dialog .dc-confirm-ok")
+        page.locator(".dc-confirm-backdrop").wait_for(state="detached")
+        renamed_row = page.wait_for_selector(f"conversation-list .wiki-folder-item[title='{renamed_name}']")
+        assert renamed_row is not None
+
+        # Delete through the branded confirm. The button only appears on row
+        # hover, so hover first like a user would.
+        folder_row = f"conversation-list .wiki-folder-item[title='{renamed_name}']"
+        page.hover(folder_row)
+        page.click(f"{folder_row} .conv-archive")
+        message = page.wait_for_selector(".dc-confirm-dialog .dc-confirm-message")
+        assert message is not None and message.inner_text() == f'Delete folder "{renamed_name}"? It must be empty.'
+        page.click(".dc-confirm-dialog .dc-confirm-ok")
+        # The virtual rows remain, so wait for this specific row to detach.
+        page.locator(folder_row).wait_for(state="detached")
+
+
 def test_browser_conversation_lifecycle(built_static, chromium, config):
     nested = NESTED_CONV_FOLDER
     with browser_scenario(built_static, chromium, config) as scenario:
@@ -1123,6 +1175,80 @@ def test_browser_canvas_background_creation_keeps_current_view(built_static, chr
         page.wait_for_function("() => document.querySelectorAll('.canvas-tab').length === 3")
 
 
+def test_browser_canvas_tab_close_uses_branded_dialog(built_static, chromium, config):
+    """Closing a canvas tab from the UI confirms through the branded dialog (#1417).
+
+    The tab [×] routes through ``closeTabFromUi``; the confirmation must be
+    the DOM-assertable branded dialog, not native ``window.confirm``.
+    """
+    conv_id = seed_conversation(config, "Canvas tab close")
+    with browser_scenario(built_static, chromium, config, viewport={"width": 1280, "height": 800}) as scenario:
+        page = scenario.page
+        page.goto(scenario.base + f"/?conv={conv_id}")
+        page.wait_for_selector("#chat-layout:not(.hidden)", timeout=15000)
+        # The test app has no ConversationManager, so REST mutations do not
+        # broadcast canvas_update over the socket; refetch to render the strip,
+        # as the other canvas scenarios do.
+        page.evaluate(
+            """async (convId) => {
+            const canvas = await import('/static/lib/canvas-state.js');
+            window.__canvasReload = async (id) => {
+              await canvas.setActiveConv(id);
+              return canvas.currentSnapshot();
+            };
+        }""",
+            conv_id,
+        )
+
+        def create_tab(label):
+            return page.evaluate(
+                """async ([convId, label]) => {
+                const response = await fetch(`/api/canvas/${convId}/new_tab`, {
+                  method: 'POST',
+                  headers: {'Content-Type': 'application/json'},
+                  body: JSON.stringify({
+                    widget_type: 'markdown_document',
+                    data: {content: `# ${label}`},
+                    label,
+                  }),
+                });
+                if (!response.ok) throw new Error(`new_tab failed: ${response.status}`);
+                return (await response.json()).tab_id;
+            }""",
+                [conv_id, label],
+            )
+
+        create_tab("Keep")
+        closing = create_tab("Close me")
+        page.evaluate("(convId) => window.__canvasReload(convId)", conv_id)
+        page.wait_for_function("() => document.querySelectorAll('.canvas-tab').length === 2")
+
+        # Click [×] on the tab → branded dialog with the generic prompt.
+        page.get_by_role("button", name="Close tab Close me").click()
+        message = page.wait_for_selector(".dc-confirm-dialog .dc-confirm-message")
+        assert message.inner_text() == 'Close tab "Close me"?'
+
+        # Approve → the tab closes (optimistic local update).
+        page.click(".dc-confirm-dialog .dc-confirm-ok")
+        page.wait_for_function("() => document.querySelectorAll('.canvas-tab').length === 1")
+
+        # Click [×] again → cancel → the tab remains.
+        page.get_by_role("button", name="Close tab Keep").click()
+        message = page.wait_for_selector(".dc-confirm-dialog .dc-confirm-message")
+        assert message.inner_text() == 'Close tab "Keep"?'
+        page.click(".dc-confirm-dialog .dc-confirm-cancel")
+        page.wait_for_function("() => document.querySelectorAll('.dc-confirm-backdrop').length === 0")
+        assert page.evaluate("() => document.querySelectorAll('.canvas-tab').length") == 1
+
+        close_posts = [
+            request
+            for request in scenario.requests
+            if request.method == "POST" and request.url_path == f"/api/canvas/{conv_id}/close_tab"
+        ]
+        assert len(close_posts) == 1
+        assert close_posts[0].json() == {"tab_id": closing}
+
+
 def test_browser_canvas_resize_drag_survives_iframe(built_static, chromium, config):
     """The canvas divider keeps tracking after the pointer enters an iframe (#1577).
 
@@ -1348,8 +1474,12 @@ def test_browser_vault_sidebars(built_static, chromium, config):
             const sidebar = document.querySelector('#browser-vault-sidebar');
             return sidebar.querySelector('.wiki-new-page-btn') !== null && !sidebar._loading;
         }""")
-        page.once("dialog", lambda dialog: dialog.accept("Created #1"))
         page.locator("#browser-vault-sidebar .wiki-new-page-btn").click()
+        # The branded prompt replaces the native one (#1417).
+        message = page.wait_for_selector(".dc-confirm-dialog .dc-confirm-message")
+        assert message is not None and message.inner_text() == "New page name:"
+        page.fill(".dc-confirm-input", "Created #1")
+        page.click(".dc-confirm-dialog .dc-confirm-ok")
         created_vault_page = config.vault_root / "agent/pages/Created #1.md"
         page.wait_for_function("""() => {
             const sidebar = document.querySelector('#browser-vault-sidebar');
@@ -1358,8 +1488,11 @@ def test_browser_vault_sidebars(built_static, chromium, config):
         }""")
         assert created_vault_page.exists()
 
-        page.once("dialog", lambda dialog: dialog.accept("Folder #1"))
         page.locator("#browser-vault-sidebar .wiki-new-folder-btn").click()
+        message = page.wait_for_selector(".dc-confirm-dialog .dc-confirm-message")
+        assert message is not None and message.inner_text() == "New folder name:"
+        page.fill(".dc-confirm-input", "Folder #1")
+        page.click(".dc-confirm-dialog .dc-confirm-ok")
         page.wait_for_function("""() => {
             const sidebar = document.querySelector('#browser-vault-sidebar');
             return sidebar._vaultFolder === 'agent/pages/Folder #1' && !sidebar._loading;
@@ -1510,10 +1643,13 @@ def test_browser_vault_page_metadata_rename_delete(built_static, chromium, confi
         page.wait_for_function("""() => document.querySelector('wiki-page')._loaded
             && document.querySelector('wiki-page').page
                 === 'agent/archive/Renamed 日本語 #1'""")
-        page.once("dialog", lambda dialog: dialog.accept())
         expect_window_event(page, "wiki-close", "vaultPageClosed")
+        page.locator("wiki-page .wiki-delete-btn").click()
+        # The branded confirm replaces the native one (#1417).
+        message = page.wait_for_selector(".dc-confirm-dialog .dc-confirm-message")
+        assert message is not None and message.inner_text() == f'Delete "{renamed_vault_name}"?'
         with page.expect_response("**/api/vault/agent/archive/Renamed**") as delete_response:
-            page.locator("wiki-page .wiki-delete-btn").click()
+            page.click(".dc-confirm-dialog .dc-confirm-ok")
         assert delete_response.value.status == 200
         page.wait_for_function("window.vaultPageClosed === true")
         assert not renamed_vault_path.exists()
@@ -1919,8 +2055,11 @@ def test_browser_schedule_overlay_reset(built_static, chromium, config):
             document.querySelector('#browser-schedule-page wiki-editor')
                 .dataset.beforeReset = 'true';
         }""")
-        page.once("dialog", lambda dialog: dialog.accept())
         page.locator("#browser-schedule-page .schedule-reset-btn").click()
+        # The branded confirm replaces the native one (#1417).
+        message = page.wait_for_selector(".dc-confirm-dialog .dc-confirm-message")
+        assert message is not None and message.inner_text() == 'Reset "dream" to its skill default?'
+        page.click(".dc-confirm-dialog .dc-confirm-ok")
         page.wait_for_function("""() => {
             const schedulePage = document.querySelector('#browser-schedule-page');
             const editor = schedulePage.querySelector('wiki-editor');
@@ -2397,6 +2536,65 @@ def test_browser_sidebar_collapse_button_visible_when_narrow(built_static, chrom
         assert_collapse_button_visible("narrow sidebar (160px drag-resize floor)")
 
 
+def test_browser_sidebar_toggle_matches_section_select(built_static, chromium, config):
+    """The sidebar collapse toggle is square at the selector's height (#2034).
+
+    The section dropdown sets the header row's control height; the icon-only
+    toggle rendered shorter than it after the tab-to-dropdown rework. Both the
+    expanded and collapsed headers should show the same square toggle.
+    """
+    with browser_scenario(built_static, chromium, config, viewport={"width": 1280, "height": 800}) as scenario:
+        page = scenario.page
+        page.goto(scenario.base + "/")
+        page.wait_for_selector("conversation-sidebar .sidebar-section-select", timeout=15000)
+
+        def geometry():
+            return page.evaluate(
+                """() => {
+                const sidebar = document.querySelector('conversation-sidebar');
+                const select = sidebar.querySelector('.sidebar-section-select');
+                const btn = sidebar.querySelector('.collapse-btn');
+                const box = (el) => {
+                    const r = el.getBoundingClientRect();
+                    return {width: r.width, height: r.height, left: r.left, right: r.right};
+                };
+                return {
+                    select: select ? box(select) : null,
+                    button: box(btn),
+                    sidebar: box(sidebar),
+                    collapsed: sidebar.hasAttribute('collapsed'),
+                };
+            }"""
+            )
+
+        expanded = geometry()
+        assert not expanded["collapsed"], expanded
+        assert abs(expanded["button"]["height"] - expanded["select"]["height"]) < 0.5, (
+            f"toggle height should match the section selector: {expanded}"
+        )
+        assert abs(expanded["button"]["width"] - expanded["button"]["height"]) < 0.5, (
+            f"toggle should be square: {expanded}"
+        )
+
+        page.locator("conversation-sidebar .collapse-btn").click()
+        page.wait_for_function(
+            """() => document.querySelector('conversation-sidebar')?.hasAttribute('collapsed')""",
+            timeout=5000,
+        )
+        collapsed = geometry()
+        assert collapsed["collapsed"], collapsed
+        assert abs(collapsed["button"]["width"] - collapsed["button"]["height"]) < 0.5, (
+            f"collapsed toggle should stay square: {collapsed}"
+        )
+        # The collapsed header has no selector to size against, so the toggle
+        # deliberately fills the narrow rail's width rather than shrinking to
+        # the glyph's intrinsic box.
+        assert collapsed["button"]["width"] >= 28, f"collapsed toggle shrank again: {collapsed}"
+        assert collapsed["button"]["right"] <= collapsed["sidebar"]["right"] + 0.5, (
+            f"collapsed toggle must fit inside the collapsed sidebar: {collapsed}"
+        )
+
+
 def test_browser_sidebar_kebab_vertically_centered(built_static, chromium, config):
     """The row kebab shares the title's vertical center (#1940).
 
@@ -2546,3 +2744,63 @@ def test_browser_host_gauges_vertically_centered(built_static, chromium, config)
         assert geometry["siblingHeight"] > 0, geometry
         assert geometry["blockMarginBottom"] == "0px", geometry
         assert abs(geometry["blockCenter"] - geometry["siblingCenter"]) <= 1, geometry
+
+
+def test_browser_ws_outbound_queue(built_static, chromium, config):
+    """#1416: a send issued before the socket opens is queued and delivered on open.
+
+    The client sends while the WebSocket does not exist yet (pre-fix this
+    console.warn'd and dropped the frame), then connects. The scenario asserts
+    the full round trip: the queued frame is flushed to the raw socket on open,
+    and the server answers it — never a silent drop.
+    """
+    with browser_scenario(built_static, chromium, config) as scenario:
+        result = scenario.page.evaluate(
+            """async () => {
+              const { WebSocketClient } = await import('/static/lib/websocket-client.js');
+              const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
+              const url = `${proto}//${location.host}/ws/chat`;
+
+              // Capture every frame the raw socket writes, to prove delivery.
+              const frames = [];
+              const originalSend = WebSocket.prototype.send;
+              WebSocket.prototype.send = function (data) {
+                frames.push(data);
+                return originalSend.call(this, data);
+              };
+
+              const client = new WebSocketClient(url);
+              // Send before connect(): the socket does not exist yet, so a
+              // pre-fix client would console.warn and drop the frame.
+              const queued = client.send({ type: 'send', conv_id: 'no-such-conv', text: 'queued before open' });
+              const pendingBefore = client.pendingCount;
+
+              const opened = new Promise((resolve) => {
+                client.addEventListener('open', () => resolve(true), { once: true });
+                client.addEventListener('close', () => resolve(false), { once: true });
+              });
+              const error = new Promise((resolve) => {
+                client.addEventListener('message', (e) => {
+                  if (e.detail?.type === 'error') resolve(e.detail);
+                });
+              });
+
+              client.connect();
+              const didOpen = await opened;
+              const pendingAfter = client.pendingCount;
+              const flushed = frames.length > 0 && JSON.parse(frames[frames.length - 1]).text === 'queued before open';
+              const response = didOpen ? await Promise.race([error, new Promise((r) => setTimeout(() => r(null), 5000))]) : null;
+
+              client.disconnect();
+              WebSocket.prototype.send = originalSend;
+              return { queued, pendingBefore, pendingAfter, didOpen, flushed, response };
+            }"""
+        )
+        assert result["queued"] is True, "a send before connect must be queued, not dropped"
+        assert result["pendingBefore"] == 1
+        assert result["didOpen"] is True, "the test socket failed to open (auth?)"
+        assert result["flushed"] is True, "the queued frame was not flushed on open"
+        assert result["pendingAfter"] == 0
+        # The server received the frame and answered it: a full round trip.
+        assert result["response"] is not None, "the server never answered the flushed frame"
+        assert result["response"]["message"] == "Conversation not found"

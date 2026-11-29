@@ -14,6 +14,7 @@
  */
 
 import { ApiError, DefaultService } from './api-client/index.js';
+import { showConfirm } from './confirm.js';
 
 /** @typedef {import('./api-client/index.js').CanvasTabResponse} CanvasTab */
 /** @typedef {{tabs: CanvasTab[], activeTabId: string|null, dismissed: boolean, unreadDot: boolean}} CanvasConversationState */
@@ -246,7 +247,8 @@ export async function closeTabFromUi(tabId) {
   const msg = (tab && tab.widget_type === 'terminal')
     ? 'Close this terminal? The shell session will be terminated.'
     : `Close tab "${(tab && tab.label) || tabId}"?`;
-  if (!window.confirm(msg)) return;
+  // Branded dialog (#1417): DOM-assertable, unlike native window.confirm.
+  if (!(await showConfirm(msg))) return;
   await closeTabById(convId, tabId);
 }
 
