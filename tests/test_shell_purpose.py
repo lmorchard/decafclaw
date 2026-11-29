@@ -486,6 +486,7 @@ async def test_manager_bridge_forwards_purpose_and_returns_feedback(ctx):
 
 @pytest.mark.asyncio
 async def test_judge_tool_gap_appends_improvement_inbox_item(ctx):
+    """A gap the judge declined on a named risk is a real obstruction — keep it."""
     ctx.config.shell.aux_approval_enabled = True
     _seed_activity(ctx)
 
@@ -494,9 +495,10 @@ async def test_judge_tool_gap_appends_improvement_inbox_item(ctx):
             "content": json.dumps(
                 {
                     "auto_approve": False,
-                    "reason": "No native tool covers branch creation",
-                    "risk": "medium",
-                    "feedback": "Run git switch -c instead of checkout -b.",
+                    "reason": "Force-push would rewrite shared history",
+                    "risk": "high",
+                    "risk_category": "irreversible",
+                    "feedback": "Push to a new branch and open a PR instead.",
                     "tool_gap": {
                         "proposed_tool": "git_branch",
                         "rationale": "A dedicated tool would constrain branch mutations",
@@ -525,6 +527,46 @@ async def test_judge_tool_gap_appends_improvement_inbox_item(ctx):
     assert "git checkout -b issue-1559" in item["observed_friction"]
     assert "Create a work branch" in item["observed_friction"]
     assert item["suggested_improvement"].startswith("A dedicated tool")
+
+
+@pytest.mark.asyncio
+async def test_judge_advisory_tool_gap_records_nothing(ctx):
+    """A judge that merely prefers a native tool is advisory, not a gap.
+
+    Regression for the shell_tool_review flood: recording every advisory
+    evaluation logged the tool surface's base rate (~1 item per shell command,
+    585 of 1053 inbox records) rather than any actual obstruction.
+    """
+    ctx.config.shell.aux_approval_enabled = True
+    _seed_activity(ctx)
+
+    async def fake_call(messages):
+        return {
+            "content": json.dumps(
+                {
+                    "auto_approve": False,
+                    "reason": "No native tool covers branch creation",
+                    "risk": "medium",
+                    "feedback": "A git_branch tool would fit better.",
+                    "tool_gap": {
+                        "proposed_tool": "git_branch",
+                        "rationale": "A dedicated tool would constrain branch mutations",
+                    },
+                }
+            )
+        }
+
+    ctx.aux_approval_llm = MagicMock(return_value=fake_call)
+
+    with patch(
+        "decafclaw.tools.shell_tools.request_confirmation",
+        new_callable=AsyncMock,
+        return_value={"approved": False},
+    ):
+        await tool_shell(ctx, "git checkout -b issue-1559", purpose="Create a work branch")
+
+    # Advisory only: the command is allowed and no inbox item is written.
+    assert read_items(ctx.config) == []
 
 
 @pytest.mark.asyncio
