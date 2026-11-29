@@ -1120,6 +1120,9 @@ class ConversationManager:
             # `claimed_request` (a local variable), not state. The
             # waiter_event is captured for the running-loop wake path before
             # it's cleared. (Copilot review on #484.)
+            # The pre-checks above guarantee a pending request under this same
+            # lock, so the helper's captured request is non-None here.
+            assert resolution.request is not None
             claimed_request = resolution.request
             waiter_event = resolution.waiter_event
             # Queue-promotion ownership splits on waiter presence:
@@ -1261,6 +1264,9 @@ class ConversationManager:
                     "cancel_pending_confirmation archive write failed for conv %s; pending state untouched", conv_id[:8]
                 )
                 raise
+            # The pending check above guarantees a request under this same
+            # lock, so the helper's captured request is non-None here.
+            assert resolution.request is not None
             request = resolution.request
             waiter_event = resolution.waiter_event
         # The request is cancelled: a deferred confirmation push must not
