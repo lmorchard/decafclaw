@@ -12,7 +12,7 @@ from dataclasses import dataclass, field
 from dataclasses import fields as dc_fields
 from datetime import datetime, timedelta, timezone
 from enum import Enum
-from typing import Any, Callable
+from typing import Any, Callable, Literal
 from uuid import uuid4
 
 from .archive import LLM_ROLES, append_message
@@ -22,7 +22,7 @@ from .confirmations import (
     ConfirmationRequest,
     ConfirmationResponse,
 )
-from .context import TaskMode, TokenUsage
+from .context import Context, TaskMode, TokenUsage
 from .context_types import ROLE_REMAP, InjectionCursors
 from .conversation_paths import iter_conversation_archives, iter_conversation_dirs
 from .heartbeat import is_background_wake_ok
@@ -468,6 +468,34 @@ class _QueuedConfirmation:
     active_event: asyncio.Event | None = None
 
 
+# Discriminated results of ``ConversationManager._resolve_slot`` (#1349).
+#   promoted  — a request was installed into the empty active slot.
+#   claimed   — a response owns the slot (supplied by a responder, or
+#               already present when a waiter re-acquires the lock).
+#   timed_out — the waiter's timeout synthesized and archived a denial.
+#   cancelled — cancellation resolved the slot without a response.
+SlotOutcome = Literal["claimed", "timed_out", "cancelled", "promoted"]
+
+
+@dataclass(frozen=True)
+class SlotResolution:
+    """Result of one confirmation slot resolution (#1349).
+
+    ``request`` is the request the resolution applies to (the installed,
+    claimed, timed-out, or cancelled request). ``response`` is the durable
+    answer when one exists. ``waiter_event`` is the event a live waiter
+    must be woken through, captured before the slot was cleared.
+    ``promoted_request`` is the queued request moved into the active slot
+    when no live waiter consumed the resolution.
+    """
+
+    outcome: SlotOutcome
+    request: ConfirmationRequest | None = None
+    response: ConfirmationResponse | None = None
+    waiter_event: asyncio.Event | None = None
+    promoted_request: ConfirmationRequest | None = None
+
+
 def _confirmation_request_payload(request: ConfirmationRequest) -> dict:
     """Build the ``confirmation_request`` emit payload for a request.
 
@@ -490,12 +518,31 @@ def _confirmation_request_payload(request: ConfirmationRequest) -> dict:
 
 
 @dataclass
+class _TurnContext:
+    """Result of ``ConversationManager._build_context`` for one turn (#1347).
+
+    Bundles the wired runtime ``Context`` with the effective transport
+    ``user_id`` (WAKE turns may inherit it from the last USER turn) and the
+    history the turn will run against.
+    """
+
+    ctx: Context
+    user_id: str
+    history: list
+
+
+@dataclass
 class ConversationState:
     """Per-conversation state managed by the ConversationManager."""
 
     conv_id: str = ""
     history: list = field(default_factory=list)
     busy: bool = False
+    # Kind of the turn currently in flight, or None when idle. Only used to
+    # decide whether queued WAKEs may be merged into one turn: merging while a
+    # WAKE is already running would discard the content the interrupting path
+    # was cancelled for (#1961).
+    busy_kind: Any = None
     inmemory_turn_data: dict = field(default_factory=dict)
     agent_task: asyncio.Task | None = None
     cancel_event: asyncio.Event | None = None
@@ -537,8 +584,8 @@ class ConversationState:
     # confirmation lifecycle (issue #440). Held during:
     #   - enqueue_turn's busy-check → start-or-queue sequence
     #     (including the user_message emit, the _start_turn dispatch
-    #     up to asyncio.create_task(run()), and any awaits inside
-    #     _start_turn's pre-task setup such as context_setup and the
+    #     up to asyncio.create_task(lifecycle.run()), and any awaits
+    #     inside _start_turn's pre-task setup such as context_setup and the
     #     turn_start emit)
     #   - the agent task's finally-block busy=False reset
     #   - _drain_pending's pop-and-dispatch (same scope as
@@ -566,7 +613,7 @@ class ConversationState:
     # NOT held during:
     #   - the agent task body itself (asyncio.create_task returns
     #     immediately so the caller's lock-acquire is released before
-    #     run() executes)
+    #     _TurnLifecycle.run executes)
     #   - confirmation handler invocations in _dispatch_recovery /
     #     recover_confirmation (handlers may do arbitrary I/O)
     #   - subscriber emit awaits AFTER the claim/clear in
@@ -621,6 +668,221 @@ class ConversationState:
     # delegate_task background=true); surfaced by the `subagent_list`
     # tool.
     subagent_task: str = ""
+
+
+@dataclass
+class _TurnLifecycle:
+    """The turn lifecycle for one agent turn (#1348).
+
+    Replaces the nested ``run()`` closure that used to live inside
+    ``_start_turn``: every local the closure captured is now a named
+    field, so the cancel/error/finish sequencing (the #440/#491/#517
+    race history) lives in one inspectable unit. ``_start_turn``
+    constructs it and schedules :meth:`run` as the turn's agent task.
+
+    ``bus_sub_id`` is the global-bus subscription for this turn's event
+    forward callback, and ``forward_tasks`` is the set of in-flight
+    forwards that callback spawns; both are installed by ``_start_turn``
+    and consumed in :meth:`run`'s finally.
+    """
+
+    manager: "ConversationManager"
+    state: ConversationState
+    ctx: Context
+    kind: TurnKind
+    text: str
+    history: list
+    bus_sub_id: str
+    user_id: str = ""
+    archive_text: str = ""
+    attachments: list[dict] | None = None
+    metadata: dict | None = None
+    future: asyncio.Future | None = None
+    forward_tasks: set[asyncio.Task] = field(default_factory=set)
+
+    async def run(self) -> None:
+        """Run the turn and settle its lifecycle.
+
+        Executes the agent (or workflow) turn, then settles in a fixed
+        order: persist the cancel/abort marker when observed, emit
+        ``message_complete`` (or the cancelled/error closure), unsubscribe
+        and drain in-flight event forwards, persist per-conversation state
+        where the kind owns a user conversation, reset busy/task/cancel
+        atomically under the lock (issue #440), emit ``turn_complete``,
+        resolve the caller's future, drain queued messages, and publish
+        the final status.
+        """
+        conv_id = self.state.conv_id
+        result_holder: list[Any] = []
+        try:
+            if self.kind is TurnKind.WORKFLOW:
+                from .workflow.resume import run_workflow_turn
+
+                md = self.metadata or {}
+                result = await run_workflow_turn(
+                    self.ctx, self.manager, workflow_name=md.get("workflow_name", ""), resume=md.get("resume", False)
+                )
+            else:
+                from .agent import run_agent_turn
+
+                result = await run_agent_turn(
+                    self.ctx,
+                    self.text,
+                    self.history,
+                    archive_text=self.archive_text,
+                    attachments=self.attachments,
+                )
+
+            response_text = result.text if hasattr(result, "text") else str(result)
+            if (
+                self.ctx.skills.activation_denials
+                and hasattr(result, "termination_reason")
+                and result.termination_reason is None
+            ):
+                result.termination_reason = TerminationReason.SKILL_ACTIVATION_FAILED
+            result_holder.append(result)
+            response_media = result.media if hasattr(result, "media") else []
+            # If cancel was observed cleanly inside the agent loop
+            # (e.g. the iteration-start check returned _Final, or
+            # the streaming provider broke out of its SSE loop
+            # without raising), we still need to persist the cancel
+            # marker. Gated on the agent's explicit cancel-observed
+            # flag — NOT raw cancel_event.is_set() — so a cancel
+            # signal arriving after the turn already completed
+            # normally doesn't spuriously mark the response as
+            # cancelled. The latch in _write_cancel_marker_once
+            # makes this safe even if the CancelledError handler
+            # also fires below. Issue #491.
+            if self.state.cancel_observed_by_agent:
+                self.manager._write_cancel_marker_once(conv_id, self.state)
+            suppress = (
+                self.kind is TurnKind.WAKE
+                and (self.metadata or {}).get("suppressible", True)
+                and is_background_wake_ok(result)
+            )
+            response_thinking = getattr(result, "thinking", None) or (
+                "".join(self.state.partial_assistant_thinking_chunks)
+                if self.state.partial_assistant_thinking_chunks
+                else None
+            )
+            msg_complete_payload = _build_message_complete(
+                response_text,
+                response_media,
+                suppress_user_message=suppress,
+                tokens=self.ctx.tokens,
+                context_limit=await _resolve_context_limit(self.manager.config, self.ctx.active_model),
+                thinking=response_thinking,
+                provenance=dict(self.ctx.composer.last_provenance),
+            )
+            await self.manager.emit(conv_id, msg_complete_payload)
+            if self.kind is TurnKind.WAKE and not suppress and not self.state.subscribers:
+                transport = getattr(self.ctx, "transport", "")
+                if transport == "mattermost" or (self.ctx.channel_id and self.ctx.channel_id != conv_id):
+                    await self.manager.event_bus.publish(
+                        {
+                            "type": "wake_delivery",
+                            "conv_id": conv_id,
+                            "channel_id": self.ctx.channel_id,
+                            "thread_id": getattr(self.ctx, "thread_id", ""),
+                            "user_id": self.user_id,
+                            "transport": transport or "mattermost",
+                            "text": response_text,
+                            "media": response_media,
+                        }
+                    )
+        except asyncio.CancelledError:
+            log.info("Agent turn cancelled for conv %s", conv_id[:8])
+            result_holder.append(ToolResult(text="[cancelled]", termination_reason=TerminationReason.CANCELLED))
+            # Persist a strong cancel signal so the next turn's LLM
+            # doesn't re-fulfill the cancelled request (issue #491).
+            self.manager._write_cancel_marker_once(conv_id, self.state)
+            await self.manager.emit(
+                conv_id,
+                {
+                    "type": "message_complete",
+                    "role": "assistant",
+                    "text": "[cancelled]",
+                    "final": True,
+                    "suppress_user_message": False,
+                },
+            )
+        except Exception as e:
+            log.error("Agent turn failed for conv %s: %s", conv_id[:8], e, exc_info=True)
+            result_holder.append(ToolResult(text=f"[error: {e}]", termination_reason=TerminationReason.ERROR))
+            # Persist a turn-closure marker so the next turn's LLM
+            # doesn't see an open prior request and re-fulfill it
+            # (issue #517, parallel to #491's cancel marker).
+            self.manager._write_turn_aborted_marker_once(conv_id, self.state)
+            await self.manager.emit(
+                conv_id,
+                {
+                    "type": "error",
+                    "message": f"Agent turn failed: {e}",
+                },
+            )
+        finally:
+            self.manager.event_bus.unsubscribe(self.bus_sub_id)
+            # Wait for any in-flight event forwards
+            if self.forward_tasks:
+                await asyncio.gather(*self.forward_tasks, return_exceptions=True)
+            # Persist per-conversation state for kinds that own user convs.
+            if self.kind in STATE_PERSIST_KINDS:
+                self.manager._save_conversation_state(self.state, self.ctx)
+            # Reset busy/task/cancel atomically under the lock so
+            # the busy=False write and the cancel_event/agent_task
+            # null-outs become visible to other lock holders as a
+            # single transition. After the lock releases, a
+            # concurrent enqueue_turn CAN acquire the lock and
+            # observe busy=False before _drain_pending has run —
+            # see the "Drain queued messages" comment below for
+            # how the drain handles that case (issue #440).
+            is_cancelled = (
+                self.state.cancel_event is not None and self.state.cancel_event.is_set()
+            ) or self.state.cancel_observed_by_agent
+            # turn_complete outcome (#1000): the precedence lives in
+            # _turn_settle_outcome — "cancelled" wins (a cancel may be
+            # observed after the turn already unwound), then "failed",
+            # else "completed". A pause (pending confirmation) is not an
+            # outcome — the turn is still in flight and turn_complete
+            # has not fired yet.
+            turn_reason = _turn_settle_outcome(
+                is_cancelled, result_holder[0].termination_reason if result_holder else None
+            )
+            async with self.state.lock:
+                # Circuit breaker tracking is USER-only (task turns are
+                # externally rate-limited by the scheduler / heartbeat
+                # timer).
+                if self.kind is TurnKind.USER:
+                    self.manager._circuit_breaker_record(self.state)
+                self.state.busy = False
+                self.state.busy_kind = None
+                self.state.agent_task = None
+                self.state.active_context = None
+                self.state.cancel_event = None
+                self.state.steer_event = None
+                self.state.partial_assistant_chunks = []
+                self.state.partial_assistant_thinking_chunks = []
+                self.state.current_iteration_assistant_chunks = []
+                self.state.current_iteration_thinking_chunks = []
+            await self.manager.emit(conv_id, {"type": "turn_complete", "reason": turn_reason})
+
+            # Resolve the caller's future (if any) before draining pending
+            if self.future is not None and not self.future.done():
+                result_to_set = result_holder[0] if result_holder else None
+                self.future.set_result(result_to_set)
+
+            # Drain queued messages. _drain_pending re-acquires the
+            # lock around its pop-and-dispatch sequence, so a
+            # concurrent enqueue_turn that landed between the
+            # finally-block lock release and here will compete on
+            # equal footing: whoever grabs the lock first dispatches.
+            await self.manager._drain_pending(self.state)
+
+            if not self.state.busy:
+                if is_cancelled:
+                    await self.manager._publish_status(conv_id, "idle")
+                else:
+                    await self.manager._publish_status(conv_id, "finished")
 
 
 class ConversationManager:
@@ -1767,6 +2029,137 @@ class ConversationManager:
         state.confirmation_response = None
         self._promote_next_confirmation_unlocked(state, conv_id)
 
+    def _resolve_slot(
+        self,
+        state: "ConversationState",
+        conv_id: str,
+        *,
+        install: ConfirmationRequest | None = None,
+        response: ConfirmationResponse | None = None,
+        timed_out: bool = False,
+        cancelled: bool = False,
+        wait: bool = True,
+    ) -> SlotResolution:
+        """Resolve the active confirmation slot under ``state.lock``.
+
+        Caller must hold ``state.lock``. One of ``install``, ``response``,
+        ``timed_out``, or ``cancelled`` selects the operation; with none of
+        them the caller is a waiter observing how its slot was resolved.
+
+        Owns the archive-before-claim ordering shared by the four
+        confirmation paths (``respond_to_confirmation``,
+        ``cancel_pending_confirmation``, ``request_confirmation``, and
+        ``post_confirmation``). Every operation that writes a durable row
+        appends it BEFORE mutating the pending/event/response triple, so a
+        concurrent waiter or claimer can never observe a resolution that is
+        not yet in the archive. ``append_message`` is sync filesystem I/O,
+        so this stays inside the caller's per-conversation lock.
+
+        Outcomes:
+          - ``promoted``: ``install`` moved a request into the empty active
+            slot (a fresh event, or ``None`` when ``wait=False``).
+          - ``claimed``: a response owns the slot. With a live waiter the
+            caller wakes ``waiter_event`` and the waiter consumes the claim;
+            without one the caller drives recovery then clears the claim.
+          - ``timed_out``: no responder and the wait expired; the denial is
+            already archived in ``response``.
+          - ``cancelled``: cancellation supplied the denial, or the waiter
+            observed a slot already cleared by cancellation (no archive
+            write, because cancellation persisted its own denial).
+        """
+        if install is not None:
+            if response is not None or timed_out or cancelled:
+                raise ValueError("install cannot be combined with other slot operations")
+            if state.pending_confirmation is not None:
+                raise RuntimeError(f"_resolve_slot: conversation {conv_id[:8]} already has a pending confirmation")
+            append_message(self.config, conv_id, install.to_archive_message())
+            state.pending_confirmation = install
+            state.confirmation_event = asyncio.Event() if wait else None
+            state.confirmation_response = None
+            return SlotResolution(
+                outcome="promoted",
+                request=install,
+                waiter_event=state.confirmation_event,
+            )
+
+        if response is not None and (timed_out or cancelled):
+            raise ValueError("response cannot be combined with timed_out/cancelled")
+        if timed_out and cancelled:
+            raise ValueError("timed_out and cancelled are mutually exclusive")
+
+        pending = state.pending_confirmation
+
+        if cancelled:
+            if pending is None:
+                raise RuntimeError(f"_resolve_slot: conversation {conv_id[:8]} has no pending confirmation to cancel")
+            denial = ConfirmationResponse(
+                confirmation_id=pending.confirmation_id,
+                approved=False,
+            )
+            append_message(self.config, conv_id, denial.to_archive_message())
+            waiter_event = state.confirmation_event
+            state.pending_confirmation = None
+            state.confirmation_event = None
+            promoted = None
+            if waiter_event is not None:
+                # The live waiter consumes the denial and promotes later.
+                state.confirmation_response = denial
+            else:
+                state.confirmation_response = None
+                promoted = self._promote_next_confirmation_unlocked(state, conv_id)
+            return SlotResolution(
+                outcome="cancelled",
+                request=pending,
+                response=denial,
+                waiter_event=waiter_event,
+                promoted_request=promoted,
+            )
+
+        if response is not None:
+            if pending is None:
+                raise RuntimeError(
+                    f"_resolve_slot: conversation {conv_id[:8]} has no pending confirmation to respond to"
+                )
+            append_message(self.config, conv_id, response.to_archive_message())
+            waiter_event = state.confirmation_event
+            state.confirmation_response = response
+            state.pending_confirmation = None
+            state.confirmation_event = None
+            return SlotResolution(
+                outcome="claimed",
+                request=pending,
+                response=response,
+                waiter_event=waiter_event,
+            )
+
+        # Waiter post-wait observation: did a responder claim the slot, did
+        # we time out, or did cancellation clear it out from under us?
+        outcome: SlotOutcome
+        claimed = state.confirmation_response
+        if claimed is not None:
+            outcome = "claimed"
+            resolved = claimed
+        elif timed_out and pending is not None:
+            outcome = "timed_out"
+            resolved = ConfirmationResponse(
+                confirmation_id=pending.confirmation_id,
+                approved=False,
+            )
+            append_message(self.config, conv_id, resolved.to_archive_message())
+        else:
+            outcome = "cancelled"
+            resolved = None
+        state.pending_confirmation = None
+        state.confirmation_event = None
+        state.confirmation_response = None
+        promoted = self._promote_next_confirmation_unlocked(state, conv_id)
+        return SlotResolution(
+            outcome=outcome,
+            request=pending,
+            response=resolved,
+            promoted_request=promoted,
+        )
+
     async def _emit_confirmation_request(
         self,
         state: "ConversationState",
@@ -2052,26 +2445,124 @@ class ConversationManager:
     ) -> None:
         """Start an agent turn as an asyncio task.
 
+        Context construction and wiring live in ``_build_context`` (#1347);
+        this method handles the busy-state transition, wires the global-bus
+        event forward callback, and dispatches the turn's
+        :class:`_TurnLifecycle` as an asyncio task (#1348).
+
         Caller must hold ``state.lock``. The lock is held across this
         method's synchronous setup (so ``state.busy = True`` is set
         before concurrent enqueues observe it) but is released before
-        the agent task itself runs — ``asyncio.create_task(run())``
-        schedules ``run()`` and returns immediately. The finally
-        block inside ``run()`` re-acquires the lock to reset
+        the agent task itself runs — ``asyncio.create_task(lifecycle.run())``
+        schedules the lifecycle and returns immediately. The finally
+        block inside ``_TurnLifecycle.run`` re-acquires the lock to reset
         ``busy`` / ``agent_task`` / ``cancel_event`` (issue #440).
         """
-        from .context import Context
-
         conv_id = state.conv_id
         state.busy = True
+        state.busy_kind = kind
         state.cancel_event = asyncio.Event()
         state.steer_event = asyncio.Event()
         try:
             await self._publish_status(conv_id, "busy")
         except BaseException:
             state.busy = False
+            state.busy_kind = None
             state.agent_task = None
             raise
+
+        built = await self._build_context(
+            state,
+            kind=kind,
+            user_id=user_id,
+            context_setup=context_setup,
+            command_ctx=command_ctx,
+            wiki_page=wiki_page,
+            task_mode=task_mode,
+            history=history,
+        )
+        ctx = built.ctx
+        user_id = built.user_id
+        history = built.history
+
+        # Emit turn_start
+        await self.emit(conv_id, {"type": "turn_start"})
+
+        # Forward global event bus events for this context to subscribers.
+        # Uses a sync callback with create_task to avoid blocking the
+        # event bus publish loop.
+        forward_tasks: set[asyncio.Task] = set()
+
+        def on_global_event(event):
+            if event.get("context_id") != ctx.context_id:
+                return
+
+            async def _forward():
+                await self.emit(conv_id, event)
+                if not state.subscribers and getattr(state, "last_transport", "") == "mattermost":
+                    if event.get("type") == "tool_media_uploaded":
+                        await self.event_bus.publish(
+                            {
+                                "type": "tool_media_uploaded_fallback",
+                                "conv_id": conv_id,
+                                "file_ids": event.get("file_ids", []),
+                                "channel_id": getattr(state, "last_channel_id", ""),
+                                "thread_id": getattr(state, "last_thread_id", ""),
+                                "transport": "mattermost",
+                            }
+                        )
+
+            task = asyncio.create_task(_forward())
+            forward_tasks.add(task)
+            task.add_done_callback(forward_tasks.discard)
+
+        bus_sub_id = self.event_bus.subscribe(on_global_event)
+
+        # Create the turn task. The lifecycle object carries every value
+        # the nested closure used to capture (#1348); run() settles the
+        # turn and re-acquires state.lock in its finally block.
+        lifecycle = _TurnLifecycle(
+            manager=self,
+            state=state,
+            ctx=ctx,
+            kind=kind,
+            text=text,
+            history=history,
+            bus_sub_id=bus_sub_id,
+            user_id=user_id,
+            archive_text=archive_text,
+            attachments=attachments,
+            metadata=metadata,
+            future=future,
+            forward_tasks=forward_tasks,
+        )
+
+        state.agent_task = asyncio.create_task(lifecycle.run())
+
+    async def _build_context(
+        self,
+        state: ConversationState,
+        *,
+        kind: TurnKind = TurnKind.USER,
+        user_id: str = "",
+        context_setup: Callable | None = None,
+        command_ctx: Any = None,
+        wiki_page: str | None = None,
+        task_mode: TaskMode | None = None,
+        history: list | None = None,
+    ) -> _TurnContext:
+        """Construct and wire the runtime context for one turn (#1347).
+
+        Extracted from ``_start_turn`` so context construction is separate
+        from streaming/confirmation wiring and turn execution. Caller must
+        hold ``state.lock`` and have set ``state.cancel_event`` /
+        ``state.steer_event`` (``_start_turn`` does both before calling).
+
+        Returns the assembled :class:`_TurnContext`. Also records
+        ``state.active_context`` and ``state.history`` so the rest of the
+        turn lifecycle observes them.
+        """
+        conv_id = state.conv_id
         # -- Persist / inherit transport context --------------------------------
         # USER turns save their user_id and context_setup so that subsequent
         # WAKE turns (which have no transport of their own) can inherit them.
@@ -2245,213 +2736,7 @@ class ConversationManager:
                 history = self.load_history(conv_id)
         state.history = history
 
-        # Emit turn_start
-        await self.emit(conv_id, {"type": "turn_start"})
-
-        # Forward global event bus events for this context to subscribers.
-        # Uses a sync callback with create_task to avoid blocking the
-        # event bus publish loop.
-        forward_tasks: set[asyncio.Task] = set()
-
-        def on_global_event(event):
-            if event.get("context_id") != ctx.context_id:
-                return
-
-            async def _forward():
-                await self.emit(conv_id, event)
-                if not state.subscribers and getattr(state, "last_transport", "") == "mattermost":
-                    if event.get("type") == "tool_media_uploaded":
-                        await self.event_bus.publish(
-                            {
-                                "type": "tool_media_uploaded_fallback",
-                                "conv_id": conv_id,
-                                "file_ids": event.get("file_ids", []),
-                                "channel_id": getattr(state, "last_channel_id", ""),
-                                "thread_id": getattr(state, "last_thread_id", ""),
-                                "transport": "mattermost",
-                            }
-                        )
-
-            task = asyncio.create_task(_forward())
-            forward_tasks.add(task)
-            task.add_done_callback(forward_tasks.discard)
-
-        bus_sub_id = self.event_bus.subscribe(on_global_event)
-
-        # Create the turn task
-        result_holder: list[Any] = []
-
-        async def run():
-            try:
-                if kind is TurnKind.WORKFLOW:
-                    from .workflow.resume import run_workflow_turn
-
-                    md = metadata or {}
-                    result = await run_workflow_turn(
-                        ctx, self, workflow_name=md.get("workflow_name", ""), resume=md.get("resume", False)
-                    )
-                else:
-                    from .agent import run_agent_turn
-
-                    result = await run_agent_turn(
-                        ctx,
-                        text,
-                        history,
-                        archive_text=archive_text,
-                        attachments=attachments,
-                    )
-
-                response_text = result.text if hasattr(result, "text") else str(result)
-                if (
-                    ctx.skills.activation_denials
-                    and hasattr(result, "termination_reason")
-                    and result.termination_reason is None
-                ):
-                    result.termination_reason = TerminationReason.SKILL_ACTIVATION_FAILED
-                result_holder.append(result)
-                response_media = result.media if hasattr(result, "media") else []
-                # If cancel was observed cleanly inside the agent loop
-                # (e.g. the iteration-start check returned _Final, or
-                # the streaming provider broke out of its SSE loop
-                # without raising), we still need to persist the cancel
-                # marker. Gated on the agent's explicit cancel-observed
-                # flag — NOT raw cancel_event.is_set() — so a cancel
-                # signal arriving after the turn already completed
-                # normally doesn't spuriously mark the response as
-                # cancelled. The latch in _write_cancel_marker_once
-                # makes this safe even if the CancelledError handler
-                # also fires below. Issue #491.
-                if state.cancel_observed_by_agent:
-                    self._write_cancel_marker_once(conv_id, state)
-                suppress = (
-                    kind is TurnKind.WAKE
-                    and (metadata or {}).get("suppressible", True)
-                    and is_background_wake_ok(result)
-                )
-                response_thinking = getattr(result, "thinking", None) or (
-                    "".join(state.partial_assistant_thinking_chunks)
-                    if state.partial_assistant_thinking_chunks
-                    else None
-                )
-                msg_complete_payload = _build_message_complete(
-                    response_text,
-                    response_media,
-                    suppress_user_message=suppress,
-                    tokens=ctx.tokens,
-                    context_limit=await _resolve_context_limit(self.config, ctx.active_model),
-                    thinking=response_thinking,
-                    provenance=dict(ctx.composer.last_provenance),
-                )
-                await self.emit(conv_id, msg_complete_payload)
-                if kind is TurnKind.WAKE and not suppress and not state.subscribers:
-                    transport = getattr(ctx, "transport", "")
-                    if transport == "mattermost" or (ctx.channel_id and ctx.channel_id != conv_id):
-                        await self.event_bus.publish(
-                            {
-                                "type": "wake_delivery",
-                                "conv_id": conv_id,
-                                "channel_id": ctx.channel_id,
-                                "thread_id": getattr(ctx, "thread_id", ""),
-                                "user_id": user_id,
-                                "transport": transport or "mattermost",
-                                "text": response_text,
-                                "media": response_media,
-                            }
-                        )
-            except asyncio.CancelledError:
-                log.info("Agent turn cancelled for conv %s", conv_id[:8])
-                result_holder.append(ToolResult(text="[cancelled]", termination_reason=TerminationReason.CANCELLED))
-                # Persist a strong cancel signal so the next turn's LLM
-                # doesn't re-fulfill the cancelled request (issue #491).
-                self._write_cancel_marker_once(conv_id, state)
-                await self.emit(
-                    conv_id,
-                    {
-                        "type": "message_complete",
-                        "role": "assistant",
-                        "text": "[cancelled]",
-                        "final": True,
-                        "suppress_user_message": False,
-                    },
-                )
-            except Exception as e:
-                log.error("Agent turn failed for conv %s: %s", conv_id[:8], e, exc_info=True)
-                result_holder.append(ToolResult(text=f"[error: {e}]", termination_reason=TerminationReason.ERROR))
-                # Persist a turn-closure marker so the next turn's LLM
-                # doesn't see an open prior request and re-fulfill it
-                # (issue #517, parallel to #491's cancel marker).
-                self._write_turn_aborted_marker_once(conv_id, state)
-                await self.emit(
-                    conv_id,
-                    {
-                        "type": "error",
-                        "message": f"Agent turn failed: {e}",
-                    },
-                )
-            finally:
-                self.event_bus.unsubscribe(bus_sub_id)
-                # Wait for any in-flight event forwards
-                if forward_tasks:
-                    await asyncio.gather(*forward_tasks, return_exceptions=True)
-                # Persist per-conversation state for kinds that own user convs.
-                if kind in STATE_PERSIST_KINDS:
-                    self._save_conversation_state(state, ctx)
-                # Reset busy/task/cancel atomically under the lock so
-                # the busy=False write and the cancel_event/agent_task
-                # null-outs become visible to other lock holders as a
-                # single transition. After the lock releases, a
-                # concurrent enqueue_turn CAN acquire the lock and
-                # observe busy=False before _drain_pending has run —
-                # see the "Drain queued messages" comment below for
-                # how the drain handles that case (issue #440).
-                is_cancelled = (
-                    state.cancel_event is not None and state.cancel_event.is_set()
-                ) or state.cancel_observed_by_agent
-                # turn_complete outcome (#1000): the precedence lives in
-                # _turn_settle_outcome — "cancelled" wins (a cancel may be
-                # observed after the turn already unwound), then "failed",
-                # else "completed". A pause (pending confirmation) is not an
-                # outcome — the turn is still in flight and turn_complete
-                # has not fired yet.
-                turn_reason = _turn_settle_outcome(
-                    is_cancelled, result_holder[0].termination_reason if result_holder else None
-                )
-                async with state.lock:
-                    # Circuit breaker tracking is USER-only (task turns are
-                    # externally rate-limited by the scheduler / heartbeat
-                    # timer).
-                    if kind is TurnKind.USER:
-                        self._circuit_breaker_record(state)
-                    state.busy = False
-                    state.agent_task = None
-                    state.active_context = None
-                    state.cancel_event = None
-                    state.steer_event = None
-                    state.partial_assistant_chunks = []
-                    state.partial_assistant_thinking_chunks = []
-                    state.current_iteration_assistant_chunks = []
-                    state.current_iteration_thinking_chunks = []
-                await self.emit(conv_id, {"type": "turn_complete", "reason": turn_reason})
-
-                # Resolve the caller's future (if any) before draining pending
-                if future is not None and not future.done():
-                    result_to_set = result_holder[0] if result_holder else None
-                    future.set_result(result_to_set)
-
-                # Drain queued messages. _drain_pending re-acquires the
-                # lock around its pop-and-dispatch sequence, so a
-                # concurrent enqueue_turn that landed between the
-                # finally-block lock release and here will compete on
-                # equal footing: whoever grabs the lock first dispatches.
-                await self._drain_pending(state)
-
-                if not state.busy:
-                    if is_cancelled:
-                        await self._publish_status(conv_id, "idle")
-                    else:
-                        await self._publish_status(conv_id, "finished")
-
-        state.agent_task = asyncio.create_task(run())
+        return _TurnContext(ctx=ctx, user_id=user_id, history=history)
 
     def _restore_per_conv_state(self, state: ConversationState, ctx) -> None:
         """Restore persisted per-conversation state onto ctx.
@@ -2514,9 +2799,17 @@ class ConversationManager:
         """Process queued entries one batch at a time.
 
         Contiguous USER entries at the head of the queue are combined into a
-        single turn. Any other kind pops a single entry and fires it on its own.
-        The recursive _start_turn→_drain_pending path handles the rest of the
+        single turn. Contiguous WAKE entries are likewise combined (#1961);
+        any other kind pops a single entry and fires it on its own. The
+        recursive _start_turn→_drain_pending path handles the rest of the
         queue once each batch completes.
+
+        WAKE coalescing is suppressed while a WAKE turn is already running.
+        The cascade this guards against is many completed jobs each queueing
+        their own wake; the interrupting-message path deliberately cancels the
+        running turn when a newer wake arrives, so merging into it would discard
+        that newer wake's context. In that case one interrupt turn plus the
+        remainder is the correct shape, not a single merged turn.
 
         Acquires ``state.lock`` around the pop-and-dispatch sequence so
         a concurrent ``enqueue_turn`` can't observe ``busy=False`` while
@@ -2616,9 +2909,30 @@ class ConversationManager:
                     future=head_fut,
                 )
             else:
-                q = messages.pop(0)
+                # Coalesce consecutive WAKE turns into one (#1961). Background
+                # jobs that finish while this conversation is busy each queue
+                # their own wake, and the old single-pop dispatch turned that
+                # into a serial cascade: turn ends -> drain -> pop one -> turn
+                # ends -> drain. K jobs cost K full model round-trips, each
+                # discovering nothing new.
+                #
+                # Bounded to WAKE on purpose. WORKFLOW turns carry their own
+                # continuation semantics and file-watch wakes are one-shot
+                # facts; merging either would change behaviour this fix is not
+                # about.
+                #
+                # Also skipped while a WAKE turn is already in flight: the
+                # interrupting path cancels that turn when a newer wake lands,
+                # so merging would throw away the newer wake's context.
+                run = [messages.pop(0)]
+                coalescing = get_kind(run[0]["kind"]) is TurnKind.WAKE and state.busy_kind is not TurnKind.WAKE
+                if coalescing:
+                    while messages and get_kind(messages[0]["kind"]) is TurnKind.WAKE:
+                        run.append(messages.pop(0))
+
                 _write_inbox(self.config, state.conv_id, messages)
 
+                q = run[0]
                 tid = q.get("turn_id")
                 inmem = state.inmemory_turn_data.pop(tid, {})
                 drain_setup = inmem.get("context_setup")
@@ -2651,9 +2965,41 @@ class ConversationManager:
                                     ctx.transport = _tr
 
                 log.info("Draining queued %s turn for conv %s", q["kind"], state.conv_id[:8])
+
+                # Merge a coalesced run into one prompt. The shed turns are not
+                # discarded silently: their futures are resolved, their in-memory
+                # turn data released, and their text is named in the merged
+                # prompt so the agent can still see how many jobs reported and
+                # what each said (#1961).
+                text = q["text"]
+                if len(run) > 1:
+                    head_text = run[0].get("text") or ""
+                    rest = [m.get("text") or "" for m in run[1:]]
+                    text = (
+                        f"{len(run)} wake turns were queued while this conversation was busy. "
+                        f"They are combined into this one turn.\n\n"
+                        f"First: {head_text}\n\n" + "\n\n".join(f"Also: {t}" for t in rest)
+                    )
+                    log.info(
+                        "Coalesced %d queued WAKE turn(s) into one for conv %s",
+                        len(run),
+                        state.conv_id[:8],
+                    )
+                    for shed in run[1:]:
+                        shed_tid = shed.get("turn_id")
+                        # Each queued turn keeps its future in inmemory_turn_data
+                        # under its own turn_id; pop before reading so nothing
+                        # leaks when a coalesced turn never runs on its own.
+                        shed_inmem = state.inmemory_turn_data.pop(shed_tid, {})
+                        shed_fut = shed_inmem.get("future")
+                        # Resolve it so no caller parks forever on a turn that
+                        # will never start independently.
+                        if shed_fut is not None and not shed_fut.done():
+                            shed_fut.set_result(None)
+
                 await self._start_turn(
                     state,
-                    q["text"],
+                    text,
                     kind=get_kind(q["kind"]),
                     user_id=q.get("user_id", ""),
                     context_setup=drain_setup,
@@ -2686,7 +3032,9 @@ class ConversationManager:
         Returns the number of recovered confirmations.
         """
         started = time.monotonic()
-        stale_cutoff = (datetime.now() - _CONFIRMATION_MAX_AGE).isoformat()
+        # Aware UTC cutoff (#2026). Archive timestamps carry an offset; a naive
+        # local cutoff compared against them is wrong by the host's UTC offset.
+        stale_cutoff = datetime.now(timezone.utc) - _CONFIRMATION_MAX_AGE
         mtime_cutoff = (datetime.now() - _CONFIRMATION_MAX_AGE - _CONFIRMATION_MTIME_MARGIN).timestamp()
         recovered = 0
         inbox_resumed = 0
@@ -2908,7 +3256,9 @@ class ConversationManager:
             return 0
         return 1
 
-    def _scan_archive_for_pending(self, archive_path, stale_cutoff: str, conv_id: str) -> ConfirmationRequest | None:
+    def _scan_archive_for_pending(
+        self, archive_path, stale_cutoff: datetime | None, conv_id: str
+    ) -> ConfirmationRequest | None:
         """Read the tail of an archive file looking for an unresolved confirmation."""
         import json
 
@@ -2960,9 +3310,16 @@ class ConversationManager:
         if not last_request:
             return None
 
-        # Check staleness
+        # Check staleness. Compare parsed instants, not strings (#2026): the
+        # request timestamp is aware UTC while this cutoff used to be naive
+        # local, and lexicographic order across those shapes is wrong by the
+        # host's UTC offset — a fresh request could read as stale and be
+        # dropped, or a stale one read as fresh and be resumed.
+        from .archive import parse_timestamp
+
         ts = last_request.get("timestamp", "")
-        if ts and ts < stale_cutoff:
+        ts_parsed = parse_timestamp(ts) if ts else None
+        if ts_parsed is not None and stale_cutoff is not None and ts_parsed < stale_cutoff:
             log.debug("Skipping stale confirmation in %s (from %s)", conv_id, ts)
             return None
 

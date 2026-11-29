@@ -16,7 +16,7 @@ import logging
 import time
 from dataclasses import replace
 from datetime import datetime, timezone
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from .calendar_events import (
     CalendarEvent,
@@ -27,6 +27,7 @@ from .calendar_events import (
     parse_fire_at,
     save_calendar_events,
 )
+from .calendar_policy import activate_required_skills, apply_event_policy
 from .calendar_recurrence import next_occurrence
 from .conversation_paths import conversation_dir
 
@@ -34,6 +35,25 @@ if TYPE_CHECKING:
     from .conversation_manager import ConversationManager
 
 log = logging.getLogger(__name__)
+
+_REMINDER_CLOSING = "This is a calendar reminder. Respond to the user with the reminder or the action they requested."
+_EXECUTION_CLOSING = (
+    "Carry out the work described above. This runs unattended: do not stop to ask questions. "
+    "If you cannot complete it, say precisely what blocked you and what remains."
+)
+
+
+def _sentence(text: str) -> str:
+    """End a prompt fragment with a period unless it already ends in punctuation.
+
+    A reason can arrive as a full sentence ("do not stop to ask questions."),
+    a question, or an exclamation. Appending a period unconditionally produced
+    "questions.." (#2030).
+    """
+    text = text.rstrip()
+    if not text or text.endswith((".", "!", "?")):
+        return text
+    return f"{text}."
 
 
 def ensure_dedicated_session(config, user_id: str, session_key: str, session_title: str) -> str:
@@ -50,17 +70,27 @@ def ensure_dedicated_session(config, user_id: str, session_key: str, session_tit
     return conv_id
 
 
-def _build_prompt(event: CalendarEvent) -> str:
+def _build_prompt(event: CalendarEvent, config: Any = None) -> str:
     """Build the wake prompt for a calendar event."""
+    from .calendar_policy import resolve_event_skill_dir
+    from .skills import substitute_skill_placeholders
+
+    reason = (event.reason or "").strip()
+    if reason:
+        skill_dir = resolve_event_skill_dir(config, event) if config else ""
+        reason = substitute_skill_placeholders(reason, skill_dir=skill_dir)
+
     lines = [f"Calendar event: {event.title}."]
-    if event.reason:
-        lines.append(f"Reason: {event.reason}.")
+    if reason:
+        lines.append(f"Reason: {_sentence(reason)}")
     lines.append(f"Due: {event.fire_at}.")
     if event.session_mode == "dedicated" and event.session_title:
         lines.append(f"Target session: {event.session_title}.")
     if time.time() > event.fire_at_ts + 60:
         lines.append("This event became due while the server was offline. It is firing late.")
-    lines.append("This is a calendar reminder. Respond to the user with the reminder or the action they requested.")
+    # An event with required skills executes work; framing it as a reminder
+    # invited a report instead of the action (#2030).
+    lines.append(_EXECUTION_CLOSING if event.required_skills else _REMINDER_CLOSING)
     return " ".join(lines)
 
 
@@ -319,42 +349,7 @@ class CalendarManager:
             self._discard_current_task_locked(current.event_id)
             return
 
-        from .conversation_manager import TurnKind
-        from .scheduled_wakes import compose_wake_context_setup
-
-        context_setup = compose_wake_context_setup(
-            self.manager,
-            target_conv_id,
-            channel_id=current.channel_id,
-            thread_id=current.thread_id,
-            transport=current.transport,
-        )
-        try:
-            future = await self.manager.enqueue_turn(
-                conv_id=target_conv_id,
-                kind=TurnKind.WAKE,
-                prompt=_build_prompt(current),
-                metadata={
-                    "calendar_event_id": current.event_id,
-                    "suppressible": False,
-                    "channel_id": current.channel_id,
-                    "thread_id": current.thread_id,
-                    "transport": current.transport,
-                },
-                user_id=current.user_id,
-                context_setup=context_setup,
-                bypass_wake_rate_limit=True,
-            )
-        except Exception as exc:
-            log.warning("Failed to enqueue calendar event %s: %s", current.event_id, exc)
-            self._discard_current_task_locked(current.event_id)
-            return
-
-        if future.rate_limited is True:
-            log.warning(
-                "Calendar event %s was rate-limited despite bypass; leaving it pending",
-                current.event_id,
-            )
+        if not await self._enqueue_wake(current, target_conv_id):
             self._discard_current_task_locked(current.event_id)
             return
 
@@ -363,6 +358,126 @@ class CalendarManager:
                 await self._notify_if_unattended(current, target_conv_id)
         elif await self._mark_status(current, "fired", last_fired_at=now_iso()):
             await self._notify_if_unattended(current, target_conv_id)
+
+    async def _enqueue_wake(self, event: CalendarEvent, target_conv_id: str) -> bool:
+        """Enqueue the wake turn for an event. Returns False if it could not start.
+
+        Extracted so a scheduled fire and a manual run (`fire_now`) put the same
+        turn on the queue: identical prompt, identical policy, identical skill
+        activation. A rehearsal that took a different path would not be
+        rehearsing anything.
+
+        Deliberately does NOT touch status or recurrence — the caller owns that.
+        `_fire` advances the series; `fire_now` must not.
+        """
+        from .conversation_manager import TurnKind
+        from .scheduled_wakes import compose_wake_context_setup
+
+        manager = self.manager
+        if manager is None:
+            # Both callers check this, but the check must be visible here for the
+            # narrowing below; a silent None return keeps the contract simple.
+            log.warning("No ConversationManager attached; calendar event %s not started", event.event_id)
+            return False
+
+        base_setup = compose_wake_context_setup(
+            manager,
+            target_conv_id,
+            channel_id=event.channel_id,
+            thread_id=event.thread_id,
+            transport=event.transport,
+        )
+
+        async def context_setup(ctx) -> None:
+            """Inherited wake setup, then this event's own policy (#1971).
+
+            Order matters: the inherited setup replays the conversation's
+            ``last_context_setup``, which restores the previous turn's tool
+            policy. Applying the event's policy first would let that stale
+            policy win.
+
+            Async because skill activation is async; ``_start_turn`` awaits a
+            coroutine ``context_setup``.
+            """
+            base_setup(ctx)
+            apply_event_policy(ctx, event)
+            await activate_required_skills(ctx, event)
+
+        try:
+            future = await manager.enqueue_turn(
+                conv_id=target_conv_id,
+                kind=TurnKind.WAKE,
+                prompt=_build_prompt(event, self.config),
+                metadata={
+                    "calendar_event_id": event.event_id,
+                    "suppressible": False,
+                    "channel_id": event.channel_id,
+                    "thread_id": event.thread_id,
+                    "transport": event.transport,
+                },
+                user_id=event.user_id,
+                context_setup=context_setup,
+                bypass_wake_rate_limit=True,
+            )
+        except Exception as exc:
+            log.warning("Failed to enqueue calendar event %s: %s", event.event_id, exc)
+            return False
+
+        if future.rate_limited is True:
+            log.warning(
+                "Calendar event %s was rate-limited despite bypass; leaving it pending",
+                event.event_id,
+            )
+            return False
+
+        return True
+
+    async def fire_now(self, conv_id: str, event_id: str) -> CalendarEvent | None:
+        """Run a pending event's wake turn now, WITHOUT advancing its schedule.
+
+        This is a rehearsal, not a fire. It matters that it is not a fire:
+        ``_fire`` -> ``_reschedule_or_complete`` advances a recurring series, so
+        testing a weekly event on a Tuesday would silently skip that week. Every
+        side effect that makes a fire "count" is withheld here:
+
+        * ``status`` is untouched, so a one-shot event stays pending and does not
+          become ``fired``/``completed``.
+        * ``fire_at`` and the recurrence anchor are untouched, so the armed timer
+          still points at the real occurrence.
+        * ``_reschedule_or_complete`` is never called.
+
+        ``last_fired_at`` IS updated — it records that a run happened, which is
+        true, and it is the only field whose meaning survives a rehearsal.
+
+        Returns the updated event, or None when it is unknown or not pending.
+        """
+        async with self._lock:
+            current = self._find_event(conv_id, event_id)
+            if current is None or current.status != "pending":
+                return None
+
+            try:
+                target_conv_id = self._resolve_target(current)
+            except Exception as exc:  # noqa: BLE001
+                log.warning("Calendar event %s target resolution failed: %s", event_id, exc)
+                target_conv_id = None
+            if target_conv_id is None:
+                return None
+            if self.manager is None:
+                log.warning("No ConversationManager attached; cannot run calendar event %s", event_id)
+                return None
+
+            if not await self._enqueue_wake(current, target_conv_id):
+                return None
+
+            updated = replace(current, last_fired_at=now_iso(), updated_at=now_iso())
+            events = load_calendar_events(self.config, conv_id)
+            for index, event in enumerate(events):
+                if event.event_id == event_id:
+                    events[index] = updated
+                    break
+            save_calendar_events(self.config, conv_id, events)
+            return updated
 
     async def _reschedule_or_complete(self, event: CalendarEvent) -> bool:
         """Advance a recurring event to its next occurrence, or mark it completed.

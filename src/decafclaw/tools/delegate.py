@@ -9,6 +9,7 @@ from dataclasses import replace
 from typing import TYPE_CHECKING, Any
 
 from ..media import ToolResult
+from ._batch_common import run_concurrent
 
 if TYPE_CHECKING:
     from decafclaw.context import Context
@@ -98,10 +99,18 @@ omitting fields."""
 _READ_ONLY_INSTRUCTION = """\
 
 You are in READ-ONLY MODE. You must not create, change, move, or delete
-anything. Do not call write-capable tools (for example workspace_write,
-shell, http_request, send_email, or similar). Use read-only tools only,
-and report the changes you recommend in your answer instead of applying
-them."""
+anything, and you must not mutate any external system.
+
+Read-only shell commands are available and expected (`git log`, `grep`, `ls`,
+`gh issue view`, `gh api` with no request body). A write command is refused
+before it runs, so attempting one only wastes an iteration: no redirection into
+a file, no `gh issue close`, `gh pr merge`, `sed -i`, or `git commit`.
+Command chaining (`;`, `&&`, `||`) and output redirection are refused outright.
+Pipes between read-only commands are fine.
+
+Do not call the write-capable tools (workspace_write, admin_write,
+vault_write, send_email, and similar). Use read-only tools, and report the
+changes you recommend in your answer instead of applying them."""
 
 _FENCED_JSON_RE = re.compile(
     r"```json\s*\n(?P<body>.+?)\n```",
@@ -211,6 +220,20 @@ def _parse_structured_output(text: str) -> tuple[Any | None, str]:
     return parsed, prose
 
 
+def _resolve_child_max_iterations(config, max_iterations: int) -> int:
+    """Resolve a child's tool-iteration budget (#1827).
+
+    ``max_iterations <= 0`` keeps the historical default
+    (``agent.child_max_tool_iterations``). An explicit budget is clamped
+    to the parent's ``agent.max_tool_iterations`` so a caller cannot
+    authorize a child more expensive than a parent turn — a batch of N
+    children should not be able to exceed one parent-equivalent cost each.
+    """
+    if max_iterations and max_iterations > 0:
+        return min(max_iterations, config.agent.max_tool_iterations)
+    return config.agent.child_max_tool_iterations
+
+
 async def run_child_turn(
     parent_ctx: "Context",
     task,
@@ -233,7 +256,10 @@ async def run_child_turn(
 
     Args:
         model: Override model for the child. Empty = inherit parent's.
-        max_iterations: Override max tool iterations. 0 = use child_max_tool_iterations.
+        max_iterations: Override max tool iterations. 0 = use
+            child_max_tool_iterations. Positive values are clamped to the
+            parent's ``agent.max_tool_iterations`` so a child cannot cost
+            more than a parent turn (#1827).
         allowed_tools: Optional explicit allowlist for the child. When
             provided, the child sees ONLY these tools (still minus the
             categorical excludes: ``delegate_task``,
@@ -331,7 +357,10 @@ async def run_child_turn(
 
     child_config = replace(
         config,
-        agent=replace(config.agent, max_tool_iterations=(max_iterations or config.agent.child_max_tool_iterations)),
+        agent=replace(
+            config.agent,
+            max_tool_iterations=_resolve_child_max_iterations(config, max_iterations),
+        ),
         system_prompt=child_system_prompt,
     )
     # Children don't discover or activate skills — they inherit parent's
@@ -399,9 +428,19 @@ async def run_child_turn(
         if read_only:
             # Read-only delegation (#87): keep only tools whose definition
             # declares `writes: False`; fail-closed on missing/unknown defs.
+            #
+            # `shell` is the one exception. It declares writes=True because a
+            # single flag cannot describe a tool that both reads and mutates,
+            # and stripping it removed `gh`/`git` access from every read-only
+            # child — which sent them to unauthenticated endpoints instead.
+            # It is kept here and gated per command by `tool_shell` via
+            # `ctx.tools.read_only`.
             child_ctx.tools.allowed = {
-                name for name in (child_ctx.tools.allowed or set()) if _tool_is_read_only(name, parent_ctx)
+                name
+                for name in (child_ctx.tools.allowed or set())
+                if _tool_is_read_only(name, parent_ctx) or name == "shell"
             }
+            child_ctx.tools.read_only = True
 
         # Carry over parent's activated skill tools and data
         child_ctx.tools.extra = parent_ctx.tools.extra
@@ -524,6 +563,7 @@ async def tool_delegate_task(
     task: str | list[str] | None = None,
     tasks: list[str] | None = None,
     model: str = "",
+    max_iterations: int = 0,
     allow_vault_retrieval: bool = False,
     allow_vault_read: bool = False,
     allow_vault_write: bool = False,
@@ -574,6 +614,14 @@ async def tool_delegate_task(
     missing field, mistyped field, or unparseable block becomes an explicit
     ``[error: structured return validation failed: ...]`` instead of the
     permissive prose fallback. Corrections stay inside the same child turn.
+
+    Use ``max_iterations`` to size a known-expensive child's tool-iteration
+    budget. Omit it for the default ``agent.child_max_tool_iterations``
+    (cheap, focused subtasks). Raise it for research children that fetch
+    several sources or do multi-step investigation, where the default cap
+    truncates work mid-stream. Values above the parent's
+    ``agent.max_tool_iterations`` are clamped to that ceiling so a batch
+    cannot authorize runaway fan-out (#1827).
     """
     if tasks is not None:
         batch = tasks
@@ -596,6 +644,7 @@ async def tool_delegate_task(
             ctx,
             batch,
             model=model,
+            max_iterations=max_iterations,
             allow_vault_retrieval=allow_vault_retrieval,
             allow_vault_read=allow_vault_read,
             allow_vault_write=allow_vault_write,
@@ -634,6 +683,7 @@ async def tool_delegate_task(
         ctx,
         task,
         model=model,
+        max_iterations=max_iterations,
         allow_vault_retrieval=allow_vault_retrieval,
         allow_vault_read=allow_vault_read,
         allow_vault_write=allow_vault_write,
@@ -662,11 +712,8 @@ async def _run_one_delegated(
     *,
     task: str,
     idx: int,
-    semaphore: asyncio.Semaphore,
-    progress: dict,
-    progress_lock: asyncio.Lock,
-    total: int,
     model: str,
+    max_iterations: int,
     allow_vault_retrieval: bool,
     allow_vault_read: bool,
     allow_vault_write: bool,
@@ -674,86 +721,65 @@ async def _run_one_delegated(
     read_only: bool = False,
     strict: bool = False,
 ) -> dict:
-    """Run one child of a `delegate_tasks` batch under a semaphore.
+    """Run one child of a `delegate_tasks` batch.
 
     Returns a dict matching the per-task entry shape on
     ``ToolResult.data["results"]``: index + ok + (text/data | error).
 
     Per-child events are routed to a dedicated id (the child's own
-    conv id) so they don't flood the parent UI; the parent emits one
-    aggregate ``tool_status`` event per completion via this helper.
+    conv id) so they don't flood the parent UI; the batch engine emits
+    one aggregate ``tool_status`` event per completion.
     """
-    async with semaphore:
-        try:
-            text, data = await run_child_turn(
-                parent_ctx,
-                task,
-                model=model,
-                allow_vault_retrieval=allow_vault_retrieval,
-                allow_vault_read=allow_vault_read,
-                allow_vault_write=allow_vault_write,
-                return_schema=return_schema,
-                event_context_id_override=f"delegate-tasks-child-{idx}",
-                read_only=read_only,
-                strict=strict,
-            )
-        except Exception as exc:
-            log.warning(
-                "delegate_tasks: child %d raised unexpectedly: %s",
-                idx,
-                exc,
-                exc_info=True,
-            )
-            entry: dict = {
-                "index": idx,
-                "ok": False,
-                "error": f"delegate_tasks internal error: {exc}",
-            }
-        else:
-            # `run_child_turn` surfaces failure via an ERROR_TEXT_PREFIX-tagged
-            # text + data=None (lenient errors) or via structured-validation
-            # failure data (strict mode, #1123); either way it is a failed task.
-            failed = data is None and text.startswith(ERROR_TEXT_PREFIX)
-            if (
-                isinstance(data, dict)
-                and isinstance(data.get("structured"), dict)
-                and data["structured"].get("ok") is False
-            ):
-                failed = True
-            if failed:
-                entry = {"index": idx, "ok": False, "error": text}
-            elif data is None:
-                entry = {"index": idx, "ok": True, "text": text}
-            else:
-                entry = {
-                    "index": idx,
-                    "ok": True,
-                    "text": text,
-                    "data": data,
-                }
+    try:
+        text, data = await run_child_turn(
+            parent_ctx,
+            task,
+            model=model,
+            max_iterations=max_iterations,
+            allow_vault_retrieval=allow_vault_retrieval,
+            allow_vault_read=allow_vault_read,
+            allow_vault_write=allow_vault_write,
+            return_schema=return_schema,
+            event_context_id_override=f"delegate-tasks-child-{idx}",
+            read_only=read_only,
+            strict=strict,
+        )
+    except Exception as exc:
+        log.warning(
+            "delegate_tasks: child %d raised unexpectedly: %s",
+            idx,
+            exc,
+            exc_info=True,
+        )
+        return {
+            "index": idx,
+            "ok": False,
+            "error": f"delegate_tasks internal error: {exc}",
+        }
 
-        async with progress_lock:
-            progress["done"] += 1
-            done = progress["done"]
-        try:
-            await parent_ctx.publish(
-                "tool_status",
-                tool="delegate_tasks",
-                message=f"{done}/{total} subtasks complete",
-            )
-        except Exception:
-            log.debug(
-                "delegate_tasks: failed to publish progress event (child %d)",
-                idx,
-                exc_info=True,
-            )
-        return entry
+    # `run_child_turn` surfaces failure via an ERROR_TEXT_PREFIX-tagged
+    # text + data=None (lenient errors) or via structured-validation
+    # failure data (strict mode, #1123); either way it is a failed task.
+    failed = data is None and text.startswith(ERROR_TEXT_PREFIX)
+    if isinstance(data, dict) and isinstance(data.get("structured"), dict) and data["structured"].get("ok") is False:
+        failed = True
+    if failed:
+        return {"index": idx, "ok": False, "error": text}
+    if data is None:
+        return {"index": idx, "ok": True, "text": text}
+    return {
+        "index": idx,
+        "ok": True,
+        "text": text,
+        "data": data,
+    }
 
 
 async def tool_delegate_tasks(
     ctx: "Context",
     tasks: list[str],
     model: str = "",
+    max_iterations: int = 0,
     allow_vault_retrieval: bool = False,
     allow_vault_read: bool = False,
     allow_vault_write: bool = False,
@@ -770,10 +796,12 @@ async def tool_delegate_tasks(
     ``config.agent.max_tasks_per_delegate_call``.
 
     All non-``tasks`` parameters are shared across the batch — same
-    model, same vault flags, same return schema. (For per-task
-    overrides, fall back to multiple ``delegate_task`` calls.)
-    ``allow_vault_write`` threads the scoped authoring-write opt-in
-    through every child in the batch (#1113).
+    model, same iteration budget, same vault flags, same return schema.
+    (For per-task overrides, fall back to multiple ``delegate_task``
+    calls.) ``allow_vault_write`` threads the scoped authoring-write
+    opt-in through every child in the batch (#1113). ``max_iterations``
+    sizes every child's tool-iteration budget (0 = the child default,
+    clamped to the parent's ceiling per #1827).
 
     Per-child progress events are NOT routed to the parent UI; the
     parent emits one aggregate ``tool_status`` event per completion.
@@ -812,21 +840,20 @@ async def tool_delegate_tasks(
         "yes" if return_schema else "no",
     )
 
-    semaphore = asyncio.Semaphore(max(1, cap_parallel))
-    progress: dict = {"done": 0}
-    progress_lock = asyncio.Lock()
-    total = len(tasks)
+    async def _publish(done: int, total: int) -> None:
+        await ctx.publish(
+            "tool_status",
+            tool="delegate_tasks",
+            message=f"{done}/{total} subtasks complete",
+        )
 
-    coros = [
-        _run_one_delegated(
+    async def _worker(idx: int, task: str) -> dict:
+        return await _run_one_delegated(
             ctx,
-            task=t,
-            idx=i,
-            semaphore=semaphore,
-            progress=progress,
-            progress_lock=progress_lock,
-            total=total,
+            task=task,
+            idx=idx,
             model=model,
+            max_iterations=max_iterations,
             allow_vault_retrieval=allow_vault_retrieval,
             allow_vault_read=allow_vault_read,
             allow_vault_write=allow_vault_write,
@@ -834,44 +861,20 @@ async def tool_delegate_tasks(
             read_only=read_only,
             strict=strict,
         )
-        for i, t in enumerate(tasks)
-    ]
-    raw_results = await asyncio.gather(*coros, return_exceptions=True)
 
-    # Replace any leaked exception with a structured failure entry.
-    # `_run_one_delegated` already swallows child errors, so this is
-    # purely defensive against bugs in the gather/setup path.
-    results: list[dict] = []
-    for i, r in enumerate(raw_results):
-        if isinstance(r, BaseException):
-            log.warning(
-                "delegate_tasks: gather slot %d raised unexpectedly: %s",
-                i,
-                r,
-                exc_info=r,
-            )
-            results.append(
-                {
-                    "index": i,
-                    "ok": False,
-                    "error": f"delegate_tasks internal error: {r}",
-                }
-            )
-        else:
-            results.append(r)
+    results, summary = await run_concurrent(
+        _worker,
+        tasks,
+        cap_parallel,
+        _publish,
+        failure_text=lambda idx, exc: f"delegate_tasks internal error: {exc}",
+    )
 
-    results.sort(key=lambda e: e["index"])
-    ok_count = sum(1 for e in results if e["ok"])
-    fail_count = total - ok_count
-    summary_line = f"{total} subtasks: {ok_count} succeeded, {fail_count} failed"
+    summary_line = f"{summary['total']} subtasks: {summary['ok']} succeeded, {summary['failed']} failed"
     return ToolResult(
         text=summary_line,
         data={
-            "summary": {
-                "total": total,
-                "ok": ok_count,
-                "failed": fail_count,
-            },
+            "summary": summary,
             "results": results,
         },
     )
@@ -950,6 +953,17 @@ DELEGATE_TOOL_DEFINITIONS = [
                     "model": {
                         "type": "string",
                         "description": ("Named model config for the subtask. Omit to inherit parent's model."),
+                    },
+                    "max_iterations": {
+                        "type": "integer",
+                        "description": (
+                            "Tool-iteration budget for each child. Omit (or 0) for the "
+                            "default child_max_tool_iterations (10), which suits focused "
+                            "subtasks that read a few files and report. Raise it for "
+                            "research-heavy children that fetch multiple sources or run "
+                            "multi-step investigation, where the default cap truncates work "
+                            "mid-stream. Clamped to the parent's agent.max_tool_iterations."
+                        ),
                     },
                     "allow_vault_retrieval": {
                         "type": "boolean",

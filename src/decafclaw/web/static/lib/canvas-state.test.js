@@ -1,7 +1,7 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
-  applyEvent, closeTabById, currentSnapshot, dismiss, resummon, setActiveConv, switchToTab,
+  applyEvent, closeTabById, closeTabFromUi, currentSnapshot, dismiss, resummon, setActiveConv, switchToTab,
 } from './canvas-state.js';
 
 /**
@@ -78,6 +78,83 @@ describe('closeTabById', () => {
       method: 'POST', credentials: 'same-origin',
     }));
     expect(JSON.parse(post[1].body)).toEqual({ tab_id: 't1' });
+  });
+});
+
+/**
+ * `closeTabFromUi` is the single confirm point for every UI close path (tab
+ * [×], Delete key). It must confirm through the branded dialog (#1417) —
+ * DOM-assertable, and never the native `window.confirm`.
+ */
+describe('closeTabFromUi', () => {
+  beforeEach(async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => new Response('{}', {
+      status: 500, headers: { 'Content-Type': 'application/json' },
+    })));
+    await setActiveConv('c1');
+    applyEvent({ conv_id: 'c1', kind: 'clear' });
+    applyEvent({
+      conv_id: 'c1', kind: 'new_tab', active_tab: 't1',
+      tab: { id: 't1', label: 'One', widget_type: 'terminal', data: {} },
+    });
+    applyEvent({
+      conv_id: 'c1', kind: 'new_tab', active_tab: 't2',
+      tab: { id: 't2', label: 'Two', widget_type: 'code_block', data: {} },
+    });
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+    document.body.innerHTML = '';
+  });
+
+  it('confirms through the branded dialog, not native window.confirm', async () => {
+    const nativeConfirm = vi.spyOn(window, 'confirm').mockReturnValue(true);
+
+    // Not awaited: the promise is pending on the dialog answer.
+    const closing = closeTabFromUi('t1');
+
+    expect(nativeConfirm).not.toHaveBeenCalled();
+    const message = document.querySelector('.dc-confirm-dialog .dc-confirm-message');
+    expect(message?.textContent).toBe(
+      'Close this terminal? The shell session will be terminated.');
+
+    document.querySelector('.dc-confirm-dialog .dc-confirm-ok')?.click();
+    await closing;
+
+    expect(nativeConfirm).not.toHaveBeenCalled();
+    // The close proceeded: tab gone, POST issued.
+    expect(currentSnapshot().tabs.map(t => t.id)).toEqual(['t2']);
+    const calls = /** @type {any} */ (globalThis.fetch).mock.calls;
+    expect(calls.some((/** @type {any[]} */ c) => String(c[0]).includes('close_tab'))).toBe(true);
+  });
+
+  it('uses the generic prompt for non-terminal tabs', async () => {
+    const closing = closeTabFromUi('t2');
+
+    const message = document.querySelector('.dc-confirm-dialog .dc-confirm-message');
+    expect(message?.textContent).toBe('Close tab "Two"?');
+
+    document.querySelector('.dc-confirm-dialog .dc-confirm-cancel')?.click();
+    await closing;
+
+    // Cancel: no close, tab remains.
+    expect(currentSnapshot().tabs.map(t => t.id)).toEqual(['t1', 't2']);
+    const calls = /** @type {any} */ (globalThis.fetch).mock.calls;
+    expect(calls.some((/** @type {any[]} */ c) => String(c[0]).includes('close_tab'))).toBe(false);
+  });
+
+  it('cancels on Escape without closing', async () => {
+    const closing = closeTabFromUi('t1');
+
+    /** @type {HTMLElement} */ (document.activeElement).dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'Escape' }));
+    await closing;
+
+    expect(currentSnapshot().tabs.map(t => t.id)).toEqual(['t1', 't2']);
+    const calls = /** @type {any} */ (globalThis.fetch).mock.calls;
+    expect(calls.some((/** @type {any[]} */ c) => String(c[0]).includes('close_tab'))).toBe(false);
   });
 });
 

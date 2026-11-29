@@ -13,35 +13,89 @@ import time
 import uuid
 from typing import Any, Dict, List, Optional, Tuple
 
-from contrib.skills.scavenger.scavenger import (
-    DEFAULT_FLEET,
-    EnvReservation,
-    HostConfig,
-    HostStatus,
-    container_limit_flags,
-    env_arm_watch,
-    env_create,
-    env_destroy,
-    env_exec,
-    env_exec_bg,
-    env_reap,
-    env_sync,
-    execute_job,
-    find_lease,
-    load_fleet_config,
-    load_leases,
-    parse_env_assignments,
-    probe_host,
-    reconcile_leases,
-    resolve_recipes_dir,
-    run_ssh,
-    select_best_host,
-    wake_host,
-)
 from decafclaw import canvas
+
+_skill_dir = os.path.dirname(os.path.abspath(__file__))
+_repo_root = os.path.abspath(os.path.join(_skill_dir, "..", "..", ".."))
+if _repo_root not in sys.path:
+    sys.path.insert(0, _repo_root)
+if _skill_dir not in sys.path:
+    sys.path.insert(0, _skill_dir)
+
+try:
+    from contrib.skills.scavenger.scavenger import (
+        DEFAULT_FLEET,
+        EnvReservation,
+        HostConfig,
+        HostStatus,
+        container_limit_flags,
+        env_arm_watch,
+        env_create,
+        env_destroy,
+        env_exec,
+        env_exec_bg,
+        env_reap,
+        env_sync,
+        execute_job,
+        find_lease,
+        home_shell_path,
+        job_remote_script,
+        load_fleet_config,
+        load_leases,
+        new_job_dir,
+        parse_env_assignments,
+        probe_host,
+        reconcile_leases,
+        remote_argv,
+        resolve_recipes_dir,
+        run_ssh,
+        select_best_host,
+        validate_env_id,
+        wake_host,
+    )
+except ImportError:
+    from scavenger import (  # type: ignore[no-redef]
+        DEFAULT_FLEET,
+        EnvReservation,
+        HostConfig,
+        HostStatus,
+        container_limit_flags,
+        env_arm_watch,
+        env_create,
+        env_destroy,
+        env_exec,
+        env_exec_bg,
+        env_reap,
+        env_sync,
+        execute_job,
+        find_lease,
+        home_shell_path,
+        job_remote_script,
+        load_fleet_config,
+        load_leases,
+        new_job_dir,
+        parse_env_assignments,
+        probe_host,
+        reconcile_leases,
+        remote_argv,
+        resolve_recipes_dir,
+        run_ssh,
+        select_best_host,
+        validate_env_id,
+        wake_host,
+    )
 
 #: Network modes accepted by scavenger container tools.
 NETWORK_MODES = ("none", "default")
+
+
+def _env_id_error(env_id: str) -> Optional[str]:
+    """Return a tool error string when env_id is not a safe name component."""
+    try:
+        validate_env_id(env_id)
+    except ValueError as e:
+        return f"Error: {e}"
+    return None
 
 
 def _resolve_local_path(ctx: Any, path: str) -> Optional[str]:
@@ -158,33 +212,23 @@ def scavenger_run(
     if real_repo and not os.path.isdir(os.path.join(real_repo, ".git")):
         real_repo = None
 
-    selinux_flag = ":Z" if target_host.needs_selinux_z else ""
-    device_args = " ".join(target_host.device_flags) if target_host.device_flags else ""
-    limit_args = " ".join(container_limit_flags(target_host, network))
-
+    job_dir = new_job_dir()
     if real_repo:
         bundle_proc = subprocess.Popen(
             ["git", "-C", real_repo, "bundle", "create", "-", "HEAD"],
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
         )
-        ssh_wrapper = f"""
-set -e
-RECV_DIR=$(mktemp -d /tmp/scavenger-job-XXXXXX)
-trap 'rm -rf "$RECV_DIR"' EXIT
-cat > "$RECV_DIR/repo.bundle"
-git clone -q "$RECV_DIR/repo.bundle" "$RECV_DIR/workspace"
-
-{target_host.engine} run --rm \\
-    --memory={mem} \\
-    --cpus={cpus} \\
-    {limit_args} \\
-    {device_args} \\
-    -v "$RECV_DIR/workspace:/workspace{selinux_flag}" \\
-    -w /workspace \\
-    {image} \\
-    sh -c '{command}'
-"""
+        ssh_wrapper = job_remote_script(
+            target_host,
+            command,
+            job_dir,
+            image=image,
+            mem_limit=mem,
+            cpus=cpus,
+            network=network,
+            repo_bundle=True,
+        )
         ssh_proc = subprocess.run(
             ["ssh", "-o", "BatchMode=yes", target_host.ssh_alias, ssh_wrapper],
             stdin=bundle_proc.stdout,
@@ -197,22 +241,16 @@ git clone -q "$RECV_DIR/repo.bundle" "$RECV_DIR/workspace"
             bundle_proc.stdout.close()
         res = ssh_proc
     else:
-        remote_script = f"""
-set -e
-JOB_DIR=$(mktemp -d /tmp/scavenger-job-XXXXXX)
-trap 'rm -rf "$JOB_DIR"' EXIT
-mkdir -p "$JOB_DIR/workspace"
-
-{target_host.engine} run --rm \\
-    --memory={mem} \\
-    --cpus={cpus} \\
-    {limit_args} \\
-    {device_args} \\
-    -v "$JOB_DIR/workspace:/workspace{selinux_flag}" \\
-    -w /workspace \\
-    {image} \\
-    sh -c '{command}'
-"""
+        remote_script = job_remote_script(
+            target_host,
+            command,
+            job_dir,
+            image=image,
+            mem_limit=mem,
+            cpus=cpus,
+            network=network,
+            repo_bundle=False,
+        )
         res = subprocess.run(
             ["ssh", "-o", "BatchMode=yes", target_host.ssh_alias, remote_script],
             capture_output=True,
@@ -276,6 +314,9 @@ def scavenger_env_create(
     env_vars: Optional[Dict[str, str]] = None,
 ) -> str:
     """Reserve a stateful environment (container or native workspace) on the fleet."""
+    invalid = _env_id_error(env_id)
+    if invalid:
+        return invalid
     if network not in NETWORK_MODES:
         return f"Error: Invalid network '{network}'. Use 'none' (no network) or 'default'."
 
@@ -344,6 +385,9 @@ async def scavenger_env_exec(
     Optional wake_on (e.g. 'exit', 'pattern:BUILD SUCCESSFUL', 'file:app.apk') arms an
     automated wake event so DecafClaw is woken when the condition triggers.
     """
+    invalid = _env_id_error(env_id)
+    if invalid:
+        return invalid
     fleet = load_fleet_config()
     res = find_lease(fleet, env_id)
     if not res:
@@ -433,6 +477,9 @@ async def scavenger_env_watch(
     - watch_type='file': target file appears or is touched
     - watch_type='pattern': pattern matches in target log file
     """
+    invalid = _env_id_error(env_id)
+    if invalid:
+        return invalid
     fleet = load_fleet_config()
     res = find_lease(fleet, env_id)
     if not res:
@@ -476,6 +523,9 @@ async def scavenger_env_watch(
 
 def scavenger_env_info(ctx: Any, env_id: str) -> str:
     """Inspect targeted details and remaining TTL for a specific environment reservation."""
+    invalid = _env_id_error(env_id)
+    if invalid:
+        return invalid
     fleet = load_fleet_config()
     res = find_lease(fleet, env_id)
     if not res:
@@ -499,6 +549,9 @@ async def scavenger_env_terminal(ctx: Any, env_id: str, shell: str = "sh") -> st
     Open an interactive Canvas terminal tab connected directly into a scavenger environment.
     Embeds DecafClaw's native xterm.js PTY terminal widget in a new tab.
     """
+    invalid = _env_id_error(env_id)
+    if invalid:
+        return invalid
     fleet = load_fleet_config()
     res = find_lease(fleet, env_id)
     if not res:
@@ -516,13 +569,15 @@ async def scavenger_env_terminal(ctx: Any, env_id: str, shell: str = "sh") -> st
 
     if res.kind == "native":
         ws = res.workspace_path or f"workspaces/{res.env_id}"
-        script = f"""#!/bin/sh
-exec ssh -t -o BatchMode=no {host.ssh_alias} "cd ~/{ws} && exec ${{SHELL:-bash}} -l"
-"""
+        remote_cmd = f"cd {home_shell_path(ws)} && exec ${{SHELL:-bash}} -l"
+        ssh_args = ["ssh", "-t", "-o", "BatchMode=no", host.ssh_alias, remote_cmd]
     else:
         c_name = res.container_name or f"scavenger-env-{res.env_id}"
-        script = f"""#!/bin/sh
-exec ssh -t -o BatchMode=no {host.ssh_alias} "{host.engine} exec -it {c_name} {shell}"
+        remote_cmd = remote_argv([host.engine, "exec", "-it", c_name, shell])
+        ssh_args = ["ssh", "-t", "-o", "BatchMode=no", host.ssh_alias, remote_cmd]
+
+    script = f"""#!/bin/sh
+exec {remote_argv(ssh_args)}
 """
 
     with open(wrapper_path, "w", encoding="utf-8") as f:
@@ -565,6 +620,9 @@ exec ssh -t -o BatchMode=no {host.ssh_alias} "{host.engine} exec -it {c_name} {s
 
 def scavenger_env_sync(ctx: Any, env_id: str, direction: str, local_path: str) -> str:
     """Sync files up to or down from a reserved environment."""
+    invalid = _env_id_error(env_id)
+    if invalid:
+        return invalid
     fleet = load_fleet_config()
     res = find_lease(fleet, env_id)
     if not res:
@@ -580,6 +638,9 @@ def scavenger_env_sync(ctx: Any, env_id: str, direction: str, local_path: str) -
 
 def scavenger_env_destroy(ctx: Any, env_id: str) -> str:
     """Tear down a reserved environment and release its lease."""
+    invalid = _env_id_error(env_id)
+    if invalid:
+        return invalid
     fleet = load_fleet_config()
     ok = env_destroy(fleet, env_id)
     if ok:
@@ -595,10 +656,13 @@ def scavenger_env_destroy(ctx: Any, env_id: str) -> str:
 def scavenger_env_list(ctx: Any) -> str:
     """List all active environment reservations across the fleet, as reported by each host."""
     fleet = load_fleet_config()
-    leases, unreachable = reconcile_leases(fleet)
+    leases, unlisted, dropped = reconcile_leases(fleet)
     now = time.time()
     if not leases:
-        return "No active environment reservations."
+        parts = ["No active environment reservations."]
+        if dropped:
+            parts.append(_dropped_note(dropped))
+        return "\n".join(parts)
 
     lines = [
         f"{'ENV_ID':<24} {'HOST':<12} {'KIND':<10} {'EXPIRES_IN':<12} {'TARGET'}",
@@ -609,10 +673,18 @@ def scavenger_env_list(ctx: Any) -> str:
         rem_str = f"{rem}s" if rem > 0 else "EXPIRED"
         target = v.container_name if v.kind == "container" else (v.workspace_path or "")
         lines.append(f"{k:<24} {v.host:<12} {v.kind:<10} {rem_str:<12} {target}")
-    if unreachable:
-        lines.append(f"(unreachable, showing cached records: {', '.join(unreachable)})")
+    if unlisted:
+        lines.append(f"(could not list, showing cached records: {', '.join(unlisted)})")
+    if dropped:
+        lines.append(_dropped_note(dropped))
 
     return "\n".join(lines)
+
+
+def _dropped_note(dropped: List[Tuple[str, str]]) -> str:
+    """Name the hosts whose cached records were evicted, so a roster typo is visible."""
+    hosts = ", ".join(sorted({host for _, host in dropped}))
+    return f"(dropped cached records for hosts absent from fleet.json: {hosts})"
 
 
 def scavenger_reap(ctx: Any) -> str:

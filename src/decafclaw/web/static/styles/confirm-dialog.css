@@ -1,0 +1,47 @@
+/* Branded confirm/prompt dialog (lib/confirm.js) — the replacement for the
+   native confirm()/prompt(). Layered above the move-conversation picker
+   (z-index 950) and below toasts (1000). */
+
+.dc-confirm-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 960;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 1rem;
+  background: rgb(0 0 0 / 40%);
+}
+
+.dc-confirm-dialog {
+  width: 100%;
+  max-width: 24rem;
+  padding: 0.75rem 1rem 1rem;
+  border: 1px solid var(--pico-muted-border-color);
+  border-radius: 8px;
+  background: var(--pico-card-background-color);
+  box-shadow: 0 8px 24px rgb(0 0 0 / 30%);
+}
+
+.dc-confirm-message {
+  margin-bottom: 0.75rem;
+  font-weight: 600;
+  word-break: break-word;
+}
+
+.dc-confirm-input {
+  width: 100%;
+  margin-bottom: 0.75rem;
+}
+
+/* OK keeps Pico's filled-primary default; Cancel takes the `secondary` class
+   in lib/confirm.js, so no custom button colors are needed here. */
+.dc-confirm-buttons {
+  display: flex;
+  justify-content: flex-end;
+  gap: 0.5rem;
+}
+
+.dc-confirm-buttons button {
+  margin: 0;
+}

@@ -177,7 +177,6 @@ describe('workspace generated mutation callers', () => {
   it('deletes an encoded nested path and preserves both success events', async () => {
     const path = 'notes/日本語 #?.md';
     const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response('', { status: 200 }));
-    vi.spyOn(globalThis, 'confirm').mockReturnValue(true);
     const page = await mountFilePage(path);
     const deleted = vi.fn();
     const closed = vi.fn();
@@ -185,6 +184,10 @@ describe('workspace generated mutation callers', () => {
     page.addEventListener('file-close', closed);
 
     page.querySelector('.file-delete-btn')?.click();
+    // The branded confirm replaces the native one (#1417).
+    expect(document.querySelector('.dc-confirm-dialog .dc-confirm-message')?.textContent)
+      .toBe(`Delete "${path}"?`);
+    document.querySelector('.dc-confirm-dialog .dc-confirm-ok')?.click();
     await vi.waitFor(() => expect(closed).toHaveBeenCalledOnce());
 
     const [url, options] = fetchSpy.mock.calls[1];
@@ -199,14 +202,16 @@ describe('workspace generated mutation callers', () => {
     [new Response('not-json', { status: 500 }), 'Delete failed (500)'],
   ])('keeps the file open after an HTTP delete failure', async (response, message) => {
     vi.spyOn(globalThis, 'fetch').mockResolvedValue(response);
-    vi.spyOn(globalThis, 'confirm').mockReturnValue(true);
-    const alertSpy = vi.spyOn(globalThis, 'alert').mockImplementation(() => {});
+    const toasts = document.createElement('div');
+    toasts.id = 'toast-container';
+    document.body.append(toasts);
     const page = await mountFilePage('notes/keep.md');
     const closed = vi.fn();
     page.addEventListener('file-close', closed);
 
     page.querySelector('.file-delete-btn')?.click();
-    await vi.waitFor(() => expect(alertSpy).toHaveBeenCalledWith(message));
+    document.querySelector('.dc-confirm-dialog .dc-confirm-ok')?.click();
+    await vi.waitFor(() => expect(toasts.querySelector('.toast')?.textContent).toBe(message));
 
     expect(page.path).toBe('notes/keep.md');
     expect(closed).not.toHaveBeenCalled();
@@ -214,12 +219,14 @@ describe('workspace generated mutation callers', () => {
 
   it('keeps the file open after a network delete failure', async () => {
     vi.spyOn(globalThis, 'fetch').mockRejectedValue(new Error('offline'));
-    vi.spyOn(globalThis, 'confirm').mockReturnValue(true);
-    const alertSpy = vi.spyOn(globalThis, 'alert').mockImplementation(() => {});
+    const toasts = document.createElement('div');
+    toasts.id = 'toast-container';
+    document.body.append(toasts);
     const page = await mountFilePage('notes/keep.md');
 
     page.querySelector('.file-delete-btn')?.click();
-    await vi.waitFor(() => expect(alertSpy).toHaveBeenCalledWith('Delete failed.'));
+    document.querySelector('.dc-confirm-dialog .dc-confirm-ok')?.click();
+    await vi.waitFor(() => expect(toasts.querySelector('.toast')?.textContent).toBe('Delete failed.'));
     expect(page.path).toBe('notes/keep.md');
   });
 });

@@ -4,7 +4,7 @@ description: Fetch recent Linkding bookmarks, analyze their content in child age
 effort: default
 required-skills:
   - tabstack
-allowed-tools: shell($SKILL_DIR/fetch.sh), shell($SKILL_DIR/fetch.sh *), vault_read, vault_write, vault_search, vault_list, vault_backlinks, vault_journal_append, tabstack_extract_markdown, current_time, delegate_tasks
+allowed-tools: shell($SKILL_DIR/fetch.sh), shell($SKILL_DIR/fetch.sh *), vault_read, vault_write, vault_search, vault_list, vault_backlinks, vault_journal_append, tabstack_extract_markdown, current_time, delegate_task, tool_output_read
 user-invocable: true
 ---
 
@@ -50,15 +50,15 @@ This outputs ALL matching bookmarks as markdown. Read the entire output to get t
 
 If the output is empty (no matching bookmarks), start your final summary with `HEARTBEAT_OK` and stop.
 
-## Step 2: Delegate analysis with `delegate_tasks`
+## Step 2: Delegate analysis with `delegate_task`
 
-Call `delegate_tasks` with all of these:
+Call `delegate_task(task=[...])` with all of these:
 
 - `allow_vault_read: true` — children must browse the vault for context.
 - `return_schema`: the shape shown below.
-- `tasks`: an array of per-bookmark task descriptions using the template below. One entry per bookmark.
+- `task`: an array of per-bookmark task descriptions using the template below. One entry per bookmark.
 
-The plural cap is 10 tasks per call. If you have more than 10 bookmarks, call `delegate_tasks` again with the next batch — don't try to cram everything into one call. Concurrent execution is capped server-side; you just submit batches.
+The batch cap is 10 tasks per call. If you have more than 10 bookmarks, call `delegate_task` again with the next batch — don't try to cram everything into one call. Concurrent execution is capped server-side; you just submit batches.
 
 ### `return_schema`
 
@@ -130,7 +130,9 @@ Frontmatter rules:
 
 ## Step 3: Apply the writes
 
-`delegate_tasks` returns a `ToolResult` whose `data` field has the shape `{summary: {...}, results: [...]}`. Each entry in `results` represents one child and has `{index, ok, text, data}` — with `data.writes` and `data.notes` matching the per-child return schema you specified.
+`delegate_task` returns a `ToolResult` whose `data` field has the shape `{summary: {...}, results: [...]}`. Each entry in `results` represents one child and has `{index, ok, text, data}` — with `data.writes` and `data.notes` matching the per-child return schema you specified.
+
+A batch large enough to exceed the output cap comes back **truncated to a `tool_output://` handle**. Page it back with `tool_output_read(handle)`; don't go looking for the saved file on disk.
 
 Iterate `data.results`. For each entry where `ok` is true, walk that entry's `data.writes` and call `vault_write(page=<page>, content=<content>)` for each item. The child has already synthesized and merged with existing content — don't second-guess.
 

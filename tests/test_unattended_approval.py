@@ -26,8 +26,9 @@ from decafclaw.tools.skill_tools import tool_activate_skill
 # A command no sane allowlist would carry.
 UNSAFE_COMMAND = "python unapproved_script.py --arg val"
 
-# Denial text produced by the skill activation path.
-DENIAL_MARKER = "was denied by user"
+# Denial text produced by the skill activation path on an unattended turn.
+# Deliberately not "denied by user": no user exists on these turns (#1863).
+DENIAL_MARKER = "was denied on an unattended turn"
 
 # (task_mode, user_id) pairs that represent an unattended turn.
 UNATTENDED_TURNS = (
