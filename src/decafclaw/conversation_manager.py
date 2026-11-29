@@ -1267,7 +1267,8 @@ class ConversationManager:
         response-slot claim, pending-state clear, and waiter capture
         all happen under ``state.lock`` so the durable record exists
         before any waiter or concurrent claimer can observe the
-        claim (issue #440 + Copilot review on #484). Emit and the
+        claim (issue #440 + Copilot review on #484); the archive/claim
+        ordering itself is delegated to ``_resolve_slot`` (#1349). Emit and the
         downstream wake / recovery dispatch run OUTSIDE the lock:
         emit awaits subscribers (arbitrary I/O) and the recovery
         handler may also do arbitrary I/O.
@@ -1311,19 +1312,14 @@ class ConversationManager:
                 feedback=feedback,
                 data=data or {},
             )
-            # Archive the response under the lock so the durable record
-            # is in place BEFORE the waiter or any concurrent claimer
-            # can observe the claim. Without this, a `request_confirmation`
-            # waiter timing out while we're between claim and archive
-            # could consume our (uncommitted) response and clear the
-            # slot — and if the archive then failed, rollback couldn't
-            # restore (Copilot review on #484). `append_message` is
-            # sync filesystem I/O, so holding the per-conv lock across
-            # it just briefly blocks other lock acquirers on this conv.
-            from .archive import append_message
-
+            # Archive-before-claim ordering is owned by the shared slot
+            # helper (#1349): it appends the response to the archive
+            # BEFORE mutating the pending/event/response triple, so a
+            # concurrent waiter or claimer can never observe a resolution
+            # that isn't durable yet, and a failed archive write leaves the
+            # triple untouched for retry (Copilot review on #484).
             try:
-                append_message(self.config, conv_id, response.to_archive_message())
+                resolution = self._resolve_slot(state, conv_id, response=response)
             except Exception:
                 log.exception(
                     "respond_to_confirmation archive write failed for "
@@ -1331,20 +1327,19 @@ class ConversationManager:
                     conv_id[:8],
                 )
                 raise
-            # Capture the pending request AND atomically clear all
-            # pending state under the lock. Clearing here (rather
-            # than after the I/O) means a concurrent
-            # `request_confirmation` for a NEW request can land in
-            # the gap and write its own pending state without
-            # overwriting ours; our recovery dispatch uses
-            # `claimed_request` (a local variable), not state.
-            # The waiter_event is captured for the running-loop wake
-            # path before it's cleared. (Copilot review on #484.)
-            claimed_request = state.pending_confirmation
-            waiter_event = state.confirmation_event
-            state.confirmation_response = response
-            state.pending_confirmation = None
-            state.confirmation_event = None
+            # The helper captured the pending request AND atomically cleared
+            # all pending state under the lock. Clearing there (rather than
+            # after the I/O) means a concurrent `request_confirmation` for a
+            # NEW request can land in the gap and write its own pending state
+            # without overwriting ours; our recovery dispatch uses
+            # `claimed_request` (a local variable), not state. The
+            # waiter_event is captured for the running-loop wake path before
+            # it's cleared. (Copilot review on #484.)
+            # The pre-checks above guarantee a pending request under this same
+            # lock, so the helper's captured request is non-None here.
+            assert resolution.request is not None
+            claimed_request = resolution.request
+            waiter_event = resolution.waiter_event
             # Queue-promotion ownership splits on waiter presence:
             #   * Live waiter: it clears ``confirmation_response``
             #     itself and calls
@@ -1444,8 +1439,9 @@ class ConversationManager:
 
         State mutations run under ``state.lock`` so a concurrent
         ``respond_to_confirmation`` can't see the request as still
-        pending after we've started clearing it (issue #440). If a
-        responder has already claimed the slot
+        pending after we've started clearing it (issue #440); the
+        archive/claim ordering itself is delegated to ``_resolve_slot``
+        (#1349). If a responder has already claimed the slot
         (``state.confirmation_response is not None``), cancellation is
         a no-op: the responder's answer wins and we must NOT persist a
         denial that contradicts an already-emitted approval
@@ -1468,58 +1464,26 @@ class ConversationManager:
                     conv_id[:8],
                 )
                 return False
-            request = state.pending_confirmation
-            response = ConfirmationResponse(
-                confirmation_id=request.confirmation_id,
-                approved=False,
-            )
-            # Capture the waiter's event (if any) BEFORE clearing
-            # state.confirmation_event — we must signal it after the
-            # archive succeeds so a live request_confirmation with
-            # timeout=None doesn't hang forever. (Copilot review on
-            # #484.)
-            waiter_event = state.confirmation_event
-            # Archive UNDER the lock so the durable record is in place
-            # before the waiter (if any) can observe the claim. If a
-            # `request_confirmation` waiter is timing out and we
-            # claimed before archive, the waiter could consume our
-            # unpersisted denial and a subsequent archive failure
-            # would leave no durable record (Copilot review on #484).
-            # append_message is sync filesystem I/O.
-            from .archive import append_message
-
+            # Archive-before-claim ordering and the live-waiter / no-waiter
+            # split are owned by the shared slot helper (#1349): it persists
+            # the denial BEFORE mutating the pending/event/response triple, so
+            # a concurrent waiter or claimer can never observe a resolution
+            # that isn't durable yet, and a failed archive write leaves the
+            # triple untouched for retry (Copilot review on #484). With a live
+            # waiter the denial is stored for it to consume; without one the
+            # slot clears and the next queued entry promotes directly.
             try:
-                append_message(self.config, conv_id, response.to_archive_message())
+                resolution = self._resolve_slot(state, conv_id, cancelled=True)
             except Exception:
                 log.exception(
                     "cancel_pending_confirmation archive write failed for conv %s; pending state untouched", conv_id[:8]
                 )
                 raise
-            # Archive succeeded. Behavior splits on whether a live
-            # waiter is present:
-            #   * Live waiter: claim the slot (set
-            #     ``confirmation_response``) so the waiter's post-wait
-            #     block observes our denial when it re-acquires the
-            #     lock, then clear pending/event. The waiter promotes
-            #     any queued entry from there.
-            #   * No live waiter: nothing will consume a claim, so
-            #     just clear pending/event and promote the next queued
-            #     confirmation directly. Setting and then clearing
-            #     ``confirmation_response`` in this branch would be a
-            #     dead write under the same lock (Copilot review on
-            #     this PR). Skipping it makes the no-waiter case
-            #     symmetric with the recovery-path promotion in
-            #     ``respond_to_confirmation``. The promoted request's
-            #     own queued waiter emits its ``confirmation_request``
-            #     when it wakes; we don't emit here.
-            if waiter_event is not None:
-                state.confirmation_response = response
-                state.pending_confirmation = None
-                state.confirmation_event = None
-            else:
-                state.pending_confirmation = None
-                state.confirmation_event = None
-                self._promote_next_confirmation_unlocked(state, conv_id)
+            # The pending check above guarantees a request under this same
+            # lock, so the helper's captured request is non-None here.
+            assert resolution.request is not None
+            request = resolution.request
+            waiter_event = resolution.waiter_event
         # The request is cancelled: a deferred confirmation push must not
         # fire for it (#1664). Fail-open.
         from .notification_escalation import cancel_escalations
