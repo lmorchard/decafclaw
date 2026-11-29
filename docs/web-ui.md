@@ -808,7 +808,7 @@ The HTTP server (`src/decafclaw/http_server.py`) serves both the web UI and the 
 
 #### Per-resource route modules
 
-REST routes are organized per resource: one `src/decafclaw/web/<resource>_routes.py` module holds a resource's request/response models, its handlers, and an `APIRouter` that ties them together. `create_app` aggregates the routers into its route list instead of defining a resource's routes inline. The workspace resource (`web/workspace_routes.py`, serving the Files tab under `/api/workspace`) is the exemplar; resources not yet extracted still live in `http_server.py`.
+REST routes are organized per resource: one `src/decafclaw/web/<resource>_routes.py` module holds a resource's request/response models, its handlers, and an `APIRouter` that ties them together. `create_app` aggregates the routers into its route list instead of defining a resource's routes inline. The workspace resource (`web/workspace_routes.py`, serving the Files tab under `/api/workspace`) is the exemplar; the conversation resource (`web/conversation_routes.py`, serving `/api/conversations` and `/api/sessions`) follows the same shape. Resources not yet extracted still live in `http_server.py`.
 
 Conventions for a route module:
 
