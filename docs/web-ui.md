@@ -852,6 +852,17 @@ same thing from its `__reconnected` handler (`tui/src/App.tsx`).
 Note that the standalone canvas page (`/canvas/{conv_id}`) uses its own raw
 socket with no reconnect logic at all, so it is not covered by this.
 
+#### Per-conversation event forwarders
+
+`web/websocket.py` fans a conversation's manager events to subscribed sockets
+through `_CONV_EVENT_FORWARDERS`, a registry keyed by event type. Each entry is a
+small `(conv_ctx, event)` coroutine that projects one bus payload onto its
+WebSocket frame, and `_dispatch_conv_event` ignores unregistered types
+(`stream_done` needs no forwarder). Streamed chunks accumulate in one
+`_StreamBuffer` per subscription; `_flush_stream_buffer` is the single place
+that emits a pending segment as a `MESSAGE_COMPLETE` frame — at a new LLM
+iteration, before tool calls, before a confirmation prompt, and on turn end.
+
 ## REST API
 
 ### Auth
