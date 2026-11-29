@@ -1311,8 +1311,19 @@ async def _aux_llm_attempt(
         risk_category = raw_category if raw_category in AUX_RISK_CATEGORIES else ""
         advisory = str(data.get("feedback") or "").strip()
 
+        # Record a capability gap only when the judge declined on a named,
+        # concrete risk (#2078 follow-up). A judge that merely *prefers* a
+        # native tool returns no risk_category and lets the command run; those
+        # advisory-allowed commands are the shell working as designed, and
+        # recording them logged the tool surface's base rate rather than any
+        # obstruction. 585 of 1053 inbox records (56%) were that noise, at
+        # roughly one per shell invocation.
+        #
+        # The human-flag path (_finalize_denial, shell_tools.py) is unaffected:
+        # a reviewer explicitly ticking "missing tool" is a real signal and
+        # keeps recording.
         gap = data.get("tool_gap")
-        if isinstance(gap, dict) and str(gap.get("proposed_tool") or "").strip():
+        if risk_category and isinstance(gap, dict) and str(gap.get("proposed_tool") or "").strip():
             _record_tool_gap(
                 ctx,
                 command=command,
