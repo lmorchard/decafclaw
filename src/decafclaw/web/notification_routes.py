@@ -36,7 +36,7 @@ from pydantic import BaseModel
 from starlette.responses import JSONResponse
 
 from .. import notifications as notifs
-from .http_auth import _get_username_or_401
+from .http_auth import _authenticated
 
 log = logging.getLogger(__name__)
 
@@ -72,11 +72,9 @@ class NotificationReadResponse(BaseModel):
 # -- Handlers ------------------------------------------------------------------
 
 
-async def list_notifications(request: Request) -> JSONResponse:
+@_authenticated
+async def list_notifications(request: Request, username: str) -> JSONResponse:
     """Return inbox records newest first, with a joined ``read`` bool."""
-    if not _get_username_or_401(request):
-        return JSONResponse({"error": "not authenticated"}, status_code=401)
-
     config = request.app.state.config
     try:
         limit = int(request.query_params.get("limit", "20"))
@@ -95,19 +93,15 @@ async def list_notifications(request: Request) -> JSONResponse:
     )
 
 
-async def notifications_unread_count(request: Request) -> JSONResponse:
+@_authenticated
+async def notifications_unread_count(request: Request, username: str) -> JSONResponse:
     """Return ``{"count": N}`` — called frequently, stays cheap."""
-    if not _get_username_or_401(request):
-        return JSONResponse({"error": "not authenticated"}, status_code=401)
-
     return JSONResponse({"count": notifs.unread_count(request.app.state.config)})
 
 
-async def notifications_mark_read(request: Request, id: str) -> JSONResponse:
+@_authenticated
+async def notifications_mark_read(request: Request, username: str, id: str) -> JSONResponse:
     """Mark a single notification read. Idempotent."""
-    if not _get_username_or_401(request):
-        return JSONResponse({"error": "not authenticated"}, status_code=401)
-
     config = request.app.state.config
     event_bus = request.app.state.event_bus
     record_id = id
@@ -117,11 +111,9 @@ async def notifications_mark_read(request: Request, id: str) -> JSONResponse:
     return JSONResponse({"ok": True})
 
 
-async def notifications_mark_all_read(request: Request) -> JSONResponse:
+@_authenticated
+async def notifications_mark_all_read(request: Request, username: str) -> JSONResponse:
     """Mark all currently-visible notifications read."""
-    if not _get_username_or_401(request):
-        return JSONResponse({"error": "not authenticated"}, status_code=401)
-
     await notifs.mark_all_read(
         request.app.state.config,
         event_bus=request.app.state.event_bus,

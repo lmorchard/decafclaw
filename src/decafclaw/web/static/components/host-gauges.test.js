@@ -56,7 +56,7 @@ describe('host-gauges', () => {
   });
 
   async function mount(data = FULL_SAMPLE) {
-    const spy = vi.spyOn(DefaultService, 'wrapperApiHostGet').mockResolvedValue(/** @type {any} */ (data));
+    const spy = vi.spyOn(DefaultService, 'hostMetricsApiHostGet').mockResolvedValue(/** @type {any} */ (data));
     el = document.createElement('host-gauges');
     document.body.append(el);
     // Let the initial poll's promise settle under fake timers.
@@ -154,7 +154,7 @@ describe('host-gauges', () => {
 
   it('keeps the last reading visible but dimmed when a poll fails', async () => {
     await mount();
-    vi.spyOn(DefaultService, 'wrapperApiHostGet').mockRejectedValue(new Error('boom'));
+    vi.spyOn(DefaultService, 'hostMetricsApiHostGet').mockRejectedValue(new Error('boom'));
     await vi.advanceTimersByTimeAsync(5000);
     await el.updateComplete;
     expect(el.querySelector('.host-gauges')?.classList.contains('stale')).toBe(true);
@@ -165,7 +165,7 @@ describe('host-gauges', () => {
   it('stays silent on 401 rather than showing an error', async () => {
     // app.js owns the redirect to login; the strip should not compete with it.
     const { ApiError } = await import('../lib/api-client/index.js');
-    vi.spyOn(DefaultService, 'wrapperApiHostGet').mockRejectedValue(
+    vi.spyOn(DefaultService, 'hostMetricsApiHostGet').mockRejectedValue(
       new ApiError(
         /** @type {any} */ ({ method: 'GET', url: '/api/host' }),
         /** @type {any} */ ({ url: '/api/host', status: 401, statusText: 'Unauthorized', body: null }),
@@ -206,7 +206,7 @@ describe('host-gauges', () => {
     let resolve;
     const pending = new Promise((r) => { resolve = r; });
     const spy = vi
-      .spyOn(DefaultService, 'wrapperApiHostGet')
+      .spyOn(DefaultService, 'hostMetricsApiHostGet')
       .mockReturnValue(/** @type {any} */ (pending));
 
     el = document.createElement('host-gauges');

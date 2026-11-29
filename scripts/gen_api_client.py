@@ -162,7 +162,7 @@ def add_native_workspace_url_builder(static: Path) -> None:
 import { DefaultService as __DefaultService } from './services/DefaultService';
 
 type NativeWorkspacePath = Parameters<
-    typeof __DefaultService.wrapperApiWorkspacePathGet
+    typeof __DefaultService.serveWorkspaceFileApiWorkspacePathGet
 >[0];
 
 /** Build the native workspace URL while retaining each caller's URL semantics. */
@@ -220,14 +220,14 @@ def dump_openapi():
         ("createConvFolderApiConversationsFoldersPost", "POST", "/api/conversations/folders"),
         ("deleteConvFolderApiConversationsFoldersPathDelete", "DELETE", "/api/conversations/folders/{path}"),
         ("renameConvFolderApiConversationsFoldersPathPut", "PUT", "/api/conversations/folders/{path}"),
-        ("wrapperApiWorkspacePathDelete", "DELETE", "/api/workspace/{path}"),
-        ("wrapperApiVaultPost", "POST", "/api/vault"),
-        ("wrapperApiVaultFoldersPost", "POST", "/api/vault/folders"),
-        ("wrapperApiVaultPagePut", "PUT", "/api/vault/{page}"),
-        ("wrapperApiVaultPageDelete", "DELETE", "/api/vault/{page}"),
-        ("wrapperApiSchedulesNamePut", "PUT", "/api/schedules/{name}"),
-        ("wrapperApiSchedulesNameRunPost", "POST", "/api/schedules/{name}/run"),
-        ("wrapperApiSchedulesNameOverlayDelete", "DELETE", "/api/schedules/{name}/overlay"),
+        ("workspaceDeleteApiWorkspacePathDelete", "DELETE", "/api/workspace/{path}"),
+        ("vaultCreateApiVaultPost", "POST", "/api/vault"),
+        ("vaultCreateFolderApiVaultFoldersPost", "POST", "/api/vault/folders"),
+        ("vaultWriteApiVaultPagePut", "PUT", "/api/vault/{page}"),
+        ("vaultDeleteApiVaultPageDelete", "DELETE", "/api/vault/{page}"),
+        ("schedulesUpdateApiSchedulesNamePut", "PUT", "/api/schedules/{name}"),
+        ("schedulesRunApiSchedulesNameRunPost", "POST", "/api/schedules/{name}/run"),
+        ("schedulesResetApiSchedulesNameOverlayDelete", "DELETE", "/api/schedules/{name}/overlay"),
     ):
         add_discard_overload(static / "lib/api-client/services/DefaultService.ts", method, verb, url)
     service = static / "lib/api-client/services/DefaultService.ts"

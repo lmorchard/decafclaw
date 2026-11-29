@@ -8,12 +8,12 @@ describe('conversation-sidebar section selector', () => {
   let sidebar;
 
   beforeEach(() => {
-    vi.spyOn(DefaultService, 'wrapperApiBookmarksGet').mockResolvedValue({ files: [], vault: [] });
-    vi.spyOn(DefaultService, 'wrapperApiVaultGet').mockResolvedValue({ pages: [], folders: [] });
-    vi.spyOn(DefaultService, 'wrapperApiWorkspaceGet').mockResolvedValue({ files: [], folders: [] });
-    vi.spyOn(DefaultService, 'wrapperApiSchedulesGet').mockResolvedValue({ schedules: [] });
-    vi.spyOn(DefaultService, 'wrapperApiCalendarEventsGet').mockResolvedValue({ events: [] });
-    vi.spyOn(DefaultService, 'wrapperApiVaultTagsGet').mockResolvedValue({ tags: [] });
+    vi.spyOn(DefaultService, 'bookmarksListApiBookmarksGet').mockResolvedValue({ files: [], vault: [] });
+    vi.spyOn(DefaultService, 'vaultListApiVaultGet').mockResolvedValue({ pages: [], folders: [] });
+    vi.spyOn(DefaultService, 'workspaceListApiWorkspaceGet').mockResolvedValue({ files: [], folders: [] });
+    vi.spyOn(DefaultService, 'schedulesListApiSchedulesGet').mockResolvedValue({ schedules: [] });
+    vi.spyOn(DefaultService, 'calendarEventsListApiCalendarEventsGet').mockResolvedValue({ events: [] });
+    vi.spyOn(DefaultService, 'vaultTagsApiVaultTagsGet').mockResolvedValue({ tags: [] });
   });
 
   afterEach(() => {

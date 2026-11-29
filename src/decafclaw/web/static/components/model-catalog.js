@@ -82,7 +82,7 @@ export class ModelCatalog extends LitElement {
     this._loading = true;
     this._error = '';
     try {
-      this._catalog = await DefaultService.wrapperApiModelsCatalogGet();
+      this._catalog = await DefaultService.modelsCatalogGetApiModelsCatalogGet();
     } catch (e) {
       this._error = this.#errorText(e, 'Failed to load model catalog');
     } finally {
@@ -94,7 +94,7 @@ export class ModelCatalog extends LitElement {
     this._busy = true;
     this._error = '';
     try {
-      this._catalog = await DefaultService.wrapperApiModelsCatalogDiscoverPost();
+      this._catalog = await DefaultService.modelsCatalogDiscoverApiModelsCatalogDiscoverPost();
     } catch (e) {
       this._error = this.#errorText(e, 'Discovery failed');
     } finally {
@@ -110,7 +110,7 @@ export class ModelCatalog extends LitElement {
     this._busy = true;
     this._error = '';
     try {
-      this._catalog = await DefaultService.wrapperApiModelsCatalogModelPost({ key, enabled });
+      this._catalog = await DefaultService.modelsCatalogSetEnabledApiModelsCatalogModelPost({ key, enabled });
     } catch (e) {
       this._error = this.#errorText(e, 'Failed to update model');
       void this.#fetchCatalog();
@@ -124,7 +124,7 @@ export class ModelCatalog extends LitElement {
     this._busy = true;
     this._error = '';
     try {
-      this._catalog = await DefaultService.wrapperApiModelsCatalogDefaultPost({ model });
+      this._catalog = await DefaultService.modelsCatalogSetDefaultApiModelsCatalogDefaultPost({ model });
     } catch (e) {
       this._error = this.#errorText(e, 'Failed to set default model');
       void this.#fetchCatalog();
@@ -138,7 +138,7 @@ export class ModelCatalog extends LitElement {
     this._busy = true;
     this._error = '';
     try {
-      this._catalog = await DefaultService.wrapperApiModelsCatalogAuxApprovalPost({ model });
+      this._catalog = await DefaultService.modelsCatalogSetAuxApprovalApiModelsCatalogAuxApprovalPost({ model });
     } catch (e) {
       this._error = this.#errorText(e, 'Failed to set auto-approval model');
       void this.#fetchCatalog();
@@ -152,7 +152,7 @@ export class ModelCatalog extends LitElement {
     this._busy = true;
     this._error = '';
     try {
-      this._catalog = await DefaultService.wrapperApiModelsCatalogReflectionPost({ model });
+      this._catalog = await DefaultService.modelsCatalogSetReflectionApiModelsCatalogReflectionPost({ model });
     } catch (e) {
       this._error = this.#errorText(e, 'Failed to set reflection model');
       void this.#fetchCatalog();
@@ -166,7 +166,7 @@ export class ModelCatalog extends LitElement {
     this._busy = true;
     this._error = '';
     try {
-      this._catalog = await DefaultService.wrapperApiModelsCatalogVerifierPost({ model });
+      this._catalog = await DefaultService.modelsCatalogSetVerifierApiModelsCatalogVerifierPost({ model });
     } catch (e) {
       this._error = this.#errorText(e, 'Failed to set verifier model');
       void this.#fetchCatalog();
@@ -185,7 +185,7 @@ export class ModelCatalog extends LitElement {
     this._busy = true;
     this._error = '';
     try {
-      this._catalog = await DefaultService.wrapperApiModelsCatalogProviderPost({ provider, enabled });
+      this._catalog = await DefaultService.modelsCatalogSetProviderEnabledApiModelsCatalogProviderPost({ provider, enabled });
     } catch (e) {
       this._error = this.#errorText(e, 'Failed to update provider models');
       void this.#fetchCatalog();

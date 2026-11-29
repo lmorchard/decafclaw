@@ -15,7 +15,7 @@ import { responseError } from '../lib/utils.js';
 
 /** @typedef {import('../lib/api-client/index.js').ScheduleResponse} Schedule */
 /** @typedef {import('../lib/api-client/index.js').ModelListResponse['models']} ModelChoices */
-/** @typedef {Parameters<typeof DefaultService.wrapperApiSchedulesNamePut>[1]} SchedulePatch */
+/** @typedef {Parameters<typeof DefaultService.schedulesUpdateApiSchedulesNamePut>[1]} SchedulePatch */
 
 export class SchedulePage extends LitElement {
   static properties = {
@@ -81,7 +81,7 @@ export class SchedulePage extends LitElement {
     const isLatest = () => fetchId === this.#fetchCount && name === this.name;
     this._loading = true;
     try {
-      const data = await DefaultService.wrapperApiSchedulesNameGet(name);
+      const data = await DefaultService.schedulesGetApiSchedulesNameGet(name);
       if (isLatest()) this._data = data.schedule;
     } catch {
       if (isLatest()) this._data = null;
@@ -93,7 +93,7 @@ export class SchedulePage extends LitElement {
 
   async #fetchModels() {
     try {
-      const data = await DefaultService.wrapperApiModelsGet();
+      const data = await DefaultService.modelsListApiModelsGet();
       this._models = data.models;
       // An empty list from a 200 is a real state (no model_configs), so
       // it stays "available" — the panel shows an honest one-entry
@@ -114,7 +114,7 @@ export class SchedulePage extends LitElement {
     if (!this._data) return;
     const name = this.name;
     try {
-      const data = await DefaultService.wrapperApiSchedulesNamePut(name, fields);
+      const data = await DefaultService.schedulesUpdateApiSchedulesNamePut(name, fields);
       if (name === this.name) {
         this._saveError = '';
         this._data = data.schedule;
@@ -150,7 +150,7 @@ export class SchedulePage extends LitElement {
     const name = this.name;
     if (!(await showConfirm(`Reset "${name}" to its skill default?`))) return;
     try {
-      await DefaultService.wrapperApiSchedulesNameOverlayDelete(name, true);
+      await DefaultService.schedulesResetApiSchedulesNameOverlayDelete(name, true);
       window.dispatchEvent(new CustomEvent('schedule-saved'));
       // Another selection has its own fetch; a reload here would remount
       // its editor and discard unsaved typing.
@@ -173,7 +173,7 @@ export class SchedulePage extends LitElement {
     this._runStatus = 'running';
     this._runError = '';
     try {
-      await DefaultService.wrapperApiSchedulesNameRunPost(this.name, true);
+      await DefaultService.schedulesRunApiSchedulesNameRunPost(this.name, true);
       this._runStatus = 'started';
       setTimeout(() => {
         if (this._runStatus === 'started') this._runStatus = '';
@@ -213,7 +213,7 @@ export class SchedulePage extends LitElement {
       this._data = { ...this._data, modified: e.detail.modified };
     }
     try {
-      const data = await DefaultService.wrapperApiSchedulesNameGet(name);
+      const data = await DefaultService.schedulesGetApiSchedulesNameGet(name);
       if (name === this.name && fetchId === this.#fetchCount) {
         const preservedBody = this._data?.body ?? data.schedule.body;
         this._data = { ...data.schedule, body: preservedBody };

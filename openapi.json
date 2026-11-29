@@ -586,8 +586,9 @@
     },
     "/api/conversations/{id}": {
       "get": {
-        "summary": "Wrapper",
-        "operationId": "wrapper_api_conversations__id__get",
+        "summary": "Get Conversation",
+        "description": "Get conversation metadata.",
+        "operationId": "get_conversation_api_conversations__id__get",
         "responses": {
           "200": {
             "description": "Successful Response",
@@ -735,8 +736,9 @@
     },
     "/api/conversations/{id}/history": {
       "get": {
-        "summary": "Wrapper",
-        "operationId": "wrapper_api_conversations__id__history_get",
+        "summary": "Get Conversation History",
+        "description": "Load paginated conversation history.",
+        "operationId": "get_conversation_history_api_conversations__id__history_get",
         "responses": {
           "200": {
             "description": "Successful Response",
@@ -1347,8 +1349,9 @@
     },
     "/api/upload/{conv_id}": {
       "post": {
-        "summary": "Wrapper",
-        "operationId": "wrapper_api_upload__conv_id__post",
+        "summary": "Handle Upload",
+        "description": "Handle file upload for a conversation.",
+        "operationId": "handle_upload_api_upload__conv_id__post",
         "responses": {
           "201": {
             "description": "Successful Response",
@@ -1394,8 +1397,9 @@
     },
     "/api/workspace": {
       "get": {
-        "summary": "Wrapper",
-        "operationId": "wrapper_api_workspace_get",
+        "summary": "Workspace List",
+        "description": "List workspace files and subfolders for a given folder.\n\nReturns ``{folder, folders, files}``. Folders alphabetical first, then\nfiles alphabetical. Dotfiles included; the frontend hides what it wants.",
+        "operationId": "workspace_list_api_workspace_get",
         "responses": {
           "200": {
             "description": "Successful Response",
@@ -1420,8 +1424,9 @@
         ]
       },
       "post": {
-        "summary": "Wrapper",
-        "operationId": "wrapper_api_workspace_post",
+        "summary": "Workspace Create",
+        "description": "Create a new workspace file or folder.\n\nBody: ``{\"type\": \"file\"|\"folder\", \"path\": str, \"content\"?: str}``.\nSecret / readonly paths \u2192 403. Path-escape \u2192 404. Already-exists \u2192 409.",
+        "operationId": "workspace_create_api_workspace_post",
         "responses": {
           "200": {
             "description": "Successful Response",
@@ -1436,8 +1441,9 @@
     },
     "/api/workspace/recent": {
       "get": {
-        "summary": "Wrapper",
-        "operationId": "wrapper_api_workspace_recent_get",
+        "summary": "Workspace Recent",
+        "description": "Return up to ``_WORKSPACE_RECENT_MAX_FILES`` workspace files sorted by mtime descending.",
+        "operationId": "workspace_recent_api_workspace_recent_get",
         "responses": {
           "200": {
             "description": "Successful Response",
@@ -1454,8 +1460,9 @@
     },
     "/api/autocomplete": {
       "get": {
-        "summary": "Wrapper",
-        "operationId": "wrapper_api_autocomplete_get",
+        "summary": "Autocomplete",
+        "description": "Return autocomplete suggestions for files, MCP resources, and vault pages.",
+        "operationId": "autocomplete_api_autocomplete_get",
         "responses": {
           "200": {
             "description": "Successful Response",
@@ -1482,8 +1489,9 @@
     },
     "/api/workspace-file/{path}": {
       "get": {
-        "summary": "Wrapper",
-        "operationId": "wrapper_api_workspace_file__path__get",
+        "summary": "Workspace Read Json",
+        "description": "Return text file content as JSON for the Files-tab editor.",
+        "operationId": "workspace_read_json_api_workspace_file__path__get",
         "responses": {
           "200": {
             "description": "Successful Response",
@@ -1510,8 +1518,9 @@
     },
     "/api/workspace/{path}": {
       "get": {
-        "summary": "Wrapper",
-        "operationId": "wrapper_api_workspace__path__get",
+        "summary": "Serve Workspace File",
+        "description": "Serve a file from the agent workspace (authenticated, read-only).",
+        "operationId": "serve_workspace_file_api_workspace__path__get",
         "responses": {
           "200": {
             "description": "Workspace file bytes",
@@ -1551,8 +1560,9 @@
         ]
       },
       "put": {
-        "summary": "Wrapper",
-        "operationId": "wrapper_api_workspace__path__put",
+        "summary": "Workspace Write",
+        "description": "Create or update a workspace text file, or rename if ``rename_to`` set.",
+        "operationId": "workspace_write_api_workspace__path__put",
         "responses": {
           "200": {
             "description": "Successful Response",
@@ -1616,8 +1626,9 @@
         }
       },
       "delete": {
-        "summary": "Wrapper",
-        "operationId": "wrapper_api_workspace__path__delete",
+        "summary": "Workspace Delete",
+        "description": "Delete a workspace file or empty folder, prune empty parents.",
+        "operationId": "workspace_delete_api_workspace__path__delete",
         "responses": {
           "200": {
             "description": "Successful Response",
@@ -1644,8 +1655,9 @@
     },
     "/api/config/files": {
       "get": {
-        "summary": "Wrapper",
-        "operationId": "wrapper_api_config_files_get",
+        "summary": "Config List Files",
+        "description": "List editable config files (admin + workspace scopes + schedules).",
+        "operationId": "config_list_files_api_config_files_get",
         "responses": {
           "200": {
             "description": "Successful Response",
@@ -1656,7 +1668,7 @@
                     "$ref": "#/components/schemas/ConfigFileEntry"
                   },
                   "type": "array",
-                  "title": "Response Wrapper Api Config Files Get"
+                  "title": "Response Config List Files Api Config Files Get"
                 }
               }
             }
@@ -1666,8 +1678,9 @@
     },
     "/api/config/files/{path}": {
       "get": {
-        "summary": "Wrapper",
-        "operationId": "wrapper_api_config_files__path__get",
+        "summary": "Config Read File",
+        "description": "Read a config file (falls through to bundled default if missing).",
+        "operationId": "config_read_file_api_config_files__path__get",
         "responses": {
           "200": {
             "description": "Successful Response",
@@ -1692,8 +1705,9 @@
         ]
       },
       "put": {
-        "summary": "Wrapper",
-        "operationId": "wrapper_api_config_files__path__put",
+        "summary": "Config Write File",
+        "description": "Write a config file with optimistic-concurrency mtime check.",
+        "operationId": "config_write_file_api_config_files__path__put",
         "responses": {
           "200": {
             "description": "Successful Response",
@@ -1751,8 +1765,9 @@
     },
     "/api/models": {
       "get": {
-        "summary": "Wrapper",
-        "operationId": "wrapper_api_models_get",
+        "summary": "Models List",
+        "description": "GET /api/models \u2014 named model configs for UI pickers.\n\nA standalone route rather than a field on the schedules payload: the\nschedules page is reachable with no conversation open, and the WS\n`available_models` push is only populated once one loads.\n\nReturns the picker's model list: hand-authored configs plus enabled\nmodels discovered from providers (#1211), and the effective global\ndefault (catalog pointer \u2192 config.json default_model).",
+        "operationId": "models_list_api_models_get",
         "responses": {
           "200": {
             "description": "Successful Response",
@@ -1769,8 +1784,9 @@
     },
     "/api/host": {
       "get": {
-        "summary": "Wrapper",
-        "operationId": "wrapper_api_host_get",
+        "summary": "Host Metrics",
+        "description": "Live capacity and load for the host VM (VM 302).\n\nBoth processes and disk contents are visible here, so this is\nauthenticated like the rest of ``/api`` \u2014 ``/health`` and ``/metrics`` are\ndeliberately probe-only and carry no host inventory.",
+        "operationId": "host_metrics_api_host_get",
         "responses": {
           "200": {
             "description": "Successful Response",
@@ -1787,8 +1803,9 @@
     },
     "/api/models/catalog": {
       "get": {
-        "summary": "Wrapper",
-        "operationId": "wrapper_api_models_catalog_get",
+        "summary": "Models Catalog Get",
+        "description": "GET /api/models/catalog \u2014 full catalog for the management UI.",
+        "operationId": "models_catalog_get_api_models_catalog_get",
         "responses": {
           "200": {
             "description": "Successful Response",
@@ -1805,8 +1822,9 @@
     },
     "/api/models/catalog/discover": {
       "post": {
-        "summary": "Wrapper",
-        "operationId": "wrapper_api_models_catalog_discover_post",
+        "summary": "Models Catalog Discover",
+        "description": "POST /api/models/catalog/discover \u2014 run discovery on demand.\n\nExplicit refresh only, user-triggered; never polled. A failing\ngateway records its error and keeps cached entries.",
+        "operationId": "models_catalog_discover_api_models_catalog_discover_post",
         "responses": {
           "200": {
             "description": "Successful Response",
@@ -1823,8 +1841,9 @@
     },
     "/api/models/catalog/model": {
       "post": {
-        "summary": "Wrapper",
-        "operationId": "wrapper_api_models_catalog_model_post",
+        "summary": "Models Catalog Set Enabled",
+        "description": "POST /api/models/catalog/model \u2014 enable/disable a discovered model.",
+        "operationId": "models_catalog_set_enabled_api_models_catalog_model_post",
         "requestBody": {
           "content": {
             "application/json": {
@@ -1888,8 +1907,8 @@
     },
     "/api/models/catalog/default": {
       "post": {
-        "summary": "Wrapper",
-        "operationId": "wrapper_api_models_catalog_default_post",
+        "summary": "Models Catalog Set Default",
+        "operationId": "models_catalog_set_default_api_models_catalog_default_post",
         "requestBody": {
           "content": {
             "application/json": {
@@ -1953,8 +1972,8 @@
     },
     "/api/models/catalog/aux_approval": {
       "post": {
-        "summary": "Wrapper",
-        "operationId": "wrapper_api_models_catalog_aux_approval_post",
+        "summary": "Models Catalog Set Aux Approval",
+        "operationId": "models_catalog_set_aux_approval_api_models_catalog_aux_approval_post",
         "requestBody": {
           "content": {
             "application/json": {
@@ -2018,8 +2037,8 @@
     },
     "/api/models/catalog/reflection": {
       "post": {
-        "summary": "Wrapper",
-        "operationId": "wrapper_api_models_catalog_reflection_post",
+        "summary": "Models Catalog Set Reflection",
+        "operationId": "models_catalog_set_reflection_api_models_catalog_reflection_post",
         "requestBody": {
           "content": {
             "application/json": {
@@ -2083,8 +2102,8 @@
     },
     "/api/models/catalog/verifier": {
       "post": {
-        "summary": "Wrapper",
-        "operationId": "wrapper_api_models_catalog_verifier_post",
+        "summary": "Models Catalog Set Verifier",
+        "operationId": "models_catalog_set_verifier_api_models_catalog_verifier_post",
         "requestBody": {
           "content": {
             "application/json": {
@@ -2148,8 +2167,9 @@
     },
     "/api/models/catalog/provider": {
       "post": {
-        "summary": "Wrapper",
-        "operationId": "wrapper_api_models_catalog_provider_post",
+        "summary": "Models Catalog Set Provider Enabled",
+        "description": "POST /api/models/catalog/provider \u2014 bulk enable/disable a provider's discovered models.\n\nApplies to that provider's catalog entries only; hand-authored\n`model_configs` entries are never touched and `config.json` is never\nwritten.",
+        "operationId": "models_catalog_set_provider_enabled_api_models_catalog_provider_post",
         "requestBody": {
           "content": {
             "application/json": {
@@ -2192,8 +2212,9 @@
     },
     "/api/calendar/events": {
       "get": {
-        "summary": "Wrapper",
-        "operationId": "wrapper_api_calendar_events_get",
+        "summary": "Calendar Events List",
+        "description": "GET /api/calendar/events \u2014 list the user's events.",
+        "operationId": "calendar_events_list_api_calendar_events_get",
         "responses": {
           "200": {
             "description": "Successful Response",
@@ -2242,8 +2263,9 @@
         ]
       },
       "post": {
-        "summary": "Wrapper",
-        "operationId": "wrapper_api_calendar_events_post",
+        "summary": "Calendar Events Create",
+        "description": "POST /api/calendar/events \u2014 create a one-shot or recurring event.",
+        "operationId": "calendar_events_create_api_calendar_events_post",
         "responses": {
           "201": {
             "description": "Successful Response",
@@ -2362,8 +2384,9 @@
     },
     "/api/calendar/occurrences": {
       "get": {
-        "summary": "Wrapper",
-        "operationId": "wrapper_api_calendar_occurrences_get",
+        "summary": "Calendar Occurrences List",
+        "description": "GET /api/calendar/occurrences \u2014 expand events in a range.",
+        "operationId": "calendar_occurrences_list_api_calendar_occurrences_get",
         "responses": {
           "200": {
             "description": "Successful Response",
@@ -2414,8 +2437,9 @@
     },
     "/api/calendar/events/{event_id}": {
       "put": {
-        "summary": "Wrapper",
-        "operationId": "wrapper_api_calendar_events__event_id__put",
+        "summary": "Calendar Events Update",
+        "description": "PUT /api/calendar/events/{event_id} \u2014 update a pending event.",
+        "operationId": "calendar_events_update_api_calendar_events__event_id__put",
         "responses": {
           "200": {
             "description": "Successful Response",
@@ -2623,8 +2647,9 @@
         }
       },
       "delete": {
-        "summary": "Wrapper",
-        "operationId": "wrapper_api_calendar_events__event_id__delete",
+        "summary": "Calendar Events Cancel",
+        "description": "DELETE /api/calendar/events/{event_id} \u2014 cancel the event or series.",
+        "operationId": "calendar_events_cancel_api_calendar_events__event_id__delete",
         "responses": {
           "200": {
             "description": "Successful Response",
@@ -2633,7 +2658,7 @@
                 "schema": {
                   "type": "object",
                   "additionalProperties": true,
-                  "title": "Response Wrapper Api Calendar Events  Event Id  Delete"
+                  "title": "Response Calendar Events Cancel Api Calendar Events  Event Id  Delete"
                 }
               }
             }
@@ -2653,8 +2678,9 @@
     },
     "/api/calendar/events/{event_id}/snooze": {
       "post": {
-        "summary": "Wrapper",
-        "operationId": "wrapper_api_calendar_events__event_id__snooze_post",
+        "summary": "Calendar Events Snooze",
+        "description": "POST /api/calendar/events/{event_id}/snooze \u2014 move the next occurrence.",
+        "operationId": "calendar_events_snooze_api_calendar_events__event_id__snooze_post",
         "responses": {
           "200": {
             "description": "Successful Response",
@@ -2716,8 +2742,9 @@
     },
     "/api/calendar/events/{event_id}/run": {
       "post": {
-        "summary": "Wrapper",
-        "operationId": "wrapper_api_calendar_events__event_id__run_post",
+        "summary": "Calendar Events Run",
+        "description": "POST /api/calendar/events/{event_id}/run \u2014 rehearse a pending event now.\n\nFires the wake turn without advancing the schedule, so pressing this on a\nweekly event does not skip that week (`CalendarManager.fire_now`).\n\n**Web route only \u2014 deliberately no agent tool.** Creation reserves the\npreapproval grant to this authenticated surface (#1971): the agent tool sets\n``policy_granted=False``. A run trigger exposed as a tool would let the agent\nre-fire an already-granted event on demand, start to finish, without waiting\nfor its schedule and without any visible change to the event.\n\n**What this does NOT buy you.** It is not a wholesale barrier against\nagent-initiated unattended runs, and it must not be described as one. The\nagent can reach the same turn through `calendar_update`:\n``fire_at = now + 60s`` makes the scheduler fire it a minute later. That path\nis bounded, not closed \u2014 it is visible (the event's time changed), it is\none-shot for a recurring series (moving the anchor consumes the occurrence),\nand #2018's grant invalidation means editing a granted event first strips the\npreapprovals it would have run under. Only a `fire_now` tool would give\nunlimited frictionless re-firing of a live grant, which is the specific thing\nthis route stays out of the catalog to preserve.\n\nTest cover in `test_calendar_routes.py` asserts no `calendar_run` tool is\nregistered; `test_calendar.py` pins the #2018 grant invalidation.",
+        "operationId": "calendar_events_run_api_calendar_events__event_id__run_post",
         "responses": {
           "200": {
             "description": "Successful Response",
@@ -2744,8 +2771,9 @@
     },
     "/api/schedules": {
       "get": {
-        "summary": "Wrapper",
-        "operationId": "wrapper_api_schedules_get",
+        "summary": "Schedules List",
+        "description": "GET /api/schedules \u2014 list resolved schedules with metadata.",
+        "operationId": "schedules_list_api_schedules_get",
         "responses": {
           "200": {
             "description": "Successful Response",
@@ -2762,8 +2790,9 @@
     },
     "/api/schedules/{name}/run": {
       "post": {
-        "summary": "Wrapper",
-        "operationId": "wrapper_api_schedules__name__run_post",
+        "summary": "Schedules Run",
+        "description": "POST /api/schedules/{name}/run \u2014 fire a schedule immediately.\n\nBypasses the `enabled` flag (manual click = explicit intent). Writes\nlast_run before firing so the cron timer doesn't double-fire shortly after.\nReturns 202 Accepted with the generated conv_id.",
+        "operationId": "schedules_run_api_schedules__name__run_post",
         "responses": {
           "202": {
             "description": "Successful Response",
@@ -2790,8 +2819,9 @@
     },
     "/api/schedules/{name}/overlay": {
       "delete": {
-        "summary": "Wrapper",
-        "operationId": "wrapper_api_schedules__name__overlay_delete",
+        "summary": "Schedules Reset",
+        "description": "DELETE /api/schedules/{name}/overlay \u2014 revert to skill default.",
+        "operationId": "schedules_reset_api_schedules__name__overlay_delete",
         "responses": {
           "200": {
             "description": "Successful Response",
@@ -2818,8 +2848,9 @@
     },
     "/api/schedules/{name}": {
       "get": {
-        "summary": "Wrapper",
-        "operationId": "wrapper_api_schedules__name__get",
+        "summary": "Schedules Get",
+        "description": "GET /api/schedules/{name} \u2014 single schedule fetch.",
+        "operationId": "schedules_get_api_schedules__name__get",
         "responses": {
           "200": {
             "description": "Successful Response",
@@ -2844,8 +2875,9 @@
         ]
       },
       "put": {
-        "summary": "Wrapper",
-        "operationId": "wrapper_api_schedules__name__put",
+        "summary": "Schedules Update",
+        "description": "PUT /api/schedules/{name} \u2014 apply patch and write/overlay.",
+        "operationId": "schedules_update_api_schedules__name__put",
         "responses": {
           "200": {
             "description": "Successful Response",
@@ -3069,8 +3101,9 @@
     },
     "/api/vault": {
       "post": {
-        "summary": "Wrapper",
-        "operationId": "wrapper_api_vault_post",
+        "summary": "Vault Create",
+        "description": "Create a new vault page.",
+        "operationId": "vault_create_api_vault_post",
         "responses": {
           "200": {
             "description": "Successful Response",
@@ -3116,8 +3149,9 @@
         }
       },
       "get": {
-        "summary": "Wrapper",
-        "operationId": "wrapper_api_vault_get",
+        "summary": "Vault List",
+        "description": "List vault pages and subfolders for a specific folder.\n\nReturns ``{folder, folders, pages}`` where *folders* are immediate\nchild directories that contain at least one ``.md`` file and *pages*\nare ``.md`` files directly in the requested folder.",
+        "operationId": "vault_list_api_vault_get",
         "responses": {
           "200": {
             "description": "Successful Response",
@@ -3144,8 +3178,9 @@
     },
     "/api/vault/folders": {
       "post": {
-        "summary": "Wrapper",
-        "operationId": "wrapper_api_vault_folders_post",
+        "summary": "Vault Create Folder",
+        "description": "Create a new empty folder in the vault.",
+        "operationId": "vault_create_folder_api_vault_folders_post",
         "requestBody": {
           "content": {
             "application/json": {
@@ -3182,8 +3217,9 @@
     },
     "/api/vault/recent": {
       "get": {
-        "summary": "Wrapper",
-        "operationId": "wrapper_api_vault_recent_get",
+        "summary": "Vault Recent",
+        "description": "List recently modified agent vault pages sorted by mtime descending.\n\nOnly scans the agent's folder within the vault \u2014 pages and journal,\nnot the user's personal vault files.",
+        "operationId": "vault_recent_api_vault_recent_get",
         "responses": {
           "200": {
             "description": "Successful Response",
@@ -3200,8 +3236,9 @@
     },
     "/api/vault/tags": {
       "get": {
-        "summary": "Wrapper",
-        "operationId": "wrapper_api_vault_tags_get",
+        "summary": "Vault Tags",
+        "description": "List all tags in use across the vault with usage counts and pages.\n\nSorted by count descending, tie-broken by (normalized) tag name\nascending \u2014 same ordering as the ``vault_tags`` tool.",
+        "operationId": "vault_tags_api_vault_tags_get",
         "responses": {
           "200": {
             "description": "Successful Response",
@@ -3218,8 +3255,9 @@
     },
     "/api/vault/{page}": {
       "put": {
-        "summary": "Wrapper",
-        "operationId": "wrapper_api_vault__page__put",
+        "summary": "Vault Write",
+        "description": "Create or update a vault page, or rename/move it.",
+        "operationId": "vault_write_api_vault__page__put",
         "responses": {
           "200": {
             "description": "Successful Response",
@@ -3326,8 +3364,9 @@
         }
       },
       "get": {
-        "summary": "Wrapper",
-        "operationId": "wrapper_api_vault__page__get",
+        "summary": "Vault Read",
+        "description": "Read a single vault page as JSON.",
+        "operationId": "vault_read_api_vault__page__get",
         "responses": {
           "200": {
             "description": "Successful Response",
@@ -3352,8 +3391,9 @@
         ]
       },
       "delete": {
-        "summary": "Wrapper",
-        "operationId": "wrapper_api_vault__page__delete",
+        "summary": "Vault Delete",
+        "description": "Delete a vault page.",
+        "operationId": "vault_delete_api_vault__page__delete",
         "responses": {
           "200": {
             "description": "Successful Response",
@@ -3380,8 +3420,9 @@
     },
     "/vault/{page}": {
       "get": {
-        "summary": "Wrapper",
-        "operationId": "wrapper_vault__page__get",
+        "summary": "Serve Vault Page",
+        "description": "Serve the vault page HTML shell.",
+        "operationId": "serve_vault_page_vault__page__get",
         "responses": {
           "200": {
             "description": "Successful Response",
@@ -3396,8 +3437,9 @@
     },
     "/api/bookmarks": {
       "get": {
-        "summary": "Wrapper",
-        "operationId": "wrapper_api_bookmarks_get",
+        "summary": "Bookmarks List",
+        "description": "GET /api/bookmarks \u2014 the agent's current bookmarks.",
+        "operationId": "bookmarks_list_api_bookmarks_get",
         "responses": {
           "200": {
             "description": "Successful Response",
@@ -3412,8 +3454,9 @@
         }
       },
       "post": {
-        "summary": "Wrapper",
-        "operationId": "wrapper_api_bookmarks_post",
+        "summary": "Bookmarks Add",
+        "description": "POST /api/bookmarks \u2014 add (or update) a bookmark.\n\nBody: ``{\"target\": \"files\"|\"vault\", \"path\": str, \"label\"?: str,\n\"kind\": \"file\"|\"dir\"|\"page\"|\"folder\"}``. Returns the updated payload.",
+        "operationId": "bookmarks_add_api_bookmarks_post",
         "responses": {
           "200": {
             "description": "Successful Response",
@@ -3479,8 +3522,9 @@
         }
       },
       "delete": {
-        "summary": "Wrapper",
-        "operationId": "wrapper_api_bookmarks_delete",
+        "summary": "Bookmarks Delete",
+        "description": "DELETE /api/bookmarks?target=...&path=... \u2014 remove a bookmark.\n\n``target`` and ``path`` come from the query string; a JSON body with\nthe same keys is accepted as a fallback. Returns the updated payload;\n404 when the bookmark is not present.",
+        "operationId": "bookmarks_delete_api_bookmarks_delete",
         "responses": {
           "200": {
             "description": "Successful Response",
@@ -3519,8 +3563,9 @@
     },
     "/api/wiki": {
       "get": {
-        "summary": "Wrapper",
-        "operationId": "wrapper_api_wiki_get",
+        "summary": "Vault List",
+        "description": "List vault pages and subfolders for a specific folder.\n\nReturns ``{folder, folders, pages}`` where *folders* are immediate\nchild directories that contain at least one ``.md`` file and *pages*\nare ``.md`` files directly in the requested folder.",
+        "operationId": "vault_list_api_wiki_get",
         "responses": {
           "200": {
             "description": "Successful Response",
@@ -3535,8 +3580,9 @@
     },
     "/api/wiki/{page}": {
       "get": {
-        "summary": "Wrapper",
-        "operationId": "wrapper_api_wiki__page__get",
+        "summary": "Vault Read",
+        "description": "Read a single vault page as JSON.",
+        "operationId": "vault_read_api_wiki__page__get",
         "responses": {
           "200": {
             "description": "Successful Response",
@@ -3570,8 +3616,9 @@
     },
     "/widgets/{tier}/{name}/widget.js": {
       "get": {
-        "summary": "Wrapper",
-        "operationId": "wrapper_widgets__tier___name__widget_js_get",
+        "summary": "Serve Widget Js",
+        "description": "Serve widget.js for a registered widget.\n\nTier in the URL must match the widget's actual tier so bundled and\nadmin widgets of the same name don't leak across paths. The resolved\njs path is also confirmed to live under the expected tier root so a\nsymlinked widget.js can't expose arbitrary files.",
+        "operationId": "serve_widget_js_widgets__tier___name__widget_js_get",
         "responses": {
           "200": {
             "description": "Successful Response",
@@ -3966,8 +4013,9 @@
     },
     "/canvas/{conv_id}": {
       "get": {
-        "summary": "Wrapper",
-        "operationId": "wrapper_canvas__conv_id__get",
+        "summary": "Get Canvas Page",
+        "description": "Serve the standalone canvas HTML (bare or tab-locked URL).",
+        "operationId": "get_canvas_page_canvas__conv_id__get",
         "responses": {
           "200": {
             "description": "Successful Response",
@@ -3982,8 +4030,9 @@
     },
     "/canvas/{conv_id}/{tab_id}": {
       "get": {
-        "summary": "Wrapper",
-        "operationId": "wrapper_canvas__conv_id___tab_id__get",
+        "summary": "Get Canvas Page",
+        "description": "Serve the standalone canvas HTML (bare or tab-locked URL).",
+        "operationId": "get_canvas_page_canvas__conv_id___tab_id__get",
         "responses": {
           "200": {
             "description": "Successful Response",

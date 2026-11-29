@@ -20,7 +20,7 @@ import './chip-list.js';
 
 /** @typedef {import('../lib/api-client/index.js').ScheduleResponse} Schedule */
 /** @typedef {import('../lib/api-client/index.js').ModelListResponse['models']} ModelChoices */
-/** @typedef {Parameters<typeof DefaultService.wrapperApiSchedulesNamePut>[1]} SchedulePatch */
+/** @typedef {Parameters<typeof DefaultService.schedulesUpdateApiSchedulesNamePut>[1]} SchedulePatch */
 /** @typedef {keyof Pick<SchedulePatch, 'schedule'|'channel'|'model'|'pre_script'>} ScheduleTextField */
 /** @typedef {keyof Pick<SchedulePatch, 'allowed_tools'|'disallowed_tools'|'required_skills'|'shell_patterns'|'email_recipients'>} ScheduleListField */
 

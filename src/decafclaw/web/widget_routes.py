@@ -41,7 +41,7 @@ from fastapi import APIRouter, Request
 from pydantic import BaseModel, JsonValue
 from starlette.responses import FileResponse, JSONResponse, Response
 
-from .http_auth import _authenticated, _get_username_or_401
+from .http_auth import _authenticated
 
 log = logging.getLogger(__name__)
 
@@ -70,10 +70,9 @@ class WidgetCatalogResponse(BaseModel):
     widgets: list[WidgetDescriptorResponse]
 
 
-async def list_widgets(request: Request) -> JSONResponse:
+@_authenticated
+async def list_widgets(request: Request, username: str) -> JSONResponse:
     """Return the widget catalog with cache-busted js URLs."""
-    if not _get_username_or_401(request):
-        return JSONResponse({"error": "not authenticated"}, status_code=401)
     from ..widgets import get_widget_registry
 
     registry = get_widget_registry()
@@ -179,14 +178,12 @@ def _user_owns_conv(config, conv_id: str, username: str) -> bool:
     return bool(conv and conv.user_id == username)
 
 
-async def get_canvas_state(request: Request, conv_id: str) -> JSONResponse:
+@_authenticated
+async def get_canvas_state(request: Request, username: str, conv_id: str) -> JSONResponse:
     """Load current canvas state for a conversation."""
     from .. import canvas as canvas_mod
 
     config = request.app.state.config
-    username = _get_username_or_401(request)
-    if not username:
-        return JSONResponse({"error": "not authenticated"}, status_code=401)
     if not _is_safe_conv_id(conv_id):
         return JSONResponse({"error": "invalid conv_id"}, status_code=400)
     if not _user_owns_conv(config, conv_id, username):
@@ -200,14 +197,12 @@ class StickyResponse(BaseModel):
     data: dict[str, object] | None
 
 
-async def get_sticky_state(request: Request, conv_id: str) -> StickyResponse | JSONResponse:
+@_authenticated
+async def get_sticky_state(request: Request, username: str, conv_id: str) -> StickyResponse | JSONResponse:
     """Load current sticky-slot state for a conversation (reload recovery)."""
     from .. import sticky as sticky_mod
 
     config = request.app.state.config
-    username = _get_username_or_401(request)
-    if not username:
-        return JSONResponse({"error": "not authenticated"}, status_code=401)
     if not _is_safe_conv_id(conv_id):
         return JSONResponse({"error": "invalid conv_id"}, status_code=400)
     if not _user_owns_conv(config, conv_id, username):
@@ -224,16 +219,14 @@ class StickySetRequest(BaseModel):
     data: dict[str, object]
 
 
-async def post_sticky_state(request: Request, conv_id: str) -> JSONResponse:
+@_authenticated
+async def post_sticky_state(request: Request, username: str, conv_id: str) -> JSONResponse:
     """Pin a widget into the conversation's sticky slot. Backs external
     progress updates (e.g. long-running scripts posting live status)."""
     from .. import sticky as sticky_mod
 
     config = request.app.state.config
     manager = request.app.state.manager
-    username = _get_username_or_401(request)
-    if not username:
-        return JSONResponse({"error": "not authenticated"}, status_code=401)
     if not _is_safe_conv_id(conv_id):
         return JSONResponse({"error": "invalid conv_id"}, status_code=400)
     if not _user_owns_conv(config, conv_id, username):
@@ -257,15 +250,13 @@ async def post_sticky_state(request: Request, conv_id: str) -> JSONResponse:
     return JSONResponse({"ok": True})
 
 
-async def delete_sticky_state(request: Request, conv_id: str) -> JSONResponse:
+@_authenticated
+async def delete_sticky_state(request: Request, username: str, conv_id: str) -> JSONResponse:
     """Clear the conversation's sticky slot."""
     from .. import sticky as sticky_mod
 
     config = request.app.state.config
     manager = request.app.state.manager
-    username = _get_username_or_401(request)
-    if not username:
-        return JSONResponse({"error": "not authenticated"}, status_code=401)
     if not _is_safe_conv_id(conv_id):
         return JSONResponse({"error": "invalid conv_id"}, status_code=400)
     if not _user_owns_conv(config, conv_id, username):
@@ -277,15 +268,13 @@ async def delete_sticky_state(request: Request, conv_id: str) -> JSONResponse:
     return JSONResponse({"ok": True})
 
 
-async def post_canvas_new_tab(request: Request, conv_id: str) -> JSONResponse:
+@_authenticated
+async def post_canvas_new_tab(request: Request, username: str, conv_id: str) -> JSONResponse:
     """Create a new canvas tab. Backs the inline 'Open in Canvas' button."""
     from .. import canvas as canvas_mod
 
     config = request.app.state.config
     manager = request.app.state.manager
-    username = _get_username_or_401(request)
-    if not username:
-        return JSONResponse({"error": "not authenticated"}, status_code=401)
     if not _is_safe_conv_id(conv_id):
         return JSONResponse({"error": "invalid conv_id"}, status_code=400)
     if not _user_owns_conv(config, conv_id, username):
@@ -316,15 +305,13 @@ async def post_canvas_new_tab(request: Request, conv_id: str) -> JSONResponse:
     return JSONResponse({"ok": True, "tab_id": result.tab_id})
 
 
-async def post_canvas_active_tab(request: Request, conv_id: str) -> JSONResponse:
+@_authenticated
+async def post_canvas_active_tab(request: Request, username: str, conv_id: str) -> JSONResponse:
     """Set the active tab via user click in the panel."""
     from .. import canvas as canvas_mod
 
     config = request.app.state.config
     manager = request.app.state.manager
-    username = _get_username_or_401(request)
-    if not username:
-        return JSONResponse({"error": "not authenticated"}, status_code=401)
     if not _is_safe_conv_id(conv_id):
         return JSONResponse({"error": "invalid conv_id"}, status_code=400)
     if not _user_owns_conv(config, conv_id, username):
@@ -343,15 +330,13 @@ async def post_canvas_active_tab(request: Request, conv_id: str) -> JSONResponse
     return JSONResponse({"ok": True})
 
 
-async def post_canvas_close_tab(request: Request, conv_id: str) -> JSONResponse:
+@_authenticated
+async def post_canvas_close_tab(request: Request, username: str, conv_id: str) -> JSONResponse:
     """Close a tab via user [×] click."""
     from .. import canvas as canvas_mod
 
     config = request.app.state.config
     manager = request.app.state.manager
-    username = _get_username_or_401(request)
-    if not username:
-        return JSONResponse({"error": "not authenticated"}, status_code=401)
     if not _is_safe_conv_id(conv_id):
         return JSONResponse({"error": "invalid conv_id"}, status_code=400)
     if not _user_owns_conv(config, conv_id, username):
