@@ -414,6 +414,38 @@ def test_autonomous_unquoted_heredoc_substitution_is_flagged(tmp_path: Path, cmd
 @pytest.mark.parametrize(
     "cmd",
     [
+        "echo \\<<EOF\ncp /etc/passwd /tmp/opencode/x\nEOF",
+        "echo \\<<EOF\npython3 -c 'import os'\nEOF",
+        "echo \\<<'EOF'\ntouch /tmp/opencode/p\nEOF",
+        "echo \\<<-EOF\ntouch /tmp/opencode/p\nEOF",
+    ],
+)
+def test_autonomous_escaped_heredoc_operator_is_not_a_body(tmp_path: Path, cmd: str):
+    """An escaped ``<`` is a literal, so no heredoc exists and the lines run (#2080 review).
+
+    The tokenizer unescapes, so these lines reach the heredoc detector looking
+    identical to a real declaration. Masking the following lines as body hid
+    real commands from the autonomous gate, which flipped ASK to ALLOW.
+    """
+    decision = evaluate_command(cmd, workspace_path=tmp_path, is_autonomous=True)
+
+    assert decision.status == SecurityStatus.ASK
+
+
+def test_autonomous_real_heredoc_is_still_data(tmp_path: Path):
+    """The escaped-operator guard must not stop a genuine heredoc being treated as data."""
+    decision = evaluate_command(
+        "cat <<EOF\necho not-a-command /etc/shadow\nEOF",
+        workspace_path=tmp_path,
+        is_autonomous=True,
+    )
+
+    assert decision.status == SecurityStatus.ALLOW
+
+
+@pytest.mark.parametrize(
+    "cmd",
+    [
         "make check 2>&1",
         "make check &>out.log",
         "make check &>>out.log",

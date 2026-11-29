@@ -242,6 +242,12 @@ _DATA_ARGUMENT_COMMANDS = frozenset(
 # arithmetic ``$((1 << 2))``) carries no delimiter and is not a heredoc.
 _HEREDOC_TOKEN_RE = re.compile(r"^<<-?(?P<delimiter>.+)$")
 
+# Raw-text companions to ``_HEREDOC_TOKEN_RE``. The token regex works on shlex
+# output, which has already consumed quoting and escapes; these read the source
+# line so an escaped ``<`` can be told from a real operator.
+_HEREDOC_DECL_RE = re.compile(r"<<-?(?!<)")
+_BACKSLASH_ESCAPE_RE = re.compile(r"\\.")
+
 # Interpreters that execute a script read from stdin. Masking the heredoc body
 # removes the deterministic path scan, so such a command must reach Tier 2.
 _INTERPRETER_COMMANDS = frozenset(
@@ -969,7 +975,49 @@ def _heredoc_declarations(line: str) -> list[tuple[str, bool]]:
         match = _HEREDOC_TOKEN_RE.match(token)
         if match:
             declarations.append((match.group("delimiter"), token.startswith("<<-")))
+    if declarations and not _raw_declares_heredoc(line, len(declarations)):
+        # The tokenizer unescapes, so an escaped operator reaches this point
+        # looking exactly like a real heredoc declaration: same token, same
+        # delimiter. Only the raw text separates them. A backslash before ``<``
+        # makes it a literal ``<``, which leaves an argument plus a redirect
+        # from a file named ``EOF`` -- no heredoc exists, and every following
+        # line runs as a normal command. Masking
+        # those lines as a body would hide real commands from every later gate,
+        # so when the raw line does not corroborate the tokenizer this returns
+        # no declarations at all. Failing closed keeps the gate strong.
+        return []
     return declarations
+
+
+def _raw_declares_heredoc(line: str, expected: int) -> bool:
+    """Whether the raw line text declares as many heredocs as the tokenizer saw.
+
+    Escaped characters are dropped first, because a backslash before ``<`` makes
+    it a literal ``<`` and never an operator. Quoted spans are blanked so a
+    ``<<`` inside a string literal is not counted. Shell comments are already
+    handled by the caller, which passes one line at a time.
+    """
+    unescaped = _BACKSLASH_ESCAPE_RE.sub(" ", line)
+    return len(_HEREDOC_DECL_RE.findall(_mask_quoted_spans(unescaped))) == expected
+
+
+def _mask_quoted_spans(text: str) -> str:
+    """Blank single- and double-quoted spans, keeping the rest verbatim."""
+    masked: list[str] = []
+    quote: str | None = None
+    for character in text:
+        if quote is None:
+            if character in ("'", '"'):
+                quote = character
+                masked.append(" ")
+            else:
+                masked.append(character)
+        elif character == quote:
+            quote = None
+            masked.append(" ")
+        else:
+            masked.append(" ")
+    return "".join(masked)
 
 
 def _mask_heredoc_bodies(command: str) -> str:
