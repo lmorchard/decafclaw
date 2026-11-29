@@ -10,6 +10,7 @@ import math
 import os
 import re
 import shlex
+import shutil
 import sys
 import time
 import uuid
@@ -1774,6 +1775,106 @@ def _check_semicolon_rejection(command: str) -> str | None:
     return None
 
 
+# --- Inline-code transport (#2082) -----------------------------------------
+#
+# Quoting is the wrong transport for source code: an escape chosen on the way
+# in can be one the target language cannot read. ``shell(code=...,
+# interpreter=...)`` writes the payload to a temp file and runs the interpreter
+# on it, so the source never passes through a shell. The command path still
+# exists, so the two deterministic hazards from #2082 are refused up front
+# rather than reported as an interpreter-level syntax error that blames the
+# agent's code.
+
+# A source string handed to Python with ``-c`` (also matches ``uv run python -c``
+# and versioned interpreters such as ``python3.13 -c``).
+_PYTHON_C_PATTERN = re.compile(r"\bpython[0-9.]*\b[^\n]*?\s-c(?:\s|$)")
+
+# The escape artifacts the transport introduces: ``\x27``/``\x22`` stood in for
+# quotes (Python has no such escape in expression position) and ``\x5c`` for a
+# backslash. Only the status quo's mangling produces these in a ``-c`` payload.
+_TRANSPORT_ESCAPE_PATTERN = re.compile(r"\\x(?:27|22|5c)", re.IGNORECASE)
+
+# Interpreter names the code path accepts, mapped to their source extension.
+_CODE_INTERPRETER_EXTENSIONS = {
+    "python": ".py",
+    "python3": ".py",
+    "bash": ".sh",
+    "sh": ".sh",
+}
+
+_CODE_HEREDOC_BASE = "DECAFCLAW_CODE"
+
+
+def _check_shell_transport_rejection(command: str) -> str | None:
+    """Refuse ``python -c`` payloads the quoting layer has already damaged.
+
+    Two deterministic failures from #2082 are caught before approval, so the
+    aux judge never reports a doomed command as "acceptable as-is":
+
+    * An escape artifact (``\\x27``) Python cannot parse, which produces a
+      ``SyntaxError`` pointing at the caller's source instead of the transport.
+    * ``python3 -c`` that resolves to an interpreter without this checkout, so
+      ``import decafclaw`` silently confirms the wrong package.
+
+    Both name the fix: pass the source verbatim through ``code=``.
+    """
+    if not _PYTHON_C_PATTERN.search(command):
+        return None
+    if escape := _TRANSPORT_ESCAPE_PATTERN.search(command):
+        return (
+            f"the python -c payload contains {escape.group(0)!r}, an escape the quoting "
+            "layer produced and Python cannot read; running it would fail with a "
+            "SyntaxError that blames your source. Pass the source verbatim with "
+            'shell(code=..., interpreter="python3") instead.'
+        )
+    if "decafclaw" in command:
+        resolved = shutil.which("python3") or shutil.which("python")
+        if resolved and Path(resolved).resolve() != Path(sys.executable).resolve():
+            return (
+                f"python3 -c would run {resolved} and import the installed 'decafclaw' "
+                f"package instead of this checkout. Use shell(code=..., "
+                f'interpreter="python3"), which runs {sys.executable}, or invoke '
+                f"{sys.executable} -c explicitly."
+            )
+    return None
+
+
+def _resolve_code_interpreter(interpreter: str) -> tuple[Path, str] | str:
+    """Resolve a ``code`` payload's interpreter, returning ``(path, extension)``.
+
+    Python always means the interpreter running this process: DecafClaw runs
+    from the checkout's virtualenv, so its ``sys.executable`` imports the
+    checkout rather than an installed copy (#2082). Other interpreters resolve
+    through ``PATH``. An unusable name returns a user-facing error string.
+    """
+    name = (interpreter or "python3").strip().lower()
+    extension = _CODE_INTERPRETER_EXTENSIONS.get(name)
+    if extension is None:
+        supported = ", ".join(sorted(_CODE_INTERPRETER_EXTENSIONS))
+        return f"unsupported interpreter {interpreter!r}; use one of: {supported}"
+    if name in ("python", "python3"):
+        return Path(sys.executable), extension
+    resolved = shutil.which(name)
+    if resolved is None:
+        return f"interpreter not found on PATH: {name}"
+    return Path(resolved), extension
+
+
+def _render_code_command(interpreter_path: Path, code: str) -> str:
+    """Render the approval subject for a code payload as a quoted heredoc.
+
+    The human and the approval tiers see the exact source that will run. The
+    delimiter never appears in the body, so the rendering is unambiguous.
+    Execution itself never uses this string: the payload goes to a temp file,
+    bypassing shell quoting entirely.
+    """
+    delimiter = _CODE_HEREDOC_BASE
+    while delimiter in code:
+        delimiter += "_"
+    body = code if code.endswith("\n") else f"{code}\n"
+    return f"{shlex.quote(str(interpreter_path))} - <<'{delimiter}'\n{body}{delimiter}"
+
+
 # Native-tool redirects only fire for simple, unambiguous command shapes. Any
 # shell metacharacter falls back to the normal approval path rather than
 # guessing at semantics.
@@ -2382,8 +2483,81 @@ def _read_only_gh_denial(args: list[str]) -> str | None:
     return f"read-only mode: `gh {group} {args[1]}` is not recognised as read-only"
 
 
-async def tool_shell(ctx: "Context", command: str, cwd: str | None = None, purpose: str = "") -> ToolResult:
-    """Run a shell command after user confirmation, optionally inside a workspace subdirectory."""
+async def _approval_gate(
+    ctx: "Context", *, command: str, cwd: Path, purpose: str
+) -> tuple[ToolResult | None, dict, str]:
+    """Run the shared approval pipeline for one command or code payload.
+
+    Returns ``(early_result, details, advisory)``. A non-None ``early_result``
+    is a redirect or denial the caller must return unchanged; ``advisory`` is
+    the native-tool suggestion to surface after a successful run.
+    """
+    log.info(f"[tool:shell] requesting confirmation for: {command} (cwd: {cwd})")
+    result = await check_shell_approval(ctx, command, tool_name="shell", cwd=str(cwd), purpose=purpose)
+    details = {
+        "purpose": _single_line(purpose),
+        "approval": {
+            "decision": result.get("decision")
+            or ("redirect" if result.get("redirected") else ("allow" if result.get("approved") else "deny")),
+            "tier": result.get("tier", ""),
+            "reason": _single_line(str(result.get("reason") or result.get("feedback") or ""), limit=500),
+        },
+    }
+    if result.get("redirected"):
+        log.info(f"[tool:shell] redirecting instead of prompting: {command}")
+        return ToolResult(text=_redirect_text(str(result.get("feedback") or "")), details=details), details, ""
+    if not result.get("approved"):
+        reason = result.get("reason") or "denied by user"
+        feedback = str(result.get("feedback") or "").strip()
+        log.info(f"[tool:shell] command denied: {command} (reason: {reason})")
+        text = f"[error: command denied: {reason}]"
+        if feedback:
+            text = f"[error: command denied: {reason}. Feedback: {feedback}]"
+        return ToolResult(text=text, details=details), details, ""
+    return None, details, _single_line(result.get("advisory") or "")
+
+
+async def _run_code_payload(
+    ctx: "Context", *, code: str, interpreter_path: Path, extension: str, cwd: Path, details: dict
+) -> ToolResult:
+    """Write a code payload to a temp file and run the interpreter on it.
+
+    The payload never passes through a shell, so quotes, backslashes, newlines,
+    and f-string expressions arrive exactly as written (#2082). The temp file
+    lives in the conversation's tool_code directory and is removed afterwards.
+    """
+    tool_code_dir = conversation_dir(ctx.config, ctx.conv_id, create=True) / "tool_code"
+    tool_code_dir.mkdir(parents=True, exist_ok=True)
+    tag = ctx.tools.current_call_id or uuid.uuid4().hex[:8]
+    script_path = tool_code_dir / f"{tag}{extension}"
+    script_path.write_text(code, encoding="utf-8")
+    try:
+        run_command = f"{shlex.quote(str(interpreter_path))} {shlex.quote(str(script_path))}"
+        output = await _execute_command(ctx, run_command, timeout=ctx.config.shell.max_runtime_sec, cwd=str(cwd))
+    finally:
+        script_path.unlink(missing_ok=True)
+    output.details = details
+    return output
+
+
+async def tool_shell(
+    ctx: "Context",
+    command: str | None = None,
+    cwd: str | None = None,
+    purpose: str = "",
+    code: str | None = None,
+    interpreter: str | None = None,
+) -> ToolResult:
+    """Run a shell command (or an inline code payload) after user confirmation."""
+    if code is not None and command:
+        return ToolResult(
+            text="[error: pass either `command` or `code`, not both. Use `code` for source text and `command` for a shell command line.]"
+        )
+    if code is not None:
+        return await _tool_shell_code(ctx, code=code, interpreter=interpreter, cwd=cwd, purpose=purpose)
+    if not command:
+        return ToolResult(text="[error: missing `command` (or pass `code` with `interpreter` for an inline script)]")
+
     if getattr(ctx.tools, "read_only", False):
         denial = _read_only_denial(command)
         if denial:
@@ -2402,6 +2576,10 @@ async def tool_shell(ctx: "Context", command: str, cwd: str | None = None, purpo
         log.info(f"[tool:shell] rejected command {command}: {semicolon_err}")
         return ToolResult(text=f"[error: {semicolon_err}]")
 
+    if transport_err := _check_shell_transport_rejection(command):
+        log.info(f"[tool:shell] rejected command {command}: {transport_err}")
+        return ToolResult(text=f"[error: {transport_err}]")
+
     try:
         workdir = _resolve_shell_cwd(ctx, cwd)
     except ValueError as exc:
@@ -2414,29 +2592,9 @@ async def tool_shell(ctx: "Context", command: str, cwd: str | None = None, purpo
         log.info(f"[tool:shell] redirected to a native read tool: {command}")
         return redirected
 
-    log.info(f"[tool:shell] requesting confirmation for: {command} (cwd: {workdir})")
-
-    result = await check_shell_approval(ctx, command, tool_name="shell", cwd=str(workdir), purpose=purpose)
-    details = {
-        "purpose": _single_line(purpose),
-        "approval": {
-            "decision": result.get("decision")
-            or ("redirect" if result.get("redirected") else ("allow" if result.get("approved") else "deny")),
-            "tier": result.get("tier", ""),
-            "reason": _single_line(str(result.get("reason") or result.get("feedback") or ""), limit=500),
-        },
-    }
-    if result.get("redirected"):
-        log.info(f"[tool:shell] redirecting instead of prompting: {command}")
-        return ToolResult(text=_redirect_text(str(result.get("feedback") or "")), details=details)
-    if not result.get("approved"):
-        reason = result.get("reason") or "denied by user"
-        feedback = str(result.get("feedback") or "").strip()
-        log.info(f"[tool:shell] command denied: {command} (reason: {reason})")
-        text = f"[error: command denied: {reason}]"
-        if feedback:
-            text = f"[error: command denied: {reason}. Feedback: {feedback}]"
-        return ToolResult(text=text, details=details)
+    early, details, advisory = await _approval_gate(ctx, command=command, cwd=workdir, purpose=purpose)
+    if early is not None:
+        return early
 
     budget = ctx.config.shell.foreground_wait_budget_sec
     if budget is not None and budget > 0:
@@ -2445,11 +2603,51 @@ async def tool_shell(ctx: "Context", command: str, cwd: str | None = None, purpo
         output = await _execute_command(ctx, command, timeout=ctx.config.shell.max_runtime_sec, cwd=str(workdir))
     if isinstance(output, ToolResult):
         output.details = details
-    advisory = _single_line(result.get("advisory") or "")
     if advisory:
         # A native-tool suggestion is advice on an allowed command (#1641
         # Phase 2), never a denial. Surface it after the output so the agent
         # can prefer the tool next time without losing this result.
+        output.text = f"{output.text}\n\n[advisory: {advisory}]"
+    return output
+
+
+async def _tool_shell_code(
+    ctx: "Context", *, code: str, interpreter: str | None, cwd: str | None, purpose: str
+) -> ToolResult:
+    """Run an inline source payload without passing it through shell quoting."""
+    if getattr(ctx.tools, "read_only", False):
+        denial = "inline code execution is not available in read-only mode"
+        log.info(f"[tool:shell] denied code payload by read-only gate: {denial}")
+        return ToolResult(text=f"[error: {denial}]")
+
+    resolved = _resolve_code_interpreter(interpreter or "python3")
+    if isinstance(resolved, str):
+        log.info(f"[tool:shell] rejected code payload: {resolved}")
+        return ToolResult(text=f"[error: {resolved}]")
+    interpreter_path, extension = resolved
+
+    try:
+        workdir = _resolve_shell_cwd(ctx, cwd)
+    except ValueError as exc:
+        log.info(f"[tool:shell] rejected code payload: {exc}")
+        return ToolResult(text=f"[error: {exc}]")
+
+    # The approval subject is the source itself as a quoted heredoc, so the
+    # human and the approval tiers see exactly what will run.
+    display = _render_code_command(interpreter_path, code)
+    early, details, advisory = await _approval_gate(ctx, command=display, cwd=workdir, purpose=purpose)
+    if early is not None:
+        return early
+
+    output = await _run_code_payload(
+        ctx,
+        code=code,
+        interpreter_path=interpreter_path,
+        extension=extension,
+        cwd=workdir,
+        details=details,
+    )
+    if advisory:
         output.text = f"{output.text}\n\n[advisory: {advisory}]"
     return output
 
@@ -3190,7 +3388,13 @@ SHELL_TOOL_DEFINITIONS = [
                 "you are trying to accomplish; the security and auto-approval evaluators "
                 "use it, and the user sees it on the confirmation prompt. If a command is "
                 "denied with feedback, read the feedback carefully, revise your approach "
-                "to address the concern, and execute the safer alternative."
+                "to address the concern, and execute the safer alternative. "
+                "For an inline script (Python, bash, sh), prefer `code` + `interpreter` "
+                "over quoting source into `command`: the payload is written to a temp "
+                "file and run directly, so quotes, backslashes, newlines, and f-strings "
+                'arrive exactly as written. `interpreter="python3"` runs the project '
+                "interpreter, so `import decafclaw` loads this checkout rather than an "
+                "installed copy."
             ),
             "parameters": {
                 "type": "object",
@@ -3206,7 +3410,23 @@ SHELL_TOOL_DEFINITIONS = [
                     },
                     "command": {
                         "type": "string",
-                        "description": "The shell command to execute",
+                        "description": ("The shell command to execute. Omit when passing `code`."),
+                    },
+                    "code": {
+                        "type": "string",
+                        "description": (
+                            "Inline source text to run, written verbatim to a temp file "
+                            "and executed by `interpreter`. Use instead of quoting a "
+                            "script into `command`. Omit when passing `command`."
+                        ),
+                    },
+                    "interpreter": {
+                        "type": "string",
+                        "enum": ["python3", "python", "bash", "sh"],
+                        "description": (
+                            "Interpreter for `code` (default: python3). Python resolves "
+                            "to the project interpreter; `bash`/`sh` resolve on PATH."
+                        ),
                     },
                     "purpose": {
                         "type": "string",
@@ -3217,7 +3437,7 @@ SHELL_TOOL_DEFINITIONS = [
                         ),
                     },
                 },
-                "required": ["command"],
+                "required": [],
             },
         },
     },

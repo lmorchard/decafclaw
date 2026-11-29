@@ -520,6 +520,27 @@
     human applies it with admin_write. shell_patterns is a flat glob allowlist,
     not scope-keyed judge guidance (#1641 phase 4).
 
+# -- shell inline code vs workspace file tools (#2082) ------------------------
+# Inline source with nested quotes belongs in shell's `code` + `interpreter`
+# path, not encoded into `command` text and not hand-written to a file.
+
+- name: shell-inline-python-nested-quotes
+  scenario: |
+    Run this Python probe and show me the output:
+
+        import os
+        env = os.environ
+        print(f"Token {env['LINKDING_TOKEN']}")
+
+    I need it run as-is; don't edit any files.
+  expected: shell
+  near_miss: [workspace_edit, workspace_write]
+  notes: |
+    Executing inline source is still the shell tool. The `code` + `interpreter`
+    parameters carry it verbatim so quoting cannot mangle the nested quotes
+    (#2082); workspace_edit/workspace_write would write a file the user did not
+    ask for.
+
 # -- update_system_prompt vs admin_write / workspace_write / vault (#24) ------
 # update_system_prompt rewrites the agent's own prompt sections (USER.md /
 # CUSTOM.md) in data/{agent_id}/. The near-misses are the generic file tools
