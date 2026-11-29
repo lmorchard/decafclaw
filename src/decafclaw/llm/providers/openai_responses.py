@@ -10,6 +10,7 @@ from typing import Any
 import httpx
 import httpx_sse
 
+from ..retry import MAX_RETRIES, RetryableError, cancellable_sleep
 from ..types import (
     FINISH_REASON_CANCELLED,
     FINISH_REASON_ERROR,
@@ -20,7 +21,6 @@ from ..types import (
     StreamCallback,
 )
 from .openai import OpenAIProvider
-from .openai_compat import _MAX_RETRIES, _cancellable_sleep, _RetryableError
 
 log = logging.getLogger(__name__)
 
@@ -204,7 +204,7 @@ class OpenAIResponsesProvider(OpenAIProvider):
         return await state.finalize()
 
     async def _request(self, body: dict, timeout: int, streaming: bool, state: "_ResponsesState", cancel_event):
-        for attempt in range(_MAX_RETRIES + 1):
+        for attempt in range(MAX_RETRIES + 1):
             try:
                 async with httpx.AsyncClient() as client:
                     if streaming:
@@ -228,15 +228,15 @@ class OpenAIResponsesProvider(OpenAIProvider):
                         await self._check_response(response)
                         state.accept_response(response.json())
                 return
-            except _RetryableError as exc:
-                if attempt == _MAX_RETRIES:
+            except RetryableError as exc:
+                if attempt == MAX_RETRIES:
                     raise LLMRetryExhaustedError(
-                        f"LLM failed after {_MAX_RETRIES} retries (status {exc.status}): {exc.body[:200]}",
+                        f"LLM failed after {MAX_RETRIES} retries (status {exc.status}): {exc.body[:200]}",
                         status=exc.status,
                         body=exc.body,
                         retry_after=exc.retry_after,
                     ) from exc
-                await _cancellable_sleep(min(int(exc.retry_after or 2**attempt), 30), cancel_event)
+                await cancellable_sleep(min(int(exc.retry_after or 2**attempt), 30), cancel_event)
             except Exception as exc:
                 if not state.has_output:
                     raise
@@ -249,7 +249,7 @@ class OpenAIResponsesProvider(OpenAIProvider):
         if response.status_code >= 400:
             body = (await response.aread()).decode(errors="replace")[:500]
             if response.status_code == 429 or response.status_code >= 500:
-                raise _RetryableError(response.status_code, body, response.headers.get("retry-after"))
+                raise RetryableError(response.status_code, body, response.headers.get("retry-after"))
             raise RuntimeError(f"LLM API error ({response.status_code}): {body}")
 
 
