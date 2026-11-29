@@ -1,4 +1,5 @@
 import { ApiError, DefaultService } from './api-client/index.js';
+import { apiCall } from './api.js';
 
 /**
  * REST client for authentication.
@@ -19,13 +20,12 @@ export class AuthClient extends EventTarget {
    * @returns {Promise<string|null>} username or null
    */
   async checkSession() {
-    try {
-      const data = await DefaultService.authMeApiAuthMeGet();
-      this.#currentUser = data.username;
-      return data.username;
-    } catch (e) {
-      // not authenticated
+    const result = await apiCall(() => DefaultService.authMeApiAuthMeGet());
+    if (result.ok && result.data) {
+      this.#currentUser = result.data.username;
+      return result.data.username;
     }
+    // not authenticated (or the probe failed) — either way there is no session.
     this.#currentUser = null;
     return null;
   }
@@ -37,10 +37,13 @@ export class AuthClient extends EventTarget {
    * @throws {Error} on invalid token
    */
   async login(token) {
-    const data = await DefaultService.authLoginApiAuthLoginPost({ token }).catch(error => {
-      if (error instanceof ApiError) throw new Error('Invalid token');
-      throw error;
-    });
+    const result = await apiCall(() => DefaultService.authLoginApiAuthLoginPost({ token }));
+    if (!result.ok) {
+      // A server rejection means the token is invalid; other failures propagate.
+      if (result.error instanceof ApiError) throw new Error('Invalid token');
+      throw result.error;
+    }
+    const data = result.data;
     this.#currentUser = data.username;
     this.dispatchEvent(new CustomEvent('login', { detail: { username: data.username } }));
     return data.username;

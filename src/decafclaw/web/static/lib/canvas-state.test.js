@@ -82,6 +82,48 @@ describe('closeTabById', () => {
 });
 
 /**
+ * #1415 — REST error policy: failed canvas state calls are recorded with the
+ * wrapper's wording. Expected HTTP statuses go to debug (no warn noise);
+ * transport and decode failures keep the warning.
+ */
+describe('REST error policy (#1415)', () => {
+  afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks(); });
+
+  it.each([401, 500])('records a failed state load at debug on HTTP %s', async (status) => {
+    vi.stubGlobal('fetch', vi.fn(async () => new Response('{}', { status, headers: { 'Content-Type': 'application/json' } })));
+    const debug = vi.spyOn(console, 'debug').mockImplementation(() => {});
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    await setActiveConv('c1');
+    expect(debug).toHaveBeenCalledExactlyOnceWith('canvas state load failed', `Request failed (HTTP ${status})`);
+    expect(warn).not.toHaveBeenCalled();
+  });
+
+  it('warns on a state load transport failure', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => { throw new TypeError('offline'); }));
+    const debug = vi.spyOn(console, 'debug').mockImplementation(() => {});
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    await setActiveConv('c1');
+    expect(warn).toHaveBeenCalledExactlyOnceWith('canvas state load failed', expect.any(TypeError));
+    expect(debug).not.toHaveBeenCalled();
+  });
+
+  it('warns on a failed close_tab POST without touching local state', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => { throw new TypeError('offline'); }));
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    await closeTabById('c1', 'tX');
+    expect(warn).toHaveBeenCalledExactlyOnceWith('canvas close_tab POST failed', expect.any(TypeError));
+  });
+
+  it('warns on a failed active_tab POST without touching local state', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => { throw new TypeError('offline'); }));
+    await setActiveConv('c1'); // sets the active conversation; its own failure precedes the spy
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    await switchToTab('t1');
+    expect(warn).toHaveBeenCalledExactlyOnceWith('canvas active_tab POST failed', expect.any(TypeError));
+  });
+});
+
+/**
  * `closeTabFromUi` is the single confirm point for every UI close path (tab
  * [×], Delete key). It must confirm through the branded dialog (#1417) —
  * DOM-assertable, and never the native `window.confirm`.
