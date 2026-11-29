@@ -9,21 +9,19 @@ from typing import Any
 import httpx
 
 from ..embed import post_embedding
+from ..retry import RetryableError, run_with_retries
 from ..types import (
     FINISH_REASON_ERROR,
     FINISH_REASON_LENGTH,
     FINISH_REASON_STOP,
     DiscoveredModel,
-    LLMRetryExhaustedError,
     ModelInfo,
     StreamCallback,
 )
-from .openai_compat import _cancellable_sleep, _RetryableError
 
 log = logging.getLogger(__name__)
 
 _MAX_DIAGNOSTIC_EVENTS = 50
-_MAX_RETRIES = 3
 
 # Curated static fallback for model discovery (#1211). Vertex has no
 # practical REST endpoint that lists Gemini models, so discovery returns
@@ -215,45 +213,18 @@ class VertexProvider:
 
         state = _VertexStreamState(on_chunk)
 
-        for attempt in range(_MAX_RETRIES + 1):
-            try:
-                await self._stream_one_attempt(
-                    url,
-                    body,
-                    timeout,
-                    cancel_event,
-                    state,
-                )
-                break  # Success
-            except _RetryableError as e:
-                if attempt >= _MAX_RETRIES:
-                    raise LLMRetryExhaustedError(
-                        f"Vertex failed after {_MAX_RETRIES} retries (status {e.status}): {e.body[:200]}",
-                        status=e.status,
-                        body=e.body,
-                        retry_after=e.retry_after,
-                    ) from e
-                delay = min(int(e.retry_after or 2**attempt), 30)
-                log.warning(
-                    "Vertex %s (%d), retrying in %ds (attempt %d/%d): %s",
-                    "rate limited" if e.status == 429 else "server error",
-                    e.status,
-                    delay,
-                    attempt + 1,
-                    _MAX_RETRIES,
-                    e.body[:200],
-                )
-                await _cancellable_sleep(delay, cancel_event)
-            except Exception as e:
-                if not state.all_text_parts and not state.all_thinking_parts and state.tool_calls_seen == 0:
-                    raise
-                log.error("Vertex streaming error (partial content kept): %s", e)
-                break
+        await run_with_retries(
+            lambda: self._stream_one_attempt(url, body, timeout, cancel_event, state),
+            has_output=lambda s: bool(s.all_text_parts or s.all_thinking_parts) or s.tool_calls_seen > 0,
+            state=state,
+            cancel_event=cancel_event,
+            label="Vertex",
+        )
 
         return await state.finalize()
 
     async def _stream_one_attempt(self, url, body, timeout, cancel_event, state):
-        """Execute a single streaming attempt."""
+        """Execute a single streaming attempt, raising RetryableError on 429/5xx."""
         from httpx_sse import aconnect_sse
 
         async with httpx.AsyncClient() as client:
@@ -272,7 +243,7 @@ class VertexProvider:
                 if status == 429 or status >= 500:
                     error_body = (await event_source.response.aread()).decode(errors="replace")[:500]
                     retry_after = event_source.response.headers.get("retry-after")
-                    raise _RetryableError(status, error_body, retry_after)
+                    raise RetryableError(status, error_body, retry_after)
 
                 await self._consume_sse_events(event_source, cancel_event, state)
 

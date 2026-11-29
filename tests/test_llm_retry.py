@@ -1,10 +1,14 @@
-"""Tests for the shared LLM retry primitives in llm/retry.py (#1311, #1313)."""
+"""Tests for the shared LLM retry primitives in llm/retry.py (#1311, #1313)
+and the vertex adoption of the streaming helper (#1314)."""
 
 import asyncio
+import json
 from unittest.mock import AsyncMock, patch
 
+import httpx
 import pytest
 
+from decafclaw.llm.providers.vertex import VertexProvider
 from decafclaw.llm.retry import MAX_RETRIES, RetryableError, cancellable_sleep, run_with_retries
 from decafclaw.llm.types import LLMRetryExhaustedError
 
@@ -19,8 +23,8 @@ def test_retry_error_shape():
 
 
 def test_openai_compat_keeps_private_aliases():
-    """vertex.py and openai_responses.py still import the private names from
-    openai_compat until #1312 (3.2) moves them to ..retry directly."""
+    """openai_responses.py still imports the private names from openai_compat
+    until #1312 (3.2) moves them to ..retry directly."""
     from decafclaw.llm.providers import openai_compat
 
     assert openai_compat._MAX_RETRIES == MAX_RETRIES
@@ -171,3 +175,156 @@ async def test_run_with_retries_cancellation_during_backoff_propagates():
     with pytest.raises(asyncio.CancelledError):
         await run_with_retries(attempt, cancel_event=cancel)
     assert len(calls) == 1
+
+
+# -- Vertex adoption (#1314) --------------------------------------------------
+#
+# Provider-level coverage for vertex running its streaming attempt through the
+# shared helper: same fakes as test_llm_streaming.py, in Gemini shape.
+
+
+class _FakeSSEEvent:
+    """Simulates an httpx-sse ServerSentEvent."""
+
+    def __init__(self, data):
+        self.data = data
+
+
+class _FakeResponse:
+    """Simulates an httpx Response with a status code."""
+
+    def __init__(self, status_code=200, body=b""):
+        self.status_code = status_code
+        self.headers = {}
+        self._body = body
+
+    async def aread(self):
+        return self._body
+
+
+class _FakeEventSource:
+    """Simulates an httpx-sse event source that yields scripted events."""
+
+    def __init__(self, events=None, status_code=200, body=b"", headers=None):
+        self._events = events or []
+        self.response = _FakeResponse(status_code, body)
+        if headers:
+            self.response.headers = headers
+
+    async def aiter_sse(self):
+        for event in self._events:
+            yield event
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, *args):
+        pass
+
+
+def _gemini_text_events(tokens):
+    """Create Gemini SSE events for a simple text response."""
+    events = [
+        _FakeSSEEvent(json.dumps({"candidates": [{"content": {"parts": [{"text": token}]}}]})) for token in tokens
+    ]
+    events.append(_FakeSSEEvent("[DONE]"))
+    return events
+
+
+def _rate_limited_source():
+    """A 429 source with a zero retry-after so the backoff sleep is instant."""
+    return _FakeEventSource(
+        status_code=429,
+        body=b'{"error": "rate limited"}',
+        headers={"retry-after": "0"},
+    )
+
+
+@pytest.mark.live_llm
+async def test_vertex_streaming_429_exhaustion_raises_retry_exhausted():
+    """A persistent 429 exhausts the shared retry budget and raises
+    LLMRetryExhaustedError carrying the Vertex label."""
+    provider = VertexProvider(project="proj")
+    call_count = 0
+
+    with (
+        patch.object(provider, "_get_token", new=AsyncMock(return_value="fake-token")),
+        patch("httpx_sse.aconnect_sse") as mock_sse,
+    ):
+
+        def make_source(*args, **kwargs):
+            nonlocal call_count
+            call_count += 1
+            return _rate_limited_source()
+
+        mock_sse.side_effect = make_source
+        with pytest.raises(LLMRetryExhaustedError, match="Vertex failed after") as exc_info:
+            await provider.complete(
+                "gemini-2.5-flash",
+                [{"role": "user", "content": "Hi"}],
+                streaming=True,
+            )
+
+    assert call_count == MAX_RETRIES + 1
+    assert exc_info.value.status == 429
+
+
+@pytest.mark.live_llm
+async def test_vertex_streaming_429_retries_then_succeeds():
+    """A 429 before any output triggers a retry; the retried stream is kept."""
+    provider = VertexProvider(project="proj")
+    call_count = 0
+
+    with (
+        patch.object(provider, "_get_token", new=AsyncMock(return_value="fake-token")),
+        patch("httpx_sse.aconnect_sse") as mock_sse,
+    ):
+
+        def make_source(*args, **kwargs):
+            nonlocal call_count
+            call_count += 1
+            if call_count == 1:
+                return _rate_limited_source()
+            return _FakeEventSource(events=_gemini_text_events(["OK"]))
+
+        mock_sse.side_effect = make_source
+        result = await provider.complete(
+            "gemini-2.5-flash",
+            [{"role": "user", "content": "Hi"}],
+            streaming=True,
+        )
+
+    assert result["content"] == "OK"
+    assert call_count == 2  # first attempt 429, second succeeds
+
+
+@pytest.mark.live_llm
+async def test_vertex_streaming_disconnect_preserves_partial_output():
+    """A non-retryable mid-stream error keeps accumulated output without retrying."""
+    provider = VertexProvider(project="proj")
+    call_count = 0
+
+    class _DroppingSource(_FakeEventSource):
+        async def aiter_sse(self):
+            yield self._events[0]
+            raise httpx.ReadError("connection dropped")
+
+    with (
+        patch.object(provider, "_get_token", new=AsyncMock(return_value="fake-token")),
+        patch("httpx_sse.aconnect_sse") as mock_sse,
+    ):
+
+        def make_source(*args, **kwargs):
+            nonlocal call_count
+            call_count += 1
+            return _DroppingSource(events=_gemini_text_events(["Hello"]))
+
+        mock_sse.side_effect = make_source
+        result = await provider.complete(
+            "gemini-2.5-flash",
+            [{"role": "user", "content": "Hi"}],
+            streaming=True,
+        )
+
+    assert result["content"] == "Hello"
+    assert call_count == 1  # non-retryable: no second attempt
