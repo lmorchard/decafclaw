@@ -743,6 +743,18 @@ async def test_unattended_chain_denial_names_segment_and_split(ctx):
 
 
 @pytest.mark.asyncio
+async def test_unattended_background_command_is_not_blanket_approved(ctx):
+    """A fire-and-forget `&` stays gated even with the shell tool pre-approved (#2080 review)."""
+    ctx.task_mode = TaskMode.HEARTBEAT
+    ctx.tools.preapproved = {"shell"}
+    result = await check_shell_approval(ctx, "touch x &")
+
+    assert result["approved"] is False
+    assert result["tier"] == "security_monitor_unattended"
+    assert "background" in result["reason"]
+
+
+@pytest.mark.asyncio
 async def test_security_monitor_llm_ask_prompts_before_later_tiers(ctx):
     """A security-monitor ASK decision prompts a human before the later tiers run."""
     with (

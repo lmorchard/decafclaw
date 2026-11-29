@@ -391,17 +391,17 @@ def _shorten(text: str, limit: int = 200) -> str:
     return text
 
 
-def _active_substitution(command: str) -> str | None:
-    """Return the first command substitution active in the shell, or ``None``.
+def _scan_substitution(text: str, quote: str | None) -> tuple[str | None, str | None]:
+    """Find the first live substitution in one command line, carrying quote state.
 
     Backticks and ``$(`` execute even inside double quotes; only single quotes
-    make them literal. Process substitution is handled by the containment scan.
+    make them literal. The quote state is returned so a quoted string spanning
+    lines keeps its meaning.
     """
-    quote: str | None = None
     index = 0
-    length = len(command)
+    length = len(text)
     while index < length:
-        char = command[index]
+        char = text[index]
         if quote == "'":
             if char == "'":
                 quote = None
@@ -410,14 +410,199 @@ def _active_substitution(command: str) -> str | None:
         if char == "\\":
             index += 2
             continue
+        if char == quote:
+            quote = None
+            index += 1
+            continue
         if quote is None and char in "'\"":
             quote = char
             index += 1
             continue
         if char == "`":
+            return "`...`", quote
+        if char == "$" and index + 1 < length and text[index + 1] == "(":
+            return "$(...)", quote
+        index += 1
+    return None, quote
+
+
+def _substitution_in_expanding_text(text: str) -> str | None:
+    """Find a substitution that expands in heredoc body text.
+
+    An unquoted heredoc body expands ``$(`` and backticks, but its quotes are
+    literal: an apostrophe does not open a single-quoted region. Only a
+    backslash suppresses expansion here (#2080 review).
+    """
+    index = 0
+    length = len(text)
+    while index < length:
+        char = text[index]
+        if char == "\\":
+            index += 2
+            continue
+        if char == "`":
             return "`...`"
-        if char == "$" and index + 1 < length and command[index + 1] == "(":
+        if char == "$" and index + 1 < length and text[index + 1] == "(":
             return "$(...)"
+        index += 1
+    return None
+
+
+def _read_heredoc_word(line: str, start: int) -> tuple[bool, int]:
+    """Read one heredoc delimiter word, reporting whether the shell expands its body.
+
+    Any quoting or escaping on the delimiter word turns the body into literal
+    text, so it is reported as not expanding.
+    """
+    index = start
+    length = len(line)
+    quoted = False
+    while index < length:
+        char = line[index]
+        if char in " \t\r\n;|&<>()":
+            break
+        if char in "'\"":
+            quoted = True
+            end = line.find(char, index + 1)
+            if end == -1:
+                return True, length
+            index = end + 1
+            continue
+        if char == "\\":
+            quoted = True
+            index += 2
+            continue
+        index += 1
+    return not quoted, index
+
+
+def _heredoc_expansion_flags(line: str) -> list[bool]:
+    """Whether each ``<<`` delimiter word on one line is unquoted (so expands)."""
+    flags: list[bool] = []
+    quote: str | None = None
+    index = 0
+    length = len(line)
+    while index < length:
+        char = line[index]
+        if quote:
+            if char == "\\" and quote == '"':
+                index += 2
+                continue
+            if char == quote:
+                quote = None
+            index += 1
+            continue
+        if char in "'\"":
+            quote = char
+            index += 1
+            continue
+        if char == "\\":
+            index += 2
+            continue
+        if line.startswith("<<<", index):
+            index += 3
+            continue
+        if line.startswith("<<", index):
+            cursor = index + 2
+            if cursor < length and line[cursor] == "-":
+                cursor += 1
+            while cursor < length and line[cursor] in " \t":
+                cursor += 1
+            expands, cursor = _read_heredoc_word(line, cursor)
+            flags.append(expands)
+            index = cursor
+            continue
+        index += 1
+    return flags
+
+
+def _heredocs_with_expansion(line: str) -> list[tuple[str, bool, bool]]:
+    """``(delimiter, strip_tabs, expands)`` for each heredoc declared on one line.
+
+    The declarations come from the validated shlex tokens; the expansion flags
+    come from a raw scan. If the two disagree, every body is treated as
+    expanding so the unattended gate fails closed (#2080 review).
+    """
+    declarations = _heredoc_declarations(line)
+    flags = _heredoc_expansion_flags(line)
+    if len(flags) != len(declarations):
+        flags = [True] * len(declarations)
+    return [(delimiter, strip_tabs, expands) for (delimiter, strip_tabs), expands in zip(declarations, flags)]
+
+
+def _active_substitution(command: str) -> str | None:
+    """Return the first command substitution the shell would run, or ``None``.
+
+    Heredoc bodies are scanned separately: an unquoted delimiter leaves the
+    body expanding even though its text is not a command, while a quoted or
+    escaped delimiter makes the whole body literal (#2080 review). Process
+    substitution is handled by the containment scan.
+    """
+    pending: list[tuple[str, bool, bool]] = []
+    quote: str | None = None
+    for line in command.split("\n"):
+        if pending:
+            delimiter, strip_tabs, expands = pending[0]
+            candidate = line.rstrip("\r")
+            if strip_tabs:
+                candidate = candidate.lstrip("\t")
+            if candidate == delimiter:
+                pending.pop(0)
+                continue
+            if expands:
+                found = _substitution_in_expanding_text(line)
+                if found:
+                    return found
+            continue
+        found, quote = _scan_substitution(line, quote)
+        if found:
+            return found
+        if "<<" in line:
+            pending.extend(_heredocs_with_expansion(line))
+    return None
+
+
+def _backgrounded_segment(command: str) -> str | None:
+    """Return the text before an unquoted background ``&``, or ``None``.
+
+    ``_raw_command_segments`` drops the empty segment a trailing ``&`` leaves
+    behind, so ``cmd &`` otherwise looks like one unchained command. The
+    unattended gate still has to see it: a fire-and-forget process outlives
+    the turn and its output is lost (#2080 review).
+    """
+    masked = _mask_heredoc_bodies(command)
+    quote: str | None = None
+    start = 0
+    index = 0
+    length = len(masked)
+    while index < length:
+        char = masked[index]
+        if quote:
+            if char == "\\" and quote == '"':
+                index += 2
+                continue
+            if char == quote:
+                quote = None
+            index += 1
+            continue
+        if char in "'\"":
+            quote = char
+            index += 1
+            continue
+        if char == "\\":
+            index += 2
+            continue
+        if char == "&":
+            # ``&&`` chains, and ``&>``/``>&`` are redirections, not backgrounding.
+            if index + 1 < length and masked[index + 1] in "&>":
+                index += 2
+                continue
+            if index > 0 and masked[index - 1] == ">":
+                index += 1
+                continue
+            return masked[start:index]
+        if char in "|;\n()":
+            start = index + 1
         index += 1
     return None
 
@@ -430,6 +615,12 @@ def _chain_hint(command: str) -> str | None:
     segment two and spelling out the split lets the agent drop that step or
     re-issue it as its own call instead of rebuilding the batch.
     """
+    backgrounded = _backgrounded_segment(command)
+    if backgrounded is not None:
+        segment = _shorten(backgrounded.strip()) or "the command"
+        return (
+            f"`{segment}` is backgrounded with `&`; run it without `&` as its own shell call and wait for it to finish"
+        )
     pairs = chain_segments(command)
     if len(pairs) < 2:
         return None
@@ -480,6 +671,13 @@ def _raw_command_segments(command: str) -> list[tuple[str, str]]:
             current.append(char)
             current.append(command[index + 1])
             index += 2
+            continue
+        if char == "&" and (
+            (index + 1 < length and command[index + 1] == ">") or (index > 0 and command[index - 1] == ">")
+        ):
+            # ``&>``/``>&`` redirect output; they do not separate commands.
+            current.append(char)
+            index += 1
             continue
         if char in "|&;()\n":
             operator = char

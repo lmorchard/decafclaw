@@ -369,11 +369,74 @@ def test_autonomous_chain_reason_names_the_segment_and_shows_the_split(tmp_path:
         'gh api graphql -f query="query { a } " --jq ".data | keys"',
         "echo 'a;b'",
         "grep 'x && y' file.txt",
+        "echo 'a & b'",
         "cat <<'EOF'\na;b\nEOF",
     ],
 )
 def test_autonomous_quoted_separators_are_not_chains(tmp_path: Path, cmd: str):
     """Operators inside quotes or heredoc bodies are literal data, not chains (#2080)."""
+    decision = evaluate_command(cmd, workspace_path=tmp_path, is_autonomous=True)
+    assert decision.status == SecurityStatus.ALLOW, decision.reason
+
+
+@pytest.mark.parametrize(
+    "cmd",
+    [
+        "touch x &",
+        "sleep 100 &",
+        "git status &",
+        "git status & touch y",
+    ],
+)
+def test_autonomous_background_operator_is_still_a_chain(tmp_path: Path, cmd: str):
+    """Backgrounding with `&` stays gated; the quoting fix did not relax it (#2080 review)."""
+    decision = evaluate_command(cmd, workspace_path=tmp_path, is_autonomous=True)
+
+    assert decision.status == SecurityStatus.ASK
+    assert "background" in decision.reason
+
+
+@pytest.mark.parametrize(
+    "cmd",
+    [
+        "cat <<EOF\ndon't $(touch /tmp/pwn)\nEOF",
+        "cat <<EOF\ndon't `touch /tmp/pwn`\nEOF",
+    ],
+)
+def test_autonomous_unquoted_heredoc_substitution_is_flagged(tmp_path: Path, cmd: str):
+    """An unquoted heredoc body still expands substitutions, apostrophes are literal (#2080 review)."""
+    decision = evaluate_command(cmd, workspace_path=tmp_path, is_autonomous=True)
+
+    assert decision.status == SecurityStatus.ASK
+    assert "substitution" in decision.reason
+
+
+@pytest.mark.parametrize(
+    "cmd",
+    [
+        "make check 2>&1",
+        "make check &>out.log",
+        "make check &>>out.log",
+    ],
+)
+def test_autonomous_ampersand_redirection_is_not_a_chain(tmp_path: Path, cmd: str):
+    """`&>`/`>&` redirect output; they do not start a background command (#2080 review)."""
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    decision = evaluate_command(cmd, workspace_path=workspace, is_autonomous=True)
+    assert decision.status == SecurityStatus.ALLOW, decision.reason
+
+
+@pytest.mark.parametrize(
+    "cmd",
+    [
+        "cat <<'EOF'\ndon't $(touch /tmp/pwn)\nEOF",
+        'cat <<"EOF"\ndon\'t $(touch /tmp/pwn)\nEOF',
+        "cat <<\\EOF\ndon't $(touch /tmp/pwn)\nEOF",
+    ],
+)
+def test_autonomous_quoted_heredoc_substitution_is_data(tmp_path: Path, cmd: str):
+    """A quoted heredoc delimiter disables expansion, so no substitution runs (#2080 review)."""
     decision = evaluate_command(cmd, workspace_path=tmp_path, is_autonomous=True)
     assert decision.status == SecurityStatus.ALLOW, decision.reason
 
