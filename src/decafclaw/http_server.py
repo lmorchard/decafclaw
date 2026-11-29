@@ -6,29 +6,23 @@ import html
 import json
 import logging
 import os
-import re
 from pathlib import Path
 from typing import Any, Literal, NotRequired, TypedDict, cast
 
 from fastapi import FastAPI, Request
 from fastapi.routing import APIRoute
-from pydantic import BaseModel, ConfigDict, JsonValue
+from pydantic import BaseModel, JsonValue
 from starlette.responses import FileResponse, HTMLResponse, JSONResponse, Response
 from starlette.routing import BaseRoute, Mount, WebSocketRoute
 from starlette.staticfiles import StaticFiles
 
 from .mattermost_ui import get_token_registry
-from .model_catalog import (
-    set_aux_approval_model,
-    set_default_model,
-    set_reflection_model,
-    set_verifier_model,
-)
 from .web.bookmarks import KINDS_BY_TARGET, BookmarkStore, validate_bookmark_path
 from .web.calendar_routes import calendar_router
+from .web.config_routes import config_router
 from .web.http_auth import _authenticated, _get_username_or_401
+from .web.models_routes import models_router
 from .web.notification_routes import notification_router
-from .web.openapi_helpers import _request_schema
 from .web.schedule_routes import schedule_router
 from .web.terminal_routes import terminal_router
 from .web.vault_routes import vault_router
@@ -40,25 +34,6 @@ from .web.workspace_paths import (
 from .web.workspace_routes import workspace_router
 
 log = logging.getLogger(__name__)
-
-_CONFIG_FILES = [
-    {"name": "AGENT.md", "path": "AGENT.md", "description": "Behavioral instructions", "scope": "admin"},
-    {"name": "USER.md", "path": "USER.md", "description": "User-specific context", "scope": "admin"},
-    {"name": "HEARTBEAT.md", "path": "HEARTBEAT.md", "description": "Heartbeat check sections", "scope": "admin"},
-    {"name": "COMPACTION.md", "path": "COMPACTION.md", "description": "Compaction prompt override", "scope": "admin"},
-    {
-        "name": "SHELL_APPROVAL.md",
-        "path": "SHELL_APPROVAL.md",
-        "description": "Shell auto-approval judge prompt override",
-        "scope": "admin",
-    },
-    {
-        "name": "activity_domains.jsonl",
-        "path": "activity_domains.jsonl",
-        "description": "Shell activity domain rules (JSONL)",
-        "scope": "admin",
-    },
-]
 
 
 def _validate_folder_param(folder_param: str) -> str | None:
@@ -81,32 +56,6 @@ class AttachmentResponse(BaseModel):
     filename: str
     path: str
     mime_type: str
-
-
-class ConfigFileEntry(BaseModel):
-    name: str
-    path: str
-    description: str
-    scope: Literal["admin", "workspace"]
-    modified: float | None
-    exists: bool
-
-
-class ConfigFileResponse(BaseModel):
-    content: str
-    modified: float | None
-    name: str
-    default: bool
-
-
-class ConfigSaveRequest(BaseModel):
-    content: str
-    modified: float | None = None
-
-
-class ConfigWriteResponse(BaseModel):
-    ok: Literal[True]
-    modified: float
 
 
 class BookmarkEntry(BaseModel):
@@ -1819,129 +1768,8 @@ async def handle_upload(request: Request, username: str) -> JSONResponse:
     return JSONResponse(result, status_code=201)
 
 
-# -- Config file routes -------------------------------------------------------
-
-
-def _resolve_config_path(config, path_str: str) -> tuple:
-    """Resolve a config-file relative path to (filesystem_path, scope).
-
-    Returns ``(None, None)`` when the path doesn't match a known editable
-    config file or schedules pattern.
-    """
-    for f in _CONFIG_FILES:
-        if f["path"] == path_str:
-            if path_str.startswith("workspace/"):
-                return (config.workspace_path / path_str.removeprefix("workspace/"), f["scope"])
-            return config.agent_path / path_str, f["scope"]
-    if re.match(r"^schedules/[^/]+\.md$", path_str):
-        return config.agent_path / path_str, "admin"
-    if re.match(r"^workspace/schedules/[^/]+\.md$", path_str):
-        return (config.workspace_path / path_str.removeprefix("workspace/"), "workspace")
-    return None, None
-
-
-@_authenticated
-async def config_list_files(request: Request, username: str) -> JSONResponse:
-    """List editable config files (admin + workspace scopes + schedules)."""
-    config = request.app.state.config
-    result = []
-    for f in _CONFIG_FILES:
-        if f["path"].startswith("workspace/"):
-            fpath = config.workspace_path / f["path"].removeprefix("workspace/")
-        else:
-            fpath = config.agent_path / f["path"]
-        exists = fpath.exists()
-        modified = fpath.stat().st_mtime if exists else None
-        result.append(
-            {
-                "name": f["name"],
-                "path": f["path"],
-                "description": f["description"],
-                "scope": f["scope"],
-                "modified": modified,
-                "exists": exists,
-            }
-        )
-    for scope, base, prefix in [
-        ("admin", config.agent_path, "schedules"),
-        ("workspace", config.workspace_path, "workspace/schedules"),
-    ]:
-        sched_dir = base / "schedules"
-        if sched_dir.is_dir():
-            for p in sorted(sched_dir.glob("*.md")):
-                stat = p.stat()
-                result.append(
-                    {
-                        "name": p.name,
-                        "path": f"{prefix}/{p.name}",
-                        "description": "Scheduled task",
-                        "scope": scope,
-                        "modified": stat.st_mtime,
-                        "exists": True,
-                    }
-                )
-    return JSONResponse(result)
-
-
-@_authenticated
-async def config_read_file(request: Request, username: str) -> JSONResponse:
-    """Read a config file (falls through to bundled default if missing)."""
-    config = request.app.state.config
-    path_str = request.path_params.get("path", "")
-    fpath, _scope = _resolve_config_path(config, path_str)
-    if fpath is None:
-        return JSONResponse({"error": "invalid config path"}, status_code=400)
-    is_default = False
-    if fpath.exists():
-        content = fpath.read_text(encoding="utf-8")
-        modified = fpath.stat().st_mtime
-    else:
-        # Fall through to bundled default in `prompts/` if present.
-        prompts_dir = Path(__file__).parent / "prompts"
-        bundled = prompts_dir / Path(path_str).name
-        if bundled.exists():
-            content = bundled.read_text(encoding="utf-8")
-            modified = None
-            is_default = True
-        else:
-            content = ""
-            modified = None
-            is_default = True
-    return JSONResponse(
-        {
-            "content": content,
-            "modified": modified,
-            "name": Path(path_str).name,
-            "default": is_default,
-        }
-    )
-
-
-@_authenticated
-async def config_write_file(request: Request, username: str) -> JSONResponse:
-    """Write a config file with optimistic-concurrency mtime check."""
-    config = request.app.state.config
-    path_str = request.path_params.get("path", "")
-    fpath, _scope = _resolve_config_path(config, path_str)
-    if fpath is None:
-        return JSONResponse({"error": "invalid config path"}, status_code=400)
-    body = await request.json()
-    content = body.get("content")
-    if content is None or not isinstance(content, str):
-        return JSONResponse({"error": "content (string) required"}, status_code=400)
-    modified = body.get("modified")
-    if modified is not None:
-        try:
-            modified = float(modified)
-        except (TypeError, ValueError):
-            return JSONResponse({"error": "modified must be a number"}, status_code=400)
-        if fpath.exists():
-            conflict = check_mtime_conflict(fpath.stat().st_mtime, modified)
-            if conflict is not None:
-                return conflict
-    fpath.parent.mkdir(parents=True, exist_ok=True)
-    fpath.write_text(content, encoding="utf-8")
-    return JSONResponse({"ok": True, "modified": fpath.stat().st_mtime})
+# The config-file resource's routes live in web/config_routes.py; create_app
+# aggregates them.
 
 
 # -- WebSocket adapter --------------------------------------------------------
@@ -1966,213 +1794,8 @@ async def ws_chat(websocket):
 # aggregates it. Its gateway is the same `web/websocket.py` module as ws_chat.
 
 
-class ModelListResponse(BaseModel):
-    models: list[str]
-    default: str
-
-
-@_authenticated
-async def models_list(request: Request, username: str) -> JSONResponse:
-    """GET /api/models — named model configs for UI pickers.
-
-    A standalone route rather than a field on the schedules payload: the
-    schedules page is reachable with no conversation open, and the WS
-    `available_models` push is only populated once one loads.
-
-    Returns the picker's model list: hand-authored configs plus enabled
-    models discovered from providers (#1211), and the effective global
-    default (catalog pointer → config.json default_model).
-    """
-    config = request.app.state.config
-    from .model_catalog import effective_default_model, picker_models
-
-    return JSONResponse(
-        {
-            "models": picker_models(config),
-            "default": effective_default_model(config),
-        }
-    )
-
-
-# -- Model catalog handlers (#1211) -------------------------------------------
-
-
-class CatalogModelEntry(BaseModel):
-    key: str
-    id: str
-    enabled: bool
-    chat: bool | None = None
-    tools: bool | None = None
-    context_window_size: int | None = None
-    owned_by: str = ""
-    selectable: bool = False
-
-
-class CatalogProviderEntry(BaseModel):
-    discovered_at: str = ""
-    error: str = ""
-    models: list[CatalogModelEntry]
-
-
-class ModelCatalogResponse(BaseModel):
-    """GET/POST /api/models/catalog* — discovery state + UI-managed flags."""
-
-    default_model: str
-    default_pointer: str
-    picker_models: list[str]
-    providers: dict[str, CatalogProviderEntry]
-    # Shell auto-approval judge pointer (#1213): raw sidecar pointer plus the
-    # effective model it resolves to (empty = ride on the active conversation
-    # model).
-    aux_approval_model: str = ""
-    aux_approval_pointer: str = ""
-    # Reflection-judge / verifier pointers (#1212): raw sidecar pointers plus
-    # the effective judge/verifier names they resolve to. Empty pointer = inherit.
-    reflection_model: str = ""
-    reflection_pointer: str = ""
-    verifier_model: str = ""
-    verifier_pointer: str = ""
-
-
-class ModelCatalogUpdateRequest(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
-    key: str | None = None
-    enabled: bool | None = None
-    model: str | None = None
-
-
-class CatalogProviderUpdateRequest(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
-    provider: str
-    enabled: bool
-
-
-@_authenticated
-async def models_catalog_get(request: Request, username: str) -> JSONResponse:
-    """GET /api/models/catalog — full catalog for the management UI."""
-    from .model_catalog import catalog_payload
-
-    return JSONResponse(catalog_payload(request.app.state.config))
-
-
-@_authenticated
-async def models_catalog_discover(request: Request, username: str) -> JSONResponse:
-    """POST /api/models/catalog/discover — run discovery on demand.
-
-    Explicit refresh only, user-triggered; never polled. A failing
-    gateway records its error and keeps cached entries.
-    """
-    from .model_catalog import catalog_payload, refresh_catalog
-
-    config = request.app.state.config
-    await refresh_catalog(config, event_bus=request.app.state.event_bus)
-    return JSONResponse(catalog_payload(config))
-
-
-@_authenticated
-async def models_catalog_set_enabled(request: Request, username: str) -> JSONResponse:
-    """POST /api/models/catalog/model — enable/disable a discovered model."""
-    from .model_catalog import catalog_payload, set_model_enabled
-
-    config = request.app.state.config
-    try:
-        body = await request.json()
-    except Exception as exc:
-        log.debug("models_catalog_set_enabled: invalid JSON body: %s", exc)
-        return JSONResponse({"error": "invalid JSON body"}, status_code=400)
-    if not isinstance(body, dict) or not isinstance(body.get("key"), str) or not body["key"]:
-        return JSONResponse({"error": "request body must include a model key"}, status_code=400)
-    if not isinstance(body.get("enabled"), bool):
-        return JSONResponse({"error": "request body must include a boolean 'enabled'"}, status_code=400)
-
-    catalog = await set_model_enabled(config, body["key"], body["enabled"], event_bus=request.app.state.event_bus)
-    if catalog is None:
-        return JSONResponse({"error": f"unknown catalog model: {body['key']}"}, status_code=404)
-    return JSONResponse(catalog_payload(config))
-
-
-@_authenticated
-async def models_catalog_set_provider_enabled(request: Request, username: str) -> JSONResponse:
-    """POST /api/models/catalog/provider — bulk enable/disable a provider's discovered models.
-
-    Applies to that provider's catalog entries only; hand-authored
-    `model_configs` entries are never touched and `config.json` is never
-    written.
-    """
-    from .model_catalog import catalog_payload, set_provider_models_enabled
-
-    config = request.app.state.config
-    try:
-        body = await request.json()
-    except Exception as exc:
-        log.debug("models_catalog_set_provider_enabled: invalid JSON body: %s", exc)
-        return JSONResponse({"error": "invalid JSON body"}, status_code=400)
-    if not isinstance(body, dict) or not isinstance(body.get("provider"), str) or not body["provider"]:
-        return JSONResponse({"error": "request body must include a provider name"}, status_code=400)
-    if not isinstance(body.get("enabled"), bool):
-        return JSONResponse({"error": "request body must include a boolean 'enabled'"}, status_code=400)
-
-    catalog = await set_provider_models_enabled(
-        config, body["provider"], body["enabled"], event_bus=request.app.state.event_bus
-    )
-    if catalog is None:
-        return JSONResponse({"error": f"unknown catalog provider: {body['provider']}"}, status_code=404)
-    return JSONResponse(catalog_payload(config))
-
-
-def _make_set_model_pointer_handler(action_name, setter):
-    """Build a handler for one model-pointer endpoint.
-
-    The four pointer endpoints (default, aux_approval, reflection,
-    verifier) share the JSON-parse preamble and selectability check; only
-    the action name (for logging) and the catalog setter differ. An empty
-    `model` clears the pointer — each setter's docstring documents what
-    resolution falls back to. A non-empty name must be selectable: an
-    enabled discovered model or a hand-authored config.
-    """
-
-    async def handler(request: Request, username: str) -> JSONResponse:
-        from .model_catalog import catalog_payload, picker_models
-
-        config = request.app.state.config
-        try:
-            body = await request.json()
-        except Exception as exc:
-            log.debug("models_catalog_set_%s: invalid JSON body: %s", action_name, exc)
-            return JSONResponse({"error": "invalid JSON body"}, status_code=400)
-        if not isinstance(body, dict) or not isinstance(body.get("model"), str):
-            return JSONResponse({"error": "request body must include a 'model' name"}, status_code=400)
-
-        name = body["model"]
-        if name and name not in picker_models(config):
-            return JSONResponse({"error": f"model is not selectable: {name}"}, status_code=400)
-        await setter(config, name, event_bus=request.app.state.event_bus)
-        return JSONResponse(catalog_payload(config))
-
-    handler.__name__ = f"models_catalog_set_{action_name}"
-    return handler
-
-
-# POST /api/models/catalog/default — set or clear the default-model pointer.
-# Empty clears it (config.json's default_model takes over again).
-models_catalog_set_default = _authenticated(_make_set_model_pointer_handler("default", set_default_model))
-
-# POST /api/models/catalog/aux_approval — shell auto-approval judge pointer (#1213).
-# Empty clears it (resolution falls through to the active conversation model).
-models_catalog_set_aux_approval = _authenticated(
-    _make_set_model_pointer_handler("aux_approval", set_aux_approval_model)
-)
-
-# POST /api/models/catalog/reflection — reflection-judge pointer (#1212).
-# Empty clears it (config.json's reflection.model seeds the resolution chain);
-# the judge then resolves through it on the next run — no restart.
-models_catalog_set_reflection = _authenticated(_make_set_model_pointer_handler("reflection", set_reflection_model))
-
-# POST /api/models/catalog/verifier — verifier-model pointer (#1212).
-# Empty clears it (config.json's reflection.verifier_model takes over).
-models_catalog_set_verifier = _authenticated(_make_set_model_pointer_handler("verifier", set_verifier_model))
+# The models resource's routes live in web/models_routes.py; create_app
+# aggregates them.
 
 
 async def openapi_yaml(request: Request) -> Response:
@@ -2488,159 +2111,18 @@ def create_app(config, event_bus, app_ctx=None, manager=None) -> FastAPI:
             },
         ),
         *workspace_router.routes[3:],  # read, serve, write, delete — catch-alls last
-        APIRoute("/api/config/files", config_list_files, methods=["GET"], response_model=list[ConfigFileEntry]),
-        APIRoute(
-            "/api/config/files/{path:path}",
-            config_read_file,
-            methods=["GET"],
-            response_model=ConfigFileResponse,
-            openapi_extra={
-                "parameters": [
-                    {
-                        "name": "path",
-                        "in": "path",
-                        "required": True,
-                        "schema": {"type": "string"},
-                    }
-                ]
-            },
-        ),
-        APIRoute(
-            "/api/config/files/{path:path}",
-            config_write_file,
-            methods=["PUT"],
-            response_model=ConfigWriteResponse,
-            # Schema metadata only: keep manual parsing and its existing
-            # 400 responses instead of introducing FastAPI 422s.
-            openapi_extra={
-                "parameters": [
-                    {
-                        "name": "path",
-                        "in": "path",
-                        "required": True,
-                        "schema": {"type": "string"},
-                    }
-                ],
-                "requestBody": {
-                    "required": True,
-                    "content": {
-                        "application/json": {
-                            "schema": _request_schema(ConfigSaveRequest),
-                        },
-                    },
-                },
-            },
-        ),
-        APIRoute("/api/models", models_list, methods=["GET"], response_model=ModelListResponse),
+        # The config-file resource's routes live in web/config_routes.py. Its
+        # router registers them in their historical order — registration order
+        # is part of the contract: the generated OpenAPI spec lists paths in
+        # that order.
+        *config_router.routes,
+        # The models resource's routes live in web/models_routes.py. Its router
+        # registers them in historical order, but the host route below is a
+        # separate resource that historically sat between /api/models and the
+        # catalog routes, so we splice the router's routes around it.
+        *models_router.routes[:1],  # /api/models — literal path first
         APIRoute("/api/host", host_metrics, methods=["GET"], response_model=HostMetricsResponse),
-        APIRoute(
-            "/api/models/catalog",
-            models_catalog_get,
-            methods=["GET"],
-            response_model=ModelCatalogResponse,
-        ),
-        APIRoute(
-            "/api/models/catalog/discover",
-            models_catalog_discover,
-            methods=["POST"],
-            response_model=ModelCatalogResponse,
-        ),
-        APIRoute(
-            "/api/models/catalog/model",
-            models_catalog_set_enabled,
-            methods=["POST"],
-            response_model=ModelCatalogResponse,
-            openapi_extra={
-                "requestBody": {
-                    "required": True,
-                    "content": {
-                        "application/json": {
-                            "schema": _request_schema(ModelCatalogUpdateRequest),
-                        },
-                    },
-                },
-            },
-        ),
-        APIRoute(
-            "/api/models/catalog/default",
-            models_catalog_set_default,
-            methods=["POST"],
-            response_model=ModelCatalogResponse,
-            openapi_extra={
-                "requestBody": {
-                    "required": True,
-                    "content": {
-                        "application/json": {
-                            "schema": _request_schema(ModelCatalogUpdateRequest),
-                        },
-                    },
-                },
-            },
-        ),
-        APIRoute(
-            "/api/models/catalog/aux_approval",
-            models_catalog_set_aux_approval,
-            methods=["POST"],
-            response_model=ModelCatalogResponse,
-            openapi_extra={
-                "requestBody": {
-                    "required": True,
-                    "content": {
-                        "application/json": {
-                            "schema": _request_schema(ModelCatalogUpdateRequest),
-                        },
-                    },
-                },
-            },
-        ),
-        APIRoute(
-            "/api/models/catalog/reflection",
-            models_catalog_set_reflection,
-            methods=["POST"],
-            response_model=ModelCatalogResponse,
-            openapi_extra={
-                "requestBody": {
-                    "required": True,
-                    "content": {
-                        "application/json": {
-                            "schema": _request_schema(ModelCatalogUpdateRequest),
-                        },
-                    },
-                },
-            },
-        ),
-        APIRoute(
-            "/api/models/catalog/verifier",
-            models_catalog_set_verifier,
-            methods=["POST"],
-            response_model=ModelCatalogResponse,
-            openapi_extra={
-                "requestBody": {
-                    "required": True,
-                    "content": {
-                        "application/json": {
-                            "schema": _request_schema(ModelCatalogUpdateRequest),
-                        },
-                    },
-                },
-            },
-        ),
-        APIRoute(
-            "/api/models/catalog/provider",
-            models_catalog_set_provider_enabled,
-            methods=["POST"],
-            response_model=ModelCatalogResponse,
-            openapi_extra={
-                "requestBody": {
-                    "required": True,
-                    "content": {
-                        "application/json": {
-                            "schema": _request_schema(CatalogProviderUpdateRequest),
-                        },
-                    },
-                },
-            },
-        ),
+        *models_router.routes[1:],  # /api/models/catalog* — the catalog resource
         *calendar_router.routes,
         # The schedules resource's routes live in web/schedule_routes.py. Its
         # router registers them in their historical order — registration order
