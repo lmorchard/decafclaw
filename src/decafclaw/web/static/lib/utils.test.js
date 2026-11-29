@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { encodePagePath, formatTime, formatRelativeTime, responseError, copyToClipboard, setupResizeHandle } from './utils.js';
+import { encodePagePath, formatTime, formatRelativeTime, formatDuration, responseError, copyToClipboard, setupResizeHandle } from './utils.js';
 
 describe('utils', () => {
     describe('encodePagePath', () => {
@@ -46,6 +46,31 @@ describe('utils', () => {
         it('returns empty string for missing ts', () => {
             expect(formatTime('')).toBe('');
             expect(formatTime(null)).toBe('');
+        });
+    });
+
+    // #2033 — the subagent panel's "duration active" column.
+    describe('formatDuration', () => {
+        it('formats sub-minute durations in seconds', () => {
+            expect(formatDuration(0)).toBe('0s');
+            expect(formatDuration(59_000)).toBe('59s');
+        });
+
+        it('formats minutes and hours compactly', () => {
+            expect(formatDuration(60_000)).toBe('1m');
+            expect(formatDuration(125_000)).toBe('2m');
+            expect(formatDuration(3_600_000)).toBe('1h');
+            expect(formatDuration(3_900_000)).toBe('1h 5m');
+        });
+
+        it('formats multi-day durations in days and hours', () => {
+            expect(formatDuration(90_000_000)).toBe('1d 1h');
+        });
+
+        it('returns empty string for unusable input', () => {
+            expect(formatDuration(NaN)).toBe('');
+            expect(formatDuration(-1)).toBe('');
+            expect(formatDuration(undefined)).toBe('');
         });
     });
 

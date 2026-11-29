@@ -1,0 +1,147 @@
+/* Subagent panel (#2033) — light DOM styles, scoped to the body-level
+   `.subagent-panel-mount` portal (see subagent-panel.js). A cousin to
+   context-inspector.css: same floating-card frame so the two read as
+   siblings. */
+
+.subagent-panel-mount .subagent-panel {
+  position: fixed;
+  z-index: 1000;
+  bottom: 7.25rem;
+  right: 1.5rem;
+  width: min(520px, calc(100vw - 3rem));
+  max-height: 460px;
+  display: flex;
+  flex-direction: column;
+  background: var(--pico-card-background-color, #fff);
+  border: 1px solid var(--pico-muted-border-color, #ddd);
+  border-radius: 8px;
+  box-shadow: 0 8px 32px rgba(0, 0, 0, 0.22);
+  padding: 0;
+  font-size: 0.8rem;
+  color: var(--pico-color, #333);
+  box-sizing: border-box;
+  overflow: hidden;
+}
+
+.subagent-panel-mount .subagent-panel-header {
+  justify-content: space-between;
+  margin: 0;
+  flex-shrink: 0;
+}
+
+.subagent-panel-mount .subagent-panel-header h3 {
+  margin: 0;
+  font-size: 0.95rem;
+  white-space: nowrap;
+}
+
+.subagent-panel-mount .subagent-table {
+  width: 100%;
+  border-collapse: collapse;
+  margin: 0;
+  display: block;
+  overflow-y: auto;
+  min-height: 0;
+}
+
+.subagent-panel-mount .subagent-table thead,
+.subagent-panel-mount .subagent-table tbody {
+  display: table;
+  width: 100%;
+  table-layout: fixed;
+}
+
+.subagent-panel-mount .subagent-table th,
+.subagent-panel-mount .subagent-table td {
+  padding: 0.45rem 0.75rem;
+  text-align: left;
+  vertical-align: top;
+  border-bottom: 1px solid var(--pico-muted-border-color, #eee);
+  font-size: 0.78rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.subagent-panel-mount .subagent-table th {
+  font-weight: 600;
+  color: var(--pico-muted-color);
+  text-transform: uppercase;
+  font-size: 0.65rem;
+  letter-spacing: 0.02em;
+  white-space: nowrap;
+}
+
+.subagent-panel-mount .subagent-row {
+  cursor: pointer;
+}
+
+.subagent-panel-mount .subagent-row:hover,
+.subagent-panel-mount .subagent-row:focus-within {
+  background: var(--pico-code-background-color, rgba(127, 127, 127, 0.12));
+}
+
+.subagent-panel-mount .subagent-status {
+  white-space: nowrap;
+  font-weight: 600;
+}
+
+.subagent-panel-mount .subagent-status.status-busy {
+  color: var(--pico-color-green-500, #27ae60);
+}
+
+.subagent-panel-mount .subagent-status.status-waiting {
+  color: var(--pico-color-orange-500, #f59e0b);
+}
+
+.subagent-panel-mount .subagent-status.status-finished {
+  color: var(--pico-muted-color);
+}
+
+.subagent-panel-mount button.subagent-title {
+  display: inline;
+  background: none;
+  border: none;
+  padding: 0;
+  margin: 0;
+  font: inherit;
+  color: var(--pico-primary);
+  text-align: left;
+  cursor: pointer;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 100%;
+}
+
+.subagent-panel-mount button.subagent-title:hover {
+  text-decoration: underline;
+}
+
+.subagent-panel-mount .subagent-spawned,
+.subagent-panel-mount .subagent-duration {
+  color: var(--pico-muted-color);
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.subagent-panel-mount .subagent-empty {
+  padding: 1rem 0.75rem;
+  margin: 0;
+  color: var(--pico-muted-color);
+}
+
+@media (max-width: 700px) {
+  .subagent-panel-mount .subagent-panel {
+    left: 0.75rem;
+    right: 0.75rem;
+    bottom: 0.75rem;
+    width: auto;
+    max-height: 70vh;
+  }
+
+  .subagent-panel-mount .subagent-table th,
+  .subagent-panel-mount .subagent-table td {
+    padding: 0.4rem 0.5rem;
+    font-size: 0.72rem;
+  }
+}

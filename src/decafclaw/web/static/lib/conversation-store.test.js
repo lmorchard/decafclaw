@@ -548,6 +548,9 @@ describe('conversation activity status tracking', () => {
     expect(store.getConversationStatus('c2')).toBe('waiting');
     expect(store.getConversationStatus('c3')).toBe('idle');
     expect(store.getConversationStatus('unknown')).toBe('idle');
+    // Callers holding a listing row pass its status as the fallback, so a
+    // listing-only busy/waiting is not masked by the 'idle' default.
+    expect(store.getConversationStatus('unknown', 'waiting')).toBe('waiting');
     vi.unstubAllGlobals();
   });
 
@@ -1213,6 +1216,43 @@ describe('session hierarchy wiring (#1115)', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  // #2033 — the subagent panel and chat-controls indicator read the session's
+  // delegated children from the store, not a second endpoint.
+  it('exposes a session\'s subagents for the root and for a child id', async () => {
+    ws.fireOpen();
+    await flush();
+    const children = store.getSubagents('web-alice-r1');
+    expect(children.map((c) => c.conv_id)).toEqual(['web-alice-r1--child-abcdef12']);
+    // Opening the panel while viewing a child still describes its session.
+    expect(store.getSubagents('web-alice-r1--child-abcdef12').map((c) => c.conv_id)).toEqual([
+      'web-alice-r1--child-abcdef12',
+    ]);
+    // Conversations outside the hierarchy expose nothing.
+    expect(store.getSubagents('web-alice-other')).toEqual([]);
+    expect(store.getSubagents('')).toEqual([]);
+  });
+
+  it('keeps the active session\'s subagents when the sidebar lists another folder', async () => {
+    ws.fireOpen();
+    await flush();
+    expect(store.getSubagents('web-alice-r1')).toHaveLength(1);
+
+    // Folder-scoped: the next listing replaces #sessions with another folder's
+    // sessions, so the active session is no longer in the hierarchy. The
+    // remembered children keep the indicator from vanishing (#2033 review).
+    fetchMock.mockImplementation(async () => new Response(JSON.stringify({ sessions: [] }), {
+      headers: { 'Content-Type': 'application/json' },
+    }));
+    await store.listSessions('projects');
+    expect(store.sessions).toEqual([]);
+
+    expect(store.getSubagents('web-alice-r1').map((c) => c.conv_id))
+      .toEqual(['web-alice-r1--child-abcdef12']);
+    expect(store.getSubagents('web-alice-r1--child-abcdef12')).toHaveLength(1);
+    // A session the store never resolved still exposes nothing.
+    expect(store.getSubagents('web-alice-other')).toEqual([]);
   });
 });
 

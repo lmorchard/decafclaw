@@ -91,6 +91,7 @@ export class ChatInput extends LitElement {
     _draft: { type: String, state: true },
     _conversationMenuOpen: { type: Boolean, state: true },
     _showContextProvenance: { type: Boolean, state: true },
+    _subagentCount: { type: Number, state: true },
   };
 
   createRenderRoot() { return this; }
@@ -109,6 +110,12 @@ export class ChatInput extends LitElement {
         this.store.addEventListener('change', this.#onStoreChange);
         this.#syncFromStore();
       }
+    }
+    if (changedProperties.has('convId') && this.store) {
+      // `app.js` sets `convId` inside its own store-change listener, whose
+      // order relative to ours is not guaranteed; recompute here so the menu's
+      // "Subagents (n)" label never describes the previous conversation.
+      this._subagentCount = (this.store.getSubagents?.(this.convId) || []).length;
     }
   }
 
@@ -145,6 +152,11 @@ export class ChatInput extends LitElement {
     this._modelGroups = this.store.modelGroups || [];
     this._defaultModel = this.store.defaultModel || '';
     this._isBusy = Boolean(this.store.isBusy);
+    // The subagent panel is summoned from the strip's indicator on desktop;
+    // the strip is hidden on mobile, so the conversation menu carries the
+    // same entry (#2033). It stays out of the menu when the session has no
+    // delegated children.
+    this._subagentCount = (this.store.getSubagents?.(this.convId) || []).length;
   }
 
   /** Escape keeps the menu shut for the token it dismissed. */
@@ -182,6 +194,7 @@ export class ChatInput extends LitElement {
     this._fetchTimeout = null;
     this._conversationMenuOpen = false;
     this._showContextProvenance = loadShowContextProvenance();
+    this._subagentCount = 0;
     this._onContextProvenancePreference = (e) => {
       this._showContextProvenance = Boolean(e.detail?.enabled);
     };
@@ -384,6 +397,16 @@ export class ChatInput extends LitElement {
   #handleMenuContext() {
     this._conversationMenuOpen = false;
     this.dispatchEvent(new CustomEvent('toggle-context-inspector', {
+      detail: { convId: this.convId },
+      bubbles: true,
+      composed: true,
+    }));
+  }
+
+  /** Subagents item: summon the subagent panel (#2033). */
+  #handleMenuSubagents() {
+    this._conversationMenuOpen = false;
+    this.dispatchEvent(new CustomEvent('toggle-subagent-panel', {
       detail: { convId: this.convId },
       bubbles: true,
       composed: true,
@@ -812,6 +835,12 @@ export class ChatInput extends LitElement {
               <span class="conversation-menu-icon" aria-hidden="true">&#x1F50D;</span>
               <span class="conversation-menu-label">Context</span>
             </button>
+            ${this._subagentCount > 0 ? html`
+              <button type="button" class="conversation-menu-item" @click=${this.#handleMenuSubagents}>
+                <span class="conversation-menu-icon" aria-hidden="true">&#x1F465;</span>
+                <span class="conversation-menu-label">Subagents (${this._subagentCount})</span>
+              </button>
+            ` : nothing}
             <button type="button" class="conversation-menu-item" @click=${this.#handleMenuCanvas}>
               <span class="conversation-menu-icon" aria-hidden="true">&#x1F4C4;</span>
               <span class="conversation-menu-label">Canvas</span>

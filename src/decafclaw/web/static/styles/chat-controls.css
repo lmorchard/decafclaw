@@ -48,6 +48,59 @@ chat-controls .control select:disabled {
   cursor: not-allowed;
 }
 
+/* Subagent indicator (#2033) — the context meter's sibling. Compact counts
+   only; the detail panel is summoned by clicking it. Hidden entirely when the
+   session has no children, so ordinary sessions gain no chrome. */
+chat-controls .subagent-indicator {
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45rem;
+  min-width: 0;
+  flex-shrink: 0;
+  padding: 0.2rem 0.5rem;
+  border-radius: 4px;
+  border: 1px solid var(--pico-muted-border-color);
+  background: var(--pico-card-background-color);
+  transition: background 0.15s ease, border-color 0.15s ease;
+}
+
+chat-controls .subagent-indicator:hover {
+  background: var(--pico-code-background-color, rgba(127, 127, 127, 0.12));
+  border-color: var(--pico-color);
+}
+
+chat-controls .subagent-indicator .subagent-total {
+  font-size: 0.75rem;
+  font-weight: 600;
+  color: var(--pico-color);
+  font-variant-numeric: tabular-nums;
+  line-height: 1;
+}
+
+chat-controls .subagent-indicator .subagent-breakdown {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+  font-size: 0.7rem;
+  font-variant-numeric: tabular-nums;
+  line-height: 1;
+  white-space: nowrap;
+}
+
+chat-controls .subagent-indicator .subagent-count.active {
+  color: var(--pico-color-green-500, #27ae60);
+}
+
+chat-controls .subagent-indicator .subagent-count.idle {
+  color: var(--pico-muted-color);
+}
+
+chat-controls .subagent-indicator .subagent-count.done {
+  color: var(--pico-muted-color);
+  opacity: 0.8;
+}
+
 /* Context usage button / badge */
 chat-controls .context-control {
   cursor: pointer;

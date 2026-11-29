@@ -2179,22 +2179,30 @@ class ConversationManager:
         """
         state = self._get_or_create(conv_id)
 
-        # Persist to archive (outside the lock — sync I/O). Archive at
-        # enqueue time so crash recovery sees every requested
-        # confirmation, not only the currently-active one.
+        # Imported at call time (rather than relying on the module-level
+        # binding) so this method's own archive writes — the queue-branch and
+        # post-wait timeout paths below — resolve through ``decafclaw.archive``.
+        # The install path archives via the shared slot helper instead (#1349).
         from .archive import append_message
-
-        append_message(self.config, conv_id, request.to_archive_message())
 
         # Install as the active confirmation, or queue behind it.
         async with state.lock:
             if state.pending_confirmation is None:
-                state.pending_confirmation = request
-                state.confirmation_event = asyncio.Event()
-                state.confirmation_response = None
-                event = state.confirmation_event
+                # Archive-before-claim ordering is owned by the shared slot
+                # helper (#1349): it appends the request to the archive
+                # BEFORE installing it into the pending/event/response triple,
+                # so a concurrent waiter or claimer can never observe an
+                # install that isn't durable yet.
+                resolution = self._resolve_slot(state, conv_id, install=request)
+                event = resolution.waiter_event
                 queued: _QueuedConfirmation | None = None
             else:
+                # Archive at enqueue time so crash recovery sees every requested
+                # confirmation, not only the currently-active one. A queued
+                # request never becomes active on its own (it waits for the
+                # active slot to free), so it must be persisted here rather than
+                # at promotion — the helper only archives when it installs.
+                append_message(self.config, conv_id, request.to_archive_message())
                 queued = _QueuedConfirmation(request=request)
                 state.confirmation_queue.append(queued)
                 event = None  # filled in after promotion
@@ -2355,10 +2363,10 @@ class ConversationManager:
         so there is no live waiter. We persist + install the request as the
         active confirmation but deliberately leave ``confirmation_event``
         None, so ``respond_to_confirmation`` routes resolution through the
-        recovery dispatch path (registered handler), not a waiter wake.
+        recovery dispatch path (registered handler), not a waiter wake. The
+        archive-before-claim ordering and the no-waiter install are delegated
+        to ``_resolve_slot`` (#1349) with ``wait=False``.
         """
-        from .archive import append_message
-
         state = self._get_or_create(conv_id)
         async with state.lock:
             if state.pending_confirmation is not None:
@@ -2369,22 +2377,22 @@ class ConversationManager:
                 # promotion install a live event and route resolution to the
                 # waiter-wake branch (nobody listening), silently stalling the
                 # workflow. A loud error is diagnosable; a silent stall is not.
+                # Raising BEFORE the archive write below means the rejected
+                # request leaves no orphan confirmation_request row for
+                # startup_scan to recover as a ghost pending confirmation with
+                # no backing workflow (Copilot review on PR #573).
                 raise RuntimeError(
                     f"post_confirmation: conversation {conv_id[:8]} already has "
                     f"a pending confirmation; workflow-turn serialization "
                     f"invariant violated"
                 )
-            # Archive under the lock so the durable record is installed
-            # atomically with the in-memory state — never one without the
-            # other. Without this, the busy-raise branch above would leave
-            # an orphan confirmation_request row that startup_scan would
-            # later recover as a ghost pending confirmation with no backing
-            # workflow (Copilot review on PR #573, mirroring the prior fix
-            # to respond_to_confirmation from review on PR #484).
-            append_message(self.config, conv_id, request.to_archive_message())
-            state.pending_confirmation = request
-            state.confirmation_event = None  # no waiter — recovery path
-            state.confirmation_response = None
+            # Archive-before-claim ordering is owned by the shared slot helper
+            # (#1349): it appends the request to the archive BEFORE installing
+            # it into the pending/event/response triple, so the durable record
+            # and in-memory state are never one without the other. With
+            # ``wait=False`` it leaves ``confirmation_event`` None, routing
+            # resolution through the recovery dispatch path (no live waiter).
+            self._resolve_slot(state, conv_id, install=request, wait=False)
         await self.emit(conv_id, _confirmation_request_payload(request))
         await self._publish_status(conv_id, "waiting")
 

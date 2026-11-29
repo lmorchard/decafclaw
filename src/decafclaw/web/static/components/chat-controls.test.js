@@ -14,9 +14,23 @@ function makeStore(overrides = {}) {
     ],
     defaultModel: 'vertex-gemini-flash-3.8',
     isBusy: false,
+    // No delegated children by default: sessions without subagents must gain
+    // no chrome (#2033). Tests override these to seed a hierarchy.
+    getSubagents: () => [],
+    getConversationStatus: () => 'idle',
     setModel: vi.fn(),
     ...overrides,
   });
+}
+
+/** Children of `c1` with the given live statuses. */
+function subagentsWithStatuses(statuses) {
+  return Object.keys(statuses).map((convId) => ({
+    conv_id: convId,
+    title: convId,
+    kind: 'subagent',
+    status: statuses[convId],
+  }));
 }
 
 describe('chat-controls', () => {
@@ -172,6 +186,104 @@ describe('chat-controls', () => {
      expect(handler.mock.calls[0][0].detail).toEqual({ convId: 'c1' });
      document.removeEventListener('toggle-context-inspector', handler);
    });
+
+  // #2033 — the subagent indicator is the context meter's sibling: a compact
+  // count beside it, hidden entirely when the session has no children.
+  it('shows no subagent indicator when the session has no subagents', async () => {
+    const { el } = await mount();
+    expect(el.querySelector('.subagent-indicator')).toBeNull();
+  });
+
+  it('renders the total and active/idle/done breakdown of a session\'s subagents', async () => {
+    const statuses = {
+      'c1--child-aaaa': 'busy',
+      'c1--child-bbbb': 'idle',
+      'c1--child-cccc': 'finished',
+    };
+    const { el } = await mount({
+      getSubagents: () => subagentsWithStatuses(statuses),
+      getConversationStatus: (convId) => statuses[convId] || 'idle',
+    });
+
+    const indicator = /** @type {HTMLElement} */ (el.querySelector('.subagent-indicator'));
+    expect(indicator).toBeTruthy();
+    expect(indicator.dataset.total).toBe('3');
+    expect(indicator.dataset.active).toBe('1');
+    expect(indicator.dataset.idle).toBe('1');
+    expect(indicator.dataset.done).toBe('1');
+    // `3 · 1▲ 1○ 1✓` — the exact glyphs are the builder's call.
+    expect(indicator.textContent).toContain('3');
+    expect(indicator.textContent).toContain('1\u25B2');
+    expect(indicator.textContent).toContain('1\u25CB');
+    expect(indicator.textContent).toContain('1\u2713');
+  });
+
+  it('falls back to the listing status when the live map has no entry', async () => {
+    // The store's getter takes the listing status as its fallback, so a
+    // listing-only 'waiting' counts as active instead of being masked by the
+    // getter's 'idle' default.
+    const { el } = await mount({
+      getSubagents: () => subagentsWithStatuses({ 'c1--child-aaaa': 'waiting' }),
+      getConversationStatus: (_convId, fallback) => fallback,
+    });
+    const indicator = /** @type {HTMLElement} */ (el.querySelector('.subagent-indicator'));
+    expect(indicator.dataset.active).toBe('1');
+    expect(indicator.dataset.idle).toBe('0');
+  });
+
+  it('counts a waiting subagent as active', async () => {
+    const { el } = await mount({
+      getSubagents: () => subagentsWithStatuses({ 'c1--child-aaaa': 'waiting' }),
+      getConversationStatus: () => 'waiting',
+    });
+    const indicator = /** @type {HTMLElement} */ (el.querySelector('.subagent-indicator'));
+    expect(indicator.dataset.active).toBe('1');
+    expect(indicator.dataset.idle).toBe('0');
+  });
+
+  it('prefers the live conversation status over the listing status', async () => {
+    // The session listing reports manager status (idle for a finished child);
+    // the store's live map preserves 'finished' from the turn-complete push.
+    const { el } = await mount({
+      getSubagents: () => subagentsWithStatuses({ 'c1--child-aaaa': 'idle' }),
+      getConversationStatus: () => 'finished',
+    });
+    const indicator = /** @type {HTMLElement} */ (el.querySelector('.subagent-indicator'));
+    expect(indicator.dataset.done).toBe('1');
+    expect(indicator.dataset.idle).toBe('0');
+  });
+
+  it('dispatches toggle-subagent-panel with the current convId when clicked', async () => {
+    const { el } = await mount({
+      getSubagents: () => subagentsWithStatuses({ 'c1--child-aaaa': 'busy' }),
+      getConversationStatus: () => 'busy',
+    });
+    const handler = vi.fn();
+    document.addEventListener('toggle-subagent-panel', handler);
+
+    /** @type {HTMLElement} */ (el.querySelector('.subagent-indicator')).click();
+
+    expect(handler).toHaveBeenCalledTimes(1);
+    expect(handler.mock.calls[0][0].detail).toEqual({ convId: 'c1' });
+    document.removeEventListener('toggle-subagent-panel', handler);
+  });
+
+  it('re-renders the indicator when the store reports new subagent statuses', async () => {
+    const statuses = { 'c1--child-aaaa': 'busy' };
+    const { el, store } = await mount({
+      getSubagents: () => subagentsWithStatuses(statuses),
+      getConversationStatus: (convId) => statuses[convId] || 'idle',
+    });
+    expect(/** @type {HTMLElement} */ (el.querySelector('.subagent-indicator')).dataset.active).toBe('1');
+
+    statuses['c1--child-aaaa'] = 'finished';
+    store.dispatchEvent(new Event('change'));
+    await el.updateComplete;
+
+    const indicator = /** @type {HTMLElement} */ (el.querySelector('.subagent-indicator'));
+    expect(indicator.dataset.active).toBe('0');
+    expect(indicator.dataset.done).toBe('1');
+  });
 
   // Issue #1192: the copy-conversation-menu moves out of the chat-control
   // strip and into the context inspector raw pane. The strip must not mount it.

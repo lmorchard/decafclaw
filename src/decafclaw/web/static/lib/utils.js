@@ -39,6 +39,24 @@ export function formatRelativeTime(ts) {
 }
 
 /**
+ * Format a duration in milliseconds as a compact label: "12s", "3m",
+ * "2h 5m", "1d 1h".
+ * @param {number} ms
+ * @returns {string}
+ */
+export function formatDuration(ms) {
+  if (!Number.isFinite(ms) || ms < 0) return '';
+  const totalSeconds = Math.floor(ms / 1000);
+  if (totalSeconds < 60) return `${totalSeconds}s`;
+  const totalMinutes = Math.floor(totalSeconds / 60);
+  if (totalMinutes < 60) return `${totalMinutes}m`;
+  const hours = Math.floor(totalMinutes / 60);
+  if (hours < 24) return totalMinutes % 60 ? `${hours}h ${totalMinutes % 60}m` : `${hours}h`;
+  const days = Math.floor(hours / 24);
+  return hours % 24 ? `${days}d ${hours % 24}h` : `${days}d`;
+}
+
+/**
  * Extract a server-provided error without trusting arbitrary response JSON.
  * @param {unknown} body
  * @returns {string}

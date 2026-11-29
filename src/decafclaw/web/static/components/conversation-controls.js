@@ -1,15 +1,18 @@
 import { LitElement, html } from 'lit';
 import './context-inspector.js';
+import './subagent-panel.js';
 
 /**
- * The sidebar's context inspector (#1407).
+ * The sidebar's context inspector (#1407) and subagent panel (#2033).
  *
  * The model picker and the context usage meter live in the composer's
  * `chat-controls` strip. The sidebar carried a copy of both behind a
  * `_hasControlsStrip` guard that was always true, so neither ever rendered;
  * extracting that dead markup would have kept it dead. What the sidebar does
  * still own is the context inspector, summoned by `chat-controls`' meter and
- * the composer's conversation menu through `toggle-context-inspector`.
+ * the composer's conversation menu through `toggle-context-inspector`, and
+ * its sibling the subagent panel, summoned by `chat-controls`' subagent
+ * indicator and the conversation menu through `toggle-subagent-panel`.
  *
  * The parent {@link ConversationSidebar} forwards the shared store; this
  * component reads straight from it on change events rather than mirroring
@@ -20,6 +23,7 @@ export class ConversationControls extends LitElement {
     store: { type: Object, attribute: false },
     _contextInspectorOpen: { type: Boolean, state: true },
     _contextVersion: { type: Number, state: true },
+    _subagentPanelOpen: { type: Boolean, state: true },
   };
 
   createRenderRoot() { return this; }
@@ -38,6 +42,7 @@ export class ConversationControls extends LitElement {
     this.store = null;
     this._contextInspectorOpen = false;
     this._contextVersion = 0;
+    this._subagentPanelOpen = false;
   }
 
   connectedCallback() {
@@ -49,15 +54,22 @@ export class ConversationControls extends LitElement {
       this._contextInspectorOpen = !this._contextInspectorOpen;
     };
     document.addEventListener('toggle-context-inspector', this._onToggleInspector);
+    // chat-controls' subagent indicator and the composer's conversation menu
+    // summon the subagent panel the same way (#2033).
+    this._onToggleSubagentPanel = () => {
+      this._subagentPanelOpen = !this._subagentPanelOpen;
+    };
+    document.addEventListener('toggle-subagent-panel', this._onToggleSubagentPanel);
     // The store is the single source of truth: render() reads its getters
     // directly, so this handler only runs the per-change side effects and
     // asks Lit to re-render (#1408).
     this._onStoreChange = () => {
       const newId = this.store?.currentConvId;
       if (newId !== this.#lastConvId) {
-        // Switching conversations closes the inspector: its diagnostics belong
-        // to the previous conversation.
+        // Switching conversations closes the inspector and the subagent
+        // panel: their contents belong to the previous conversation.
         this._contextInspectorOpen = false;
+        this._subagentPanelOpen = false;
       }
       this.#lastConvId = newId;
       // Bump the inspector's version only when the usage actually changed,
@@ -74,6 +86,7 @@ export class ConversationControls extends LitElement {
   disconnectedCallback() {
     super.disconnectedCallback();
     document.removeEventListener('toggle-context-inspector', this._onToggleInspector);
+    document.removeEventListener('toggle-subagent-panel', this._onToggleSubagentPanel);
     this.store?.removeEventListener('change', this._onStoreChange);
   }
 
@@ -97,14 +110,48 @@ export class ConversationControls extends LitElement {
     return this.store?.currentConvId || '';
   }
 
+  /** @param {CustomEvent} e */
+  #handleOpenSubagent(e) {
+    const convId = e.detail?.convId;
+    if (!convId) return;
+    this.store?.selectConversation(convId);
+    this._subagentPanelOpen = false;
+  }
+
+  /**
+   * The active session's delegated children with their live status, so the
+   * panel's status and duration columns agree with the strip's indicator:
+   * `GET /api/sessions` carries the manager status, but the store's live map
+   * preserves 'finished' after a child's turn ends (#2033). The listing's
+   * `status` is the fallback for an id the live map has never seen.
+   * @returns {import('../lib/api-client/index.js').SessionConversationItem[]}
+   */
+  get #subagents() {
+    const convId = this.#activeId;
+    const listed = this.store?.getSubagents?.(convId) || [];
+    return listed.map((sub) => ({
+      ...sub,
+      status: this.store?.getConversationStatus?.(sub.conv_id, /** @type {any} */ (sub.status))
+        ?? sub.status ?? 'idle',
+    }));
+  }
+
   render() {
+    const convId = this.#activeId;
     return html`
       <context-inspector
-        .convId=${this.#activeId}
+        .convId=${convId}
         .open=${this._contextInspectorOpen}
         .contextVersion=${this._contextVersion}
         @close=${() => { this._contextInspectorOpen = false; }}
       ></context-inspector>
+      <subagent-panel
+        .convId=${convId}
+        .open=${this._subagentPanelOpen}
+        .subagents=${this.#subagents}
+        @open-subagent=${this.#handleOpenSubagent}
+        @close=${() => { this._subagentPanelOpen = false; }}
+      ></subagent-panel>
     `;
   }
 }

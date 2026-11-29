@@ -275,13 +275,14 @@ Each session renders as a single parent row (#2013). The grouped data still
 carries the children, but the sidebar no longer lists them: subagent rows,
 their status badges and cancel control, and the session chevron all left the
 list. #2033 replaces them with a compact indicator in the conversation
-control bar that opens a panel of subagents with status, spawn time, and
-duration. Until that lands the sidebar has no subagent listing; selecting a
-child conversation still works through the existing URL and conversation
-routing, and the child transcript stays **read-only** — only the parent
-conversation can be prompted (the client gates child-shaped conv ids
-immediately; the server also refuses sends to child conversations). Live
-child status comes from the pre-existing `conversation_status` WebSocket
+control bar that opens a panel of subagents with status, spawn time,
+duration, and the child's title as its activity summary — see
+[Subagent panel](#subagent-panel). Selecting a
+child conversation still works by clicking a panel row, through the existing
+URL and conversation routing, and the child transcript stays **read-only** —
+only the parent conversation can be prompted (the client gates child-shaped
+conv ids immediately; the server also refuses sends to child conversations).
+Live child status comes from the pre-existing `conversation_status` WebSocket
 events — children run through the conversation manager like any
 conversation, so turn start/end and waiting-on-confirmation transitions
 broadcast to the session owner's socket. A session's own `status` reflects
@@ -513,6 +514,46 @@ sidebar's containing block instead of being clipped by it.
 
 See [Context Composer](context-composer.md#context-inspection) for details.
 
+### Subagent panel
+
+The context meter's sibling (#2033). When the active session has delegated
+children, a compact indicator sits beside the context meter in the
+`chat-controls` strip: the total count plus an active / idle / done
+breakdown (`3 · 1▲ 1○ 1✓`), tooltip and `aria-label` spelled out. Sessions
+with no subagents gain no chrome — the indicator is absent, not empty.
+
+Clicking the indicator (or the **Subagents (n)** item in the mobile
+conversation-actions menu, since the strip is hidden at mobile width)
+dispatches `toggle-subagent-panel`. The sidebar-owned `conversation-controls`
+listens, mirroring how it owns `context-inspector`, and renders
+`<subagent-panel>`: one row per child with status, the child's title as the
+one-line activity summary, spawn time, and duration. Spawn time is clock
+time for a child that started today, prefixed with its short date once the
+span crosses midnight. Duration is wall time since spawn while the child
+runs, and the spawn-to-last-archive-write span once it stops. Clicking a row
+switches the conversation view to that subagent and closes the panel. The
+panel closes on conversation change, the same discipline as the inspector:
+a panel describing conversation A must not linger over conversation B.
+
+Data is the existing `GET /api/sessions` payload — the same session hierarchy
+the sidebar renders, with each child's `kind` and `status`. There is no
+second endpoint, and no LLM call derives the activity line: the child title
+is the cheapest honest label, so a row goes stale only as fast as the
+listing does. The panel portals to a body-level `subagent-panel-mount` div
+for the same reason the inspector does; the portal render passes
+`{ host: this }` so a row click's handler runs with this element as `this`
+and its `open-subagent` event reaches the owner's listener.
+
+Two limits follow from the payload. **`done` is live-only:** the server's
+session listing reports `idle | busy | waiting`, and `finished` exists only
+in the store's map from a `conversation_status` push. After a page reload,
+or once a finished child is opened, a completed child counts as idle and
+its row reads "Idle" rather than "Done"; the distinction is lost by design,
+not by a missing style. **Listings are folder-scoped:** the store remembers
+the last resolved session's children the way it remembers the active
+conversation's title (#1503), so browsing another folder keeps the
+indicator instead of claiming "No subagents".
+
 ### Copy conversation
 
 The conversation copy buttons live inside the context inspector raw pane, not
@@ -682,10 +723,11 @@ Lit web components in `src/decafclaw/web/static/`:
 | `chat-view` | `components/chat-view.js` | Main chat area with message list |
 | `chat-input` | `components/chat-input.js` | Message input with file upload progress and command autocomplete |
 | `chat-message` | `components/chat-message.js` | Individual message rendering |
-| `chat-controls` | `components/chat-controls.js` | Conversation control strip: model/context controls plus the conversation action cluster (issue #1190); on mobile (≤639px) the strip is replaced by the conversation-actions menu (issue #1192) |
+| `chat-controls` | `components/chat-controls.js` | Conversation control strip: model/context controls plus the conversation action cluster (issue #1190) and the subagent indicator (#2033); on mobile (≤639px) the strip is replaced by the conversation-actions menu (issue #1192) |
 | `conversation-sidebar` | `components/conversation-sidebar.js` | Sidebar shell: section selector, per-section panels (vault, files, schedules, calendar, tags), config footer; delegates the list to `conversation-list` and the controls to `conversation-controls` |
 | `conversation-list` | `components/conversation-list.js` | Conversation hierarchy: folders, one parent row per session group, status badges, search, create actions (#1406) |
-| `conversation-controls` | `components/conversation-controls.js` | Context inspector owned by the sidebar; `chat-controls`' meter summons it via `toggle-context-inspector` (#1407) |
+| `conversation-controls` | `components/conversation-controls.js` | Context inspector and subagent panel owned by the sidebar; `chat-controls`' meter summons the inspector via `toggle-context-inspector` (#1407), its indicator summons the panel via `toggle-subagent-panel` (#2033) |
+| `subagent-panel` | `components/subagent-panel.js` | Subagent detail popover: status, title, spawn time, duration; a row click opens that child (#2033) |
 | `wiki-editor` | `components/wiki-editor.js` | WYSIWYG markdown page editor (see [host contract](#the-wiki-editor-host-contract)) |
 | `wiki-page` | `components/wiki-page.js` | Page viewer/renderer |
 | `wiki-metadata` | `components/wiki-metadata.js` | Frontmatter panel content: view-mode summary + tags, edit-mode typed controls and raw YAML editor. The disclosure toggle is owned by `wiki-page` and rendered in the toolbar. |
