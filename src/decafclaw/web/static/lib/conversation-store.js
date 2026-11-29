@@ -12,6 +12,7 @@ import { apiCall, apiErrorMessage } from './api.js';
 /** @typedef {import('./api-client/index.js').SystemConversationListingItem} SystemConversationMeta */
 /** @typedef {import('./api-client/index.js').ConversationListingResponse['folders'][number]} FolderEntry */
 /** @typedef {import('./api-client/index.js').SessionEntry} SessionEntry */
+/** @typedef {import('./api-client/index.js').SessionConversationItem} SessionConversationItem */
 
 /**
  * @typedef {object} ChatMessage
@@ -340,6 +341,24 @@ export class ConversationStore extends EventTarget {
     const resolved = this.getConversationTitle(this.#currentConvId);
     if (resolved) this.#currentConvTitle = resolved;
     return this.#currentConvTitle;
+  }
+
+  /**
+   * Delegated subagent conversations belonging to the session that contains
+   * `convId` — the session root or any of its children. Reads the same
+   * `GET /api/sessions` payload the sidebar does (#2033), newest first as the
+   * server orders them. Empty when the store has not listed that session or
+   * the conversation has no children.
+   * @param {string} convId
+   * @returns {SessionConversationItem[]}
+   */
+  getSubagents(convId) {
+    if (!convId) return [];
+    const session = (this.#sessions || []).find(
+      (s) => s.session_id === convId || (s.conversations || []).some((c) => c.conv_id === convId),
+    );
+    if (!session) return [];
+    return (session.conversations || []).filter((c) => c.kind === 'subagent');
   }
 
   /**

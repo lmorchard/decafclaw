@@ -1214,6 +1214,22 @@ describe('session hierarchy wiring (#1115)', () => {
       vi.useRealTimers();
     }
   });
+
+  // #2033 — the subagent panel and chat-controls indicator read the session's
+  // delegated children from the store, not a second endpoint.
+  it('exposes a session\'s subagents for the root and for a child id', async () => {
+    ws.fireOpen();
+    await flush();
+    const children = store.getSubagents('web-alice-r1');
+    expect(children.map((c) => c.conv_id)).toEqual(['web-alice-r1--child-abcdef12']);
+    // Opening the panel while viewing a child still describes its session.
+    expect(store.getSubagents('web-alice-r1--child-abcdef12').map((c) => c.conv_id)).toEqual([
+      'web-alice-r1--child-abcdef12',
+    ]);
+    // Conversations outside the hierarchy expose nothing.
+    expect(store.getSubagents('web-alice-other')).toEqual([]);
+    expect(store.getSubagents('')).toEqual([]);
+  });
 });
 
 // #1274 — the sidebar's active section renders from the session hierarchy

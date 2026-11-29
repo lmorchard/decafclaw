@@ -51,6 +51,9 @@ export class ChatControls extends LitElement {
 
   #onStoreChange = () => {
     this.#syncFromStore();
+    // The subagent indicator reads the session hierarchy straight from the
+    // store (no mirrored state, #1408); a status push must still re-render it.
+    this.requestUpdate();
   };
 
   /** Latest canvas snapshot for the active conversation (pill visibility). */
@@ -109,6 +112,41 @@ export class ChatControls extends LitElement {
     }));
   }
 
+  // The subagent indicator summons the subagent detail panel (#2033), the
+  // context meter's sibling. The panel is owned by conversation-controls,
+  // which listens for this event on document.
+  #handleSubagentClick() {
+    this.dispatchEvent(new CustomEvent('toggle-subagent-panel', {
+      detail: { convId: this.store?.currentConvId || '' },
+      bubbles: true,
+      composed: true,
+    }));
+  }
+
+  /**
+   * Light subagent counts for the active session (#2033): total, active
+   * (busy or waiting), idle, and done. Reads the store's session hierarchy —
+   * the same `GET /api/sessions` payload the sidebar uses — so there is no
+   * extra request and no second source of truth.
+   * @returns {{total: number, active: number, idle: number, done: number}}
+   */
+  #getSubagentSummary() {
+    const convId = this.store?.currentConvId || '';
+    const subagents = this.store?.getSubagents?.(convId) || [];
+    let active = 0;
+    let idle = 0;
+    let done = 0;
+    for (const sub of subagents) {
+      // The live status map outranks the listing's manager status: a finished
+      // child reads 'idle' from the server after its turn ends.
+      const status = this.store?.getConversationStatus?.(sub.conv_id) || sub.status || 'idle';
+      if (status === 'busy' || status === 'waiting') active++;
+      else if (status === 'finished') done++;
+      else idle++;
+    }
+    return { total: subagents.length, active, idle, done };
+  }
+
   #getContextStatus() {
     if (this._contextLimit <= 0) return { pct: 0, formatted: '', cls: '', warn: false, danger: false };
     const pct = Math.round((this._contextUsage / this._contextLimit) * 100);
@@ -125,6 +163,9 @@ export class ChatControls extends LitElement {
     const showResummon = Boolean(
       convId && canvas && Array.isArray(canvas.tabs) && canvas.tabs.length > 0 && !canvas.visible,
     );
+    const subagents = this.#getSubagentSummary();
+    const subagentLabel = `Subagents: ${subagents.total} total, ${subagents.active} active, `
+      + `${subagents.idle} idle, ${subagents.done} done`;
 
     return html`
       <!-- Model control -->
@@ -182,6 +223,26 @@ export class ChatControls extends LitElement {
            /proc: CPU needs a delta between two samples. Sits ahead of the
            context meter, which keeps the strip's right end via margin-left:auto. -->
       <host-gauges></host-gauges>
+
+      <!-- Subagent indicator (#2033): the context meter's sibling. Light
+           detail only — total plus an active/idle/done breakdown. Hidden
+           entirely when the session has no children so ordinary sessions
+           gain no chrome. -->
+      ${subagents.total > 0 ? html`
+        <div class="control subagent-indicator" role="button" tabindex="0"
+             title=${subagentLabel} aria-label=${subagentLabel}
+             data-total=${subagents.total} data-active=${subagents.active}
+             data-idle=${subagents.idle} data-done=${subagents.done}
+             @click=${this.#handleSubagentClick}
+             @keydown=${(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); this.#handleSubagentClick(); }}}>
+          <span class="subagent-total">${subagents.total}</span>
+          <span class="subagent-breakdown">
+            ${subagents.active ? html`<span class="subagent-count active">${subagents.active}&#x25B2;</span>` : nothing}
+            ${subagents.idle ? html`<span class="subagent-count idle">${subagents.idle}&#x25CB;</span>` : nothing}
+            ${subagents.done ? html`<span class="subagent-count done">${subagents.done}&#x2713;</span>` : nothing}
+          </span>
+        </div>
+      ` : nothing}
 
       <!-- Context usage control -->
       <div class="control context-control ${contextCls}" role="button" tabindex="0"

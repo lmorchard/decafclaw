@@ -25,6 +25,9 @@ describe('conversation-controls (#1407)', () => {
       contextUsage: 0,
       contextLimit: 0,
       availableModels: ['vertex-gemini-flash-3.8'],
+      getSubagents: () => [],
+      getConversationStatus: () => 'idle',
+      selectConversation: vi.fn(),
       ...storeOverrides,
     });
     controls = /** @type {any} */ (document.createElement('conversation-controls'));
@@ -37,6 +40,11 @@ describe('conversation-controls (#1407)', () => {
   /** @param {any} el */
   function inspector(el) {
     return /** @type {any} */ (el.querySelector('context-inspector'));
+  }
+
+  /** @param {any} el */
+  function subagentPanel(el) {
+    return /** @type {any} */ (el.querySelector('subagent-panel'));
   }
 
   it('renders only the inspector for the active conversation', async () => {
@@ -90,5 +98,109 @@ describe('conversation-controls (#1407)', () => {
     store.dispatchEvent(new Event('change'));
     await controls.updateComplete;
     expect(inspector(controls).contextVersion).toBe(start + 1);
+  });
+});
+
+/**
+ * #2033 — the subagent panel is the context inspector's cousin: summoned from
+ * the `chat-controls` indicator through `toggle-subagent-panel`, owned here,
+ * and closed on conversation change for the same reason the inspector is.
+ */
+describe('conversation-controls subagent panel (#2033)', () => {
+  /** @type {any} */
+  let controls;
+
+  afterEach(() => {
+    controls?.remove();
+    controls = null;
+  });
+
+  const CHILD = {
+    conv_id: 'c1--child-abcdef12',
+    title: 'Subtask abcdef12',
+    kind: 'subagent',
+    status: 'busy',
+    created_at: '2026-01-01T00:00:00Z',
+    updated_at: '2026-01-01T00:01:00Z',
+  };
+
+  async function mount(storeOverrides = {}) {
+    const store = Object.assign(new EventTarget(), {
+      currentConvId: 'c1',
+      contextUsage: 0,
+      contextLimit: 0,
+      availableModels: [],
+      getSubagents: () => [CHILD],
+      getConversationStatus: (convId) => (convId === CHILD.conv_id ? 'busy' : 'idle'),
+      selectConversation: vi.fn(),
+      ...storeOverrides,
+    });
+    controls = /** @type {any} */ (document.createElement('conversation-controls'));
+    document.body.append(controls);
+    controls.store = store;
+    await controls.updateComplete;
+    return { controls, store };
+  }
+
+  /** @param {any} el */
+  function panel(el) {
+    return /** @type {any} */ (el.querySelector('subagent-panel'));
+  }
+
+  it('renders the panel closed with the current conversation\'s subagents', async () => {
+    const { controls } = await mount();
+    expect(panel(controls)?.convId).toBe('c1');
+    expect(panel(controls)?.open).toBe(false);
+    expect(panel(controls)?.subagents).toEqual([CHILD]);
+  });
+
+  it('opens the panel on toggle-subagent-panel and closes on the next one', async () => {
+    const { controls } = await mount();
+
+    document.dispatchEvent(new CustomEvent('toggle-subagent-panel', { detail: { convId: 'c1' } }));
+    await controls.updateComplete;
+    expect(panel(controls)?.open).toBe(true);
+
+    document.dispatchEvent(new CustomEvent('toggle-subagent-panel', { detail: { convId: 'c1' } }));
+    await controls.updateComplete;
+    expect(panel(controls)?.open).toBe(false);
+  });
+
+  it('closes the panel when the conversation changes', async () => {
+    const { controls, store } = await mount();
+
+    document.dispatchEvent(new CustomEvent('toggle-subagent-panel', { detail: { convId: 'c1' } }));
+    await controls.updateComplete;
+    expect(panel(controls)?.open).toBe(true);
+
+    store.currentConvId = 'c2';
+    store.dispatchEvent(new Event('change'));
+    await controls.updateComplete;
+
+    expect(panel(controls)?.convId).toBe('c2');
+    expect(panel(controls)?.open).toBe(false);
+  });
+
+  it('switches the conversation view to the clicked subagent and closes the panel', async () => {
+    const { controls, store } = await mount();
+    document.dispatchEvent(new CustomEvent('toggle-subagent-panel', { detail: { convId: 'c1' } }));
+    await controls.updateComplete;
+
+    panel(controls).dispatchEvent(new CustomEvent('open-subagent', { detail: { convId: CHILD.conv_id } }));
+    await controls.updateComplete;
+
+    expect(store.selectConversation).toHaveBeenCalledWith(CHILD.conv_id);
+    expect(panel(controls)?.open).toBe(false);
+  });
+
+  it('replaces the panel rows when the store reports a changed hierarchy', async () => {
+    let children = [CHILD];
+    const { controls, store } = await mount({ getSubagents: () => children });
+
+    children = [{ ...CHILD, conv_id: 'c1--child-99999999', title: 'Subtask 99999999' }];
+    store.dispatchEvent(new Event('change'));
+    await controls.updateComplete;
+
+    expect(panel(controls)?.subagents.map((sub) => sub.conv_id)).toEqual(['c1--child-99999999']);
   });
 });
