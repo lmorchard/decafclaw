@@ -250,9 +250,7 @@ the command fails open with an error toast while preserving the existing title.
 
 **Session hierarchy (#1115).** The sidebar groups conversations into
 sessions: a root conversation plus its delegated subagent children
-(`{root}--child-{hex}` conv ids). Subagent rows render beneath their parent
-with a status badge (Running / Waiting / Done / Idle) and a Cancel control
-while the child's turn is running. Children are discovered from the archive
+(`{root}--child-{hex}` conv ids). Children are discovered from the archive
 layer (`iter_conversation_archives`) — they never receive ConversationIndex
 entries — and are attributed to the owner of their root conversation, so a
 session's folder is its root's assignment and archiving a root hides its
@@ -273,22 +271,29 @@ apply in request order: a superseded `GET /api/conversations` or
 `GET /api/sessions` response cannot overwrite a newer one or move the store
 to its folder (#1443).
 
-Child transcripts are **read-only**: only the parent conversation can be
-prompted. Selecting a subagent row opens the transcript with a disabled chat
-input (the client gates child-shaped conv ids immediately; the server also
-refuses sends to child conversations). Live child status comes from the
-pre-existing `conversation_status` WebSocket events — children run through
-the conversation manager like any conversation, so turn start/end and
-waiting-on-confirmation transitions broadcast to the session owner's socket
-and update the badges in place. A session's own `status` reflects its root
-conversation only; children carry per-item status.
+Each session renders as a single parent row (#2013). The grouped data still
+carries the children, but the sidebar no longer lists them: subagent rows,
+their status badges and cancel control, and the session chevron all left the
+list. #2033 replaces them with a compact indicator in the conversation
+control bar that opens a panel of subagents with status, spawn time, and
+duration. Until that lands the sidebar has no subagent listing; selecting a
+child conversation still works through the existing URL and conversation
+routing, and the child transcript stays **read-only** — only the parent
+conversation can be prompted (the client gates child-shaped conv ids
+immediately; the server also refuses sends to child conversations). Live
+child status comes from the pre-existing `conversation_status` WebSocket
+events — children run through the conversation manager like any
+conversation, so turn start/end and waiting-on-confirmation transitions
+broadcast to the session owner's socket. A session's own `status` reflects
+its root conversation only; children carry per-item status.
 
-A session with children gets a chevron. Only the **selected** session is
-expanded by default (#1262); the others stay collapsed so their subagent rows
-don't bury the session in use. An explicit toggle wins for the rest of the page
-session — expanding an unselected session keeps it open across re-renders and
-store updates — and selecting a conversation in a collapsed session re-expands
-it (#1115 follow-up).
+Each row carries one control: the kebab menu (#1704). On hover-capable
+devices it rests hidden (`opacity: 0`) and appears on row hover or
+focus-within, and stays visible while its menu is open (#2013). Touch
+devices keep it visible at rest because the hover reveal is gated to a
+`(hover: hover)` media query. Hiding through opacity rather than `display`
+keeps the row geometry stable, so revealing the control does not reflow the
+title.
 
 **Tab title (#1503).** The document title names the selected conversation and
 prefixes its activity: `●` while it waits on input or an approval, `◐` while a
@@ -679,7 +684,7 @@ Lit web components in `src/decafclaw/web/static/`:
 | `chat-message` | `components/chat-message.js` | Individual message rendering |
 | `chat-controls` | `components/chat-controls.js` | Conversation control strip: model/context controls plus the conversation action cluster (issue #1190); on mobile (≤639px) the strip is replaced by the conversation-actions menu (issue #1192) |
 | `conversation-sidebar` | `components/conversation-sidebar.js` | Sidebar shell: section selector, per-section panels (vault, files, schedules, calendar, tags), config footer; delegates the list to `conversation-list` and the controls to `conversation-controls` |
-| `conversation-list` | `components/conversation-list.js` | Conversation hierarchy: folders, session groups with subagent rows, status badges, search, create actions (#1406) |
+| `conversation-list` | `components/conversation-list.js` | Conversation hierarchy: folders, one parent row per session group, status badges, search, create actions (#1406) |
 | `conversation-controls` | `components/conversation-controls.js` | Context inspector owned by the sidebar; `chat-controls`' meter summons it via `toggle-context-inspector` (#1407) |
 | `wiki-editor` | `components/wiki-editor.js` | WYSIWYG markdown page editor (see [host contract](#the-wiki-editor-host-contract)) |
 | `wiki-page` | `components/wiki-page.js` | Page viewer/renderer |

@@ -153,8 +153,9 @@ conversation-sidebar .conv-item {
   position: relative;
 }
 
-/* One visible kebab per row; all per-session actions live in its menu
-   (#1704). */
+/* One control per row; all per-session actions live in its kebab menu
+   (#1704). The kebab stays visible at rest on touch devices, which have no
+   hover (#2013). */
 conversation-sidebar .conv-menu {
   position: relative;
   flex-shrink: 0;
@@ -168,7 +169,7 @@ conversation-sidebar .conv-menu > summary {
   cursor: pointer;
   padding: 0 0.3rem;
   margin: 0;
-  opacity: 0.6;
+  opacity: 1;
   line-height: 1;
 }
 
@@ -176,10 +177,21 @@ conversation-sidebar .conv-menu > summary::-webkit-details-marker {
   display: none;
 }
 
-conversation-sidebar .conv-item:hover .conv-menu > summary,
-conversation-sidebar .conv-item:focus-within .conv-menu > summary,
-conversation-sidebar .conv-menu[open] > summary {
-  opacity: 1;
+/* Desktop reveals the kebab on hover, focus, or while its menu is open
+   (#2013). Hiding through opacity rather than display keeps the row geometry
+   stable, so hovering does not reflow the title. focus-within keeps a keyboard
+   user's target visible, and `[open]` keeps an opened menu from turning
+   invisible. */
+@media (hover: hover) {
+  conversation-sidebar .conv-menu > summary {
+    opacity: 0;
+  }
+
+  conversation-sidebar .conv-item:hover .conv-menu > summary,
+  conversation-sidebar .conv-item:focus-within .conv-menu > summary,
+  conversation-sidebar .conv-menu[open] > summary {
+    opacity: 1;
+  }
 }
 
 conversation-sidebar .conv-menu-items {
@@ -244,48 +256,6 @@ conversation-sidebar .conv-item:focus-within .conv-archive {
 
 conversation-sidebar .conv-item .conv-archive:hover {
   opacity: 1;
-}
-
-/* Subagent rows rendered beneath a session parent in the conversation list
-   (#1115). Indented under their parent session, with a cancel control while
-   the child turn is running. */
-conversation-sidebar .conv-subagent {
-  padding-left: 1.25rem;
-  margin-left: 0.5rem;
-}
-
-/* Session group expand/collapse (#1115 follow-up): chevron beside the
-   parent row. Rotates 90° when expanded; hidden entirely for sessions
-   without subagent rows. */
-conversation-sidebar .conv-session-head {
-  display: flex;
-  align-items: stretch;
-}
-
-conversation-sidebar .conv-session-head > .conv-item {
-  flex: 1;
-  min-width: 0;
-}
-
-button.conv-session-toggle {
-  flex: 0 0 auto;
-  align-self: center;
-  border: none;
-  background: none;
-  color: var(--pico-muted-color);
-  cursor: pointer;
-  padding: 0.25rem 0.2rem;
-  font-size: 0.7rem;
-  line-height: 1;
-  transition: transform 0.15s ease;
-}
-
-button.conv-session-toggle.open {
-  transform: rotate(90deg);
-}
-
-button.conv-session-toggle:hover {
-  color: inherit;
 }
 
 /* Pinned Bookmarks section (Files/Vault tabs, #1086). */

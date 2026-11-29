@@ -538,8 +538,8 @@ export class ConversationStore extends EventTarget {
   /**
    * Debounced hierarchy refetch: a spawn batch fires several pushed events
    * (TURN_START + conversation_status per child) — one refetch covers them.
-   * Without this, subagent rows only appear on page reload or when the
-   * parent's whole turn finishes (#1115 follow-up).
+   * Without this, the hierarchy changes only appear on page reload or when
+   * the parent's whole turn finishes (#1115 follow-up).
    */
   #scheduleSessionsRefresh() {
     clearTimeout(this.#sessionsRefreshTimer);
