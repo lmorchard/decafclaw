@@ -5,6 +5,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
+from decafclaw.context_types import TaskMode
 from decafclaw.security_monitor import SecurityDecision, SecurityStatus
 from decafclaw.tools.shell_tools import (
     _command_matches_pattern,
@@ -700,6 +701,29 @@ async def test_read_only_tier_beats_security_monitor_llm(ctx):
     ):
         # `grep foo src/` is read-only; if it reached the LLM it would be ASK.
         result = await check_shell_approval(ctx, "grep foo src/")
+    assert result["approved"] is True
+    assert result["tier"] == "read_only"
+    mock_eval.assert_not_called()
+    mock_confirm.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_read_only_chain_is_auto_approved_in_unattended_turn(ctx):
+    """A fully read-only chain needs no confirmation, even with nobody present (#2080)."""
+    ctx.task_mode = TaskMode.HEARTBEAT
+    with (
+        patch(
+            "decafclaw.tools.shell_tools.evaluate_command_llm",
+            new_callable=AsyncMock,
+            return_value=SecurityDecision(SecurityStatus.ASK, "ambiguous"),
+        ) as mock_eval,
+        patch(
+            "decafclaw.tools.shell_tools.request_confirmation",
+            new_callable=AsyncMock,
+            return_value={"approved": False},
+        ) as mock_confirm,
+    ):
+        result = await check_shell_approval(ctx, "git log -1 && git branch -a")
     assert result["approved"] is True
     assert result["tier"] == "read_only"
     mock_eval.assert_not_called()

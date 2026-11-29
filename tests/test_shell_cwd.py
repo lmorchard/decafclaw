@@ -239,6 +239,18 @@ def test_shell_definition_exposes_optional_cwd():
     assert list(params["properties"].keys()) == ["cwd", "command", "purpose"]
 
 
+def test_shell_definition_documents_chaining_policy():
+    """The model reads the chaining policy before calling, not after failing (#2080)."""
+    from decafclaw.tools.shell_tools import SHELL_TOOL_DEFINITIONS
+
+    shell_def = next(d for d in SHELL_TOOL_DEFINITIONS if d["function"]["name"] == "shell")
+    description = shell_def["function"]["description"]
+
+    assert "';'" in description
+    assert "&&" in description
+    assert "separate shell calls" in description
+
+
 # -- rejection of cd chaining (#1467) -------------------------------------------
 
 
@@ -390,6 +402,48 @@ async def test_tool_shell_rejects_semicolon_chaining(ctx):
 
 
 @pytest.mark.asyncio
+async def test_tool_shell_semicolon_rejection_names_segment_and_split(ctx):
+    """The rejection names the chained segment and shows the &&-split form (#2080)."""
+    _workspace(ctx)
+
+    with (
+        patch("decafclaw.tools.shell_tools.check_shell_approval", new_callable=AsyncMock) as mock_approval,
+        patch("decafclaw.tools.shell_tools._execute_command", new_callable=AsyncMock) as mock_exec,
+    ):
+        result = await tool_shell(ctx, "rm -rf build; echo done")
+
+    assert "';' chaining" in result.text
+    # The offending segment is named, not just the whole rejected batch.
+    assert "`echo done`" in result.text
+    assert "separate shell calls" in result.text
+    # The split form is shown so the retry needs no guessing.
+    assert "`rm -rf build && echo done`" in result.text
+    mock_approval.assert_not_awaited()
+    mock_exec.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_tool_shell_semicolon_rejection_suggests_separate_calls_for_pipes(ctx):
+    """A chain whose segments are piped cannot be flattened to && (#2080)."""
+    _workspace(ctx)
+
+    with (
+        patch("decafclaw.tools.shell_tools.check_shell_approval", new_callable=AsyncMock) as mock_approval,
+        patch("decafclaw.tools.shell_tools._execute_command", new_callable=AsyncMock) as mock_exec,
+    ):
+        result = await tool_shell(ctx, "cat log.txt | tail -5; wc -l log.txt")
+
+    assert "';' chaining" in result.text
+    assert "`wc -l log.txt`" in result.text
+    assert "cat log.txt | tail -5" in result.text
+    assert "wc -l log.txt" in result.text
+    # No bogus `&&` rewrite of a pipeline.
+    assert "cat log.txt | tail -5 && wc -l log.txt" not in result.text
+    mock_approval.assert_not_awaited()
+    mock_exec.assert_not_called()
+
+
+@pytest.mark.asyncio
 async def test_tool_shell_allows_quoted_semicolon(ctx):
     _workspace(ctx)
 
@@ -406,6 +460,35 @@ async def test_tool_shell_allows_quoted_semicolon(ctx):
         ),
     ):
         result = await tool_shell(ctx, "echo 'a;b'")
+
+    assert result.text == "ok"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "command",
+    [
+        "echo a\\;b",
+        "cat <<'EOF'\na;b\nEOF",
+    ],
+)
+async def test_tool_shell_allows_literal_semicolons(ctx, command):
+    """Escaped and heredoc-body semicolons are data, not chains (#2080)."""
+    _workspace(ctx)
+
+    with (
+        patch(
+            "decafclaw.tools.shell_tools.check_shell_approval",
+            new_callable=AsyncMock,
+            return_value={"approved": True},
+        ),
+        patch(
+            "decafclaw.tools.shell_tools._execute_command",
+            new_callable=AsyncMock,
+            return_value=ToolResult(text="ok"),
+        ),
+    ):
+        result = await tool_shell(ctx, command)
 
     assert result.text == "ok"
 

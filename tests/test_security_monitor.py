@@ -349,6 +349,35 @@ def test_evaluates_autonomous_chained_commands_as_ask(tmp_path: Path):
     assert "Autonomous execution" in decision_autonomous.reason
 
 
+def test_autonomous_chain_reason_names_the_segment_and_shows_the_split(tmp_path: Path):
+    """A chain denial must say which segment is chained and how to split it (#2080)."""
+    cmd = "uptime; free -m; git status"
+    decision = evaluate_command(cmd, workspace_path=tmp_path, is_autonomous=True)
+
+    assert decision.status == SecurityStatus.ASK
+    # The first chained segment is named so the agent can drop or move it.
+    assert "`free -m`" in decision.reason
+    assert "separate shell calls" in decision.reason
+    # The &&-split form is spelled out, so the retry succeeds from the message.
+    assert "`uptime && free -m && git status`" in decision.reason
+
+
+@pytest.mark.parametrize(
+    "cmd",
+    [
+        "gh pr list --jq '.[] | .number'",
+        'gh api graphql -f query="query { a } " --jq ".data | keys"',
+        "echo 'a;b'",
+        "grep 'x && y' file.txt",
+        "cat <<'EOF'\na;b\nEOF",
+    ],
+)
+def test_autonomous_quoted_separators_are_not_chains(tmp_path: Path, cmd: str):
+    """Operators inside quotes or heredoc bodies are literal data, not chains (#2080)."""
+    decision = evaluate_command(cmd, workspace_path=tmp_path, is_autonomous=True)
+    assert decision.status == SecurityStatus.ALLOW, decision.reason
+
+
 @pytest.mark.asyncio
 async def test_check_shell_approval_blocks_dangerous_command(tmp_path: Path):
     ctx = MagicMock()

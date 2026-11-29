@@ -127,9 +127,6 @@ SENSITIVE_PATTERNS = [
     ),
 ]
 
-# Tokens that indicate shell chaining or complex subshell execution
-CHAIN_TOKENS = (";", "&", "|", "`", "$(", "\n")
-
 # Process-termination commands are sensitive only when they are the executable
 # token of a segment (#1839). Matching the word anywhere flagged filenames such
 # as `commit-msg-bg-kill.txt` and arguments such as `echo kill`.
@@ -365,6 +362,87 @@ def _executable_index(segment: list[str]) -> int | None:
             continue
         return index
     return None
+
+
+def mask_heredoc_bodies(command: str) -> str:
+    """Replace heredoc body and delimiter lines with empty lines.
+
+    Public entry point for callers that need to inspect shell syntax without
+    treating heredoc body text as commands (#2080).
+    """
+    return _mask_heredoc_bodies(command)
+
+
+def chain_segments(command: str) -> list[tuple[str, str]]:
+    """Split a command into quote-aware ``(segment, preceding_operator)`` pairs.
+
+    Heredoc bodies are masked first so their text stays data rather than shell
+    syntax (#1796). Operators inside quotes never split a segment: a quoted
+    ``|`` or ``;`` is an argument, not a chain (#2080).
+    """
+    return _raw_command_segments(_mask_heredoc_bodies(command))
+
+
+def _shorten(text: str, limit: int = 200) -> str:
+    """Collapse whitespace and bound one command segment for an error message."""
+    text = " ".join(text.split())
+    if len(text) > limit:
+        return text[: limit - 1] + "…"
+    return text
+
+
+def _active_substitution(command: str) -> str | None:
+    """Return the first command substitution active in the shell, or ``None``.
+
+    Backticks and ``$(`` execute even inside double quotes; only single quotes
+    make them literal. Process substitution is handled by the containment scan.
+    """
+    quote: str | None = None
+    index = 0
+    length = len(command)
+    while index < length:
+        char = command[index]
+        if quote == "'":
+            if char == "'":
+                quote = None
+            index += 1
+            continue
+        if char == "\\":
+            index += 2
+            continue
+        if quote is None and char in "'\"":
+            quote = char
+            index += 1
+            continue
+        if char == "`":
+            return "`...`"
+        if char == "$" and index + 1 < length and command[index + 1] == "(":
+            return "$(...)"
+        index += 1
+    return None
+
+
+def _chain_hint(command: str) -> str | None:
+    """Name the first chained segment and show its split form (#2080).
+
+    The autonomous chain rule fires on the whole command, which made the
+    denial a dead end: it named no segment and offered no alternative. Naming
+    segment two and spelling out the split lets the agent drop that step or
+    re-issue it as its own call instead of rebuilding the batch.
+    """
+    pairs = chain_segments(command)
+    if len(pairs) < 2:
+        return None
+    chained, operator = pairs[1]
+    segments = [_shorten(segment.strip()) for segment, _ in pairs]
+    separators = [separator for _, separator in pairs[1:]]
+    total = len(segments)
+    head = f"segment 2 of {total} (`{_shorten(chained.strip())}`) follows `{operator}`"
+    if all(separator in ("&&", ";", "\n") for separator in separators):
+        split = " && ".join(segments)
+        return f"{head}; split it into separate shell calls or join the steps with '&&': `{split}`"
+    listed = ", then ".join(f"`{segment}`" for segment in segments)
+    return f"{head}; run these as separate shell calls: {listed}"
 
 
 def _raw_command_segments(command: str) -> list[tuple[str, str]]:
@@ -1229,11 +1307,19 @@ def evaluate_command(
     # Tier 1: Check context-dependent rules for autonomous or child agent execution
     if is_autonomous or is_child_agent:
         context_type = "Autonomous" if is_autonomous else "Child agent"
-        if any(tok in command for tok in CHAIN_TOKENS):
+        if hint := _chain_hint(command):
             log.info(f"[security_monitor] ASK chained command during {context_type.lower()} execution: {command}")
             return SecurityDecision(
                 SecurityStatus.ASK,
-                f"{context_type} execution of chained shell command requires explicit confirmation",
+                f"{context_type} execution of chained shell command requires explicit confirmation: {hint}",
+            )
+        if substitution := _active_substitution(command):
+            log.info(f"[security_monitor] ASK command substitution during {context_type.lower()} execution: {command}")
+            return SecurityDecision(
+                SecurityStatus.ASK,
+                f"{context_type} execution of shell command with command substitution "
+                f"requires explicit confirmation: `{substitution}` runs a nested command; "
+                "run the inner command as a separate shell call",
             )
 
     return SecurityDecision(SecurityStatus.ALLOW, "Command passed security monitor checks")

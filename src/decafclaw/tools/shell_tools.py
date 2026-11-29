@@ -23,8 +23,10 @@ from decafclaw.loop_breaker import fingerprint
 from decafclaw.output_truncation import format_size, tail_cut_to_bytes, truncate_tail, truncation_note
 from decafclaw.security_monitor import (
     SecurityStatus,
+    chain_segments,
     evaluate_command,
     evaluate_command_llm,
+    mask_heredoc_bodies,
     venv_executable_path,
 )
 from decafclaw.shell_judge import AUX_RISK_CATEGORIES, render_aux_approval_prompt
@@ -1741,7 +1743,12 @@ def _rewrite_cd_chain(command: str, cwd: str | None) -> tuple[str, str] | None:
 
 
 def _has_unquoted_semicolon(command: str) -> bool:
-    """Report whether ``command`` contains a semicolon outside quotes."""
+    """Report whether ``command`` contains a semicolon outside quotes.
+
+    Escaped and quoted semicolons are literal data, and heredoc bodies are
+    masked before the scan so their text is not read as syntax (#2080).
+    """
+    command = mask_heredoc_bodies(command)
     quote = ""
     escaped = False
     for char in command:
@@ -1763,15 +1770,50 @@ def _has_unquoted_semicolon(command: str) -> bool:
     return False
 
 
+_SEMICOLON_SAFE_JOINERS = frozenset({";", "\n", "&&"})
+
+
+def _semicolon_chunks(pairs: list[tuple[str, str]]) -> list[str]:
+    """Group chain segments at ``;`` boundaries, keeping pipes inside a group."""
+    if not pairs:
+        return []
+    chunks = [pairs[0][0].strip()]
+    for segment, separator in pairs[1:]:
+        if separator == ";":
+            chunks.append(segment.strip())
+        else:
+            chunks[-1] = f"{chunks[-1]} {separator} {segment.strip()}"
+    return chunks
+
+
 def _check_semicolon_rejection(command: str) -> str | None:
-    """Reject ``;`` chaining: a later command runs even when an earlier fails (#1751)."""
-    if _has_unquoted_semicolon(command):
+    """Reject ``;`` chaining: a later command runs even when an earlier fails (#1751).
+
+    The rejection names the first segment after ``;`` and spells out the split
+    (#2080), so the agent can retry from the message instead of abandoning the
+    whole batch. A chain containing pipes is listed as separate calls rather
+    than rewritten with ``&&``, which would change its meaning.
+    """
+    if not _has_unquoted_semicolon(command):
+        return None
+    pairs = chain_segments(command)
+    separators = [separator for _, separator in pairs[1:]]
+
+    chunks = _semicolon_chunks(pairs)
+    message = "Shell commands must not use ';' chaining: a later command runs even when an earlier one fails. "
+    offending = next((segment.strip() for segment, separator in pairs[1:] if separator == ";"), "")
+    if offending:
+        message += f"The segment after ';' is `{_single_line(offending, limit=200)}`. "
+    if len(chunks) > 1 and all(separator in _SEMICOLON_SAFE_JOINERS for separator in separators):
+        split = " && ".join(_single_line(chunk, limit=200) for chunk in chunks)
         return (
-            "Shell commands must not use ';' chaining: a later command runs even "
-            "when an earlier one fails. Use '&&' to run only on success, or run "
-            "separate shell calls."
+            message + "Split it into separate shell calls, or join the steps with '&&' "
+            f"if each should run only after the previous succeeds: `{split}`."
         )
-    return None
+    listed = ", then ".join(f"`{_single_line(chunk, limit=200)}`" for chunk in chunks)
+    if len(chunks) > 1:
+        return message + f"Run these as separate shell calls: {listed}."
+    return message + "Remove the trailing ';' or run separate shell calls."
 
 
 # Native-tool redirects only fire for simple, unambiguous command shapes. Any
@@ -3179,7 +3221,12 @@ SHELL_TOOL_DEFINITIONS = [
                 "unless the command matches an admin-configured allow pattern. "
                 "The command runs in the workspace directory, or in the `cwd` "
                 "subdirectory when given. Use `cwd` instead of `cd <path> && ...` "
-                "so the command stays a single atomic invocation. Use for tasks that "
+                "so the command stays a single atomic invocation. Do not chain with "
+                "';': it runs the next segment even when the first fails and is "
+                "rejected. Join safe steps with '&&' only when each should run after "
+                "the previous succeeds, or make separate shell calls. Read-only "
+                "chains may run unconfirmed; a chain that needs review is denied in "
+                "unattended turns, so split it and retry the safe segments. Use for tasks that "
                 "need system interaction: checking disk space, running scripts, "
                 "installing packages, etc. The user will see the command and must "
                 "approve it before it runs. If a foreground time budget is configured, "
