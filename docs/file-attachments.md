@@ -13,11 +13,28 @@ Tool execution returns a `ToolResult` containing text (for LLM history) and opti
 class ToolResult:
     text: str                    # Goes into conversation history
     media: list[dict] = []       # Files to upload/attach
+    media_items: list[dict] = [] # Serializable render descriptors (in-place channels)
 ```
 
 Media items can be:
 - **File data**: `{"type": "file", "filename": "chart.png", "data": bytes, "content_type": "image/png"}`
 - **URL reference**: `{"type": "url", "url": "https://...", "alt": "description"}`
+
+`process_tool_media` handles `media` per tool call. Uploading channels
+(Mattermost) get opaque file ids. Channels that render in place (web, terminal)
+save the bytes into the conversation's `uploads/` directory and record a
+descriptor on `media_items`:
+
+```python
+{"type": "image" | "file", "filename": str, "content_type": str, "path": str, "size": int}
+```
+
+`path` is workspace-relative, so the web client can resolve it through
+`/api/workspace/...`. `type` is `image` only for inline-safe image types (SVG is
+served as a download). Raw `media` bytes never travel on a transport payload.
+
+If the save fails, the failure is appended to the tool result text as
+`[error: could not share <filename>: ...]` instead of being silently dropped.
 
 ### MediaHandler
 
@@ -47,7 +64,12 @@ file_share(path="report.json", message="Here's the analysis")
 - Reads from workspace (sandboxed, same as workspace_read)
 - Content type guessed from file extension
 - In Mattermost: uploaded and attached to the message
+- In the web UI: images render inside the tool row through
+  `/api/workspace/...`; other files render as a download link with filename and
+  size (`ToolResult.media_items`, #2044)
 - In terminal: prints the file path
+- Refuses files larger than `max_file_share_bytes` (top-level Config, default
+  25 MB) with an explicit error instead of an unbounded read
 
 ## Workspace Image References
 
@@ -99,6 +121,7 @@ The `debug_context` tool uploads the full JSON context and system prompt as file
 
 ## Limits
 
+- Max `file_share` size: `max_file_share_bytes` (default 25 MB)
 - Max file size: 100MB (Mattermost default, configurable by admin)
 - Max files per post: 10 (overflow automatically splits into continuation posts)
 - Max image dimensions: 7680x4320

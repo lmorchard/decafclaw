@@ -28,6 +28,7 @@ import { apiCall, apiErrorMessage } from './api.js';
  * @property {string} [display_short_text]
  * @property {object} [details]
  * @property {Array<{kind: string, path?: string, page?: string, label?: string}>} [links]
+ * @property {Array<{type: string, filename: string, content_type: string, path: string, size: number}>} [media] in-place media render descriptors (#2044)
  * @property {object[]} [tool_calls]
  * @property {boolean} [_merged]
  * @property {Array<{text: string, timestamp: string}>} [statusHistory]
