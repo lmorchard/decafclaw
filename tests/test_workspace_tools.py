@@ -982,6 +982,24 @@ def test_file_share_not_found(ctx):
     assert result.media == []
 
 
+def test_file_share_refuses_over_the_size_limit(ctx):
+    tool_workspace_write(ctx, "big.bin", "x" * 64)
+    ctx.config.max_file_share_bytes = 32
+    result = tool_file_share(ctx, "big.bin")
+    assert result.text.startswith("[error:")
+    assert "file_share limit" in result.text
+    assert "64B" in result.text
+    assert "32B" in result.text
+    assert result.media == []
+
+
+def test_file_share_allows_a_file_at_the_size_limit(ctx):
+    tool_workspace_write(ctx, "exact.bin", "x" * 32)
+    ctx.config.max_file_share_bytes = 32
+    result = tool_file_share(ctx, "exact.bin")
+    assert len(result.media) == 1
+
+
 # ---------------------------------------------------------------------------
 # workspace_preview_markdown tests
 # ---------------------------------------------------------------------------

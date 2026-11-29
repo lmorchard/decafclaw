@@ -16,6 +16,8 @@ export class ChatMessage extends LitElement {
     display_short_text: { type: String, attribute: false },
     details: { type: Object, attribute: false },
     links: { type: Array, attribute: false },
+    /** Render descriptors for media the tool saved in place (#2044) */
+    media: { type: Array, attribute: false },
     toolCalls: { type: Array, attribute: false },
     toolCallId: { type: String, attribute: false },
     statusHistory: { type: Array, attribute: false },
@@ -49,6 +51,8 @@ export class ChatMessage extends LitElement {
     this.details = null;
     /** @type {Array|null} */
     this.links = null;
+    /** @type {Array<{type: string, filename: string, content_type: string, path: string, size: number}>|null} */
+    this.media = null;
     /** @type {Array|null} */
     this.toolCalls = null;
     this.toolCallId = '';
@@ -189,7 +193,7 @@ export class ChatMessage extends LitElement {
     }
 
     if (this.role === 'tool') {
-      return html`<tool-message .tool=${this.tool} .command=${this.command} .content=${this.content} .display_short_text=${this.display_short_text || ''} .details=${this.details} .links=${this.links} .statusHistory=${this.statusHistory} .timestamp=${this.timestamp} .widget=${this.widget} .submitted=${this.submitted} .response=${this.response} .isError=${this.isError} .timedOut=${this.timedOut} .timeoutSec=${this.timeoutSec}></tool-message>`;
+      return html`<tool-message .tool=${this.tool} .command=${this.command} .content=${this.content} .display_short_text=${this.display_short_text || ''} .details=${this.details} .links=${this.links} .media=${this.media} .statusHistory=${this.statusHistory} .timestamp=${this.timestamp} .widget=${this.widget} .submitted=${this.submitted} .response=${this.response} .isError=${this.isError} .timedOut=${this.timedOut} .timeoutSec=${this.timeoutSec}></tool-message>`;
     }
 
     if (this.role === 'thinking') {

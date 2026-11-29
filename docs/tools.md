@@ -39,7 +39,7 @@ Shared file-tool helpers (cancellation check, error conversion, read/diff size l
 | `workspace_move` | | Move or rename a file |
 | `workspace_delete` | | Delete a file |
 | `workspace_diff` | | Unified diff between two files |
-| `file_share` | | Share a workspace file as a Mattermost attachment |
+| `file_share` | | Share a workspace file as a conversation attachment (inline on every channel that can render it) |
 
 ### Content versions for read→edit staleness (#1126)
 

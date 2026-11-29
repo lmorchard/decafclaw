@@ -2,7 +2,11 @@ import { it, expect, vi } from 'vitest';
 import './tool-message.js';
 
 const { copyToClipboard } = vi.hoisted(() => ({ copyToClipboard: vi.fn().mockResolvedValue(undefined) }));
-vi.mock('../../lib/utils.js', () => ({ copyToClipboard }));
+vi.mock('../../lib/utils.js', async (importOriginal) => {
+    /** @type {Record<string, unknown>} */
+    const actual = await importOriginal();
+    return { ...actual, copyToClipboard };
+});
 
 it('shows a shell command and its output together when expanded', async () => {
     const el = document.createElement('tool-message');
@@ -105,6 +109,65 @@ it('renders workspace and vault links in the expanded row', async () => {
     const wiki = el.querySelector('a.wiki-link');
     expect(wiki.getAttribute('data-wiki-page')).toBe('agent/pages/Notes');
     expect(wiki.getAttribute('href')).toBe('/vault/agent/pages/Notes');
+    el.remove();
+});
+
+it('renders image media at message level without expanding', async () => {
+    const el = document.createElement('tool-message');
+    el.tool = 'file_share';
+    el.content = 'Sharing chart.png';
+    el.media = [
+        {
+            type: 'image',
+            filename: 'chart.png',
+            content_type: 'image/png',
+            path: 'sessions/conv1/uploads/chart-20260327.png',
+            size: 2048,
+        },
+    ];
+    document.body.append(el);
+    await el.updateComplete;
+
+    const img = el.querySelector('.tool-media img');
+    expect(img).not.toBeNull();
+    expect(img.getAttribute('src')).toBe('/api/workspace/sessions/conv1/uploads/chart-20260327.png');
+    expect(img.getAttribute('alt')).toBe('chart.png');
+    el.remove();
+});
+
+it('renders non-image media as a download link with the filename', async () => {
+    const el = document.createElement('tool-message');
+    el.tool = 'file_share';
+    el.content = 'Sharing report.pdf';
+    el.media = [
+        {
+            type: 'file',
+            filename: 'report.pdf',
+            content_type: 'application/pdf',
+            path: 'sessions/conv1/uploads/report-20260327.pdf',
+            size: 4096,
+        },
+    ];
+    document.body.append(el);
+    await el.updateComplete;
+
+    expect(el.querySelector('.tool-media img')).toBeNull();
+    const link = el.querySelector('.tool-media a');
+    expect(link).not.toBeNull();
+    expect(link.getAttribute('href')).toBe('/api/workspace/sessions/conv1/uploads/report-20260327.pdf');
+    expect(link.getAttribute('download')).toBe('report.pdf');
+    expect(link.textContent).toContain('report.pdf');
+    el.remove();
+});
+
+it('renders no media region when the tool produced none', async () => {
+    const el = document.createElement('tool-message');
+    el.tool = 'shell';
+    el.content = 'ok';
+    document.body.append(el);
+    await el.updateComplete;
+
+    expect(el.querySelector('.tool-media')).toBeNull();
     el.remove();
 });
 

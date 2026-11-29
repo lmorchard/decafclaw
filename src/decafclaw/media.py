@@ -156,6 +156,12 @@ class ToolResult:
     # In-session editor/wiki links for the tool row: [{"kind": "workspace"|"vault",
     # "path"|"page": str, "label": str}]. Never part of the model-visible text.
     links: list[dict] = field(default_factory=list)
+    # Serializable descriptors for media a local handler saved in place (#2044):
+    # [{"type": "image"|"file", "filename": str, "content_type": str,
+    #   "path": str, "size": int}], where path is workspace-relative. Raw
+    # `media` bytes never travel on a transport payload; transports that render
+    # in place (web) read this instead. Populated by process_tool_media().
+    media_items: list[dict] = field(default_factory=list)
     # end_turn: True = end turn with final no-tools LLM call.
     # EndTurnConfirm = show confirmation buttons; approved → continue, denied → end.
     # WidgetInputPause = pause on input widget, resume with user selection.
@@ -242,6 +248,18 @@ class MediaHandler:
         if thumb_url:
             card["thumb_url"] = thumb_url
         return card
+
+
+def media_render_kind(content_type: str | None) -> str:
+    """Classify a media item for in-place rendering: ``"image"`` or ``"file"``.
+
+    Mirrors the workspace route's inline-display rule: SVG stays a download
+    because inline SVG can execute script (#2044).
+    """
+    ct = (content_type or "").lower()
+    if ct.startswith("image/") and ct != "image/svg+xml":
+        return "image"
+    return "file"
 
 
 def extract_workspace_media(text: str, workspace_path: Path) -> tuple[str, list[dict]]:

@@ -102,6 +102,11 @@ def _project_tool_end(event: dict, conv_id: str) -> SrvToolEnd:
     links = event.get("links")
     if links:
         payload["links"] = links
+    # In-place render descriptors for saved media (#2044): raw bytes never
+    # travel on the socket.
+    media = event.get("media")
+    if media:
+        payload["media"] = media
     widget = event.get("widget")
     if widget:
         payload["widget"] = widget
