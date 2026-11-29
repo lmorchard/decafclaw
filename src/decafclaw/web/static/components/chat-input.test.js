@@ -816,6 +816,73 @@ describe('chat-input conversation actions menu (issue #1192)', () => {
     expect(el.querySelector('.conversation-menu')).toBeNull();
   });
 
+  // #2033 — the chat-controls strip (and its subagent indicator) is hidden on
+  // mobile, so the conversation actions menu carries the same entry. It stays
+  // out of the menu entirely when the session has no subagents.
+  it('adds a subagent menu item only when the session has subagents', async () => {
+    const el = await mount();
+    el.convId = 'c1';
+    el.store = Object.assign(new EventTarget(), { getSubagents: () => [] });
+    await el.updateComplete;
+
+    let menu = await openMenu(el);
+    let labels = [...menu.querySelectorAll('.conversation-menu-label')].map((n) => n.textContent.trim());
+    expect(labels).not.toContain('Subagents');
+
+    el.store.getSubagents = () => [
+      { conv_id: 'c1--child-abcdef12', status: 'busy' },
+      { conv_id: 'c1--child-99999999', status: 'finished' },
+    ];
+    el.store.getConversationStatus = () => 'busy';
+    el.store.dispatchEvent(new Event('change'));
+    await el.updateComplete;
+
+    // The menu stays open across the store push; read it in place rather than
+    // toggling the button closed and back open.
+    menu = el.querySelector('.conversation-menu');
+    expect(menu).toBeTruthy();
+    const item = [...menu.querySelectorAll('.conversation-menu-item')].find(
+      (b) => b.querySelector('.conversation-menu-label')?.textContent.trim() === 'Subagents (2)',
+    );
+    expect(item).toBeTruthy();
+
+    const handler = vi.fn();
+    document.addEventListener('toggle-subagent-panel', handler);
+    item.click();
+    await el.updateComplete;
+    document.removeEventListener('toggle-subagent-panel', handler);
+
+    expect(handler).toHaveBeenCalledTimes(1);
+    expect(handler.mock.calls[0][0].detail).toEqual({ convId: 'c1' });
+    expect(el.querySelector('.conversation-menu')).toBeNull();
+  });
+
+  it('recomputes the subagent menu item when the conversation changes', async () => {
+    const el = await mount();
+    el.store = Object.assign(new EventTarget(), {
+      getSubagents: (convId) => (convId === 'c1'
+        ? [{ conv_id: 'c1--child-abcdef12', status: 'busy' }]
+        : []),
+    });
+    el.convId = 'c1';
+    await el.updateComplete;
+
+    let menu = await openMenu(el);
+    let labels = [...menu.querySelectorAll('.conversation-menu-label')].map((n) => n.textContent.trim());
+    expect(labels).toContain('Subagents (1)');
+
+    // A convId change alone (no store push) must re-sync the count; otherwise
+    // the label describes the previous conversation. The count lands in
+    // `updated()`, so its re-render is a second cycle.
+    el.convId = 'c2';
+    await el.updateComplete;
+    await el.updateComplete;
+    menu = el.querySelector('.conversation-menu');
+    expect(menu).toBeTruthy();
+    labels = [...menu.querySelectorAll('.conversation-menu-label')].map((n) => n.textContent.trim());
+    expect(labels.some((label) => label.startsWith('Subagents'))).toBe(false);
+  });
+
   it('renders the model picker inside the menu when the store provides options', async () => {
     const el = await mount();
     const store = /** @type {any} */ (new EventTarget());
