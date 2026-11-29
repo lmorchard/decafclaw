@@ -779,3 +779,69 @@ async def test_resolve_slot_archive_failure_leaves_state_untouched(manager, monk
     assert state.pending_confirmation is request
     assert state.confirmation_event is event
     assert state.confirmation_response is None
+
+
+# -- Install-path archive-before-claim ordering (#1351) -----------------------
+#
+# #1349's helper unit cases above exercise ``_resolve_slot`` directly. These
+# pin the same invariant through the two callers this issue rewires —
+# ``request_confirmation`` and ``post_confirmation`` — by recording the
+# in-memory slot state at the moment the durable request row is written. The
+# install archive goes through ``_resolve_slot`` (the module-level
+# ``append_message`` binding), so we patch that binding and assert the slot was
+# still empty when the row landed: append BEFORE mutate.
+
+
+def _recording_append(state, real_append):
+    """Wrap ``append_message`` to record whether the slot was empty at the
+    moment each confirmation_request row is written."""
+    seen_empty_at_archive: list[bool] = []
+
+    def recording_append(cfg, conv_id, msg):
+        if msg.get("role") == "confirmation_request":
+            seen_empty_at_archive.append(state.pending_confirmation is None)
+        return real_append(cfg, conv_id, msg)
+
+    return recording_append, seen_empty_at_archive
+
+
+@pytest.mark.asyncio
+async def test_request_confirmation_install_archives_before_claim(manager, config, monkeypatch):
+    """request_confirmation's install path appends the durable request row
+    before mutating the pending/event/response triple. A short timeout lets the
+    call complete; only the install write (a confirmation_request) is recorded,
+    and it must land while the slot is still empty."""
+    import decafclaw.conversation_manager as cm
+
+    conv_id = "conv-req-install-order"
+    state = manager._get_or_create(conv_id)
+    request = _slot_request(timeout=0.1)
+
+    recording_append, seen_empty_at_archive = _recording_append(state, cm.append_message)
+    monkeypatch.setattr(cm, "append_message", recording_append)
+
+    await manager.request_confirmation(conv_id, request)
+
+    assert seen_empty_at_archive == [True]
+
+
+@pytest.mark.asyncio
+async def test_post_confirmation_install_archives_before_claim(manager, config, monkeypatch):
+    """post_confirmation's no-waiter install appends the durable request row
+    before mutating the triple, then installs with ``confirmation_event`` None
+    (recovery path)."""
+    import decafclaw.conversation_manager as cm
+
+    conv_id = "conv-post-install-order"
+    state = manager._get_or_create(conv_id)
+    request = _slot_request()
+
+    recording_append, seen_empty_at_archive = _recording_append(state, cm.append_message)
+    monkeypatch.setattr(cm, "append_message", recording_append)
+
+    await manager.post_confirmation(conv_id, request)
+
+    assert seen_empty_at_archive == [True]
+    assert state.pending_confirmation is request
+    assert state.confirmation_event is None  # no waiter — recovery path
+    assert state.confirmation_response is None
