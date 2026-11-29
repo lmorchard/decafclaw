@@ -248,7 +248,7 @@ Quoting is the wrong transport for source text. A script encoded into `command` 
 
 The command path keeps two deterministic pre-flights so the aux judge never reports a doomed `python -c` as "acceptable as-is":
 
-- A `python -c` payload containing the transport escape artifacts `\x27`, `\x22`, or `\x5c` is refused before approval, naming the escape and pointing at `code=`.
+- A `python -c` payload containing a mangled-quote escape (`\x27`, `\x22`, or `\x5c` immediately followed by an identifier, as in `env[\x27TOKEN\x27]`) is refused before approval, naming the escape and pointing at `code=`. A deliberate escape inside a Python string literal (`'\x27'`) is valid Python and unaffected.
 - A `python -c` payload that mentions `decafclaw` while `python3` on `PATH` resolves to a different interpreter than `sys.executable` is refused with the correct invocation (`shell(code=..., interpreter="python3")` or `<interpreter> -c`). Snippets that do not touch the package are unaffected, and so are setups where `python3` already resolves to the project interpreter.
 
 A heredoc that arrives intact runs in full: the whole command string reaches `/bin/sh -c` and the body runs to its delimiter (verified by `test_intact_heredoc_runs_in_full`). Truncation reported in #2082 happens in the transport before the tool sees the command; #2081 owns the shell's `/bin/sh` execution contract, including heredoc handling.

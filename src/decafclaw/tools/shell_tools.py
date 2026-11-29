@@ -1786,13 +1786,18 @@ def _check_semicolon_rejection(command: str) -> str | None:
 # agent's code.
 
 # A source string handed to Python with ``-c`` (also matches ``uv run python -c``
-# and versioned interpreters such as ``python3.13 -c``).
-_PYTHON_C_PATTERN = re.compile(r"\bpython[0-9.]*\b[^\n]*?\s-c(?:\s|$)")
+# and versioned interpreters such as ``python3.13 -c``). Options before ``-c``
+# are allowed, but a ``-m`` module invocation is not: everything after ``-m`` is
+# module argv, so a later ``-c`` (``pytest -c pyproject.toml``) is not source.
+_PYTHON_C_PATTERN = re.compile(r"\bpython[0-9.]*(?:\s+-[A-Za-z]+)*\s+-c(?=[\s'\"]|$)")
 
 # The escape artifacts the transport introduces: ``\x27``/``\x22`` stood in for
 # quotes (Python has no such escape in expression position) and ``\x5c`` for a
-# backslash. Only the status quo's mangling produces these in a ``-c`` payload.
-_TRANSPORT_ESCAPE_PATTERN = re.compile(r"\\x(?:27|22|5c)", re.IGNORECASE)
+# backslash. Only the mangled-quote shape matches: the escape followed by an
+# identifier, as when a quote delimiter inside an f-string expression became
+# ``\x27LINKDING_TOKEN``. A deliberate ``'\\x27'`` inside a string literal is
+# valid Python and is left alone.
+_TRANSPORT_ESCAPE_PATTERN = re.compile(r"\\x(?:27|22|5c)(?=[A-Za-z_])", re.IGNORECASE)
 
 # Interpreter names the code path accepts, mapped to their source extension.
 _CODE_INTERPRETER_EXTENSIONS = {

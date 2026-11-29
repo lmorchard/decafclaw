@@ -228,6 +228,26 @@ async def test_mangled_escape_in_python_c_is_refused_before_approval(ctx):
 
 
 @pytest.mark.asyncio
+async def test_legitimate_string_escape_is_not_refused(ctx):
+    """A deliberate `\\x27` inside a Python string literal is valid Python."""
+    _workspace(ctx)
+    command = r"""python3 -c "print('\x27')" """.strip()
+
+    with (
+        _Approved(),
+        patch(
+            "decafclaw.tools.shell_tools._execute_command",
+            new_callable=AsyncMock,
+            return_value=ToolResult(text="ok"),
+        ) as execute,
+    ):
+        result = await tool_shell(ctx, command)
+
+    assert result.text == "ok"
+    execute.assert_awaited_once()
+
+
+@pytest.mark.asyncio
 async def test_python_c_with_foreign_interpreter_is_refused(ctx, monkeypatch):
     """`python3 -c` that would import the wrong package names the right one."""
     _workspace(ctx)
@@ -265,6 +285,25 @@ async def test_python_c_with_project_interpreter_is_allowed(ctx, monkeypatch):
         ) as execute,
     ):
         result = await tool_shell(ctx, 'python3 -c "import decafclaw; print(decafclaw.__file__)"')
+
+    assert result.text == "ok"
+    execute.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_python_module_flag_with_config_is_not_the_code_flag(ctx):
+    """`pytest -c` is not Python's `-c`; the pre-flight must not fire."""
+    _workspace(ctx)
+
+    with (
+        _Approved(),
+        patch(
+            "decafclaw.tools.shell_tools._execute_command",
+            new_callable=AsyncMock,
+            return_value=ToolResult(text="ok"),
+        ) as execute,
+    ):
+        result = await tool_shell(ctx, "python3 -m pytest -c pyproject.toml decafclaw/tests")
 
     assert result.text == "ok"
     execute.assert_awaited_once()
