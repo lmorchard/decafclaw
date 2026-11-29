@@ -291,6 +291,91 @@ async def test_python_c_with_project_interpreter_is_allowed(ctx, monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_explicit_project_interpreter_is_allowed(ctx, monkeypatch):
+    """The refusal names `<sys.executable> -c`; that form must not be refused."""
+    _workspace(ctx)
+    project_python = "/opt/project/.venv/bin/python"
+    monkeypatch.setattr(shell_tools, "sys", types.SimpleNamespace(executable=project_python))
+    monkeypatch.setattr(shell_tools.shutil, "which", lambda name: "/usr/bin/python3" if name == "python3" else None)
+
+    command = f"{project_python} -c 'import decafclaw; print(decafclaw.__file__)'"
+    with (
+        _Approved(),
+        patch(
+            "decafclaw.tools.shell_tools._execute_command",
+            new_callable=AsyncMock,
+            return_value=ToolResult(text="ok"),
+        ) as execute,
+    ):
+        result = await tool_shell(ctx, command)
+
+    assert result.text == "ok"
+    execute.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_uv_run_python_c_is_allowed(ctx, monkeypatch):
+    """`uv run python -c` runs the project environment, so it is not the hazard."""
+    _workspace(ctx)
+    monkeypatch.setattr(shell_tools, "sys", types.SimpleNamespace(executable="/opt/project/.venv/bin/python"))
+    monkeypatch.setattr(shell_tools.shutil, "which", lambda name: "/usr/bin/python3" if name == "python3" else None)
+
+    with (
+        _Approved(),
+        patch(
+            "decafclaw.tools.shell_tools._execute_command",
+            new_callable=AsyncMock,
+            return_value=ToolResult(text="ok"),
+        ) as execute,
+    ):
+        result = await tool_shell(ctx, "uv run python -c 'import decafclaw; print(decafclaw.__file__)'")
+
+    assert result.text == "ok"
+    execute.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_decafclaw_path_argument_is_not_a_package_import(ctx, monkeypatch):
+    """A path containing `decafclaw` is not `import decafclaw`."""
+    _workspace(ctx)
+    monkeypatch.setattr(shell_tools, "sys", types.SimpleNamespace(executable="/opt/project/.venv/bin/python"))
+    monkeypatch.setattr(shell_tools.shutil, "which", lambda name: "/usr/bin/python3" if name == "python3" else None)
+
+    with (
+        _Approved(),
+        patch(
+            "decafclaw.tools.shell_tools._execute_command",
+            new_callable=AsyncMock,
+            return_value=ToolResult(text="ok"),
+        ) as execute,
+    ):
+        result = await tool_shell(ctx, "python3 -c 'print(\"/opt/project/decafclaw/README.md\")'")
+
+    assert result.text == "ok"
+    execute.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_named_interpreter_is_the_one_resolved(ctx, monkeypatch):
+    """`python -c` resolves `python`, not whatever `python3` points at."""
+    _workspace(ctx)
+    paths = {"python3": "/opt/project/.venv/bin/python", "python": "/usr/bin/python"}
+    monkeypatch.setattr(shell_tools, "sys", types.SimpleNamespace(executable="/opt/project/.venv/bin/python"))
+    monkeypatch.setattr(shell_tools.shutil, "which", lambda name: paths.get(name))
+
+    with (
+        _Approved() as approval,
+        patch("decafclaw.tools.shell_tools._execute_command", new_callable=AsyncMock) as execute,
+    ):
+        result = await tool_shell(ctx, "python -c 'import decafclaw; print(1)'")
+
+    assert result.text.startswith("[error:")
+    assert "/usr/bin/python" in result.text
+    approval.assert_not_awaited()
+    execute.assert_not_called()
+
+
+@pytest.mark.asyncio
 async def test_python_module_flag_with_config_is_not_the_code_flag(ctx):
     """`pytest -c` is not Python's `-c`; the pre-flight must not fire."""
     _workspace(ctx)

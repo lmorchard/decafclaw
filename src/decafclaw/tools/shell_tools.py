@@ -1791,6 +1791,17 @@ def _check_semicolon_rejection(command: str) -> str | None:
 # module argv, so a later ``-c`` (``pytest -c pyproject.toml``) is not source.
 _PYTHON_C_PATTERN = re.compile(r"\bpython[0-9.]*(?:\s+-[A-Za-z]+)*\s+-c(?=[\s'\"]|$)")
 
+# The import the wrong-interpreter hazard is about. A bare ``"decafclaw" in
+# command`` also matches a checkout path passed as an argument, which is not an
+# import (#2082 review).
+_DECAFCLAW_IMPORT_PATTERN = re.compile(r"\b(?:import|from)\s+decafclaw\b")
+
+# Leading ``NAME=value`` assignments do not change which word is the command.
+_ENV_ASSIGNMENT_PATTERN = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=.*")
+
+# Command separators that start a new command word position.
+_COMMAND_SEPARATORS = ("&&", "||", "|", ";", "&", "(", "{", "\n")
+
 # The escape artifacts the transport introduces: ``\x27``/``\x22`` stood in for
 # quotes (Python has no such escape in expression position) and ``\x5c`` for a
 # backslash. Only the mangled-quote shape matches: the escape followed by an
@@ -1810,6 +1821,55 @@ _CODE_INTERPRETER_EXTENSIONS = {
 _CODE_HEREDOC_BASE = "DECAFCLAW_CODE"
 
 
+def _command_segment_before(command: str, index: int) -> str:
+    """Return the text of the command segment that ends at ``index``."""
+    start = 0
+    for separator in _COMMAND_SEPARATORS:
+        position = command.rfind(separator, 0, index)
+        if position != -1:
+            start = max(start, position + len(separator))
+    return command[start:index]
+
+
+def _is_path_invocation(command: str, start: int) -> bool:
+    """True when the ``python`` at ``start`` is part of a path or longer word.
+
+    ``/usr/bin/python3`` and ``my-python3`` name a specific executable; only a
+    bare command word goes through ``PATH`` resolution.
+    """
+    if start == 0:
+        return False
+    return command[start - 1].isalnum() or command[start - 1] in "/\\._-"
+
+
+def _path_resolved_python(command: str, match: "re.Match[str]") -> tuple[str, str] | None:
+    """Return ``(name, resolved)`` when a bare ``python`` command word misses the checkout.
+
+    Exempt are interpreters named by path (``/usr/bin/python3`` or
+    ``<sys.executable>``), inline scripts under ``uv run`` (which uses the
+    project environment), and any word that is not the command word at all
+    (``echo python3 -c ...``). These are checks the refusal must not
+    contradict: it tells the caller to use ``<sys.executable> -c`` and
+    ``code=``, and ``uv run python -c`` is the project's canonical form
+    (#2082 review).
+    """
+    name = match.group(0).split(maxsplit=1)[0]
+    if _is_path_invocation(command, match.start()):
+        return None
+    words = _command_segment_before(command, match.start()).split()
+    words = [word for word in words if not _ENV_ASSIGNMENT_PATTERN.fullmatch(word)]
+    if words:
+        # ``uv run python -c`` and every other prefixed form are not the bare
+        # PATH lookup this check is about.
+        return None
+    resolved = shutil.which(name)
+    if resolved is None:
+        return None
+    if Path(resolved).resolve() == Path(sys.executable).resolve():
+        return None
+    return name, resolved
+
+
 def _check_shell_transport_rejection(command: str) -> str | None:
     """Refuse ``python -c`` payloads the quoting layer has already damaged.
 
@@ -1818,12 +1878,15 @@ def _check_shell_transport_rejection(command: str) -> str | None:
 
     * An escape artifact (``\\x27``) Python cannot parse, which produces a
       ``SyntaxError`` pointing at the caller's source instead of the transport.
-    * ``python3 -c`` that resolves to an interpreter without this checkout, so
-      ``import decafclaw`` silently confirms the wrong package.
+    * A bare ``python3 -c`` that resolves through ``PATH`` to an interpreter
+      without this checkout, so ``import decafclaw`` silently confirms the
+      wrong package. An explicit interpreter path and ``uv run`` are exempt:
+      the refusal itself recommends them, and they name where they run.
 
     Both name the fix: pass the source verbatim through ``code=``.
     """
-    if not _PYTHON_C_PATTERN.search(command):
+    matches = list(_PYTHON_C_PATTERN.finditer(command))
+    if not matches:
         return None
     if escape := _TRANSPORT_ESCAPE_PATTERN.search(command):
         return (
@@ -1832,14 +1895,17 @@ def _check_shell_transport_rejection(command: str) -> str | None:
             "SyntaxError that blames your source. Pass the source verbatim with "
             'shell(code=..., interpreter="python3") instead.'
         )
-    if "decafclaw" in command:
-        resolved = shutil.which("python3") or shutil.which("python")
-        if resolved and Path(resolved).resolve() != Path(sys.executable).resolve():
+    if not _DECAFCLAW_IMPORT_PATTERN.search(command):
+        return None
+    for match in matches:
+        found = _path_resolved_python(command, match)
+        if found is not None:
+            name, resolved = found
             return (
-                f"python3 -c would run {resolved} and import the installed 'decafclaw' "
+                f"{name} -c would run {resolved} and import the installed 'decafclaw' "
                 f"package instead of this checkout. Use shell(code=..., "
                 f'interpreter="python3"), which runs {sys.executable}, or invoke '
-                f"{sys.executable} -c explicitly."
+                f"{sys.executable} -c (or 'uv run {name} -c') explicitly."
             )
     return None
 
