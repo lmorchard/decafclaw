@@ -70,7 +70,9 @@ Reserves a warm, isolated environment across turns:
 - **`network`**: Container network mode, `"none"` or `"default"` (default: `"default"`). Use `"none"` when the environment needs no downloads — it blocks all container network access, including the LAN.
 - **`ttl`**: Automatic expiry time (e.g. `"2h"`, `"30m"`). Expired environments are reaped automatically before the new reservation is made, so stale containers and native slots do not linger.
 
-**Container security limits.** Every container is created with a process-table cap (`--pids-limit`, default `4096`) and a bounded json-file log size (default `10m` × 3 files) so a fork bomb or runaway build cannot exhaust the host. Both are configurable per host in `fleet.json` under `limits` (`pids_limit`, `log_max_size`, `log_max_file`).
+**Container security limits.** Every container is created with a reaping init as PID 1 (`--init`), a process-table cap (`--pids-limit`, default `4096`), and a bounded json-file log size (default `10m` × 3 files) so a fork bomb or runaway build cannot exhaust the host. All three are configurable per host in `fleet.json` under `limits` (`init`, `pids_limit`, `log_max_size`, `log_max_file`).
+
+`--init` is not cosmetic: with a non-reaping PID 1 (some images default to a bare `sleep infinity`), children orphaned by a killed process group are never reaped and persist as zombies. `os.kill(pid, 0)` succeeds against a zombie, so tests that assert a process has exited fail for reasons unrelated to the code under test. Set `"init": false` only if the engine or image forbids it.
 
 ### `scavenger_env_exec(env_id, command, timeout=1800, bg=False, wake_on="")`
 Executes a command inside the warm environment with sub-second launch latency.

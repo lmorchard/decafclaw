@@ -51,6 +51,7 @@ class HostConfig:
     default_memory: str = "16g"
     default_cpus: int = 8
     pids_limit: int = 4096  # --pids-limit for every container; -1 disables the cap
+    init: bool = True  # --init: run a reaping init as PID 1 so exited children are reaped
     log_max_size: str = "10m"  # --log-opt max-size (docker/podman json-file driver)
     log_max_file: int = 3  # --log-opt max-file (docker/podman json-file driver)
     tags: List[str] = field(default_factory=list)
@@ -119,6 +120,7 @@ def load_fleet_config(config_path: Optional[str] = None) -> Dict[str, HostConfig
             default_memory=limits.get("default_memory", "16g"),
             default_cpus=limits.get("default_cpus", 8),
             pids_limit=limits.get("pids_limit", 4096),
+            init=limits.get("init", True),
             log_max_size=limits.get("log_max_size", "10m"),
             log_max_file=limits.get("log_max_file", 3),
             tags=h.get("tags", []),
@@ -837,8 +839,14 @@ def container_limit_flags(host: HostConfig, network: str = "default") -> List[st
     """Build the container security and resource limit flags for a host.
 
     Pure function: reads no environment, runs nothing. Returns argv tokens
-    for --network, --pids-limit, and (where the engine supports it) the
-    json-file log size cap.
+    for --network, --pids-limit, --init, and (where the engine supports it)
+    the json-file log size cap.
+
+    ``--init`` matters beyond tidiness: without a reaping PID 1, children that
+    a killed process group leaves behind are never reaped, so they linger as
+    zombies. ``os.kill(pid, 0)`` succeeds against a zombie, which makes
+    "the process is gone" assertions fail in a way that has nothing to do with
+    the code under test.
     """
     if network not in ("none", "default"):
         raise ValueError(f"Unsupported network mode: {network!r} (expected 'none' or 'default')")
@@ -846,6 +854,8 @@ def container_limit_flags(host: HostConfig, network: str = "default") -> List[st
     flags = [f"--network={network}"]
     if host.pids_limit is not None:
         flags.append(f"--pids-limit={host.pids_limit}")
+    if host.init:
+        flags.append("--init")
     if host.engine in LOG_OPT_ENGINES and host.log_max_size:
         flags.extend(["--log-opt", f"max-size={host.log_max_size}"])
         if host.log_max_file:

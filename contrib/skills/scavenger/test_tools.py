@@ -762,6 +762,21 @@ def test_container_limit_flags_pids_custom():
     assert "--pids-limit=1024" in flags
 
 
+def test_container_limit_flags_init_default_on():
+    """A reaping PID 1 is the default so orphaned children do not stay zombies."""
+    assert "--init" in container_limit_flags(_host())
+
+
+def test_container_limit_flags_init_opt_out():
+    flags = container_limit_flags(_host(init=False))
+    assert "--init" not in flags
+
+
+def test_container_limit_flags_init_applies_to_both_engines():
+    assert "--init" in container_limit_flags(_host(engine="docker"))
+    assert "--init" in container_limit_flags(_host(engine="podman"))
+
+
 def test_container_limit_flags_log_size_docker():
     flags = container_limit_flags(_host(engine="docker"))
     assert "max-size=10m" in flags
@@ -810,7 +825,15 @@ def test_load_fleet_config_limits_defaults(tmp_path):
     cfg_file.write_text(json.dumps({"hosts": [{"name": "h1", "ssh_alias": "scavenger-h1"}]}))
     h = load_fleet_config(str(cfg_file))["h1"]
     assert h.pids_limit == 4096
+    assert h.init is True
     assert h.log_max_size == "10m"
+
+
+def test_load_fleet_config_init_opt_out(tmp_path):
+    cfg_file = tmp_path / "fleet.json"
+    cfg_file.write_text(json.dumps({"hosts": [{"name": "h1", "ssh_alias": "scavenger-h1", "limits": {"init": False}}]}))
+    h = load_fleet_config(str(cfg_file))["h1"]
+    assert h.init is False
 
 
 def test_execute_job_network_none_in_remote_script():
