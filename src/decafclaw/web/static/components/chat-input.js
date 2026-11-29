@@ -111,6 +111,12 @@ export class ChatInput extends LitElement {
         this.#syncFromStore();
       }
     }
+    if (changedProperties.has('convId') && this.store) {
+      // `app.js` sets `convId` inside its own store-change listener, whose
+      // order relative to ours is not guaranteed; recompute here so the menu's
+      // "Subagents (n)" label never describes the previous conversation.
+      this._subagentCount = (this.store.getSubagents?.(this.convId) || []).length;
+    }
   }
 
   disconnectedCallback() {

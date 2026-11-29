@@ -127,6 +127,13 @@ export class ConversationStore extends EventTarget {
   // -- Session hierarchy state (#1115) --
   /** @type {SessionEntry[]} */
   #sessions = [];
+  /**
+   * Last resolved session's delegated children, kept across folder-scoped
+   * listings so the subagent indicator does not vanish while children exist
+   * (#2033 review). `ids` are every conversation id that resolves to it.
+   * @type {{ ids: Set<string>, items: SessionConversationItem[] } | null}
+   */
+  #lastSubagents = null;
   /** Debounce handle for the pushed-event hierarchy refresh (#1115 follow-up). */
   #sessionsRefreshTimer = 0;
 
@@ -300,11 +307,16 @@ export class ConversationStore extends EventTarget {
   /** @returns {boolean} */
   get isReadOnly() { return this.#readOnly; }
   /**
+   * Live status of a conversation. A caller holding a listing row passes its
+   * `status` as `fallback`, so a listing-only `busy`/`waiting` still shows
+   * before (or without) a status push for that id. Defaults to `idle` for an
+   * id the store has never seen, matching the server's resting state.
    * @param {string} convId
+   * @param {'idle' | 'busy' | 'waiting' | 'finished'} [fallback]
    * @returns {'idle' | 'busy' | 'waiting' | 'finished'}
    */
-  getConversationStatus(convId) {
-    return this.#conversationStatuses.get(convId) || 'idle';
+  getConversationStatus(convId, fallback = 'idle') {
+    return this.#conversationStatuses.get(convId) ?? fallback;
   }
 
   /**
@@ -347,8 +359,13 @@ export class ConversationStore extends EventTarget {
    * Delegated subagent conversations belonging to the session that contains
    * `convId` — the session root or any of its children. Reads the same
    * `GET /api/sessions` payload the sidebar does (#2033), newest first as the
-   * server orders them. Empty when the store has not listed that session or
+   * server orders them. Empty when the store has never listed that session or
    * the conversation has no children.
+   *
+   * Listings are folder-scoped, so the last resolved session is remembered the
+   * way `#currentConvTitle` is: browsing another sidebar folder, or opening a
+   * conversation whose folder the sidebar is not showing, must not make the
+   * indicator vanish while children exist (#2033 review).
    * @param {string} convId
    * @returns {SessionConversationItem[]}
    */
@@ -357,8 +374,16 @@ export class ConversationStore extends EventTarget {
     const session = (this.#sessions || []).find(
       (s) => s.session_id === convId || (s.conversations || []).some((c) => c.conv_id === convId),
     );
-    if (!session) return [];
-    return (session.conversations || []).filter((c) => c.kind === 'subagent');
+    if (session) {
+      const items = (session.conversations || []).filter((c) => c.kind === 'subagent');
+      this.#lastSubagents = {
+        ids: new Set([session.session_id, ...(session.conversations || []).map((c) => c.conv_id)]),
+        items,
+      };
+      return items;
+    }
+    if (this.#lastSubagents?.ids.has(convId)) return this.#lastSubagents.items;
+    return [];
   }
 
   /**

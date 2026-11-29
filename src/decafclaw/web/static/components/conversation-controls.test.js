@@ -181,12 +181,19 @@ describe('conversation-controls subagent panel (#2033)', () => {
     expect(panel(controls)?.open).toBe(false);
   });
 
-  it('switches the conversation view to the clicked subagent and closes the panel', async () => {
+  it('switches the conversation view to the clicked subagent row and closes the panel', async () => {
     const { controls, store } = await mount();
     document.dispatchEvent(new CustomEvent('toggle-subagent-panel', { detail: { convId: 'c1' } }));
     await controls.updateComplete;
+    await panel(controls).updateComplete;
 
-    panel(controls).dispatchEvent(new CustomEvent('open-subagent', { detail: { convId: CHILD.conv_id } }));
+    // Click the real row inside the panel's body-level mount: the row click
+    // must reach the owner's `open-subagent` listener on this element, which
+    // is what selects the conversation. Synthesizing the event on the panel
+    // would only test the owner's reaction.
+    const row = /** @type {HTMLElement|null} */ (document.querySelector('.subagent-panel-mount .subagent-row'));
+    expect(row).toBeTruthy();
+    row.click();
     await controls.updateComplete;
 
     expect(store.selectConversation).toHaveBeenCalledWith(CHILD.conv_id);
@@ -212,5 +219,15 @@ describe('conversation-controls subagent panel (#2033)', () => {
       getConversationStatus: () => 'finished',
     });
     expect(panel(controls)?.subagents[0].status).toBe('finished');
+  });
+
+  it('falls back to the listing status when the live map has no entry', async () => {
+    // The store's getter takes the listing status as its fallback, so a
+    // listing-only 'waiting' survives an id the live map never recorded.
+    const { controls } = await mount({
+      getSubagents: () => [{ ...CHILD, status: 'waiting' }],
+      getConversationStatus: (_convId, fallback) => fallback,
+    });
+    expect(panel(controls)?.subagents[0].status).toBe('waiting');
   });
 });

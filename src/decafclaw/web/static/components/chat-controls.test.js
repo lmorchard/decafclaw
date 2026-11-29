@@ -218,6 +218,19 @@ describe('chat-controls', () => {
     expect(indicator.textContent).toContain('1\u2713');
   });
 
+  it('falls back to the listing status when the live map has no entry', async () => {
+    // The store's getter takes the listing status as its fallback, so a
+    // listing-only 'waiting' counts as active instead of being masked by the
+    // getter's 'idle' default.
+    const { el } = await mount({
+      getSubagents: () => subagentsWithStatuses({ 'c1--child-aaaa': 'waiting' }),
+      getConversationStatus: (_convId, fallback) => fallback,
+    });
+    const indicator = /** @type {HTMLElement} */ (el.querySelector('.subagent-indicator'));
+    expect(indicator.dataset.active).toBe('1');
+    expect(indicator.dataset.idle).toBe('0');
+  });
+
   it('counts a waiting subagent as active', async () => {
     const { el } = await mount({
       getSubagents: () => subagentsWithStatuses({ 'c1--child-aaaa': 'waiting' }),

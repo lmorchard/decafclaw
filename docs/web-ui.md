@@ -527,19 +527,32 @@ conversation-actions menu, since the strip is hidden at mobile width)
 dispatches `toggle-subagent-panel`. The sidebar-owned `conversation-controls`
 listens, mirroring how it owns `context-inspector`, and renders
 `<subagent-panel>`: one row per child with status, the child's title as the
-one-line activity summary, spawn time, and duration. Duration is wall time
-since spawn while the child runs, and the spawn-to-last-archive-write span
-once it stops. Clicking a row switches the conversation view to that
-subagent and closes the panel. The panel closes on conversation change, the
-same discipline as the inspector: a panel describing conversation A must not
-linger over conversation B.
+one-line activity summary, spawn time, and duration. Spawn time is clock
+time for a child that started today, prefixed with its short date once the
+span crosses midnight. Duration is wall time since spawn while the child
+runs, and the spawn-to-last-archive-write span once it stops. Clicking a row
+switches the conversation view to that subagent and closes the panel. The
+panel closes on conversation change, the same discipline as the inspector:
+a panel describing conversation A must not linger over conversation B.
 
 Data is the existing `GET /api/sessions` payload — the same session hierarchy
 the sidebar renders, with each child's `kind` and `status`. There is no
 second endpoint, and no LLM call derives the activity line: the child title
 is the cheapest honest label, so a row goes stale only as fast as the
 listing does. The panel portals to a body-level `subagent-panel-mount` div
-for the same reason the inspector does.
+for the same reason the inspector does; the portal render passes
+`{ host: this }` so a row click's handler runs with this element as `this`
+and its `open-subagent` event reaches the owner's listener.
+
+Two limits follow from the payload. **`done` is live-only:** the server's
+session listing reports `idle | busy | waiting`, and `finished` exists only
+in the store's map from a `conversation_status` push. After a page reload,
+or once a finished child is opened, a completed child counts as idle and
+its row reads "Idle" rather than "Done"; the distinction is lost by design,
+not by a missing style. **Listings are folder-scoped:** the store remembers
+the last resolved session's children the way it remembers the active
+conversation's title (#1503), so browsing another folder keeps the
+indicator instead of claiming "No subagents".
 
 ### Copy conversation
 

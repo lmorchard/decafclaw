@@ -98,9 +98,12 @@ export class SubagentPanel extends LitElement {
       }
     }
     // The panel lives outside the component's render root, so every update
-    // re-renders it into the body-level mount explicitly.
+    // re-renders it into the body-level mount explicitly. Pass the host so
+    // lit-html invokes handlers with `this` bound to this element: otherwise
+    // they run with the click target (`<tr>`) and events dispatched from them
+    // never reach this element's listeners (#2033 review).
     if (this._panelMount) {
-      render(this.#panel(), this._panelMount);
+      render(this.#panel(), this._panelMount, { host: this });
     }
   }
 
@@ -145,6 +148,28 @@ export class SubagentPanel extends LitElement {
    */
   #statusLabel(status) {
     return STATUS_LABELS[status || ''] || status || 'Idle';
+  }
+
+  /**
+   * Spawn time: clock time for a child that started today, with a short date
+   * prefix once the span crosses midnight so an old child does not read as if
+   * it spawned today (#2033 review).
+   * @param {string} ts
+   * @returns {string}
+   */
+  #spawnedAt(ts) {
+    const spawned = new Date(ts);
+    if (Number.isNaN(spawned.getTime())) return '';
+    const now = new Date(this._now);
+    const sameYear = spawned.getFullYear() === now.getFullYear();
+    const sameDay = sameYear
+      && spawned.getMonth() === now.getMonth()
+      && spawned.getDate() === now.getDate();
+    if (sameDay) return formatTime(ts);
+    const date = spawned.toLocaleDateString([], sameYear
+      ? { month: 'short', day: 'numeric' }
+      : { year: 'numeric', month: 'short', day: 'numeric' });
+    return `${date} ${formatTime(ts)}`;
   }
 
   /** @param {CustomEvent} e */
@@ -202,7 +227,7 @@ export class SubagentPanel extends LitElement {
                   <td class="subagent-activity">
                     <button type="button" class="subagent-title">${sub.title || sub.conv_id}</button>
                   </td>
-                  <td class="subagent-spawned">${formatTime(sub.created_at || '')}</td>
+                  <td class="subagent-spawned">${this.#spawnedAt(sub.created_at || '')}</td>
                   <td class="subagent-duration">${this.#durationOf(sub)}</td>
                 </tr>
               `)}

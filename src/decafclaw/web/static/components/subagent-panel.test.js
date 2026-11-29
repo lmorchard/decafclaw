@@ -74,6 +74,7 @@ describe('subagent-panel (#2033)', () => {
 
     const [busyRow, finishedRow] = rows;
     expect(busyRow.querySelector('.subagent-status')?.textContent?.trim()).toBe('Running');
+    // Spawned today: clock time alone.
     expect(busyRow.querySelector('.subagent-spawned')?.textContent?.trim()).toBe(formatTime(BUSY_CHILD.created_at));
     // Spawned two minutes ago, still running: active duration so far.
     expect(busyRow.querySelector('.subagent-duration')?.textContent?.trim()).toBe('2m');
@@ -83,17 +84,38 @@ describe('subagent-panel (#2033)', () => {
     expect(finishedRow.querySelector('.subagent-duration')?.textContent?.trim()).toBe('1m');
   });
 
+  it('dates a spawn that happened before today', async () => {
+    // A child spawned before today must not read as if it spawned today. The
+    // clock is frozen at 2026-01-01T00:02Z; a day earlier is a different local
+    // calendar day in every timezone.
+    const old = {
+      ...FINISHED_CHILD,
+      created_at: '2025-12-31T00:02:00Z',
+      updated_at: '2025-12-31T00:03:00Z',
+    };
+    await mount({ subagents: [old] });
+    const spawned = panel('.subagent-spawned')?.textContent?.trim() || '';
+    const expectedDate = new Date(old.created_at).toLocaleDateString([], { month: 'short', day: 'numeric' });
+    expect(spawned).toContain(formatTime(old.created_at));
+    // Clock time plus the day it happened.
+    expect(spawned).not.toBe(formatTime(old.created_at));
+    expect(spawned).toContain(expectedDate);
+  });
+
   it('uses the title as the one-line activity summary without an LLM call', async () => {
     await mount();
     expect(panel('.subagent-title')?.textContent?.trim()).toBe('Subtask abcdef12');
   });
 
-  it('dispatches open-subagent with the conversation id when a row is clicked', async () => {
+  it('dispatches open-subagent from the panel element when a row is clicked', async () => {
     await mount();
     const handler = vi.fn();
-    document.addEventListener('open-subagent', handler);
+    // The owner (`conversation-controls`) listens on the element itself, so the
+    // event must originate there — not on the <tr> inside the body-level mount,
+    // which bubbles to document without passing through this element.
+    el.addEventListener('open-subagent', handler);
     /** @type {HTMLElement} */ (panel('.subagent-row')).click();
-    document.removeEventListener('open-subagent', handler);
+    el.removeEventListener('open-subagent', handler);
 
     expect(handler).toHaveBeenCalledTimes(1);
     expect(handler.mock.calls[0][0].detail).toEqual({ convId: 'c1--child-abcdef12' });

@@ -138,8 +138,10 @@ export class ChatControls extends LitElement {
     let done = 0;
     for (const sub of subagents) {
       // The live status map outranks the listing's manager status: a finished
-      // child reads 'idle' from the server after its turn ends.
-      const status = this.store?.getConversationStatus?.(sub.conv_id) || sub.status || 'idle';
+      // child reads 'idle' from the server after its turn ends. The listing's
+      // `status` is the fallback for an id the live map has never seen.
+      const status = this.store?.getConversationStatus?.(sub.conv_id, /** @type {any} */ (sub.status))
+        ?? sub.status ?? 'idle';
       if (status === 'busy' || status === 'waiting') active++;
       else if (status === 'finished') done++;
       else idle++;
