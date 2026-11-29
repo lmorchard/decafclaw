@@ -1298,6 +1298,44 @@ class TestToolOutputBounds:
         assert cfg.max_tool_output_disk_bytes == 10 * 1024 * 1024
 
 
+class TestFileShareLimit:
+    """`max_file_share_bytes` (#2044): env > config.json > default.
+
+    A hard safety bound, so an explicit null falls back to the default rather
+    than disabling the limit.
+    """
+
+    def test_default(self, tmp_path, monkeypatch):
+        monkeypatch.setenv("DATA_HOME", str(tmp_path))
+        cfg = load_config()
+        assert cfg.max_file_share_bytes == 25 * 1024 * 1024
+
+    def test_from_json(self, tmp_path, monkeypatch):
+        agent_dir = tmp_path / "decafclaw"
+        agent_dir.mkdir()
+        (agent_dir / "config.json").write_text(json.dumps({"max_file_share_bytes": 4096}))
+        monkeypatch.setenv("DATA_HOME", str(tmp_path))
+        cfg = load_config()
+        assert cfg.max_file_share_bytes == 4096
+
+    def test_env_beats_json(self, tmp_path, monkeypatch):
+        agent_dir = tmp_path / "decafclaw"
+        agent_dir.mkdir()
+        (agent_dir / "config.json").write_text(json.dumps({"max_file_share_bytes": 4096}))
+        monkeypatch.setenv("DATA_HOME", str(tmp_path))
+        monkeypatch.setenv("MAX_FILE_SHARE_BYTES", "2048")
+        cfg = load_config()
+        assert cfg.max_file_share_bytes == 2048
+
+    def test_explicit_null_falls_back_to_default(self, tmp_path, monkeypatch):
+        agent_dir = tmp_path / "decafclaw"
+        agent_dir.mkdir()
+        (agent_dir / "config.json").write_text(json.dumps({"max_file_share_bytes": None}))
+        monkeypatch.setenv("DATA_HOME", str(tmp_path))
+        cfg = load_config()
+        assert cfg.max_file_share_bytes == 25 * 1024 * 1024
+
+
 class TestTopLevelScalarEnvAliases:
     """Each top-level scalar resolves through its env alias (#1327):
 
