@@ -678,7 +678,9 @@ Lit web components in `src/decafclaw/web/static/`:
 | `chat-input` | `components/chat-input.js` | Message input with file upload progress and command autocomplete |
 | `chat-message` | `components/chat-message.js` | Individual message rendering |
 | `chat-controls` | `components/chat-controls.js` | Conversation control strip: model/context controls plus the conversation action cluster (issue #1190); on mobile (≤639px) the strip is replaced by the conversation-actions menu (issue #1192) |
-| `conversation-sidebar` | `components/conversation-sidebar.js` | Conversation list, folders, vault browser, model picker |
+| `conversation-sidebar` | `components/conversation-sidebar.js` | Sidebar shell: section selector, per-section panels (vault, files, schedules, calendar, tags), config footer; delegates the list to `conversation-list` and the controls to `conversation-controls` |
+| `conversation-list` | `components/conversation-list.js` | Conversation hierarchy: folders, session groups with subagent rows, status badges, search, create actions (#1406) |
+| `conversation-controls` | `components/conversation-controls.js` | Context inspector owned by the sidebar; `chat-controls`' meter summons it via `toggle-context-inspector` (#1407) |
 | `wiki-editor` | `components/wiki-editor.js` | WYSIWYG markdown page editor (see [host contract](#the-wiki-editor-host-contract)) |
 | `wiki-page` | `components/wiki-page.js` | Page viewer/renderer |
 | `wiki-metadata` | `components/wiki-metadata.js` | Frontmatter panel content: view-mode summary + tags, edit-mode typed controls and raw YAML editor. The disclosure toggle is owned by `wiki-page` and rendered in the toolbar. |
@@ -763,7 +765,7 @@ REST routes are organized per resource: one `src/decafclaw/web/<resource>_routes
 
 Conventions for a route module:
 
-- Handlers read their dependencies off `request.app.state` (populated by `create_app`) and take the authenticated username via `_authenticated`. Shared auth lives in the leaf module `web/http_auth.py` so both `http_server` and the resource modules can import it at module level without a cycle; other cross-cutting helpers (e.g. `check_mtime_conflict`) stay in `http_server` and are imported at call time.
+- Handlers read their dependencies off `request.app.state` (populated by `create_app`) and take the authenticated username via `_authenticated`. Shared auth lives in the leaf module `web/http_auth.py` and OpenAPI schema helpers in `web/openapi_helpers.py`, so both `http_server` and the resource modules can import them at module level without a cycle; other cross-cutting helpers (e.g. `check_mtime_conflict`) stay in `http_server` and are imported at call time.
 - Route registration order is part of the contract: the generated OpenAPI spec lists paths in that order, and `make check` fails on any drift. A router's routes must land in their historical positions — the workspace router is spliced around `/api/autocomplete` (a separate resource) in `create_app` to keep the app's final order unchanged.
 
 ### REST vs WebSocket
@@ -947,7 +949,9 @@ See [Configuration Reference](config.md#http) for the full `http` config group.
 - `src/decafclaw/web/notification_routes.py` — Notifications (inbox) route module: models + handlers + router
 - `src/decafclaw/web/terminal_routes.py` — Terminal route module: the `/ws/terminal/{conv_id}/{tab_id}` WebSocket entry point + router
 - `src/decafclaw/web/widget_routes.py` — Widget/canvas/sticky route module: models + handlers + router
+- `src/decafclaw/web/vault_routes.py` — Vault route module: models + handlers + router (incl. legacy `/api/wiki` aliases)
 - `src/decafclaw/web/http_auth.py` — Shared auth helpers for route modules
+- `src/decafclaw/web/openapi_helpers.py` — Shared OpenAPI schema helpers for route modules
 - `src/decafclaw/web/auth.py` — Token-based auth, `decafclaw-token` CLI
 - `src/decafclaw/web/conversations.py` — Conversation index metadata
 - `src/decafclaw/web/conversation_folders.py` — Per-user folder management

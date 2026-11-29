@@ -181,7 +181,10 @@ async def test_workspace_skill_still_requires_confirmation(
         fake_request,
     )
     result = await tool_activate_skill(ctx, name=skill.name)
-    assert "denied" in _text(result)
+    text = _text(result)
+    # Interactive denial names the user, because a user really did decline (#1863).
+    assert "was denied by user" in text
+    assert "unattended" not in text
     assert skill.name not in ctx.skills.activated
 
 
@@ -611,7 +614,10 @@ async def test_unattended_turn_records_activation_denial(ctx, tmp_path):
     ctx.task_mode = TaskMode.SCHEDULED
 
     result = await tool_activate_skill(ctx, name="ws-denied-skill")
-    assert "denied by user" in (result.text if hasattr(result, "text") else str(result))
+    text = result.text if hasattr(result, "text") else str(result)
+    # The message must name the real cause: no user exists on a scheduled turn.
+    assert "denied on an unattended turn" in text
+    assert "denied by user" not in text
     assert "ws-denied-skill" in ctx.skills.activation_denials
 
 

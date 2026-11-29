@@ -275,6 +275,91 @@ def test_scavenger_env_create_tool_refuses_invalid_env_id():
 
 
 # ---------------------------------------------------------------------------
+# env_sync down-path
+# ---------------------------------------------------------------------------
+
+
+def _ok_ssh(recorded):
+    """A run_ssh stand-in that records commands and succeeds."""
+
+    def fake_run_ssh(alias, command, **kwargs):
+        recorded.append(command)
+        return subprocess.CompletedProcess(args=[], returncode=0, stdout="", stderr="")
+
+    return fake_run_ssh
+
+
+def test_env_sync_down_remote_tar_names_a_source():
+    """The remote tar must be told WHAT to archive.
+
+    `tar -czf - -C /workspace` with no source is an empty archive: tar warns on
+    stderr and writes zero bytes, the local untar fails, and the agent sees only
+    "Sync-down untar failed" with no clue why. The up-path always had the ".";
+    the down-path did not.
+    """
+    calls = []
+    fleet = {"box": _host()}
+    lease = sc.EnvReservation(
+        env_id="e1",
+        host="box",
+        kind="container",
+        created_at=0.0,
+        expires_at=10**11,
+        ttl_seconds=60,
+        container_name="scavenger-env-e1",
+    )
+
+    def fake_popen(argv, **kwargs):
+        calls.append(list(argv))
+        proc = MagicMock(returncode=0, stdout=MagicMock())
+        proc.communicate.return_value = (b"", b"")
+        return proc
+
+    with (
+        patch.object(sc.subprocess, "Popen", side_effect=fake_popen),
+        patch.object(sc.os, "makedirs"),
+    ):
+        sc.env_sync(fleet, lease, "down", "/tmp/whatever")
+
+    ssh_calls = [c for c in calls if c and c[0] == "ssh"]
+    assert ssh_calls, f"env_sync(down) issued no ssh command; saw {calls}"
+    argv = shlex_split(ssh_calls[-1][-1])
+    assert argv[-1] == ".", f"remote tar has no source argument: {argv}"
+
+
+def test_env_sync_down_reports_remote_stderr_on_failure():
+    """A failing sync must say why, not just that it failed."""
+    fleet = {"box": _host()}
+    lease = sc.EnvReservation(
+        env_id="e1",
+        host="box",
+        kind="container",
+        created_at=0.0,
+        expires_at=10**11,
+        ttl_seconds=60,
+        container_name="scavenger-env-e1",
+    )
+    reason = "tar: Cowardly refusing to create an empty archive"
+    with (
+        patch.object(sc, "run_ssh", _ok_ssh([])),
+        patch.object(sc.subprocess, "Popen") as popen,
+        patch.object(sc.os, "makedirs"),
+        patch.object(sc.tempfile, "TemporaryFile") as tmp,
+    ):
+        tmp.return_value.read.return_value = reason.encode()
+        ssh_proc = MagicMock(returncode=2)
+        untar_proc = MagicMock(returncode=2)
+        popen.side_effect = [ssh_proc, untar_proc]
+
+        with pytest.raises(RuntimeError) as excinfo:
+            sc.env_sync(fleet, lease, "down", "/tmp/whatever")
+
+    message = str(excinfo.value)
+    assert reason in message, f"remote stderr dropped from: {message}"
+    assert "tar exit 2" in message and "ssh exit 2" in message
+
+
+# ---------------------------------------------------------------------------
 # helpers
 # ---------------------------------------------------------------------------
 

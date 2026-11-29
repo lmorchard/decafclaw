@@ -8,7 +8,8 @@
  * subscribers (same shape as sticky-state.js / canvas-state.js).
  */
 
-import { ApiError, DefaultService } from './api-client/index.js';
+import { DefaultService } from './api-client/index.js';
+import { apiCall, apiErrorMessage } from './api.js';
 
 /** @typedef {'files'|'vault'} BookmarkTarget */
 /** @typedef {import('./api-client/index.js').BookmarksResponse} BookmarksPayload */
@@ -80,17 +81,14 @@ function _runExclusive(task) {
 async function fetchLatest(seq) {
   if (!_state.inFlight) {
     _state.inFlight = (async () => {
-      try {
-        _state.data = await DefaultService.wrapperApiBookmarksGet();
-      } catch (e) {
-        if (e instanceof ApiError) {
-          console.debug('bookmarks: fetch got non-ok response', e.status);
-        } else {
-          console.debug('bookmarks: fetch failed', e);
-        }
-      } finally {
-        _state.inFlight = null;
+      const result = await apiCall(() => DefaultService.wrapperApiBookmarksGet());
+      if (result.ok) {
+        _state.data = result.data;
+      } else {
+        // Record with the wrapper's wording: never silent, one message shape.
+        console.debug('bookmarks: fetch failed', apiErrorMessage(result.error));
       }
+      _state.inFlight = null;
       if (seq === _state.seq) _publish();
       return snapshot();
     })();

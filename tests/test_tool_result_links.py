@@ -1,6 +1,6 @@
 """ToolResult.links: in-session file/page links for tool rows (#1829)."""
 
-from decafclaw.media import ToolResult
+from decafclaw.media import ToolResult, ToolStatus
 from decafclaw.tools import _attach_links
 
 
@@ -23,6 +23,14 @@ def test_error_and_unrelated_tools_have_no_links():
 
     result = ToolResult(text="a.txt")
     _attach_links(result, "workspace_list", {"path": "a.txt"})
+    assert result.links == []
+
+
+def test_error_status_suppresses_links_without_an_error_prefix():
+    # The structured outcome decides, not the text prefix (#1331): a tool that
+    # set status explicitly must get the same treatment as one using [error.
+    result = ToolResult(text="partial failure", status=ToolStatus.ERROR)
+    _attach_links(result, "workspace_write", {"path": "x", "content": "y"})
     assert result.links == []
 
 

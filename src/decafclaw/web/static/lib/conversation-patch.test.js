@@ -75,6 +75,7 @@ describe('conversation PATCH generated transport', () => {
   });
 
   for (const method of ['renameConversation', 'moveConversation']) {
+    const verb = method === 'renameConversation' ? 'rename' : 'move';
     it.each(['http', 'network', ...(method === 'renameConversation' ? ['json'] : [])])(
       `${method} preserves state on %s failure`, async (failure) => {
         const { store, fetchMock, changed } = await seeded();
@@ -88,9 +89,14 @@ describe('conversation PATCH generated transport', () => {
         expect(changed).not.toHaveBeenCalled();
         expect(fetchMock).toHaveBeenCalledTimes(1);
         if (method === 'moveConversation') expect(result).toBe(false);
-        expect(log).toHaveBeenCalledTimes(failure === 'http' ? 0 : 1);
-        if (failure !== 'http') expect(log.mock.calls[0][0]).toBe(
-          `Failed to ${method === 'renameConversation' ? 'rename' : 'move'} conversation:`);
+        // #1415 — rename records every failure with the wrapper's wording. Move
+        // logs only unexpected failures: HTTP statuses are toasted by the picker.
+        const prefix = `Failed to ${verb} conversation:`;
+        if (method === 'moveConversation' && failure === 'http') expect(log).not.toHaveBeenCalled();
+        else if (method === 'moveConversation' && failure === 'network') expect(log).toHaveBeenCalledWith(prefix, expect.any(TypeError));
+        else if (failure === 'http') expect(log).toHaveBeenCalledWith(prefix, 'Request failed (HTTP 400)');
+        else if (failure === 'network') expect(log).toHaveBeenCalledWith(prefix, 'Could not reach the server');
+        else expect(log).toHaveBeenCalledWith(prefix, 'Invalid response from server');
       });
   }
 });

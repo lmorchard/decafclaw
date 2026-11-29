@@ -1317,7 +1317,7 @@ async def test_vault_write_bad_body_type_names_the_field_sent(
 
 
 def test_resolve_frontmatter_helper():
-    from decafclaw.http_server import _resolve_frontmatter
+    from decafclaw.web.vault_routes import _resolve_frontmatter
 
     # 1. No changes (neither fm_raw nor fm_patch provided)
     new_raw, err = _resolve_frontmatter("title: Test", {"title": "Test"}, None, None, None)
@@ -1372,7 +1372,7 @@ def test_resolve_frontmatter_helper():
 
 
 def test_validate_vault_page_name_accepts_ordinary_names():
-    from decafclaw.http_server import validate_vault_page_name
+    from decafclaw.web.vault_routes import validate_vault_page_name
 
     assert validate_vault_page_name("agent/pages/Normal") is None
     # Contains `..` as a substring but not as a path component — allowed.
@@ -1382,7 +1382,7 @@ def test_validate_vault_page_name_accepts_ordinary_names():
 
 
 def test_validate_vault_page_name_rejects_traversal():
-    from decafclaw.http_server import validate_vault_page_name
+    from decafclaw.web.vault_routes import validate_vault_page_name
 
     # Every unsafe shape returns the same canonical message.
     assert validate_vault_page_name("../evil") == "invalid vault page name"
@@ -1391,12 +1391,12 @@ def test_validate_vault_page_name_rejects_traversal():
 
 
 def test_validate_vault_page_name_rejects_absolute():
-    from decafclaw.http_server import validate_vault_page_name
+    from decafclaw.web.vault_routes import validate_vault_page_name
 
     assert validate_vault_page_name("/etc/passwd") == "invalid vault page name"
 
 
 def test_validate_vault_page_name_rejects_empty():
-    from decafclaw.http_server import validate_vault_page_name
+    from decafclaw.web.vault_routes import validate_vault_page_name
 
     assert validate_vault_page_name("") == "invalid vault page name"

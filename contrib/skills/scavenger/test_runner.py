@@ -1,6 +1,7 @@
 """Tests for the OpenCode Scavenger runner adapter."""
 
 import json
+import logging
 import os
 import subprocess
 from pathlib import Path
@@ -8,8 +9,44 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
+from contrib.skills.scavenger import scavenger as sc
 from contrib.skills.scavenger.runners import opencode_scavenger_runner as runner
 from contrib.skills.scavenger.tools import scavenger_runner_path
+
+
+def _write_config(tmp_path, mode=0o600):
+    """Write a provider config file with the requested permission bits."""
+    cfg_file = tmp_path / "config.json"
+    cfg_file.write_text(
+        json.dumps(
+            {
+                "providers": {
+                    "openai": {
+                        "api_key": "cfg-openai-key",
+                        "url": "https://us.api.openai.com/v1/responses",
+                    },
+                    "anthropic": {"api_key": "cfg-anthropic-key"},
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+    cfg_file.chmod(mode)
+    return cfg_file
+
+
+def _clear_credential_env(monkeypatch):
+    for key in (
+        "ANTHROPIC_API_KEY",
+        "ANTHROPIC_BASE_URL",
+        "OPENAI_API_KEY",
+        "OPENAI_BASE_URL",
+        "GEMINI_API_KEY",
+        "OPENCODE_MODEL",
+        "GH_TOKEN",
+        "GITHUB_TOKEN",
+    ):
+        monkeypatch.delenv(key, raising=False)
 
 
 def test_collect_env_vars_defaults_and_env(monkeypatch, tmp_path):
@@ -25,10 +62,7 @@ def test_collect_env_vars_defaults_and_env(monkeypatch, tmp_path):
 
 
 def test_collect_env_vars_reads_decafclaw_config(monkeypatch, tmp_path):
-    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
-    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
-    monkeypatch.delenv("GH_TOKEN", raising=False)
-    monkeypatch.delenv("GITHUB_TOKEN", raising=False)
+    _clear_credential_env(monkeypatch)
 
     cfg_file = tmp_path / "config.json"
     cfg_file.write_text(
@@ -57,6 +91,113 @@ def test_collect_env_vars_reads_decafclaw_config(monkeypatch, tmp_path):
     assert env["ANTHROPIC_API_KEY"] == "cfg-anthropic-key"
     assert env["ANTHROPIC_BASE_URL"] == "https://api.anthropic.com"
     assert env["GH_TOKEN"] == "cfg-gh-token"
+
+
+def test_collect_env_vars_store_wins_over_environment(monkeypatch, tmp_path, caplog):
+    sc.save_env_vars(
+        "e1",
+        {
+            "OPENAI_API_KEY": "store-openai-key",
+            "GH_TOKEN": "store-gh-token",
+        },
+    )
+    monkeypatch.setenv("OPENAI_API_KEY", "env-openai-key")
+    monkeypatch.setenv("GH_TOKEN", "env-gh-token")
+
+    caplog.set_level(logging.WARNING)
+    env = runner.collect_env_vars(config_path=tmp_path / "missing.json", env_id="e1")
+
+    assert env["OPENAI_API_KEY"] == "store-openai-key"
+    assert env["GH_TOKEN"] == "store-gh-token"
+    assert env["GITHUB_TOKEN"] == "store-gh-token"
+    assert caplog.records == []
+
+
+def test_collect_env_vars_environment_token_is_quiet(monkeypatch, tmp_path, caplog):
+    monkeypatch.setenv("GH_TOKEN", "env-gh-token")
+
+    caplog.set_level(logging.WARNING)
+    env = runner.collect_env_vars(config_path=tmp_path / "missing.json", env_id="e1")
+
+    assert env["GH_TOKEN"] == "env-gh-token"
+    assert env["GITHUB_TOKEN"] == "env-gh-token"
+    assert caplog.records == []
+
+
+def test_collect_env_vars_gh_auth_token_fallback_is_loud(monkeypatch, tmp_path, caplog):
+    _clear_credential_env(monkeypatch)
+
+    caplog.set_level(logging.WARNING)
+    with (
+        patch.object(runner, "_gh_auth_identity", return_value="octocat"),
+        patch("subprocess.run", return_value=MagicMock(stdout="gh-token\n")),
+    ):
+        env = runner.collect_env_vars(
+            config_path=tmp_path / "missing.json",
+            env_id="e1",
+            destination="scavenger-box",
+        )
+
+    assert env["GH_TOKEN"] == "gh-token"
+    assert env["GITHUB_TOKEN"] == "gh-token"
+    messages = [record.getMessage() for record in caplog.records]
+    assert any("gh auth token" in message for message in messages)
+    assert any("octocat" in message for message in messages)
+    assert any("scavenger-box" in message for message in messages)
+
+
+def test_collect_env_vars_config_permissions_warn(monkeypatch, tmp_path, caplog):
+    _clear_credential_env(monkeypatch)
+    monkeypatch.setenv("GH_TOKEN", "env-gh-token")
+    cfg_file = _write_config(tmp_path, mode=0o644)
+
+    caplog.set_level(logging.WARNING)
+    env = runner.collect_env_vars(
+        config_path=cfg_file,
+        env_id="e1",
+        destination="scavenger-box",
+    )
+
+    assert env["OPENAI_API_KEY"] == "cfg-openai-key"
+    messages = [record.getMessage() for record in caplog.records]
+    permission_warnings = [message for message in messages if "group- or world-readable" in message]
+    assert permission_warnings
+    assert any(str(cfg_file) in message for message in permission_warnings)
+    assert any("scavenger-box" in message for message in permission_warnings)
+    assert any("0644" in message for message in permission_warnings)
+
+
+def test_collect_env_vars_config_permissions_quiet_at_0600(monkeypatch, tmp_path, caplog):
+    _clear_credential_env(monkeypatch)
+    monkeypatch.setenv("GH_TOKEN", "env-gh-token")
+    cfg_file = _write_config(tmp_path, mode=0o600)
+
+    caplog.set_level(logging.WARNING)
+    runner.collect_env_vars(config_path=cfg_file, env_id="e1", destination="scavenger-box")
+
+    messages = [record.getMessage() for record in caplog.records]
+    assert not [message for message in messages if "group- or world-readable" in message]
+
+
+def test_collect_env_vars_store_satisfied_run_logs_nothing(monkeypatch, tmp_path, caplog):
+    _clear_credential_env(monkeypatch)
+    sc.save_env_vars(
+        "e1",
+        {
+            "OPENAI_API_KEY": "store-openai-key",
+            "OPENAI_BASE_URL": "https://gateway.example/v1",
+            "GH_TOKEN": "store-gh-token",
+        },
+    )
+    monkeypatch.setenv("OPENAI_API_KEY", "env-openai-key")
+    monkeypatch.setenv("GH_TOKEN", "env-gh-token")
+
+    caplog.set_level(logging.WARNING)
+    env = runner.collect_env_vars(config_path=tmp_path / "missing.json", env_id="e1")
+
+    assert env["OPENAI_API_KEY"] == "store-openai-key"
+    assert env["GH_TOKEN"] == "store-gh-token"
+    assert caplog.records == []
 
 
 def test_build_exec_command_escapes_and_passes_flags():
