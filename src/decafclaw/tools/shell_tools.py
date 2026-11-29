@@ -1949,6 +1949,7 @@ def _render_code_command(interpreter: str, code: str) -> str:
     body = code if code.endswith("\n") else f"{code}\n"
     return f"{interpreter} - <<'{delimiter}'\n{body}{delimiter}"
 
+
 # -- shell dialect (#2081) ------------------------------------------------------
 #
 # Commands run under /bin/sh (POSIX sh, dash on Debian/Ubuntu), never bash. A
