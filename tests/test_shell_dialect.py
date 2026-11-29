@@ -63,6 +63,12 @@ def test_bash_only_constructs_are_named(command, construct):
         # Command substitution and arithmetic are POSIX, not arrays.
         "out=$(ls -la)",
         "x=$((1 + 2)) && echo $x",
+        # Parentheses, '<' and '>' inside arithmetic are operators, not anchors.
+        "echo $((x=(1+2)*3))",
+        "echo $((a<(b+c)))",
+        "echo $((a>(b)))",
+        "x=$(( (1 + 2) * 3 )) && echo $x",
+        "echo $(( $(echo 1) + 2 ))",
         # Heredoc bodies and comments never reach the interpreter.
         "cat <<'EOF'\n[[ -f marker ]]\nEOF",
         "echo hi  # [[ not syntax",
@@ -182,6 +188,15 @@ async def test_ordinary_failure_does_not_claim_a_parse_error(ctx):
 
     assert "[exit code: 3]" in result.text
     assert "/bin/sh" not in result.text
+    assert "bash -c" not in result.text
+
+
+@pytest.mark.asyncio
+async def test_program_syntax_error_is_not_blamed_on_the_shell(ctx):
+    """A program's own "syntax error" output is not a /bin/sh parse failure."""
+    result = await _execute_command(ctx, "echo 'syntax error at or near \"selec 1\"' >&2 && false")
+
+    assert "could not parse" not in result.text
     assert "bash -c" not in result.text
 
 

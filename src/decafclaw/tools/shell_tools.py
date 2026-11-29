@@ -1849,6 +1849,40 @@ def _mask_unquoted_regions(command: str) -> str:
     return "".join(masked)
 
 
+def _mask_arithmetic_bodies(masked: str) -> str:
+    """Blank ``$(( ... ))`` arithmetic bodies, keeping line breaks.
+
+    Inside arithmetic, ``(``, ``<`` and ``>`` are operators, not shell syntax:
+    ``$((x=(1+2)*3))`` and ``$((a<(b)))`` are POSIX and dash runs them. The
+    input is already quote-masked, so parentheses inside quoted strings are
+    blanks and cannot close the span early.
+    """
+    chars = list(masked)
+    index = 0
+    while index < len(masked) - 2:
+        if masked[index : index + 3] != "$((":
+            index += 1
+            continue
+        depth = 0
+        end = index + 2
+        while end < len(masked):
+            if masked[end] == "(":
+                depth += 1
+            elif masked[end] == ")":
+                depth -= 1
+                if depth == 0:
+                    break
+            end += 1
+        if depth != 0:
+            # Unbalanced: leave the text alone and let the construct scan see it.
+            break
+        for position in range(index + 3, end):
+            if chars[position] != "\n":
+                chars[position] = " "
+        index = end + 1
+    return "".join(chars)
+
+
 def _mask_heredoc_bodies(command: str) -> str:
     """Blank heredoc body lines: they are data for the command that reads them."""
     masked: list[str] = []
@@ -1876,7 +1910,7 @@ def _mask_heredoc_bodies(command: str) -> str:
 
 def _bash_only_construct(command: str) -> str | None:
     """Name the first bash-only construct in ``command``, if any."""
-    syntax = _mask_unquoted_regions(_mask_heredoc_bodies(command))
+    syntax = _mask_arithmetic_bodies(_mask_unquoted_regions(_mask_heredoc_bodies(command)))
     for construct, pattern in _BASH_ONLY_CONSTRUCT_PATTERNS:
         if pattern.search(syntax):
             return construct
@@ -1900,13 +1934,21 @@ def _check_bash_only_construct(command: str) -> str | None:
 # dash/bash parse diagnostics.
 _SHELL_PARSE_ERROR_MARKERS = ("syntax error", "illegal option", "bad substitution")
 
+# A shell diagnostic starts its line with the interpreter's name (`sh: 1: ...`
+# under dash, `sh: line 1: ...` under bash invoked as sh). A program's own
+# "syntax error" output (`psql -c 'selec 1'`) must not be blamed on the shell.
+_SHELL_DIAGNOSTIC_LINE = re.compile(r"^(?:[^\s:]*/)?sh(?:\s+-c)?:\s", re.IGNORECASE)
+
 
 def _shell_parse_error_note(command: str, exit_code: int | None, stderr_text: str) -> str:
     """Name the interpreter and echo the command when it failed to parse (#2081)."""
     if not exit_code or not stderr_text:
         return ""
-    lowered = stderr_text.lower()
-    if not any(marker in lowered for marker in _SHELL_PARSE_ERROR_MARKERS):
+    reported = any(
+        _SHELL_DIAGNOSTIC_LINE.match(line) and any(marker in line.lower() for marker in _SHELL_PARSE_ERROR_MARKERS)
+        for line in stderr_text.splitlines()
+    )
+    if not reported:
         return ""
     excerpt = _single_line(command, limit=200)
     return (
