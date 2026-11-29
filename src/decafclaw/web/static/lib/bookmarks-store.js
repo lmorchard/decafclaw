@@ -81,7 +81,7 @@ function _runExclusive(task) {
 async function fetchLatest(seq) {
   if (!_state.inFlight) {
     _state.inFlight = (async () => {
-      const result = await apiCall(() => DefaultService.wrapperApiBookmarksGet());
+      const result = await apiCall(() => DefaultService.bookmarksListApiBookmarksGet());
       if (result.ok) {
         _state.data = result.data;
       } else {
@@ -126,8 +126,8 @@ function toggle(target, path, kind, label) {
     if (seq !== _state.seq) return snapshot();
     const data = await fetchLatest(seq);
     const next = isBookmarked(target, path)
-      ? await DefaultService.wrapperApiBookmarksDelete(target, path)
-      : await DefaultService.wrapperApiBookmarksPost({
+      ? await DefaultService.bookmarksDeleteApiBookmarksDelete(target, path)
+      : await DefaultService.bookmarksAddApiBookmarksPost({
           target,
           path,
           label: label ?? null,

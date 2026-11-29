@@ -812,7 +812,7 @@ REST routes are organized per resource: one `src/decafclaw/web/<resource>_routes
 
 Conventions for a route module:
 
-- Handlers read their dependencies off `request.app.state` (populated by `create_app`) and take the authenticated username via `_authenticated`. Shared auth lives in the leaf module `web/http_auth.py` and OpenAPI schema helpers in `web/openapi_helpers.py`, so both `http_server` and the resource modules can import them at module level without a cycle; other cross-cutting helpers (e.g. `check_mtime_conflict`) stay in `http_server` and are imported at call time.
+- Handlers read their dependencies off `request.app.state` (populated by `create_app`) and take the authenticated username via `_authenticated`. The decorator is signature-transparent: it exposes the wrapped handler's parameters (minus `username`) and return annotation to FastAPI, so a decorated route declares its path/query params normally and keeps the operation ID, docstring, and response schema it would have without the decorator. Shared auth lives in the leaf module `web/http_auth.py` and OpenAPI schema helpers in `web/openapi_helpers.py`, so both `http_server` and the resource modules can import them at module level without a cycle; other cross-cutting helpers (e.g. `check_mtime_conflict`) stay in `http_server` and are imported at call time.
 - Route registration order is part of the contract: the generated OpenAPI spec lists paths in that order, and `make check` fails on any drift. A router's routes must land in their historical positions — the workspace router is spliced around `/api/autocomplete` (a separate resource) in `create_app` to keep the app's final order unchanged.
 
 ### REST vs WebSocket

@@ -21,7 +21,7 @@ from .web.bookmarks import KINDS_BY_TARGET, BookmarkStore, validate_bookmark_pat
 from .web.calendar_routes import calendar_router
 from .web.config_routes import config_router
 from .web.conversation_routes import conversation_router
-from .web.http_auth import _authenticated, _get_username_or_401
+from .web.http_auth import _authenticated
 from .web.models_routes import models_router
 from .web.notification_routes import notification_router
 from .web.schedule_routes import schedule_router
@@ -459,13 +459,9 @@ class UserResponse(BaseModel):
     username: str | None
 
 
-async def auth_me(request: Request) -> UserResponse:
+@_authenticated
+async def auth_me(request: Request, username: str) -> UserResponse:
     """Return the current authenticated user."""
-    username = _get_username_or_401(request)
-    if not username:
-        from fastapi import HTTPException
-
-        raise HTTPException(status_code=401, detail="not authenticated")
     return UserResponse(username=username)
 
 

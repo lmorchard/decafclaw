@@ -52,7 +52,7 @@ export class SchedulesSidebar extends LitElement {
   async #fetchSchedules() {
     this._loading = true;
     try {
-      const data = await DefaultService.wrapperApiSchedulesGet();
+      const data = await DefaultService.schedulesListApiSchedulesGet();
       this._schedules = data.schedules;
     } catch {
       this._schedules = [];
@@ -67,7 +67,7 @@ export class SchedulesSidebar extends LitElement {
    */
   async #toggleEnabled(name, currentEnabled) {
     try {
-      await DefaultService.wrapperApiSchedulesNamePut(
+      await DefaultService.schedulesUpdateApiSchedulesNamePut(
         name, { enabled: !currentEnabled }, true,
       );
     } catch (error) {
@@ -85,7 +85,7 @@ export class SchedulesSidebar extends LitElement {
   async #runNow(name) {
     this._runStatus = { ...this._runStatus, [name]: 'running' };
     try {
-      await DefaultService.wrapperApiSchedulesNameRunPost(name, true);
+      await DefaultService.schedulesRunApiSchedulesNameRunPost(name, true);
       this._runStatus = { ...this._runStatus, [name]: 'started' };
       // Clear after a short window unless a subsequent run replaced it.
       setTimeout(() => {

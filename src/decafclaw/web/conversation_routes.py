@@ -37,7 +37,7 @@ from fastapi import APIRouter, Request
 from pydantic import BaseModel, JsonValue
 from starlette.responses import JSONResponse, Response
 
-from .http_auth import _authenticated, _get_username_or_401
+from .http_auth import _authenticated
 
 log = logging.getLogger(__name__)
 
@@ -144,7 +144,10 @@ class ConversationSearchResponse(BaseModel):
     matches: list[ConversationSearchMatch]
 
 
-async def list_conversations(request: Request, folder: str = "") -> ConversationListingResponse | JSONResponse:
+@_authenticated
+async def list_conversations(
+    request: Request, username: str, folder: str = ""
+) -> ConversationListingResponse | JSONResponse:
     """List conversations and subfolders for a specific folder.
 
     Query params:
@@ -155,9 +158,6 @@ async def list_conversations(request: Request, folder: str = "") -> Conversation
     from .conversation_folders import ConversationFolderIndex
     from .conversations import ConversationIndex
 
-    username = _get_username_or_401(request)
-    if not username:
-        return JSONResponse({"error": "not authenticated"}, status_code=401)
     config = request.app.state.config
     folder_param = folder.strip()
     err = _validate_folder_param(folder_param)
@@ -190,14 +190,14 @@ async def list_conversations(request: Request, folder: str = "") -> Conversation
     )
 
 
-async def list_archived_conversations(request: Request, folder: str = "") -> ConversationListingResponse | JSONResponse:
+@_authenticated
+async def list_archived_conversations(
+    request: Request, username: str, folder: str = ""
+) -> ConversationListingResponse | JSONResponse:
     """List archived conversations, optionally filtered by folder."""
     from .conversation_folders import ConversationFolderIndex
     from .conversations import ConversationIndex
 
-    username = _get_username_or_401(request)
-    if not username:
-        return JSONResponse({"error": "not authenticated"}, status_code=401)
     config = request.app.state.config
     folder_param = folder.strip()
     err = _validate_folder_param(folder_param)
@@ -241,15 +241,13 @@ async def list_archived_conversations(request: Request, folder: str = "") -> Con
     )
 
 
+@_authenticated
 async def list_system_conversations(
-    request: Request, folder: str = ""
+    request: Request, username: str, folder: str = ""
 ) -> SystemConversationListingResponse | JSONResponse:
     """List system conversations, grouped by type sub-folders."""
     from .conversations import list_system_conversations as list_sys
 
-    username = _get_username_or_401(request)
-    if not username:
-        return JSONResponse({"error": "not authenticated"}, status_code=401)
     config = request.app.state.config
     folder_param = folder.strip()
     all_sys = list_sys(config, username=username)
@@ -284,8 +282,10 @@ async def list_system_conversations(
     )
 
 
+@_authenticated
 async def search_conversations(
     request: Request,
+    username: str,
     q: str = "",
     limit: int = 20,
     include_archived: bool = True,
@@ -300,9 +300,6 @@ async def search_conversations(
     """
     from .conversation_search import search_sessions
 
-    username = _get_username_or_401(request)
-    if not username:
-        return JSONResponse({"error": "not authenticated"}, status_code=401)
     config = request.app.state.config
     hits = await asyncio.to_thread(
         search_sessions,
@@ -330,7 +327,8 @@ async def search_conversations(
     )
 
 
-async def list_sessions(request: Request, folder: str = "") -> SessionListingResponse | JSONResponse:
+@_authenticated
+async def list_sessions(request: Request, username: str, folder: str = "") -> SessionListingResponse | JSONResponse:
     """List sessions (root conversation + delegated subagents) for the sidebar hierarchy.
 
     Query params:
@@ -353,9 +351,6 @@ async def list_sessions(request: Request, folder: str = "") -> SessionListingRes
         parent_conv_id_of,
     )
 
-    username = _get_username_or_401(request)
-    if not username:
-        return JSONResponse({"error": "not authenticated"}, status_code=401)
     config = request.app.state.config
     folder_param = folder.strip()
     err = _validate_folder_param(folder_param)
@@ -388,7 +383,10 @@ async def list_sessions(request: Request, folder: str = "") -> SessionListingRes
     )
 
 
-async def list_session_conversations(request: Request, session_id: str) -> SessionConversationsResponse | JSONResponse:
+@_authenticated
+async def list_session_conversations(
+    request: Request, username: str, session_id: str
+) -> SessionConversationsResponse | JSONResponse:
     """List the conversations within one session.
 
     ``session_id`` may name a root conversation (optionally with delegated
@@ -404,9 +402,6 @@ async def list_session_conversations(request: Request, session_id: str) -> Sessi
         parent_conv_id_of,
     )
 
-    username = _get_username_or_401(request)
-    if not username:
-        return JSONResponse({"error": "not authenticated"}, status_code=401)
     config = request.app.state.config
     index = ConversationIndex(config)
     # A subagent conversation id resolves to its parent session.
@@ -462,11 +457,9 @@ class ConversationLifecycleResponse(BaseModel):
     ok: Literal[True]
 
 
-async def create_conversation(request: Request) -> JSONResponse:
+@_authenticated
+async def create_conversation(request: Request, username: str) -> JSONResponse:
     """Create a new conversation, optionally in a folder with a model."""
-    username = _get_username_or_401(request)
-    if not username:
-        return JSONResponse({"error": "not authenticated"}, status_code=401)
     config = request.app.state.config
     body = await request.json()
     folder = str(body.get("folder", "")).strip()
@@ -499,11 +492,9 @@ async def create_conversation(request: Request) -> JSONResponse:
     return JSONResponse(result, status_code=201)
 
 
-async def get_home_conversation(request: Request) -> JSONResponse:
+@_authenticated
+async def get_home_conversation(request: Request, username: str) -> JSONResponse:
     """GET /api/conversations/home — get or lazily create the user's Home/Lobby conversation."""
-    username = _get_username_or_401(request)
-    if not username:
-        return JSONResponse({"error": "not authenticated"}, status_code=401)
     config = request.app.state.config
     from .conversations import ConversationIndex
 
@@ -512,7 +503,8 @@ async def get_home_conversation(request: Request) -> JSONResponse:
     return JSONResponse(home_conv.to_dict())
 
 
-async def fork_conversation(request: Request, id: str) -> JSONResponse:
+@_authenticated
+async def fork_conversation(request: Request, username: str, id: str) -> JSONResponse:
     """Fork a conversation up to one message (#1581).
 
     Body: ``{"message_index": N}`` (raw archive index, inclusive) or
@@ -520,9 +512,6 @@ async def fork_conversation(request: Request, id: str) -> JSONResponse:
     turn boundary at or before the anchor. The new conversation inherits the
     source's folder and current model, and the source is left untouched.
     """
-    username = _get_username_or_401(request)
-    if not username:
-        return JSONResponse({"error": "not authenticated"}, status_code=401)
     config = request.app.state.config
     from . import conversation_fork
     from .conversation_folders import ConversationFolderIndex
@@ -599,13 +588,11 @@ class ConversationPatchResponse(TypedDict):
     folder: NotRequired[str]
 
 
-async def rename_conversation(request: Request, id: str) -> JSONResponse:
+@_authenticated
+async def rename_conversation(request: Request, username: str, id: str) -> JSONResponse:
     """Rename and/or move a conversation to a different folder."""
     from .conversations import ConversationIndex
 
-    username = _get_username_or_401(request)
-    if not username:
-        return JSONResponse({"error": "not authenticated"}, status_code=401)
     config = request.app.state.config
     manager = request.app.state.manager
     conv_id = id
@@ -675,11 +662,9 @@ class SideQuestionCancelResponse(BaseModel):
     ok: Literal[True]
 
 
-async def handle_side_question(request: Request, id: str) -> Response:
+@_authenticated
+async def handle_side_question(request: Request, username: str, id: str) -> Response:
     """Stream an ephemeral explanation-only side question via SSE."""
-    username = _get_username_or_401(request)
-    if not username:
-        return JSONResponse({"error": "not authenticated"}, status_code=401)
     config = request.app.state.config
     manager = request.app.state.manager
     conv_id = id
@@ -775,11 +760,9 @@ async def handle_side_question(request: Request, id: str) -> Response:
     return EventSourceResponse(event_generator())
 
 
-async def handle_cancel_side_question(request: Request, id: str) -> JSONResponse:
+@_authenticated
+async def handle_cancel_side_question(request: Request, username: str, id: str) -> JSONResponse:
     """Cancel in-flight side questions for a conversation."""
-    username = _get_username_or_401(request)
-    if not username:
-        return JSONResponse({"error": "not authenticated"}, status_code=401)
     config = request.app.state.config
     manager = request.app.state.manager
     conv_id = id
@@ -852,14 +835,12 @@ class ContextRawResponse(BaseModel):
     sources: list[ContextSource] | None = None
 
 
-async def get_context_diagnostics(request: Request, id: str) -> JSONResponse:
+@_authenticated
+async def get_context_diagnostics(request: Request, username: str, id: str) -> JSONResponse:
     """Return context composer diagnostics for a conversation."""
     from ..context_sidecars import read_context_sidecar
     from .conversations import ConversationIndex, can_read_conversation
 
-    username = _get_username_or_401(request)
-    if not username:
-        return JSONResponse({"error": "not authenticated"}, status_code=401)
     config = request.app.state.config
     conv_id = id
     index = ConversationIndex(config)
@@ -871,14 +852,12 @@ async def get_context_diagnostics(request: Request, id: str) -> JSONResponse:
     return JSONResponse(data)
 
 
-async def get_context_raw(request: Request, id: str) -> JSONResponse:
+@_authenticated
+async def get_context_raw(request: Request, username: str, id: str) -> JSONResponse:
     """Return raw last request payload for a conversation."""
     from ..context_sidecars import read_last_request_sidecar
     from .conversations import ConversationIndex, can_read_conversation
 
-    username = _get_username_or_401(request)
-    if not username:
-        return JSONResponse({"error": "not authenticated"}, status_code=401)
     config = request.app.state.config
     conv_id = id
     index = ConversationIndex(config)
@@ -890,7 +869,8 @@ async def get_context_raw(request: Request, id: str) -> JSONResponse:
     return JSONResponse(data)
 
 
-async def export_conversation(request: Request, id: str) -> Response:
+@_authenticated
+async def export_conversation(request: Request, username: str, id: str) -> Response:
     """Export a conversation as raw JSONL or rendered markdown.
 
     Query param ``format`` must be ``jsonl`` or ``markdown``. 400 on missing
@@ -901,9 +881,6 @@ async def export_conversation(request: Request, id: str) -> Response:
     from ..conversation_export import render_markdown
     from .conversations import ConversationIndex, can_read_conversation
 
-    username = _get_username_or_401(request)
-    if not username:
-        return JSONResponse({"error": "not authenticated"}, status_code=401)
     config = request.app.state.config
     conv_id = id
     fmt = request.query_params.get("format", "")
@@ -929,13 +906,11 @@ async def export_conversation(request: Request, id: str) -> Response:
     return Response(text, media_type="text/markdown; charset=utf-8")
 
 
-async def archive_conversation(request: Request, id: str) -> JSONResponse:
+@_authenticated
+async def archive_conversation(request: Request, username: str, id: str) -> JSONResponse:
     """Archive a conversation (hide from list, keep data)."""
     from .conversations import ConversationIndex
 
-    username = _get_username_or_401(request)
-    if not username:
-        return JSONResponse({"error": "not authenticated"}, status_code=401)
     config = request.app.state.config
     conv_id = id
     index = ConversationIndex(config)
@@ -946,13 +921,11 @@ async def archive_conversation(request: Request, id: str) -> JSONResponse:
     return JSONResponse({"ok": True})
 
 
-async def unarchive_conversation(request: Request, id: str) -> JSONResponse:
+@_authenticated
+async def unarchive_conversation(request: Request, username: str, id: str) -> JSONResponse:
     """Unarchive a conversation (restore to active list)."""
     from .conversations import ConversationIndex
 
-    username = _get_username_or_401(request)
-    if not username:
-        return JSONResponse({"error": "not authenticated"}, status_code=401)
     config = request.app.state.config
     conv_id = id
     index = ConversationIndex(config)
@@ -963,15 +936,13 @@ async def unarchive_conversation(request: Request, id: str) -> JSONResponse:
     return JSONResponse({"ok": True})
 
 
-async def delete_conversation(request: Request, id: str) -> JSONResponse:
+@_authenticated
+async def delete_conversation(request: Request, username: str, id: str) -> JSONResponse:
     """Permanently delete a conversation and all associated files."""
     from ..conversation_paths import delete_conversation_files
     from .conversation_folders import ConversationFolderIndex
     from .conversations import ConversationIndex
 
-    username = _get_username_or_401(request)
-    if not username:
-        return JSONResponse({"error": "not authenticated"}, status_code=401)
     config = request.app.state.config
     conv_id = id
     index = ConversationIndex(config)
@@ -1017,13 +988,11 @@ class ConversationFolderCreateResponse(ConversationFolderResponse):
     path: str
 
 
-async def create_conv_folder(request: Request) -> JSONResponse:
+@_authenticated
+async def create_conv_folder(request: Request, username: str) -> JSONResponse:
     """Create a conversation folder."""
     from .conversation_folders import ConversationFolderIndex
 
-    username = _get_username_or_401(request)
-    if not username:
-        return JSONResponse({"error": "not authenticated"}, status_code=401)
     config = request.app.state.config
     body = await request.json()
     path = body.get("path", "")
@@ -1037,13 +1006,11 @@ async def create_conv_folder(request: Request) -> JSONResponse:
     return JSONResponse({"ok": True, "path": path.strip()})
 
 
-async def delete_conv_folder(request: Request, path: str) -> JSONResponse:
+@_authenticated
+async def delete_conv_folder(request: Request, username: str, path: str) -> JSONResponse:
     """Delete an empty conversation folder."""
     from .conversation_folders import ConversationFolderIndex
 
-    username = _get_username_or_401(request)
-    if not username:
-        return JSONResponse({"error": "not authenticated"}, status_code=401)
     config = request.app.state.config
     if not path:
         return JSONResponse({"error": "path required"}, status_code=400)
@@ -1055,13 +1022,11 @@ async def delete_conv_folder(request: Request, path: str) -> JSONResponse:
     return JSONResponse({"ok": True})
 
 
-async def rename_conv_folder(request: Request, path: str) -> JSONResponse:
+@_authenticated
+async def rename_conv_folder(request: Request, username: str, path: str) -> JSONResponse:
     """Rename/move a conversation folder. Merges if target exists."""
     from .conversation_folders import ConversationFolderIndex
 
-    username = _get_username_or_401(request)
-    if not username:
-        return JSONResponse({"error": "not authenticated"}, status_code=401)
     config = request.app.state.config
     old_path = path
     if not old_path:

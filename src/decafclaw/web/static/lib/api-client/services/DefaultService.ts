@@ -430,11 +430,12 @@ export class DefaultService {
         });
     }
     /**
-     * Wrapper
+     * Get Conversation
+     * Get conversation metadata.
      * @returns any Successful Response
      * @throws ApiError
      */
-    public static wrapperApiConversationsIdGet(): CancelablePromise<any> {
+    public static getConversationApiConversationsIdGet(): CancelablePromise<any> {
         return __request(OpenAPI, {
             method: 'GET',
             url: '/api/conversations/{id}',
@@ -522,11 +523,12 @@ export class DefaultService {
         });
     }
     /**
-     * Wrapper
+     * Get Conversation History
+     * Load paginated conversation history.
      * @returns any Successful Response
      * @throws ApiError
      */
-    public static wrapperApiConversationsIdHistoryGet(): CancelablePromise<any> {
+    public static getConversationHistoryApiConversationsIdHistoryGet(): CancelablePromise<any> {
         return __request(OpenAPI, {
             method: 'GET',
             url: '/api/conversations/{id}/history',
@@ -902,13 +904,14 @@ export class DefaultService {
         });
     }
     /**
-     * Wrapper
+     * Handle Upload
+     * Handle file upload for a conversation.
      * @param convId
      * @param formData
      * @returns AttachmentResponse Successful Response
      * @throws ApiError
      */
-    public static wrapperApiUploadConvIdPost(
+    public static handleUploadApiUploadConvIdPost(
         convId: string,
         formData: {
             file: Blob;
@@ -925,12 +928,16 @@ export class DefaultService {
         });
     }
     /**
-     * Wrapper
+     * Workspace List
+     * List workspace files and subfolders for a given folder.
+     *
+     * Returns ``{folder, folders, files}``. Folders alphabetical first, then
+     * files alphabetical. Dotfiles included; the frontend hides what it wants.
      * @param folder
      * @returns WorkspaceListingResponse Successful Response
      * @throws ApiError
      */
-    public static wrapperApiWorkspaceGet(
+    public static workspaceListApiWorkspaceGet(
         folder?: string,
     ): CancelablePromise<WorkspaceListingResponse> {
         return __request(OpenAPI, {
@@ -942,34 +949,40 @@ export class DefaultService {
         });
     }
     /**
-     * Wrapper
+     * Workspace Create
+     * Create a new workspace file or folder.
+     *
+     * Body: ``{"type": "file"|"folder", "path": str, "content"?: str}``.
+     * Secret / readonly paths → 403. Path-escape → 404. Already-exists → 409.
      * @returns any Successful Response
      * @throws ApiError
      */
-    public static wrapperApiWorkspacePost(): CancelablePromise<any> {
+    public static workspaceCreateApiWorkspacePost(): CancelablePromise<any> {
         return __request(OpenAPI, {
             method: 'POST',
             url: '/api/workspace',
         });
     }
     /**
-     * Wrapper
+     * Workspace Recent
+     * Return up to ``_WORKSPACE_RECENT_MAX_FILES`` workspace files sorted by mtime descending.
      * @returns WorkspaceRecentResponse Successful Response
      * @throws ApiError
      */
-    public static wrapperApiWorkspaceRecentGet(): CancelablePromise<WorkspaceRecentResponse> {
+    public static workspaceRecentApiWorkspaceRecentGet(): CancelablePromise<WorkspaceRecentResponse> {
         return __request(OpenAPI, {
             method: 'GET',
             url: '/api/workspace/recent',
         });
     }
     /**
-     * Wrapper
+     * Autocomplete
+     * Return autocomplete suggestions for files, MCP resources, and vault pages.
      * @param q
      * @returns AutocompleteResponse Successful Response
      * @throws ApiError
      */
-    public static wrapperApiAutocompleteGet(
+    public static autocompleteApiAutocompleteGet(
         q: string,
     ): CancelablePromise<AutocompleteResponse> {
         return __request(OpenAPI, {
@@ -981,12 +994,13 @@ export class DefaultService {
         });
     }
     /**
-     * Wrapper
+     * Workspace Read Json
+     * Return text file content as JSON for the Files-tab editor.
      * @param path
      * @returns WorkspaceTextResponse Successful Response
      * @throws ApiError
      */
-    public static wrapperApiWorkspaceFilePathGet(
+    public static workspaceReadJsonApiWorkspaceFilePathGet(
         path: string,
     ): CancelablePromise<WorkspaceTextResponse> {
         return __request(OpenAPI, {
@@ -998,12 +1012,13 @@ export class DefaultService {
         });
     }
     /**
-     * Wrapper
+     * Serve Workspace File
+     * Serve a file from the agent workspace (authenticated, read-only).
      * @param path
      * @returns binary Workspace file bytes
      * @throws ApiError
      */
-    public static wrapperApiWorkspacePathGet(
+    public static serveWorkspaceFileApiWorkspacePathGet(
         path: string,
     ): CancelablePromise<Blob> {
         return __request(OpenAPI, {
@@ -1015,14 +1030,15 @@ export class DefaultService {
         });
     }
     /**
-     * Wrapper
+     * Workspace Write
+     * Create or update a workspace text file, or rename if ``rename_to`` set.
      * @param path
      * @param renameTo
      * @param requestBody
      * @returns WorkspaceWriteResponse Successful Response
      * @throws ApiError
      */
-    public static wrapperApiWorkspacePathPut(
+    public static workspaceWriteApiWorkspacePathPut(
         path: string,
         renameTo?: string,
         requestBody?: {
@@ -1044,19 +1060,20 @@ export class DefaultService {
         });
     }
     /**
-     * Wrapper
+     * Workspace Delete
+     * Delete a workspace file or empty folder, prune empty parents.
      * @param path
      * @returns WorkspaceDeleteResponse Successful Response
      * @throws ApiError
      */
-    public static wrapperApiWorkspacePathDelete(
+    public static workspaceDeleteApiWorkspacePathDelete(
         path: string,
     ): CancelablePromise<WorkspaceDeleteResponse>;
-    public static wrapperApiWorkspacePathDelete(
+    public static workspaceDeleteApiWorkspacePathDelete(
         path: string,
         discardResponse: true,
     ): CancelablePromise<void>;
-    public static wrapperApiWorkspacePathDelete(
+    public static workspaceDeleteApiWorkspacePathDelete(
         path: string,
         discardResponse = false,
     ): CancelablePromise<WorkspaceDeleteResponse | void> {
@@ -1070,23 +1087,25 @@ export class DefaultService {
         });
     }
     /**
-     * Wrapper
+     * Config List Files
+     * List editable config files (admin + workspace scopes + schedules).
      * @returns ConfigFileEntry Successful Response
      * @throws ApiError
      */
-    public static wrapperApiConfigFilesGet(): CancelablePromise<Array<ConfigFileEntry>> {
+    public static configListFilesApiConfigFilesGet(): CancelablePromise<Array<ConfigFileEntry>> {
         return __request(OpenAPI, {
             method: 'GET',
             url: '/api/config/files',
         });
     }
     /**
-     * Wrapper
+     * Config Read File
+     * Read a config file (falls through to bundled default if missing).
      * @param path
      * @returns ConfigFileResponse Successful Response
      * @throws ApiError
      */
-    public static wrapperApiConfigFilesPathGet(
+    public static configReadFileApiConfigFilesPathGet(
         path: string,
     ): CancelablePromise<ConfigFileResponse> {
         return __request(OpenAPI, {
@@ -1098,13 +1117,14 @@ export class DefaultService {
         });
     }
     /**
-     * Wrapper
+     * Config Write File
+     * Write a config file with optimistic-concurrency mtime check.
      * @param path
      * @param requestBody
      * @returns ConfigWriteResponse Successful Response
      * @throws ApiError
      */
-    public static wrapperApiConfigFilesPathPut(
+    public static configWriteFileApiConfigFilesPathPut(
         path: string,
         requestBody: {
             content: string;
@@ -1122,56 +1142,76 @@ export class DefaultService {
         });
     }
     /**
-     * Wrapper
+     * Models List
+     * GET /api/models — named model configs for UI pickers.
+     *
+     * A standalone route rather than a field on the schedules payload: the
+     * schedules page is reachable with no conversation open, and the WS
+     * `available_models` push is only populated once one loads.
+     *
+     * Returns the picker's model list: hand-authored configs plus enabled
+     * models discovered from providers (#1211), and the effective global
+     * default (catalog pointer → config.json default_model).
      * @returns ModelListResponse Successful Response
      * @throws ApiError
      */
-    public static wrapperApiModelsGet(): CancelablePromise<ModelListResponse> {
+    public static modelsListApiModelsGet(): CancelablePromise<ModelListResponse> {
         return __request(OpenAPI, {
             method: 'GET',
             url: '/api/models',
         });
     }
     /**
-     * Wrapper
+     * Host Metrics
+     * Live capacity and load for the host VM (VM 302).
+     *
+     * Both processes and disk contents are visible here, so this is
+     * authenticated like the rest of ``/api`` — ``/health`` and ``/metrics`` are
+     * deliberately probe-only and carry no host inventory.
      * @returns HostMetricsResponse Successful Response
      * @throws ApiError
      */
-    public static wrapperApiHostGet(): CancelablePromise<HostMetricsResponse> {
+    public static hostMetricsApiHostGet(): CancelablePromise<HostMetricsResponse> {
         return __request(OpenAPI, {
             method: 'GET',
             url: '/api/host',
         });
     }
     /**
-     * Wrapper
+     * Models Catalog Get
+     * GET /api/models/catalog — full catalog for the management UI.
      * @returns ModelCatalogResponse Successful Response
      * @throws ApiError
      */
-    public static wrapperApiModelsCatalogGet(): CancelablePromise<ModelCatalogResponse> {
+    public static modelsCatalogGetApiModelsCatalogGet(): CancelablePromise<ModelCatalogResponse> {
         return __request(OpenAPI, {
             method: 'GET',
             url: '/api/models/catalog',
         });
     }
     /**
-     * Wrapper
+     * Models Catalog Discover
+     * POST /api/models/catalog/discover — run discovery on demand.
+     *
+     * Explicit refresh only, user-triggered; never polled. A failing
+     * gateway records its error and keeps cached entries.
      * @returns ModelCatalogResponse Successful Response
      * @throws ApiError
      */
-    public static wrapperApiModelsCatalogDiscoverPost(): CancelablePromise<ModelCatalogResponse> {
+    public static modelsCatalogDiscoverApiModelsCatalogDiscoverPost(): CancelablePromise<ModelCatalogResponse> {
         return __request(OpenAPI, {
             method: 'POST',
             url: '/api/models/catalog/discover',
         });
     }
     /**
-     * Wrapper
+     * Models Catalog Set Enabled
+     * POST /api/models/catalog/model — enable/disable a discovered model.
      * @param requestBody
      * @returns ModelCatalogResponse Successful Response
      * @throws ApiError
      */
-    public static wrapperApiModelsCatalogModelPost(
+    public static modelsCatalogSetEnabledApiModelsCatalogModelPost(
         requestBody: {
             key?: (string | null);
             enabled?: (boolean | null);
@@ -1186,12 +1226,12 @@ export class DefaultService {
         });
     }
     /**
-     * Wrapper
+     * Models Catalog Set Default
      * @param requestBody
      * @returns ModelCatalogResponse Successful Response
      * @throws ApiError
      */
-    public static wrapperApiModelsCatalogDefaultPost(
+    public static modelsCatalogSetDefaultApiModelsCatalogDefaultPost(
         requestBody: {
             key?: (string | null);
             enabled?: (boolean | null);
@@ -1206,12 +1246,12 @@ export class DefaultService {
         });
     }
     /**
-     * Wrapper
+     * Models Catalog Set Aux Approval
      * @param requestBody
      * @returns ModelCatalogResponse Successful Response
      * @throws ApiError
      */
-    public static wrapperApiModelsCatalogAuxApprovalPost(
+    public static modelsCatalogSetAuxApprovalApiModelsCatalogAuxApprovalPost(
         requestBody: {
             key?: (string | null);
             enabled?: (boolean | null);
@@ -1226,12 +1266,12 @@ export class DefaultService {
         });
     }
     /**
-     * Wrapper
+     * Models Catalog Set Reflection
      * @param requestBody
      * @returns ModelCatalogResponse Successful Response
      * @throws ApiError
      */
-    public static wrapperApiModelsCatalogReflectionPost(
+    public static modelsCatalogSetReflectionApiModelsCatalogReflectionPost(
         requestBody: {
             key?: (string | null);
             enabled?: (boolean | null);
@@ -1246,12 +1286,12 @@ export class DefaultService {
         });
     }
     /**
-     * Wrapper
+     * Models Catalog Set Verifier
      * @param requestBody
      * @returns ModelCatalogResponse Successful Response
      * @throws ApiError
      */
-    public static wrapperApiModelsCatalogVerifierPost(
+    public static modelsCatalogSetVerifierApiModelsCatalogVerifierPost(
         requestBody: {
             key?: (string | null);
             enabled?: (boolean | null);
@@ -1266,12 +1306,17 @@ export class DefaultService {
         });
     }
     /**
-     * Wrapper
+     * Models Catalog Set Provider Enabled
+     * POST /api/models/catalog/provider — bulk enable/disable a provider's discovered models.
+     *
+     * Applies to that provider's catalog entries only; hand-authored
+     * `model_configs` entries are never touched and `config.json` is never
+     * written.
      * @param requestBody
      * @returns ModelCatalogResponse Successful Response
      * @throws ApiError
      */
-    public static wrapperApiModelsCatalogProviderPost(
+    public static modelsCatalogSetProviderEnabledApiModelsCatalogProviderPost(
         requestBody: {
             provider: string;
             enabled: boolean;
@@ -1285,7 +1330,8 @@ export class DefaultService {
         });
     }
     /**
-     * Wrapper
+     * Calendar Events List
+     * GET /api/calendar/events — list the user's events.
      * @param from
      * @param to
      * @param status
@@ -1293,7 +1339,7 @@ export class DefaultService {
      * @returns CalendarEventListResponse Successful Response
      * @throws ApiError
      */
-    public static wrapperApiCalendarEventsGet(
+    public static calendarEventsListApiCalendarEventsGet(
         from?: string,
         to?: string,
         status?: string,
@@ -1311,12 +1357,13 @@ export class DefaultService {
         });
     }
     /**
-     * Wrapper
+     * Calendar Events Create
+     * POST /api/calendar/events — create a one-shot or recurring event.
      * @param requestBody
      * @returns CalendarEventResponse Successful Response
      * @throws ApiError
      */
-    public static wrapperApiCalendarEventsPost(
+    public static calendarEventsCreateApiCalendarEventsPost(
         requestBody: {
             conv_id: string;
             title: string;
@@ -1343,7 +1390,8 @@ export class DefaultService {
         });
     }
     /**
-     * Wrapper
+     * Calendar Occurrences List
+     * GET /api/calendar/occurrences — expand events in a range.
      * @param from
      * @param to
      * @param convId
@@ -1351,7 +1399,7 @@ export class DefaultService {
      * @returns CalendarOccurrenceListResponse Successful Response
      * @throws ApiError
      */
-    public static wrapperApiCalendarOccurrencesGet(
+    public static calendarOccurrencesListApiCalendarOccurrencesGet(
         from?: string,
         to?: string,
         convId?: string,
@@ -1369,13 +1417,14 @@ export class DefaultService {
         });
     }
     /**
-     * Wrapper
+     * Calendar Events Update
+     * PUT /api/calendar/events/{event_id} — update a pending event.
      * @param eventId
      * @param requestBody
      * @returns CalendarEventResponse Successful Response
      * @throws ApiError
      */
-    public static wrapperApiCalendarEventsEventIdPut(
+    public static calendarEventsUpdateApiCalendarEventsEventIdPut(
         eventId: string,
         requestBody: {
             title?: (string | null);
@@ -1405,12 +1454,13 @@ export class DefaultService {
         });
     }
     /**
-     * Wrapper
+     * Calendar Events Cancel
+     * DELETE /api/calendar/events/{event_id} — cancel the event or series.
      * @param eventId
      * @returns any Successful Response
      * @throws ApiError
      */
-    public static wrapperApiCalendarEventsEventIdDelete(
+    public static calendarEventsCancelApiCalendarEventsEventIdDelete(
         eventId: string,
     ): CancelablePromise<Record<string, any>> {
         return __request(OpenAPI, {
@@ -1422,13 +1472,14 @@ export class DefaultService {
         });
     }
     /**
-     * Wrapper
+     * Calendar Events Snooze
+     * POST /api/calendar/events/{event_id}/snooze — move the next occurrence.
      * @param eventId
      * @param requestBody
      * @returns CalendarEventResponse Successful Response
      * @throws ApiError
      */
-    public static wrapperApiCalendarEventsEventIdSnoozePost(
+    public static calendarEventsSnoozeApiCalendarEventsEventIdSnoozePost(
         eventId: string,
         requestBody: {
             duration_seconds?: (number | null);
@@ -1446,12 +1497,36 @@ export class DefaultService {
         });
     }
     /**
-     * Wrapper
+     * Calendar Events Run
+     * POST /api/calendar/events/{event_id}/run — rehearse a pending event now.
+     *
+     * Fires the wake turn without advancing the schedule, so pressing this on a
+     * weekly event does not skip that week (`CalendarManager.fire_now`).
+     *
+     * **Web route only — deliberately no agent tool.** Creation reserves the
+     * preapproval grant to this authenticated surface (#1971): the agent tool sets
+     * ``policy_granted=False``. A run trigger exposed as a tool would let the agent
+     * re-fire an already-granted event on demand, start to finish, without waiting
+     * for its schedule and without any visible change to the event.
+     *
+     * **What this does NOT buy you.** It is not a wholesale barrier against
+     * agent-initiated unattended runs, and it must not be described as one. The
+     * agent can reach the same turn through `calendar_update`:
+     * ``fire_at = now + 60s`` makes the scheduler fire it a minute later. That path
+     * is bounded, not closed — it is visible (the event's time changed), it is
+     * one-shot for a recurring series (moving the anchor consumes the occurrence),
+     * and #2018's grant invalidation means editing a granted event first strips the
+     * preapprovals it would have run under. Only a `fire_now` tool would give
+     * unlimited frictionless re-firing of a live grant, which is the specific thing
+     * this route stays out of the catalog to preserve.
+     *
+     * Test cover in `test_calendar_routes.py` asserts no `calendar_run` tool is
+     * registered; `test_calendar.py` pins the #2018 grant invalidation.
      * @param eventId
      * @returns CalendarEventResponse Successful Response
      * @throws ApiError
      */
-    public static wrapperApiCalendarEventsEventIdRunPost(
+    public static calendarEventsRunApiCalendarEventsEventIdRunPost(
         eventId: string,
     ): CancelablePromise<CalendarEventResponse> {
         return __request(OpenAPI, {
@@ -1463,30 +1538,36 @@ export class DefaultService {
         });
     }
     /**
-     * Wrapper
+     * Schedules List
+     * GET /api/schedules — list resolved schedules with metadata.
      * @returns ScheduleListResponse Successful Response
      * @throws ApiError
      */
-    public static wrapperApiSchedulesGet(): CancelablePromise<ScheduleListResponse> {
+    public static schedulesListApiSchedulesGet(): CancelablePromise<ScheduleListResponse> {
         return __request(OpenAPI, {
             method: 'GET',
             url: '/api/schedules',
         });
     }
     /**
-     * Wrapper
+     * Schedules Run
+     * POST /api/schedules/{name}/run — fire a schedule immediately.
+     *
+     * Bypasses the `enabled` flag (manual click = explicit intent). Writes
+     * last_run before firing so the cron timer doesn't double-fire shortly after.
+     * Returns 202 Accepted with the generated conv_id.
      * @param name
      * @returns ScheduleRunResponse Successful Response
      * @throws ApiError
      */
-    public static wrapperApiSchedulesNameRunPost(
+    public static schedulesRunApiSchedulesNameRunPost(
         name: string,
     ): CancelablePromise<ScheduleRunResponse>;
-    public static wrapperApiSchedulesNameRunPost(
+    public static schedulesRunApiSchedulesNameRunPost(
         name: string,
         discardResponse: true,
     ): CancelablePromise<void>;
-    public static wrapperApiSchedulesNameRunPost(
+    public static schedulesRunApiSchedulesNameRunPost(
         name: string,
         discardResponse = false,
     ): CancelablePromise<ScheduleRunResponse | void> {
@@ -1500,19 +1581,20 @@ export class DefaultService {
         });
     }
     /**
-     * Wrapper
+     * Schedules Reset
+     * DELETE /api/schedules/{name}/overlay — revert to skill default.
      * @param name
      * @returns ScheduleResetResponse Successful Response
      * @throws ApiError
      */
-    public static wrapperApiSchedulesNameOverlayDelete(
+    public static schedulesResetApiSchedulesNameOverlayDelete(
         name: string,
     ): CancelablePromise<ScheduleResetResponse>;
-    public static wrapperApiSchedulesNameOverlayDelete(
+    public static schedulesResetApiSchedulesNameOverlayDelete(
         name: string,
         discardResponse: true,
     ): CancelablePromise<void>;
-    public static wrapperApiSchedulesNameOverlayDelete(
+    public static schedulesResetApiSchedulesNameOverlayDelete(
         name: string,
         discardResponse = false,
     ): CancelablePromise<ScheduleResetResponse | void> {
@@ -1526,12 +1608,13 @@ export class DefaultService {
         });
     }
     /**
-     * Wrapper
+     * Schedules Get
+     * GET /api/schedules/{name} — single schedule fetch.
      * @param name
      * @returns ScheduleDetailResponse Successful Response
      * @throws ApiError
      */
-    public static wrapperApiSchedulesNameGet(
+    public static schedulesGetApiSchedulesNameGet(
         name: string,
     ): CancelablePromise<ScheduleDetailResponse> {
         return __request(OpenAPI, {
@@ -1543,13 +1626,14 @@ export class DefaultService {
         });
     }
     /**
-     * Wrapper
+     * Schedules Update
+     * PUT /api/schedules/{name} — apply patch and write/overlay.
      * @param name
      * @param requestBody
      * @returns ScheduleUpdateResponse Successful Response
      * @throws ApiError
      */
-    public static wrapperApiSchedulesNamePut(
+    public static schedulesUpdateApiSchedulesNamePut(
         name: string,
         requestBody: {
             content?: (string | null);
@@ -1569,7 +1653,7 @@ export class DefaultService {
             pre_script?: (string | null);
         },
     ): CancelablePromise<ScheduleUpdateResponse>;
-    public static wrapperApiSchedulesNamePut(
+    public static schedulesUpdateApiSchedulesNamePut(
         name: string,
         requestBody: {
             content?: (string | null);
@@ -1590,7 +1674,7 @@ export class DefaultService {
         },
         discardResponse: true,
     ): CancelablePromise<void>;
-    public static wrapperApiSchedulesNamePut(
+    public static schedulesUpdateApiSchedulesNamePut(
         name: string,
         requestBody: {
             content?: (string | null);
@@ -1623,25 +1707,26 @@ export class DefaultService {
         });
     }
     /**
-     * Wrapper
+     * Vault Create
+     * Create a new vault page.
      * @param requestBody
      * @returns VaultCreateResponse Successful Response
      * @throws ApiError
      */
-    public static wrapperApiVaultPost(
+    public static vaultCreateApiVaultPost(
         requestBody: {
             name: string;
             content?: (string | null);
         },
     ): CancelablePromise<VaultCreateResponse>;
-    public static wrapperApiVaultPost(
+    public static vaultCreateApiVaultPost(
         requestBody: {
             name: string;
             content?: (string | null);
         },
         discardResponse: true,
     ): CancelablePromise<void>;
-    public static wrapperApiVaultPost(
+    public static vaultCreateApiVaultPost(
         requestBody: {
             name: string;
             content?: (string | null);
@@ -1657,12 +1742,17 @@ export class DefaultService {
         });
     }
     /**
-     * Wrapper
+     * Vault List
+     * List vault pages and subfolders for a specific folder.
+     *
+     * Returns ``{folder, folders, pages}`` where *folders* are immediate
+     * child directories that contain at least one ``.md`` file and *pages*
+     * are ``.md`` files directly in the requested folder.
      * @param folder
      * @returns VaultListingResponse Successful Response
      * @throws ApiError
      */
-    public static wrapperApiVaultGet(
+    public static vaultListApiVaultGet(
         folder?: string,
     ): CancelablePromise<VaultListingResponse> {
         return __request(OpenAPI, {
@@ -1674,23 +1764,24 @@ export class DefaultService {
         });
     }
     /**
-     * Wrapper
+     * Vault Create Folder
+     * Create a new empty folder in the vault.
      * @param requestBody
      * @returns VaultFolderCreateResponse Successful Response
      * @throws ApiError
      */
-    public static wrapperApiVaultFoldersPost(
+    public static vaultCreateFolderApiVaultFoldersPost(
         requestBody: {
             folder: string;
         },
     ): CancelablePromise<VaultFolderCreateResponse>;
-    public static wrapperApiVaultFoldersPost(
+    public static vaultCreateFolderApiVaultFoldersPost(
         requestBody: {
             folder: string;
         },
         discardResponse: true,
     ): CancelablePromise<void>;
-    public static wrapperApiVaultFoldersPost(
+    public static vaultCreateFolderApiVaultFoldersPost(
         requestBody: {
             folder: string;
         },
@@ -1705,35 +1796,44 @@ export class DefaultService {
         });
     }
     /**
-     * Wrapper
+     * Vault Recent
+     * List recently modified agent vault pages sorted by mtime descending.
+     *
+     * Only scans the agent's folder within the vault — pages and journal,
+     * not the user's personal vault files.
      * @returns VaultRecentResponse Successful Response
      * @throws ApiError
      */
-    public static wrapperApiVaultRecentGet(): CancelablePromise<VaultRecentResponse> {
+    public static vaultRecentApiVaultRecentGet(): CancelablePromise<VaultRecentResponse> {
         return __request(OpenAPI, {
             method: 'GET',
             url: '/api/vault/recent',
         });
     }
     /**
-     * Wrapper
+     * Vault Tags
+     * List all tags in use across the vault with usage counts and pages.
+     *
+     * Sorted by count descending, tie-broken by (normalized) tag name
+     * ascending — same ordering as the ``vault_tags`` tool.
      * @returns VaultTagsResponse Successful Response
      * @throws ApiError
      */
-    public static wrapperApiVaultTagsGet(): CancelablePromise<VaultTagsResponse> {
+    public static vaultTagsApiVaultTagsGet(): CancelablePromise<VaultTagsResponse> {
         return __request(OpenAPI, {
             method: 'GET',
             url: '/api/vault/tags',
         });
     }
     /**
-     * Wrapper
+     * Vault Write
+     * Create or update a vault page, or rename/move it.
      * @param page
      * @param requestBody
      * @returns VaultWriteResponse Successful Response
      * @throws ApiError
      */
-    public static wrapperApiVaultPagePut(
+    public static vaultWriteApiVaultPagePut(
         page: string,
         requestBody: {
             content?: (string | null);
@@ -1744,7 +1844,7 @@ export class DefaultService {
             rename_to?: (string | null);
         },
     ): CancelablePromise<VaultWriteResponse>;
-    public static wrapperApiVaultPagePut(
+    public static vaultWriteApiVaultPagePut(
         page: string,
         requestBody: {
             content?: (string | null);
@@ -1756,7 +1856,7 @@ export class DefaultService {
         },
         discardResponse: true,
     ): CancelablePromise<void>;
-    public static wrapperApiVaultPagePut(
+    public static vaultWriteApiVaultPagePut(
         page: string,
         requestBody: {
             content?: (string | null);
@@ -1780,12 +1880,13 @@ export class DefaultService {
         });
     }
     /**
-     * Wrapper
+     * Vault Read
+     * Read a single vault page as JSON.
      * @param page
      * @returns VaultPageResponse Successful Response
      * @throws ApiError
      */
-    public static wrapperApiVaultPageGet(
+    public static vaultReadApiVaultPageGet(
         page: string,
     ): CancelablePromise<VaultPageResponse> {
         return __request(OpenAPI, {
@@ -1797,19 +1898,20 @@ export class DefaultService {
         });
     }
     /**
-     * Wrapper
+     * Vault Delete
+     * Delete a vault page.
      * @param page
      * @returns VaultDeleteResponse Successful Response
      * @throws ApiError
      */
-    public static wrapperApiVaultPageDelete(
+    public static vaultDeleteApiVaultPageDelete(
         page: string,
     ): CancelablePromise<VaultDeleteResponse>;
-    public static wrapperApiVaultPageDelete(
+    public static vaultDeleteApiVaultPageDelete(
         page: string,
         discardResponse: true,
     ): CancelablePromise<void>;
-    public static wrapperApiVaultPageDelete(
+    public static vaultDeleteApiVaultPageDelete(
         page: string,
         discardResponse = false,
     ): CancelablePromise<VaultDeleteResponse | void> {
@@ -1823,34 +1925,40 @@ export class DefaultService {
         });
     }
     /**
-     * Wrapper
+     * Serve Vault Page
+     * Serve the vault page HTML shell.
      * @returns any Successful Response
      * @throws ApiError
      */
-    public static wrapperVaultPageGet(): CancelablePromise<any> {
+    public static serveVaultPageVaultPageGet(): CancelablePromise<any> {
         return __request(OpenAPI, {
             method: 'GET',
             url: '/vault/{page}',
         });
     }
     /**
-     * Wrapper
+     * Bookmarks List
+     * GET /api/bookmarks — the agent's current bookmarks.
      * @returns BookmarksResponse Successful Response
      * @throws ApiError
      */
-    public static wrapperApiBookmarksGet(): CancelablePromise<BookmarksResponse> {
+    public static bookmarksListApiBookmarksGet(): CancelablePromise<BookmarksResponse> {
         return __request(OpenAPI, {
             method: 'GET',
             url: '/api/bookmarks',
         });
     }
     /**
-     * Wrapper
+     * Bookmarks Add
+     * POST /api/bookmarks — add (or update) a bookmark.
+     *
+     * Body: ``{"target": "files"|"vault", "path": str, "label"?: str,
+     * "kind": "file"|"dir"|"page"|"folder"}``. Returns the updated payload.
      * @param requestBody
      * @returns BookmarksResponse Successful Response
      * @throws ApiError
      */
-    public static wrapperApiBookmarksPost(
+    public static bookmarksAddApiBookmarksPost(
         requestBody: {
             target: 'files' | 'vault';
             path: string;
@@ -1866,13 +1974,18 @@ export class DefaultService {
         });
     }
     /**
-     * Wrapper
+     * Bookmarks Delete
+     * DELETE /api/bookmarks?target=...&path=... — remove a bookmark.
+     *
+     * ``target`` and ``path`` come from the query string; a JSON body with
+     * the same keys is accepted as a fallback. Returns the updated payload;
+     * 404 when the bookmark is not present.
      * @param target
      * @param path
      * @returns BookmarksResponse Successful Response
      * @throws ApiError
      */
-    public static wrapperApiBookmarksDelete(
+    public static bookmarksDeleteApiBookmarksDelete(
         target: 'files' | 'vault',
         path: string,
     ): CancelablePromise<BookmarksResponse> {
@@ -1886,22 +1999,28 @@ export class DefaultService {
         });
     }
     /**
-     * Wrapper
+     * Vault List
+     * List vault pages and subfolders for a specific folder.
+     *
+     * Returns ``{folder, folders, pages}`` where *folders* are immediate
+     * child directories that contain at least one ``.md`` file and *pages*
+     * are ``.md`` files directly in the requested folder.
      * @returns any Successful Response
      * @throws ApiError
      */
-    public static wrapperApiWikiGet(): CancelablePromise<any> {
+    public static vaultListApiWikiGet(): CancelablePromise<any> {
         return __request(OpenAPI, {
             method: 'GET',
             url: '/api/wiki',
         });
     }
     /**
-     * Wrapper
+     * Vault Read
+     * Read a single vault page as JSON.
      * @returns any Successful Response
      * @throws ApiError
      */
-    public static wrapperApiWikiPageGet(): CancelablePromise<any> {
+    public static vaultReadApiWikiPageGet(): CancelablePromise<any> {
         return __request(OpenAPI, {
             method: 'GET',
             url: '/api/wiki/{page}',
@@ -1920,11 +2039,17 @@ export class DefaultService {
         });
     }
     /**
-     * Wrapper
+     * Serve Widget Js
+     * Serve widget.js for a registered widget.
+     *
+     * Tier in the URL must match the widget's actual tier so bundled and
+     * admin widgets of the same name don't leak across paths. The resolved
+     * js path is also confirmed to live under the expected tier root so a
+     * symlinked widget.js can't expose arbitrary files.
      * @returns any Successful Response
      * @throws ApiError
      */
-    public static wrapperWidgetsTierNameWidgetJsGet(): CancelablePromise<any> {
+    public static serveWidgetJsWidgetsTierNameWidgetJsGet(): CancelablePromise<any> {
         return __request(OpenAPI, {
             method: 'GET',
             url: '/widgets/{tier}/{name}/widget.js',
@@ -2158,22 +2283,24 @@ export class DefaultService {
         });
     }
     /**
-     * Wrapper
+     * Get Canvas Page
+     * Serve the standalone canvas HTML (bare or tab-locked URL).
      * @returns any Successful Response
      * @throws ApiError
      */
-    public static wrapperCanvasConvIdGet(): CancelablePromise<any> {
+    public static getCanvasPageCanvasConvIdGet(): CancelablePromise<any> {
         return __request(OpenAPI, {
             method: 'GET',
             url: '/canvas/{conv_id}',
         });
     }
     /**
-     * Wrapper
+     * Get Canvas Page
+     * Serve the standalone canvas HTML (bare or tab-locked URL).
      * @returns any Successful Response
      * @throws ApiError
      */
-    public static wrapperCanvasConvIdTabIdGet(): CancelablePromise<any> {
+    public static getCanvasPageCanvasConvIdTabIdGet(): CancelablePromise<any> {
         return __request(OpenAPI, {
             method: 'GET',
             url: '/canvas/{conv_id}/{tab_id}',

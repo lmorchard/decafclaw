@@ -101,7 +101,7 @@ export { DefaultService } from './services/DefaultService';
 import { DefaultService as __DefaultService } from './services/DefaultService';
 
 type NativeWorkspacePath = Parameters<
-    typeof __DefaultService.wrapperApiWorkspacePathGet
+    typeof __DefaultService.serveWorkspaceFileApiWorkspacePathGet
 >[0];
 
 /** Build the native workspace URL while retaining each caller's URL semantics. */
