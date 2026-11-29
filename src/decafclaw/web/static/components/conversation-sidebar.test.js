@@ -337,10 +337,13 @@ describe('conversation-sidebar controls delegation (#1407)', () => {
     expect(controls.store).toBe(store);
   });
 
-  it('keeps the model picker and context meter inside conversation-controls', async () => {
+  it('no longer renders a model picker or context meter', async () => {
     const { sidebar } = await mount();
-    const controls = /** @type {any} */ (sidebar.querySelector('conversation-controls'));
-    expect(controls.querySelector('.model-picker')).toBeTruthy();
-    expect(controls.querySelector('.context-usage')?.textContent).toContain('45%');
+    // `chat-controls` hosts the live ones; the sidebar's copies never rendered
+    // in the app (#1407), so they are deleted rather than relocated.
+    expect(sidebar.querySelector('model-picker')).toBeNull();
+    expect(sidebar.querySelector('.model-picker')).toBeNull();
+    expect(sidebar.querySelector('.context-usage')).toBeNull();
+    expect(sidebar.querySelector('context-inspector')).toBeTruthy();
   });
 });

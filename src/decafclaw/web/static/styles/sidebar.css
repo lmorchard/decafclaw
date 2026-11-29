@@ -429,59 +429,6 @@ conversation-sidebar .conv-item.active .conv-status.waiting {
   }
 }
 
-conversation-sidebar .model-picker {
-  padding: 0.4rem 1rem 0.5rem;
-  border-top: 1px solid var(--pico-muted-border-color);
-}
-
-conversation-sidebar .model-picker-label {
-  font-size: 0.75rem;
-  color: var(--pico-muted-color);
-  margin-bottom: 0.25rem;
-  display: block;
-}
-
-conversation-sidebar .context-usage {
-  padding: 0.4rem 1rem 0.5rem;
-  border-top: 1px solid var(--pico-muted-border-color);
-  background: transparent;
-  color: inherit;
-}
-
-conversation-sidebar .context-usage-label {
-  display: flex;
-  justify-content: space-between;
-  font-size: 0.75rem;
-  color: var(--pico-muted-color);
-  margin-bottom: 0.25rem;
-}
-
-conversation-sidebar .context-usage-bar {
-  height: 4px;
-  background: var(--pico-muted-border-color);
-  border-radius: 2px;
-  overflow: hidden;
-}
-
-conversation-sidebar .context-usage-fill {
-  height: 100%;
-  background: var(--pico-primary);
-  border-radius: 2px;
-  transition: width 0.3s ease;
-}
-
-conversation-sidebar .context-usage.warn .context-usage-fill {
-  background: var(--pico-color-orange-500, #f59e0b);
-}
-
-conversation-sidebar .context-usage.full .context-usage-fill {
-  background: var(--pico-del-color);
-}
-
-conversation-sidebar .context-usage.full .context-usage-label {
-  color: var(--pico-del-color);
-}
-
 conversation-sidebar .sidebar-footer {
   padding: 0.5rem 1rem;
   border-top: 1px solid var(--pico-muted-border-color);
@@ -654,8 +601,6 @@ conversation-sidebar[collapsed] {
 
 conversation-sidebar[collapsed] .conv-list,
 conversation-sidebar[collapsed] .vault-action-btns,
-conversation-sidebar[collapsed] .model-picker,
-conversation-sidebar[collapsed] .context-usage,
 conversation-sidebar[collapsed] .sidebar-footer,
 conversation-sidebar[collapsed] .archived-toggle {
   display: none;
