@@ -58,7 +58,7 @@ export class CalendarPage extends LitElement {
       // An explicit epoch `from` asks for the whole history, including fired
       // events. The route's default bound is "upcoming only", which would hide
       // the very events whose snooze/cancel actions this editor offers (#1952).
-      const data = await DefaultService.wrapperApiCalendarEventsGet(
+      const data = await DefaultService.calendarEventsListApiCalendarEventsGet(
         new Date(0).toISOString(), undefined, 'all', undefined,
       );
       this._event = (data.events || []).find((event) => event.event_id === this.eventId) || null;
@@ -101,12 +101,12 @@ export class CalendarPage extends LitElement {
     };
     try {
       if (this.eventId) {
-        const result = await DefaultService.wrapperApiCalendarEventsEventIdPut(this.eventId, body);
+        const result = await DefaultService.calendarEventsUpdateApiCalendarEventsEventIdPut(this.eventId, body);
         this._event = result.event;
       } else {
         const convId = this.#currentConvId();
         if (!convId) throw new Error('Select a conversation first.');
-        const result = await DefaultService.wrapperApiCalendarEventsPost({ conv_id: convId, ...body });
+        const result = await DefaultService.calendarEventsCreateApiCalendarEventsPost({ conv_id: convId, ...body });
         this._event = result.event;
         this.eventId = result.event.event_id;
       }
@@ -124,7 +124,7 @@ export class CalendarPage extends LitElement {
     this._saving = true;
     this._error = '';
     try {
-      const result = await DefaultService.wrapperApiCalendarEventsEventIdSnoozePost(this.eventId, { duration_seconds: seconds });
+      const result = await DefaultService.calendarEventsSnoozeApiCalendarEventsEventIdSnoozePost(this.eventId, { duration_seconds: seconds });
       this._event = result.event;
       this._message = 'Snoozed.';
       this.#notifyChanged();
@@ -149,7 +149,7 @@ export class CalendarPage extends LitElement {
     this._error = '';
     this._message = '';
     try {
-      const result = await DefaultService.wrapperApiCalendarEventsEventIdRunPost(this.eventId);
+      const result = await DefaultService.calendarEventsRunApiCalendarEventsEventIdRunPost(this.eventId);
       this._event = result.event;
       this._message = 'Run started. Open its conversation to watch it.';
       this.#notifyChanged();
@@ -172,7 +172,7 @@ export class CalendarPage extends LitElement {
     this._saving = true;
     this._error = '';
     try {
-      await DefaultService.wrapperApiCalendarEventsEventIdDelete(this.eventId);
+      await DefaultService.calendarEventsCancelApiCalendarEventsEventIdDelete(this.eventId);
       this._message = 'Cancelled.';
       this.#notifyChanged();
       this.dispatchEvent(new CustomEvent('close', { bubbles: true }));

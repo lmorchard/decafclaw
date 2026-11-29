@@ -71,7 +71,7 @@ export class HostGauges extends LitElement {
     if (this._inFlight) return;
     this._inFlight = true;
     try {
-      const data = await DefaultService.wrapperApiHostGet();
+      const data = await DefaultService.hostMetricsApiHostGet();
       this._data = data;
       this._error = '';
       this._stale = false;

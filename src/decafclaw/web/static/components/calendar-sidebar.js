@@ -101,7 +101,7 @@ export class CalendarSidebar extends LitElement {
     this._loading = true;
     const [start, end] = this.#range();
     try {
-      const data = await DefaultService.wrapperApiCalendarOccurrencesGet(
+      const data = await DefaultService.calendarOccurrencesListApiCalendarOccurrencesGet(
         start.toISOString(), end.toISOString(), undefined, false,
       );
       this._occurrences = data.occurrences || [];

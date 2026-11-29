@@ -16,7 +16,7 @@ export class WikiWriteMutex {
     this.orphanMetaError = '';
 
     // Dependencies
-    /** @type {(payload: Parameters<typeof import('./api-client/index.js').DefaultService.wrapperApiVaultPagePut>[1], page: string, modified: number) => Promise<{ok: true, status: number, error: '', data?: import('./api-client/index.js').VaultWriteResponse} | {ok: false, status: number, error: string}>} */
+    /** @type {(payload: Parameters<typeof import('./api-client/index.js').DefaultService.vaultWriteApiVaultPagePut>[1], page: string, modified: number) => Promise<{ok: true, status: number, error: '', data?: import('./api-client/index.js').VaultWriteResponse} | {ok: false, status: number, error: string}>} */
     this.apiPut = apiPut;
   }
 
@@ -141,7 +141,7 @@ export class WikiWriteMutex {
   }
 
   /**
-   * @param {Parameters<typeof import('./api-client/index.js').DefaultService.wrapperApiVaultPagePut>[1]} payload
+   * @param {Parameters<typeof import('./api-client/index.js').DefaultService.vaultWriteApiVaultPagePut>[1]} payload
    * @param {string} currentPage
    * @param {number} currentModified
    * @param {{skipModifiedCheck?: boolean, target?: MetaTarget}} [opts]
@@ -170,7 +170,7 @@ export class WikiWriteMutex {
   }
 
   /**
-   * @param {Parameters<typeof import('./api-client/index.js').DefaultService.wrapperApiVaultPagePut>[1]} payload
+   * @param {Parameters<typeof import('./api-client/index.js').DefaultService.vaultWriteApiVaultPagePut>[1]} payload
    * @param {{kind: 'raw', raw: string} | {kind: 'patch'}} attempt
    * @param {Record<string, import('./api-client/index.js').JsonValue> | undefined} patchFields
    * @param {string} currentPage

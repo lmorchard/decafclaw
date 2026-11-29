@@ -123,7 +123,7 @@ export class FilePage extends LitElement {
       const modified = this._modified;
       let data;
       try {
-        data = await DefaultService.wrapperApiWorkspaceFilePathGet(path);
+        data = await DefaultService.workspaceReadJsonApiWorkspaceFilePathGet(path);
       } catch {
         return;
       }
@@ -184,7 +184,7 @@ export class FilePage extends LitElement {
     this._error = '';
     this._content = '';
     try {
-      const data = await DefaultService.wrapperApiWorkspaceFilePathGet(this.path);
+      const data = await DefaultService.workspaceReadJsonApiWorkspaceFilePathGet(this.path);
       this._content = data.content ?? '';
       this._modified = data.modified ?? 0;
       // Trust server readonly if it tightens ours
@@ -286,7 +286,7 @@ export class FilePage extends LitElement {
       if (editor && typeof editor.flushSave === 'function') {
         await editor.flushSave();
       }
-      await DefaultService.wrapperApiWorkspacePathPut(
+      await DefaultService.workspaceWriteApiWorkspacePathPut(
         this.path,
         newPath,
       );
@@ -316,7 +316,7 @@ export class FilePage extends LitElement {
   async #deleteFile() {
     if (!(await showConfirm(`Delete "${this.path}"?`))) return;
     try {
-      await DefaultService.wrapperApiWorkspacePathDelete(this.path, true);
+      await DefaultService.workspaceDeleteApiWorkspacePathDelete(this.path, true);
       window.dispatchEvent(new CustomEvent('workspace-file-deleted', {
         detail: { path: this.path },
       }));

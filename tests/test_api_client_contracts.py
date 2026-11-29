@@ -130,7 +130,7 @@ def test_generated_client_covers_all_backend_api_routes():
 def test_no_unconstrained_any_in_generated_client():
     """Ensure generated models and workspace mutation methods do not leak `any` return types."""
     service_text = SERVICE_PATH.read_text(encoding="utf-8")
-    for method in ("wrapperApiWorkspacePathPut", "wrapperApiWorkspacePathDelete"):
+    for method in ("workspaceWriteApiWorkspacePathPut", "workspaceDeleteApiWorkspacePathDelete"):
         start = service_text.index(f"public static {method}(")
         end = service_text.index("    /**", start)
         method_text = service_text[start:end]
