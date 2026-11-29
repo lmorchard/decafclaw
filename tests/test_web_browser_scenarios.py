@@ -2536,6 +2536,65 @@ def test_browser_sidebar_collapse_button_visible_when_narrow(built_static, chrom
         assert_collapse_button_visible("narrow sidebar (160px drag-resize floor)")
 
 
+def test_browser_sidebar_toggle_matches_section_select(built_static, chromium, config):
+    """The sidebar collapse toggle is square at the selector's height (#2034).
+
+    The section dropdown sets the header row's control height; the icon-only
+    toggle rendered shorter than it after the tab-to-dropdown rework. Both the
+    expanded and collapsed headers should show the same square toggle.
+    """
+    with browser_scenario(built_static, chromium, config, viewport={"width": 1280, "height": 800}) as scenario:
+        page = scenario.page
+        page.goto(scenario.base + "/")
+        page.wait_for_selector("conversation-sidebar .sidebar-section-select", timeout=15000)
+
+        def geometry():
+            return page.evaluate(
+                """() => {
+                const sidebar = document.querySelector('conversation-sidebar');
+                const select = sidebar.querySelector('.sidebar-section-select');
+                const btn = sidebar.querySelector('.collapse-btn');
+                const box = (el) => {
+                    const r = el.getBoundingClientRect();
+                    return {width: r.width, height: r.height, left: r.left, right: r.right};
+                };
+                return {
+                    select: select ? box(select) : null,
+                    button: box(btn),
+                    sidebar: box(sidebar),
+                    collapsed: sidebar.hasAttribute('collapsed'),
+                };
+            }"""
+            )
+
+        expanded = geometry()
+        assert not expanded["collapsed"], expanded
+        assert abs(expanded["button"]["height"] - expanded["select"]["height"]) < 0.5, (
+            f"toggle height should match the section selector: {expanded}"
+        )
+        assert abs(expanded["button"]["width"] - expanded["button"]["height"]) < 0.5, (
+            f"toggle should be square: {expanded}"
+        )
+
+        page.locator("conversation-sidebar .collapse-btn").click()
+        page.wait_for_function(
+            """() => document.querySelector('conversation-sidebar')?.hasAttribute('collapsed')""",
+            timeout=5000,
+        )
+        collapsed = geometry()
+        assert collapsed["collapsed"], collapsed
+        assert abs(collapsed["button"]["width"] - collapsed["button"]["height"]) < 0.5, (
+            f"collapsed toggle should stay square: {collapsed}"
+        )
+        # The collapsed header has no selector to size against, so the toggle
+        # deliberately fills the narrow rail's width rather than shrinking to
+        # the glyph's intrinsic box.
+        assert collapsed["button"]["width"] >= 28, f"collapsed toggle shrank again: {collapsed}"
+        assert collapsed["button"]["right"] <= collapsed["sidebar"]["right"] + 0.5, (
+            f"collapsed toggle must fit inside the collapsed sidebar: {collapsed}"
+        )
+
+
 def test_browser_sidebar_kebab_vertically_centered(built_static, chromium, config):
     """The row kebab shares the title's vertical center (#1940).
 

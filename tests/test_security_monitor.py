@@ -551,6 +551,81 @@ def test_variable_data_arguments_still_allowed(tmp_path: Path, cmd: str):
     assert decision.status == SecurityStatus.ALLOW, f"Expected ALLOW for {cmd}: {decision.reason}"
 
 
+# ---------------------------------------------------------------------------
+# Variable-laundered paths (intra-command assignment dataflow, #2041)
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "cmd",
+    [
+        "X=/etc/passwd; cat $X",
+        "X=/etc/passwd; cat ${X}",
+        'X=/etc/passwd; cat "$X"',
+        "X=~/.ssh; cat $X/id_rsa",
+        "A=/etc; B=$A/passwd; cat $B",
+        "export X=/etc/passwd; cat $X",
+        "X=/etc/passwd; cat /etc/passwd",
+    ],
+)
+def test_variable_assignment_resolves_to_out_of_workspace_path(tmp_path: Path, cmd: str):
+    """A name=value assignment must feed the existing containment check (#2041)."""
+    decision = evaluate_command(cmd, workspace_path=tmp_path)
+    assert decision.status == SecurityStatus.ASK, f"Expected ASK for {cmd}: {decision.reason}"
+
+
+def test_unassigned_variable_in_path_position_asks(tmp_path: Path):
+    """A bare variable with no visible assignment must fail closed (#2041)."""
+    decision = evaluate_command("cat $X", workspace_path=tmp_path)
+    assert decision.status == SecurityStatus.ASK, decision.reason
+    assert "unresolvable variable" in decision.reason
+
+
+def test_assignment_resolution_feeds_path_allowlist(tmp_path: Path):
+    """Resolution must not short-circuit to ASK: an allowed temp target stays allowed (#2041)."""
+    for cmd in ("X=/tmp/out; cat $X", "X=/tmp/out; echo > $X"):
+        decision = evaluate_command(cmd, workspace_path=tmp_path)
+        assert decision.status == SecurityStatus.ALLOW, f"Expected ALLOW for {cmd}: {decision.reason}"
+
+
+def test_assignment_to_non_path_in_data_position_stays_allowed(tmp_path: Path):
+    """A non-path value echoed back must not become noise (#2041 regression guard)."""
+    decision = evaluate_command("FOO=bar; echo $FOO", workspace_path=tmp_path)
+    assert decision.status == SecurityStatus.ALLOW, decision.reason
+
+
+def test_assignment_inside_quoted_string_is_not_an_assignment(tmp_path: Path):
+    """Text that merely looks like an assignment is data, so $X stays unresolved (#2041)."""
+    decision = evaluate_command('echo "X=/tmp/out"; cat $X', workspace_path=tmp_path)
+    assert decision.status == SecurityStatus.ASK, decision.reason
+    assert "unresolvable variable" in decision.reason
+
+
+def test_reassigned_variable_is_ambiguous_and_asks(tmp_path: Path):
+    """Conflicting assignments cannot be resolved unambiguously, so fail closed (#2041)."""
+    decision = evaluate_command("X=/etc/passwd; X=/tmp/out; cat $X", workspace_path=tmp_path)
+    assert decision.status == SecurityStatus.ASK, decision.reason
+
+
+def test_conditional_assignment_is_not_trusted(tmp_path: Path):
+    """An assignment behind ``&&`` may not run, so it cannot resolve a use site (#2041)."""
+    decision = evaluate_command("false && X=/tmp/out; cat $X", workspace_path=tmp_path)
+    assert decision.status == SecurityStatus.ASK, decision.reason
+
+
+def test_background_assignment_does_not_persist(tmp_path: Path):
+    """An assignment in a background child shell cannot resolve a later use (#2041)."""
+    decision = evaluate_command("X=/tmp/out & cat $X", workspace_path=tmp_path)
+    assert decision.status == SecurityStatus.ASK, decision.reason
+
+
+def test_assignment_before_and_chain_resolves(tmp_path: Path):
+    """An assignment before ``&&`` runs in the current shell and resolves (#2041)."""
+    decision = evaluate_command("X=/etc/passwd && cat $X", workspace_path=tmp_path)
+    assert decision.status == SecurityStatus.ASK, decision.reason
+    assert "outside workspace path" in decision.reason
+
+
 @pytest.mark.asyncio
 async def test_tier1_passes_config_opaque_commands_through(tmp_path: Path):
     """`shell.opaque_arg_commands` must reach the containment check (#2038).

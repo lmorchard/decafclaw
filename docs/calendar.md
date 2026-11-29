@@ -1,6 +1,6 @@
 # Calendar Events
 
-Calendar events are reminders with an absolute time. An event can be one-shot or repeat on an RFC 5545 RRULE. They are separate from [Scheduled Tasks](schedules.md), which run cron-style tasks in fresh conversations, and from [Background Job Agent Wake](background-wake.md), which covers process completion and file watches.
+Calendar events are reminders or one-off tasks with an absolute time. An event can be one-shot or repeat on an RFC 5545 RRULE. They are separate from [Scheduled Tasks](schedules.md), which run cron-style tasks in fresh conversations, and from [Background Job Agent Wake](background-wake.md), which covers process completion and file watches.
 
 A calendar event stores a title, a reason, a fire time, and a target conversation. At the fire time, DecafClaw injects a message into the target conversation and starts a `TurnKind.WAKE` turn with that conversation's history.
 
@@ -97,6 +97,8 @@ The manager starts one asyncio timer per pending event. At the fire time it:
 5. Appends a `calendar` notification when no client is connected to the target conversation.
 
 Calendar event turns bypass the wake rate limiter. They are not suppressible with `BACKGROUND_WAKE_OK`. They keep the existing Mattermost `wake_delivery` fallback and write an inbox-only notification for the Web UI.
+
+The wake prompt adapts to what the event is for. An event with `required_skills` executes work, so its closing line tells the model to carry out the work unattended and, if it cannot, to say what blocked it and what remains. An event without `required_skills` is a reminder: the closing line asks the model to relay the reminder or the requested action. A `reason` that already ends in `.`, `?`, or `!` is not given a second period.
 
 A current-mode event whose origin conversation no longer exists is marked `orphaned` and writes a notification. If a dedicated session was deleted, the next fire upserts the session again.
 

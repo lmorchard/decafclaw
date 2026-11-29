@@ -94,5 +94,19 @@ JSON
 # Set up working directory
 WORKDIR /workspace
 
+# Wire git to the identity token that scavenger injects as GH_TOKEN.
+#
+# Without this, a worker can commit but cannot push: `git push` fails with
+# "could not read Username for 'https://github.com'". GH_TOKEN arrives in the
+# environment, but git has no credential helper that reads it, so the push step
+# of any delivery dies at the last moment -- after the gate has passed and the
+# commit exists. Observed on the ghflow#293 delivery (PR #294), 2026-11-28.
+#
+# The helper is a shell function resolved at push time, so no credential is
+# baked into the image. GH_USERNAME defaults to the machine account that the
+# ghflow identity configuration uses; override per environment if needed.
+RUN git config --system credential.helper \
+    '!f() { echo "username=${GH_USERNAME:-MokaGnome}"; echo "password=${GH_TOKEN}"; }; f'
+
 # Default command keeps the container alive for scavenger execs
 CMD ["sleep", "infinity"]
