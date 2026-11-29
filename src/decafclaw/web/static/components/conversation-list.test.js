@@ -1,3 +1,7 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { DefaultService } from '../lib/api-client/index.js';
 import { showToast } from '../lib/toast.js';
@@ -6,70 +10,102 @@ import './conversation-list.js';
 vi.mock('../lib/toast.js', () => ({ showToast: vi.fn() }));
 
 // #1115 — the list renders the server-grouped session hierarchy
-// (`GET /api/sessions`) with subagent rows, status badges, and cancel.
-describe('conversation-list session hierarchy (#1115)', () => {
-  const parent = { conv_id: 'web-alice-r1', title: 'Root chat', updated_at: '2026-01-02T00:00:00+00:00' };
-  const child = { conv_id: 'web-alice-r1--child-abcdef12', title: 'Subtask abcdef12', kind: 'subagent', status: 'busy' };
+// (`GET /api/sessions`). #2013 removed the sidebar's subagent rows and session
+// chevron: the kebab is a row's only control, and #2033 replaces subagent
+// visibility from the conversation control bar.
+const parent = { conv_id: 'web-alice-r1', title: 'Root chat', updated_at: '2026-01-02T00:00:00+00:00' };
+const child = { conv_id: 'web-alice-r1--child-abcdef12', title: 'Subtask abcdef12', kind: 'subagent', status: 'busy' };
+
+/**
+ * Mount a conversation list with the server-grouped session hierarchy. The
+ * list sits inside an un-upgraded `conversation-sidebar` so the `sidebar.css`
+ * selectors (scoped to that tag) apply, as they do in the app.
+ * @param {object} [storeOverrides]
+ */
+async function mountSessionList(storeOverrides = {}) {
+  const store = Object.assign(new EventTarget(), {
+    currentConvId: 'web-alice-r1',
+    conversations: [parent],
+    sessions: [
+      {
+        session_id: 'web-alice-r1',
+        title: 'Root chat',
+        updated_at: '2026-01-02T00:00:00+00:00',
+        status: 'idle',
+        conversations: [{ ...parent, kind: 'parent' }, { ...child }],
+      },
+    ],
+    folders: [],
+    archivedConversations: [],
+    archivedFolders: [],
+    systemConversations: [],
+    systemFolders: [],
+    contextUsage: 0,
+    contextLimit: 0,
+    activeModel: '',
+    availableModels: [],
+    defaultModel: '',
+    activeMode: 'default',
+    availableModes: [],
+    commands: [],
+    getConversationStatus: vi.fn(() => 'busy'),
+    selectConversation: vi.fn(),
+    cancelSubagent: vi.fn(),
+    listConversations: vi.fn(),
+    listSessions: vi.fn(),
+    ...storeOverrides,
+  });
+  const shell = document.createElement('conversation-sidebar');
+  document.body.append(shell);
+  const list = /** @type {any} */ (document.createElement('conversation-list'));
+  shell.append(list);
+  list.store = store;
+  list.active = true;
+  await list.updateComplete;
+  return { list, store };
+}
+
+describe('conversation-list session hierarchy (#1115, #2013)', () => {
+  /** @type {any} */
   let list;
 
   afterEach(() => {
     list?.remove();
+    document.body.replaceChildren();
   });
 
   async function mountSessions(storeOverrides = {}) {
-    const store = Object.assign(new EventTarget(), {
-      currentConvId: 'web-alice-r1',
-      conversations: [parent],
-      sessions: [
-        {
-          session_id: 'web-alice-r1',
-          title: 'Root chat',
-          updated_at: '2026-01-02T00:00:00+00:00',
-          status: 'idle',
-          conversations: [{ ...parent, kind: 'parent' }, { ...child }],
-        },
-      ],
-      folders: [],
-      archivedConversations: [],
-      archivedFolders: [],
-      systemConversations: [],
-      systemFolders: [],
-      contextUsage: 0,
-      contextLimit: 0,
-      activeModel: '',
-      availableModels: [],
-      defaultModel: '',
-      activeMode: 'default',
-      availableModes: [],
-      commands: [],
-      getConversationStatus: vi.fn(() => 'busy'),
-      selectConversation: vi.fn(),
-      cancelSubagent: vi.fn(),
-      listConversations: vi.fn(),
-      listSessions: vi.fn(),
-      ...storeOverrides,
-    });
-    list = /** @type {any} */ (document.createElement('conversation-list'));
-    document.body.append(list);
-    list.store = store;
-    list.active = true;
-    await list.updateComplete;
-    return { list, store };
+    const mounted = await mountSessionList(storeOverrides);
+    list = mounted.list;
+    return mounted;
   }
 
-  it('renders server-grouped sessions with subagent rows, badges, and cancel', async () => {
+  it('renders a session with children as its parent row only', async () => {
     const { list } = await mountSessions();
-    const subagentRow = list.querySelector('.conv-subagent');
-    expect(subagentRow).toBeTruthy();
-    expect(subagentRow.textContent).toContain('Subtask abcdef12');
-    expect(subagentRow.textContent).toContain('Running');
-    expect(list.querySelector('.conv-subagent-cancel')).toBeTruthy();
+    expect(list.querySelector('.conv-subagent')).toBeFalsy();
+    expect(list.querySelector('.conv-subagent-cancel')).toBeFalsy();
+    expect(list.querySelector('button.conv-session-toggle')).toBeFalsy();
+    const [row] = list.querySelectorAll('.conv-session .conv-item');
+    expect(row.textContent).toContain('Root chat');
+    expect(row.querySelector('.conv-menu-btn')).toBeTruthy();
   });
 
-  it('cancel button calls store.cancelSubagent for the child conv', async () => {
+  it('renders no session chevron or session-head wrapper anywhere in the list', async () => {
+    const sibling = {
+      session_id: 'web-alice-r2',
+      title: 'Other chat',
+      updated_at: '2026-01-01T00:00:00+00:00',
+      status: 'idle',
+      conversations: [{ conv_id: 'web-alice-r2', title: 'Other chat', kind: 'parent' }],
+    };
     const { list, store } = await mountSessions();
-    /** @type {HTMLElement} */ (list.querySelector('.conv-subagent-cancel')).click();
-    expect(store.cancelSubagent).toHaveBeenCalledWith('web-alice-r1--child-abcdef12');
+    store.sessions = [...store.sessions, sibling];
+    store.dispatchEvent(new Event('change'));
+    await list.updateComplete;
+
+    expect(list.querySelectorAll('.conv-session').length).toBe(2);
+    expect(list.querySelector('.conv-session-toggle')).toBeFalsy();
+    expect(list.querySelector('.conv-session-head')).toBeFalsy();
   });
 
   it('falls back to client-side grouping of the flat list when sessions are empty', async () => {
@@ -80,7 +116,12 @@ describe('conversation-list session hierarchy (#1115)', () => {
         { conv_id: 'web-alice-r1--child-abcdef12', title: 'Subtask abcdef12' },
       ],
     });
-    expect(list.querySelector('.conv-subagent')).toBeTruthy();
+    const rows = [...list.querySelectorAll('.conv-session .conv-item')];
+    expect(rows).toHaveLength(1);
+    expect(rows[0].textContent).toContain('Root chat');
+    // The grouped child stays in the data; the sidebar no longer lists it.
+    expect(list.querySelector('.conv-subagent')).toBeFalsy();
+    expect(list.textContent).not.toContain('Subtask abcdef12');
   });
 
   it('navigating chat folders refreshes the session listing', async () => {
@@ -89,117 +130,110 @@ describe('conversation-list session hierarchy (#1115)', () => {
     await list.updateComplete;
     expect(store.listSessions).toHaveBeenCalledWith('Work');
   });
+});
 
-  it('collapses and re-expands subagent rows via the session chevron', async () => {
-    const { list } = await mountSessions();
-    const toggle = /** @type {HTMLElement} */ (list.querySelector('button.conv-session-toggle'));
-    expect(toggle).toBeTruthy();
-    // The mounted conversation belongs to this session, so it starts expanded.
-    expect(list.querySelector('.conv-subagent')).toBeTruthy();
-    expect(toggle.getAttribute('aria-expanded')).toBe('true');
+// #2013 — the kebab is hidden at rest on hover-capable devices and revealed by
+// hover, focus, or an open menu. Touch devices have no hover, so the reveal is
+// gated to a hover-capable media query and the kebab stays visible at rest on
+// coarse pointers. jsdom neither applies `@media` rules to computed styles nor
+// simulates `:hover`, so the reveal rules are asserted structurally from the
+// parsed stylesheet.
+describe('conversation-list kebab visibility (#2013)', () => {
+  const stylesDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../styles');
+  /** @type {HTMLStyleElement} */
+  let styleEl;
+  /** @type {any} */
+  let list;
 
-    toggle.click();
-    await list.updateComplete;
-    expect(list.querySelector('.conv-subagent')).toBeFalsy();
-    expect(toggle.getAttribute('aria-expanded')).toBe('false');
-
-    toggle.click();
-    await list.updateComplete;
-    expect(list.querySelector('.conv-subagent')).toBeTruthy();
-    expect(toggle.getAttribute('aria-expanded')).toBe('true');
+  afterEach(() => {
+    list?.remove();
+    styleEl?.remove();
+    document.body.replaceChildren();
   });
 
-  it('starts every session collapsed when none of their conversations is selected', async () => {
-    const { list } = await mountSessions({ currentConvId: '' });
-    expect(list.querySelector('.conv-subagent')).toBeFalsy();
-    const toggle = /** @type {HTMLElement} */ (list.querySelector('button.conv-session-toggle'));
-    expect(toggle.getAttribute('aria-expanded')).toBe('false');
-    expect(toggle.getAttribute('aria-label')).toBe('Expand subagents');
+  async function mountStyled() {
+    styleEl = document.createElement('style');
+    styleEl.textContent = fs.readFileSync(path.join(stylesDir, 'sidebar.css'), 'utf8');
+    document.head.append(styleEl);
+    ({ list } = await mountSessionList());
+    return list;
+  }
+
+  /**
+   * Flatten a stylesheet's style rules, remembering the media conditions that
+   * enclose each one.
+   * @param {CSSStyleSheet} sheet
+   * @param {string[]} [media]
+   * @returns {Array<{selectors: string[], style: CSSStyleDeclaration, media: string[]}>}
+   */
+  function styleRules(sheet, media = []) {
+    /** @type {Array<{selectors: string[], style: CSSStyleDeclaration, media: string[]}>} */
+    const out = [];
+    for (const rule of sheet.cssRules) {
+      const mediaRule = /** @type {CSSMediaRule} */ (rule);
+      if (mediaRule.conditionText !== undefined) {
+        out.push(...styleRules(mediaRule, [...media, mediaRule.conditionText]));
+      } else {
+        const styleRule = /** @type {CSSStyleRule} */ (rule);
+        if (typeof styleRule.selectorText !== 'string') continue; // @keyframes etc.
+        out.push({
+          selectors: styleRule.selectorText.split(',').map((s) => s.trim().replace(/\s+/g, ' ')),
+          style: styleRule.style,
+          media,
+        });
+      }
+    }
+    return out;
+  }
+
+  const REST = 'conversation-sidebar .conv-menu > summary';
+  const HOVER = 'conversation-sidebar .conv-item:hover .conv-menu > summary';
+  const FOCUS = 'conversation-sidebar .conv-item:focus-within .conv-menu > summary';
+  const OPEN = 'conversation-sidebar .conv-menu[open] > summary';
+
+  /** @param {Array<{selectors: string[], style: CSSStyleDeclaration, media: string[]}>} rules */
+  const revealRules = (rules) => rules.flatMap((r) => r.selectors.map((selector) => ({
+    selector,
+    opacity: r.style.opacity,
+    hoverCapable: r.media.some((m) => /\(\s*hover:\s*hover\s*\)/.test(m)),
+  })));
+
+  it('stays visible at rest on a coarse-pointer device', async () => {
+    const mounted = await mountStyled();
+    const kebab = mounted.querySelector('.conv-item .conv-menu > summary');
+    expect(kebab).toBeTruthy();
+    // jsdom applies the un-media-queried base rule, which is the coarse default.
+    expect(getComputedStyle(kebab).opacity).toBe('1');
+
+    const base = styleRules(styleEl.sheet)
+      .filter((r) => r.media.length === 0)
+      .flatMap((r) => r.selectors.map((selector) => ({ selector, opacity: r.style.opacity })));
+    expect(base).toContainEqual({ selector: REST, opacity: '1' });
   });
 
-  it('expands the selected session and collapses its siblings (#1262)', async () => {
-    const sibling = {
-      session_id: 'web-alice-r2',
-      title: 'Other chat',
-      updated_at: '2026-01-01T00:00:00+00:00',
-      status: 'idle',
-      conversations: [
-        { conv_id: 'web-alice-r2', title: 'Other chat', kind: 'parent' },
-        { conv_id: 'web-alice-r2--child-99999999', title: 'Other subtask', kind: 'subagent', status: 'idle' },
-      ],
-    };
-    const { list, store } = await mountSessions();
-    store.sessions = [...store.sessions, sibling];
-    store.dispatchEvent(new Event('change'));
-    await list.updateComplete;
-
-    const groups = [...list.querySelectorAll('.conv-session')];
-    expect(groups.length).toBe(2);
-    const [selected, other] = groups;
-    // The selected session shows its subagent; the unselected one does not.
-    expect(selected.querySelector('.conv-subagent')).toBeTruthy();
-    expect(selected.querySelector('button.conv-session-toggle').getAttribute('aria-expanded')).toBe('true');
-    expect(other.querySelector('.conv-subagent')).toBeFalsy();
-    expect(other.querySelector('button.conv-session-toggle').getAttribute('aria-expanded')).toBe('false');
+  it('rests hidden on a hover-capable device', async () => {
+    await mountStyled();
+    const base = revealRules(styleRules(styleEl.sheet))
+      .filter((r) => r.selector === REST);
+    const hoverCapable = base.filter((r) => r.hoverCapable);
+    expect(hoverCapable).toHaveLength(1);
+    expect(hoverCapable[0].opacity).toBe('0');
   });
 
-  it('keeps a manual expansion of an unselected session across re-render (#1262)', async () => {
-    const sibling = {
-      session_id: 'web-alice-r2',
-      title: 'Other chat',
-      updated_at: '2026-01-01T00:00:00+00:00',
-      status: 'idle',
-      conversations: [
-        { conv_id: 'web-alice-r2', title: 'Other chat', kind: 'parent' },
-        { conv_id: 'web-alice-r2--child-99999999', title: 'Other subtask', kind: 'subagent', status: 'idle' },
-      ],
-    };
-    const { list, store } = await mountSessions();
-    store.sessions = [...store.sessions, sibling];
-    store.dispatchEvent(new Event('change'));
-    await list.updateComplete;
-
-    const other = [...list.querySelectorAll('.conv-session')][1];
-    /** @type {HTMLElement} */ (other.querySelector('button.conv-session-toggle')).click();
-    await list.updateComplete;
-    expect(other.querySelector('.conv-subagent')).toBeTruthy();
-
-    // An unrelated store change re-renders the list; the explicit expansion stays.
-    store.contextUsage = 1234;
-    store.dispatchEvent(new Event('change'));
-    await list.updateComplete;
-    const otherAgain = [...list.querySelectorAll('.conv-session')][1];
-    expect(otherAgain.querySelector('.conv-subagent')).toBeTruthy();
-    expect(otherAgain.querySelector('button.conv-session-toggle').getAttribute('aria-expanded')).toBe('true');
-    // The selected session is still expanded too.
-    expect([...list.querySelectorAll('.conv-session')][0].querySelector('.conv-subagent')).toBeTruthy();
+  it('reveals the kebab on hover, focus-within, and an open menu', async () => {
+    await mountStyled();
+    const reveal = revealRules(styleRules(styleEl.sheet));
+    for (const selector of [HOVER, FOCUS, OPEN]) {
+      expect(reveal).toContainEqual({ selector, opacity: '1', hoverCapable: true });
+    }
   });
 
-  it('renders no chevron for sessions without subagent rows', async () => {
-    const { list } = await mountSessions({
-      sessions: [
-        {
-          session_id: 'web-alice-r1',
-          title: 'Root chat',
-          conversations: [{ ...parent, kind: 'parent' }],
-        },
-      ],
-    });
-    expect(list.querySelector('button.conv-session-toggle')).toBeFalsy();
-  });
-
-  it('auto-expands a collapsed session when one of its conversations is selected', async () => {
-    const { list, store } = await mountSessions();
-    /** @type {HTMLElement} */ (list.querySelector('button.conv-session-toggle')).click();
-    await list.updateComplete;
-    expect(list.querySelector('.conv-subagent')).toBeFalsy();
-
-    // Selecting the child conversation (store change with a new currentConvId)
-    // re-expands the group.
-    store.currentConvId = 'web-alice-r1--child-abcdef12';
-    store.dispatchEvent(new Event('change'));
-    await list.updateComplete;
-    expect(list.querySelector('.conv-subagent')).toBeTruthy();
+  it('leaves no subagent-row or session-chevron rules behind', async () => {
+    await mountStyled();
+    const selectors = revealRules(styleRules(styleEl.sheet)).map((r) => r.selector);
+    for (const gone of ['conv-subagent', 'conv-session-toggle', 'conv-session-head']) {
+      expect(selectors.filter((s) => s.includes(gone))).toEqual([]);
+    }
   });
 });
 
@@ -343,16 +377,6 @@ describe('conversation-list session move (#1277)', () => {
   it('ignores drops on virtual folders', async () => {
     const { list: el, store } = await mountMove();
     folderRow('_archived').dispatchEvent(dropEvent('web-alice-r1'));
-    await flush();
-    expect(store.moveConversation).not.toHaveBeenCalled();
-  });
-
-  it('does not drag from a subagent child row', async () => {
-    const { list: el, store } = await mountMove();
-    const childRow = el.querySelector('.conv-subagent');
-    expect(childRow.getAttribute('draggable')).toBeNull();
-    childRow.dispatchEvent(new Event('dragstart', { bubbles: true, cancelable: true }));
-    folderRow('Work').dispatchEvent(dropEvent('web-alice-r1--child-abcdef12'));
     await flush();
     expect(store.moveConversation).not.toHaveBeenCalled();
   });
