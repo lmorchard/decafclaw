@@ -7,9 +7,10 @@ never tool args or return bodies.
 
 The subscriber consumes ``tool_end`` events, which the publish site in
 ``tool_execution.py`` enriches with ``conv_id`` / ``duration_ms`` /
-``input_bytes``. Outcome is inferred from the ``result_text`` prefix
-(``[error…]`` / ``[cancelled…]``) since tool results encode failure as a
-string, not a structured field.
+``input_bytes``. Outcome comes from :func:`infer_outcome`, a thin wrapper
+over the shared :func:`decafclaw.media.derive_tool_status` (#1331) — the
+``tool_end`` event carries text, while :attr:`decafclaw.media.ToolResult.status`
+carries the same answer for in-process consumers.
 
 ``make tool-usage-report`` (``python -m decafclaw.tool_telemetry``) ranks
 tools by calls and flags never-called ones as consolidation candidates.
@@ -25,6 +26,7 @@ from pathlib import Path
 from typing import Awaitable, Callable
 
 from .mcp_client import parse_mcp_tool_name
+from .media import derive_tool_status
 from .telemetry_rotation import rotate_if_needed
 
 log = logging.getLogger(__name__)
@@ -51,13 +53,13 @@ def classify_source(name: str, config) -> tuple[str, str]:
 
 
 def infer_outcome(result_text: str) -> str:
-    """Infer call outcome from the result-text prefix."""
-    text = (result_text or "").lstrip()
-    if text.startswith("[cancelled"):
-        return "cancelled"
-    if text.startswith("[error"):
-        return "error"
-    return "success"
+    """Infer call outcome from the result-text prefix.
+
+    Thin wrapper over :func:`decafclaw.media.derive_tool_status` — the one
+    definition of the legacy text conventions (#1331). ``ToolResult.status``
+    carries the same answer, so new code should read that field.
+    """
+    return derive_tool_status(result_text).value
 
 
 def _usage_path(config) -> Path:
