@@ -26,8 +26,8 @@ const SIDEBAR_SECTIONS = [
 /**
  * The sidebar shell. Owns tab state (which section is shown), the per-
  * conversation collapse width, and the config footer. The conversation
- * hierarchy itself — folders, session groups, subagent rows, status badges,
- * search, and the create actions — lives in {@link ConversationList}; the model
+ * hierarchy itself — folders, session groups, status badges, search, and the
+ * create actions — lives in {@link ConversationList}; the model
  * picker, context usage meter and inspector live in
  * {@link ConversationControls}.
  */

@@ -1,17 +1,17 @@
 import { LitElement, html, nothing } from 'lit';
 import { ApiError, DefaultService } from '../lib/api-client/index.js';
 import { parentConvIdOf } from '../lib/conversation-store.js';
-import { STATUS_LABELS, STATUS_TITLE_LABELS } from '../lib/constants.js';
+import { STATUS_TITLE_LABELS } from '../lib/constants.js';
 import { activateOnEnterOrSpace } from '../lib/row-activation.js';
 import { showConfirm, showPrompt } from '../lib/confirm.js';
 import { showToast } from '../lib/toast.js';
 
 /**
  * The conversation list: the scrollable hierarchy of chat folders and
- * conversations for the active sidebar section. Renders session groups with
- * expandable subagent rows and per-row status badges (#1115, #1262), the
- * folder breadcrumbs and rows (#1277 drag-and-drop move targets), the session
- * search box (#1451), and the create actions at the bottom of the list (#1524).
+ * conversations for the active sidebar section. Renders session groups as one
+ * parent row per session with per-row status badges (#1115, #2013), the folder
+ * breadcrumbs and rows (#1277 drag-and-drop move targets), the session search
+ * box (#1451), and the create actions at the bottom of the list (#1524).
  *
  * The parent {@link ConversationSidebar} keeps tab state (which sidebar section
  * is shown) and forwards the shared store; this component owns everything that
@@ -37,11 +37,6 @@ export class ConversationList extends LitElement {
 
   createRenderRoot() { return this; }
 
-  // Change detection for #onStoreChange only — the rendered values are read
-  // straight from the store, never mirrored into reactive state (#1408).
-  /** @type {string|null} */
-  #lastConvId = null;
-
   constructor() {
     super();
     /** @type {import("../lib/conversation-store.js").ConversationStore | null} */
@@ -51,10 +46,6 @@ export class ConversationList extends LitElement {
     this._chatSection = '';
     /** @type {string} folder path within the section */
     this._chatFolder = '';
-    /** @type {Set<string>} session ids the user collapsed (#1115 follow-up) */
-    this._collapsedSessions = new Set();
-    /** @type {Set<string>} session ids the user expanded (#1262) */
-    this._expandedSessions = new Set();
     /** @type {string} conv id of the open "Move to…" picker, or '' (#1277) */
     this._movePickerConvId = '';
     /** @type {string[]} full folder paths listed by the picker (#1277) */
@@ -81,26 +72,8 @@ export class ConversationList extends LitElement {
   connectedCallback() {
     super.connectedCallback();
     // The store is the single source of truth: render() reads its getters
-    // directly, so this handler only runs the per-change side effects and asks
-    // Lit to re-render (#1408). The #lastConvId field detects the transition
-    // that auto-expands a session; it is bookkeeping, not rendered state.
-    this._onStoreChange = () => {
-      const newId = this.store?.currentConvId;
-      if (newId !== this.#lastConvId) {
-        // Selecting a conversation auto-expands its session group (#1115
-        // follow-up): the user may have collapsed it earlier, but clicking
-        // into that session's conversation signals interest again. Reads
-        // straight from the store so it also works on the same change event
-        // that first delivers the sessions data.
-        const newSessions = this.store?.sessions || [];
-        for (const g of newSessions) {
-          if ((g.conversations || []).some((c) => c?.conv_id === newId)) this._collapsedSessions.delete(g.session_id);
-        }
-        if (newSessions.length === 0 && newId) this._collapsedSessions.delete(parentConvIdOf(newId) || newId);
-      }
-      this.#lastConvId = newId;
-      this.requestUpdate();
-    };
+    // directly, so this handler only asks Lit to re-render (#1408).
+    this._onStoreChange = () => this.requestUpdate();
     // Close any open per-row session menu on an outside click.
     this._onDocumentClick = (/** @type {MouseEvent} */ e) => this.#handleDocumentClick(e);
     document.addEventListener('click', this._onDocumentClick);
@@ -119,7 +92,6 @@ export class ConversationList extends LitElement {
       if (oldStore) oldStore.removeEventListener('change', this._onStoreChange);
       if (this.store) {
         this.store.addEventListener('change', this._onStoreChange);
-        this.#lastConvId = null; // force the first change to run side effects
         this._onStoreChange();
       }
     }
@@ -831,11 +803,12 @@ export class ConversationList extends LitElement {
   }
 
   /**
-   * Render the active conversation list as session groups (parent plus
-   * expandable subagent children). Archived / system sections keep their flat
-   * render. Prefers the server-grouped sessions from `GET /api/sessions`
-   * (#1115); client-side grouping of the flat list is the fallback for
-   * servers without the endpoint.
+   * Render the active conversation list as session groups: one parent row per
+   * session. Archived / system sections keep their flat render. Prefers the
+   * server-grouped sessions from `GET /api/sessions` (#1115); client-side
+   * grouping of the flat list is the fallback for servers without the endpoint.
+   * Subagent rows are not listed here (#2013); #2033 shows them from the
+   * conversation control bar.
    * @returns {import('lit').TemplateResult | typeof nothing}
    */
   #renderSessionGroups() {
@@ -847,49 +820,14 @@ export class ConversationList extends LitElement {
   }
 
   /**
-   * Whether one session's subagent rows are shown.
-   *
-   * An explicit user toggle wins for the rest of the page session. Otherwise
-   * only the selected session is expanded (#1262): the sidebar lists many
-   * sessions, and showing every session's subagents by default buries the one
-   * the user is working in.
-   * @param {object} g
-   * @returns {boolean}
-   */
-  #isSessionExpanded(g) {
-    if (this._collapsedSessions.has(g.session_id)) return false;
-    if (this._expandedSessions.has(g.session_id)) return true;
-    return (g.conversations || []).some((c) => c?.conv_id === this.#activeId);
-  }
-
-  /**
-   * Toggle one session's subagent rows (#1115 follow-up, default inverted in #1262).
-   * @param {object} g
-   */
-  #toggleSession(g) {
-    if (this.#isSessionExpanded(g)) {
-      this._collapsedSessions.add(g.session_id);
-      this._expandedSessions.delete(g.session_id);
-    } else {
-      this._expandedSessions.add(g.session_id);
-      this._collapsedSessions.delete(g.session_id);
-    }
-    this.requestUpdate();
-  }
-
-  /**
-   * Render one session group: the parent row plus (optionally) its subagent
-   * rows. Sessions with children get an expand/collapse chevron — expanded for
-   * the selected session, collapsed for the rest, an explicit user toggle
-   * winning until the page is reloaded, and re-expanded when a conversation in
-   * the session is selected (#1115 follow-up, #1262).
+   * Render one session group as its parent row alone. A session's subagent
+   * children stay in the grouped data but no longer render in the sidebar
+   * (#2013; #2033 replaces their listing in the conversation control bar).
    * @param {object} g
    * @returns {import('lit').TemplateResult}
    */
   #renderSessionGroup(g) {
-    const convs = g.conversations || [];
-    const parent = convs[0];
-    const children = convs.slice(1);
+    const parent = (g.conversations || [])[0];
     const parentOpts = {
       isActive: parent?.conv_id === this.#activeId,
       actionTitle: 'Archive conversation',
@@ -898,7 +836,7 @@ export class ConversationList extends LitElement {
       onAction2: (id) => this.#handleRetitle(id),
       onRename: () => this.#handleRename(parent.conv_id, parent.title),
       onDblClick: (/** @type {Event} */ e) => { e.stopPropagation(); this.#handleRename(parent.conv_id, parent.title); },
-      // #1277 — root rows are the only move sources; children follow them.
+      // #1277 — root rows are the only move sources.
       onMove: (/** @type {string} */ id, /** @type {HTMLElement} */ trigger) => {
         void this.#openMovePicker(id, trigger);
       },
@@ -907,69 +845,7 @@ export class ConversationList extends LitElement {
       onDragStart: (/** @type {DragEvent} */ e) => this.#handleDragStart(e, parent.conv_id),
       onDragEnd: () => this.#resetDragState(),
     };
-    const parentRow = this.#renderConversationItem(parent, parentOpts);
-    if (children.length === 0) return parentRow;
-    const expanded = this.#isSessionExpanded(g);
-    return html`
-      <div class="conv-session-head">
-        <button
-          class="conv-session-toggle${expanded ? ' open' : ''}"
-          @click=${(/** @type {Event} */ e) => { e.stopPropagation(); this.#toggleSession(g); }}
-          aria-expanded=${expanded ? 'true' : 'false'}
-          aria-label=${expanded ? 'Collapse subagents' : 'Expand subagents'}
-          title=${expanded ? 'Collapse subagents' : 'Expand subagents'}
-        >▸</button>
-        ${parentRow}
-      </div>
-      ${expanded ? children.map((c) => this.#renderSubagentRow(c)) : nothing}
-    `;
-  }
-
-  /**
-   * Render one subagent row — indented beneath its session parent — with its
-   * status badge and a cancel control while the child turn is running.
-   * @param {object} child
-   * @returns {import('lit').TemplateResult}
-   */
-  #renderSubagentRow(child) {
-    const status = this.store?.getConversationStatus?.(child.conv_id) || 'idle';
-    const isBusy = status === 'busy';
-    const isActive = child.conv_id === this.#activeId;
-    const classes = ['conv-item', 'conv-subagent'];
-    if (isActive) classes.push('active');
-    const titleAttr = status && status !== 'idle' ? `${child.title} (${status})` : child.title;
-    return html`
-      <div
-        class=${classes.join(' ')}
-        tabindex="0"
-        aria-label=${`Open conversation ${child.title}`}
-        @click=${() => this.#handleSelect(child.conv_id)}
-        @keydown=${activateOnEnterOrSpace(() => this.#handleSelect(child.conv_id))}
-        title=${titleAttr}
-      >
-        <span class="conv-title">${child.title}</span>
-        ${this.#renderStatusIndicator(status)}
-        <span class="conv-subagent-badge">${this.#subagentBadgeText(child.conv_id)}</span>
-        ${isBusy ? html`
-          <button
-            class="conv-subagent-cancel"
-            @click=${(/** @type {Event} */ e) => { e.stopPropagation(); this.store?.cancelSubagent?.(child.conv_id); }}
-            title="Cancel subagent"
-            aria-label="Cancel subagent"
-          >${'✕'} Cancel</button>
-        ` : nothing}
-      </div>
-    `;
-  }
-
-  /**
-   * Subagent status badge text: Running / Idle / Done / Waiting.
-   * @param {string} convId
-   * @returns {string}
-   */
-  #subagentBadgeText(convId) {
-    const status = this.store?.getConversationStatus?.(convId) || 'idle';
-    return STATUS_LABELS[status] || status || STATUS_LABELS.idle;
+    return this.#renderConversationItem(parent, parentOpts);
   }
 
   /**
