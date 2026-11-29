@@ -1860,19 +1860,23 @@ def _resolve_code_interpreter(interpreter: str) -> tuple[Path, str] | str:
     return Path(resolved), extension
 
 
-def _render_code_command(interpreter_path: Path, code: str) -> str:
+def _render_code_command(interpreter: str, code: str) -> str:
     """Render the approval subject for a code payload as a quoted heredoc.
 
     The human and the approval tiers see the exact source that will run. The
     delimiter never appears in the body, so the rendering is unambiguous.
     Execution itself never uses this string: the payload goes to a temp file,
     bypassing shell quoting entirely.
+
+    The interpreter appears by name, not by absolute path: the venv lives
+    outside the agent workspace, and an out-of-workspace venv executable in a
+    command is routed to the ``uv run`` redirect rather than approved.
     """
     delimiter = _CODE_HEREDOC_BASE
     while delimiter in code:
         delimiter += "_"
     body = code if code.endswith("\n") else f"{code}\n"
-    return f"{shlex.quote(str(interpreter_path))} - <<'{delimiter}'\n{body}{delimiter}"
+    return f"{interpreter} - <<'{delimiter}'\n{body}{delimiter}"
 
 
 # Native-tool redirects only fire for simple, unambiguous command shapes. Any
@@ -2620,7 +2624,8 @@ async def _tool_shell_code(
         log.info(f"[tool:shell] denied code payload by read-only gate: {denial}")
         return ToolResult(text=f"[error: {denial}]")
 
-    resolved = _resolve_code_interpreter(interpreter or "python3")
+    name = (interpreter or "python3").strip().lower()
+    resolved = _resolve_code_interpreter(name)
     if isinstance(resolved, str):
         log.info(f"[tool:shell] rejected code payload: {resolved}")
         return ToolResult(text=f"[error: {resolved}]")
@@ -2634,7 +2639,7 @@ async def _tool_shell_code(
 
     # The approval subject is the source itself as a quoted heredoc, so the
     # human and the approval tiers see exactly what will run.
-    display = _render_code_command(interpreter_path, code)
+    display = _render_code_command(name, code)
     early, details, advisory = await _approval_gate(ctx, command=display, cwd=workdir, purpose=purpose)
     if early is not None:
         return early

@@ -67,7 +67,22 @@ async def test_code_payload_survives_nested_quotes(ctx, monkeypatch):
     # The human approves the source itself, not an opaque temp-file path.
     approved_command = approval.call_args.kwargs.get("command") or approval.call_args.args[1]
     assert code in approved_command
-    assert approved_command.startswith("python3 - <<") or "/python" in approved_command
+    assert approved_command.startswith("python3 - <<'")
+
+
+def test_code_approval_subject_does_not_name_the_out_of_workspace_venv(ctx):
+    """The venv redirect must not fire on the code path (#2082).
+
+    The project venv lives outside the agent workspace; naming its absolute
+    path in a command routes approval to the ``uv run`` redirect instead. The
+    approval subject names the interpreter, and execution resolves the path.
+    """
+    from decafclaw.security_monitor import venv_executable_path
+
+    rendered = shell_tools._render_code_command("python3", "print('x')")
+    assert rendered.startswith("python3 - <<'DECAFCLAW_CODE'\nprint('x')\n")
+    assert shell_tools.sys.executable not in rendered
+    assert venv_executable_path(rendered, ctx.config.workspace_path) is None
 
 
 @pytest.mark.asyncio
@@ -172,6 +187,23 @@ async def test_code_payload_is_refused_in_read_only_mode(ctx):
     assert result.text.startswith("[error:")
     assert "read-only" in result.text
     approval.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_intact_heredoc_runs_in_full(ctx):
+    """Acceptance check: a heredoc that arrives intact is not truncated.
+
+    Heredoc truncation reported in #2082 comes from the transport, not this
+    layer: the whole command string reaches ``/bin/sh -c`` and the body runs to
+    its delimiter. #2081 owns the shell execution contract around this.
+    """
+    _workspace(ctx)
+    command = "python3 - <<'PY'\nimport json\nprint(json.dumps({'a': 'b'}))\nPY"
+
+    with _Approved():
+        result = await tool_shell(ctx, command)
+
+    assert '{"a": "b"}' in result.text
 
 
 # -- command path: deterministic pre-flight ------------------------------------
