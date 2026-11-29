@@ -165,3 +165,40 @@ async def test_execute_tool_blocked_tool_carries_error_status(ctx):
     ctx.tools.disallowed = {"workspace_write"}
     result = await execute_tool(ctx, "workspace_write", {"path": "x.txt", "content": "hi"})
     assert result.status is ToolStatus.ERROR
+
+
+# -- infer_outcome: telemetry shares the one classifier ------------------------
+
+
+def test_infer_outcome_delegates_to_derive_tool_status():
+    from decafclaw.tool_telemetry import infer_outcome
+
+    assert infer_outcome("all good") == "success"
+    assert infer_outcome("[error executing foo: boom]") == "error"
+    assert infer_outcome("[cancelled: foo]") == "cancelled"
+
+
+def test_infer_outcome_recognizes_every_cancellation_phrasing():
+    # These three phrasings previously read as "success" in telemetry because
+    # infer_outcome only knew the bare [cancelled marker. Delegating to the
+    # shared classifier fixes that (#1331).
+    from decafclaw.tool_telemetry import infer_outcome
+
+    for text in (
+        "[tool interrupted: agent turn cancelled]",
+        "[Agent turn cancelled by user]",
+        "[subagent cancelled: conv-abc123]",
+    ):
+        assert infer_outcome(text) == "cancelled"
+
+
+def test_embedded_section_error_stays_success_by_design():
+    """Documented limitation (#1331): a report that embeds per-section errors.
+
+    ``health_status`` returns one successful report whose sections may each note
+    a failure as ``- [error: ...]``. The call returned its report, so the call
+    outcome is SUCCESS; prefix-only derivation cannot see the nested lines, and
+    scanning for them would misclassify successful results that quote an error
+    (the #2050 bug). 5.2/5.3 move tools that care onto explicit status.
+    """
+    assert ToolResult(text="### Process\n- [error: database locked]").status is ToolStatus.SUCCESS

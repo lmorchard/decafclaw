@@ -4,7 +4,7 @@ import asyncio
 import logging
 from typing import TYPE_CHECKING, Any
 
-from ..media import ToolResult
+from ..media import ToolResult, ToolStatus
 from ..reminders import check as check_reminders
 from ..reminders import reject_text
 from .admin_tools import ADMIN_TOOL_DEFINITIONS, ADMIN_TOOLS
@@ -135,7 +135,8 @@ _LINK_TOOLS = {
 
 def _attach_links(result: ToolResult, name: str, arguments: dict) -> None:
     spec = _LINK_TOOLS.get(name)
-    if spec is None or result.text.lstrip().startswith("[error"):
+    # Read the structured outcome rather than re-parsing the text prefix (#1331).
+    if spec is None or result.status is ToolStatus.ERROR:
         return
     kind, key = spec
     value = arguments.get(key)
