@@ -57,6 +57,19 @@ export function formatDuration(ms) {
 }
 
 /**
+ * Format a byte count as a short human-readable size: "512 B", "1.2 KB".
+ * @param {number|null|undefined} n
+ * @returns {string}
+ */
+export function formatBytes(n) {
+  if (n == null || Number.isNaN(n)) return '';
+  if (n < 1024) return `${n} B`;
+  if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
+  if (n < 1024 * 1024 * 1024) return `${(n / (1024 * 1024)).toFixed(1)} MB`;
+  return `${(n / (1024 * 1024 * 1024)).toFixed(1)} GB`;
+}
+
+/**
  * Extract a server-provided error without trusting arbitrary response JSON.
  * @param {unknown} body
  * @returns {string}

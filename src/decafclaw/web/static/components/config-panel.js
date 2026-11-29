@@ -43,7 +43,7 @@ export class ConfigPanel extends LitElement {
   async #fetchFiles() {
     this._loading = true;
     try {
-      this._files = await DefaultService.wrapperApiConfigFilesGet();
+      this._files = await DefaultService.configListFilesApiConfigFilesGet();
     } catch {
       // silently fail
     } finally {
@@ -55,7 +55,7 @@ export class ConfigPanel extends LitElement {
   async #selectFile(file) {
     this._loading = true;
     try {
-      const data = await DefaultService.wrapperApiConfigFilesPathGet(file.path);
+      const data = await DefaultService.configReadFileApiConfigFilesPathGet(file.path);
       this._fileContent = data.content;
       this._fileModified = data.modified || 0;
       this._selectedFile = file;

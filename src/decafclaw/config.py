@@ -524,6 +524,9 @@ class Config:
     # Cap on spilled tool-output artifact size (#922) — a runaway command must
     # not fill the disk. The preview keeps collecting; only the file stops growing.
     max_tool_output_disk_bytes: int = 10 * 1024 * 1024
+    # Largest file `file_share` reads into a media attachment (#2044). An
+    # over-size share returns an explicit error rather than an unbounded read.
+    max_file_share_bytes: int = 25 * 1024 * 1024
     # Skill names to treat as always-loaded regardless of frontmatter.
     # Lets a user opt a trusted-tier skill (bundled / admin / extra)
     # into the system prompt without editing its SKILL.md. Workspace
@@ -933,6 +936,14 @@ def load_config() -> Config:
     )
     if max_tool_output_disk_bytes is None:
         max_tool_output_disk_bytes = 10 * 1024 * 1024
+
+    # `file_share` byte ceiling (#2044): a hard safety limit, so an explicit
+    # null in config.json falls back to the default instead of disabling it.
+    max_file_share_bytes = _resolve_top_level_scalar(
+        file_data, "max_file_share_bytes", ("MAX_FILE_SHARE_BYTES",), 25 * 1024 * 1024
+    )
+    if max_file_share_bytes is None:
+        max_file_share_bytes = 25 * 1024 * 1024
 
     # Migration: if no providers/model_configs but old-style llm config exists,
     # auto-generate a "default" openai-compat provider + model config

@@ -253,14 +253,14 @@ export class WikiPage extends LitElement {
   }
 
   /**
-   * @param {Parameters<typeof DefaultService.wrapperApiVaultPagePut>[1]} body
+   * @param {Parameters<typeof DefaultService.vaultWriteApiVaultPagePut>[1]} body
    * @param {string} page
    * @param {number} modified
    * @returns {Promise<{ok: true, status: number, error: '', data?: import('../lib/api-client/index.js').VaultWriteResponse} | {ok: false, status: number, error: string}>}
    */
   async #apiPut(body, page, modified) {
     try {
-      const data = await DefaultService.wrapperApiVaultPagePut(page, body);
+      const data = await DefaultService.vaultWriteApiVaultPagePut(page, body);
       
       // Adopt the response into our own state only while we're still showing
       // the page it was written to.
@@ -299,7 +299,7 @@ export class WikiPage extends LitElement {
     this._loaded = false;
     this._body = '';
     try {
-      const data = await DefaultService.wrapperApiVaultPageGet(this.page);
+      const data = await DefaultService.vaultReadApiVaultPageGet(this.page);
       this.#adoptPageData(data);
       this._loaded = true;
     } catch (e) {
@@ -360,7 +360,7 @@ export class WikiPage extends LitElement {
     const modified = this._modified;
     let data;
     try {
-      data = await DefaultService.wrapperApiVaultPageGet(page);
+      data = await DefaultService.vaultReadApiVaultPageGet(page);
     } catch {
       // Deleted or renamed externally. Leave the buffer alone; a later
       // navigation will surface the page's absence.
@@ -486,7 +486,7 @@ export class WikiPage extends LitElement {
       const editor = this.querySelector('wiki-editor');
       if (editor) await editor.flushSave();
 
-      await DefaultService.wrapperApiVaultPagePut(
+      await DefaultService.vaultWriteApiVaultPagePut(
         this.page, { rename_to: newPath }, true,
       );
       this._renaming = false;
@@ -536,7 +536,7 @@ export class WikiPage extends LitElement {
   async #deletePage() {
     if (!(await showConfirm(`Delete "${this.page}"?`))) return;
     try {
-      await DefaultService.wrapperApiVaultPageDelete(this.page, true);
+      await DefaultService.vaultDeleteApiVaultPageDelete(this.page, true);
       this._close();
     } catch (error) {
       if (error instanceof ApiError) {

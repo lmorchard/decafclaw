@@ -39,7 +39,7 @@ Shared file-tool helpers (cancellation check, error conversion, read/diff size l
 | `workspace_move` | | Move or rename a file |
 | `workspace_delete` | | Delete a file |
 | `workspace_diff` | | Unified diff between two files |
-| `file_share` | | Share a workspace file as a Mattermost attachment |
+| `file_share` | | Share a workspace file as a conversation attachment (inline on every channel that can render it) |
 
 ### Content versions for read→edit staleness (#1126)
 
@@ -252,6 +252,18 @@ The command path keeps two deterministic pre-flights so the aux judge never repo
 - A `python -c` payload that mentions `decafclaw` while `python3` on `PATH` resolves to a different interpreter than `sys.executable` is refused with the correct invocation (`shell(code=..., interpreter="python3")` or `<interpreter> -c`). Snippets that do not touch the package are unaffected, and so are setups where `python3` already resolves to the project interpreter.
 
 A heredoc that arrives intact runs in full: the whole command string reaches `/bin/sh -c` and the body runs to its delimiter (verified by `test_intact_heredoc_runs_in_full`). Truncation reported in #2082 happens in the transport before the tool sees the command; #2081 owns the shell's `/bin/sh` execution contract, including heredoc handling.
+
+### Interpreter (`/bin/sh`, #2081)
+
+Commands run under `/bin/sh` — POSIX sh, dash on Debian/Ubuntu — never bash. The tool description states this, and the escape hatch is `bash -c '...'`, which passes the security monitor like any other command.
+
+Bash-only syntax fails inside a POSIX shell, and not always visibly: `[[ ... ]]` in an `if` condition is parsed as a command named `[[`, so the condition evaluates false and the whole command exits 0 having done nothing. Three defenses keep that from reading as malformed input:
+
+- **Refused before approval.** A command containing `[[ ]]`, `<<<`, `<(...)`/`>(...)` process substitution, an array assignment (`name=(...)`), or `set -o pipefail` is refused with the construct named and the `bash -c` alternative shown. The scan runs on shell syntax only: quoted arguments, comments, heredoc bodies, and `$(( ... ))` arithmetic bodies are masked first, so `bash -c '[[ ... ]]'`, `grep 'set -o pipefail' file`, a `[[ ... ]]` line inside a heredoc body, and arithmetic such as `$((x=(1+2)*3))` or `$((a<(b)))` are untouched (inside arithmetic, `(`, `<`, and `>` are operators).
+- **Parse failures name the interpreter.** When the command exits non-zero with a `syntax error`, `illegal option`, or `bad substitution` diagnostic on a line the shell itself emitted (`sh: 1: ...`), the result gains a `[shell: ...]` note naming `/bin/sh`, suggesting `bash -c`, and echoing the failed command (bounded to one 200-character line). A program's own "syntax error" output (for example `psql -c 'selec 1'`) is not blamed on the shell. This covers bash-only forms the scan does not enumerate, such as `for ((...))`.
+- **No rewrite.** The construct is named; the command text is never silently converted to POSIX sh, because a substitution that changes semantics produces confident wrong answers.
+
+`shell_background_start` shares the same interpreter; it is not yet covered by the pre-flight scan.
 
 ### Working directory (`cwd`, #1455)
 

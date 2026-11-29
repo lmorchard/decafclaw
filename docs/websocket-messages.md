@@ -307,7 +307,7 @@ Instructs the client (web UI, voice companion, mobile app) to redirect its activ
 
 ### `tool_end`
 
-Final result of a tool call. Replaces the in-flight tool_status with terminal state. `is_error` and `timed_out` are structured outcome tags so clients render failures without parsing result_text; `timeout_sec` is the watchdog limit that fired.
+Final result of a tool call. Replaces the in-flight tool_status with terminal state. `is_error` and `timed_out` are structured outcome tags so clients render failures without parsing result_text; `timeout_sec` is the watchdog limit that fired. `media` carries serializable render descriptors for files the tool saved in place (type/filename/content_type/path/size), never raw bytes.
 
 **Fields:**
 
@@ -322,6 +322,7 @@ Final result of a tool call. Replaces the in-flight tool_status with terminal st
 - `timeout_sec` — number?
 - `details` — object?
 - `links` — array of object?
+- `media` — array of object?
 
 ### `tool_start`
 

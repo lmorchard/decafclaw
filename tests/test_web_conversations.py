@@ -12,9 +12,15 @@ from pydantic import ValidationError
 from decafclaw.archive import append_message
 from decafclaw.conversation_paths import conversation_dir
 from decafclaw.events import EventBus
-from decafclaw.http_server import create_app
+from decafclaw.http_server import (
+    ConversationListingResponse,
+    SessionConversationsResponse,
+    SessionListingResponse,
+    SystemConversationListingResponse,
+    create_app,
+)
 from decafclaw.web.auth import create_token
-from decafclaw.web.conversations import ConversationIndex, ConversationMeta, is_web_conv_for_user
+from decafclaw.web.conversations import ConversationIndex, ConversationMeta, _session_item, is_web_conv_for_user
 
 # -- ConversationIndex tests ---------------------------------------------------
 
@@ -1217,7 +1223,16 @@ async def test_system_listing_shapes_order_and_delegated_user_filter(authed_clie
         assert all(set(c) == {"conv_id", "title", "conv_type", "updated_at", "status"} for c in body["conversations"])
 
 
-@pytest.mark.parametrize("route", ["/api/conversations", "/api/conversations/archived", "/api/conversations/system"])
+@pytest.mark.parametrize(
+    "route",
+    [
+        "/api/conversations",
+        "/api/conversations/archived",
+        "/api/conversations/system",
+        "/api/sessions",
+        "/api/sessions/{session_id}/conversations",
+    ],
+)
 async def test_listing_success_rejects_payload_contract_drift(route, authed_client, http_config, monkeypatch):
     """A schema must also guard the actual payload, not just generated callers."""
     index = ConversationIndex(http_config)
@@ -1232,6 +1247,15 @@ async def test_listing_success_rejects_payload_contract_drift(route, authed_clie
             ],
         )
         query = {"folder": "heartbeat"}
+    elif route.startswith("/api/sessions"):
+
+        def omit_title(conv, kind, manager):
+            payload = _session_item(conv, kind, manager)
+            del payload["title"]
+            return payload
+
+        monkeypatch.setattr("decafclaw.web.conversations._session_item", omit_title)
+        query = {}
     else:
         original = ConversationMeta.to_dict
 
@@ -1242,8 +1266,50 @@ async def test_listing_success_rejects_payload_contract_drift(route, authed_clie
 
         monkeypatch.setattr(ConversationMeta, "to_dict", omit_title)
         query = {}
+    url = route.format(session_id=conv.conv_id) if "{session_id}" in route else route
     with pytest.raises(ValidationError, match="conversations.0.title"):
-        await authed_client.get(route, params=query)
+        await authed_client.get(url, params=query)
+
+
+@pytest.mark.parametrize(
+    ("route", "model"),
+    [
+        ("/api/conversations", ConversationListingResponse),
+        ("/api/conversations/archived", ConversationListingResponse),
+        ("/api/conversations/system", SystemConversationListingResponse),
+        ("/api/sessions", SessionListingResponse),
+        ("/api/sessions/{session_id}/conversations", SessionConversationsResponse),
+    ],
+)
+async def test_listing_serialized_response_matches_model(route, model, authed_client, http_config, monkeypatch):
+    """The serialized wire payload must equal the declared response model's output.
+
+    Round-trip equality fails if a handler reverts to JSONResponse(dict) with
+    keys the model drops, or omits a key the model requires — the drift slice 1
+    of #1402 guards against.
+    """
+    index = ConversationIndex(http_config)
+    conv = index.create("testuser", "Round trip")
+    if route.endswith("/archived"):
+        index.archive(conv.conv_id)
+    if route.endswith("/system"):
+        monkeypatch.setattr(
+            "decafclaw.web.conversations.list_system_conversations",
+            lambda *args, **kwargs: [
+                {
+                    "conv_id": "heartbeat-20260401-100000-0",
+                    "title": "Heartbeat",
+                    "conv_type": "heartbeat",
+                    "updated_at": "2026-04-01T00:00:00+00:00",
+                },
+            ],
+        )
+    url = route.format(session_id=conv.conv_id) if "{session_id}" in route else route
+    params = {"folder": "heartbeat"} if route.endswith("/system") else {}
+    response = await authed_client.get(url, params=params)
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body == model.model_validate(body).model_dump()
 
 
 @pytest.mark.parametrize(

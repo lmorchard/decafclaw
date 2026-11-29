@@ -99,7 +99,7 @@ export class FilesSidebar extends LitElement {
     const silent = opts.silent === true;
     if (!silent) this._loading = true;
     try {
-      const data = await DefaultService.wrapperApiWorkspaceGet(this._currentFolder || undefined);
+      const data = await DefaultService.workspaceListApiWorkspaceGet(this._currentFolder || undefined);
       this._folders = data.folders || [];
       this._files = data.files || [];
     } catch (e) {
@@ -124,7 +124,7 @@ export class FilesSidebar extends LitElement {
     const silent = opts.silent === true;
     if (!silent) this._loading = true;
     try {
-      const data = await DefaultService.wrapperApiWorkspaceRecentGet();
+      const data = await DefaultService.workspaceRecentApiWorkspaceRecentGet();
       this._recentFiles = data.files || [];
     } catch (e) {
       if (silent) {

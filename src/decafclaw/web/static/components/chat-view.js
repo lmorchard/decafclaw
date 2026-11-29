@@ -204,6 +204,7 @@ export class ChatView extends LitElement {
           .command=${m.command || ''}
           .display_short_text=${m.display_short_text || ''}
           .links=${m.links || null}
+          .media=${m.media || null}
           .toolCalls=${m.tool_calls || null}
           .toolCallId=${m.tool_call_id || ''}
           .statusHistory=${m.statusHistory || null}

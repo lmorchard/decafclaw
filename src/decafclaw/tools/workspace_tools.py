@@ -17,6 +17,7 @@ from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING
 
 from ..media import ToolResult, WidgetRequest
+from ..output_truncation import format_size
 from ..text_patching import (
     AmbiguousMatch,
     InvalidLineRange,
@@ -701,6 +702,16 @@ def tool_file_share(ctx: "Context", path: str, message: str = "") -> "ToolResult
         return ToolResult(text=f"[error: '{path}' is a directory, not a file]")
 
     try:
+        size = resolved.stat().st_size
+    except OSError as e:
+        return ToolResult(text=f"[error: cannot read '{path}': {e}]")
+    max_bytes = ctx.config.max_file_share_bytes
+    if max_bytes is not None and size > max_bytes:
+        return ToolResult(
+            text=f"[error: '{path}' is {format_size(size)}; the file_share limit is {format_size(max_bytes)}]"
+        )
+
+    try:
         data = resolved.read_bytes()
         content_type = mimetypes.guess_type(str(resolved))[0] or "application/octet-stream"
         return ToolResult(
@@ -716,6 +727,8 @@ def tool_file_share(ctx: "Context", path: str, message: str = "") -> "ToolResult
         )
     except PermissionError as e:
         return _file_error(e, path)
+    except OSError as e:
+        return ToolResult(text=f"[error: cannot read '{path}': {e}]")
 
 
 def tool_workspace_move(ctx: "Context", path: str, destination: str) -> str | ToolResult:

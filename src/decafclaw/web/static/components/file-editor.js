@@ -308,7 +308,7 @@ export class FileEditor extends LitElement {
     if (content === this.#lastSavedContent) return true;
     this.#dispatch('saving');
     try {
-      const data = await DefaultService.wrapperApiWorkspacePathPut(
+      const data = await DefaultService.workspaceWriteApiWorkspacePathPut(
         this.path,
         undefined,
         { content, modified: this.modified },
