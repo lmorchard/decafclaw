@@ -1774,6 +1774,148 @@ def _check_semicolon_rejection(command: str) -> str | None:
     return None
 
 
+# -- shell dialect (#2081) ------------------------------------------------------
+#
+# Commands run under /bin/sh (POSIX sh, dash on Debian/Ubuntu), never bash. A
+# bash-only construct therefore reaches a shell that cannot parse it, and the
+# failure does not say so: `[[ ... ]]` in an `if` condition becomes
+# "command not found", the condition evaluates false, and the command exits 0
+# having silently done nothing. Name the construct before approval, and name
+# the interpreter plus echo the command when a parse failure slips through.
+
+_SHELL_INTERPRETER = "/bin/sh (POSIX sh)"
+
+# Constructs worth naming explicitly. Ordered so a more specific match wins
+# (the array pattern would otherwise also match inside a `[[ ... ]]` line).
+_BASH_ONLY_CONSTRUCT_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
+    ("[[ ]]", re.compile(r"\[\[(?=\s|$)")),
+    ("<<<", re.compile(r"<<<")),
+    ("<(...)", re.compile(r"[<>]\(")),
+    ("set -o pipefail", re.compile(r"\bset\s+(?:-[A-Za-z]+\s+)*-[A-Za-z]*o[A-Za-z]*\s+pipefail\b")),
+    ("array assignment", re.compile(r"([A-Za-z_][A-Za-z0-9_]*)=\(")),
+)
+
+# Heredoc declarations whose bodies are data, not shell syntax. Identifier-like
+# delimiters only, so arithmetic `$((1 << 2))` is not read as a heredoc.
+_HEREDOC_DECL_RE = re.compile(
+    r"(?<!<)<<(?P<strip>-?)\s*(?P<quote>['\"]?)(?P<delimiter>[A-Za-z_][A-Za-z0-9_]*)(?P=quote)"
+)
+
+
+def _mask_unquoted_regions(command: str) -> str:
+    """Blank quoted text and comments, keeping line breaks.
+
+    What a construct scan sees must be what the interpreter would act on:
+    ``bash -c '[[ ... ]]'`` and ``grep 'set -o pipefail' file`` carry the text
+    inside quotes, where it is data.
+    """
+    masked: list[str] = []
+    quote = ""
+    escaped = False
+    comment = False
+    word_start = True
+    for char in command:
+        if comment:
+            comment = char != "\n"
+            masked.append("\n" if char == "\n" else " ")
+            if not comment:
+                word_start = True
+            continue
+        if escaped:
+            escaped = False
+            masked.append("\n" if char == "\n" else " ")
+            word_start = False
+            continue
+        if char == "\\" and quote != "'":
+            escaped = True
+            masked.append(" ")
+            continue
+        if quote:
+            if char == quote:
+                quote = ""
+            masked.append("\n" if char == "\n" else " ")
+            continue
+        if char in "'\"":
+            quote = char
+            masked.append(" ")
+            word_start = False
+            continue
+        if char == "#" and word_start:
+            comment = True
+            masked.append(" ")
+            continue
+        masked.append(char)
+        word_start = char in " \t\n;&|("
+    return "".join(masked)
+
+
+def _mask_heredoc_bodies(command: str) -> str:
+    """Blank heredoc body lines: they are data for the command that reads them."""
+    masked: list[str] = []
+    pending: list[tuple[str, bool]] = []
+    for line in command.split("\n"):
+        if pending:
+            delimiter, strip_tabs = pending[0]
+            candidate = line.lstrip("\t") if strip_tabs else line
+            if candidate == delimiter:
+                pending.pop(0)
+            masked.append("")
+            continue
+        # Only an unquoted ``<<`` declares a heredoc; run the original line
+        # through the quote masker to tell the two apart (masking preserves
+        # length, so indexes line up).
+        visible = _mask_unquoted_regions(line)
+        pending.extend(
+            (match.group("delimiter"), bool(match.group("strip")))
+            for match in _HEREDOC_DECL_RE.finditer(line)
+            if visible[match.start() : match.start() + 2] == "<<"
+        )
+        masked.append(line)
+    return "\n".join(masked)
+
+
+def _bash_only_construct(command: str) -> str | None:
+    """Name the first bash-only construct in ``command``, if any."""
+    syntax = _mask_unquoted_regions(_mask_heredoc_bodies(command))
+    for construct, pattern in _BASH_ONLY_CONSTRUCT_PATTERNS:
+        if pattern.search(syntax):
+            return construct
+    return None
+
+
+def _check_bash_only_construct(command: str) -> str | None:
+    """Refuse bash-only syntax before approval, naming the construct (#2081)."""
+    construct = _bash_only_construct(command)
+    if construct is None:
+        return None
+    return (
+        f"bash-only syntax: {construct}. Commands run under {_SHELL_INTERPRETER}, not bash, "
+        "so the shell cannot parse this and the command would fail or silently do nothing. "
+        "Retry as `bash -c '...'`, or rewrite the construct for POSIX sh."
+    )
+
+
+# Output markers that mean the shell could not parse the command, not that the
+# command ran and failed. `set -o pipefail` is an option error; the rest are
+# dash/bash parse diagnostics.
+_SHELL_PARSE_ERROR_MARKERS = ("syntax error", "illegal option", "bad substitution")
+
+
+def _shell_parse_error_note(command: str, exit_code: int | None, stderr_text: str) -> str:
+    """Name the interpreter and echo the command when it failed to parse (#2081)."""
+    if not exit_code or not stderr_text:
+        return ""
+    lowered = stderr_text.lower()
+    if not any(marker in lowered for marker in _SHELL_PARSE_ERROR_MARKERS):
+        return ""
+    excerpt = _single_line(command, limit=200)
+    return (
+        f"\n[shell: {_SHELL_INTERPRETER} could not parse this command — bash-only syntax "
+        "(such as [[ ]], <<<, <(...), arrays, or set -o pipefail) needs bash. "
+        f"Retry as `bash -c '...'`. Command: {excerpt}]"
+    )
+
+
 # Native-tool redirects only fire for simple, unambiguous command shapes. Any
 # shell metacharacter falls back to the normal approval path rather than
 # guessing at semantics.
@@ -2402,6 +2544,10 @@ async def tool_shell(ctx: "Context", command: str, cwd: str | None = None, purpo
         log.info(f"[tool:shell] rejected command {command}: {semicolon_err}")
         return ToolResult(text=f"[error: {semicolon_err}]")
 
+    if dialect_err := _check_bash_only_construct(command):
+        log.info(f"[tool:shell] rejected command {command}: {dialect_err}")
+        return ToolResult(text=f"[error: {dialect_err}]")
+
     try:
         workdir = _resolve_shell_cwd(ctx, cwd)
     except ValueError as exc:
@@ -2771,6 +2917,7 @@ async def _execute_command(
         output += f"\n[stderr]\n{stderr_text}"
     if not timed_out and exit_code is not None and exit_code != 0:
         output += f"\n[exit code: {exit_code}]"
+        output += _shell_parse_error_note(command, exit_code, stderr_text)
 
     for label, collector in (("stdout", stdout_collector), ("stderr", stderr_collector)):
         exceeded = collector.total_bytes > max_bytes or collector.total_lines > max_lines
@@ -2935,6 +3082,7 @@ async def _execute_command_with_handoff(ctx: "Context", command: str, cwd: str |
         output += f"\n[stderr]\n{stderr_text}"
     if job.exit_code is not None and job.exit_code != 0:
         output += f"\n[exit code: {job.exit_code}]"
+        output += _shell_parse_error_note(command, job.exit_code, stderr_text)
 
     # Drop the job without settling it: it was never a background job. abort()
     # is idempotent — the kill and reader-cancel are no-ops here, and it pops
@@ -3177,6 +3325,10 @@ SHELL_TOOL_DEFINITIONS = [
             "description": (
                 "Run a shell command. REQUIRES USER CONFIRMATION before execution "
                 "unless the command matches an admin-configured allow pattern. "
+                "Commands run under `/bin/sh` (POSIX sh), not bash: bash-only syntax "
+                "such as `[[ ]]`, `<<<`, `<(...)`, array assignments, and "
+                "`set -o pipefail` is refused before execution with the construct named. "
+                "Wrap bash-only syntax as `bash -c '...'`. "
                 "The command runs in the workspace directory, or in the `cwd` "
                 "subdirectory when given. Use `cwd` instead of `cd <path> && ...` "
                 "so the command stays a single atomic invocation. Use for tasks that "
