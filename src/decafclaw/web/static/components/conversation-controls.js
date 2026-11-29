@@ -118,6 +118,22 @@ export class ConversationControls extends LitElement {
     this._subagentPanelOpen = false;
   }
 
+  /**
+   * The active session's delegated children with their live status, so the
+   * panel's status and duration columns agree with the strip's indicator:
+   * `GET /api/sessions` carries the manager status, but the store's live map
+   * preserves 'finished' after a child's turn ends (#2033).
+   * @returns {import('../lib/api-client/index.js').SessionConversationItem[]}
+   */
+  get #subagents() {
+    const convId = this.#activeId;
+    const listed = this.store?.getSubagents?.(convId) || [];
+    return listed.map((sub) => ({
+      ...sub,
+      status: this.store?.getConversationStatus?.(sub.conv_id) || sub.status,
+    }));
+  }
+
   render() {
     const convId = this.#activeId;
     return html`
@@ -130,7 +146,7 @@ export class ConversationControls extends LitElement {
       <subagent-panel
         .convId=${convId}
         .open=${this._subagentPanelOpen}
-        .subagents=${this.store?.getSubagents?.(convId) || []}
+        .subagents=${this.#subagents}
         @open-subagent=${this.#handleOpenSubagent}
         @close=${() => { this._subagentPanelOpen = false; }}
       ></subagent-panel>

@@ -203,4 +203,14 @@ describe('conversation-controls subagent panel (#2033)', () => {
 
     expect(panel(controls)?.subagents.map((sub) => sub.conv_id)).toEqual(['c1--child-99999999']);
   });
+
+  it('prefers the live child status over the listing status', async () => {
+    // The listing reports manager status; a child that just finished reads
+    // 'idle' until the store's live map supplies 'finished'.
+    const { controls } = await mount({
+      getSubagents: () => [{ ...CHILD, status: 'idle' }],
+      getConversationStatus: () => 'finished',
+    });
+    expect(panel(controls)?.subagents[0].status).toBe('finished');
+  });
 });
