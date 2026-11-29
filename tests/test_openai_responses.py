@@ -322,7 +322,7 @@ async def test_retryable_errors_before_output(status):
     client.post.side_effect = [mock_http({"error": "retry"}, status).post.return_value, client.post.return_value]
     with (
         patch("httpx.AsyncClient", return_value=client),
-        patch("decafclaw.llm.providers.openai_responses._cancellable_sleep", new_callable=AsyncMock) as wait,
+        patch("decafclaw.llm.retry.cancellable_sleep", new_callable=AsyncMock) as wait,
     ):
         result = await OpenAIResponsesProvider().complete(MODEL, [])
     assert result["content"] == "Sunny."
@@ -335,7 +335,7 @@ async def test_retry_exhaustion_is_bounded():
     client.post.return_value.headers["retry-after"] = "7"
     with (
         patch("httpx.AsyncClient", return_value=client),
-        patch("decafclaw.llm.providers.openai_responses._cancellable_sleep", new_callable=AsyncMock),
+        patch("decafclaw.llm.retry.cancellable_sleep", new_callable=AsyncMock),
         pytest.raises(LLMRetryExhaustedError, match="after 3 retries") as excinfo,
     ):
         await OpenAIResponsesProvider().complete(MODEL, [])
