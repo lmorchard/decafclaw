@@ -16,7 +16,7 @@ from functools import lru_cache
 from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING
 
-from ..media import ToolResult, WidgetRequest
+from ..media import ToolResult, WidgetRequest, media_render_kind, media_uploads_to_platform
 from ..output_truncation import format_size
 from ..text_patching import (
     AmbiguousMatch,
@@ -714,16 +714,41 @@ def tool_file_share(ctx: "Context", path: str, message: str = "") -> "ToolResult
     try:
         data = resolved.read_bytes()
         content_type = mimetypes.guess_type(str(resolved))[0] or "application/octet-stream"
-        return ToolResult(
-            text=message or f"Sharing {path}",
-            media=[
+        # The web UI renders descriptors against the workspace's own raw route,
+        # so point at the original file rather than copying it into uploads.
+        # A resolved path outside the workspace (a permitted skill-root symlink)
+        # cannot be served that way; fall back to the saved-copy path.
+        try:
+            rel_path = resolved.relative_to(ctx.config.workspace_path.resolve()).as_posix()
+        except ValueError:
+            rel_path = None
+        media_items = []
+        if rel_path is not None:
+            media_items.append(
+                {
+                    "type": media_render_kind(content_type),
+                    "filename": resolved.name,
+                    "content_type": content_type,
+                    "path": rel_path,
+                    "size": size,
+                }
+            )
+        # Upload channels (Mattermost) still need the bytes; in-place channels
+        # (web, terminal) render the descriptor without a duplicate copy.
+        media = []
+        if rel_path is None or media_uploads_to_platform(ctx.media_handler):
+            media.append(
                 {
                     "type": "file",
                     "filename": resolved.name,
                     "data": data,
                     "content_type": content_type,
                 }
-            ],
+            )
+        return ToolResult(
+            text=message or f"Sharing {path}",
+            media=media,
+            media_items=media_items,
         )
     except PermissionError as e:
         return _file_error(e, path)

@@ -152,11 +152,110 @@ it('renders non-image media as a download link with the filename', async () => {
     await el.updateComplete;
 
     expect(el.querySelector('.tool-media img')).toBeNull();
-    const link = el.querySelector('.tool-media a');
+    const link = el.querySelector('.tool-media-file');
     expect(link).not.toBeNull();
     expect(link.getAttribute('href')).toBe('/api/workspace/sessions/conv1/uploads/report-20260327.pdf');
     expect(link.getAttribute('download')).toBe('report.pdf');
     expect(link.textContent).toContain('report.pdf');
+    expect(link.textContent).toContain('4.0 KB');
+    el.remove();
+});
+
+it('renders image media with view and download actions', async () => {
+    const el = document.createElement('tool-message');
+    el.tool = 'file_share';
+    el.content = 'Sharing chart.png';
+    el.media = [
+        {
+            type: 'image',
+            filename: 'chart.png',
+            content_type: 'image/png',
+            path: 'nested folder/chart.png',
+            size: 2048,
+        },
+    ];
+    document.body.append(el);
+    await el.updateComplete;
+
+    const img = el.querySelector('.tool-media img');
+    expect(img.getAttribute('src')).toBe('/api/workspace/nested%20folder/chart.png');
+
+    const view = el.querySelector('.tool-media-view');
+    expect(view).not.toBeNull();
+    expect(view.getAttribute('data-workspace-path')).toBe('nested folder/chart.png');
+    expect(new URL(view.href).searchParams.get('file')).toBe('nested folder/chart.png');
+
+    const download = el.querySelector('.tool-media-download');
+    expect(download.getAttribute('href')).toBe('/api/workspace/nested%20folder/chart.png');
+    expect(download.getAttribute('download')).toBe('chart.png');
+    expect(download.textContent).toContain('2.0 KB');
+    el.remove();
+});
+
+it('opens the workspace file editor from a media view link', async () => {
+    const el = document.createElement('tool-message');
+    el.tool = 'file_share';
+    el.content = 'Sharing report.pdf';
+    el.media = [
+        {
+            type: 'file',
+            filename: 'report.pdf',
+            content_type: 'application/pdf',
+            path: 'reports/report.pdf',
+            size: 4096,
+        },
+    ];
+    document.body.append(el);
+    await el.updateComplete;
+
+    /** @type {string[]} */
+    const opened = [];
+    const listener = (/** @type {CustomEvent} */ e) => opened.push(e.detail.path);
+    document.addEventListener('file-open', listener);
+    el.querySelector('.tool-media-view').click();
+    document.removeEventListener('file-open', listener);
+
+    expect(opened).toEqual(['reports/report.pdf']);
+    el.remove();
+});
+
+it('embeds audio and video media with download actions', async () => {
+    const el = document.createElement('tool-message');
+    el.tool = 'file_share';
+    el.content = 'Sharing media';
+    el.media = [
+        {
+            type: 'audio',
+            filename: 'clip.mp3',
+            content_type: 'audio/mpeg',
+            path: 'media/clip.mp3',
+            size: 1024,
+        },
+        {
+            type: 'video',
+            filename: 'clip.mp4',
+            content_type: 'video/mp4',
+            path: 'media/clip.mp4',
+            size: 2048,
+        },
+    ];
+    document.body.append(el);
+    await el.updateComplete;
+
+    const audio = el.querySelector('audio.tool-media-audio');
+    expect(audio).not.toBeNull();
+    expect(audio.getAttribute('src')).toBe('/api/workspace/media/clip.mp3');
+    expect(audio.hasAttribute('controls')).toBe(true);
+
+    const video = el.querySelector('video.tool-media-video');
+    expect(video).not.toBeNull();
+    expect(video.getAttribute('src')).toBe('/api/workspace/media/clip.mp4');
+    expect(video.hasAttribute('controls')).toBe(true);
+
+    const downloads = el.querySelectorAll('.tool-media-download');
+    expect(downloads).toHaveLength(2);
+    expect(downloads[0].getAttribute('download')).toBe('clip.mp3');
+    expect(downloads[1].getAttribute('download')).toBe('clip.mp4');
     el.remove();
 });
 

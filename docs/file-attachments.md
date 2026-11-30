@@ -26,12 +26,14 @@ save the bytes into the conversation's `uploads/` directory and record a
 descriptor on `media_items`:
 
 ```python
-{"type": "image" | "file", "filename": str, "content_type": str, "path": str, "size": int}
+{"type": "image" | "audio" | "video" | "file", "filename": str,
+ "content_type": str, "path": str, "size": int}
 ```
 
 `path` is workspace-relative, so the web client can resolve it through
-`/api/workspace/...`. `type` is `image` only for inline-safe image types (SVG is
-served as a download). Raw `media` bytes never travel on a transport payload.
+`/api/workspace/...`. `type` is `image` for inline-safe image types (SVG is
+served as a download), `audio` and `video` for embeddable media, and `file` for
+everything else. Raw `media` bytes never travel on a transport payload.
 
 If the save fails, the failure is appended to the tool result text as
 `[error: could not share <filename>: ...]` instead of being silently dropped.
@@ -63,10 +65,13 @@ file_share(path="report.json", message="Here's the analysis")
 
 - Reads from workspace (sandboxed, same as workspace_read)
 - Content type guessed from file extension
-- In Mattermost: uploaded and attached to the message
-- In the web UI: images render inside the tool row through
-  `/api/workspace/...`; other files render as a download link with filename and
-  size (`ToolResult.media_items`, #2044)
+- In Mattermost: uploaded and attached to the message (the bytes are kept only
+  for uploading channels)
+- In the web UI: a `media_items` descriptor points at the original workspace
+  file. Images, audio, and video embed inline; every item has a view link that
+  opens the Files-tab editor and a download link through `/api/workspace/...`;
+  other files render as a labelled download row with filename and size (#2044,
+  #1813)
 - In terminal: prints the file path
 - Refuses files larger than `max_file_share_bytes` (top-level Config, default
   25 MB) with an explicit error instead of an unbounded read

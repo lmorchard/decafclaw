@@ -5,7 +5,7 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from decafclaw.media import ToolResult, WidgetRequest
+from decafclaw.media import LocalFileMediaHandler, MediaHandler, ToolResult, WidgetRequest
 from decafclaw.text_patching import content_version
 from decafclaw.tools.workspace_tools import (
     MAX_READ_LINES,
@@ -955,31 +955,73 @@ def test_glob_targets_ignored_dir_explicitly(ctx):
 # -- file_share tests --
 
 
-def test_file_share(ctx):
-    tool_workspace_write(ctx, "report.txt", "some data")
-    result = tool_file_share(ctx, "report.txt")
-    assert len(result.media) == 1
-    assert result.media[0]["filename"] == "report.txt"
-    assert result.media[0]["data"] == b"some data"
+def test_file_share_returns_a_workspace_descriptor(ctx):
+    tool_workspace_write(ctx, "reports/report.txt", "some data")
+    result = tool_file_share(ctx, "reports/report.txt")
+    assert result.media == []
+    assert result.media_items == [
+        {
+            "type": "file",
+            "filename": "report.txt",
+            "content_type": "text/plain",
+            "path": "reports/report.txt",
+            "size": 9,
+        }
+    ]
 
 
 def test_file_share_with_message(ctx):
     tool_workspace_write(ctx, "data.json", '{"key": "value"}')
     result = tool_file_share(ctx, "data.json", message="Here's the data")
     assert result.text == "Here's the data"
-    assert result.media[0]["content_type"] == "application/json"
+    assert result.media_items[0]["content_type"] == "application/json"
+
+
+def test_file_share_image_descriptor_is_embeddable(ctx):
+    ctx.config.workspace_path.mkdir(parents=True, exist_ok=True)
+    (ctx.config.workspace_path / "chart.png").write_bytes(b"png!")
+    result = tool_file_share(ctx, "chart.png")
+    assert result.media_items[0]["type"] == "image"
+    assert result.media_items[0]["path"] == "chart.png"
+
+
+def test_file_share_audio_and_video_descriptors_are_embeddable(ctx):
+    ctx.config.workspace_path.mkdir(parents=True, exist_ok=True)
+    (ctx.config.workspace_path / "clip.mp3").write_bytes(b"mp3")
+    (ctx.config.workspace_path / "clip.mp4").write_bytes(b"mp4")
+    assert tool_file_share(ctx, "clip.mp3").media_items[0]["type"] == "audio"
+    assert tool_file_share(ctx, "clip.mp4").media_items[0]["type"] == "video"
+
+
+def test_file_share_keeps_raw_bytes_for_upload_channels(ctx):
+    tool_workspace_write(ctx, "report.txt", "some data")
+    ctx.media_handler = MediaHandler()
+    result = tool_file_share(ctx, "report.txt")
+    assert result.media_items[0]["path"] == "report.txt"
+    assert result.media[0]["filename"] == "report.txt"
+    assert result.media[0]["data"] == b"some data"
+
+
+def test_file_share_local_handler_does_not_copy_the_file(ctx):
+    tool_workspace_write(ctx, "report.txt", "some data")
+    ctx.media_handler = LocalFileMediaHandler(ctx.config)
+    result = tool_file_share(ctx, "report.txt")
+    assert result.media == []
+    assert result.media_items[0]["path"] == "report.txt"
 
 
 def test_file_share_escape_blocked(ctx):
     result = tool_file_share(ctx, "../../etc/passwd")
     assert "outside" in _text(result).lower()
     assert result.media == []
+    assert result.media_items == []
 
 
 def test_file_share_not_found(ctx):
     result = tool_file_share(ctx, "nonexistent.txt")
     assert "not found" in _text(result).lower()
     assert result.media == []
+    assert result.media_items == []
 
 
 def test_file_share_refuses_over_the_size_limit(ctx):
@@ -991,13 +1033,14 @@ def test_file_share_refuses_over_the_size_limit(ctx):
     assert "64B" in result.text
     assert "32B" in result.text
     assert result.media == []
+    assert result.media_items == []
 
 
 def test_file_share_allows_a_file_at_the_size_limit(ctx):
     tool_workspace_write(ctx, "exact.bin", "x" * 32)
     ctx.config.max_file_share_bytes = 32
     result = tool_file_share(ctx, "exact.bin")
-    assert len(result.media) == 1
+    assert result.media_items[0]["size"] == 32
 
 
 # ---------------------------------------------------------------------------

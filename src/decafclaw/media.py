@@ -156,11 +156,13 @@ class ToolResult:
     # In-session editor/wiki links for the tool row: [{"kind": "workspace"|"vault",
     # "path"|"page": str, "label": str}]. Never part of the model-visible text.
     links: list[dict] = field(default_factory=list)
-    # Serializable descriptors for media a local handler saved in place (#2044):
-    # [{"type": "image"|"file", "filename": str, "content_type": str,
-    #   "path": str, "size": int}], where path is workspace-relative. Raw
-    # `media` bytes never travel on a transport payload; transports that render
-    # in place (web) read this instead. Populated by process_tool_media().
+    # Serializable descriptors for media rendered in place (#2044):
+    # [{"type": "image"|"audio"|"video"|"file", "filename": str,
+    #   "content_type": str, "path": str, "size": int}], where path is
+    # workspace-relative. Raw `media` bytes never travel on a transport
+    # payload; in-place transports (web) read this instead. Populated by
+    # process_tool_media() or directly by tools that reference a workspace
+    # file (file_share).
     media_items: list[dict] = field(default_factory=list)
     # end_turn: True = end turn with final no-tools LLM call.
     # EndTurnConfirm = show confirmation buttons; approved → continue, denied → end.
@@ -251,15 +253,34 @@ class MediaHandler:
 
 
 def media_render_kind(content_type: str | None) -> str:
-    """Classify a media item for in-place rendering: ``"image"`` or ``"file"``.
+    """Classify a media item for in-place rendering: image, audio, video, or file.
 
     Mirrors the workspace route's inline-display rule: SVG stays a download
-    because inline SVG can execute script (#2044).
+    because inline SVG can execute script (#2044). Audio and video are
+    embeddable; everything else renders as a labelled download row.
     """
     ct = (content_type or "").lower()
     if ct.startswith("image/") and ct != "image/svg+xml":
         return "image"
+    if ct.startswith("audio/"):
+        return "audio"
+    if ct.startswith("video/"):
+        return "video"
     return "file"
+
+
+def media_uploads_to_platform(handler: "MediaHandler | None") -> bool:
+    """Return True when ``handler`` uploads media to an external platform.
+
+    Local handlers (web, terminal) render workspace-path descriptors in place.
+    Sending them raw bytes would duplicate the file into the conversation's
+    uploads directory, so only external upload channels need the bytes.
+    """
+    if handler is None:
+        return False
+    if isinstance(handler, LocalFileMediaHandler):
+        return False
+    return bool(getattr(handler, "uploads_to_platform", True))
 
 
 def extract_workspace_media(text: str, workspace_path: Path) -> tuple[str, list[dict]]:
