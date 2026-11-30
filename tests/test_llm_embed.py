@@ -290,3 +290,72 @@ async def test_vertex_embed_delegates_to_shared_transport():
     assert callable(kwargs["headers"])
     # The vertex extractor maps a predictions payload to its values.
     assert kwargs["extract"]({"predictions": [{"embeddings": {"values": [9.0]}}]}) == [9.0]
+
+
+# ---------------------------------------------------------------------------
+# openai_compat adoption: URL / body / extraction wiring + delegation (#1320)
+# ---------------------------------------------------------------------------
+
+
+def _openai_compat_response(values):
+    return _make_response(200, {"data": [{"embedding": values}]})
+
+
+async def test_openai_compat_embed_success():
+    from decafclaw.llm.providers.openai_compat import OpenAICompatProvider
+
+    provider = OpenAICompatProvider("http://test", api_key="key")
+    client_cls, calls = _fake_client([_openai_compat_response([0.5, 0.6])])
+    with patch("decafclaw.llm.embed.httpx.AsyncClient", client_cls):
+        result = await provider.embed("text-embedding-004", "hello")
+
+    assert result == [0.5, 0.6]
+    call = calls[0]
+    assert call["url"] == "http://test/v1/embeddings"
+    assert call["json"] == {"model": "text-embedding-004", "input": "hello"}
+    assert call["headers"]["Authorization"] == "Bearer key"
+
+
+async def test_openai_compat_embed_429_retries_then_succeeds():
+    from decafclaw.llm.providers.openai_compat import OpenAICompatProvider
+
+    provider = OpenAICompatProvider("http://test", api_key="key")
+    client_cls, calls = _fake_client([_make_response(429), _openai_compat_response([1.0])])
+    with (
+        patch("decafclaw.llm.embed.httpx.AsyncClient", client_cls),
+        patch("decafclaw.llm.embed.asyncio.sleep", new_callable=AsyncMock) as sleep,
+    ):
+        result = await provider.embed("text-embedding-004", "hello")
+
+    assert result == [1.0]
+    assert len(calls) == 2
+    sleep.assert_awaited_once_with(1)
+
+
+async def test_openai_compat_embed_error_returns_none():
+    from decafclaw.llm.providers.openai_compat import OpenAICompatProvider
+
+    provider = OpenAICompatProvider("http://test", api_key="key")
+    calls: list = []
+    with patch("decafclaw.llm.embed.httpx.AsyncClient", _raising_client(calls)):
+        result = await provider.embed("text-embedding-004", "hello")
+
+    assert result is None
+
+
+async def test_openai_compat_embed_delegates_to_shared_transport():
+    """Pin the delegation contract: openai_compat.embed routes through post_embedding."""
+    from decafclaw.llm.providers import openai_compat
+
+    provider = openai_compat.OpenAICompatProvider("http://test", api_key="key")
+    with patch.object(openai_compat, "post_embedding", new=AsyncMock(return_value=[0.1])) as mock_post:
+        await provider.embed("text-embedding-004", "hello")
+
+    mock_post.assert_awaited_once()
+    kwargs = mock_post.await_args.kwargs
+    assert kwargs["url"] == "http://test/v1/embeddings"
+    assert kwargs["body"] == {"model": "text-embedding-004", "input": "hello"}
+    # The sync header source is passed through (a callable, not a pre-resolved dict).
+    assert callable(kwargs["headers"])
+    # The openai_compat extractor maps a data payload to its first embedding.
+    assert kwargs["extract"]({"data": [{"embedding": [9.0]}]}) == [9.0]
