@@ -29,14 +29,38 @@ Create `data/{agent_id}/mcp_servers.json` with your server definitions. The form
 
 | Type | Description | Fields |
 |------|-------------|--------|
-| `stdio` | Launches a local subprocess | `command`, `args`, `env` |
+| `stdio` | Launches a local subprocess | `command`, `args`, `env`, `cwd` |
 | `http` | Connects to an HTTP endpoint | `url`, `headers` |
 
 ### Optional fields
 
 - `timeout` — Tool call timeout in milliseconds (default: 30000)
 - `env` — Environment variables passed to stdio subprocesses
+- `cwd` — Working directory for a stdio subprocess. Relative paths resolve
+  against the agent workspace; omit it to run in the workspace itself. Servers
+  that write relative output files (Playwright screenshots, for example) land
+  inside the workspace and stay readable by the agent's file tools (#2078).
+  When a tool result links to a relative file, DecafClaw also appends its
+  absolute path.
 - `protocol` — MCP protocol revision policy: `"auto"` (default), `"2024-11-05"`, or `"2026-07-28"`
+
+For example, to keep Playwright's default screenshot output under a workspace
+subdirectory without relying on `--output-dir`:
+
+```json
+{
+  "mcpServers": {
+    "playwright": {
+      "command": "npx",
+      "args": ["@playwright/mcp@latest", "--headless"],
+      "cwd": "tmp/playwright"
+    }
+  }
+}
+```
+
+Passing Playwright's own `--output-dir` is still supported and takes
+precedence for files written without an explicit filename.
 
 ### Protocol revisions
 

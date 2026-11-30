@@ -1,11 +1,13 @@
 """HTTP request tool — general-purpose HTTP client for API testing."""
 
 import fnmatch
+import ipaddress
 import json
 import logging
 import time
 from pathlib import Path
 from typing import TYPE_CHECKING
+from urllib.parse import urlsplit
 
 import httpx
 
@@ -20,6 +22,46 @@ log = logging.getLogger(__name__)
 _VALID_METHODS = {"GET", "HEAD", "OPTIONS", "POST", "PUT", "PATCH", "DELETE"}
 _DEFAULT_MAX_RESPONSE_SIZE = 50000
 _REQUEST_TIMEOUT = 30
+
+# Addresses a developer can reasonably probe without approval: loopback and
+# RFC1918 / IPv6 ULA. Deliberately excludes link-local (169.254.0.0/16,
+# fe80::/10), which includes cloud metadata endpoints.
+_PRIVATE_NETWORKS = (
+    ipaddress.ip_network("10.0.0.0/8"),
+    ipaddress.ip_network("172.16.0.0/12"),
+    ipaddress.ip_network("192.168.0.0/16"),
+    ipaddress.ip_network("fc00::/7"),
+)
+_LOCAL_PROBE_METHODS = frozenset({"GET", "HEAD"})
+
+
+def _is_local_address(host: str | None) -> bool:
+    """True for localhost, loopback, RFC1918, and IPv6 ULA hosts."""
+    if not host:
+        return False
+    host = host.strip().lower().rstrip(".")
+    if host.startswith("[") and host.endswith("]"):
+        host = host[1:-1]
+    if host == "localhost" or host.endswith(".localhost"):
+        return True
+    try:
+        address = ipaddress.ip_address(host)
+    except ValueError:
+        return False
+    if isinstance(address, ipaddress.IPv6Address) and address.ipv4_mapped:
+        address = address.ipv4_mapped
+    return address.is_loopback or any(address in network for network in _PRIVATE_NETWORKS)
+
+
+def _is_bodyless_local_probe(url: str, method: str, body: str) -> bool:
+    """True for a body-less GET/HEAD against a local or private address."""
+    if method not in _LOCAL_PROBE_METHODS or body:
+        return False
+    try:
+        host = urlsplit(url).hostname
+    except ValueError:
+        return False
+    return _is_local_address(host)
 
 
 # -- Allowlist ----------------------------------------------------------------
@@ -103,9 +145,11 @@ async def tool_http_request(
 
     log.info(f"[tool:http_request] {method} {url}")
 
-    # Confirmation — check allowlist, else request approval
+    # Confirmation — check allowlist, else request approval. Body-less
+    # GET/HEAD probes of local services are the normal dev-server check and
+    # should not need a browser session or a human prompt (#2078).
     patterns = _load_allow_patterns(ctx.config)
-    if not _url_matches_pattern(url, patterns):
+    if not _url_matches_pattern(url, patterns) and not _is_bodyless_local_probe(url, method, body):
         suggested_pattern = _suggest_pattern(url)
         result = await request_confirmation(
             ctx,
@@ -198,7 +242,9 @@ HTTP_TOOL_DEFINITIONS = [
                 "Make an HTTP request. Supports all methods (GET, POST, PUT, PATCH, "
                 "DELETE, HEAD, OPTIONS). Use for testing APIs, verifying endpoints, "
                 "or making webhook calls. REQUIRES USER CONFIRMATION unless the URL "
-                "matches an admin-configured allow pattern."
+                "matches an admin-configured allow pattern. Body-less GET/HEAD "
+                "requests to localhost, loopback, and RFC1918 addresses are allowed "
+                "without confirmation."
             ),
             "parameters": {
                 "type": "object",

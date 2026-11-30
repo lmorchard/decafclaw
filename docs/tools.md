@@ -454,7 +454,7 @@ The guard lives inside `_command_matches_pattern` rather than at the call sites,
 
 | Tool | What it does |
 |------|--------------|
-| `http_request` | General-purpose HTTP request (all methods, headers, body; URL allowlist) |
+| `http_request` | General-purpose HTTP request (all methods, headers, body; URL allowlist). Body-less `GET`/`HEAD` to `localhost`, loopback, RFC1918, and IPv6 ULA addresses need no confirmation — link-local addresses (including cloud metadata endpoints) do (#2078) |
 
 ## Attachments (`tools/attachment_tools.py`)
 
