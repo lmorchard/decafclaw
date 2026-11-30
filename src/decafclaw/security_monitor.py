@@ -248,6 +248,11 @@ _HEREDOC_TOKEN_RE = re.compile(r"^<<-?(?P<delimiter>.+)$")
 _HEREDOC_DECL_RE = re.compile(r"<<-?(?!<)")
 _BACKSLASH_ESCAPE_RE = re.compile(r"\\.")
 
+# ANSI-C quoting (``$'...'``) allows a backslash to escape the closing quote.
+# The scanners in this module treat a quote as ending its own span, so they
+# desynchronise on this form; the unattended gate refuses it outright.
+_ANSI_C_QUOTING_RE = re.compile(r"\$'")
+
 # Interpreters that execute a script read from stdin. Masking the heredoc body
 # removes the deterministic path scan, so such a command must reach Tier 2.
 _INTERPRETER_COMMANDS = frozenset(
@@ -1553,6 +1558,21 @@ def evaluate_command(
     # Tier 1: Check context-dependent rules for autonomous or child agent execution
     if is_autonomous or is_child_agent:
         context_type = "Autonomous" if is_autonomous else "Child agent"
+        if _ANSI_C_QUOTING_RE.search(command):
+            # ``$'...'`` is ANSI-C quoting, where a backslash escapes the next
+            # character -- including a quote. Every scanner here tracks quotes
+            # with the plain rule that a quote ends its own span, so the closing
+            # sequence in ``$'\''`` desynchronises them and anything after it is
+            # read as quoted data. Dash does not implement this form, so the
+            # current ``/bin/sh`` cannot execute the command it hides, but bash
+            # can and the scanners are not built for it. Fail closed rather than
+            # teach five scanners this quoting just to keep an opaque construct
+            # allowed on unattended turns.
+            log.info(f"[security_monitor] ASK ANSI-C quoting during {context_type.lower()} execution: {command}")
+            return SecurityDecision(
+                SecurityStatus.ASK,
+                f"{context_type} execution of a command using ANSI-C quoting ($'...') requires explicit confirmation",
+            )
         if hint := _chain_hint(command):
             log.info(f"[security_monitor] ASK chained command during {context_type.lower()} execution: {command}")
             return SecurityDecision(

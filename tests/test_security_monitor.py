@@ -432,6 +432,34 @@ def test_autonomous_escaped_heredoc_operator_is_not_a_body(tmp_path: Path, cmd: 
     assert decision.status == SecurityStatus.ASK
 
 
+@pytest.mark.parametrize(
+    "cmd",
+    [
+        "echo $'\\'' && touch /tmp/opencode/x",
+        "echo $'\\'' $(id)",
+        "echo $'a\\'b' && touch x",
+        "echo $'\\'' & touch x",
+    ],
+)
+def test_autonomous_ansi_c_quoting_is_not_treated_as_data(tmp_path: Path, cmd: str):
+    """``$'...'`` lets a backslash escape the closing quote, which desyncs the scanners (#2080 review).
+
+    Dash does not implement ANSI-C quoting, so the current ``/bin/sh`` cannot run
+    the hidden command, but the scanners read everything after the closing
+    sequence as quoted data. The unattended gate refuses the form instead.
+    """
+    decision = evaluate_command(cmd, workspace_path=tmp_path, is_autonomous=True)
+
+    assert decision.status == SecurityStatus.ASK
+
+
+def test_autonomous_plain_quotes_are_not_ansi_c(tmp_path: Path):
+    """The ANSI-C guard must key on ``$'`` and not refuse ordinary quoting."""
+    decision = evaluate_command("echo 'hello world'", workspace_path=tmp_path, is_autonomous=True)
+
+    assert decision.status == SecurityStatus.ALLOW
+
+
 def test_autonomous_real_heredoc_is_still_data(tmp_path: Path):
     """The escaped-operator guard must not stop a genuine heredoc being treated as data."""
     decision = evaluate_command(
