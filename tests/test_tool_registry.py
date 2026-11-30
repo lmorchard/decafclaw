@@ -483,7 +483,7 @@ class TestGetDescription:
 class TestBuildDeferredListText:
     def test_empty(self):
         """No deferred tools → "" (no dangling wrapper)."""
-        assert build_deferred_list_text([]) == ""
+        assert build_deferred_list_text([], core_names=set()) == ""
 
     def test_output_wrapped_in_deferred_tools_tag(self):
         """Non-empty output is bracketed by <deferred_tools> for the

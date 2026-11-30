@@ -9,6 +9,7 @@ from typing import TYPE_CHECKING
 from ..mcp_client import parse_mcp_tool_name
 from ..model_catalog import effective_context_window
 from ..util import estimate_tokens
+from .native_tools import _load_native_tools
 
 if TYPE_CHECKING:
     from decafclaw.context import Context
@@ -75,8 +76,6 @@ def get_always_loaded_tool_names(config) -> set[str]:
     for skill in config.discovered_skills:
         if skill.always_loaded and skill.has_native_tools:
             try:
-                from .skill_tools import _load_native_tools
-
                 _, tool_defs, _ = _load_native_tools(skill)
                 for td in tool_defs:
                     tname = td.get("function", {}).get("name")
@@ -425,7 +424,7 @@ def _deferred_sort_key(tool_def: dict) -> tuple:
 
 def build_deferred_list_text(
     deferred_defs: list[dict],
-    core_names: set[str] | None = None,
+    core_names: set[str],
 ) -> str:
     """Build the deferred tool list block for system prompt injection.
 
@@ -433,14 +432,13 @@ def build_deferred_list_text(
     each section, sorts by ``(priority desc, source asc, name asc)`` so
     high-priority tools appear first and tools from the same skill or
     MCP server cluster together.
+
+    ``core_names`` is required: the caller owns the built-in catalogue and
+    passes its names. Reading them here used to import the ``tools`` package
+    __init__, which made this module part of the registry cycle (#1339).
     """
     if not deferred_defs:
         return ""
-
-    if core_names is None:
-        from . import TOOL_DEFINITIONS  # deferred: circular dep
-
-        core_names = {td.get("function", {}).get("name", "") for td in TOOL_DEFINITIONS}
 
     core_tools: list[dict] = []
     mcp_tools: dict[str, list[dict]] = {}

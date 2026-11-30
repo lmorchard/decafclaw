@@ -81,6 +81,7 @@ async def run_case(
     system_prompt, _ = load_system_prompt(config)
 
     if production_mode:
+        from ...tools import TOOL_DEFINITIONS
         from ...tools.tool_registry import build_deferred_list_text, classify_tools
 
         active, deferred, _ = classify_tools(tool_loadout, config)
@@ -92,7 +93,8 @@ async def run_case(
 
             tool_loadout.extend(SEARCH_TOOL_DEFINITIONS)
 
-        deferred_text = build_deferred_list_text(deferred)
+        core_names = {td.get("function", {}).get("name", "") for td in TOOL_DEFINITIONS}
+        deferred_text = build_deferred_list_text(deferred, core_names=core_names)
         if deferred_text:
             system_prompt += f"\n\n{deferred_text}"
 

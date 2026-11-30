@@ -18,6 +18,7 @@ from typing import TYPE_CHECKING
 
 from .skills import grants_capability
 from .tools import TOOL_DEFINITIONS
+from .tools.native_tools import _load_native_tools, _skill_def_cache
 from .tools.search_tools import SEARCH_TOOL_DEFINITIONS
 from .tools.tool_registry import (
     build_deferred_list_text,
@@ -30,15 +31,6 @@ if TYPE_CHECKING:
     from decafclaw.context import Context
 
 log = logging.getLogger(__name__)
-
-# Cache preloaded skill definitions by config id, avoiding Config mutation.
-# Cleared by `invalidate_skill_cache` after `refresh_skills`.
-_skill_def_cache: dict[int, list] = {}
-
-
-def invalidate_skill_cache(config) -> None:
-    """Clear the cached skill definitions for a config. Call after refresh_skills."""
-    _skill_def_cache.pop(id(config), None)
 
 
 def reconcile_mcp_tools(ctx: "Context") -> None:
@@ -121,8 +113,6 @@ def _preloaded_skill_defs(ctx: "Context") -> list:
             # (#649); pre-loading here would front-run it (#744).
             if skill_info.has_native_tools and grants_capability(skill_info):
                 try:
-                    from .tools.skill_tools import _load_native_tools
-
                     _, tool_defs, _ = _load_native_tools(skill_info)
                     _cached.extend(tool_defs)
                 except Exception as e:

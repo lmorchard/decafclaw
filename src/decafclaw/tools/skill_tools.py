@@ -4,12 +4,10 @@ import ast
 import asyncio
 import copy
 import hashlib
-import importlib.util
 import inspect
 import json
 import logging
 import re
-import sys
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -25,6 +23,14 @@ from ..skills import (
 )
 from ..web.workspace_paths import PathContainmentError, resolve_contained, workspace_allowed_roots
 from .confirmation import request_confirmation
+from .native_tools import (
+    SkillContractError,
+    _import_tools_module,
+    _load_native_tools,
+    check_tools_contract,
+    invalidate_skill_cache,
+)
+from .tool_sources import BUILTIN_TOOL_NAMES
 
 if TYPE_CHECKING:
     from decafclaw.context import Context
@@ -32,97 +38,6 @@ if TYPE_CHECKING:
     from ..skills import SkillInfo
 
 log = logging.getLogger(__name__)
-
-
-class SkillContractError(Exception):
-    """A skill's tools.py exports don't match the native-tool contract.
-
-    Raised at load time so the failure names the contract instead of
-    surfacing downstream as an opaque `dict.update()` TypeError (#675).
-    """
-
-
-def check_tools_contract(module) -> list[str]:
-    """Return contract violations in a skill's imported tools.py module.
-
-    The loader requires `TOOLS` to be a dict mapping tool name -> callable
-    and `TOOL_DEFINITIONS` to be a list of OpenAI function schemas; a skill
-    exporting only `get_tools(ctx)` has neither and is fine. Both an empty
-    list of problems and the absence of the exports mean "no violations".
-
-    Shared by `skill_validate` (reports them as a check) and
-    `_load_native_tools` (raises), so the validator can never green-light a
-    skill the loader will reject.
-    """
-    problems: list[str] = []
-
-    tools = getattr(module, "TOOLS", None)
-    if tools is not None:
-        if not isinstance(tools, dict):
-            problems.append(
-                "TOOLS must be a dict mapping tool name -> function "
-                f"(e.g. {{'my_tool': my_tool}}), got {type(tools).__name__}"
-            )
-        else:
-            for key, value in tools.items():
-                if not isinstance(key, str):
-                    problems.append(f"TOOLS keys must be str tool names, got {type(key).__name__}")
-                elif not callable(value):
-                    problems.append(f"TOOLS[{key!r}] must be callable, got {type(value).__name__}")
-
-    tool_defs = getattr(module, "TOOL_DEFINITIONS", None)
-    if tool_defs is not None:
-        if not isinstance(tool_defs, list | tuple):
-            problems.append(
-                "TOOL_DEFINITIONS must be a list of function schemas "
-                "(e.g. [{'type': 'function', 'function': {'name': 'my_tool'}}]), "
-                f"got {type(tool_defs).__name__}"
-            )
-        else:
-            for i, td in enumerate(tool_defs):
-                if not isinstance(td, dict):
-                    problems.append(f"TOOL_DEFINITIONS[{i}] must be a dict, got {type(td).__name__}")
-                    continue
-                fn = td.get("function")
-                if not isinstance(fn, dict) or not isinstance(fn.get("name"), str) or not fn["name"]:
-                    problems.append(f"TOOL_DEFINITIONS[{i}] needs a non-empty function.name string")
-
-    return problems
-
-
-def _import_tools_module(module_name: str, tools_path: Path):
-    """Import a skill's tools.py from source, bypassing the bytecode cache.
-
-    Skill modules are edited live and re-imported in-process, which is
-    exactly the workload CPython's bytecode cache handles badly: a cached
-    .pyc is validated against the source's size and its mtime *truncated to
-    whole seconds*, so an edit that keeps the file the same size and lands
-    in the same second as the previous import re-executes the STALE
-    bytecode. The edit then appears to have had no effect at all — a
-    symptom indistinguishable from a reload that never ran, and one that
-    sends the author looking for the bug in code that isn't executing.
-
-    Compiling the source ourselves takes the cache out of the picture. It
-    also stops littering the agent-writable workspace with `__pycache__`
-    directories, which the agent cannot remove with `workspace_delete`.
-    """
-    spec = importlib.util.spec_from_file_location(module_name, tools_path)
-    if spec is None:
-        raise ImportError(f"Could not load module spec for {tools_path}")
-    module = importlib.util.module_from_spec(spec)
-    had_module = module_name in sys.modules
-    prev_module = sys.modules.get(module_name)
-    sys.modules[module_name] = module
-    try:
-        code = compile(tools_path.read_text(), str(tools_path), "exec")
-        exec(code, module.__dict__)  # noqa: S102 — skill tools are trusted code by placement
-    except Exception:
-        if had_module and prev_module is not None:
-            sys.modules[module_name] = prev_module
-        else:
-            sys.modules.pop(module_name, None)
-        raise
-    return module
 
 
 _CTX_RECEIVERS = frozenset({"ctx", "context"})
@@ -302,6 +217,16 @@ def _skill_phantom_calls(skill_info, config) -> list[str]:
     except OSError:
         return []
     return _phantom_tool_calls(source, _known_tool_names(config))
+
+
+def _core_tool_names() -> set[str]:
+    """Names of the built-in tools, as declared by the registry.
+
+    Read from ``tool_sources`` (which deliberately omits this module) plus
+    this module's own definitions, so the check does not have to import the
+    ``tools`` package __init__ and close the registry cycle (#1339).
+    """
+    return set(BUILTIN_TOOL_NAMES) | {td.get("function", {}).get("name", "") for td in SKILL_TOOL_DEFINITIONS}
 
 
 def _known_tool_names(config) -> set[str]:
@@ -523,37 +448,6 @@ def _render_validation(path: str, checks: list[CheckResult], advisories: list[st
     )
 
 
-def _load_native_tools(skill_info) -> tuple[dict, list, object]:
-    """Import tools.py from a skill directory and return (TOOLS, TOOL_DEFINITIONS, module).
-
-    If the module exports a get_tools(ctx) function, it can be retrieved
-    via getattr(module, "get_tools", None) by the caller.
-    """
-    tools_loc = skill_info.tools_location or skill_info.location
-    tools_path = tools_loc / "tools.py"
-    if not tools_path.exists():
-        raise RuntimeError(f"Skill {skill_info.name} has native tools but {tools_path} does not exist")
-    module = _import_tools_module(f"decafclaw_skill_{skill_info.name}", tools_path)
-
-    # Reject wrong-shaped exports here rather than letting them surface
-    # downstream as `cannot convert dictionary update sequence element #0`
-    # from ctx.tools.extra.update() or `'str' object has no attribute 'get'`
-    # from a consumer iterating TOOL_DEFINITIONS (#675). Callers that
-    # already guard _load_native_tools (activation, build_skill_tool_owners)
-    # get an actionable message and skip the skill instead of crashing.
-    problems = check_tools_contract(module)
-    if problems:
-        raise SkillContractError(
-            f"{tools_path} does not match the native-tool contract "
-            f"(TOOLS: dict[str, callable], TOOL_DEFINITIONS: list of function "
-            f"schemas) — {'; '.join(problems)}"
-        )
-
-    tools = getattr(module, "TOOLS", {})
-    tool_defs = getattr(module, "TOOL_DEFINITIONS", [])
-    return tools, tool_defs, module
-
-
 async def _call_init(module, config, skill_name: str = "") -> None:
     """Call module.init() with config and optional skill config.
 
@@ -694,17 +588,6 @@ async def restore_skills(ctx: "Context") -> None:
             log.info(f"Restored skill '{name}' with tools: {list(tools.keys())}")
         except Exception as e:
             log.error(f"Failed to restore skill '{name}': {e}")
-
-
-def _core_tool_names() -> set[str]:
-    """Names of the always-registered core tools.
-
-    Function-level import: `tools/__init__` imports this module, so a
-    module-level import would close the cycle.
-    """
-    from . import TOOL_DEFINITIONS  # noqa: PLC0415 — breaks an import cycle
-
-    return {td.get("function", {}).get("name", "") for td in TOOL_DEFINITIONS}
 
 
 async def tool_activate_skill(ctx: "Context", name: str) -> str | ToolResult:
@@ -1183,7 +1066,6 @@ def rediscover_skills(config) -> list:
     """
     from ..prompts import load_system_prompt
     from ..skills import build_skill_tool_owners, discover_skills
-    from ..tool_definitions import invalidate_skill_cache  # deferred: circular dep
 
     rejections: list = []
     if not config.system_prompt or "<skill_catalog>" in config.system_prompt:
