@@ -222,7 +222,9 @@ class OpenAIResponsesProvider(OpenAIProvider):
                 ) as source:
                     await self._check_response(source.response)
                     async for event in source.aiter_sse():
-                        await state.process(json.loads(event.data))
+                        chunk = json.loads(event.data)
+                        state.record_event(chunk)
+                        await state.process(chunk)
                         if state.terminal:
                             break
             else:
@@ -353,6 +355,7 @@ class _ResponsesState(StreamState):
                     "tool_call_end", {"index": index, "name": item["name"], "arguments": item.get("arguments", "")}
                 )
         await self.emit("done", {"usage": usage})
+        self._log_empty_dump(content=content, thinking=reasoning, tool_calls=calls)
         result = {
             "role": "assistant",
             "content": content,
