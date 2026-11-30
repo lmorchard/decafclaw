@@ -361,7 +361,26 @@ chat-message .tool-media {
   margin-top: 0.5rem;
 }
 
+chat-message .tool-media-item {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 0.25rem;
+  max-width: 100%;
+}
+
 chat-message .tool-media-image {
+  max-width: 100%;
+  max-height: 300px;
+  border-radius: 6px;
+  border: 1px solid var(--pico-muted-border-color);
+}
+
+chat-message .tool-media-audio {
+  width: min(100%, 360px);
+}
+
+chat-message .tool-media-video {
   max-width: 100%;
   max-height: 300px;
   border-radius: 6px;
@@ -377,6 +396,18 @@ chat-message .tool-media-file {
   border: 1px solid var(--pico-muted-border-color);
   border-radius: 4px;
   font-size: 0.85rem;
+}
+
+chat-message .tool-media-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.75rem;
+  font-size: 0.8rem;
+}
+
+chat-message .tool-media-view,
+chat-message .tool-media-download {
+  color: inherit;
 }
 
 chat-message .tool-media-file-size {

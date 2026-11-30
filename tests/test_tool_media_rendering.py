@@ -86,6 +86,47 @@ async def test_non_image_media_becomes_a_file_descriptor(ctx):
 
 
 @pytest.mark.asyncio
+async def test_file_share_descriptor_points_at_the_original_workspace_file(ctx):
+    ctx.conv_id = "media-workspace"
+    ctx.media_handler = LocalFileMediaHandler(ctx.config)
+    image = ctx.config.workspace_path / "charts" / "daily.png"
+    image.parent.mkdir(parents=True, exist_ok=True)
+    image.write_bytes(b"png!")
+
+    from decafclaw.tools.workspace_tools import tool_file_share
+
+    tool_msg, _ = await _run_tool(ctx, tool_file_share(ctx, "charts/daily.png"))
+
+    assert tool_msg["media"] == [
+        {
+            "type": "image",
+            "filename": "daily.png",
+            "content_type": "image/png",
+            "path": "charts/daily.png",
+            "size": 4,
+        }
+    ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("content_type", "expected_type"),
+    [("audio/mpeg", "audio"), ("video/mp4", "video")],
+)
+async def test_audio_and_video_media_become_embeddable_descriptors(ctx, content_type, expected_type):
+    ctx.conv_id = "media-av"
+    tool_msg, _ = await _run_tool(
+        ctx,
+        ToolResult(
+            text="Sharing media",
+            media=[{"type": "file", "filename": "clip", "data": b"data", "content_type": content_type}],
+        ),
+    )
+
+    assert tool_msg["media"][0]["type"] == expected_type
+
+
+@pytest.mark.asyncio
 async def test_svg_is_not_rendered_as_an_image(ctx):
     """The workspace route refuses inline display for SVG (XSS); mirror that."""
     ctx.conv_id = "media-svg"

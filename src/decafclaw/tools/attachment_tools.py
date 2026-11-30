@@ -8,7 +8,7 @@ from ..attachments import (
     read_attachment_base64,
     read_attachment_bytes,
 )
-from ..media import LocalFileMediaHandler, ToolResult, WidgetRequest
+from ..media import ToolResult, WidgetRequest, media_uploads_to_platform
 
 if TYPE_CHECKING:
     from decafclaw.context import Context
@@ -21,11 +21,7 @@ def _should_provide_media(handler: Any) -> bool:
     uploads/ and referenced in the result text, so returning media items would
     cause duplicate files and duplicate markdown image references.
     """
-    if handler is None:
-        return False
-    if isinstance(handler, LocalFileMediaHandler):
-        return False
-    return bool(getattr(handler, "uploads_to_platform", True))
+    return media_uploads_to_platform(handler)
 
 
 async def tool_list_attachments(ctx: "Context") -> str | ToolResult:
