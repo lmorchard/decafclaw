@@ -10,9 +10,9 @@ from datetime import datetime
 from functools import lru_cache
 from pathlib import Path
 
-import httpx
 import sqlite_vec
 
+from .llm.embed import post_embedding
 from .model_resolution import PROVIDER_FASTEMBED
 
 log = logging.getLogger(__name__)
@@ -283,11 +283,20 @@ def _resolve_embedding_provider(config):
         return provider_name, None
 
 
+def _extract_openai_embedding(data: dict) -> list[float]:
+    """Pull the vector out of an OpenAI-compatible embeddings response.
+
+    Raises (KeyError/IndexError) when the shape is unexpected; the shared
+    transport treats that as a failure and returns ``None``.
+    """
+    return data["data"][0]["embedding"]
+
+
 async def embed_text(config, text: str, max_retries: int = 3) -> list[float] | None:
     """Call the embedding API and return the vector.
 
     Routes through the provider system if embedding.provider is set,
-    otherwise uses the legacy httpx path via resolved().
+    otherwise uses the legacy path via resolved(), over the shared transport.
     """
     ec = config.embedding
 
@@ -308,39 +317,23 @@ async def embed_text(config, text: str, max_retries: int = 3) -> list[float] | N
     if provider_name:
         log.warning("Embedding provider '%s' not in registry, falling back to legacy", provider_name)
 
-    # Legacy path: direct httpx to resolved URL
-    import asyncio as _asyncio
-
+    # Legacy path: the resolved llm-group endpoint, over the shared transport.
     resolved = ec.resolved(config)
 
-    body = {
-        "model": resolved.model,
-        "input": text,
-    }
-    headers = {
-        "Content-Type": "application/json",
-        "Authorization": f"Bearer {resolved.api_key}",
-    }
-
-    for attempt in range(max_retries + 1):
-        try:
-            async with httpx.AsyncClient() as client:
-                resp = await client.post(resolved.url, json=body, headers=headers, timeout=30)
-            if resp.status_code == 429 and attempt < max_retries:
-                delay = 2**attempt  # 1s, 2s, 4s
-                log.warning(f"Embedding API rate limited, retrying in {delay}s (attempt {attempt + 1}/{max_retries})")
-                await _asyncio.sleep(delay)
-                continue
-            resp.raise_for_status()
-            data = resp.json()
-            return data["data"][0]["embedding"]
-        except httpx.HTTPStatusError as e:
-            log.error(f"Embedding API call failed: {e}")
-            return None
-        except Exception as e:
-            log.error(f"Embedding API call failed: {e}")
-            return None
-    return None
+    return await post_embedding(
+        url=resolved.url,
+        body={
+            "model": resolved.model,
+            "input": text,
+        },
+        headers={
+            "Content-Type": "application/json",
+            "Authorization": f"Bearer {resolved.api_key}",
+        },
+        extract=_extract_openai_embedding,
+        max_retries=max_retries,
+        log_label="Embedding API",
+    )
 
 
 async def embed_texts(config, texts: list[str], concurrency: int = 4) -> list[list[float] | None]:
