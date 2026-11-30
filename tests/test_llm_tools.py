@@ -20,6 +20,7 @@ from decafclaw.config_types import (
 )
 from decafclaw.context import Context
 from decafclaw.events import EventBus
+from decafclaw.media import ToolStatus
 from decafclaw.testing import (
     PROVIDER_SCRIPTED,
     ScriptedResponse,
@@ -123,6 +124,17 @@ class TestSinglePrompt:
         assert "unknown model 'nope'" in result.text
         assert MODEL_NAME in result.text
         assert provider.requests == []
+
+    @pytest.mark.asyncio
+    async def test_single_call_failure_carries_error_status(self, ctx, provider):
+        """A failed completion carries the structured error status explicitly
+        (#1332) — the outcome is a field, not re-derived from the text."""
+        provider.extend([ScriptedResponse(error="boom")])
+
+        result = await tool_llm_query(ctx, prompt="p", model=MODEL_NAME)
+
+        assert result.status is ToolStatus.ERROR
+        assert "boom" in result.text
 
     @pytest.mark.asyncio
     async def test_inherits_active_model(self, ctx, provider):

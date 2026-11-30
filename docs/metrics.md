@@ -34,8 +34,10 @@ multi-call turn is counted once), and only when `telemetry.metrics_enabled` is
 true.
 
 `outcome` comes from `infer_outcome()` in `tool_telemetry.py`, so it matches
-what the tool-usage report shows. `action` is the loop-breaker escalation rung
-(see [loop-breaker.md](loop-breaker.md)).
+what the tool-usage report shows: the structured `status` field on the
+`tool_end` event (`ToolResult.status`, #1332), falling back to the
+result-text prefix for events that predate it. `action` is the loop-breaker
+escalation rung (see [loop-breaker.md](loop-breaker.md)).
 
 The `model` label is the model actually used for the call: the explicit
 per-turn override if there was one, else the conversation's pinned model

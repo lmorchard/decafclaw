@@ -808,6 +808,41 @@ class TestDelegateTasks:
         }
 
     @pytest.mark.asyncio
+    async def test_batch_classifies_capitalized_error_marker(self, ctx):
+        """A child whose text uses a capitalized [Error marker is a failed
+        task: batch classification reads the shared structured status
+        (#1332), not an ad-hoc case-sensitive prefix check."""
+
+        async def fake_run(parent_ctx, task, **kwargs):
+            return ("[Error: subtask failed]", None)
+
+        with patch(
+            "decafclaw.tools.delegate.run_child_turn",
+            side_effect=fake_run,
+        ):
+            result = await tool_delegate_tasks(ctx, ["boom"])
+
+        assert result.data["summary"] == {"total": 1, "ok": 0, "failed": 1}
+        assert result.data["results"][0]["ok"] is False
+
+    @pytest.mark.asyncio
+    async def test_batch_classifies_colonless_error_marker(self, ctx):
+        """A colonless [error marker classifies as a failure too — the shared
+        classifier matches the marker, not the full prefix (#1332)."""
+
+        async def fake_run(parent_ctx, task, **kwargs):
+            return ("[error subtask failed]", None)
+
+        with patch(
+            "decafclaw.tools.delegate.run_child_turn",
+            side_effect=fake_run,
+        ):
+            result = await tool_delegate_tasks(ctx, ["boom"])
+
+        assert result.data["summary"] == {"total": 1, "ok": 0, "failed": 1}
+        assert result.data["results"][0]["ok"] is False
+
+    @pytest.mark.asyncio
     async def test_empty_list_errors(self, ctx):
         result = await tool_delegate_tasks(ctx, [])
         assert isinstance(result, ToolResult)
