@@ -1,9 +1,7 @@
 """Stateless OpenAI Responses adapter with ordered reasoning-item replay."""
 
 import asyncio
-import inspect
 import json
-import logging
 from copy import deepcopy
 from typing import Any
 
@@ -11,6 +9,7 @@ import httpx
 import httpx_sse
 
 from ..retry import RetryableError, run_with_retries
+from ..stream_state import StreamState
 from ..types import (
     FINISH_REASON_CANCELLED,
     FINISH_REASON_ERROR,
@@ -20,8 +19,6 @@ from ..types import (
     StreamCallback,
 )
 from .openai import OpenAIProvider
-
-log = logging.getLogger(__name__)
 
 
 def _visible_output(output: list[dict]) -> tuple[str | None, str | None, list[dict] | None]:
@@ -242,9 +239,16 @@ class OpenAIResponsesProvider(OpenAIProvider):
             raise RuntimeError(f"LLM API error ({response.status_code}): {body}")
 
 
-class _ResponsesState:
+class _ResponsesState(StreamState):
+    """Accumulates OpenAI Responses streaming state across SSE events.
+
+    Shared callback/diagnostic behavior comes from :class:`StreamState`
+    (#1316); this subclass adds the Responses item-normalization path.
+    """
+
     def __init__(self, provenance: dict, on_chunk: StreamCallback | None):
-        self.provenance, self.on_chunk = provenance, on_chunk
+        super().__init__(on_chunk)
+        self.provenance = provenance
         self.items: dict[int, dict] = {}
         self.item_indices: dict[str, int] = {}
         self.text: list[str] = []
@@ -264,15 +268,6 @@ class _ResponsesState:
             )
             for item in self.items.values()
         )
-
-    async def emit(self, kind: str, data: Any):
-        if self.on_chunk:
-            try:
-                result = self.on_chunk(kind, data)
-                if inspect.isawaitable(result):
-                    await result
-            except Exception as exc:
-                log.debug("Responses callback failed for %s: %s", kind, exc)
 
     def accept_response(self, response: dict):
         self.response = response
