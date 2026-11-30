@@ -71,7 +71,7 @@ export class VaultSidebar extends LitElement {
   async #fetchWikiPages() {
     this._wikiLoading = true;
     try {
-      const data = await DefaultService.wrapperApiVaultGet(
+      const data = await DefaultService.vaultListApiVaultGet(
         this._vaultFolder || undefined,
       );
       this._vaultFolders = data.folders;
@@ -88,7 +88,7 @@ export class VaultSidebar extends LitElement {
   async #fetchRecentPages() {
     this._wikiLoading = true;
     try {
-      const data = await DefaultService.wrapperApiVaultRecentGet();
+      const data = await DefaultService.vaultRecentApiVaultRecentGet();
       this._recentPages = data.pages;
     } catch (e) {
       this._recentPages = [];
@@ -167,7 +167,7 @@ export class VaultSidebar extends LitElement {
     if (!name) return;
     const folderPath = this._vaultFolder ? `${this._vaultFolder}/${name}` : name;
     try {
-      await DefaultService.wrapperApiVaultFoldersPost({ folder: folderPath }, true);
+      await DefaultService.vaultCreateFolderApiVaultFoldersPost({ folder: folderPath }, true);
       this.#navigateToFolder(folderPath);
     } catch (e) {
       if (e instanceof ApiError) {
@@ -180,7 +180,7 @@ export class VaultSidebar extends LitElement {
   /** @param {string} fullName */
   async #createPageInFolder(fullName) {
     try {
-      await DefaultService.wrapperApiVaultPost({ name: fullName }, true);
+      await DefaultService.vaultCreateApiVaultPost({ name: fullName }, true);
       this.dispatchEvent(new CustomEvent('wiki-open', {
         detail: { page: fullName, editing: true },
         bubbles: true,

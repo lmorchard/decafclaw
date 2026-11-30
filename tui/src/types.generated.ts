@@ -232,6 +232,7 @@ export interface SrvToolEnd {
   timeout_sec?: number;
   details?: Record<string, unknown>;
   links?: Array<Record<string, unknown>>;
+  media?: Array<Record<string, unknown>>;
 }
 
 export interface SrvToolStart {

@@ -249,7 +249,7 @@ export class ChatInput extends LitElement {
   async #fetchMentions(query) {
     this._lastFetchedQuery = query;
     try {
-      const data = await DefaultService.wrapperApiAutocompleteGet(query);
+      const data = await DefaultService.autocompleteApiAutocompleteGet(query);
       if (this._lastFetchedQuery !== query) return;
       this._mentionMatches = data.results || [];
     } catch (err) {

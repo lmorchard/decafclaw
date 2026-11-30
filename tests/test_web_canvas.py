@@ -13,6 +13,22 @@ from decafclaw.web import websocket as ws_mod
 from decafclaw.web.auth import create_token
 
 
+def _conv_event_forwarder(ws_send, conv_id="conv-x"):
+    """Drive the conversation event registry for one socket, as production does."""
+    conv_ctx = ws_mod._ConvEventContext(
+        ws_send=ws_send,
+        conv_id=conv_id,
+        stream=ws_mod._StreamBuffer(),
+        config=None,
+        state={},
+    )
+
+    async def _forward(event):
+        await ws_mod._dispatch_conv_event(conv_ctx, event)
+
+    return _forward
+
+
 @pytest.fixture
 def http_config(config):
     config.http.enabled = True
@@ -365,8 +381,7 @@ async def test_canvas_update_event_kind_new_tab():
     async def ws_send(payload):
         sent.append(payload)
 
-    state = {"ws_send": ws_send, "config": None}
-    callback = ws_mod._make_canvas_update_forwarder(state, conv_id="conv-x")
+    callback = _conv_event_forwarder(ws_send)
     await callback(
         {
             "type": "canvas_update",
@@ -388,8 +403,7 @@ async def test_canvas_update_event_passes_background_flag():
     async def ws_send(payload):
         sent.append(payload)
 
-    state = {"ws_send": ws_send, "config": None}
-    callback = ws_mod._make_canvas_update_forwarder(state, conv_id="conv-x")
+    callback = _conv_event_forwarder(ws_send)
     await callback(
         {
             "type": "canvas_update",
@@ -411,8 +425,7 @@ async def test_canvas_update_event_kind_close_tab():
     async def ws_send(payload):
         sent.append(payload)
 
-    state = {"ws_send": ws_send, "config": None}
-    callback = ws_mod._make_canvas_update_forwarder(state, conv_id="conv-x")
+    callback = _conv_event_forwarder(ws_send)
     await callback(
         {
             "type": "canvas_update",
@@ -434,8 +447,7 @@ async def test_canvas_update_event_kind_set_active():
     async def ws_send(payload):
         sent.append(payload)
 
-    state = {"ws_send": ws_send, "config": None}
-    callback = ws_mod._make_canvas_update_forwarder(state, conv_id="conv-x")
+    callback = _conv_event_forwarder(ws_send)
     await callback(
         {
             "type": "canvas_update",
@@ -471,14 +483,13 @@ async def test_get_standalone_canvas_requires_auth(unauthed_client, owned_conv):
 
 @pytest.mark.asyncio
 async def test_canvas_update_event_projected_to_client():
-    """The on_conv_event callback forwards canvas_update events to the WS."""
+    """The conversation event registry forwards canvas_update events to the WS."""
     sent = []
 
     async def ws_send(payload):
         sent.append(payload)
 
-    state = {"ws_send": ws_send, "config": None}
-    callback = ws_mod._make_canvas_update_forwarder(state, conv_id="conv-x")
+    callback = _conv_event_forwarder(ws_send)
 
     await callback(
         {
@@ -509,8 +520,7 @@ async def test_canvas_update_event_skipped_for_other_conv():
     async def ws_send(payload):
         sent.append(payload)
 
-    state = {"ws_send": ws_send, "config": None}
-    callback = ws_mod._make_canvas_update_forwarder(state, conv_id="conv-x")
+    callback = _conv_event_forwarder(ws_send)
     await callback({"type": "canvas_update", "conv_id": "OTHER", "kind": "set", "active_tab": None, "tab": None})
     assert sent == []
 

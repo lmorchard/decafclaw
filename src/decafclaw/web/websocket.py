@@ -11,8 +11,9 @@ import logging
 import os
 import re
 import uuid
+from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, cast
+from typing import TYPE_CHECKING, Any, Awaitable, Callable, cast
 
 from starlette.websockets import WebSocket, WebSocketDisconnect
 
@@ -52,6 +53,7 @@ from decafclaw.web.message_types import (
 )
 
 if TYPE_CHECKING:
+    from decafclaw.config import Config
     from decafclaw.context import Context
 
 log = logging.getLogger(__name__)
@@ -100,6 +102,11 @@ def _project_tool_end(event: dict, conv_id: str) -> SrvToolEnd:
     links = event.get("links")
     if links:
         payload["links"] = links
+    # In-place render descriptors for saved media (#2044): raw bytes never
+    # travel on the socket.
+    media = event.get("media")
+    if media:
+        payload["media"] = media
     widget = event.get("widget")
     if widget:
         payload["widget"] = widget
@@ -133,56 +140,6 @@ def _project_canvas_update(event: dict, conv_id: str) -> SrvCanvasUpdate:
     if "background" in event:
         out["background"] = event["background"]
     return out
-
-
-def _make_canvas_update_forwarder(state, conv_id):
-    """Build a coroutine that forwards canvas_update events to ws_send.
-
-    Used in unit tests; production code uses the inline branch in
-    on_conv_event for performance.
-    """
-    ws_send: WSSendCallable = state["ws_send"]
-
-    async def _forward(event):
-        if event.get("type") != "canvas_update":
-            return
-        if event.get("conv_id") != conv_id:
-            return
-        await ws_send(_project_canvas_update(event, conv_id))
-
-    return _forward
-
-
-def _make_sticky_forwarder(state, conv_id):
-    """Build a coroutine that forwards sticky_set/sticky_clear events to ws_send.
-
-    Used in unit tests; production code uses the inline branch in
-    on_conv_event for performance.
-    """
-    ws_send: WSSendCallable = state["ws_send"]
-
-    async def _forward(event):
-        etype = event.get("type")
-        if etype not in ("sticky_set", "sticky_clear"):
-            return
-        if event.get("conv_id") != conv_id:
-            return
-        if etype == "sticky_set":
-            set_out: SrvStickySet = {
-                "type": WSMessageType.STICKY_SET,
-                "conv_id": conv_id,
-                "widget_type": event.get("widget_type") or "",
-                "data": event.get("data") or {},
-            }
-            await ws_send(set_out)
-        else:
-            clear_out: SrvStickyClear = {
-                "type": WSMessageType.STICKY_CLEAR,
-                "conv_id": conv_id,
-            }
-            await ws_send(clear_out)
-
-    return _forward
 
 
 def _confirmation_to_dict(req) -> dict[str, object]:
@@ -1080,6 +1037,428 @@ async def _handle_confirm_response(ws_send: WSSendCallable, index, username, msg
         )
 
 
+@dataclass
+class _StreamBuffer:
+    """Streamed text and thinking for the current assistant segment.
+
+    Chunks accumulate here so a mid-turn flush emits one MESSAGE_COMPLETE
+    frame instead of a partial frame per delta. The buffer is finalized by
+    llm_start (new iteration), text_before_tools, confirmation_request,
+    message_complete (final), or turn_complete.
+    """
+
+    text: str = ""
+    thinking: str = ""
+
+    def append(self, text: str, thinking: str) -> None:
+        if text:
+            self.text += text
+        if thinking:
+            self.thinking += thinking
+
+    def pending(self) -> bool:
+        return bool(self.text or self.thinking)
+
+    def clear(self) -> None:
+        self.text = ""
+        self.thinking = ""
+
+
+async def _flush_stream_buffer(
+    buffer: _StreamBuffer,
+    ws_send: WSSendCallable,
+    conv_id: str,
+    *,
+    text: str = "",
+    thinking: str = "",
+) -> bool:
+    """Emit pending streamed output as one MESSAGE_COMPLETE, then reset it.
+
+    ``text`` and ``thinking`` serve as fallbacks when the buffer holds
+    nothing: text_before_tools repeats the segment content on the event.
+    Returns whether a frame was sent.
+    """
+    text = buffer.text or text
+    thinking = buffer.thinking or thinking
+    if not (text or thinking):
+        return False
+    frame: SrvMessageComplete = {
+        "type": WSMessageType.MESSAGE_COMPLETE,
+        "conv_id": conv_id,
+        "role": "assistant",
+        "text": text,
+    }
+    if thinking:
+        frame["thinking"] = thinking
+    await ws_send(frame)
+    buffer.clear()
+    return True
+
+
+@dataclass
+class _ConvEventContext:
+    """Per-subscription state shared by the conversation event forwarders."""
+
+    ws_send: WSSendCallable
+    conv_id: str
+    stream: _StreamBuffer
+    config: "Config"
+    # Transport state, read lazily by the forwarders that need it (event_bus
+    # for auto-titling) so minimal test sockets need not supply every key.
+    state: dict[str, Any]
+
+
+ConvEventForwarder = Callable[[_ConvEventContext, dict[str, Any]], Awaitable[None]]
+
+
+def _event_conv_id(conv_ctx: _ConvEventContext, event: dict[str, Any]) -> str:
+    """The event's own conv_id when present, else the subscribed conversation's."""
+    return event.get("conv_id", conv_ctx.conv_id)
+
+
+async def _forward_user_message(conv_ctx: _ConvEventContext, event: dict[str, Any]) -> None:
+    # Multi-tab sync: show user messages from other tabs.
+    # Sent as distinct type so the client can deduplicate
+    # (the originating tab already has the message locally).
+    await conv_ctx.ws_send(
+        {
+            "type": WSMessageType.USER_MESSAGE,
+            "conv_id": _event_conv_id(conv_ctx, event),
+            "text": event.get("text", ""),
+        }
+    )
+
+
+async def _forward_chunk(conv_ctx: _ConvEventContext, event: dict[str, Any]) -> None:
+    text = event.get("text", "")
+    thinking = event.get("thinking", "")
+    conv_ctx.stream.append(text, thinking)
+    frame: SrvChunk = {
+        "type": WSMessageType.CHUNK,
+        "conv_id": _event_conv_id(conv_ctx, event),
+    }
+    if text:
+        frame["text"] = text
+    if thinking:
+        frame["thinking"] = thinking
+    await conv_ctx.ws_send(frame)
+
+
+async def _forward_llm_start(conv_ctx: _ConvEventContext, event: dict[str, Any]) -> None:
+    # A second iteration means the previous segment is complete.
+    if event.get("iteration", 1) > 1:
+        await _flush_stream_buffer(conv_ctx.stream, conv_ctx.ws_send, _event_conv_id(conv_ctx, event))
+
+
+async def _forward_text_before_tools(conv_ctx: _ConvEventContext, event: dict[str, Any]) -> None:
+    await _flush_stream_buffer(
+        conv_ctx.stream,
+        conv_ctx.ws_send,
+        _event_conv_id(conv_ctx, event),
+        text=event.get("text", ""),
+        thinking=event.get("thinking", ""),
+    )
+
+
+async def _forward_tool_start(conv_ctx: _ConvEventContext, event: dict[str, Any]) -> None:
+    args = event.get("args")
+    command = args.get("command") if event.get("tool") == "shell" and isinstance(args, dict) else None
+    await conv_ctx.ws_send(
+        {
+            "type": WSMessageType.TOOL_START,
+            "command": command if isinstance(command, str) else "",
+            "conv_id": _event_conv_id(conv_ctx, event),
+            "tool": event.get("tool", ""),
+            "tool_call_id": event.get("tool_call_id", ""),
+        }
+    )
+
+
+async def _forward_tool_status(conv_ctx: _ConvEventContext, event: dict[str, Any]) -> None:
+    await conv_ctx.ws_send(
+        {
+            "type": WSMessageType.TOOL_STATUS,
+            "conv_id": _event_conv_id(conv_ctx, event),
+            "tool": event.get("tool", ""),
+            "message": event.get("message", ""),
+            "tool_call_id": event.get("tool_call_id", ""),
+        }
+    )
+
+
+async def _forward_tool_end(conv_ctx: _ConvEventContext, event: dict[str, Any]) -> None:
+    await conv_ctx.ws_send(_project_tool_end(event, _event_conv_id(conv_ctx, event)))
+
+
+async def _forward_canvas_update(conv_ctx: _ConvEventContext, event: dict[str, Any]) -> None:
+    conv_id = _event_conv_id(conv_ctx, event)
+    if conv_id == conv_ctx.conv_id:
+        await conv_ctx.ws_send(_project_canvas_update(event, conv_id))
+
+
+async def _forward_sticky_set(conv_ctx: _ConvEventContext, event: dict[str, Any]) -> None:
+    conv_id = _event_conv_id(conv_ctx, event)
+    if conv_id == conv_ctx.conv_id:
+        frame: SrvStickySet = {
+            "type": WSMessageType.STICKY_SET,
+            "conv_id": conv_id,
+            "widget_type": event.get("widget_type") or "",
+            "data": event.get("data") or {},
+        }
+        await conv_ctx.ws_send(frame)
+
+
+async def _forward_sticky_clear(conv_ctx: _ConvEventContext, event: dict[str, Any]) -> None:
+    conv_id = _event_conv_id(conv_ctx, event)
+    if conv_id == conv_ctx.conv_id:
+        clear_frame: SrvStickyClear = {
+            "type": WSMessageType.STICKY_CLEAR,
+            "conv_id": conv_id,
+        }
+        await conv_ctx.ws_send(clear_frame)
+
+
+async def _forward_switch_conversation(conv_ctx: _ConvEventContext, event: dict[str, Any]) -> None:
+    conv_id = _event_conv_id(conv_ctx, event)
+    if conv_id == conv_ctx.conv_id:
+        switch_frame: SrvSwitchConversation = {
+            "type": WSMessageType.SWITCH_CONVERSATION,
+            "conv_id": conv_id,
+            "target_conv_id": str(event.get("target_conv_id") or ""),
+            "title": str(event.get("title") or ""),
+            "reason": str(event.get("reason") or ""),
+        }
+        await conv_ctx.ws_send(switch_frame)
+
+
+async def _forward_turn_provenance(conv_ctx: _ConvEventContext, event: dict[str, Any]) -> None:
+    provenance = event.get("provenance") or {}
+    if isinstance(provenance, dict) and provenance:
+        provenance_frame: SrvTurnProvenance = {
+            "type": WSMessageType.TURN_PROVENANCE,
+            "conv_id": _event_conv_id(conv_ctx, event),
+            "provenance": provenance,
+        }
+        await conv_ctx.ws_send(provenance_frame)
+
+
+async def _forward_confirmation_request(conv_ctx: _ConvEventContext, event: dict[str, Any]) -> None:
+    conv_id = _event_conv_id(conv_ctx, event)
+    # Flush any pending streamed text or thinking before the prompt.
+    await _flush_stream_buffer(conv_ctx.stream, conv_ctx.ws_send, conv_id)
+    action_type = event.get("action_type", "")
+    log.info("Forwarding confirm request to web UI: %s", action_type)
+    # Rebuild the request from its bus payload so this branch shares
+    # the single _confirmation_to_dict projection with select-conv and
+    # load-history (issue #1400). The payload carries the same field
+    # names as an archive message; from_archive_message filters out
+    # the "type" tag.
+    req = ConfirmationRequest.from_archive_message(event)
+    confirm_req = {
+        "type": WSMessageType.CONFIRM_REQUEST,
+        "conv_id": conv_id,
+        **_confirmation_to_dict(req),
+    }
+    # The projection supplies every SrvConfirmRequest field; pyright
+    # cannot verify required keys through the dict spread. timeout is
+    # a float on the wire (the generated contract says int).
+    await conv_ctx.ws_send(cast(SrvConfirmRequest, confirm_req))
+
+
+async def _forward_confirmation_response(conv_ctx: _ConvEventContext, event: dict[str, Any]) -> None:
+    # Forward to all tabs so non-originating tabs clear the widget
+    confirm_resp: SrvConfirmationResponse = {
+        "type": WSMessageType.CONFIRMATION_RESPONSE,
+        "conv_id": _event_conv_id(conv_ctx, event),
+        "confirmation_id": event.get("confirmation_id", ""),
+        "approved": event.get("approved", False),
+    }
+    data = event.get("data")
+    if data is not None:
+        # Widget responses ride here so other tabs can show the
+        # selection in their post-submit widget state.
+        confirm_resp["data"] = data
+    await conv_ctx.ws_send(confirm_resp)
+
+
+async def _forward_message_complete(conv_ctx: _ConvEventContext, event: dict[str, Any]) -> None:
+    if event.get("suppress_user_message"):
+        return  # WAKE turn ended with BACKGROUND_WAKE_OK — silent end
+    thinking = event.get("thinking") or conv_ctx.stream.thinking or None
+    if event.get("final"):
+        conv_ctx.stream.clear()
+    msg_complete: SrvMessageComplete = {
+        "type": WSMessageType.MESSAGE_COMPLETE,
+        "conv_id": _event_conv_id(conv_ctx, event),
+        "text": event.get("text", ""),
+    }
+    if thinking:
+        msg_complete["thinking"] = thinking
+    if "role" in event:
+        msg_complete["role"] = event["role"]
+    if "final" in event:
+        msg_complete["final"] = event["final"]
+    if "usage" in event:
+        msg_complete["usage"] = event["usage"]
+    if "context_usage" in event:
+        msg_complete["context_usage"] = event["context_usage"]
+    if "context_limit" in event:
+        msg_complete["context_limit"] = event["context_limit"]
+    if event.get("provenance"):
+        msg_complete["provenance"] = event["provenance"]
+    await conv_ctx.ws_send(msg_complete)
+
+
+async def _forward_turn_start(conv_ctx: _ConvEventContext, event: dict[str, Any]) -> None:
+    await conv_ctx.ws_send({"type": WSMessageType.TURN_START, "conv_id": _event_conv_id(conv_ctx, event)})
+
+
+async def _forward_turn_complete(conv_ctx: _ConvEventContext, event: dict[str, Any]) -> None:
+    conv_ctx.stream.clear()
+    conv_id = _event_conv_id(conv_ctx, event)
+    turn_complete: SrvTurnComplete = {
+        "type": WSMessageType.TURN_COMPLETE,
+        "conv_id": conv_id,
+    }
+    # #1000 — the settle outcome ("completed" | "cancelled" | "failed").
+    # Optional on the wire: older servers omit it and clients behave as before.
+    if "reason" in event:
+        turn_complete["reason"] = event["reason"]
+    await conv_ctx.ws_send(turn_complete)
+    # #1072 — refine the sidebar title in the background after the turn.
+    # Fire-and-forget: titling must not add latency to turn delivery. The
+    # task self-dedupes across tabs of the same conversation and skips
+    # titles the user set manually.
+    asyncio.create_task(maybe_auto_title(conv_ctx.config, conv_id, conv_ctx.state["event_bus"]))
+
+
+async def _forward_error(conv_ctx: _ConvEventContext, event: dict[str, Any]) -> None:
+    await conv_ctx.ws_send(
+        {
+            "type": WSMessageType.ERROR,
+            "conv_id": _event_conv_id(conv_ctx, event),
+            "message": event.get("message", ""),
+        }
+    )
+
+
+async def _forward_recovery_decision(conv_ctx: _ConvEventContext, event: dict[str, Any]) -> None:
+    await conv_ctx.ws_send(
+        {
+            "type": WSMessageType.RECOVERY_DECISION,
+            "conv_id": _event_conv_id(conv_ctx, event),
+            "action": event.get("action", ""),
+            "phase": event.get("phase", ""),
+            "committed_output": event.get("committed_output", False),
+            "retry_exhausted": event.get("retry_exhausted", False),
+        }
+    )
+
+
+async def _forward_shell_approval(conv_ctx: _ConvEventContext, event: dict[str, Any]) -> None:
+    await conv_ctx.ws_send(
+        {
+            "type": WSMessageType.SHELL_APPROVAL,
+            "conv_id": _event_conv_id(conv_ctx, event),
+            "command": event.get("command", ""),
+            "risk": event.get("risk", ""),
+            "reason": event.get("reason", ""),
+            "approved": event.get("approved", False),
+        }
+    )
+
+
+async def _forward_reflection_result(conv_ctx: _ConvEventContext, event: dict[str, Any]) -> None:
+    visibility = conv_ctx.config.reflection.visibility
+    passed = event.get("passed", True)
+    if visibility == "hidden":
+        return
+    if visibility == "visible" and passed:
+        return
+    await conv_ctx.ws_send(
+        {
+            "type": WSMessageType.REFLECTION_RESULT,
+            "conv_id": _event_conv_id(conv_ctx, event),
+            "passed": passed,
+            "critique": event.get("critique", ""),
+            "retry_number": event.get("retry_number", 0),
+            "raw_response": (event.get("raw_response", "") if visibility == "debug" else ""),
+            "error": event.get("error", ""),
+        }
+    )
+
+
+async def _forward_background_event(conv_ctx: _ConvEventContext, event: dict[str, Any]) -> None:
+    await conv_ctx.ws_send(
+        {
+            "type": WSMessageType.BACKGROUND_EVENT,
+            "conv_id": _event_conv_id(conv_ctx, event),
+            "record": event.get("record", {}),
+        }
+    )
+
+
+async def _forward_compaction_end(conv_ctx: _ConvEventContext, event: dict[str, Any]) -> None:
+    # #1005 — forward the success flag so the web UI can mark a failed
+    # compaction as such (the old notice read "compacted" even on
+    # failure). The context-meter correction is carried by
+    # message_complete.context_usage, not this frame.
+    compaction_done: SrvCompactionDone = {
+        "type": WSMessageType.COMPACTION_DONE,
+        "conv_id": _event_conv_id(conv_ctx, event),
+        "before_messages": event.get("before_messages", 0),
+        "after_messages": event.get("after_messages", 0),
+        "success": event.get("success", True),
+    }
+    if "elapsed_sec" in event and event["elapsed_sec"] is not None:
+        compaction_done["elapsed_sec"] = int(round(event["elapsed_sec"]))
+    if "estimated_tokens_before" in event and event["estimated_tokens_before"] is not None:
+        compaction_done["estimated_tokens_before"] = event["estimated_tokens_before"]
+    if "estimated_tokens_after" in event and event["estimated_tokens_after"] is not None:
+        compaction_done["estimated_tokens_after"] = event["estimated_tokens_after"]
+    if "history_tokens_before" in event and event["history_tokens_before"] is not None:
+        compaction_done["history_tokens_before"] = event["history_tokens_before"]
+    if "history_tokens_after" in event and event["history_tokens_after"] is not None:
+        compaction_done["history_tokens_after"] = event["history_tokens_after"]
+    await conv_ctx.ws_send(compaction_done)
+
+
+_CONV_EVENT_FORWARDERS: dict[str, ConvEventForwarder] = {
+    # "stream_done" needs no forwarder: llm_start or message_complete
+    # finalizes the stream buffer.
+    "user_message": _forward_user_message,
+    "chunk": _forward_chunk,
+    "llm_start": _forward_llm_start,
+    "text_before_tools": _forward_text_before_tools,
+    "tool_start": _forward_tool_start,
+    "tool_status": _forward_tool_status,
+    "tool_end": _forward_tool_end,
+    "canvas_update": _forward_canvas_update,
+    "sticky_set": _forward_sticky_set,
+    "sticky_clear": _forward_sticky_clear,
+    "switch_conversation": _forward_switch_conversation,
+    "turn_provenance": _forward_turn_provenance,
+    "confirmation_request": _forward_confirmation_request,
+    "confirmation_response": _forward_confirmation_response,
+    "message_complete": _forward_message_complete,
+    "turn_start": _forward_turn_start,
+    "turn_complete": _forward_turn_complete,
+    "error": _forward_error,
+    "recovery_decision": _forward_recovery_decision,
+    "shell_approval": _forward_shell_approval,
+    "reflection_result": _forward_reflection_result,
+    "background_event": _forward_background_event,
+    "compaction_end": _forward_compaction_end,
+}
+
+
+async def _dispatch_conv_event(conv_ctx: _ConvEventContext, event: dict[str, Any]) -> None:
+    """Route one manager event to its forwarder; unknown types are ignored."""
+    forwarder = _CONV_EVENT_FORWARDERS.get(event.get("type", ""))
+    if forwarder is not None:
+        await forwarder(conv_ctx, event)
+
+
 def _subscribe_to_conv(state, conv_id):
     """Subscribe this WebSocket to a conversation's event stream.
 
@@ -1100,328 +1479,17 @@ def _subscribe_to_conv(state, conv_id):
             manager.unsubscribe(old_id, old_sub_id)
             del subscriptions[old_id]
 
-    ws_send: WSSendCallable = state["ws_send"]
-    config = state["config"]
-    streaming_buffer = {"text": "", "thinking": ""}
+    conv_ctx = _ConvEventContext(
+        ws_send=state["ws_send"],
+        conv_id=conv_id,
+        stream=_StreamBuffer(),
+        config=state["config"],
+        state=state,
+    )
 
     async def on_conv_event(event):
         """Format manager events as WebSocket JSON messages."""
-        event_type = event.get("type", "")
-        event_conv_id = event.get("conv_id", conv_id)
-
-        if event_type == "user_message":
-            # Multi-tab sync: show user messages from other tabs.
-            # Sent as distinct type so the client can deduplicate
-            # (the originating tab already has the message locally).
-            await ws_send(
-                {
-                    "type": WSMessageType.USER_MESSAGE,
-                    "conv_id": event_conv_id,
-                    "text": event.get("text", ""),
-                }
-            )
-
-        elif event_type == "chunk":
-            text = event.get("text", "")
-            thinking = event.get("thinking", "")
-            if text:
-                streaming_buffer["text"] += text
-            if thinking:
-                streaming_buffer["thinking"] += thinking
-            chunk_payload: SrvChunk = {
-                "type": WSMessageType.CHUNK,
-                "conv_id": event_conv_id,
-            }
-            if text:
-                chunk_payload["text"] = text
-            if thinking:
-                chunk_payload["thinking"] = thinking
-            await ws_send(chunk_payload)
-
-        elif event_type == "stream_done":
-            pass  # buffer finalized by llm_start or message_complete
-
-        elif event_type == "llm_start":
-            iteration = event.get("iteration", 1)
-            if iteration > 1 and (streaming_buffer["text"] or streaming_buffer["thinking"]):
-                complete_payload: SrvMessageComplete = {
-                    "type": WSMessageType.MESSAGE_COMPLETE,
-                    "conv_id": event_conv_id,
-                    "role": "assistant",
-                    "text": streaming_buffer["text"],
-                }
-                if streaming_buffer["thinking"]:
-                    complete_payload["thinking"] = streaming_buffer["thinking"]
-                await ws_send(complete_payload)
-                streaming_buffer["text"] = ""
-                streaming_buffer["thinking"] = ""
-        elif event_type == "text_before_tools":
-            text = streaming_buffer["text"] or event.get("text", "")
-            thinking = streaming_buffer["thinking"] or event.get("thinking", "")
-            if text or thinking:
-                msg_before_tools: SrvMessageComplete = {
-                    "type": WSMessageType.MESSAGE_COMPLETE,
-                    "conv_id": event_conv_id,
-                    "role": "assistant",
-                    "text": text,
-                }
-                if thinking:
-                    msg_before_tools["thinking"] = thinking
-                await ws_send(msg_before_tools)
-                streaming_buffer["text"] = ""
-                streaming_buffer["thinking"] = ""
-
-        elif event_type == "tool_start":
-            args = event.get("args")
-            command = args.get("command") if event.get("tool") == "shell" and isinstance(args, dict) else None
-            await ws_send(
-                {
-                    "type": WSMessageType.TOOL_START,
-                    "command": command if isinstance(command, str) else "",
-                    "conv_id": event_conv_id,
-                    "tool": event.get("tool", ""),
-                    "tool_call_id": event.get("tool_call_id", ""),
-                }
-            )
-
-        elif event_type == "tool_status":
-            await ws_send(
-                {
-                    "type": WSMessageType.TOOL_STATUS,
-                    "conv_id": event_conv_id,
-                    "tool": event.get("tool", ""),
-                    "message": event.get("message", ""),
-                    "tool_call_id": event.get("tool_call_id", ""),
-                }
-            )
-
-        elif event_type == "tool_end":
-            await ws_send(_project_tool_end(event, event_conv_id))
-
-        elif event_type == "canvas_update":
-            if event_conv_id == conv_id:
-                await ws_send(_project_canvas_update(event, event_conv_id))
-
-        elif event_type == "sticky_set":
-            if event_conv_id == conv_id:
-                sticky_set_payload: SrvStickySet = {
-                    "type": WSMessageType.STICKY_SET,
-                    "conv_id": event_conv_id,
-                    "widget_type": event.get("widget_type") or "",
-                    "data": event.get("data") or {},
-                }
-                await ws_send(sticky_set_payload)
-
-        elif event_type == "sticky_clear":
-            if event_conv_id == conv_id:
-                sticky_clear_payload: SrvStickyClear = {
-                    "type": WSMessageType.STICKY_CLEAR,
-                    "conv_id": event_conv_id,
-                }
-                await ws_send(sticky_clear_payload)
-
-        elif event_type == "switch_conversation":
-            if event_conv_id == conv_id:
-                switch_payload: SrvSwitchConversation = {
-                    "type": WSMessageType.SWITCH_CONVERSATION,
-                    "conv_id": event_conv_id,
-                    "target_conv_id": str(event.get("target_conv_id") or ""),
-                    "title": str(event.get("title") or ""),
-                    "reason": str(event.get("reason") or ""),
-                }
-                await ws_send(switch_payload)
-
-        elif event_type == "turn_provenance":
-            provenance = event.get("provenance") or {}
-            if isinstance(provenance, dict) and provenance:
-                provenance_payload: SrvTurnProvenance = {
-                    "type": WSMessageType.TURN_PROVENANCE,
-                    "conv_id": event_conv_id,
-                    "provenance": provenance,
-                }
-                await ws_send(provenance_payload)
-
-        elif event_type == "confirmation_request":
-            # Flush any pending streamed text or thinking
-            if streaming_buffer["text"] or streaming_buffer["thinking"]:
-                confirm_complete_payload: SrvMessageComplete = {
-                    "type": WSMessageType.MESSAGE_COMPLETE,
-                    "conv_id": event_conv_id,
-                    "role": "assistant",
-                    "text": streaming_buffer["text"],
-                }
-                if streaming_buffer["thinking"]:
-                    confirm_complete_payload["thinking"] = streaming_buffer["thinking"]
-                await ws_send(confirm_complete_payload)
-                streaming_buffer["text"] = ""
-                streaming_buffer["thinking"] = ""
-            action_type = event.get("action_type", "")
-            log.info("Forwarding confirm request to web UI: %s", action_type)
-            # Rebuild the request from its bus payload so this branch shares
-            # the single _confirmation_to_dict projection with select-conv and
-            # load-history (issue #1400). The payload carries the same field
-            # names as an archive message; from_archive_message filters out
-            # the "type" tag.
-            req = ConfirmationRequest.from_archive_message(event)
-            confirm_req = {
-                "type": WSMessageType.CONFIRM_REQUEST,
-                "conv_id": event_conv_id,
-                **_confirmation_to_dict(req),
-            }
-            # The projection supplies every SrvConfirmRequest field; pyright
-            # cannot verify required keys through the dict spread. timeout is
-            # a float on the wire (the generated contract says int).
-            await ws_send(cast(SrvConfirmRequest, confirm_req))
-
-        elif event_type == "confirmation_response":
-            # Forward to all tabs so non-originating tabs clear the widget
-            confirm_resp: SrvConfirmationResponse = {
-                "type": WSMessageType.CONFIRMATION_RESPONSE,
-                "conv_id": event_conv_id,
-                "confirmation_id": event.get("confirmation_id", ""),
-                "approved": event.get("approved", False),
-            }
-            data = event.get("data")
-            if data is not None:
-                # Widget responses ride here so other tabs can show the
-                # selection in their post-submit widget state.
-                confirm_resp["data"] = data
-            await ws_send(confirm_resp)
-
-        elif event_type == "message_complete":
-            if event.get("suppress_user_message"):
-                return  # WAKE turn ended with BACKGROUND_WAKE_OK — silent end
-            thinking = event.get("thinking") or streaming_buffer["thinking"] or None
-            if event.get("final"):
-                streaming_buffer["text"] = ""
-                streaming_buffer["thinking"] = ""
-            msg_complete: SrvMessageComplete = {
-                "type": WSMessageType.MESSAGE_COMPLETE,
-                "conv_id": event_conv_id,
-                "text": event.get("text", ""),
-            }
-            if thinking:
-                msg_complete["thinking"] = thinking
-            if "role" in event:
-                msg_complete["role"] = event["role"]
-            if "final" in event:
-                msg_complete["final"] = event["final"]
-            if "usage" in event:
-                msg_complete["usage"] = event["usage"]
-            if "context_usage" in event:
-                msg_complete["context_usage"] = event["context_usage"]
-            if "context_limit" in event:
-                msg_complete["context_limit"] = event["context_limit"]
-            if event.get("provenance"):
-                msg_complete["provenance"] = event["provenance"]
-            await ws_send(msg_complete)
-
-        elif event_type == "turn_start":
-            await ws_send({"type": WSMessageType.TURN_START, "conv_id": event_conv_id})
-
-        elif event_type == "turn_complete":
-            streaming_buffer["text"] = ""
-            streaming_buffer["thinking"] = ""
-            turn_complete: SrvTurnComplete = {
-                "type": WSMessageType.TURN_COMPLETE,
-                "conv_id": event_conv_id,
-            }
-            # #1000 — the settle outcome ("completed" | "cancelled" | "failed").
-            # Optional on the wire: older servers omit it and clients behave as before.
-            if "reason" in event:
-                turn_complete["reason"] = event["reason"]
-            await ws_send(turn_complete)
-            # #1072 — refine the sidebar title in the background after the
-            # turn. Fire-and-forget: titling must not add latency to turn
-            # delivery. The task self-dedupes across tabs of the same
-            # conversation and skips titles the user set manually.
-            asyncio.create_task(maybe_auto_title(config, event_conv_id, state["event_bus"]))
-
-        elif event_type == "error":
-            await ws_send(
-                {
-                    "type": WSMessageType.ERROR,
-                    "conv_id": event_conv_id,
-                    "message": event.get("message", ""),
-                }
-            )
-
-        elif event_type == "recovery_decision":
-            await ws_send(
-                {
-                    "type": WSMessageType.RECOVERY_DECISION,
-                    "conv_id": event_conv_id,
-                    "action": event.get("action", ""),
-                    "phase": event.get("phase", ""),
-                    "committed_output": event.get("committed_output", False),
-                    "retry_exhausted": event.get("retry_exhausted", False),
-                }
-            )
-
-        elif event_type == "shell_approval":
-            await ws_send(
-                {
-                    "type": WSMessageType.SHELL_APPROVAL,
-                    "conv_id": event_conv_id,
-                    "command": event.get("command", ""),
-                    "risk": event.get("risk", ""),
-                    "reason": event.get("reason", ""),
-                    "approved": event.get("approved", False),
-                }
-            )
-
-        elif event_type == "reflection_result":
-            visibility = config.reflection.visibility
-            passed = event.get("passed", True)
-            if visibility == "hidden":
-                pass
-            elif visibility == "visible" and passed:
-                pass
-            else:
-                await ws_send(
-                    {
-                        "type": WSMessageType.REFLECTION_RESULT,
-                        "conv_id": event_conv_id,
-                        "passed": passed,
-                        "critique": event.get("critique", ""),
-                        "retry_number": event.get("retry_number", 0),
-                        "raw_response": (event.get("raw_response", "") if visibility == "debug" else ""),
-                        "error": event.get("error", ""),
-                    }
-                )
-
-        elif event_type == "background_event":
-            await ws_send(
-                {
-                    "type": WSMessageType.BACKGROUND_EVENT,
-                    "conv_id": event_conv_id,
-                    "record": event.get("record", {}),
-                }
-            )
-
-        elif event_type == "compaction_end":
-            # #1005 — forward the success flag so the web UI can mark a failed
-            # compaction as such (the old notice read "compacted" even on
-            # failure). The context-meter correction is carried by
-            # message_complete.context_usage, not this frame.
-            compaction_done: SrvCompactionDone = {
-                "type": WSMessageType.COMPACTION_DONE,
-                "conv_id": event_conv_id,
-                "before_messages": event.get("before_messages", 0),
-                "after_messages": event.get("after_messages", 0),
-                "success": event.get("success", True),
-            }
-            if "elapsed_sec" in event and event["elapsed_sec"] is not None:
-                compaction_done["elapsed_sec"] = int(round(event["elapsed_sec"]))
-            if "estimated_tokens_before" in event and event["estimated_tokens_before"] is not None:
-                compaction_done["estimated_tokens_before"] = event["estimated_tokens_before"]
-            if "estimated_tokens_after" in event and event["estimated_tokens_after"] is not None:
-                compaction_done["estimated_tokens_after"] = event["estimated_tokens_after"]
-            if "history_tokens_before" in event and event["history_tokens_before"] is not None:
-                compaction_done["history_tokens_before"] = event["history_tokens_before"]
-            if "history_tokens_after" in event and event["history_tokens_after"] is not None:
-                compaction_done["history_tokens_after"] = event["history_tokens_after"]
-            await ws_send(compaction_done)
+        await _dispatch_conv_event(conv_ctx, event)
 
     sub_id = manager.subscribe(conv_id, on_conv_event)
     subscriptions[conv_id] = sub_id

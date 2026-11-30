@@ -94,29 +94,29 @@ const STATUS_LABELS = /** @type {Record<string, string>} */ ({
 export const SAVE_ENDPOINTS = {
   '/api/vault/': {
     get: async (/** @type {string} */ page) => {
-      const data = await DefaultService.wrapperApiVaultPageGet(page);
+      const data = await DefaultService.vaultReadApiVaultPageGet(page);
       return { content: data.body, modified: data.modified };
     },
     put: (/** @type {string} */ page, /** @type {{content: string, modified?: number}} */ body) =>
-      DefaultService.wrapperApiVaultPagePut(page, body),
+      DefaultService.vaultWriteApiVaultPagePut(page, body),
     extractModified: (/** @type {any} */ data) => data.modified ?? 0,
   },
   '/api/config/files/': {
     get: async (/** @type {string} */ page) => {
-      const data = await DefaultService.wrapperApiConfigFilesPathGet(page);
+      const data = await DefaultService.configReadFileApiConfigFilesPathGet(page);
       return { content: data.content, modified: data.modified ?? 0 };
     },
     put: (/** @type {string} */ page, /** @type {{content: string, modified?: number}} */ body) =>
-      DefaultService.wrapperApiConfigFilesPathPut(page, body),
+      DefaultService.configWriteFileApiConfigFilesPathPut(page, body),
     extractModified: (/** @type {any} */ data) => data.modified ?? 0,
   },
   '/api/schedules/': {
     get: async (/** @type {string} */ page) => {
-      const data = await DefaultService.wrapperApiSchedulesNameGet(page);
+      const data = await DefaultService.schedulesGetApiSchedulesNameGet(page);
       return { content: data.body, modified: data.modified };
     },
     put: (/** @type {string} */ page, /** @type {{content: string, modified?: number}} */ body) =>
-      DefaultService.wrapperApiSchedulesNamePut(page, body),
+      DefaultService.schedulesUpdateApiSchedulesNamePut(page, body),
     extractModified: (/** @type {any} */ data) => data.modified ?? 0,
   },
 };

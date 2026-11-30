@@ -228,8 +228,11 @@ and **+ Page / + Folder** on the Vault tab's browse view (#1524).
 scaffolding. After each completed agent turn the server checks in the
 background whether that conversation's user-turn count has just hit a
 cadence point (turns 2, 5, 10, 15, 20 — each attempted at most once per
-server process). When it has, a short LLM call refines the title and the
-result is pushed to open clients as a `conv_renamed` WebSocket event, so
+server process). When it has, a short LLM call refines the title — the prompt
+samples the opening messages (where the user states the goal) and the most
+recent ones, with an omitted-middle marker when the two windows do not
+overlap (#1979) — and the result is pushed to open clients as a
+`conv_renamed` WebSocket event, so
 the flat-list sidebar entry updates in place (re-sorted by `updated_at`)
 without a refetch; the session hierarchy (#1274) gets a debounced refresh
 when the renamed conversation is present in it. Only web conversations known
@@ -808,11 +811,11 @@ The HTTP server (`src/decafclaw/http_server.py`) serves both the web UI and the 
 
 #### Per-resource route modules
 
-REST routes are organized per resource: one `src/decafclaw/web/<resource>_routes.py` module holds a resource's request/response models, its handlers, and an `APIRouter` that ties them together. `create_app` aggregates the routers into its route list instead of defining a resource's routes inline. The workspace resource (`web/workspace_routes.py`, serving the Files tab under `/api/workspace`) is the exemplar; resources not yet extracted still live in `http_server.py`.
+REST routes are organized per resource: one `src/decafclaw/web/<resource>_routes.py` module holds a resource's request/response models, its handlers, and an `APIRouter` that ties them together. `create_app` aggregates the routers into its route list instead of defining a resource's routes inline. The workspace resource (`web/workspace_routes.py`, serving the Files tab under `/api/workspace`) is the exemplar; the conversation resource (`web/conversation_routes.py`, serving `/api/conversations` and `/api/sessions`) follows the same shape. Resources not yet extracted still live in `http_server.py`.
 
 Conventions for a route module:
 
-- Handlers read their dependencies off `request.app.state` (populated by `create_app`) and take the authenticated username via `_authenticated`. Shared auth lives in the leaf module `web/http_auth.py` and OpenAPI schema helpers in `web/openapi_helpers.py`, so both `http_server` and the resource modules can import them at module level without a cycle; other cross-cutting helpers (e.g. `check_mtime_conflict`) stay in `http_server` and are imported at call time.
+- Handlers read their dependencies off `request.app.state` (populated by `create_app`) and take the authenticated username via `_authenticated`. The decorator is signature-transparent: it exposes the wrapped handler's parameters (minus `username`) and return annotation to FastAPI, so a decorated route declares its path/query params normally and keeps the operation ID, docstring, and response schema it would have without the decorator. Shared auth lives in the leaf module `web/http_auth.py` and OpenAPI schema helpers in `web/openapi_helpers.py`, so both `http_server` and the resource modules can import them at module level without a cycle; other cross-cutting helpers (e.g. `check_mtime_conflict`) stay in `http_server` and are imported at call time.
 - Route registration order is part of the contract: the generated OpenAPI spec lists paths in that order, and `make check` fails on any drift. A router's routes must land in their historical positions — the workspace router is spliced around `/api/autocomplete` (a separate resource) in `create_app` to keep the app's final order unchanged.
 
 ### REST vs WebSocket
@@ -851,6 +854,17 @@ same thing from its `__reconnected` handler (`tui/src/App.tsx`).
 
 Note that the standalone canvas page (`/canvas/{conv_id}`) uses its own raw
 socket with no reconnect logic at all, so it is not covered by this.
+
+#### Per-conversation event forwarders
+
+`web/websocket.py` fans a conversation's manager events to subscribed sockets
+through `_CONV_EVENT_FORWARDERS`, a registry keyed by event type. Each entry is a
+small `(conv_ctx, event)` coroutine that projects one bus payload onto its
+WebSocket frame, and `_dispatch_conv_event` ignores unregistered types
+(`stream_done` needs no forwarder). Streamed chunks accumulate in one
+`_StreamBuffer` per subscription; `_flush_stream_buffer` is the single place
+that emits a pending segment as a `MESSAGE_COMPLETE` frame — at a new LLM
+iteration, before tool calls, before a confirmation prompt, and on turn end.
 
 ## REST API
 

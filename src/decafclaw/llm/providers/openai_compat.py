@@ -26,8 +26,8 @@ from ..types import (
 
 log = logging.getLogger(__name__)
 
-# Backward-compat aliases: vertex.py and openai_responses.py still import the
-# private names from this module; #1312 (3.2) moves them to ..retry directly.
+# Backward-compat aliases: vertex.py still imports the private names from this
+# module; #1312 (3.2) moves them to ..retry directly.
 _MAX_RETRIES = MAX_RETRIES
 _RetryableError = RetryableError
 _cancellable_sleep = cancellable_sleep

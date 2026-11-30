@@ -58,7 +58,7 @@ export class TagsSidebar extends LitElement {
   async #fetchTags() {
     this._loading = true;
     try {
-      const data = await DefaultService.wrapperApiVaultTagsGet();
+      const data = await DefaultService.vaultTagsApiVaultTagsGet();
       this._tags = data.tags;
     } catch {
       this._tags = [];

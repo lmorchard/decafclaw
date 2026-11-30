@@ -2,12 +2,12 @@ import { DefaultService } from './api-client/index.js';
 
 /**
  * Upload a file using the generated multipart contract.
- * @param {Parameters<typeof DefaultService.wrapperApiUploadConvIdPost>[0]} convId
- * @param {Parameters<typeof DefaultService.wrapperApiUploadConvIdPost>[1]['file']} file
- * @returns {ReturnType<typeof DefaultService.wrapperApiUploadConvIdPost>}
+ * @param {Parameters<typeof DefaultService.handleUploadApiUploadConvIdPost>[0]} convId
+ * @param {Parameters<typeof DefaultService.handleUploadApiUploadConvIdPost>[1]['file']} file
+ * @returns {ReturnType<typeof DefaultService.handleUploadApiUploadConvIdPost>}
  */
 export function uploadFile(convId, file) {
-  return DefaultService.wrapperApiUploadConvIdPost(convId, { file });
+  return DefaultService.handleUploadApiUploadConvIdPost(convId, { file });
 }
 
 /**

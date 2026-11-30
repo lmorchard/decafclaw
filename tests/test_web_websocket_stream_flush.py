@@ -1,0 +1,144 @@
+"""Unit tests for the conversation event stream buffer and dispatcher.
+
+The WebSocket forwards manager events through a per-event-type registry
+(``_CONV_EVENT_FORWARDERS``). Streamed chunks accumulate in one
+``_StreamBuffer`` per subscription, and ``_flush_stream_buffer`` is the single
+place that turns a pending segment into a MESSAGE_COMPLETE frame.
+"""
+
+import pytest
+
+from decafclaw.web import websocket as ws_mod
+from decafclaw.web.message_types import WSMessageType
+
+
+def _make_ctx(sent, conv_id="conv-1"):
+    async def ws_send(payload):
+        sent.append(payload)
+
+    return ws_mod._ConvEventContext(
+        ws_send=ws_send,
+        conv_id=conv_id,
+        stream=ws_mod._StreamBuffer(),
+        config=None,
+        state={},
+    )
+
+
+class TestFlushStreamBuffer:
+    @pytest.mark.asyncio
+    async def test_flushes_text_and_thinking_as_one_complete_frame(self):
+        sent = []
+        ctx = _make_ctx(sent)
+        ctx.stream.append("Hello ", "pondering")
+        ctx.stream.append("world", " harder")
+
+        flushed = await ws_mod._flush_stream_buffer(ctx.stream, ctx.ws_send, ctx.conv_id)
+
+        assert flushed is True
+        assert sent == [
+            {
+                "type": WSMessageType.MESSAGE_COMPLETE,
+                "conv_id": "conv-1",
+                "role": "assistant",
+                "text": "Hello world",
+                "thinking": "pondering harder",
+            }
+        ]
+        assert ctx.stream.pending() is False
+
+    @pytest.mark.asyncio
+    async def test_empty_buffer_without_fallback_sends_nothing(self):
+        sent = []
+        ctx = _make_ctx(sent)
+
+        flushed = await ws_mod._flush_stream_buffer(ctx.stream, ctx.ws_send, ctx.conv_id)
+
+        assert flushed is False
+        assert sent == []
+
+    @pytest.mark.asyncio
+    async def test_event_fallbacks_cover_an_empty_buffer(self):
+        sent = []
+        ctx = _make_ctx(sent)
+
+        flushed = await ws_mod._flush_stream_buffer(
+            ctx.stream,
+            ctx.ws_send,
+            ctx.conv_id,
+            text="from event",
+            thinking="event thought",
+        )
+
+        assert flushed is True
+        assert sent[0]["text"] == "from event"
+        assert sent[0]["thinking"] == "event thought"
+
+    @pytest.mark.asyncio
+    async def test_buffered_text_wins_and_missing_thinking_falls_back(self):
+        sent = []
+        ctx = _make_ctx(sent)
+        ctx.stream.append("streamed", "")
+
+        await ws_mod._flush_stream_buffer(
+            ctx.stream,
+            ctx.ws_send,
+            ctx.conv_id,
+            text="from event",
+            thinking="event thought",
+        )
+
+        assert sent[0]["text"] == "streamed"
+        assert sent[0]["thinking"] == "event thought"
+
+    @pytest.mark.asyncio
+    async def test_thinking_only_segment_keeps_empty_text_key(self):
+        sent = []
+        ctx = _make_ctx(sent)
+        ctx.stream.append("", "only thinking")
+
+        await ws_mod._flush_stream_buffer(ctx.stream, ctx.ws_send, ctx.conv_id)
+
+        assert sent[0]["text"] == ""
+        assert sent[0]["thinking"] == "only thinking"
+
+
+class TestConvEventDispatch:
+    @pytest.mark.asyncio
+    async def test_unknown_event_type_is_ignored(self):
+        sent = []
+        ctx = _make_ctx(sent)
+
+        await ws_mod._dispatch_conv_event(ctx, {"type": "not_a_real_event", "conv_id": "conv-1"})
+
+        assert sent == []
+
+    @pytest.mark.asyncio
+    async def test_llm_start_flushes_the_buffer_after_the_first_iteration(self):
+        sent = []
+        ctx = _make_ctx(sent)
+        await ws_mod._dispatch_conv_event(ctx, {"type": "chunk", "conv_id": "conv-1", "text": "partial"})
+
+        await ws_mod._dispatch_conv_event(ctx, {"type": "llm_start", "conv_id": "conv-1", "iteration": 1})
+        assert [frame["type"] for frame in sent] == [WSMessageType.CHUNK]
+
+        await ws_mod._dispatch_conv_event(ctx, {"type": "llm_start", "conv_id": "conv-1", "iteration": 2})
+        assert sent[1] == {
+            "type": WSMessageType.MESSAGE_COMPLETE,
+            "conv_id": "conv-1",
+            "role": "assistant",
+            "text": "partial",
+        }
+        assert ctx.stream.pending() is False
+
+    @pytest.mark.asyncio
+    async def test_canvas_update_for_another_conversation_is_dropped(self):
+        sent = []
+        ctx = _make_ctx(sent, conv_id="conv-1")
+
+        await ws_mod._dispatch_conv_event(
+            ctx,
+            {"type": "canvas_update", "conv_id": "conv-2", "kind": "set", "active_tab": None, "tab": None},
+        )
+
+        assert sent == []

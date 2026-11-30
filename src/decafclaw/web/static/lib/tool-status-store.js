@@ -171,6 +171,7 @@ export class ToolStatusStore {
             display_short_text: msg.display_short_text || '',
             details: msg.details || null,
             links: msg.links || null,
+            media: msg.media || null,
             widget: msg.widget || null,
             is_error: Boolean(msg.is_error),
             timed_out: Boolean(msg.timed_out),
