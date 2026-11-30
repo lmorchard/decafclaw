@@ -9,6 +9,7 @@ from typing import Any
 import httpx
 
 from ..embed import post_embedding
+from ..retry import RetryableError, cancellable_sleep
 from ..types import (
     FINISH_REASON_ERROR,
     FINISH_REASON_LENGTH,
@@ -18,7 +19,6 @@ from ..types import (
     ModelInfo,
     StreamCallback,
 )
-from .openai_compat import _cancellable_sleep, _RetryableError
 
 log = logging.getLogger(__name__)
 
@@ -225,7 +225,7 @@ class VertexProvider:
                     state,
                 )
                 break  # Success
-            except _RetryableError as e:
+            except RetryableError as e:
                 if attempt >= _MAX_RETRIES:
                     raise LLMRetryExhaustedError(
                         f"Vertex failed after {_MAX_RETRIES} retries (status {e.status}): {e.body[:200]}",
@@ -243,7 +243,7 @@ class VertexProvider:
                     _MAX_RETRIES,
                     e.body[:200],
                 )
-                await _cancellable_sleep(delay, cancel_event)
+                await cancellable_sleep(delay, cancel_event)
             except Exception as e:
                 if not state.all_text_parts and not state.all_thinking_parts and state.tool_calls_seen == 0:
                     raise
@@ -272,7 +272,7 @@ class VertexProvider:
                 if status == 429 or status >= 500:
                     error_body = (await event_source.response.aread()).decode(errors="replace")[:500]
                     retry_after = event_source.response.headers.get("retry-after")
-                    raise _RetryableError(status, error_body, retry_after)
+                    raise RetryableError(status, error_body, retry_after)
 
                 await self._consume_sse_events(event_source, cancel_event, state)
 
