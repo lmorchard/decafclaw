@@ -9,6 +9,7 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 
+from decafclaw.context_types import TaskMode
 from decafclaw.frontmatter import parse_frontmatter
 from decafclaw.media import ToolResult
 from decafclaw.skills.vault._grants import add_grant
@@ -444,6 +445,45 @@ class TestVaultWriteUserFolders:
         text = result.text if hasattr(result, "text") else str(result)
         assert "denied by user" in text
         assert not (vault_dir / "creative" / "foo.md").exists()
+
+    @pytest.mark.asyncio
+    async def test_unattended_denial_does_not_blame_a_user(self, ctx, vault_dir):
+        """An unattended denial must not claim a user declined.
+
+        `request_confirmation` returns {"approved": False, "reason":
+        "interactive confirmations are not available on unattended turns (...)"}
+        when nobody can answer. Reporting that as "denied by user" invents a
+        human who was never prompted — the same bug `activate_skill` fixed for
+        skill activation (#1863).
+        """
+        ctx.request_confirmation = _dummy_request_confirmation
+        ctx.task_mode = TaskMode.SCHEDULED
+        assert ctx.is_unattended, "precondition: SCHEDULED turns are unattended"
+        with patch(
+            "decafclaw.skills.vault.tools.request_confirmation",
+            AsyncMock(
+                return_value={
+                    "approved": False,
+                    "reason": "interactive confirmations are not available on unattended turns (scheduled)",
+                }
+            ),
+        ):
+            result = await tool_vault_write(ctx, "creative/foo", "content body")
+        text = result.text if hasattr(result, "text") else str(result)
+        assert "unattended" in text
+        assert "denied by user" not in text
+        assert not (vault_dir / "creative" / "foo.md").exists()
+
+    @pytest.mark.asyncio
+    async def test_interactive_denial_still_names_the_user(self, ctx, vault_dir):
+        """The unattended branch must not swallow a real user's decline."""
+        ctx.request_confirmation = _dummy_request_confirmation
+        ctx.task_mode = TaskMode.INTERACTIVE
+        with patch("decafclaw.skills.vault.tools.request_confirmation", AsyncMock(return_value={"approved": False})):
+            result = await tool_vault_write(ctx, "creative/foo", "content body")
+        text = result.text if hasattr(result, "text") else str(result)
+        assert "denied by user" in text
+        assert "unattended" not in text
 
     @pytest.mark.asyncio
     async def test_non_interactive_context_errors(self, ctx, vault_dir):
