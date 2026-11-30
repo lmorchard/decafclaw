@@ -1,10 +1,11 @@
 """Tests for the signature -> tool-definition schema builder (#1371, step 9.6).
 
-The core assertion: a tool function's typed signature produces the same
-``parameters`` schema (property names, types, and required list) as the
-hand-written ``TOOL_DEFINITIONS`` entry. That is exactly the duplication the
-builder removes — parameter names and types spelled in both a signature and a
-literal dict must stay in sync.
+The core assertion for vault (migrated in step 9.7): each tool's model-facing
+``parameters`` schema matches a pinned contract (property names, types, and the
+required list). Before the migration this was cross-checked against the
+hand-written ``TOOL_DEFINITIONS`` literal; now that the definitions are
+generated from the signatures, the pin is what keeps a signature change from
+silently altering what the LLM sees.
 
 Descriptions are prose a signature cannot express, so the structural comparison
 ignores them; callers supply descriptions explicitly.
@@ -39,8 +40,8 @@ def _structural(params: dict) -> dict:
 
 
 # Every vault tool name that has a matching ``tool_<name>`` function. Collected
-# at import so the parametrized case below covers the whole module — the ~600
-# lines of hand-written definitions this builder exists to replace.
+# at import so the parametrized case below covers the whole module — all 15 of
+# the definitions this builder generates.
 _VAULT_TOOL_NAMES = [
     name
     for name in (d["function"]["name"] for d in vault_tools.TOOL_DEFINITIONS)
@@ -48,14 +49,118 @@ _VAULT_TOOL_NAMES = [
 ]
 
 
-@pytest.mark.parametrize("tool_name", _VAULT_TOOL_NAMES)
-def test_vault_signature_matches_handwritten_definition(tool_name: str) -> None:
-    """A vault tool's signature derives the same parameters as its literal def."""
-    fn = getattr(vault_tools, f"tool_{tool_name}")
-    hand_written = next(d for d in vault_tools.TOOL_DEFINITIONS if d["function"]["name"] == tool_name)
+# The model-facing parameters schema for every vault tool, pinned as the wire
+# contract (step 9.7). Before the migration this was cross-checked against the
+# hand-written literal; now that the definitions are generated from the
+# signatures, a signature change that would alter what the LLM sees fails here
+# and forces a deliberate contract update.
+_EXPECTED_PARAMETERS = {
+    "vault_read": {
+        "type": "object",
+        "properties": {
+            "page": {"type": "string"},
+            "start_line": {"type": "integer"},
+            "end_line": {"type": "integer"},
+        },
+        "required": ["page"],
+    },
+    "vault_write": {
+        "type": "object",
+        "properties": {"page": {"type": "string"}, "content": {"type": "string"}},
+        "required": ["page", "content"],
+    },
+    "vault_delete": {
+        "type": "object",
+        "properties": {
+            "page": {"type": "string"},
+            "allow_broken_links": {"type": "boolean"},
+            "dry_run": {"type": "boolean"},
+        },
+        "required": ["page"],
+    },
+    "vault_rename": {
+        "type": "object",
+        "properties": {"page": {"type": "string"}, "rename_to": {"type": "string"}},
+        "required": ["page", "rename_to"],
+    },
+    "vault_grant_folder": {
+        "type": "object",
+        "properties": {"folder": {"type": "string"}, "reason": {"type": "string"}},
+        "required": ["folder", "reason"],
+    },
+    "vault_journal_append": {
+        "type": "object",
+        "properties": {"tags": {"type": "array", "items": {"type": "string"}}, "content": {"type": "string"}},
+        "required": ["tags", "content"],
+    },
+    "vault_search": {
+        "type": "object",
+        "properties": {
+            "query": {"type": "string"},
+            "source_type": {"type": "string"},
+            "days": {"type": "integer"},
+            "folder": {"type": "string"},
+            "tags": {"type": "array", "items": {"type": "string"}},
+            "any_tag": {"type": "boolean"},
+        },
+        # No required params: `query` is optional so a tags-only call is possible (#669).
+        "required": [],
+    },
+    "vault_list": {
+        "type": "object",
+        "properties": {"folder": {"type": "string"}, "pattern": {"type": "string"}},
+        "required": [],
+    },
+    "vault_recent": {
+        "type": "object",
+        "properties": {"days": {"type": "integer"}, "folder": {"type": "string"}, "source_type": {"type": "string"}},
+        "required": [],
+    },
+    "vault_tags": {"type": "object", "properties": {}, "required": []},
+    "vault_backlinks": {
+        "type": "object",
+        "properties": {"page": {"type": "string"}},
+        "required": ["page"],
+    },
+    "vault_edit": {
+        "type": "object",
+        "properties": {
+            "page": {"type": "string"},
+            "old_text": {"type": "string"},
+            "new_text": {"type": "string"},
+            "replace_all": {"type": "boolean"},
+            "expected_version": {"type": "string"},
+        },
+        "required": ["page", "old_text", "new_text"],
+    },
+    "vault_append": {
+        "type": "object",
+        "properties": {"page": {"type": "string"}, "content": {"type": "string"}},
+        "required": ["page", "content"],
+    },
+    "vault_replace_lines": {
+        "type": "object",
+        "properties": {
+            "page": {"type": "string"},
+            "start_line": {"type": "integer"},
+            "end_line": {"type": "integer"},
+            "content": {"type": "string"},
+        },
+        "required": ["page", "start_line", "end_line"],
+    },
+    "vault_update_frontmatter": {
+        "type": "object",
+        "properties": {"page": {"type": "string"}, "fields": {"type": "object"}, "overwrite": {"type": "boolean"}},
+        "required": ["page", "fields"],
+    },
+}
 
-    generated = signature_to_parameters(fn)
-    assert _structural(generated) == _structural(hand_written["function"]["parameters"])
+
+@pytest.mark.parametrize("tool_name", _VAULT_TOOL_NAMES)
+def test_vault_parameters_match_pinned_contract(tool_name: str) -> None:
+    """A vault tool's model-facing parameters schema matches the pinned contract."""
+    defn = next(d for d in vault_tools.TOOL_DEFINITIONS if d["function"]["name"] == tool_name)
+    assert _structural(defn["function"]["parameters"]) == _EXPECTED_PARAMETERS[tool_name]
 
 
 def test_vault_read_full_definition_shape() -> None:
@@ -66,12 +171,13 @@ def test_vault_read_full_definition_shape() -> None:
     assert defn["type"] == "function"
     assert defn["priority"] == "critical"
     assert defn["writes"] is False
+    # timeout left unset -> key omitted, dispatch applies the configured default.
+    assert "timeout" not in defn
     # The runtime ctx is never exposed to the model.
     assert "ctx" not in defn["function"]["parameters"]["properties"]
 
-    hand_written = next(d for d in vault_tools.TOOL_DEFINITIONS if d["function"]["name"] == "vault_read")
-    assert defn["function"]["name"] == hand_written["function"]["name"]
-    assert _structural(defn["function"]["parameters"]) == _structural(hand_written["function"]["parameters"])
+    assert defn["function"]["name"] == "vault_read"
+    assert _structural(defn["function"]["parameters"]) == _EXPECTED_PARAMETERS["vault_read"]
 
 
 def test_name_derivation_strips_tool_prefix() -> None:
@@ -132,6 +238,54 @@ def test_timeout_value_is_carried() -> None:
 
     defn = build_tool_definition(tool_thing, timeout=45)
     assert defn["timeout"] == 45
+
+
+# --- Per-parameter descriptions (the prose a signature cannot express). ----
+
+
+def test_param_descriptions_are_merged() -> None:
+    def tool_thing(ctx, page: str, count: int = 1) -> str:
+        return page
+
+    defn = build_tool_definition(
+        tool_thing,
+        param_descriptions={"page": "The page.", "count": "How many."},
+    )
+
+    props = defn["function"]["parameters"]["properties"]
+    assert "ctx" not in props  # the runtime ctx is never exposed to the model
+    assert props["page"] == {"type": "string", "description": "The page."}
+    assert props["count"] == {"type": "integer", "description": "How many."}
+
+
+def test_param_descriptions_key_order_matches_handwritten() -> None:
+    """Description lands after type/items, as in hand-written definitions."""
+
+    def tool_thing(ctx, tags: list[str]) -> str:
+        return ",".join(tags)
+
+    props = build_tool_definition(tool_thing, param_descriptions={"tags": "The tags."})["function"]["parameters"][
+        "properties"
+    ]
+    assert list(props["tags"]) == ["type", "items", "description"]
+
+
+def test_param_descriptions_unknown_name_raises() -> None:
+    """A typo'd parameter name must fail loudly, not silently drop prose."""
+
+    def tool_thing(ctx, page: str) -> str:
+        return page
+
+    with pytest.raises(ValueError, match="unknown parameter 'pag'"):
+        build_tool_definition(tool_thing, param_descriptions={"pag": "Typo."})
+
+
+def test_param_descriptions_none_leaves_schema_bare() -> None:
+    def tool_thing(ctx, page: str) -> str:
+        return page
+
+    props = build_tool_definition(tool_thing)["function"]["parameters"]["properties"]
+    assert "description" not in props["page"]
 
 
 # --- Type-mapping unit tests, exercised through signature_to_parameters. ----

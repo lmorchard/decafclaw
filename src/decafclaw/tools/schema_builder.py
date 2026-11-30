@@ -13,8 +13,10 @@ silently disagree with the code that actually runs.
 Scope note: this is a prototype. It produces the *structural* part of a
 definition — the ``parameters`` object plus simple metadata (name, priority,
 writes, timeout). Per-parameter and per-tool *descriptions* are prose that a
-signature cannot express; callers supply those explicitly. Migrating the
-vault's hand-written definitions to this builder is step 9.7, not here.
+signature cannot express; callers supply those explicitly (``description`` for
+the tool, ``param_descriptions`` for its parameters). The vault skill's
+definitions are built this way (step 9.7); the remaining hand-written tool
+modules migrate one at a time.
 
 The first parameter of every tool is the runtime ``ctx`` (see
 :mod:`decafclaw.context`); it is never exposed to the model, so the builder
@@ -162,11 +164,30 @@ def _first_line(doc: str | None) -> str:
     return ""
 
 
+def _merge_param_descriptions(parameters: dict[str, Any], descriptions: dict[str, str], fn: Any) -> None:
+    """Merge caller-supplied per-parameter prose into a derived schema.
+
+    Each description is appended to its property (after ``type``/``items``) so
+    the key order matches hand-written definitions. A name absent from the
+    signature is a caller bug — silently dropped prose would change what the
+    model sees, so fail loudly at import time instead.
+    """
+    fn_name = getattr(fn, "__name__", "<tool>")
+    for pname, desc in descriptions.items():
+        if pname not in parameters["properties"]:
+            raise ValueError(
+                f"param_descriptions for {fn_name} names unknown parameter "
+                f"{pname!r}; signature has {sorted(parameters['properties'])}"
+            )
+        parameters["properties"][pname]["description"] = desc
+
+
 def build_tool_definition(
     fn: Any,
     *,
     name: str | None = None,
     description: str = "",
+    param_descriptions: dict[str, str] | None = None,
     priority: str | None = None,
     writes: bool | None = None,
     timeout: Any = _UNSET,
@@ -177,6 +198,11 @@ def build_tool_definition(
     ``description`` falls back to the docstring's first line when empty. The
     ``parameters`` object is derived from the signature via
     :func:`signature_to_parameters`.
+
+    ``param_descriptions`` maps parameter names to their prose descriptions,
+    merged into the derived properties in signature order. A signature cannot
+    express prose, so callers supply it explicitly; a name that is not in the
+    signature raises :class:`ValueError` (see :func:`_merge_param_descriptions`).
 
     ``priority`` and ``writes`` are omitted from the definition when left as
     ``None`` (matching hand-written definitions that omit them). ``timeout``
@@ -196,9 +222,13 @@ def build_tool_definition(
     if writes is not None:
         defn["writes"] = writes
 
+    parameters = signature_to_parameters(fn)
+    if param_descriptions:
+        _merge_param_descriptions(parameters, param_descriptions, fn)
+
     defn["function"] = {
         "name": name or _default_tool_name(fn),
         "description": description or _first_line(getattr(fn, "__doc__", None)),
-        "parameters": signature_to_parameters(fn),
+        "parameters": parameters,
     }
     return defn

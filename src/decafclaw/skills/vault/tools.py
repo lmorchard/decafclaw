@@ -70,6 +70,7 @@ from decafclaw.text_patching import (
 )
 from decafclaw.tools._file_common import MAX_DIFF_WIDGET_CHARS, MAX_DIFF_WIDGET_LINES
 from decafclaw.tools.confirmation import request_confirmation
+from decafclaw.tools.schema_builder import build_tool_definition
 
 if TYPE_CHECKING:
     from decafclaw.context import Context
@@ -1470,595 +1471,350 @@ TOOLS = {
     "vault_update_frontmatter": tool_vault_update_frontmatter,
 }
 
+# Generated from the tool signatures by tools/schema_builder.py (step 9.7):
+# parameter names, types, and the required list derive from each function's
+# typed signature, so they cannot drift from the code that runs. The prose a
+# signature cannot express — tool and per-parameter descriptions — is supplied
+# explicitly, unchanged from the hand-written definitions.
 TOOL_DEFINITIONS = [
-    {
-        "type": "function",
-        "priority": "critical",
-        "writes": False,
-        "function": {
-            "name": "vault_read",
-            "description": (
-                "Read a vault page (knowledge base) by name or path. ONLY for "
-                "vault knowledge pages — NOT for workspace files, blog posts, "
-                "code, or project files (use workspace_read for those). Returns "
-                "the full page content, or a 1-based inclusive line range with "
-                "start_line/end_line. Each read returns a content version token; "
-                "pass it as expected_version to vault_edit to reject edits "
-                "against a stale read."
-            ),
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "page": {
-                        "type": "string",
-                        "description": ("Page name or path (e.g. 'Les Orchard', 'agent/pages/DecafClaw')"),
-                    },
-                    "start_line": {
-                        "type": "integer",
-                        "description": "First line to read (1-based, inclusive). Omit to start from the beginning.",
-                    },
-                    "end_line": {
-                        "type": "integer",
-                        "description": "Last line to read (1-based, inclusive). Omit to read to the end of the page.",
-                    },
-                },
-                "required": ["page"],
-            },
+    build_tool_definition(
+        tool_vault_read,
+        priority="critical",
+        writes=False,
+        description=(
+            "Read a vault page (knowledge base) by name or path. ONLY for "
+            "vault knowledge pages — NOT for workspace files, blog posts, "
+            "code, or project files (use workspace_read for those). Returns "
+            "the full page content, or a 1-based inclusive line range with "
+            "start_line/end_line. Each read returns a content version token; "
+            "pass it as expected_version to vault_edit to reject edits "
+            "against a stale read."
+        ),
+        param_descriptions={
+            "page": ("Page name or path (e.g. 'Les Orchard', 'agent/pages/DecafClaw')"),
+            "start_line": "First line to read (1-based, inclusive). Omit to start from the beginning.",
+            "end_line": "Last line to read (1-based, inclusive). Omit to read to the end of the page.",
         },
-    },
-    {
-        "type": "function",
-        "priority": "critical",
-        "timeout": None,
-        "writes": True,
-        "function": {
-            "name": "vault_write",
-            "description": (
-                "Create or overwrite a vault page (knowledge base). ONLY for "
-                "vault knowledge pages — NOT for workspace files, blog posts, "
-                "code, configs, or any file in a project directory. Use "
-                "workspace_write for those. ALWAYS vault_read first if "
-                "updating an existing page to preserve content you want to keep. "
-                "Use [[Page Name]] syntax to link to other pages. Include a "
-                "## Sources section. Pages outside the agent folder (agent/pages/, "
-                "agent/journal/) require user confirmation per call. For batch "
-                "operations on user folders, request folder trust via "
-                "vault_grant_folder first."
+    ),
+    build_tool_definition(
+        tool_vault_write,
+        priority="critical",
+        timeout=None,
+        writes=True,
+        description=(
+            "Create or overwrite a vault page (knowledge base). ONLY for "
+            "vault knowledge pages — NOT for workspace files, blog posts, "
+            "code, configs, or any file in a project directory. Use "
+            "workspace_write for those. ALWAYS vault_read first if "
+            "updating an existing page to preserve content you want to keep. "
+            "Use [[Page Name]] syntax to link to other pages. Include a "
+            "## Sources section. Pages outside the agent folder (agent/pages/, "
+            "agent/journal/) require user confirmation per call. For batch "
+            "operations on user folders, request folder trust via "
+            "vault_grant_folder first."
+        ),
+        param_descriptions={
+            "page": (
+                "Page path relative to vault root "
+                "(e.g. 'agent/pages/Les Orchard'). "
+                "Default to agent/pages/ for new pages."
             ),
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "page": {
-                        "type": "string",
-                        "description": (
-                            "Page path relative to vault root "
-                            "(e.g. 'agent/pages/Les Orchard'). "
-                            "Default to agent/pages/ for new pages."
-                        ),
-                    },
-                    "content": {
-                        "type": "string",
-                        "description": "Full markdown content of the page",
-                    },
-                },
-                "required": ["page", "content"],
-            },
+            "content": "Full markdown content of the page",
         },
-    },
-    {
-        "type": "function",
-        "priority": "normal",
-        "timeout": None,
-        "writes": True,
-        "function": {
-            "name": "vault_delete",
-            "description": (
-                "DESTRUCTIVE — permanently delete a vault page and its embedding "
-                "entries. Refuses when other pages link to it unless "
-                "allow_broken_links=true, which reports the pages left with "
-                "dangling links. In unattended contexts (no interactive "
-                "confirmation available), dry_run defaults to true and only "
-                "reports what would happen. Pages outside the agent folder "
-                "(agent/pages/, agent/journal/) require user confirmation per "
-                "call. For batch operations use vault_delete_plan from the garden "
-                "skill. Prefer vault_write with updated content to retire or mark "
-                "pages superseded; use delete only when the page is definitively "
-                "wrong, duplicate, or no longer reachable."
+    ),
+    build_tool_definition(
+        tool_vault_delete,
+        priority="normal",
+        timeout=None,
+        writes=True,
+        description=(
+            "DESTRUCTIVE — permanently delete a vault page and its embedding "
+            "entries. Refuses when other pages link to it unless "
+            "allow_broken_links=true, which reports the pages left with "
+            "dangling links. In unattended contexts (no interactive "
+            "confirmation available), dry_run defaults to true and only "
+            "reports what would happen. Pages outside the agent folder "
+            "(agent/pages/, agent/journal/) require user confirmation per "
+            "call. For batch operations use vault_delete_plan from the garden "
+            "skill. Prefer vault_write with updated content to retire or mark "
+            "pages superseded; use delete only when the page is definitively "
+            "wrong, duplicate, or no longer reachable."
+        ),
+        param_descriptions={
+            "page": ("Page path relative to vault root (e.g. 'agent/pages/Stale Draft')."),
+            "allow_broken_links": (
+                "Delete even when other pages link here, and report which pages now contain dangling links."
             ),
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "page": {
-                        "type": "string",
-                        "description": ("Page path relative to vault root (e.g. 'agent/pages/Stale Draft')."),
-                    },
-                    "allow_broken_links": {
-                        "type": "boolean",
-                        "description": (
-                            "Delete even when other pages link here, and report which pages now contain dangling links."
-                        ),
-                    },
-                    "dry_run": {
-                        "type": "boolean",
-                        "description": (
-                            "Report what would happen without deleting. Defaults to true in unattended contexts."
-                        ),
-                    },
-                },
-                "required": ["page"],
-            },
+            "dry_run": ("Report what would happen without deleting. Defaults to true in unattended contexts."),
         },
-    },
-    {
-        "type": "function",
-        "priority": "low",
-        "timeout": None,
-        "writes": True,
-        "function": {
-            "name": "vault_rename",
-            "description": (
-                "Rename or move a vault page. Updates the embedding index so "
-                "search results stay consistent. Pages outside the agent folder "
-                "(agent/pages/, agent/journal/) require user confirmation per "
-                "call. For batch operations, request folder trust via "
-                "vault_grant_folder first. Use this to reorganize or refine page "
-                "names — prefer it over delete + rewrite when the content stays "
-                "the same. Target must not already exist."
+    ),
+    build_tool_definition(
+        tool_vault_rename,
+        priority="low",
+        timeout=None,
+        writes=True,
+        description=(
+            "Rename or move a vault page. Updates the embedding index so "
+            "search results stay consistent. Pages outside the agent folder "
+            "(agent/pages/, agent/journal/) require user confirmation per "
+            "call. For batch operations, request folder trust via "
+            "vault_grant_folder first. Use this to reorganize or refine page "
+            "names — prefer it over delete + rewrite when the content stays "
+            "the same. Target must not already exist."
+        ),
+        param_descriptions={
+            "page": ("Current page path relative to vault root (e.g. 'agent/pages/old-name')."),
+            "rename_to": (
+                "New page path relative to vault root "
+                "(e.g. 'agent/pages/new-name', or "
+                "'agent/pages/people/Alice' to move into a subfolder)."
             ),
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "page": {
-                        "type": "string",
-                        "description": ("Current page path relative to vault root (e.g. 'agent/pages/old-name')."),
-                    },
-                    "rename_to": {
-                        "type": "string",
-                        "description": (
-                            "New page path relative to vault root "
-                            "(e.g. 'agent/pages/new-name', or "
-                            "'agent/pages/people/Alice' to move into a subfolder)."
-                        ),
-                    },
-                },
-                "required": ["page", "rename_to"],
-            },
         },
-    },
-    {
-        "type": "function",
-        "priority": "low",
-        "timeout": None,
-        "writes": True,
-        "function": {
-            "name": "vault_grant_folder",
-            "description": (
-                "Request user trust for a vault folder for the rest of this "
-                "conversation. Use this BEFORE a batch operation on user-owned "
-                "folders (3+ writes/deletes/renames in the same area) to avoid "
-                "per-page confirmations. After approval, vault_write, "
-                "vault_delete, and vault_rename under the folder skip "
-                "confirmation. For one-off operations, the regular tools handle "
-                "confirmation per-call — don't call this for a single page."
+    ),
+    build_tool_definition(
+        tool_vault_grant_folder,
+        priority="low",
+        timeout=None,
+        writes=True,
+        description=(
+            "Request user trust for a vault folder for the rest of this "
+            "conversation. Use this BEFORE a batch operation on user-owned "
+            "folders (3+ writes/deletes/renames in the same area) to avoid "
+            "per-page confirmations. After approval, vault_write, "
+            "vault_delete, and vault_rename under the folder skip "
+            "confirmation. For one-off operations, the regular tools handle "
+            "confirmation per-call — don't call this for a single page."
+        ),
+        param_descriptions={
+            "folder": ("Vault-relative folder path (e.g. 'creative/in-progress/fungal-world')."),
+            "reason": (
+                "Short user-facing reason. Shown in the confirmation "
+                "message so the user knows why the grant is being "
+                "requested."
             ),
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "folder": {
-                        "type": "string",
-                        "description": ("Vault-relative folder path (e.g. 'creative/in-progress/fungal-world')."),
-                    },
-                    "reason": {
-                        "type": "string",
-                        "description": (
-                            "Short user-facing reason. Shown in the confirmation "
-                            "message so the user knows why the grant is being "
-                            "requested."
-                        ),
-                    },
-                },
-                "required": ["folder", "reason"],
-            },
         },
-    },
-    {
-        "type": "function",
-        "priority": "critical",
-        "writes": True,
-        "function": {
-            "name": "vault_journal_append",
-            "description": (
-                "Save a journal entry — a timestamped observation, fact, or note. "
-                "Entries are appended to today's journal file. Use this for anything "
-                "worth recording: user preferences, facts, project details, decisions, "
-                "conversation context. Rich tagging is critical for future retrieval."
+    ),
+    build_tool_definition(
+        tool_vault_journal_append,
+        priority="critical",
+        writes=True,
+        description=(
+            "Save a journal entry — a timestamped observation, fact, or note. "
+            "Entries are appended to today's journal file. Use this for anything "
+            "worth recording: user preferences, facts, project details, decisions, "
+            "conversation context. Rich tagging is critical for future retrieval."
+        ),
+        param_descriptions={
+            "tags": (
+                "Free-form tags to categorize this entry. Be GENEROUS — "
+                "include specific terms, broader categories, synonyms, and "
+                "related concepts. More tags = more searchable."
             ),
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "tags": {
-                        "type": "array",
-                        "items": {"type": "string"},
-                        "description": (
-                            "Free-form tags to categorize this entry. Be GENEROUS — "
-                            "include specific terms, broader categories, synonyms, and "
-                            "related concepts. More tags = more searchable."
-                        ),
-                    },
-                    "content": {
-                        "type": "string",
-                        "description": "The journal entry content",
-                    },
-                },
-                "required": ["tags", "content"],
-            },
+            "content": "The journal entry content",
         },
-    },
-    {
-        "type": "function",
-        "priority": "critical",
-        "writes": False,
-        "function": {
-            "name": "vault_search",
-            "description": (
-                "Search the vault — your curated knowledge base of pages, journal "
-                "entries, and user notes — using semantic or substring matching. "
-                "**Use this for resolved knowledge: decisions, conclusions, design "
-                "choices, project facts, and anything you previously wrote down.** "
-                "Prefer this over conversation_search whenever the user is asking "
-                "about a settled question, even when phrased as 'what did we decide' "
-                "or 'we talked about' — decisions live as curated vault pages, not "
-                "in raw chat history. ALWAYS try this BEFORE web search.\n\n"
-                "Use natural language queries.\n\n"
-                "**IMPORTANT:** When this tool returns results, you MUST use them. "
-                "Do NOT ignore results or claim you have no information when results "
-                "were returned. Try at least 3 query variations before giving up."
+    ),
+    # No required params: `query` is optional so a tags-only call is possible
+    # (#669). Marking it required contradicted the `tags` description's "empty
+    # query + tags = pure tag filter". The signature defaults derive required=[].
+    build_tool_definition(
+        tool_vault_search,
+        priority="critical",
+        writes=False,
+        description=(
+            "Search the vault — your curated knowledge base of pages, journal "
+            "entries, and user notes — using semantic or substring matching. "
+            "**Use this for resolved knowledge: decisions, conclusions, design "
+            "choices, project facts, and anything you previously wrote down.** "
+            "Prefer this over conversation_search whenever the user is asking "
+            "about a settled question, even when phrased as 'what did we decide' "
+            "or 'we talked about' — decisions live as curated vault pages, not "
+            "in raw chat history. ALWAYS try this BEFORE web search.\n\n"
+            "Use natural language queries.\n\n"
+            "**IMPORTANT:** When this tool returns results, you MUST use them. "
+            "Do NOT ignore results or claim you have no information when results "
+            "were returned. Try at least 3 query variations before giving up."
+        ),
+        param_descriptions={
+            "query": (
+                "Search text (natural language or keywords). "
+                "Optional: omit it (or pass an empty string) "
+                "together with `tags` to run a pure tag filter "
+                "that skips search entirely. Do NOT omit it with "
+                "no other filter — an empty query with no `tags`/"
+                "`folder`/`source_type`/`days` is refused, because "
+                "it would return every page in the vault rather "
+                "than searching. Use `vault_list` when you want to "
+                "enumerate pages."
             ),
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "query": {
-                        "type": "string",
-                        "description": (
-                            "Search text (natural language or keywords). "
-                            "Optional: omit it (or pass an empty string) "
-                            "together with `tags` to run a pure tag filter "
-                            "that skips search entirely. Do NOT omit it with "
-                            "no other filter — an empty query with no `tags`/"
-                            "`folder`/`source_type`/`days` is refused, because "
-                            "it would return every page in the vault rather "
-                            "than searching. Use `vault_list` when you want to "
-                            "enumerate pages."
-                        ),
-                    },
-                    "source_type": {
-                        "type": "string",
-                        "description": (
-                            "Filter by source type: 'journal' (agent journal), "
-                            "'page' (agent pages), 'user' (user notes). "
-                            "Empty = all."
-                        ),
-                    },
-                    "days": {
-                        "type": "integer",
-                        "description": ("Limit to files modified in the last N days. Useful for recent context."),
-                    },
-                    "folder": {
-                        "type": "string",
-                        "description": ("Limit search to a vault subfolder (e.g. 'agent/journal' or 'agent/pages')"),
-                    },
-                    "tags": {
-                        "type": "array",
-                        "items": {"type": "string"},
-                        "description": (
-                            "Filter to pages/entries carrying these tags "
-                            "(case-insensitive, leading '#' optional). "
-                            "Default AND: must have ALL listed tags — set "
-                            "any_tag=true for OR. Empty query + tags = pure "
-                            "tag filter (skips search); query + tags = "
-                            "search first, then drop non-matching results. "
-                            "Empty/omitted = no tag filter."
-                        ),
-                    },
-                    "any_tag": {
-                        "type": "boolean",
-                        "description": (
-                            "With tags set, match ANY listed tag (OR) "
-                            "instead of requiring all (AND, the default). "
-                            "Ignored if tags is empty."
-                        ),
-                    },
-                },
-                # No required params: `query` is optional so a tags-only call
-                # is possible (#669). Marking it required contradicted the
-                # `tags` description's "empty query + tags = pure tag filter".
-                "required": [],
-            },
-        },
-    },
-    {
-        "type": "function",
-        "priority": "critical",
-        "writes": False,
-        "function": {
-            "name": "vault_list",
-            "description": (
-                "List vault pages with last-modified dates. Optionally filter by folder and/or name pattern."
+            "source_type": (
+                "Filter by source type: 'journal' (agent journal), "
+                "'page' (agent pages), 'user' (user notes). "
+                "Empty = all."
             ),
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "folder": {
-                        "type": "string",
-                        "description": (
-                            "Subfolder to list (e.g. 'agent/pages', 'agent/journal/2026'). Empty = entire vault."
-                        ),
-                    },
-                    "pattern": {
-                        "type": "string",
-                        "description": (
-                            "Optional filter pattern (e.g. 'project' to match pages with 'project' in the name)"
-                        ),
-                    },
-                },
-                "required": [],
-            },
-        },
-    },
-    {
-        "type": "function",
-        "priority": "normal",
-        "writes": False,
-        "function": {
-            "name": "vault_recent",
-            "description": (
-                "List vault pages MODIFIED in the last N days (newest first), "
-                "with each page's modified date and source_type. This is the "
-                "'what changed / what's new / recent activity' tool — use it to "
-                "review everything added or updated lately, whether from me or "
-                "from ingestion. Unlike vault_search (which needs a content "
-                "query and only returns matching pages) and vault_list (which "
-                "lists a folder regardless of date), vault_recent is purely "
-                "recency-based. Optionally scope by folder and/or source_type "
-                "(e.g. source_type='user' for my own notes/journal)."
+            "days": ("Limit to files modified in the last N days. Useful for recent context."),
+            "folder": ("Limit search to a vault subfolder (e.g. 'agent/journal' or 'agent/pages')"),
+            "tags": (
+                "Filter to pages/entries carrying these tags "
+                "(case-insensitive, leading '#' optional). "
+                "Default AND: must have ALL listed tags — set "
+                "any_tag=true for OR. Empty query + tags = pure "
+                "tag filter (skips search); query + tags = "
+                "search first, then drop non-matching results. "
+                "Empty/omitted = no tag filter."
             ),
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "days": {
-                        "type": "integer",
-                        "description": ("Look back this many days (by modified time). Defaults to 7."),
-                    },
-                    "folder": {
-                        "type": "string",
-                        "description": (
-                            "Optional subfolder to scope to (e.g. 'agent/pages', 'journals'). Empty = entire vault."
-                        ),
-                    },
-                    "source_type": {
-                        "type": "string",
-                        "description": (
-                            "Optional filter: 'page' (agent pages), 'journal' "
-                            "(agent journal), or 'user' (my own notes/journal "
-                            "outside agent/). Empty = all."
-                        ),
-                    },
-                },
-                "required": [],
-            },
-        },
-    },
-    {
-        "type": "function",
-        "priority": "normal",
-        "writes": False,
-        "function": {
-            "name": "vault_tags",
-            "description": (
-                "List all tags currently in use across the vault with usage "
-                "counts, sorted by count descending. Use this to see what "
-                "tags exist before filtering — e.g. 'what tags have I used' "
-                "or 'list all my tags'. Unlike vault_search (which finds or "
-                "filters content by tag/query), vault_tags takes no "
-                "arguments and just enumerates the tag vocabulary itself."
+            "any_tag": (
+                "With tags set, match ANY listed tag (OR) "
+                "instead of requiring all (AND, the default). "
+                "Ignored if tags is empty."
             ),
-            "parameters": {
-                "type": "object",
-                "properties": {},
-                "required": [],
-            },
         },
-    },
-    {
-        "type": "function",
-        "priority": "normal",
-        "writes": False,
-        "function": {
-            "name": "vault_backlinks",
-            "description": (
-                "Find all vault pages that link to the given page via "
-                "[[wiki-links]]. Useful for understanding how a topic "
-                "connects to other knowledge."
+    ),
+    build_tool_definition(
+        tool_vault_list,
+        priority="critical",
+        writes=False,
+        description=("List vault pages with last-modified dates. Optionally filter by folder and/or name pattern."),
+        param_descriptions={
+            "folder": ("Subfolder to list (e.g. 'agent/pages', 'agent/journal/2026'). Empty = entire vault."),
+            "pattern": ("Optional filter pattern (e.g. 'project' to match pages with 'project' in the name)"),
+        },
+    ),
+    build_tool_definition(
+        tool_vault_recent,
+        priority="normal",
+        writes=False,
+        description=(
+            "List vault pages MODIFIED in the last N days (newest first), "
+            "with each page's modified date and source_type. This is the "
+            "'what changed / what's new / recent activity' tool — use it to "
+            "review everything added or updated lately, whether from me or "
+            "from ingestion. Unlike vault_search (which needs a content "
+            "query and only returns matching pages) and vault_list (which "
+            "lists a folder regardless of date), vault_recent is purely "
+            "recency-based. Optionally scope by folder and/or source_type "
+            "(e.g. source_type='user' for my own notes/journal)."
+        ),
+        param_descriptions={
+            "days": ("Look back this many days (by modified time). Defaults to 7."),
+            "folder": ("Optional subfolder to scope to (e.g. 'agent/pages', 'journals'). Empty = entire vault."),
+            "source_type": (
+                "Optional filter: 'page' (agent pages), 'journal' "
+                "(agent journal), or 'user' (my own notes/journal "
+                "outside agent/). Empty = all."
             ),
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "page": {
-                        "type": "string",
-                        "description": "Page name to find backlinks for",
-                    },
-                },
-                "required": ["page"],
-            },
         },
-    },
-    {
-        "type": "function",
-        "priority": "critical",
-        "timeout": None,
-        "writes": True,
-        "function": {
-            "name": "vault_edit",
-            "description": (
-                "The default tool for surgical edits to a vault page — "
-                "single-line or multi-line. Replace an exact block of text with "
-                "another without rewriting the whole page. Copy old_text from a "
-                "fresh vault_read (or a prior edit's diff) so the match is exact; "
-                "never reconstruct it from memory — matching is "
-                "character-for-character, every space, tab, and newline. Fails "
-                "if old_text is not found or matches more than once; set "
-                "replace_all=true for bulk replacement. Pages outside the agent "
-                "folder (agent/pages/, agent/journal/) require user confirmation "
-                "per call. For edits by line number use vault_replace_lines; for "
-                "a new page or full rewrite use vault_write."
+    ),
+    build_tool_definition(
+        tool_vault_tags,
+        priority="normal",
+        writes=False,
+        description=(
+            "List all tags currently in use across the vault with usage "
+            "counts, sorted by count descending. Use this to see what "
+            "tags exist before filtering — e.g. 'what tags have I used' "
+            "or 'list all my tags'. Unlike vault_search (which finds or "
+            "filters content by tag/query), vault_tags takes no "
+            "arguments and just enumerates the tag vocabulary itself."
+        ),
+    ),
+    build_tool_definition(
+        tool_vault_backlinks,
+        priority="normal",
+        writes=False,
+        description=(
+            "Find all vault pages that link to the given page via "
+            "[[wiki-links]]. Useful for understanding how a topic "
+            "connects to other knowledge."
+        ),
+        param_descriptions={
+            "page": "Page name to find backlinks for",
+        },
+    ),
+    build_tool_definition(
+        tool_vault_edit,
+        priority="critical",
+        timeout=None,
+        writes=True,
+        description=(
+            "The default tool for surgical edits to a vault page — "
+            "single-line or multi-line. Replace an exact block of text with "
+            "another without rewriting the whole page. Copy old_text from a "
+            "fresh vault_read (or a prior edit's diff) so the match is exact; "
+            "never reconstruct it from memory — matching is "
+            "character-for-character, every space, tab, and newline. Fails "
+            "if old_text is not found or matches more than once; set "
+            "replace_all=true for bulk replacement. Pages outside the agent "
+            "folder (agent/pages/, agent/journal/) require user confirmation "
+            "per call. For edits by line number use vault_replace_lines; for "
+            "a new page or full rewrite use vault_write."
+        ),
+        param_descriptions={
+            "page": ("Page path relative to vault root or bare name (e.g. 'agent/pages/note', 'My Page')."),
+            "old_text": (
+                "Exact text currently in the page to replace, "
+                "single-line or multi-line. Copy it from a fresh "
+                "vault_read (or a previous edit's diff) so it matches "
+                "the page character-for-character, including every "
+                "space, tab, and newline."
             ),
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "page": {
-                        "type": "string",
-                        "description": (
-                            "Page path relative to vault root or bare name (e.g. 'agent/pages/note', 'My Page')."
-                        ),
-                    },
-                    "old_text": {
-                        "type": "string",
-                        "description": (
-                            "Exact text currently in the page to replace, "
-                            "single-line or multi-line. Copy it from a fresh "
-                            "vault_read (or a previous edit's diff) so it matches "
-                            "the page character-for-character, including every "
-                            "space, tab, and newline."
-                        ),
-                    },
-                    "new_text": {
-                        "type": "string",
-                        "description": "Text to replace old_text with",
-                    },
-                    "replace_all": {
-                        "type": "boolean",
-                        "description": "Replace all occurrences instead of requiring a unique match (default: false)",
-                    },
-                    "expected_version": {
-                        "type": "string",
-                        "description": "Content version from a fresh vault_read; when stale the edit is rejected and not written.",
-                    },
-                },
-                "required": ["page", "old_text", "new_text"],
-            },
+            "new_text": "Text to replace old_text with",
+            "replace_all": "Replace all occurrences instead of requiring a unique match (default: false)",
+            "expected_version": "Content version from a fresh vault_read; when stale the edit is rejected and not written.",
         },
-    },
-    {
-        "type": "function",
-        "priority": "normal",
-        "timeout": None,
-        "writes": True,
-        "function": {
-            "name": "vault_append",
-            "description": (
-                "Append text to the end of a vault page without reading it first. "
-                "Creates the page when it does not exist and adds a newline "
-                "separator when the page doesn't end with one. Use for journal-like "
-                "additions, running logs, or appending a section. Pages outside the "
-                "agent folder (agent/pages/, agent/journal/) require user "
-                "confirmation per call."
+    ),
+    build_tool_definition(
+        tool_vault_append,
+        priority="normal",
+        timeout=None,
+        writes=True,
+        description=(
+            "Append text to the end of a vault page without reading it first. "
+            "Creates the page when it does not exist and adds a newline "
+            "separator when the page doesn't end with one. Use for journal-like "
+            "additions, running logs, or appending a section. Pages outside the "
+            "agent folder (agent/pages/, agent/journal/) require user "
+            "confirmation per call."
+        ),
+        param_descriptions={
+            "page": ("Page path relative to vault root or bare name (e.g. 'agent/pages/note', 'My Page')."),
+            "content": "Text to append to the page",
+        },
+    ),
+    build_tool_definition(
+        tool_vault_replace_lines,
+        priority="low",
+        timeout=None,
+        writes=True,
+        description=(
+            "Replace a range of lines (1-based, inclusive) in a vault page with "
+            "new content. Pass empty content to delete lines. Use vault_read "
+            "with start_line/end_line first to see line numbers. Pages outside "
+            "the agent folder require user confirmation per call."
+        ),
+        param_descriptions={
+            "page": ("Page path relative to vault root or bare name (e.g. 'agent/pages/note', 'My Page')."),
+            "start_line": "First line to replace (1-based, inclusive)",
+            "end_line": "Last line to replace (1-based, inclusive)",
+            "content": "Replacement text (empty string to delete lines)",
+        },
+    ),
+    build_tool_definition(
+        tool_vault_update_frontmatter,
+        priority="low",
+        timeout=None,
+        writes=True,
+        description=(
+            "Merge frontmatter fields (summary, importance, tags, keywords, "
+            "etc.) into an existing vault page. By default only fills fields "
+            "that are absent or empty — set overwrite=true to replace existing "
+            "values. Reindexes the page afterward. Does not touch the page body."
+        ),
+        param_descriptions={
+            "page": ("Page path relative to vault root or bare name (e.g. 'agent/pages/note', 'My Page')."),
+            "fields": ('Frontmatter fields to merge, e.g. {"summary": "...", "importance": 0.7, "tags": ["a", "b"]}.'),
+            "overwrite": (
+                "If true, replace existing field values. If false (default), only fill absent or empty fields."
             ),
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "page": {
-                        "type": "string",
-                        "description": (
-                            "Page path relative to vault root or bare name (e.g. 'agent/pages/note', 'My Page')."
-                        ),
-                    },
-                    "content": {
-                        "type": "string",
-                        "description": "Text to append to the page",
-                    },
-                },
-                "required": ["page", "content"],
-            },
         },
-    },
-    {
-        "type": "function",
-        "priority": "low",
-        "timeout": None,
-        "writes": True,
-        "function": {
-            "name": "vault_replace_lines",
-            "description": (
-                "Replace a range of lines (1-based, inclusive) in a vault page with "
-                "new content. Pass empty content to delete lines. Use vault_read "
-                "with start_line/end_line first to see line numbers. Pages outside "
-                "the agent folder require user confirmation per call."
-            ),
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "page": {
-                        "type": "string",
-                        "description": (
-                            "Page path relative to vault root or bare name (e.g. 'agent/pages/note', 'My Page')."
-                        ),
-                    },
-                    "start_line": {
-                        "type": "integer",
-                        "description": "First line to replace (1-based, inclusive)",
-                    },
-                    "end_line": {
-                        "type": "integer",
-                        "description": "Last line to replace (1-based, inclusive)",
-                    },
-                    "content": {
-                        "type": "string",
-                        "description": "Replacement text (empty string to delete lines)",
-                    },
-                },
-                "required": ["page", "start_line", "end_line"],
-            },
-        },
-    },
-    {
-        "type": "function",
-        "priority": "low",
-        "timeout": None,
-        "writes": True,
-        "function": {
-            "name": "vault_update_frontmatter",
-            "description": (
-                "Merge frontmatter fields (summary, importance, tags, keywords, "
-                "etc.) into an existing vault page. By default only fills fields "
-                "that are absent or empty — set overwrite=true to replace existing "
-                "values. Reindexes the page afterward. Does not touch the page body."
-            ),
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "page": {
-                        "type": "string",
-                        "description": (
-                            "Page path relative to vault root or bare name (e.g. 'agent/pages/note', 'My Page')."
-                        ),
-                    },
-                    "fields": {
-                        "type": "object",
-                        "description": (
-                            "Frontmatter fields to merge, e.g. "
-                            '{"summary": "...", "importance": 0.7, "tags": ["a", "b"]}.'
-                        ),
-                    },
-                    "overwrite": {
-                        "type": "boolean",
-                        "description": (
-                            "If true, replace existing field values. "
-                            "If false (default), only fill absent or empty fields."
-                        ),
-                    },
-                },
-                "required": ["page", "fields"],
-            },
-        },
-    },
+    ),
 ]
