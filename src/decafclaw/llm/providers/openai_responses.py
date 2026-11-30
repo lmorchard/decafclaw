@@ -1,28 +1,24 @@
 """Stateless OpenAI Responses adapter with ordered reasoning-item replay."""
 
 import asyncio
-import inspect
 import json
-import logging
 from copy import deepcopy
 from typing import Any
 
 import httpx
 import httpx_sse
 
+from ..retry import RetryableError, run_with_retries
+from ..stream_state import StreamState
 from ..types import (
     FINISH_REASON_CANCELLED,
     FINISH_REASON_ERROR,
     FINISH_REASON_LENGTH,
     FINISH_REASON_STOP,
     FINISH_REASON_TOOL_CALLS,
-    LLMRetryExhaustedError,
     StreamCallback,
 )
 from .openai import OpenAIProvider
-from .openai_compat import _MAX_RETRIES, _cancellable_sleep, _RetryableError
-
-log = logging.getLogger(__name__)
 
 
 def _visible_output(output: list[dict]) -> tuple[str | None, str | None, list[dict] | None]:
@@ -204,58 +200,57 @@ class OpenAIResponsesProvider(OpenAIProvider):
         return await state.finalize()
 
     async def _request(self, body: dict, timeout: int, streaming: bool, state: "_ResponsesState", cancel_event):
-        for attempt in range(_MAX_RETRIES + 1):
-            try:
-                async with httpx.AsyncClient() as client:
-                    if streaming:
-                        async with httpx_sse.aconnect_sse(
-                            client,
-                            "POST",
-                            self._responses_url(),
-                            json=body,
-                            headers=self._headers(),
-                            timeout=httpx.Timeout(timeout),
-                        ) as source:
-                            await self._check_response(source.response)
-                            async for event in source.aiter_sse():
-                                await state.process(json.loads(event.data))
-                                if state.terminal:
-                                    break
-                    else:
-                        response = await client.post(
-                            self._responses_url(), json=body, headers=self._headers(), timeout=timeout
-                        )
-                        await self._check_response(response)
-                        state.accept_response(response.json())
-                return
-            except _RetryableError as exc:
-                if attempt == _MAX_RETRIES:
-                    raise LLMRetryExhaustedError(
-                        f"LLM failed after {_MAX_RETRIES} retries (status {exc.status}): {exc.body[:200]}",
-                        status=exc.status,
-                        body=exc.body,
-                        retry_after=exc.retry_after,
-                    ) from exc
-                await _cancellable_sleep(min(int(exc.retry_after or 2**attempt), 30), cancel_event)
-            except Exception as exc:
-                if not state.has_output:
-                    raise
-                log.debug("Responses stream interrupted; partial output kept: %s", exc)
-                state.finish_reason = FINISH_REASON_ERROR
-                return
+        await run_with_retries(
+            lambda: self._one_attempt(body, timeout, streaming, state),
+            has_output=lambda s: s.has_output,
+            state=state,
+            cancel_event=cancel_event,
+            on_partial_error=_mark_interrupted,
+        )
+
+    async def _one_attempt(self, body: dict, timeout: int, streaming: bool, state: "_ResponsesState"):
+        """Execute one attempt (streaming or not), raising RetryableError on 429/5xx."""
+        async with httpx.AsyncClient() as client:
+            if streaming:
+                async with httpx_sse.aconnect_sse(
+                    client,
+                    "POST",
+                    self._responses_url(),
+                    json=body,
+                    headers=self._headers(),
+                    timeout=httpx.Timeout(timeout),
+                ) as source:
+                    await self._check_response(source.response)
+                    async for event in source.aiter_sse():
+                        chunk = json.loads(event.data)
+                        state.record_event(chunk)
+                        await state.process(chunk)
+                        if state.terminal:
+                            break
+            else:
+                response = await client.post(self._responses_url(), json=body, headers=self._headers(), timeout=timeout)
+                await self._check_response(response)
+                state.accept_response(response.json())
 
     @staticmethod
     async def _check_response(response: httpx.Response):
         if response.status_code >= 400:
             body = (await response.aread()).decode(errors="replace")[:500]
             if response.status_code == 429 or response.status_code >= 500:
-                raise _RetryableError(response.status_code, body, response.headers.get("retry-after"))
+                raise RetryableError(response.status_code, body, response.headers.get("retry-after"))
             raise RuntimeError(f"LLM API error ({response.status_code}): {body}")
 
 
-class _ResponsesState:
+class _ResponsesState(StreamState):
+    """Accumulates OpenAI Responses streaming state across SSE events.
+
+    Shared callback/diagnostic behavior comes from :class:`StreamState`
+    (#1316); this subclass adds the Responses item-normalization path.
+    """
+
     def __init__(self, provenance: dict, on_chunk: StreamCallback | None):
-        self.provenance, self.on_chunk = provenance, on_chunk
+        super().__init__(on_chunk)
+        self.provenance = provenance
         self.items: dict[int, dict] = {}
         self.item_indices: dict[str, int] = {}
         self.text: list[str] = []
@@ -275,15 +270,6 @@ class _ResponsesState:
             )
             for item in self.items.values()
         )
-
-    async def emit(self, kind: str, data: Any):
-        if self.on_chunk:
-            try:
-                result = self.on_chunk(kind, data)
-                if inspect.isawaitable(result):
-                    await result
-            except Exception as exc:
-                log.debug("Responses callback failed for %s: %s", kind, exc)
 
     def accept_response(self, response: dict):
         self.response = response
@@ -369,6 +355,7 @@ class _ResponsesState:
                     "tool_call_end", {"index": index, "name": item["name"], "arguments": item.get("arguments", "")}
                 )
         await self.emit("done", {"usage": usage})
+        self._log_empty_dump(content=content, thinking=reasoning, tool_calls=calls)
         result = {
             "role": "assistant",
             "content": content,
@@ -380,3 +367,8 @@ class _ResponsesState:
         if self.finish_reason in (FINISH_REASON_STOP, FINISH_REASON_TOOL_CALLS):
             result["provider_data"] = {"openai_responses": {**self.provenance, "output": deepcopy(output)}}
         return result
+
+
+def _mark_interrupted(state: "_ResponsesState") -> None:
+    """Mark a partially-received stream as errored so finalize reports it (#1315)."""
+    state.finish_reason = FINISH_REASON_ERROR

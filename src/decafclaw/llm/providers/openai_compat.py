@@ -11,6 +11,7 @@ from typing import Any
 
 import httpx
 
+from ..embed import post_embedding
 from ..history import without_provider_data
 from ..retry import MAX_RETRIES, RetryableError, cancellable_sleep, run_with_retries
 from ..stream_state import StreamState
@@ -26,8 +27,9 @@ from ..types import (
 
 log = logging.getLogger(__name__)
 
-# Backward-compat aliases: openai_responses.py still imports the private names
-# from this module; #1312 (3.2) moves them to ..retry directly.
+# Backward-compat aliases of the retry primitives. vertex and openai_responses
+# import from ..retry directly since #1313; these stay for outside callers until
+# #1312 (3.2) removes them.
 _MAX_RETRIES = MAX_RETRIES
 _RetryableError = RetryableError
 _cancellable_sleep = cancellable_sleep
@@ -498,36 +500,23 @@ class OpenAICompatProvider:
         url = self._embeddings_url()
         body = {"model": model, "input": text}
 
-        max_retries = 3
-        for attempt in range(max_retries + 1):
-            try:
-                async with httpx.AsyncClient() as client:
-                    resp = await client.post(
-                        url,
-                        json=body,
-                        headers=self._headers(),
-                        timeout=timeout,
-                    )
-                if resp.status_code == 429 and attempt < max_retries:
-                    delay = 2**attempt
-                    log.warning(
-                        "Embedding API rate limited, retrying in %ds (attempt %d/%d)",
-                        delay,
-                        attempt + 1,
-                        max_retries,
-                    )
-                    await asyncio.sleep(delay)
-                    continue
-                resp.raise_for_status()
-                data = resp.json()
-                return data["data"][0]["embedding"]
-            except httpx.HTTPStatusError as e:
-                log.error("Embedding API call failed: %s", e)
-                return None
-            except Exception as e:
-                log.error("Embedding API call failed: %s", e)
-                return None
-        return None
+        return await post_embedding(
+            url=url,
+            body=body,
+            headers=self._headers,
+            extract=_extract_openai_embedding,
+            timeout=timeout,
+            log_label="OpenAI-compatible embedding",
+        )
+
+
+def _extract_openai_embedding(data: dict) -> list[float]:
+    """Pull the vector out of an OpenAI-compatible embeddings response.
+
+    Raises (KeyError/IndexError) when the shape is unexpected; the shared
+    transport treats that as a failure and returns ``None``.
+    """
+    return data["data"][0]["embedding"]
 
 
 # ---------------------------------------------------------------------------

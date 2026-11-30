@@ -3,8 +3,8 @@
 The base owns the pieces every provider needs regardless of wire format:
 the on_chunk callback with error swallowing, bounded raw-event recording
 for diagnostics, and the empty-response event dump. Provider-specific
-accumulation stays in each provider's subclass (openai_compat adopts it
-here; vertex/responses follow in #1316 3.4b/3.4c).
+accumulation stays in each provider's subclass (openai_compat and
+openai_responses adopt it here; vertex follows in #1316 3.4b).
 """
 
 import logging
@@ -113,3 +113,10 @@ def test_openai_compat_state_adopts_shared_base():
     from decafclaw.llm.providers.openai_compat import _StreamState
 
     assert issubclass(_StreamState, StreamState)
+
+
+def test_openai_responses_state_adopts_shared_base():
+    """openai_responses's state class subclasses the shared base (#1316 3.4c)."""
+    from decafclaw.llm.providers.openai_responses import _ResponsesState
+
+    assert issubclass(_ResponsesState, StreamState)

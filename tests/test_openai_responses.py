@@ -4,6 +4,7 @@ import asyncio
 import copy
 import dataclasses
 import json
+import logging
 from unittest.mock import AsyncMock, patch
 
 import httpx
@@ -12,7 +13,8 @@ import pytest
 from decafclaw.config_types import ModelConfig, ProviderConfig
 from decafclaw.llm import call_llm, call_llm_streaming, init_providers
 from decafclaw.llm.history import assistant_message
-from decafclaw.llm.providers.openai_responses import OpenAIResponsesProvider
+from decafclaw.llm.providers.openai_responses import OpenAIResponsesProvider, _ResponsesState
+from decafclaw.llm.stream_state import MAX_DIAGNOSTIC_EVENTS
 from decafclaw.llm.types import LLMRetryExhaustedError
 
 # Bypass the completion guard only because every transport is mocked below.
@@ -208,6 +210,35 @@ async def test_streaming_parallel_callbacks_and_authoritative_items():
     assert result["provider_data"]["openai_responses"]["output"] == payload["output"]
 
 
+async def test_streaming_records_raw_events_in_bounded_ring():
+    """The consume loop feeds every SSE event into the base's diagnostic ring (#1316 3.4c)."""
+    provider = OpenAIResponsesProvider()
+    state = _ResponsesState(provider._provenance(MODEL), None)
+    events = [{"type": "response.output_text.delta", "delta": f"t{i}"} for i in range(MAX_DIAGNOSTIC_EVENTS + 10)]
+    events.append({"type": "response.completed", "response": response()})
+    with patch("httpx_sse.aconnect_sse", return_value=EventSource(events)):
+        await provider._one_attempt({"model": MODEL}, 300, True, state)
+    # Every event was recorded in order; the ring keeps only the newest 50.
+    assert len(state._all_events) == MAX_DIAGNOSTIC_EVENTS
+    assert state._all_events[0] == {"type": "response.output_text.delta", "delta": "t11"}
+    assert state._all_events[-1]["type"] == "response.completed"
+
+
+async def test_empty_stream_logs_event_dump_on_finalize(caplog):
+    """A stream with no visible output dumps its SSE events when it finalizes (#1316 3.4c)."""
+    events = [
+        {"type": "response.output_item.added", "output_index": 0, "item": REASONING},
+        {"type": "response.completed", "response": response([REASONING])},
+    ]
+    with (
+        patch("httpx_sse.aconnect_sse", return_value=EventSource(events)),
+        caplog.at_level(logging.WARNING),
+    ):
+        result = await OpenAIResponsesProvider().complete(MODEL, [], streaming=True)
+    assert result["content"] is None
+    assert "returned empty" in caplog.text
+
+
 @pytest.mark.parametrize("terminal,reason", [(None, "error"), ("failed", "error"), ("incomplete", "length")])
 async def test_complete_looking_calls_require_successful_terminal(terminal, reason):
     events = call_events()
@@ -322,7 +353,7 @@ async def test_retryable_errors_before_output(status):
     client.post.side_effect = [mock_http({"error": "retry"}, status).post.return_value, client.post.return_value]
     with (
         patch("httpx.AsyncClient", return_value=client),
-        patch("decafclaw.llm.providers.openai_responses._cancellable_sleep", new_callable=AsyncMock) as wait,
+        patch("decafclaw.llm.retry.cancellable_sleep", new_callable=AsyncMock) as wait,
     ):
         result = await OpenAIResponsesProvider().complete(MODEL, [])
     assert result["content"] == "Sunny."
@@ -335,7 +366,7 @@ async def test_retry_exhaustion_is_bounded():
     client.post.return_value.headers["retry-after"] = "7"
     with (
         patch("httpx.AsyncClient", return_value=client),
-        patch("decafclaw.llm.providers.openai_responses._cancellable_sleep", new_callable=AsyncMock),
+        patch("decafclaw.llm.retry.cancellable_sleep", new_callable=AsyncMock),
         pytest.raises(LLMRetryExhaustedError, match="after 3 retries") as excinfo,
     ):
         await OpenAIResponsesProvider().complete(MODEL, [])
