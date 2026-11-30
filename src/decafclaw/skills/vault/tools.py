@@ -50,6 +50,7 @@ from decafclaw.skills.vault._search import (
     _substring_search,
     _tag_filter_search,
 )
+from decafclaw.skills.vault._sections import HEADING_RE
 from decafclaw.tags import (
     collect_all_tags,
     extract_tags,  # noqa: F401 — re-exported for tests; _search.py resolves it via the tools namespace
@@ -163,14 +164,60 @@ def _source_type_for_path(config, path: Path) -> VaultSourceType:
 # ---------------------------------------------------------------------------
 
 
+_FENCE_RE = re.compile(r"^\s{0,3}(`{3,}|~{3,})")
+
+
+def _headings_with_lines(content: str) -> list[dict]:
+    """ATX headings outside frontmatter and fenced code, with 1-based physical line numbers.
+
+    Line numbers match the ones ``vault_read`` prints in its numbered slices,
+    so a caller can feed one straight into ``start_line``.
+    """
+    from decafclaw.frontmatter import split_frontmatter
+
+    raw, _body = split_frontmatter(content)
+    # Frontmatter occupies its `---` delimiters plus the raw block lines.
+    first_body_line = 0 if raw is None else raw.count("\n") + 2
+    headings: list[dict] = []
+    fence: str | None = None
+    for offset, line in enumerate(split_physical_lines(content)[first_body_line:]):
+        fence_match = _FENCE_RE.match(line)
+        if fence_match:
+            marker = fence_match.group(1)
+            if fence is None:
+                fence = marker[0]
+            elif marker[0] == fence:
+                fence = None
+            continue
+        if fence is not None:
+            continue
+        heading = HEADING_RE.match(line)
+        if heading:
+            headings.append(
+                {
+                    "line": first_body_line + offset + 1,
+                    "level": len(heading.group(1)),
+                    "text": heading.group(2),
+                }
+            )
+    return headings
+
+
 async def tool_vault_read(
     ctx: "Context",
     page: str,
     start_line: int | None = None,
     end_line: int | None = None,
+    metadata_only: bool = False,
+    headings_only: bool = False,
 ) -> str | ToolResult:
     """Read a vault page by name or path, optionally a 1-based line range."""
-    log.info(f"[tool:vault_read] page={page} start_line={start_line} end_line={end_line}")
+    log.info(
+        f"[tool:vault_read] page={page} start_line={start_line} end_line={end_line} "
+        f"metadata_only={metadata_only} headings_only={headings_only}"
+    )
+    if metadata_only and headings_only:
+        return ToolResult(text="[error: metadata_only and headings_only are mutually exclusive]")
     path = resolve_page(ctx.config, page)
     if path is None:
         suggestions = suggest_pages(ctx.config, page)
@@ -179,29 +226,55 @@ async def tool_vault_read(
         return ToolResult(text=f"[error: vault page '{page}' not found]")
     content = path.read_text(encoding="utf-8")
     # Structured metadata for programmatic callers (code_execution sandbox).
-    # Body intentionally NOT echoed here — it's already in `text` and would
-    # double the tool-result token cost. Frontmatter is small and useful for
-    # filtering / sorting in scripts.
-    from decafclaw.frontmatter import parse_frontmatter, to_json_safe
+    # The body is never echoed in `data`, and neither is parsed frontmatter:
+    # the raw YAML is already in `text`, so repeating tags/keywords/sources as
+    # JSON doubled the cost of every read (#2115). Scripts that need parsed
+    # fields should call with `metadata_only=True` instead.
+    from decafclaw.frontmatter import parse_frontmatter, split_frontmatter, to_json_safe
 
-    frontmatter, body = parse_frontmatter(content)
+    _raw, body = split_frontmatter(content)
+    lines = split_physical_lines(content)
+    total = len(lines)
     base_data = {
         "path": page,
+        "has_frontmatter": _raw is not None,
+        "body_size": len(body),
+        # Counted over the whole file so it agrees with the `Lines x-y of N`
+        # slice header and numbered lines (#2115).
+        "body_lines": total,
+        "total_lines": total,
+        "version": content_version(content),
+    }
+
+    if metadata_only:
         # ToolResult.data is json.dumps'd into a fenced block, and a
         # `date:` line parses to a datetime.date. Without this the whole
         # data block was dropped with a warning (fail-open in
         # tool_execution), silently costing the agent its structured view.
-        "frontmatter": to_json_safe(frontmatter),
-        "body_size": len(body),
-        "body_lines": body.count("\n") + (0 if body.endswith("\n") or not body else 1),
-        "version": content_version(content),
-    }
+        frontmatter, _body = parse_frontmatter(content)
+        data = to_json_safe(frontmatter)
+        return ToolResult(
+            text=f"Frontmatter for {page} ({total} lines):\n\n"
+            + (f"```yaml\n{_raw}\n```" if _raw is not None else "(no frontmatter)"),
+            display_short_text=page,
+            data={**base_data, "frontmatter": data},
+        )
+
+    if headings_only:
+        headings = _headings_with_lines(content)
+        if not headings:
+            return ToolResult(text=f"[error: no headings found in vault page '{page}']")
+        width = len(str(total))
+        listing = "\n".join(f"{str(h['line']).rjust(width)}| {'#' * h['level']} {h['text']}" for h in headings)
+        return ToolResult(
+            text=f"Headings in {page} ({len(headings)}, of {total} lines):\n{listing}",
+            display_short_text=page,
+            data={**base_data, "headings": headings},
+        )
 
     if start_line is None and end_line is None:
         return ToolResult(text=content, display_short_text=page, data=base_data)
 
-    lines = split_physical_lines(content)
-    total = len(lines)
     start = max(1, start_line or 1)
     end = min(total, end_line or total)
     selected = lines[start - 1 : end]
@@ -1486,7 +1559,10 @@ TOOL_DEFINITIONS = [
             "vault knowledge pages — NOT for workspace files, blog posts, "
             "code, or project files (use workspace_read for those). Returns "
             "the full page content, or a 1-based inclusive line range with "
-            "start_line/end_line. Each read returns a content version token; "
+            "start_line/end_line. Use metadata_only=true to inspect just the "
+            "page's parsed frontmatter, or headings_only=true to list its "
+            "headings with line numbers, without paying for the body. Each "
+            "read returns a content version token; "
             "pass it as expected_version to vault_edit to reject edits "
             "against a stale read."
         ),
@@ -1494,6 +1570,14 @@ TOOL_DEFINITIONS = [
             "page": ("Page name or path (e.g. 'Les Orchard', 'agent/pages/DecafClaw')"),
             "start_line": "First line to read (1-based, inclusive). Omit to start from the beginning.",
             "end_line": "Last line to read (1-based, inclusive). Omit to read to the end of the page.",
+            "metadata_only": (
+                "Return only the page's parsed frontmatter (as structured data) and skip the body. "
+                "Use before scanning or sorting many pages by tags/summary."
+            ),
+            "headings_only": (
+                "Return only the page's headings with their line numbers (frontmatter and fenced code "
+                "excluded), then read a range with start_line/end_line. Cannot combine with metadata_only."
+            ),
         },
     ),
     build_tool_definition(
