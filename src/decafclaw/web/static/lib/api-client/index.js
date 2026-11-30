@@ -1198,6 +1198,32 @@ var DefaultService = class {
     });
   }
   /**
+   * Workspace Search
+   * Search workspace file *paths* by case-insensitive substring.
+   *
+   * Query params:
+   * q — filename/path phrase; blank returns no results
+   * limit — maximum results, clamped to ``_WORKSPACE_SEARCH_MAX_RESULTS``
+   *
+   * This intentionally does not search file contents: the workspace index
+   * stores filenames only (#2021). ``complete`` is false when more paths
+   * matched than ``limit``.
+   * @param q
+   * @param limit
+   * @returns WorkspaceSearchResponse Successful Response
+   * @throws ApiError
+   */
+  static workspaceSearchApiWorkspaceSearchGet(q, limit) {
+    return request2(OpenAPI, {
+      method: "GET",
+      url: "/api/workspace/search",
+      query: {
+        "q": q,
+        "limit": limit
+      }
+    });
+  }
+  /**
    * Autocomplete
    * Return autocomplete suggestions for files, MCP resources, and vault pages.
    * @param q
@@ -1756,6 +1782,33 @@ var DefaultService = class {
     return request2(OpenAPI, {
       method: "GET",
       url: "/api/vault/tags"
+    });
+  }
+  /**
+   * Vault Search
+   * Search vault content through the existing hybrid dense+FTS backend.
+   *
+   * Query params:
+   * q — search phrase; blank returns no results (never the whole vault)
+   * limit — maximum results, clamped to ``_VAULT_SEARCH_MAX_RESULTS``
+   * source_type — optional backend source filter (page, user, journal)
+   *
+   * ``complete`` is false when the backend found more hits than ``limit``.
+   * @param q
+   * @param limit
+   * @param sourceType
+   * @returns VaultSearchResponse Successful Response
+   * @throws ApiError
+   */
+  static vaultSearchApiVaultSearchGet(q, limit, sourceType) {
+    return request2(OpenAPI, {
+      method: "GET",
+      url: "/api/vault/search",
+      query: {
+        "q": q,
+        "limit": limit,
+        "source_type": sourceType
+      }
     });
   }
   static vaultWriteApiVaultPagePut(page, requestBody, discardResponse = false) {

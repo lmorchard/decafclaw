@@ -84,6 +84,75 @@ def _reciprocal_rank_fusion(
     return sorted(merged.values(), key=lambda item: item["rrf_score"], reverse=True)
 
 
+async def search_vault_content(
+    config,
+    query: str,
+    *,
+    limit: int = 20,
+    source_type: str | None = None,
+) -> list[dict]:
+    """Rank vault content with the same dense + lexical RRF retrieval (#2021).
+
+    This is the query-only half of :func:`retrieve_memory_context`, exposed
+    for the web UI's vault search. The agent-context path adds threshold
+    filters, enrichment, and graph expansion; the search box wants plain
+    ranked content hits. A missing embedding model or provider failure falls
+    back to the lexical branch so the UI still finds exact terms.
+
+    A blank query returns no hits. ``limit`` is clamped to at least one;
+    callers that need to know whether more results exist can request
+    ``limit + 1`` and compare lengths.
+    """
+    if not query or not query.strip():
+        return []
+    try:
+        limit = max(1, int(limit))
+    except (TypeError, ValueError):
+        limit = 1
+
+    mc = config.vault_retrieval
+    branch_k = max(limit, mc.hybrid_candidates) if mc.hybrid_enabled else limit
+
+    vector_results: list[dict] = []
+    if config.embedding.model:
+        try:
+            query_embedding = await embed_text(config, query)
+            if query_embedding:
+                vector_results = search_similar_sync(
+                    config,
+                    query_embedding,
+                    top_k=branch_k,
+                    source_type=source_type,
+                )
+                # Same relevance floor as the agent-context path: a dense hit
+                # below the threshold is noise, and without it a weak/zero
+                # query vector would surface the entire index.
+                vector_results = [r for r in vector_results if r.get("similarity", 0.0) >= mc.similarity_threshold]
+        except Exception:
+            log.warning("Vault search dense branch failed; using lexical results", exc_info=True)
+
+    lexical_results: list[dict] = []
+    try:
+        lexical_results = search_fts_sync(config, query, top_k=branch_k, source_type=source_type)
+    except Exception:
+        log.warning("Vault search lexical branch failed; using dense results", exc_info=True)
+
+    if mc.hybrid_enabled and vector_results and lexical_results:
+        results = _reciprocal_rank_fusion(
+            vector_results,
+            lexical_results,
+            k=mc.rrf_k,
+            vector_weight=mc.vector_weight,
+            fts_weight=mc.fts_weight,
+        )
+    else:
+        results = vector_results or lexical_results
+
+    # Legacy conversation embeddings add noise and are not vault content.
+    results = [r for r in results if r.get("source_type") != "conversation"]
+    return results[:limit]
+
+
 async def retrieve_memory_context(config, user_message: str) -> list[dict]:
     """Retrieve relevant memory/wiki/conversation entries for a user message.
 

@@ -17,6 +17,10 @@ export class VaultSidebar extends LitElement {
     _vaultView: { type: String, state: true },
     _recentPages: { type: Array, state: true },
     _bookmarks: { type: Object, state: true },
+    _searchQuery: { type: String, state: true },
+    _searchResults: { type: Array, state: true },
+    _searchPending: { type: Boolean, state: true },
+    _searchError: { type: String, state: true },
   };
 
   createRenderRoot() { return this; }
@@ -37,12 +41,26 @@ export class VaultSidebar extends LitElement {
     this._recentPages = [];
     /** @type {import('../lib/api-client/index.js').BookmarksResponse} */
     this._bookmarks = { files: [], vault: [] };
+    /** @type {string} current vault-search query (#2021) */
+    this._searchQuery = '';
+    /** @type {import('../lib/api-client/index.js').VaultSearchResult[]} */
+    this._searchResults = [];
+    this._searchPending = false;
+    this._searchError = '';
+    /** @type {ReturnType<typeof setTimeout>|null} */
+    this._searchTimer = null;
+    /** @type {number} newest search request; stale responses are dropped */
+    this._searchSeq = 0;
   }
 
   connectedCallback() {
     super.connectedCallback();
     this._onVaultChanged = () => {
-      if (this._vaultView === 'recent') this.#fetchRecentPages();
+      // A search result can be the page that just changed or disappeared;
+      // rerun the active query instead of leaving stale rows on screen.
+      if (this._searchQuery.trim()) {
+        void this.#runSearch(this._searchQuery);
+      } else if (this._vaultView === 'recent') this.#fetchRecentPages();
       else this.#fetchWikiPages();
     };
     window.addEventListener('vault-changed', this._onVaultChanged);
@@ -55,6 +73,10 @@ export class VaultSidebar extends LitElement {
     super.disconnectedCallback();
     window.removeEventListener('vault-changed', this._onVaultChanged);
     if (this._unsubBookmarks) this._unsubBookmarks();
+    if (this._searchTimer) {
+      clearTimeout(this._searchTimer);
+      this._searchTimer = null;
+    }
   }
 
   /** @param {Map} changedProps */
@@ -357,23 +379,181 @@ export class VaultSidebar extends LitElement {
     `;
   }
 
+  // ── Search (#2021) ────────────────────────────────────────────────────
+
+  /** Search input above the browse/recent content, mirroring chat search. */
+  #renderSearchBox() {
+    const hasQuery = Boolean(this._searchQuery.trim());
+    return html`
+      <div class="conv-search">
+        <input
+          class="conv-search-input vault-search-input"
+          type="search"
+          placeholder="Search vault contents…"
+          aria-label="Search vault contents"
+          .value=${this._searchQuery}
+          aria-busy=${this._searchPending ? 'true' : 'false'}
+          @input=${this.#handleSearchInput}
+          @keydown=${this.#handleSearchKeydown}
+        />
+        ${hasQuery ? html`
+          <button
+            type="button"
+            class="conv-search-clear dc-icon-btn"
+            title="Clear search"
+            aria-label="Clear search"
+            @click=${() => { this.#clearSearch(); this.#focusSearchInput(); }}
+          >×</button>
+        ` : nothing}
+      </div>
+    `;
+  }
+
+  /** @param {InputEvent} e */
+  #handleSearchInput(e) {
+    const query = /** @type {HTMLInputElement} */ (e.target).value;
+    this._searchQuery = query;
+    // Invalidate any in-flight request for an older query.
+    this._searchSeq++;
+    if (this._searchTimer) {
+      clearTimeout(this._searchTimer);
+      this._searchTimer = null;
+    }
+    if (!query.trim()) {
+      this._searchSeq++;
+      this._searchResults = [];
+      this._searchPending = false;
+      this._searchError = '';
+      return;
+    }
+    this._searchPending = true;
+    this._searchTimer = setTimeout(() => {
+      this._searchTimer = null;
+      void this.#runSearch(query);
+    }, 200);
+  }
+
+  /** @param {KeyboardEvent} e */
+  #handleSearchKeydown(e) {
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      this.#clearSearch();
+      this.#focusSearchInput();
+      return;
+    }
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      if (this._searchTimer) {
+        clearTimeout(this._searchTimer);
+        this._searchTimer = null;
+      }
+      void this.#runSearch(this._searchQuery);
+    }
+  }
+
+  /** @param {string} query */
+  async #runSearch(query) {
+    if (!query.trim()) return;
+    const seq = ++this._searchSeq;
+    this._searchPending = true;
+    this._searchError = '';
+    try {
+      const data = await DefaultService.vaultSearchApiVaultSearchGet(query, 20);
+      if (seq !== this._searchSeq) return;
+      this._searchResults = data.results || [];
+    } catch (err) {
+      if (seq !== this._searchSeq) return;
+      this._searchResults = [];
+      this._searchError = 'Search failed';
+      console.error('Vault search failed:', err instanceof ApiError ? err.body?.error : err);
+    } finally {
+      if (seq === this._searchSeq) this._searchPending = false;
+    }
+  }
+
+  #clearSearch() {
+    if (this._searchTimer) {
+      clearTimeout(this._searchTimer);
+      this._searchTimer = null;
+    }
+    this._searchSeq++;
+    this._searchQuery = '';
+    this._searchResults = [];
+    this._searchPending = false;
+    this._searchError = '';
+  }
+
+  #focusSearchInput() {
+    /** @type {HTMLInputElement|null} */ (this.querySelector('.vault-search-input'))?.focus();
+  }
+
+  /** @param {import('../lib/api-client/index.js').VaultSearchResult} result */
+  #selectSearchResult(result) {
+    const pagePath = result.path || result.title;
+    this._openWikiPage = pagePath;
+    this.#handleWikiSelect(pagePath);
+    this.#clearSearch();
+  }
+
+  #renderSearchResults() {
+    if (this._searchError) {
+      return html`<p class="conv-search-status" role="alert">${this._searchError}</p>`;
+    }
+    if (this._searchPending && this._searchResults.length === 0) {
+      return html`<p class="conv-search-status">Searching…</p>`;
+    }
+    if (this._searchResults.length === 0) {
+      return html`<p class="conv-search-status">No matching vault pages</p>`;
+    }
+    return html`
+      <div class="conv-search-results" role="list" aria-label="Vault search results">
+        ${this._searchResults.map((r) => html`
+          <div
+            class="conv-item wiki-item conv-search-result"
+            role="listitem"
+            tabindex="0"
+            aria-label=${`Open page ${r.title}`}
+            @click=${(/** @type {MouseEvent} */ e) => {
+              if (e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey) return;
+              this.#selectSearchResult(r);
+            }}
+            @keydown=${activateOnEnterOrSpace(() => this.#selectSearchResult(r))}
+            title=${r.path}
+          >
+            <div class="conv-search-body">
+              <div class="conv-search-heading">
+                <span class="conv-title">${r.title}</span>
+              </div>
+              ${r.snippet ? html`<span class="conv-search-snippet">${r.snippet}</span>` : nothing}
+              <span class="conv-search-meta">${r.path}${r.source_type ? ` · ${r.source_type}` : ''}</span>
+            </div>
+          </div>
+        `)}
+      </div>
+    `;
+  }
+
   render() {
     // Don't gate the whole list on _wikiLoading — replacing the list with a
     // placeholder during refetch destroys the user's scroll position. Render
     // the list as-is; only the empty-state line swaps to "Loading..." so a
     // first-load gives feedback. Refetches with existing data update in place.
+    const searchActive = Boolean(this._searchQuery.trim());
     return html`
       <div class="conv-list">
-        ${this.#renderBookmarks()}
-        <div class="vault-view-toggle">
-          <button class="${this._vaultView === 'browse' ? 'active' : ''}"
-            @click=${() => this.#switchVaultView('browse')}>Browse</button>
-          <button class="${this._vaultView === 'recent' ? 'active' : ''}"
-            @click=${() => this.#switchVaultView('recent')}>Recent</button>
-        </div>
-        ${this._vaultView === 'browse' ? this.#renderVaultBrowse() : this.#renderVaultRecent()}
+        ${this.#renderSearchBox()}
+        ${searchActive ? this.#renderSearchResults() : html`
+          ${this.#renderBookmarks()}
+          <div class="vault-view-toggle">
+            <button class="${this._vaultView === 'browse' ? 'active' : ''}"
+              @click=${() => this.#switchVaultView('browse')}>Browse</button>
+            <button class="${this._vaultView === 'recent' ? 'active' : ''}"
+              @click=${() => this.#switchVaultView('recent')}>Recent</button>
+          </div>
+          ${this._vaultView === 'browse' ? this.#renderVaultBrowse() : this.#renderVaultRecent()}
+        `}
       </div>
-      ${this._vaultView === 'browse' ? html`
+      ${!searchActive && this._vaultView === 'browse' ? html`
         <div class="vault-action-btns">
           <button class="wiki-new-page-btn outline" @click=${() => this.#createWikiPage()}>+ Page</button>
           <button class="wiki-new-folder-btn outline" @click=${() => this.#createVaultFolder()}>+ Folder</button>

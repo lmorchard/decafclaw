@@ -224,6 +224,23 @@ on a result opens that conversation. Archived sessions are included by default
 so older threads stay findable; system and other users' sessions are never
 searched.
 
+**Vault search (#2021).** The Vault tab has the same search-box interaction.
+Typing debounces 200 ms, then queries `GET /api/vault/search`, which runs the
+existing hybrid dense + FTS vault retrieval and returns ranked page content
+hits. Results replace the browse/recent view until the query is cleared (the ×
+button or Escape), and each row shows the page title, a short excerpt around
+the match, and the page path. Clicking or pressing Enter opens the page.
+`source_type` can narrow the backend filter (`page`, `user`, `journal`); a blank
+query returns an empty result set rather than the whole vault.
+
+**Files search (#2021).** The Files tab search box matches **file names and
+paths only**, by case-insensitive substring over the workspace index. The
+workspace has no content index, so the placeholder says "Search file names…"
+and the empty state repeats that only paths are matched. This asymmetry with
+vault search is intentional and capability-driven: vault content is indexed,
+workspace files are not. Clicking a result opens the file; an empty query
+restores the browse/recent view.
+
 The create actions sit at the bottom of the sidebar list, below the scrollable
 conversation/page list: **+ Chat / + Folder** on the Chats tab (top level only)
 and **+ Page / + Folder** on the Vault tab's browse view (#1524).
@@ -918,6 +935,7 @@ Folder structure is per-user metadata stored in `data/{agent_id}/web/users/{user
 |--------|----------|-------------|
 | `GET` | `/api/vault?folder=` | List pages and subfolders |
 | `GET` | `/api/vault/recent` | Recently modified pages |
+| `GET` | `/api/vault/search?q=&limit=&source_type=` | Ranked vault content hits from the hybrid dense + FTS backend; blank `q` returns nothing |
 | `POST` | `/api/vault` | Create a new page |
 | `GET` | `/api/vault/{page}` | Read a page |
 | `PUT` | `/api/vault/{page}` | Write/rename a page |
@@ -935,6 +953,11 @@ block is preserved verbatim), `frontmatter` (dict patch), or `frontmatter_raw`
 response carries `modified` and the resulting `frontmatter` — `wiki-page` pushes
 that `modified` into `<wiki-editor>` so the body autosave doesn't 409.
 
+`GET /api/vault/search` returns `{results, complete}` where each result is
+`{title, path, source_type, snippet, score}`. `limit` is clamped to 50;
+`complete` is false when more hits exist than were returned. Stale index paths
+whose file no longer exists are omitted.
+
 ### Bookmarks
 
 | Method | Endpoint | Description |
@@ -951,6 +974,14 @@ never duplicates. Paths must be non-empty, relative, and free of `..`
 and empty segments (400 otherwise).
 
 See [Bookmarks](#bookmarks) for the UI.
+
+### Workspace
+
+| Method | Endpoint | Description |
+|--------|----------|-------------|
+| `GET` | `/api/workspace/search?q=&limit=` | Path-only filename search over the workspace index: `{results, complete}`. Blank `q` returns nothing; contents are not indexed |
+
+See [Files tab](files-tab.md) for the browse, editor, and search UI.
 
 ### Uploads
 

@@ -85,6 +85,19 @@ class VaultTagsResponse(BaseModel):
     tags: list[VaultTagEntry]
 
 
+class VaultSearchResult(BaseModel):
+    title: str
+    path: str
+    source_type: str
+    snippet: str = ""
+    score: float = 0.0
+
+
+class VaultSearchResponse(BaseModel):
+    results: list[VaultSearchResult]
+    complete: bool
+
+
 class VaultCreateRequest(BaseModel):
     name: str
     content: str | None = None
@@ -253,6 +266,50 @@ def _page_summary(path: Path) -> str:
     return str(summary) if summary else ""
 
 
+# -- Search --------------------------------------------------------------------
+
+# Same cap as chat search, so the vault box cannot ask the index for more than
+# the UI can usefully render.
+_VAULT_SEARCH_MAX_RESULTS = 50
+_SEARCH_SNIPPET_MAX = 200
+_SEARCH_WHITESPACE_RE = re.compile(r"\s+")
+
+
+def _clamp_search_limit(limit: str | int, default: int = 20) -> int:
+    """Parse and clamp a search limit query value."""
+    try:
+        value = int(limit)
+    except (TypeError, ValueError):
+        return default
+    return max(1, min(value, _VAULT_SEARCH_MAX_RESULTS))
+
+
+def _search_snippet(entry_text: str, query: str) -> str:
+    """Collapse whitespace and center a short snippet on the first match."""
+    text = _SEARCH_WHITESPACE_RE.sub(" ", entry_text or "").strip()
+    if len(text) <= _SEARCH_SNIPPET_MAX:
+        return text
+    lowered = text.lower()
+    match_at = lowered.find(query.lower().strip()) if query.strip() else -1
+    if match_at < 0:
+        for token in _SEARCH_WHITESPACE_RE.split(query.strip()):
+            if not token:
+                continue
+            match_at = lowered.find(token.lower())
+            if match_at >= 0:
+                break
+    if match_at < 0:
+        return text[:_SEARCH_SNIPPET_MAX].rstrip() + "…"
+    start = max(0, match_at - 80)
+    end = min(len(text), start + _SEARCH_SNIPPET_MAX)
+    snippet = text[start:end].strip()
+    if start > 0:
+        snippet = "…" + snippet
+    if end < len(text):
+        snippet += "…"
+    return snippet
+
+
 # -- Handlers ------------------------------------------------------------------
 
 
@@ -383,6 +440,65 @@ async def vault_tags(request: Request, username: str) -> JSONResponse:
     ordered = sorted(tag_map.items(), key=lambda kv: (-kv[1]["count"], kv[0]))
     tags = [{"tag": info["display"], "count": info["count"], "pages": info["pages"]} for _, info in ordered]
     return JSONResponse({"tags": tags})
+
+
+@_authenticated
+async def vault_search(request: Request, username: str) -> JSONResponse:
+    """Search vault content through the existing hybrid dense+FTS backend.
+
+    Query params:
+        q — search phrase; blank returns no results (never the whole vault)
+        limit — maximum results, clamped to ``_VAULT_SEARCH_MAX_RESULTS``
+        source_type — optional backend source filter (page, user, journal)
+
+    ``complete`` is false when the backend found more hits than ``limit``.
+    """
+    config = request.app.state.config
+    query = request.query_params.get("q", "").strip()
+    limit = _clamp_search_limit(request.query_params.get("limit", "20"))
+    source_type = request.query_params.get("source_type", "").strip() or None
+    if not query:
+        return JSONResponse({"results": [], "complete": True})
+
+    from ..memory_context import search_vault_content
+
+    # Fetch one extra to tell truncation from a complete result set.
+    hits = await search_vault_content(config, query, limit=limit + 1, source_type=source_type)
+    vault = _vault_root(config).resolve()
+
+    results: list[dict] = []
+    for hit in hits:
+        rel_path = str(hit.get("file_path") or "")
+        if not rel_path:
+            continue
+        try:
+            resolved = resolve_contained(vault, rel_path, label="vault")
+        except PathContainmentError:
+            continue
+        if not resolved.is_file():
+            continue
+        page_path = rel_path.removesuffix(".md")
+        score = hit.get("rrf_score_normalized")
+        if score is None:
+            score = hit.get("similarity", 0.0)
+        results.append(
+            {
+                "title": resolved.stem,
+                "path": page_path,
+                "source_type": str(hit.get("source_type", "")),
+                "snippet": _search_snippet(str(hit.get("entry_text") or ""), query),
+                "score": float(score or 0.0),
+            }
+        )
+        if len(results) > limit:
+            break
+
+    return JSONResponse(
+        {
+            "results": results[:limit],
+            "complete": len(results) <= limit,
+        }
+    )
 
 
 @_authenticated
@@ -850,6 +966,21 @@ vault_router.add_api_route(
 )
 vault_router.add_api_route("/api/vault/recent", vault_recent, methods=["GET"], response_model=VaultRecentResponse)
 vault_router.add_api_route("/api/vault/tags", vault_tags, methods=["GET"], response_model=VaultTagsResponse)
+vault_router.add_api_route(
+    "/api/vault/search",
+    vault_search,
+    methods=["GET"],
+    response_model=VaultSearchResponse,
+    # Schema-only query metadata keeps the handler's own parsing and empty-query
+    # behavior (a blank q must not list the whole vault).
+    openapi_extra={
+        "parameters": [
+            {"name": "q", "in": "query", "required": False, "schema": {"type": "string"}},
+            {"name": "limit", "in": "query", "required": False, "schema": {"type": "integer"}},
+            {"name": "source_type", "in": "query", "required": False, "schema": {"type": "string"}},
+        ]
+    },
+)
 vault_router.add_api_route(
     "/api/vault/{page:path}",
     vault_write,

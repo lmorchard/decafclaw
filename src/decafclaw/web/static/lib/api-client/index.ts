@@ -83,6 +83,8 @@ export type { VaultListingResponse } from './models/VaultListingResponse';
 export type { VaultPageListEntry } from './models/VaultPageListEntry';
 export type { VaultPageResponse } from './models/VaultPageResponse';
 export type { VaultRecentResponse } from './models/VaultRecentResponse';
+export type { VaultSearchResponse } from './models/VaultSearchResponse';
+export type { VaultSearchResult } from './models/VaultSearchResult';
 export type { VaultTagEntry } from './models/VaultTagEntry';
 export type { VaultTagsResponse } from './models/VaultTagsResponse';
 export type { VaultWriteResponse } from './models/VaultWriteResponse';
@@ -94,6 +96,7 @@ export { WorkspaceFileEntry } from './models/WorkspaceFileEntry';
 export type { WorkspaceFolderEntry } from './models/WorkspaceFolderEntry';
 export type { WorkspaceListingResponse } from './models/WorkspaceListingResponse';
 export type { WorkspaceRecentResponse } from './models/WorkspaceRecentResponse';
+export type { WorkspaceSearchResponse } from './models/WorkspaceSearchResponse';
 export type { WorkspaceTextResponse } from './models/WorkspaceTextResponse';
 export type { WorkspaceWriteResponse } from './models/WorkspaceWriteResponse';
 

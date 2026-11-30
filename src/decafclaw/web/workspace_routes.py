@@ -65,6 +65,19 @@ _WORKSPACE_RECENT_PRUNE_DIRS = frozenset(
 # caps: this bounds the Files tab's recent list, not suggestions.
 _WORKSPACE_RECENT_MAX_FILES = 50
 
+# Cap on path-search results. Matches the vault and chat search caps so every
+# sidebar box returns a bounded payload.
+_WORKSPACE_SEARCH_MAX_RESULTS = 50
+
+
+def _clamp_search_limit(limit: str | int, default: int = 20) -> int:
+    """Parse and clamp a search limit query value."""
+    try:
+        value = int(limit)
+    except (TypeError, ValueError):
+        return default
+    return max(1, min(value, _WORKSPACE_SEARCH_MAX_RESULTS))
+
 
 # -- Models --------------------------------------------------------------------
 
@@ -92,6 +105,11 @@ class WorkspaceListingResponse(BaseModel):
 
 class WorkspaceRecentResponse(BaseModel):
     files: list[WorkspaceFileEntry]
+
+
+class WorkspaceSearchResponse(BaseModel):
+    results: list[WorkspaceFileEntry]
+    complete: bool
 
 
 class WorkspaceTextResponse(BaseModel):
@@ -194,6 +212,19 @@ def _collect_recent_workspace_files(
             collected.append((stat_result.st_mtime, resolved, rel.as_posix()))
     collected.sort(key=lambda t: t[0], reverse=True)
     return collected[:_WORKSPACE_RECENT_MAX_FILES]
+
+
+def _match_workspace_paths(files: list[str], query: str) -> list[str]:
+    """Case-insensitive substring match over cached relative paths.
+
+    The workspace index holds names, not content, so this is deliberately the
+    same rule the ``@`` autocomplete route uses. Sorting makes the truncated
+    result set stable across identical scans.
+    """
+    needle = query.lower()
+    matches = [rel for rel in files if needle in rel.lower()]
+    matches.sort(key=lambda rel: (rel.lower(), rel))
+    return matches
 
 
 # -- Handlers ------------------------------------------------------------------
@@ -551,6 +582,43 @@ async def workspace_recent(request: Request, username: str) -> JSONResponse:
     return JSONResponse({"files": files})
 
 
+@_authenticated
+async def workspace_search(request: Request, username: str) -> JSONResponse:
+    """Search workspace file *paths* by case-insensitive substring.
+
+    Query params:
+        q — filename/path phrase; blank returns no results
+        limit — maximum results, clamped to ``_WORKSPACE_SEARCH_MAX_RESULTS``
+
+    This intentionally does not search file contents: the workspace index
+    stores filenames only (#2021). ``complete`` is false when more paths
+    matched than ``limit``.
+    """
+    config = request.app.state.config
+    query = request.query_params.get("q", "").strip()
+    limit = _clamp_search_limit(request.query_params.get("limit", "20"))
+    if not query:
+        return JSONResponse({"results": [], "complete": True})
+
+    from ..workspace_index import get_workspace_files
+
+    matches = _match_workspace_paths(await get_workspace_files(config), query)
+    complete = len(matches) <= limit
+    workspace = config.workspace_path.resolve()
+
+    results: list[dict] = []
+    for rel_path in matches[:limit]:
+        try:
+            resolved = resolve_contained(workspace, rel_path, label="workspace")
+            if not resolved.is_file():
+                continue
+            results.append(_workspace_file_entry(resolved, rel_path))
+        except (PathContainmentError, OSError) as exc:
+            log.debug("workspace_search: skipped %s: %s", rel_path, exc)
+
+    return JSONResponse({"results": results, "complete": complete})
+
+
 # -- Router --------------------------------------------------------------------
 
 workspace_router = APIRouter()
@@ -577,6 +645,20 @@ workspace_router.add_api_route(
 workspace_router.add_api_route("/api/workspace", workspace_create, methods=["POST"])
 workspace_router.add_api_route(
     "/api/workspace/recent", workspace_recent, methods=["GET"], response_model=WorkspaceRecentResponse
+)
+workspace_router.add_api_route(
+    "/api/workspace/search",
+    workspace_search,
+    methods=["GET"],
+    response_model=WorkspaceSearchResponse,
+    # The handler keeps manual parsing and empty-query behavior (blank returns
+    # nothing, not the whole workspace).
+    openapi_extra={
+        "parameters": [
+            {"name": "q", "in": "query", "required": False, "schema": {"type": "string"}},
+            {"name": "limit", "in": "query", "required": False, "schema": {"type": "integer"}},
+        ]
+    },
 )
 workspace_router.add_api_route(
     "/api/workspace-file/{path:path}",
