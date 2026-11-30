@@ -106,11 +106,29 @@ export class ConversationList extends LitElement {
     try {
       const data = await DefaultService.getHomeConversationApiConversationsHomeGet();
       if (data?.conv_id) {
-        this.store?.selectConversation(data.conv_id);
+        this.#selectConversation(data.conv_id);
       }
     } catch (e) {
       console.warn('Failed to fetch home conversation', e);
     }
+  }
+
+  /**
+   * Select a conversation through the shared store and announce it to the
+   * parent sidebar. The parent listens for `conversation-select` to dismiss
+   * the mobile drawer, which would otherwise cover the opened conversation
+   * (#2064).
+   * @param {string} convId
+   * @param {string} [title]
+   */
+  #selectConversation(convId, title = '') {
+    if (title) this.store?.selectConversation(convId, title);
+    else this.store?.selectConversation(convId);
+    this.dispatchEvent(new CustomEvent('conversation-select', {
+      detail: { convId },
+      bubbles: true,
+      composed: true,
+    }));
   }
 
   #handleNew() {
@@ -339,7 +357,7 @@ export class ConversationList extends LitElement {
 
   /** @param {string} convId @param {string} title */
   #selectSearchResult(convId, title) {
-    this.store?.selectConversation(convId, title);
+    this.#selectConversation(convId, title);
     this.#clearSearch();
   }
 
@@ -386,7 +404,7 @@ export class ConversationList extends LitElement {
 
   /** @param {string} convId */
   #handleSelect(convId) {
-    this.store?.selectConversation(convId);
+    this.#selectConversation(convId);
   }
 
   /**
