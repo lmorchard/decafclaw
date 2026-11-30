@@ -58,11 +58,14 @@ from decafclaw.tags import (
 )
 from decafclaw.text_patching import (
     AmbiguousMatch,
+    AnchoredSpan,
+    AnchorNotFound,
     InvalidLineRange,
     PatchError,
     TextNotFound,
     content_version,
     edit_not_found_hint,
+    patch_anchored_span,
     patch_exact_match,
     patch_line_range,
     split_physical_lines,
@@ -76,6 +79,13 @@ if TYPE_CHECKING:
     from decafclaw.context import Context
 
 log = logging.getLogger(__name__)
+
+# Largest single write payload the vault write tools accept, in characters.
+# Larger payloads are refused with this limit named, instead of failing
+# downstream after the model has already emitted the content into the
+# conversation (#2079). Pages grow by appending or editing, never by one
+# oversized blob.
+MAX_VAULT_WRITE_CHARS = 60_000
 
 
 def _format_vault_write_preview(config, path: Path, content: str, exists: bool) -> str:
@@ -215,7 +225,13 @@ async def tool_vault_read(
     )
 
 
-async def tool_vault_write(ctx: "Context", page: str, content: str) -> str | ToolResult:
+async def tool_vault_write(
+    ctx: "Context",
+    page: str,
+    content: str,
+    frontmatter: dict | None = None,
+    break_links: bool = False,
+) -> str | ToolResult:
     """Create or overwrite a vault page."""
     log.info(f"[tool:vault_write] page={page}")
     page = sanitize_vault_page_name(page)
@@ -224,6 +240,32 @@ async def tool_vault_write(ctx: "Context", page: str, content: str) -> str | Too
         return ToolResult(text=f"[error: invalid page name '{page}' — must be within vault directory]")
     if not content or not content.strip():
         return ToolResult(text=f"[error: refusing to write empty vault page '{page}']")
+    if len(content) > MAX_VAULT_WRITE_CHARS:
+        return _oversized_error(page, len(content))
+
+    if frontmatter:
+        content = _fold_frontmatter(content, frontmatter)
+
+    resolved_links: list[tuple[str, str]] = []
+    if not break_links:
+        # Resolve [[links]] before the write, so a guessed path is caught at
+        # authoring time instead of landing and needing a later repair (#2079).
+        # A close match is rewritten; anything unmatched without a close match
+        # refuses the write. A [[link]] to the page being written resolves on
+        # its own (the page will exist). The check is fail-open: if the page
+        # index cannot be built, the write proceeds as it did before.
+        try:
+            unresolved, edits, resolved_links = _link_fix_edits(
+                ctx.config, content, extra_page=_page_rel(ctx.config, path)
+            )
+        except Exception as exc:
+            log.debug("vault_write: pre-write link check failed for %r: %s", page, exc)
+        else:
+            if unresolved and not edits:
+                return _unresolved_links_error(page, unresolved)
+            if edits:
+                content = _rewrite_links(content, edits)
+                log.info("vault_write: resolved %d link(s) for %r", len(edits), page)
 
     outcome = _check_user_write_allowed(ctx, path)
     gate_result = await _run_gate_or_confirm(
@@ -249,7 +291,7 @@ async def tool_vault_write(ctx: "Context", page: str, content: str) -> str | Too
         except (OSError, UnicodeDecodeError) as exc:
             log.debug("vault_write: could not read previous %r: %s", page, exc)
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(content)
+    path.write_text(content, encoding="utf-8", newline="")
 
     # Update semantic search index with composite text (frontmatter-enriched)
     source_type = _source_type_for_path(ctx.config, path)
@@ -276,7 +318,13 @@ async def tool_vault_write(ctx: "Context", page: str, content: str) -> str | Too
         "path": page,
         "created": not existed,
         "bytes_written": len(content.encode("utf-8")),
+        "version": content_version(content),
     }
+    if resolved_links:
+        result_text += (
+            " Resolved links: " + ", ".join(f"[[{raw}]] -> [[{fixed}]]" for raw, fixed in resolved_links) + "."
+        )
+        result_data["resolved_links"] = [{"from": raw, "to": fixed} for raw, fixed in resolved_links]
     try:
         warnings = detect_write_regressions(None if not existed else previous, content)
     except Exception as exc:  # pragma: no cover — advisory only, never fail a write
@@ -285,27 +333,19 @@ async def tool_vault_write(ctx: "Context", page: str, content: str) -> str | Too
     if warnings:
         result_text = _append_warnings(result_text, warnings)
         result_data["advisories"] = warnings
-    # Deterministic broken-link check (no LLM, fail-open). The page is already
-    # on disk, so a [[link]] to itself resolves and is not reported. Uses the
-    # same helpers as vault_backlinks so the rules match exactly.
-    try:
-        from decafclaw.backlinks import _build_page_lookup, _resolve_link_target
-
-        vault = _vault_root(ctx.config).resolve()
-        pages = sorted(vault.rglob("*.md"))
-        full_lower_map, stem_lower_map = _build_page_lookup(pages, vault)
-        unresolved: list[str] = []
-        seen: set[str] = set()
-        for match in _WIKI_LINK_RE.finditer(content):
-            raw = match.group(1)
-            if _resolve_link_target(raw, full_lower_map, stem_lower_map) is None and raw not in seen:
-                seen.add(raw)
-                unresolved.append(raw)
-        if unresolved:
-            result_text += "\nUnresolved links: " + ", ".join(f"[[{raw}]]" for raw in unresolved)
-            result_data["unresolved_links"] = unresolved
-    except Exception as exc:
-        log.debug("vault_write: broken-link check failed for %r: %s", page, exc)
+    # Fresh page: report any links still unresolved after the rewrite pass.
+    # The page is on disk, so a [[link]] to itself resolves and is not
+    # reported. Broken links are now refused before the write unless
+    # break_links=true, so this only fills data for that opt-out path.
+    if break_links:
+        try:
+            unresolved = _unresolved_link_targets(ctx.config, content, extra_page=_page_rel(ctx.config, path))
+        except Exception as exc:
+            log.debug("vault_write: broken-link check failed for %r: %s", page, exc)
+        else:
+            if unresolved:
+                result_text += "\nUnresolved links (break_links=true): " + ", ".join(f"[[{raw}]]" for raw in unresolved)
+                result_data["unresolved_links"] = unresolved
     return ToolResult(text=result_text, data=result_data)
 
 
@@ -405,6 +445,146 @@ def _append_warnings(text: str, warnings: list[str]) -> str:
     if not warnings:
         return text
     return text + "\nAdvisory: " + "; ".join(warnings)
+
+
+def _oversized_error(page: str, size: int) -> ToolResult:
+    """Refuse a payload past ``MAX_VAULT_WRITE_CHARS`` without echoing it.
+
+    The message names the limit and the size so the caller can split the
+    write, and never repeats the payload into the conversation (#2079).
+    """
+    return ToolResult(
+        text=(
+            f"[error: content for '{page}' is {size:,} characters, over the "
+            f"{MAX_VAULT_WRITE_CHARS:,}-character vault write limit. The page was not "
+            "written. Split the content into smaller writes: vault_write the first "
+            "section, then vault_append or vault_edit the rest.]"
+        ),
+        data={"path": page, "size_chars": size, "limit_chars": MAX_VAULT_WRITE_CHARS},
+    )
+
+
+def _rewrite_links(text: str, edits: list[tuple[int, int, str]]) -> str:
+    """Apply validated ``[[link]]`` rewrites to ``text`` (end offsets intact)."""
+    for start, end, replacement in sorted(edits, reverse=True):
+        text = text[:start] + replacement + text[end:]
+    return text
+
+
+def _page_rel(config, path: Path) -> str:
+    """Vault-relative POSIX path for ``path``, or "" when it is outside the vault."""
+    try:
+        return path.resolve().relative_to(_vault_root(config).resolve()).as_posix()
+    except ValueError:
+        return ""
+
+
+def _unresolved_link_targets(config, text: str, extra_page: str = "") -> list[str]:
+    """Raw ``[[link]]`` targets in ``text`` that resolve to no vault page.
+
+    Deduplicated, in first-appearance order. ``extra_page`` (a vault-relative
+    path) resolves as if it already existed, so a link to the page being
+    written does not count as broken. Raises when the page lookup fails;
+    callers decide whether that is fatal (#2079).
+    """
+    from decafclaw.backlinks import _build_page_lookup, _resolve_link_target
+
+    vault = _vault_root(config).resolve()
+    pages = sorted(vault.rglob("*.md"))
+    if extra_page:
+        pages.append(vault / extra_page)
+    full_lower_map, stem_lower_map = _build_page_lookup(pages, vault)
+    unresolved: list[str] = []
+    for match in _WIKI_LINK_RE.finditer(text):
+        raw = match.group(1)
+        if _resolve_link_target(raw, full_lower_map, stem_lower_map) is None and raw not in unresolved:
+            unresolved.append(raw)
+    return unresolved
+
+
+def _link_fix_edits(
+    config,
+    text: str,
+    extra_page: str = "",
+) -> tuple[list[str], list[tuple[int, int, str]], list[tuple[str, str]]]:
+    """For each unresolved ``[[link]]``, a rewrite to the nearest real page.
+
+    Returns ``(unresolved_targets, edits, resolved_pairs)``. ``edits`` rewrite
+    the link (and its display alias and heading anchor, both preserved) to the
+    agent naming convention: a bare stem inside ``agent/``, a vault-relative
+    path otherwise. ``resolved_pairs`` pairs each original raw target with its
+    replacement for the result message. Links with no close page get no edit —
+    the caller reports them as genuinely unknown. Read-only.
+    """
+    from decafclaw.backlinks import _build_page_lookup, _resolve_link_target
+    from decafclaw.util import find_fuzzy_matches
+
+    vault = _vault_root(config).resolve()
+    pages = sorted(vault.rglob("*.md"))
+    if extra_page:
+        pages.append(vault / extra_page)
+    full_lower_map, stem_lower_map = _build_page_lookup(pages, vault)
+    unresolved: list[str] = []
+    edits: list[tuple[int, int, str]] = []
+    resolved_pairs: list[tuple[str, str]] = []
+    for match in _WIKI_LINK_RE.finditer(text):
+        raw = match.group(1)
+        if _resolve_link_target(raw, full_lower_map, stem_lower_map) is not None:
+            continue
+        if raw not in unresolved:
+            unresolved.append(raw)
+        target, _bar, suffix = raw.partition("|")
+        target, _hash, anchor = target.partition("#")
+        target = target.strip()
+        if target.endswith(".md"):
+            target = target[:-3]
+        suggestion = find_fuzzy_matches(target, full_lower_map.keys(), n=1)
+        if not suggestion:
+            continue
+        rel = full_lower_map[suggestion[0]]
+        link_path = rel[:-3] if rel.endswith(".md") else rel
+        if _is_in_agent_dir(config, vault / rel):
+            link_path = Path(link_path).name
+        replacement = link_path
+        if anchor:
+            replacement += "#" + anchor
+        if _bar:
+            replacement += "|" + suffix
+        edits.append((match.start(1), match.end(1), replacement))
+        resolved_pairs.append((raw, link_path))
+    return unresolved, edits, resolved_pairs
+
+
+def _fold_frontmatter(content: str, fields: dict) -> str:
+    """Merge ``fields`` into the page's frontmatter, creating the block.
+
+    ``fields`` win over any block already inline in ``content``; other keys
+    are kept. Mirrors ``vault_update_frontmatter``'s merge, so a page can be
+    created with metadata in one call (#2079).
+    """
+    from decafclaw.frontmatter import merge_frontmatter, parse_frontmatter, serialize_frontmatter
+
+    metadata, body = parse_frontmatter(content)
+    merged = merge_frontmatter(metadata, fields, overwrite=True)
+    return serialize_frontmatter(merged, body)
+
+
+def _unresolved_links_error(page: str, unresolved: list[str]) -> ToolResult:
+    """Refuse a write whose ``[[links]]`` resolve to no page and none are close.
+
+    Lists every unresolved link so the caller can create the missing pages,
+    link existing ones, or pass ``break_links=true`` deliberately (#2079).
+    """
+    return ToolResult(
+        text=(
+            f"[error: vault page '{page}' was not written: unresolved links "
+            + ", ".join(f"[[{raw}]]" for raw in unresolved)
+            + ". These match no existing page. Create the missing page first, "
+            "change the link to an existing page name (vault_search finds them), "
+            "or pass break_links=true to write the link anyway.]"
+        ),
+        data={"path": page, "unresolved_links": unresolved},
+    )
 
 
 def _diff_result(
@@ -538,6 +718,8 @@ async def tool_vault_append(ctx: "Context", page: str, content: str) -> ToolResu
 
     if not content or not content.strip():
         return ToolResult(text=f"[error: refusing to append empty content to vault page '{page}']")
+    if len(content) > MAX_VAULT_WRITE_CHARS:
+        return _oversized_error(page, len(content))
 
     if created:
         existing = ""
@@ -588,10 +770,44 @@ async def tool_vault_append(ctx: "Context", page: str, content: str) -> ToolResu
 
 
 async def tool_vault_replace_lines(
-    ctx: "Context", page: str, start_line: int, end_line: int, content: str = ""
+    ctx: "Context",
+    page: str,
+    start_line: int | None = None,
+    end_line: int | None = None,
+    content: str = "",
+    before: str | None = None,
+    after: str | None = None,
 ) -> ToolResult:
-    """Replace a 1-based inclusive line range in a vault page."""
-    log.info(f"[tool:vault_replace_lines] page={page} lines {start_line}-{end_line}")
+    """Replace the span between two literal anchors in a vault page.
+
+    The preferred form anchors the span with ``before``/``after`` (the lines
+    above and below). Numeric line numbers shift under the caller between a
+    read and a write, so a stale boundary clipped a neighbour silently
+    (#2079); anchors make an off-by-one impossible. The numeric range is
+    still accepted for callers that read and write in the same step.
+    """
+    anchored = bool(before) or bool(after)
+    log.info(
+        f"[tool:vault_replace_lines] page={page} "
+        + (f"anchors before={before!r} after={after!r}" if anchored else f"lines {start_line}-{end_line}")
+    )
+    if anchored:
+        if start_line is not None or end_line is not None:
+            return ToolResult(
+                text=(
+                    f"[error: use either anchors (before/after) or line numbers "
+                    f"(start_line/end_line) in vault page '{page}', not both]"
+                )
+            )
+    elif start_line is None or end_line is None:
+        return ToolResult(
+            text=(
+                f"[error: vault_replace_lines on '{page}' needs anchors (before/after) or both start_line and end_line]"
+            )
+        )
+    if len(content) > MAX_VAULT_WRITE_CHARS:
+        return _oversized_error(page, len(content))
+
     path = resolve_page(ctx.config, page)
     if path is None:
         return ToolResult(text=f"[error: vault page '{page}' not found]")
@@ -601,8 +817,34 @@ async def tool_vault_replace_lines(
     except (OSError, UnicodeDecodeError) as e:
         return ToolResult(text=f"[error: could not read vault page '{page}': {e}]")
 
+    span: AnchoredSpan | None = None
     try:
-        new_content, diff = patch_line_range(existing, start_line, end_line, content)
+        if anchored:
+            new_content, diff, span = patch_anchored_span(existing, before, after, content)
+        else:
+            # Validation above guaranteed both line numbers.
+            assert start_line is not None and end_line is not None
+            new_content, diff = patch_line_range(existing, start_line, end_line, content)
+    except AnchorNotFound as exc:
+        if exc.field == "before":
+            missing = before
+        elif exc.field == "after":
+            missing = after
+        else:  # page order: before was found, after was not below it
+            missing = after or before
+        hint = edit_not_found_hint(existing.replace("\r\n", "\n"), missing or "")
+        text = f"[error: {exc.field} anchor {missing!r} not found in vault page '{page}'. "
+        text += "Use exact text from a fresh vault_read as the anchor line."
+        if hint:
+            text += f" {hint}"
+        return ToolResult(text=text)
+    except TextNotFound:
+        return ToolResult(
+            text=(
+                f"[error: after anchor {after!r} was not found after before anchor {before!r} "
+                f"in vault page '{page}'. Anchors must appear in page order.]"
+            )
+        )
     except InvalidLineRange as exc:
         return ToolResult(text=f"[error: {exc}]")
 
@@ -619,12 +861,30 @@ async def tool_vault_replace_lines(
     path.write_text(new_content, encoding="utf-8", newline="")
     await _reindex_page(ctx, path)
     await publish_vault_changed(ctx.event_bus, ctx.config, kind=KIND_UPDATE, path=path)
-    if not content:
-        summary = f"Deleted lines {start_line}-{end_line} from vault page '{page}'"
+
+    data: dict = {}
+    echo = ""
+    if span is not None:
+        data = {"replaced_lines": len(split_physical_lines(span.text)), "lines": [span.line, span.end_line]}
+        location = f"lines {span.line}-{span.end_line}"
+        if content:
+            summary = f"Replaced span, {location}, in vault page '{page}'"
+            echo = span.description("Replaced")
+        else:
+            summary = f"Deleted span, {location}, from vault page '{page}'"
+            echo = span.description("Removed")
     else:
-        replacement_text = content if content.endswith("\n") else content + "\n"
-        replacement_count = len(split_physical_lines(replacement_text, keepends=True))
-        summary = f"Replaced lines {start_line}-{end_line} with {replacement_count} line(s) in vault page '{page}'"
+        # Numeric form: the branches above validated both line numbers.
+        assert start_line is not None and end_line is not None
+        if not content:
+            summary = f"Deleted lines {start_line}-{end_line} from vault page '{page}'"
+        else:
+            replacement_text = content if content.endswith("\n") else content + "\n"
+            replacement_count = len(split_physical_lines(replacement_text, keepends=True))
+            data = {"replaced_lines": end_line - start_line + 1}
+            summary = f"Replaced lines {start_line}-{end_line} with {replacement_count} line(s) in vault page '{page}'"
+    if echo:
+        diff = f"{echo}\n\n{diff}" if diff else echo
     return _diff_result(
         page,
         summary,
@@ -632,6 +892,7 @@ async def tool_vault_replace_lines(
         existing.replace("\r\n", "\n"),
         new_content.replace("\r\n", "\n"),
         version=content_version(new_content),
+        data=data,
         warnings=detect_write_regressions(existing, new_content),
     )
 
@@ -1508,10 +1769,17 @@ TOOL_DEFINITIONS = [
             "workspace_write for those. ALWAYS vault_read first if "
             "updating an existing page to preserve content you want to keep. "
             "Use [[Page Name]] syntax to link to other pages. Include a "
-            "## Sources section. Pages outside the agent folder (agent/pages/, "
-            "agent/journal/) require user confirmation per call. For batch "
-            "operations on user folders, request folder trust via "
-            "vault_grant_folder first."
+            "## Sources section. Pass `frontmatter` to create a page with "
+            "metadata (summary, tags, keywords) in the same call. Every "
+            "[[link]] must resolve to an existing page: the write is refused "
+            "when a link matches no page (with near-miss suggestions), and a "
+            "clearly misspelled link that has a close match is rewritten "
+            "automatically. Pass break_links=true to write unresolved links "
+            "deliberately. Content over 60,000 characters is refused; split "
+            "it into a first write plus appends. Pages outside the agent "
+            "folder (agent/pages/, agent/journal/) require user confirmation "
+            "per call. For batch operations on user folders, request folder "
+            "trust via vault_grant_folder first."
         ),
         param_descriptions={
             "page": (
@@ -1520,6 +1788,17 @@ TOOL_DEFINITIONS = [
                 "Default to agent/pages/ for new pages."
             ),
             "content": "Full markdown content of the page",
+            "frontmatter": (
+                "Optional frontmatter fields to set on the page in the same "
+                'call, e.g. {"summary": "...", "tags": ["a", "b"], '
+                '"keywords": ["x"]}. These override matching fields in the '
+                "content's own frontmatter block; a block is created if absent."
+            ),
+            "break_links": (
+                "Write even when a [[link]] resolves to no page. Default false "
+                "refuses the write so a guessed link path is caught at authoring "
+                "time."
+            ),
         },
     ),
     build_tool_definition(
@@ -1771,7 +2050,8 @@ TOOL_DEFINITIONS = [
             "Append text to the end of a vault page without reading it first. "
             "Creates the page when it does not exist and adds a newline "
             "separator when the page doesn't end with one. Use for journal-like "
-            "additions, running logs, or appending a section. Pages outside the "
+            "additions, running logs, or appending a section. Content over "
+            "60,000 characters is refused. Pages outside the "
             "agent folder (agent/pages/, agent/journal/) require user "
             "confirmation per call."
         ),
@@ -1782,20 +2062,36 @@ TOOL_DEFINITIONS = [
     ),
     build_tool_definition(
         tool_vault_replace_lines,
-        priority="low",
+        priority="normal",
         timeout=None,
         writes=True,
         description=(
-            "Replace a range of lines (1-based, inclusive) in a vault page with "
-            "new content. Pass empty content to delete lines. Use vault_read "
-            "with start_line/end_line first to see line numbers. Pages outside "
-            "the agent folder require user confirmation per call."
+            "Replace the span between two literal anchor lines in a vault page. "
+            "PREFER the anchor form: before is the exact line just above the "
+            "span and after the exact line just below it (omit either at the "
+            "start or end of the page). The span runs from the line after "
+            "before to the line before after, so neither anchor nor the "
+            "newline after it is touched — you cannot clip a neighbour. Pass "
+            "empty content to delete the span. The result echoes the replaced "
+            "lines with context. Use this instead of vault_edit when replacing "
+            "a whole block by its boundaries, or when appending at a marker "
+            "with before=<last line> and no after. Copy anchors from a fresh "
+            "vault_read. The numeric start_line/end_line form still works for "
+            "same-step reads but shifts if the page changed since the read. "
+            "Content over 60,000 characters is refused. Pages outside the "
+            "agent folder require user confirmation per call."
         ),
         param_descriptions={
             "page": ("Page path relative to vault root or bare name (e.g. 'agent/pages/note', 'My Page')."),
-            "start_line": "First line to replace (1-based, inclusive)",
-            "end_line": "Last line to replace (1-based, inclusive)",
-            "content": "Replacement text (empty string to delete lines)",
+            "before": ("Exact text of the anchor line above the span. Omit to start at the beginning of the page."),
+            "after": ("Exact text of the anchor line below the span. Omit to replace to the end of the page."),
+            "start_line": (
+                "Numeric form only: first line to replace (1-based, inclusive). Do not combine with before/after."
+            ),
+            "end_line": (
+                "Numeric form only: last line to replace (1-based, inclusive). Do not combine with before/after."
+            ),
+            "content": ("Replacement text (empty string to delete the span)"),
         },
     ),
     build_tool_definition(

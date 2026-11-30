@@ -4,11 +4,13 @@ import pytest
 
 from decafclaw.text_patching import (
     AmbiguousMatch,
+    AnchorNotFound,
     InvalidLineRange,
     PatchError,
     TextNotFound,
     content_version,
     edit_not_found_hint,
+    patch_anchored_span,
     patch_exact_match,
     patch_line_range,
     split_physical_lines,
@@ -70,6 +72,41 @@ class TestPatchLineRange:
     def test_inverted_range_raises(self):
         with pytest.raises(InvalidLineRange):
             patch_line_range("a\nb\n", 3, 1, "x")
+
+
+class TestPatchAnchoredSpan:
+    """Anchored spans locate a region by boundary text, not line numbers (#2079)."""
+
+    def test_span_runs_between_anchors_and_keeps_boundaries(self):
+        updated, _diff, span = patch_anchored_span("a\nB\nc\nd\n", "a", "d", "X\n")
+        assert updated == "a\nX\nd\n"
+        assert (span.line, span.end_line) == (2, 3)
+
+    def test_missing_after_anchor_names_the_field(self):
+        with pytest.raises(AnchorNotFound) as excinfo:
+            patch_anchored_span("a\nb\n", "a", "zzz", "x")
+        assert excinfo.value.field == "after"
+
+    def test_after_anchor_searched_only_below_before(self):
+        with pytest.raises(AnchorNotFound) as excinfo:
+            patch_anchored_span("## A\nb\n## B\nc\n", "## B", "## A", "x")
+        assert excinfo.value.field == "after"
+
+    def test_zero_width_insertion_has_empty_text(self):
+        updated, _diff, span = patch_anchored_span("a\nb\n", "b", None, "c\n")
+        assert updated == "a\nb\nc\n"
+        assert span.text == ""
+        assert "empty" in span.description("Replaced")
+
+    def test_crlf_file_keeps_crlf(self):
+        updated, _diff, _span = patch_anchored_span("a\r\nb\r\nc\r\n", "a", "c", "X\nY\n")
+        assert updated == "a\r\nX\r\nY\r\nc\r\n"
+
+    def test_description_numbers_span_and_context(self):
+        _updated, _diff, span = patch_anchored_span("h\n1\n2\n3\n4\ne\n", "h", "e", "x\n")
+        described = span.description("Replaced")
+        assert "lines 2-5 (4 lines)" in described
+        assert "1| h" in described and "2| 1" in described and "6| e" in described
 
 
 class TestContentVersion:
