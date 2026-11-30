@@ -171,6 +171,38 @@ describe('MessageStore', () => {
             expect(toolMsg.timeout_sec).toBe(180);
         });
 
+        it('keeps media descriptors when merging archived tool messages (#2127)', () => {
+            const media = [
+                {
+                    type: 'file',
+                    filename: 'report.csv',
+                    content_type: 'text/csv',
+                    path: 'uploads/report.csv',
+                    size: 2048,
+                },
+            ];
+            const store = new MessageStore(() => {});
+            store.handleMessage({
+                type: MESSAGE_TYPES.CONV_HISTORY,
+                conv_id: '1',
+                has_more: false,
+                messages: [
+                    { role: 'assistant', content: '', tool_calls: [{ id: 'tc1', function: { name: 'file_share' } }], timestamp: 't1' },
+                    {
+                        role: 'tool',
+                        tool_call_id: 'tc1',
+                        content: 'Shared report.csv',
+                        media,
+                        timestamp: 't2',
+                    },
+                ],
+            }, '1');
+
+            const toolMsg = store.currentMessages[0];
+            expect(toolMsg.role).toBe('tool');
+            expect(toolMsg.media).toEqual(media);
+        });
+
         it('handles CHUNK and clearStreamingText', () => {
             const store = new MessageStore(() => {});
             store.handleMessage({ type: MESSAGE_TYPES.CHUNK, conv_id: '1', text: 'part1 ' }, '1');

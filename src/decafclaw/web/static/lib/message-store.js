@@ -446,6 +446,8 @@ export class MessageStore {
           let resultDetails = null;
           /** @type {object[]|null} */
           let resultLinks = null;
+          /** @type {object[]|null} */
+          let resultMedia = null;
           /** @type {object|null} */
           let resultWidget = null;
           let resultSubmitted = false;
@@ -461,6 +463,7 @@ export class MessageStore {
               resultShortText = messages[j].display_short_text || '';
               resultDetails = messages[j].details || null;
               resultLinks = messages[j].links || null;
+              resultMedia = messages[j].media || null;
               resultWidget = messages[j].widget || null;
               resultSubmitted = !!messages[j].submitted;
               resultResponse = messages[j].response || null;
@@ -480,6 +483,7 @@ export class MessageStore {
             display_short_text: resultShortText,
             details: resultDetails,
             links: resultLinks,
+            media: resultMedia,
             widget: resultWidget,
             submitted: resultSubmitted,
             response: resultResponse,
