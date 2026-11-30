@@ -7,14 +7,6 @@ from typing import TYPE_CHECKING, Any
 from ..media import ToolResult, ToolStatus
 from ..reminders import check as check_reminders
 from ..reminders import reject_text
-from .admin_tools import ADMIN_TOOL_DEFINITIONS, ADMIN_TOOLS
-from .attachment_tools import ATTACHMENT_TOOL_DEFINITIONS, ATTACHMENT_TOOLS
-from .calendar_tools import CALENDAR_TOOL_DEFINITIONS, CALENDAR_TOOLS
-from .canvas_tools import CANVAS_TOOL_DEFINITIONS, CANVAS_TOOLS
-from .checklist_tools import CHECKLIST_TOOL_DEFINITIONS, CHECKLIST_TOOLS
-from .conversation_tools import CONVERSATION_TOOL_DEFINITIONS, CONVERSATION_TOOLS
-from .core import CORE_TOOL_DEFINITIONS, CORE_TOOLS
-from .delegate import DELEGATE_TOOL_DEFINITIONS, DELEGATE_TOOLS
 from .dispatch import (
     _format_suggestions,
     _progress_suffix,
@@ -23,27 +15,10 @@ from .dispatch import (
     _suggest_tool_names,
     _typeerror_result,
 )
-from .email_tools import EMAIL_TOOL_DEFINITIONS, EMAIL_TOOLS
-from .health import HEALTH_TOOL_DEFINITIONS, HEALTH_TOOLS
-from .heartbeat_tools import HEARTBEAT_TOOL_DEFINITIONS, HEARTBEAT_TOOLS
-from .http_tools import HTTP_TOOL_DEFINITIONS, HTTP_TOOLS
-from .llm_tools import LLM_TOOL_DEFINITIONS, LLM_TOOLS
-from .notes_tools import NOTES_TOOL_DEFINITIONS, NOTES_TOOLS
-from .notification_tools import (
-    NOTIFICATION_TOOL_DEFINITIONS,
-    NOTIFICATION_TOOLS,
-)
-from .prompt_tools import PROMPT_TOOL_DEFINITIONS, PROMPT_TOOLS
-from .schedule_tools import SCHEDULE_TOOL_DEFINITIONS, SCHEDULE_TOOLS
-from .session_tools import SESSION_TOOL_DEFINITIONS, SESSION_TOOLS
-from .shell_tools import SHELL_TOOL_DEFINITIONS, SHELL_TOOLS
-from .skill_tools import SKILL_TOOL_DEFINITIONS, SKILL_TOOLS
-from .ssh_tools import SSH_TOOL_DEFINITIONS, SSH_TOOLS
-from .sticky_tools import STICKY_TOOL_DEFINITIONS, STICKY_TOOLS
-from .subagent_tools import SUBAGENT_TOOL_DEFINITIONS, SUBAGENT_TOOLS
-from .tool_output_tools import TOOL_OUTPUT_TOOL_DEFINITIONS, TOOL_OUTPUT_TOOLS
-from .watch_tools import WATCH_TOOL_DEFINITIONS, WATCH_TOOLS
-from .workspace_tools import WORKSPACE_TOOL_DEFINITIONS, WORKSPACE_TOOLS
+from .search_tools import SEARCH_TOOLS
+from .skill_tools import SKILL_TOOL_DEFINITIONS, SKILL_TOOLS, _load_permissions
+from .tool_registry import add_fetched_tools
+from .tool_sources import compose_tool_sources
 
 if TYPE_CHECKING:
     from decafclaw.context import Context
@@ -59,34 +34,11 @@ log = logging.getLogger(__name__)
 # single source, so the two collections cannot silently diverge in coverage
 # or order. Entry order is the registry order: later modules override earlier
 # ones in TOOLS, and TOOL_DEFINITIONS concatenates entries in this order.
-_TOOL_SOURCES = (
-    (CORE_TOOLS, CORE_TOOL_DEFINITIONS),
-    (ADMIN_TOOLS, ADMIN_TOOL_DEFINITIONS),
-    (CHECKLIST_TOOLS, CHECKLIST_TOOL_DEFINITIONS),
-    (CONVERSATION_TOOLS, CONVERSATION_TOOL_DEFINITIONS),
-    (WORKSPACE_TOOLS, WORKSPACE_TOOL_DEFINITIONS),
-    (SHELL_TOOLS, SHELL_TOOL_DEFINITIONS),
-    (TOOL_OUTPUT_TOOLS, TOOL_OUTPUT_TOOL_DEFINITIONS),
-    (HTTP_TOOLS, HTTP_TOOL_DEFINITIONS),
-    (LLM_TOOLS, LLM_TOOL_DEFINITIONS),
-    (SKILL_TOOLS, SKILL_TOOL_DEFINITIONS),
-    (HEARTBEAT_TOOLS, HEARTBEAT_TOOL_DEFINITIONS),
-    (HEALTH_TOOLS, HEALTH_TOOL_DEFINITIONS),
-    (DELEGATE_TOOLS, DELEGATE_TOOL_DEFINITIONS),
-    (SUBAGENT_TOOLS, SUBAGENT_TOOL_DEFINITIONS),
-    (ATTACHMENT_TOOLS, ATTACHMENT_TOOL_DEFINITIONS),
-    (EMAIL_TOOLS, EMAIL_TOOL_DEFINITIONS),
-    (NOTIFICATION_TOOLS, NOTIFICATION_TOOL_DEFINITIONS),
-    (CANVAS_TOOLS, CANVAS_TOOL_DEFINITIONS),
-    (CALENDAR_TOOLS, CALENDAR_TOOL_DEFINITIONS),
-    (SSH_TOOLS, SSH_TOOL_DEFINITIONS),
-    (NOTES_TOOLS, NOTES_TOOL_DEFINITIONS),
-    (PROMPT_TOOLS, PROMPT_TOOL_DEFINITIONS),
-    (SCHEDULE_TOOLS, SCHEDULE_TOOL_DEFINITIONS),
-    (SESSION_TOOLS, SESSION_TOOL_DEFINITIONS),
-    (STICKY_TOOLS, STICKY_TOOL_DEFINITIONS),
-    (WATCH_TOOLS, WATCH_TOOL_DEFINITIONS),
-)
+#
+# The per-module sources live in `tool_sources.py`, which omits the skill
+# tools so `skill_tools` can read the built-in names without importing this
+# package (#1339). Compose the skill entry into its registry slot here.
+_TOOL_SOURCES = compose_tool_sources(SKILL_TOOLS, SKILL_TOOL_DEFINITIONS)
 
 # Registered for dispatch but intentionally without a schema definition: the
 # LLM never sees them in its tool list. #1003 consolidated delegate_tasks into
@@ -205,8 +157,6 @@ async def execute_tool(ctx: "Context", name: str, arguments: dict) -> ToolResult
         )
 
     # Check skill-provided tools first, then global registry, then search tools
-    from .search_tools import SEARCH_TOOLS
-
     extra_tools = ctx.tools.extra
     fn = extra_tools.get(name) or TOOLS.get(name) or SEARCH_TOOLS.get(name)
     if fn is None:
@@ -222,8 +172,6 @@ async def execute_tool(ctx: "Context", name: str, arguments: dict) -> ToolResult
         is_skill_tool = name in skill_tool_owners
         if name in deferred_names and not is_skill_tool:
             log.debug(f"Auto-fetching deferred tool: {name}")
-            from .tool_registry import add_fetched_tools
-
             add_fetched_tools(ctx, {name})
             fn = extra_tools.get(name) or TOOLS.get(name)
         if fn is None:
@@ -234,8 +182,6 @@ async def execute_tool(ctx: "Context", name: str, arguments: dict) -> ToolResult
             if is_skill_tool:
                 owning_skill = skill_tool_owners[name]
                 # Determine the skill's status for a tailored message.
-                from ..tools.skill_tools import _load_permissions
-
                 perms = _load_permissions(ctx.config)
                 if perms.get(owning_skill) == "deny":
                     return ToolResult(
