@@ -61,6 +61,9 @@ _EXPECTED_PARAMETERS = {
             "page": {"type": "string"},
             "start_line": {"type": "integer"},
             "end_line": {"type": "integer"},
+            # #2115: body-free inspection modes so scans skip the page body.
+            "metadata_only": {"type": "boolean"},
+            "headings_only": {"type": "boolean"},
         },
         "required": ["page"],
     },
