@@ -83,7 +83,10 @@ def make_metrics_subscriber() -> Callable[[dict], Awaitable[None]]:
 
             elif event_type == "tool_end":
                 tool = event.get("tool") or ""
-                outcome = infer_outcome(event.get("result_text") or "")
+                # Structured status field first; text-prefix fallback for events
+                # that predate it (#1332) — keeps metrics and tool telemetry in
+                # agreement on the outcome.
+                outcome = infer_outcome(event.get("result_text") or "", event.get("status"))
                 duration_ms = event.get("duration_ms") or 0.0
                 labels = {"tool": tool, "outcome": outcome}
 

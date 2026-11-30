@@ -15,7 +15,7 @@ import asyncio
 import logging
 from typing import TYPE_CHECKING, Any
 
-from ..media import ToolResult
+from ..media import ToolResult, ToolStatus
 from ._batch_common import run_concurrent
 from .delegate import (
     ERROR_TEXT_PREFIX,
@@ -378,7 +378,10 @@ async def tool_llm_query(
             completion_options=completion_options,
         )
         if not entry["ok"]:
-            return ToolResult(text=entry["error"])
+            # Explicit structured outcome (#1332): the error text keeps the
+            # [error: convention for model visibility, but the status field is
+            # set rather than re-derived from it.
+            return ToolResult(text=entry["error"], status=ToolStatus.ERROR)
         result = ToolResult(text=entry["text"])
         if "data" in entry:
             result.data = entry["data"]

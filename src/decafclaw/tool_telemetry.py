@@ -7,10 +7,10 @@ never tool args or return bodies.
 
 The subscriber consumes ``tool_end`` events, which the publish site in
 ``tool_execution.py`` enriches with ``conv_id`` / ``duration_ms`` /
-``input_bytes``. Outcome comes from :func:`infer_outcome`, a thin wrapper
-over the shared :func:`decafclaw.media.derive_tool_status` (#1331) — the
-``tool_end`` event carries text, while :attr:`decafclaw.media.ToolResult.status`
-carries the same answer for in-process consumers.
+``input_bytes`` and the structured ``status`` field (#1332). Outcome comes
+from :func:`infer_outcome`, which reads that field and falls back to the
+shared :func:`decafclaw.media.derive_tool_status` (#1331) for events that
+predate the field.
 
 ``make tool-usage-report`` (``python -m decafclaw.tool_telemetry``) ranks
 tools by calls and flags never-called ones as consolidation candidates.
@@ -26,10 +26,13 @@ from pathlib import Path
 from typing import Awaitable, Callable
 
 from .mcp_client import parse_mcp_tool_name
-from .media import derive_tool_status
+from .media import ToolStatus, derive_tool_status
 from .telemetry_rotation import rotate_if_needed
 
 log = logging.getLogger(__name__)
+
+# The structured outcomes a ``tool_end`` event may carry (see ToolStatus).
+_KNOWN_OUTCOMES = frozenset(s.value for s in ToolStatus)
 
 
 def _now_iso() -> str:
@@ -52,13 +55,18 @@ def classify_source(name: str, config) -> tuple[str, str]:
     return ("core", "")
 
 
-def infer_outcome(result_text: str) -> str:
-    """Infer call outcome from the result-text prefix.
+def infer_outcome(result_text: str, status: str | None = None) -> str:
+    """Resolve a tool call's outcome.
 
-    Thin wrapper over :func:`decafclaw.media.derive_tool_status` — the one
-    definition of the legacy text conventions (#1331). ``ToolResult.status``
-    carries the same answer, so new code should read that field.
+    Reads the structured status field when the ``tool_end`` event carried
+    one (``ToolResult.status``, #1331/#1332) — a tool may set it explicitly,
+    so the field can disagree with the text prefix. Falls back to deriving
+    from the result-text prefix (the shared :func:`decafclaw.media.derive_tool_status`,
+    the one definition of the legacy text conventions) for events that predate
+    the field.
     """
+    if status is not None and status in _KNOWN_OUTCOMES:
+        return str(status)
     return derive_tool_status(result_text).value
 
 
@@ -77,7 +85,9 @@ def record_from_event(event: dict, config) -> dict:
         "tool": name,
         "source": source,
         "source_detail": detail,
-        "outcome": infer_outcome(result_text),
+        # Structured status field first; text-prefix fallback for events that
+        # predate it (#1332).
+        "outcome": infer_outcome(result_text, event.get("status")),
         "duration_ms": event.get("duration_ms", 0),
         "input_bytes": event.get("input_bytes", 0),
         "output_bytes": len(result_text.encode("utf-8")),

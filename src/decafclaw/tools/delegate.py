@@ -8,7 +8,7 @@ import secrets
 from dataclasses import replace
 from typing import TYPE_CHECKING, Any
 
-from ..media import ToolResult
+from ..media import ToolResult, ToolStatus, derive_tool_status
 from ._batch_common import run_concurrent
 
 if TYPE_CHECKING:
@@ -24,9 +24,11 @@ DEFAULT_CHILD_SYSTEM_PROMPT = (
     "When a skill below shows bash/curl commands, run them with the shell tool."
 )
 
-# `run_child_turn` surfaces failure via text starting with this prefix.
-# Batch error classification (`_run_one_delegated`) and external callers rely
-# on this convention — keep all error returns in sync with the prefix.
+# `run_child_turn` surfaces failure via text starting with this prefix. The
+# model-visible error convention — keep all error returns in sync with it.
+# Batch classification (`_run_one_delegated`) reads the shared structured
+# status (``derive_tool_status``, #1332) rather than this prefix, so marker
+# case and the colonless ``[error`` form classify like everywhere else.
 ERROR_TEXT_PREFIX = "[error:"
 
 # Vault-access policy for child agents (#396). Default is no-access;
@@ -330,8 +332,9 @@ async def run_child_turn(
           ``[error: structured return validation failed: ...]`` string and
           data is ``{"structured": {"ok": False, ...}}``.
         * On timeout / missing manager / child exception: the text is
-          an ``[error: ...]`` string and data is ``None``. Callers can
-          detect the error path via that prefix.
+          an ``[error: ...]`` string and data is ``None``. Callers detect
+          the error path via the shared structured status classifier
+          (``derive_tool_status``, #1332), not an ad-hoc prefix check.
     """
     from ..conversation_manager import TurnKind  # deferred: circular dep
     from . import TOOLS  # deferred: circular dep
@@ -760,7 +763,10 @@ async def _run_one_delegated(
     # `run_child_turn` surfaces failure via an ERROR_TEXT_PREFIX-tagged
     # text + data=None (lenient errors) or via structured-validation
     # failure data (strict mode, #1123); either way it is a failed task.
-    failed = data is None and text.startswith(ERROR_TEXT_PREFIX)
+    # Classification reads the shared structured status (#1332) instead of an
+    # ad-hoc prefix check, so marker case and the colonless [error form
+    # classify like they do for every other consumer.
+    failed = data is None and derive_tool_status(text) is ToolStatus.ERROR
     if isinstance(data, dict) and isinstance(data.get("structured"), dict) and data["structured"].get("ok") is False:
         failed = True
     if failed:

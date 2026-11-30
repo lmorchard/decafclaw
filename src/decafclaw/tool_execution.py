@@ -21,7 +21,7 @@ from typing import TYPE_CHECKING
 
 from .archive import append_message
 from .conversation_paths import conversation_dir
-from .media import EndTurnConfirm, ToolResult, WidgetInputPause, media_render_kind
+from .media import EndTurnConfirm, ToolResult, WidgetInputPause, derive_tool_status, media_render_kind
 from .telemetry import get_tracer
 from .tool_outputs import COMPLETE, capture, handle_note
 from .tools import TOOL_DEFINITIONS, execute_tool
@@ -343,10 +343,15 @@ async def _execute_single_tool_impl(call_ctx, tc, semaphore):
                 input_bytes = len(json.dumps(fn_args, default=str).encode("utf-8"))
             except (TypeError, ValueError):
                 input_bytes = 0
+            # Structured outcome (#1332): bus consumers (tool telemetry, metrics) read
+            # this field instead of re-parsing result_text. __post_init__ guarantees a
+            # value; the derivation fallback covers results that bypass it.
+            status = result.status if result.status is not None else derive_tool_status(result.text)
             publish_kwargs = {
                 "tool": fn_name,
                 "args": fn_args,
                 "result_text": result.text,
+                "status": status.value,
                 "display_text": getattr(result, "display_text", None),
                 "display_short_text": getattr(result, "display_short_text", None),
                 "details": getattr(result, "details", None),

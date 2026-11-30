@@ -5,6 +5,8 @@ Success/error/cancelled is a first-class field, derived from the legacy
 consumers read it instead of re-parsing text.
 """
 
+import asyncio
+
 import pytest
 
 from decafclaw.media import ToolResult, ToolStatus, derive_tool_status
@@ -165,6 +167,53 @@ async def test_execute_tool_blocked_tool_carries_error_status(ctx):
     ctx.tools.disallowed = {"workspace_write"}
     result = await execute_tool(ctx, "workspace_write", {"path": "x.txt", "content": "hi"})
     assert result.status is ToolStatus.ERROR
+
+
+# -- tool_end event: the publish site carries the field ------------------------
+
+
+@pytest.mark.asyncio
+async def test_tool_end_event_carries_status(ctx):
+    """The tool_end event carries the structured status (#1332) so bus
+    consumers (tool telemetry, metrics) read the field instead of re-parsing
+    result_text. The web projection is selective, so this stays off the wire."""
+    from decafclaw.tool_execution import execute_single_tool
+
+    async def ok(ctx):
+        return "fine"
+
+    ctx.tools.extra["ok_tool"] = ok
+    ctx.tools.extra_definitions.append(
+        {
+            "type": "function",
+            "function": {
+                "name": "ok_tool",
+                "description": "Fake tool ok_tool",
+                "parameters": {"type": "object", "properties": {}},
+            },
+        }
+    )
+
+    events: list[dict] = []
+    ctx.event_bus.subscribe(events.append)
+    tc = {"id": "tc-status", "function": {"name": "ok_tool", "arguments": "{}"}}
+    await execute_single_tool(ctx, tc, asyncio.Semaphore(1))
+
+    end = next(e for e in events if e.get("type") == "tool_end")
+    assert end["status"] == "success"
+
+
+@pytest.mark.asyncio
+async def test_tool_end_event_carries_error_status(ctx):
+    from decafclaw.tool_execution import execute_single_tool
+
+    events: list[dict] = []
+    ctx.event_bus.subscribe(events.append)
+    tc = {"id": "tc-status-err", "function": {"name": "definitely_not_a_real_tool", "arguments": "{}"}}
+    await execute_single_tool(ctx, tc, asyncio.Semaphore(1))
+
+    end = next(e for e in events if e.get("type") == "tool_end")
+    assert end["status"] == "error"
 
 
 # -- infer_outcome: telemetry shares the one classifier ------------------------

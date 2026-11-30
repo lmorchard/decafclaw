@@ -51,6 +51,52 @@ def test_infer_outcome():
     assert tool_telemetry.infer_outcome("[cancelled: foo]") == "cancelled"
 
 
+def test_infer_outcome_prefers_structured_status():
+    # The structured status field wins over the text prefix (#1332): a tool
+    # that set status explicitly (e.g. a failure without the [error marker)
+    # is recorded as that outcome, not re-derived from text.
+    assert tool_telemetry.infer_outcome("partial failure", "error") == "error"
+    assert tool_telemetry.infer_outcome("[error: boom]", "success") == "success"
+    assert tool_telemetry.infer_outcome("[error: boom]", None) == "error"  # no field → text fallback
+
+
+def test_infer_outcome_ignores_unknown_status_values():
+    # A malformed status value falls back to the text prefix rather than
+    # leaking an unclassified outcome into the record.
+    assert tool_telemetry.infer_outcome("[error: boom]", "weird") == "error"
+    assert tool_telemetry.infer_outcome("all good", "") == "success"
+
+
+def test_record_from_event_reads_status_field(tmp_path):
+    cfg = _config(tmp_path)
+    rec = tool_telemetry.record_from_event(
+        {
+            "type": "tool_end",
+            "tool": "vault_write",
+            "conv_id": "conv-1",
+            "result_text": "partial failure",
+            "status": "error",
+        },
+        cfg,
+    )
+    assert rec["outcome"] == "error"
+
+
+def test_record_from_event_falls_back_to_text_without_status(tmp_path):
+    # Events that predate the status field still classify by text.
+    cfg = _config(tmp_path)
+    rec = tool_telemetry.record_from_event(
+        {
+            "type": "tool_end",
+            "tool": "vault_write",
+            "conv_id": "conv-1",
+            "result_text": "[error: boom]",
+        },
+        cfg,
+    )
+    assert rec["outcome"] == "error"
+
+
 # -- subscriber writes a record ------------------------------------------------
 
 

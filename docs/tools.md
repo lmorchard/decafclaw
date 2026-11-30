@@ -652,9 +652,9 @@ In `TurnRunner`, mid-turn tool loadout changes (such as fetching a deferred tool
 
 **Record shape** (one per `tool_end` event): `timestamp`, `conv_id`, `tool`, `source` (`core`/`skill`/`mcp`), `source_detail` (owning skill / MCP server), `outcome` (`success`/`error`/`cancelled`), `duration_ms`, `input_bytes`, `output_bytes`.
 
-**Privacy:** tool arguments and return bodies are **never** recorded — only names, sizes, counts, and the inferred outcome. Outcome is derived from the result-text prefix (`[error…]` / `[cancelled…]`), so unknown-tool calls surface as `error` records automatically.
+**Privacy:** tool arguments and return bodies are **never** recorded — only names, sizes, counts, and the outcome. Outcome is read from the structured `status` field on the `tool_end` event (`ToolResult.status`, #1332); a tool that sets the status explicitly (e.g. a failure without the `[error…` text marker) is recorded as that outcome, and events that predate the field fall back to deriving it from the result-text prefix (`[error…]` / `[cancelled…]`). Either way, unknown-tool calls surface as `error` records automatically.
 
-The publish site in `tool_execution.py` enriches `tool_start`/`tool_end` with `conv_id`, `duration_ms`, and `input_bytes`; the subscriber consumes `tool_end` only. Wired in `runner.py`, guarded by `config.telemetry.tool_usage_enabled` (default on).
+The publish site in `tool_execution.py` enriches `tool_start`/`tool_end` with `conv_id`, `duration_ms`, `input_bytes`, and the structured `status`; the subscriber consumes `tool_end` only. Wired in `runner.py`, guarded by `config.telemetry.tool_usage_enabled` (default on).
 
 **Report:** `make tool-usage-report` (`python -m decafclaw.tool_telemetry`) ranks tools by calls with unique-conversation counts, error rate, and last-called time, then lists never-called core + skill tools as consolidation candidates. MCP tools are only enumerable when their servers are connected, so offline unused-detection doesn't cover them.
 
