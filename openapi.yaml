@@ -966,6 +966,34 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/WorkspaceRecentResponse'
+  /api/workspace/search:
+    get:
+      summary: Workspace Search
+      description: "Search workspace file *paths* by case-insensitive substring.\n\
+        \nQuery params:\n    q \u2014 filename/path phrase; blank returns no results\n\
+        \    limit \u2014 maximum results, clamped to ``_WORKSPACE_SEARCH_MAX_RESULTS``\n\
+        \nThis intentionally does not search file contents: the workspace index\n\
+        stores filenames only (#2021). ``complete`` is false when more paths\nmatched\
+        \ than ``limit``."
+      operationId: workspace_search_api_workspace_search_get
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WorkspaceSearchResponse'
+      parameters:
+      - name: q
+        in: query
+        required: false
+        schema:
+          type: string
+      - name: limit
+        in: query
+        required: false
+        schema:
+          type: integer
   /api/autocomplete:
     get:
       summary: Autocomplete
@@ -2071,6 +2099,38 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/VaultTagsResponse'
+  /api/vault/search:
+    get:
+      summary: Vault Search
+      description: "Search vault content through the existing hybrid dense+FTS backend.\n\
+        \nQuery params:\n    q \u2014 search phrase; blank returns no results (never\
+        \ the whole vault)\n    limit \u2014 maximum results, clamped to ``_VAULT_SEARCH_MAX_RESULTS``\n\
+        \    source_type \u2014 optional backend source filter (page, user, journal)\n\
+        \n``complete`` is false when the backend found more hits than ``limit``."
+      operationId: vault_search_api_vault_search_get
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/VaultSearchResponse'
+      parameters:
+      - name: q
+        in: query
+        required: false
+        schema:
+          type: string
+      - name: limit
+        in: query
+        required: false
+        schema:
+          type: integer
+      - name: source_type
+        in: query
+        required: false
+        schema:
+          type: string
   /api/vault/{page}:
     put:
       summary: Vault Write
@@ -4421,6 +4481,46 @@ components:
       required:
       - pages
       title: VaultRecentResponse
+    VaultSearchResponse:
+      properties:
+        results:
+          items:
+            $ref: '#/components/schemas/VaultSearchResult'
+          type: array
+          title: Results
+        complete:
+          type: boolean
+          title: Complete
+      type: object
+      required:
+      - results
+      - complete
+      title: VaultSearchResponse
+    VaultSearchResult:
+      properties:
+        title:
+          type: string
+          title: Title
+        path:
+          type: string
+          title: Path
+        source_type:
+          type: string
+          title: Source Type
+        snippet:
+          type: string
+          title: Snippet
+          default: ''
+        score:
+          type: number
+          title: Score
+          default: 0.0
+      type: object
+      required:
+      - title
+      - path
+      - source_type
+      title: VaultSearchResult
     VaultTagEntry:
       properties:
         tag:
@@ -4655,6 +4755,21 @@ components:
       required:
       - files
       title: WorkspaceRecentResponse
+    WorkspaceSearchResponse:
+      properties:
+        results:
+          items:
+            $ref: '#/components/schemas/WorkspaceFileEntry'
+          type: array
+          title: Results
+        complete:
+          type: boolean
+          title: Complete
+      type: object
+      required:
+      - results
+      - complete
+      title: WorkspaceSearchResponse
     WorkspaceTextResponse:
       properties:
         content:

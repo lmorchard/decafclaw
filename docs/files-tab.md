@@ -13,6 +13,7 @@ The Files tab is a sidebar in the web UI that browses, views, and edits the agen
 - **Delete files** (empty parent folders auto-prune afterwards).
 - **Show/hide dotfiles** via a toggle (persisted in `localStorage`).
 - **Switch between Browse and Recent views** — Recent lists the 50 most recently modified files across the workspace.
+- **Search file names and paths** — case-insensitive substring matching over the workspace index. Contents are not indexed; the placeholder and empty state say so (#2021).
 - **Bookmark files and folders** — pinned **Bookmarks** section in the sidebar plus ☆/★ toggles on folder rows and in the file viewer ([Bookmarks](#bookmarks)).
 
 > Create-file, create-folder, and empty-folder deletion are available via the REST API (see the table below) but are not wired to UI controls in v1 — the UI may expose them later.
@@ -144,6 +145,7 @@ characters outside Latin-1. That pre-existing server-header bug is tracked in
 |---|---|---|
 | GET | `/api/workspace?folder={path}` | Folder listing: `{folder, folders, files}`. Each file carries `{name, path, size, modified, kind, readonly, secret}`. |
 | GET | `/api/workspace/recent` | 50 most-recently-modified files across the workspace tree. Prunes `conversations/`, `.schedule_last_run/`, and `attachments/` during descent. |
+| GET | `/api/workspace/search?q=&limit=` | Path-only search: `{results, complete}`. Case-insensitive substring over relative paths, sorted and capped at 50. Blank `q` returns nothing. File contents are not searched. |
 | GET | `/api/workspace/{path}` | Raw file bytes (images inline; everything else `Content-Disposition: attachment`). 403 on secret. |
 | GET | `/api/workspace-file/{path}` | Editor JSON: `{content, modified, readonly}`. Non-text kinds → 415. |
 | PUT | `/api/workspace/{path}` | Save text file. Body `{content, modified}`. Stale mtime → 409 with current mtime. Secret/readonly → 403. Non-text → 415. |

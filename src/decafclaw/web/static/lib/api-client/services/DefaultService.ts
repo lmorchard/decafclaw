@@ -51,12 +51,14 @@ import type { VaultFolderCreateResponse } from '../models/VaultFolderCreateRespo
 import type { VaultListingResponse } from '../models/VaultListingResponse';
 import type { VaultPageResponse } from '../models/VaultPageResponse';
 import type { VaultRecentResponse } from '../models/VaultRecentResponse';
+import type { VaultSearchResponse } from '../models/VaultSearchResponse';
 import type { VaultTagsResponse } from '../models/VaultTagsResponse';
 import type { VaultWriteResponse } from '../models/VaultWriteResponse';
 import type { WidgetCatalogResponse } from '../models/WidgetCatalogResponse';
 import type { WorkspaceDeleteResponse } from '../models/WorkspaceDeleteResponse';
 import type { WorkspaceListingResponse } from '../models/WorkspaceListingResponse';
 import type { WorkspaceRecentResponse } from '../models/WorkspaceRecentResponse';
+import type { WorkspaceSearchResponse } from '../models/WorkspaceSearchResponse';
 import type { WorkspaceTextResponse } from '../models/WorkspaceTextResponse';
 import type { WorkspaceWriteResponse } from '../models/WorkspaceWriteResponse';
 import type { CancelablePromise } from '../core/CancelablePromise';
@@ -976,6 +978,35 @@ export class DefaultService {
         });
     }
     /**
+     * Workspace Search
+     * Search workspace file *paths* by case-insensitive substring.
+     *
+     * Query params:
+     * q — filename/path phrase; blank returns no results
+     * limit — maximum results, clamped to ``_WORKSPACE_SEARCH_MAX_RESULTS``
+     *
+     * This intentionally does not search file contents: the workspace index
+     * stores filenames only (#2021). ``complete`` is false when more paths
+     * matched than ``limit``.
+     * @param q
+     * @param limit
+     * @returns WorkspaceSearchResponse Successful Response
+     * @throws ApiError
+     */
+    public static workspaceSearchApiWorkspaceSearchGet(
+        q?: string,
+        limit?: number,
+    ): CancelablePromise<WorkspaceSearchResponse> {
+        return __request(OpenAPI, {
+            method: 'GET',
+            url: '/api/workspace/search',
+            query: {
+                'q': q,
+                'limit': limit,
+            },
+        });
+    }
+    /**
      * Autocomplete
      * Return autocomplete suggestions for files, MCP resources, and vault pages.
      * @param q
@@ -1823,6 +1854,37 @@ export class DefaultService {
         return __request(OpenAPI, {
             method: 'GET',
             url: '/api/vault/tags',
+        });
+    }
+    /**
+     * Vault Search
+     * Search vault content through the existing hybrid dense+FTS backend.
+     *
+     * Query params:
+     * q — search phrase; blank returns no results (never the whole vault)
+     * limit — maximum results, clamped to ``_VAULT_SEARCH_MAX_RESULTS``
+     * source_type — optional backend source filter (page, user, journal)
+     *
+     * ``complete`` is false when the backend found more hits than ``limit``.
+     * @param q
+     * @param limit
+     * @param sourceType
+     * @returns VaultSearchResponse Successful Response
+     * @throws ApiError
+     */
+    public static vaultSearchApiVaultSearchGet(
+        q?: string,
+        limit?: number,
+        sourceType?: string,
+    ): CancelablePromise<VaultSearchResponse> {
+        return __request(OpenAPI, {
+            method: 'GET',
+            url: '/api/vault/search',
+            query: {
+                'q': q,
+                'limit': limit,
+                'source_type': sourceType,
+            },
         });
     }
     /**

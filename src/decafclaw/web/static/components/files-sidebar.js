@@ -21,6 +21,10 @@ export class FilesSidebar extends LitElement {
     _openFilePath: { type: String, state: true },
     _everActivated: { type: Boolean, state: true },
     _bookmarks: { type: Object, state: true },
+    _searchQuery: { type: String, state: true },
+    _searchResults: { type: Array, state: true },
+    _searchPending: { type: Boolean, state: true },
+    _searchError: { type: String, state: true },
   };
 
   createRenderRoot() { return this; }
@@ -45,13 +49,24 @@ export class FilesSidebar extends LitElement {
     this._everActivated = false;
     /** @type {import('../lib/api-client/index.js').BookmarksResponse} */
     this._bookmarks = { files: [], vault: [] };
+    /** @type {string} current filename-search query (#2021) */
+    this._searchQuery = '';
+    /** @type {import('../lib/api-client/index.js').WorkspaceFileEntry[]} */
+    this._searchResults = [];
+    this._searchPending = false;
+    this._searchError = '';
+    /** @type {ReturnType<typeof setTimeout>|null} */
+    this._searchTimer = null;
+    /** @type {number} newest search request; stale responses are dropped */
+    this._searchSeq = 0;
   }
 
   connectedCallback() {
     super.connectedCallback();
     this._onFileDeleted = () => {
       if (!this._everActivated) return;
-      this.#refresh();
+      if (this._searchQuery.trim()) void this.#runSearch(this._searchQuery, { silent: true });
+      else this.#refresh();
     };
     window.addEventListener('workspace-file-deleted', this._onFileDeleted);
     // Auto-refetch current view on agent turn completion so newly-written files
@@ -61,7 +76,8 @@ export class FilesSidebar extends LitElement {
       if (!this.active || !this._everActivated) return;
       // Silent refetch — keep the existing listing visible instead of swapping
       // it for the "Loading files..." placeholder.
-      this.#refresh({ silent: true });
+      if (this._searchQuery.trim()) void this.#runSearch(this._searchQuery, { silent: true });
+      else this.#refresh({ silent: true });
     };
     window.addEventListener('turn-complete', this._onTurnComplete);
     // Pinned Bookmarks section (#1086): shared store, one GET per session.
@@ -74,6 +90,10 @@ export class FilesSidebar extends LitElement {
     window.removeEventListener('workspace-file-deleted', this._onFileDeleted);
     window.removeEventListener('turn-complete', this._onTurnComplete);
     if (this._unsubBookmarks) this._unsubBookmarks();
+    if (this._searchTimer) {
+      clearTimeout(this._searchTimer);
+      this._searchTimer = null;
+    }
   }
 
   /** @param {Map} changedProps */
@@ -84,7 +104,8 @@ export class FilesSidebar extends LitElement {
     // opened the Files tab.
     if (changedProps.has('active') && this.active && !changedProps.get('active')) {
       this._everActivated = true;
-      this.#refresh();
+      if (this._searchQuery.trim()) void this.#runSearch(this._searchQuery, { silent: true });
+      else this.#refresh();
     }
   }
 
@@ -410,9 +431,181 @@ export class FilesSidebar extends LitElement {
     `;
   }
 
+  // ── Search (#2021) ────────────────────────────────────────────────────
+  // The workspace index holds file names, not contents. The placeholder and
+  // empty state say so, so a name-only match is never mistaken for content
+  // search.
+
+  /** Search input above the browse/recent content, mirroring chat search. */
+  #renderSearchBox() {
+    const hasQuery = Boolean(this._searchQuery.trim());
+    return html`
+      <div class="conv-search">
+        <input
+          class="conv-search-input files-search-input"
+          type="search"
+          placeholder="Search file names…"
+          aria-label="Search file names (file contents are not indexed)"
+          .value=${this._searchQuery}
+          aria-busy=${this._searchPending ? 'true' : 'false'}
+          @input=${this.#handleSearchInput}
+          @keydown=${this.#handleSearchKeydown}
+        />
+        ${hasQuery ? html`
+          <button
+            type="button"
+            class="conv-search-clear dc-icon-btn"
+            title="Clear search"
+            aria-label="Clear search"
+            @click=${() => { this.#clearSearch(); this.#focusSearchInput(); }}
+          >×</button>
+        ` : nothing}
+      </div>
+    `;
+  }
+
+  /** @param {InputEvent} e */
+  #handleSearchInput(e) {
+    const query = /** @type {HTMLInputElement} */ (e.target).value;
+    this._searchQuery = query;
+    // Invalidate any in-flight request for an older query.
+    this._searchSeq++;
+    if (this._searchTimer) {
+      clearTimeout(this._searchTimer);
+      this._searchTimer = null;
+    }
+    if (!query.trim()) {
+      this._searchSeq++;
+      this._searchResults = [];
+      this._searchPending = false;
+      this._searchError = '';
+      return;
+    }
+    this._searchPending = true;
+    this._searchTimer = setTimeout(() => {
+      this._searchTimer = null;
+      void this.#runSearch(query);
+    }, 200);
+  }
+
+  /** @param {KeyboardEvent} e */
+  #handleSearchKeydown(e) {
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      this.#clearSearch();
+      this.#focusSearchInput();
+      return;
+    }
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      if (this._searchTimer) {
+        clearTimeout(this._searchTimer);
+        this._searchTimer = null;
+      }
+      void this.#runSearch(this._searchQuery);
+    }
+  }
+
+  /**
+   * @param {string} query
+   * @param {{silent?: boolean}} [opts]
+   */
+  async #runSearch(query, opts = {}) {
+    if (!query.trim()) return;
+    const silent = opts.silent === true;
+    const seq = ++this._searchSeq;
+    if (!silent) this._searchPending = true;
+    this._searchError = '';
+    try {
+      const data = await DefaultService.workspaceSearchApiWorkspaceSearchGet(query, 20);
+      if (seq !== this._searchSeq) return;
+      this._searchResults = data.results || [];
+    } catch (err) {
+      if (seq !== this._searchSeq) return;
+      if (!silent) {
+        this._searchResults = [];
+        this._searchError = 'Search failed';
+      }
+      console.error('File name search failed:', err instanceof ApiError ? err.body?.error : err);
+    } finally {
+      if (seq === this._searchSeq && !silent) this._searchPending = false;
+    }
+  }
+
+  #clearSearch() {
+    if (this._searchTimer) {
+      clearTimeout(this._searchTimer);
+      this._searchTimer = null;
+    }
+    this._searchSeq++;
+    this._searchQuery = '';
+    this._searchResults = [];
+    this._searchPending = false;
+    this._searchError = '';
+  }
+
+  #focusSearchInput() {
+    /** @type {HTMLInputElement|null} */ (this.querySelector('.files-search-input'))?.focus();
+  }
+
+  /** @param {FileEntry} f */
+  #selectSearchResult(f) {
+    if (f.secret) return;
+    this._openFilePath = f.path;
+    this.#handleFileClick(f);
+    this.#clearSearch();
+  }
+
+  #renderSearchResults() {
+    if (this._searchError) {
+      return html`<p class="conv-search-status" role="alert">${this._searchError}</p>`;
+    }
+    if (this._searchPending && this._searchResults.length === 0) {
+      return html`<p class="conv-search-status">Searching…</p>`;
+    }
+    const results = this._showHidden
+      ? this._searchResults
+      : this._searchResults.filter(f => !this.#isHidden(f.name));
+    if (results.length === 0) {
+      return html`<p class="conv-search-status">No matching file names — search matches paths only, not file contents.</p>`;
+    }
+    return html`
+      <div class="conv-search-results" role="list" aria-label="File name search results">
+        ${results.map((f) => {
+          const lastSlash = f.path.lastIndexOf('/');
+          const folder = lastSlash >= 0 ? f.path.substring(0, lastSlash) : '';
+          const secretTitle = f.secret ? 'This file is hidden from the UI by policy' : f.path;
+          return html`
+            <div
+              class="conv-item wiki-item conv-search-result ${f.secret ? 'secret' : ''}"
+              role="listitem"
+              tabindex="0"
+              aria-label=${this.#fileRowLabel(f, f.path)}
+              @click=${(/** @type {MouseEvent} */ e) => {
+                if (e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey) return;
+                this.#selectSearchResult(f);
+              }}
+              @keydown=${activateOnEnterOrSpace(() => this.#selectSearchResult(f))}
+              title=${secretTitle}
+            >
+              <div class="conv-search-body">
+                <div class="conv-search-heading">
+                  <span class="conv-title">${this.#fileIcon(f)} ${f.name}</span>
+                </div>
+                <span class="conv-search-meta">${folder ? `${folder}/` : ''}${this.#formatRelativeTime(f.modified)} · ${this.#formatBytes(f.size)}</span>
+              </div>
+            </div>
+          `;
+        })}
+      </div>
+    `;
+  }
+
   render() {
     return html`
       <div class="conv-list">
+        ${this.#renderSearchBox()}
+        ${this._searchQuery.trim() ? this.#renderSearchResults() : html`
         ${this.#renderBookmarks()}
         <div class="vault-view-toggle">
           <button class="${this._view === 'browse' ? 'active' : ''}"
@@ -428,6 +621,7 @@ export class FilesSidebar extends LitElement {
           <button class="outline" @click=${() => this.#refresh()} title="Refresh">Refresh</button>
         </div>
         ${this._view === 'browse' ? this.#renderBrowse() : this.#renderRecent()}
+        `}
       </div>
     `;
   }

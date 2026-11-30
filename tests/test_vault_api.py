@@ -1400,3 +1400,94 @@ def test_validate_vault_page_name_rejects_empty():
     from decafclaw.web.vault_routes import validate_vault_page_name
 
     assert validate_vault_page_name("") == "invalid vault page name"
+
+
+# -- vault_search (#2021) ------------------------------------------------------
+
+
+def _index_vault_page(config, rel_path: str, body: str, source_type: str = "page") -> None:
+    """Write a page and put it in the existing FTS/dense index."""
+    from decafclaw import embeddings
+
+    page = config.vault_root / rel_path
+    page.parent.mkdir(parents=True, exist_ok=True)
+    page.write_text(body, encoding="utf-8")
+    embeddings.index_entry_sync(
+        config,
+        rel_path,
+        body,
+        [0.0] * config.embedding.dimensions,
+        source_type=source_type,
+    )
+
+
+@pytest.mark.asyncio
+async def test_vault_search_returns_indexed_content(client, http_config):
+    _index_vault_page(http_config, "agent/pages/Routing.md", "Homelab edge routing uses Caddy.")
+    _index_vault_page(http_config, "agent/pages/Other.md", "Unrelated notes about lunch.")
+
+    resp = await client.get("/api/vault/search?q=caddy")
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["complete"] is True
+    assert [r["path"] for r in data["results"]] == ["agent/pages/Routing"]
+    result = data["results"][0]
+    assert result["title"] == "Routing"
+    assert result["source_type"] == "page"
+    assert "Caddy" in result["snippet"]
+
+
+@pytest.mark.asyncio
+async def test_vault_search_blank_query_returns_nothing(client, http_config):
+    _index_vault_page(http_config, "agent/pages/Routing.md", "Homelab edge routing uses Caddy.")
+
+    for query in ("", "   "):
+        resp = await client.get("/api/vault/search", params={"q": query})
+        assert resp.status_code == 200
+        assert resp.json() == {"results": [], "complete": True}
+
+
+@pytest.mark.asyncio
+async def test_vault_search_limit_is_clamped(client, http_config, monkeypatch):
+    from unittest.mock import AsyncMock
+
+    _index_vault_page(http_config, "agent/pages/Routing.md", "Homelab edge routing uses Caddy.")
+    hits = [
+        {
+            "file_path": "agent/pages/Routing.md",
+            "entry_text": "Homelab edge routing uses Caddy.",
+            "source_type": "page",
+            "rrf_score_normalized": 0.9,
+        }
+        for _ in range(60)
+    ]
+    search = AsyncMock(return_value=hits)
+    monkeypatch.setattr("decafclaw.memory_context.search_vault_content", search)
+
+    resp = await client.get("/api/vault/search?q=caddy&limit=999")
+    assert resp.status_code == 200
+    data = resp.json()
+    assert search.await_args.kwargs["limit"] == 51  # 50 cap + the truncation probe
+    assert len(data["results"]) == 50
+    assert data["complete"] is False
+
+
+@pytest.mark.asyncio
+async def test_vault_search_source_type_filters(client, http_config):
+    _index_vault_page(http_config, "agent/pages/Routing.md", "Caddy routing notes.", "page")
+    _index_vault_page(http_config, "agent/journal/2026-01-01.md", "Caddy routing journal.", "journal")
+
+    resp = await client.get("/api/vault/search", params={"q": "caddy", "source_type": "journal"})
+    assert resp.status_code == 200
+    data = resp.json()
+    assert [r["path"] for r in data["results"]] == ["agent/journal/2026-01-01"]
+    assert all(r["source_type"] == "journal" for r in data["results"])
+
+
+@pytest.mark.asyncio
+async def test_vault_search_requires_auth(app):
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as c:
+        resp = await c.get("/api/vault/search?q=caddy")
+        assert resp.status_code == 401
+        assert resp.json() == {"error": "not authenticated"}

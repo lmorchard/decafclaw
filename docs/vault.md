@@ -475,6 +475,15 @@ agent/ → `page`, outside agent/ → `user`). Wire values are unchanged
 - `--concurrency N` controls parallel embedding API calls (default 4)
 - Reindex includes 429 retry with exponential backoff
 
+The Vault tab's search box (#2021) queries `GET /api/vault/search?q=&limit=&source_type=`.
+It runs the same dense + FTS reciprocal-rank-fusion retrieval as agent context
+(`search_vault_content` in `memory_context.py`), applies the configured
+similarity floor to the dense branch, and returns `{results, complete}` with
+`{title, path, source_type, snippet, score}` rows. A blank query returns
+nothing; `limit` is capped at 50 and `complete` is false when more hits exist.
+Unlike the Files tab, vault search is full-content search because vault pages
+are indexed.
+
 ## Retrieval telemetry (#197)
 
 A fail-open EventBus subscriber records which retrieval candidates were

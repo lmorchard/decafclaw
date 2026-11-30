@@ -867,7 +867,7 @@ def create_app(config, event_bus, app_ctx=None, manager=None) -> FastAPI:
         # below is a separate resource that historically sat between them, so we
         # splice the router's routes around it. Registration order is part of
         # the contract: the generated OpenAPI spec lists paths in that order.
-        *workspace_router.routes[:3],  # list, create, recent — literal paths first
+        *workspace_router.routes[:4],  # list, create, recent, search — literal paths first
         APIRoute(
             "/api/autocomplete",
             autocomplete,
@@ -886,7 +886,7 @@ def create_app(config, event_bus, app_ctx=None, manager=None) -> FastAPI:
                 ]
             },
         ),
-        *workspace_router.routes[3:],  # read, serve, write, delete — catch-alls last
+        *workspace_router.routes[4:],  # read, serve, write, delete — catch-alls last
         # The config-file resource's routes live in web/config_routes.py. Its
         # router registers them in their historical order — registration order
         # is part of the contract: the generated OpenAPI spec lists paths in
@@ -909,7 +909,7 @@ def create_app(config, event_bus, app_ctx=None, manager=None) -> FastAPI:
         # spliced around the bookmarks routes to keep the app's final order
         # unchanged — registration order is part of the contract: the generated
         # OpenAPI spec lists paths in that order.
-        *vault_router.routes[:9],  # /api/vault + /vault/{page} — the vault resource
+        *vault_router.routes[:10],  # /api/vault + /vault/{page} — the vault resource
         APIRoute("/api/bookmarks", bookmarks_list, methods=["GET"], response_model=BookmarksResponse),
         APIRoute(
             "/api/bookmarks",
@@ -945,7 +945,7 @@ def create_app(config, event_bus, app_ctx=None, manager=None) -> FastAPI:
         # Legacy /api/wiki/* aliases — vault handlers under the old name. They
         # registered after bookmarks historically, so they come from the tail of
         # the vault router.
-        *vault_router.routes[9:],
+        *vault_router.routes[10:],
         # The widget/canvas/sticky resource's routes live in web/widget_routes.py.
         # Its router registers them in their historical order — registration
         # order is part of the contract: the generated OpenAPI spec lists paths
