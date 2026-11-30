@@ -1,5 +1,6 @@
 """Tests for MCP client — config parsing, namespacing, and tool conversion."""
 
+import contextlib
 import json
 from unittest.mock import AsyncMock, MagicMock
 
@@ -185,6 +186,49 @@ def test_load_mcp_config_custom_timeout(config):
     assert configs[0].timeout == 60000
 
 
+def test_load_mcp_config_stdio_cwd_defaults_to_workspace(config):
+    """A stdio server with no cwd runs in the agent workspace (#2078)."""
+    _write_config(config, {"mcpServers": {"playwright": {"type": "stdio", "command": "npx"}}})
+    configs = load_mcp_config(config)
+    assert configs[0].cwd == str(config.workspace_path)
+
+
+def test_load_mcp_config_stdio_relative_cwd_resolves_against_workspace(config):
+    """Relative cwd values resolve inside the workspace rather than the process cwd."""
+    _write_config(
+        config,
+        {"mcpServers": {"playwright": {"type": "stdio", "command": "npx", "cwd": "tmp/playwright"}}},
+    )
+    configs = load_mcp_config(config)
+    assert configs[0].cwd == str(config.workspace_path / "tmp/playwright")
+
+
+def test_load_mcp_config_stdio_absolute_cwd_kept(config, tmp_path):
+    """Absolute cwd values pass through unchanged."""
+    absolute = str(tmp_path / "shots")
+    _write_config(config, {"mcpServers": {"playwright": {"type": "stdio", "command": "npx", "cwd": absolute}}})
+    configs = load_mcp_config(config)
+    assert configs[0].cwd == absolute
+
+
+def test_load_mcp_config_http_ignores_cwd(config):
+    """cwd only applies to stdio subprocesses."""
+    _write_config(
+        config,
+        {"mcpServers": {"remote": {"type": "http", "url": "https://example.com/mcp", "cwd": "tmp"}}},
+    )
+    configs = load_mcp_config(config)
+    assert configs[0].cwd == ""
+
+
+def test_load_mcp_config_non_string_cwd_warns_and_uses_workspace(config, caplog):
+    """A malformed cwd does not break the server config."""
+    _write_config(config, {"mcpServers": {"playwright": {"type": "stdio", "command": "npx", "cwd": 42}}})
+    configs = load_mcp_config(config)
+    assert configs[0].cwd == str(config.workspace_path)
+    assert "cwd must be a string" in caplog.text
+
+
 # -- namespacing tests --
 
 
@@ -360,7 +404,97 @@ def test_convert_mcp_response_empty():
     assert tr.media == []
 
 
+def test_convert_mcp_response_echoes_absolute_path_for_relative_file_link(tmp_path):
+    """A file-writing MCP tool's relative link gains its absolute path (#2078)."""
+    screenshot = tmp_path / "case3d-live.png"
+    screenshot.write_bytes(b"png")
+    result = {
+        "content": [{"type": "text", "text": "- [Screenshot of viewport](./case3d-live.png)"}],
+        "isError": False,
+    }
+
+    tr = _convert_mcp_response(result, base_dir=str(tmp_path))
+
+    assert "- [Screenshot of viewport](./case3d-live.png)" in tr.text
+    assert f"- Absolute path: {screenshot}" in tr.text
+
+
+def test_convert_mcp_response_does_not_annotate_missing_or_external_links(tmp_path):
+    """Only existing files inside the server cwd are annotated."""
+    result = {
+        "content": [
+            {
+                "type": "text",
+                "text": "- [Missing](./missing.png)\n- [Docs](https://example.com/x.png)",
+            }
+        ],
+        "isError": False,
+    }
+
+    tr = _convert_mcp_response(result, base_dir=str(tmp_path))
+
+    assert "Absolute path:" not in tr.text
+
+
+def test_convert_mcp_response_without_base_dir_leaves_text_alone(tmp_path):
+    """No cwd means no path rewriting."""
+    (tmp_path / "shot.png").write_bytes(b"png")
+    result = {
+        "content": [{"type": "text", "text": "- [Screenshot](./shot.png)"}],
+        "isError": False,
+    }
+
+    tr = _convert_mcp_response(result)
+
+    assert tr.text == "- [Screenshot](./shot.png)"
+
+
 # -- connection tests (mocked SDK) --
+
+
+@pytest.mark.asyncio
+async def test_open_stdio_session_passes_cwd(tmp_path, monkeypatch):
+    """The stdio transport receives the configured working directory (#2078)."""
+    from decafclaw import mcp_client
+
+    captured: dict = {}
+
+    class FakeParams:
+        def __init__(self, **kwargs):
+            self.__dict__.update(kwargs)
+            captured["params"] = self
+
+    @contextlib.asynccontextmanager
+    async def fake_stdio(params):
+        captured["cwd"] = params.cwd
+        yield (None, None)
+
+    class FakeSession:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return False
+
+        async def initialize(self):
+            captured["initialized"] = True
+
+    monkeypatch.setattr("mcp.StdioServerParameters", FakeParams)
+    monkeypatch.setattr("mcp.client.stdio.stdio_client", fake_stdio)
+    monkeypatch.setattr("mcp.ClientSession", FakeSession)
+
+    cwd = tmp_path / "screenshots"
+    cfg = MCPServerConfig(name="playwright", type="stdio", command="npx", cwd=str(cwd))
+
+    async with mcp_client._open_stdio_session(cfg, None, modern=False) as session:
+        assert isinstance(session, FakeSession)
+
+    assert captured["cwd"] == str(cwd)
+    assert captured["initialized"] is True
+    assert cwd.is_dir()
 
 
 def _make_fake_tool(name, description="A test tool"):

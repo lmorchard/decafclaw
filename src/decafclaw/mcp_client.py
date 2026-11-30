@@ -13,6 +13,7 @@ from dataclasses import dataclass, field
 from enum import Enum
 from pathlib import Path
 from typing import Any
+from urllib.parse import unquote
 
 log = logging.getLogger(__name__)
 
@@ -87,6 +88,10 @@ class MCPServerConfig:
     command: str = ""
     args: list[str] = field(default_factory=list)
     env: dict[str, str] = field(default_factory=dict)
+    # Working directory for a stdio server. Relative values resolve against the
+    # agent workspace; an empty value means the workspace itself (see #2078:
+    # Playwright MCP writes relative outputs into its cwd).
+    cwd: str = ""
     url: str = ""
     headers: dict[str, str] = field(default_factory=dict)
     timeout: int = 30000  # ms
@@ -124,6 +129,24 @@ def _expand_config(obj):
 def _validate_server_name(name: str) -> bool:
     """Check that a server name is lowercase alphanumeric + hyphens."""
     return bool(_VALID_NAME_RE.match(name))
+
+
+def _resolve_stdio_cwd(config, value: str) -> str:
+    """Resolve a stdio server's working directory.
+
+    An empty value (the default) means the agent workspace: a server that
+    writes relative output paths — Playwright screenshots are the motivating
+    case (#2078) — then writes somewhere the agent's file tools can read.
+    Relative configured values also resolve against the workspace so config
+    can say ``"cwd": "tmp/screenshots"`` without hard-coding an install path.
+    """
+    workspace = Path(config.workspace_path)
+    if not value:
+        return str(workspace)
+    path = Path(value).expanduser()
+    if not path.is_absolute():
+        path = workspace / path
+    return str(path)
 
 
 def load_mcp_config(config) -> list[MCPServerConfig]:
@@ -167,6 +190,16 @@ def load_mcp_config(config) -> list[MCPServerConfig]:
                 f"expected one of {sorted(_VALID_PROTOCOLS)}. Using {PROTOCOL_AUTO!r}."
             )
             protocol = PROTOCOL_AUTO
+
+        cwd = server_data.get("cwd", "")
+        if not isinstance(cwd, str):
+            log.warning(f"MCP server {name!r}: cwd must be a string; using the workspace")
+            cwd = ""
+        if server_type == "stdio":
+            cwd = _resolve_stdio_cwd(config, cwd)
+        else:
+            cwd = ""
+
         configs.append(
             MCPServerConfig(
                 name=name,
@@ -174,6 +207,7 @@ def load_mcp_config(config) -> list[MCPServerConfig]:
                 command=server_data.get("command", ""),
                 args=server_data.get("args", []),
                 env=server_data.get("env", {}),
+                cwd=cwd,
                 url=server_data.get("url", ""),
                 headers=server_data.get("headers", {}),
                 timeout=server_data.get("timeout", 30000),
@@ -282,11 +316,49 @@ def _decode_media(item, label: str, count: int, default_mime: str, default_ext: 
     return attachment, placeholder
 
 
-def _convert_mcp_response(result):
+_MARKDOWN_LINK_RE = re.compile(r"\[[^\]]*\]\(([^)]+)\)")
+
+
+def _annotate_relative_file_links(text: str, base_dir: str | None) -> str:
+    """Append the absolute path of files named by relative markdown links.
+
+    MCP tools that write files (Playwright screenshots, traces, PDFs) often
+    report a link relative to their working directory. The agent should not
+    have to guess where that is or search for the file afterwards (#2078).
+    Only targets that resolve to an existing file inside ``base_dir`` are
+    annotated; URLs and absolute paths pass through untouched.
+    """
+    if not base_dir:
+        return text
+    base = Path(base_dir).resolve()
+    absolute_paths: list[str] = []
+    seen: set[str] = set()
+    for match in _MARKDOWN_LINK_RE.finditer(text):
+        target = match.group(1).strip()
+        if not target or "://" in target or target.startswith(("#", "/", "mailto:", "tel:", "data:")):
+            continue
+        try:
+            resolved = (base / unquote(target)).resolve()
+            resolved.relative_to(base)
+        except (OSError, ValueError):
+            continue
+        if not resolved.is_file():
+            continue
+        path = str(resolved)
+        if path not in seen:
+            seen.add(path)
+            absolute_paths.append(path)
+    if not absolute_paths:
+        return text
+    return text + "\n" + "\n".join(f"- Absolute path: {path}" for path in absolute_paths)
+
+
+def _convert_mcp_response(result, *, base_dir: str | None = None):
     """Convert an MCP tools/call response to a ToolResult.
 
     Handles text, image/audio media, and errors.
     Returns a ToolResult with text and optional media attachments.
+    ``base_dir`` lets file-writing tools report absolute output paths.
     """
     from .media import ToolResult
 
@@ -325,7 +397,7 @@ def _convert_mcp_response(result):
 
     if is_error:
         return ToolResult(text=f"[error: {text}]", media=media)
-    return ToolResult(text=text, media=media)
+    return ToolResult(text=_annotate_relative_file_links(text, base_dir), media=media)
 
 
 def _convert_resource_response(result):
@@ -505,10 +577,14 @@ async def _open_stdio_session(server_config: MCPServerConfig, message_handler, *
     from mcp import ClientSession, StdioServerParameters
     from mcp.client.stdio import stdio_client
 
+    cwd = server_config.cwd or None
+    if cwd:
+        Path(cwd).mkdir(parents=True, exist_ok=True)
     params = StdioServerParameters(
         command=server_config.command,
         args=server_config.args,
         env={**os.environ, **server_config.env} if server_config.env else None,
+        cwd=cwd,
     )
     session_kwargs = {"message_handler": message_handler} if message_handler else {}
     async with stdio_client(params) as (read_stream, write_stream):
@@ -1035,7 +1111,7 @@ class MCPRegistry:
                 # Without this, three transient failures spread across a day
                 # would permanently retire a server that has been fine since.
                 state.retry_count = 0
-                return _convert_mcp_response(result)
+                return _convert_mcp_response(result, base_dir=state.config.cwd or None)
             except asyncio.TimeoutError:
                 return ToolResult(text=f"[error: MCP tool {tool_name} on {server_name} timed out after {timeout_s}s]")
             except Exception as e:
