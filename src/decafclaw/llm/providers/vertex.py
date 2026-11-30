@@ -10,6 +10,7 @@ import httpx
 
 from ..embed import post_embedding
 from ..retry import RetryableError, run_with_retries
+from ..stream_state import StreamState
 from ..types import (
     FINISH_REASON_ERROR,
     FINISH_REASON_LENGTH,
@@ -389,24 +390,20 @@ def _tool_call_from_fc(fc: dict) -> dict:
 # ---------------------------------------------------------------------------
 
 
-class _VertexStreamState:
-    """Accumulates Gemini streaming state across SSE events."""
+class _VertexStreamState(StreamState):
+    """Accumulates Gemini streaming state across SSE events.
+
+    Shared callback/diagnostic behavior comes from :class:`StreamState`
+    (#1316); this subclass adds the Gemini chunk-normalization path.
+    """
 
     def __init__(self, on_chunk: StreamCallback | None = None):
-        self.on_chunk = on_chunk
+        super().__init__(on_chunk)
         self.all_text_parts: list[str] = []
         self.all_thinking_parts: list[str] = []
         self.all_tool_calls: list[dict] = []
         self.tool_calls_seen = 0
-        self.usage: dict | None = None
-        self.finish_reason: str | None = None
         self.candidates_seen = 0
-        self._all_events: list = []
-
-    def record_event(self, chunk: dict):
-        self._all_events.append(chunk)
-        if len(self._all_events) > _MAX_DIAGNOSTIC_EVENTS:
-            self._all_events.pop(0)
 
     async def process_chunk(self, chunk: dict):
         """Process a single Gemini streaming chunk."""
@@ -452,18 +449,18 @@ class _VertexStreamState:
 
         if chunk_thinking:
             self.all_thinking_parts.append(chunk_thinking)
-            await self._emit("thinking", chunk_thinking)
+            await self.emit("thinking", chunk_thinking)
 
         if chunk_text:
             self.all_text_parts.append(chunk_text)
-            await self._emit("text", chunk_text)
+            await self.emit("text", chunk_text)
         # Tool calls arrive as complete calls (not deltas like OpenAI)
         for i, fc in enumerate(chunk_tool_calls):
             idx = self.tool_calls_seen + i
             args_json = json.dumps(fc.get("args", {}))
-            await self._emit("tool_call_start", {"index": idx, "name": fc["name"]})
-            await self._emit("tool_call_delta", {"index": idx, "arguments_delta": args_json})
-            await self._emit("tool_call_end", {"index": idx, "name": fc["name"], "arguments": args_json})
+            await self.emit("tool_call_start", {"index": idx, "name": fc["name"]})
+            await self.emit("tool_call_delta", {"index": idx, "arguments_delta": args_json})
+            await self.emit("tool_call_end", {"index": idx, "name": fc["name"], "arguments": args_json})
         self.all_tool_calls.extend(chunk_tool_calls)
         self.tool_calls_seen += len(chunk_tool_calls)
 
@@ -484,15 +481,9 @@ class _VertexStreamState:
                 # like _parse_response does for an empty response (#1325).
                 finish_reason = FINISH_REASON_ERROR
 
-        await self._emit("done", {"usage": self.usage})
+        await self.emit("done", {"usage": self.usage})
 
-        if not content and not thinking and not tool_calls and self._all_events:
-            log.warning(
-                "Vertex returned empty — SSE dump (%d events):",
-                len(self._all_events),
-            )
-            for i, evt in enumerate(self._all_events):
-                log.warning("  event[%d]: %s", i, json.dumps(evt)[:500])
+        self._log_empty_dump(content=content, thinking=thinking, tool_calls=tool_calls)
 
         return {
             "content": content,
@@ -502,13 +493,6 @@ class _VertexStreamState:
             "usage": self.usage,
             "finish_reason": finish_reason,
         }
-
-    async def _emit(self, chunk_type: str, data):
-        if self.on_chunk:
-            try:
-                await self.on_chunk(chunk_type, data)
-            except Exception as e:
-                log.debug("Stream chunk callback error: %s", e)
 
 
 # ---------------------------------------------------------------------------
