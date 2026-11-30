@@ -1,7 +1,7 @@
 import { LitElement, html, nothing } from 'lit';
 
 import { buildNativeWorkspaceUrl } from '../../lib/api-client/index.js';
-import { copyToClipboard } from '../../lib/utils.js';
+import { copyToClipboard, formatBytes } from '../../lib/utils.js';
 
 import '../widgets/widget-host.js';
 
@@ -17,6 +17,9 @@ export class ToolMessage extends LitElement {
     details: { type: Object, attribute: false },
     /** In-session file/page links from ToolResult.links (#1829) */
     links: { type: Array, attribute: false },
+    /** Render descriptors for media the tool saved in place (#2044):
+        [{type: 'image'|'file', filename, content_type, path, size}] */
+    media: { type: Array, attribute: false },
     /** Array of {text, timestamp} status history entries from the tool_call phase */
     statusHistory: { type: Array, attribute: false },
     /** Optional widget payload: {widget_type, target, data} */
@@ -47,6 +50,8 @@ export class ToolMessage extends LitElement {
     this.details = null;
     /** @type {Array<{kind: string, path?: string, page?: string, label?: string}>} */
     this.links = [];
+    /** @type {Array<{type: string, filename: string, content_type: string, path: string, size: number}>} */
+    this.media = [];
     /** @type {Array<{text: string, timestamp: string}>|null} */
     this.statusHistory = null;
     /** @type {{widget_type: string, target: string, data: object}|null} */
@@ -124,6 +129,29 @@ export class ToolMessage extends LitElement {
     return buildNativeWorkspaceUrl(link.path || '', 'raw');
   }
 
+  /**
+   * Render one in-place media descriptor (#2044). Images go through the
+   * workspace:// → /api/workspace rewrite; everything else is a download
+   * link that names the file and its size.
+   * @param {{type: string, filename: string, content_type: string, path: string, size: number}} item
+   */
+  #renderMedia(item) {
+    const url = buildNativeWorkspaceUrl(item.path || '', 'raw');
+    if (item.type === 'image') {
+      return html`
+        <a class="tool-media-image-link" href=${url} target="_blank" rel="noopener noreferrer">
+          <img class="tool-media-image" src=${url} alt=${item.filename} loading="lazy">
+        </a>
+      `;
+    }
+    return html`
+      <a class="tool-media-file" href=${url} download=${item.filename} target="_blank" rel="noopener noreferrer">
+        <span class="tool-media-file-name">${item.filename}</span>
+        ${item.size ? html`<span class="tool-media-file-size">${formatBytes(item.size)}</span>` : nothing}
+      </a>
+    `;
+  }
+
   render() {
     const hasContent = this.content && this.content.length > 0;
     const hasHistory = this.statusHistory?.length > 0;
@@ -152,6 +180,11 @@ export class ToolMessage extends LitElement {
             <span class="expand-toggle">${this._expanded ? '\u25b2' : '\u25bc'}</span>
           ` : nothing}
         </div>
+        ${this.media?.length ? html`
+          <div class="tool-media">
+            ${this.media.map(item => this.#renderMedia(item))}
+          </div>
+        ` : nothing}
         ${this._expanded ? html`
           ${this.command ? html`
             <div class="tool-result-detail">

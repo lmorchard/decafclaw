@@ -350,6 +350,7 @@ class SrvToolEnd(TypedDict):
     timeout_sec: NotRequired[int]
     details: NotRequired[dict[str, object]]
     links: NotRequired[list[dict[str, object]]]
+    media: NotRequired[list[dict[str, object]]]
 
 
 class SrvToolStart(TypedDict):

@@ -10,6 +10,7 @@ import math
 import os
 import re
 import shlex
+import shutil
 import sys
 import time
 import uuid
@@ -23,8 +24,10 @@ from decafclaw.loop_breaker import fingerprint
 from decafclaw.output_truncation import format_size, tail_cut_to_bytes, truncate_tail, truncation_note
 from decafclaw.security_monitor import (
     SecurityStatus,
+    chain_segments,
     evaluate_command,
     evaluate_command_llm,
+    mask_heredoc_bodies,
     venv_executable_path,
 )
 from decafclaw.shell_judge import AUX_RISK_CATEGORIES, render_aux_approval_prompt
@@ -1741,7 +1744,12 @@ def _rewrite_cd_chain(command: str, cwd: str | None) -> tuple[str, str] | None:
 
 
 def _has_unquoted_semicolon(command: str) -> bool:
-    """Report whether ``command`` contains a semicolon outside quotes."""
+    """Report whether ``command`` contains a semicolon outside quotes.
+
+    Escaped and quoted semicolons are literal data, and heredoc bodies are
+    masked before the scan so their text is not read as syntax (#2080).
+    """
+    command = mask_heredoc_bodies(command)
     quote = ""
     escaped = False
     for char in command:
@@ -1763,15 +1771,409 @@ def _has_unquoted_semicolon(command: str) -> bool:
     return False
 
 
+_SEMICOLON_SAFE_JOINERS = frozenset({";", "\n", "&&"})
+
+
+def _semicolon_chunks(pairs: list[tuple[str, str]]) -> list[str]:
+    """Group chain segments at ``;`` boundaries, keeping pipes inside a group."""
+    if not pairs:
+        return []
+    chunks = [pairs[0][0].strip()]
+    for segment, separator in pairs[1:]:
+        if separator == ";":
+            chunks.append(segment.strip())
+        else:
+            chunks[-1] = f"{chunks[-1]} {separator} {segment.strip()}"
+    return chunks
+
+
 def _check_semicolon_rejection(command: str) -> str | None:
-    """Reject ``;`` chaining: a later command runs even when an earlier fails (#1751)."""
-    if _has_unquoted_semicolon(command):
+    """Reject ``;`` chaining: a later command runs even when an earlier fails (#1751).
+
+    The rejection names the first segment after ``;`` and spells out the split
+    (#2080), so the agent can retry from the message instead of abandoning the
+    whole batch. A chain containing pipes is listed as separate calls rather
+    than rewritten with ``&&``, which would change its meaning.
+    """
+    if not _has_unquoted_semicolon(command):
+        return None
+    pairs = chain_segments(command)
+    separators = [separator for _, separator in pairs[1:]]
+
+    chunks = _semicolon_chunks(pairs)
+    message = "Shell commands must not use ';' chaining: a later command runs even when an earlier one fails. "
+    offending = next((segment.strip() for segment, separator in pairs[1:] if separator == ";"), "")
+    if offending:
+        message += f"The segment after ';' is `{_single_line(offending, limit=200)}`. "
+    if len(chunks) > 1 and all(separator in _SEMICOLON_SAFE_JOINERS for separator in separators):
+        split = " && ".join(_single_line(chunk, limit=200) for chunk in chunks)
         return (
-            "Shell commands must not use ';' chaining: a later command runs even "
-            "when an earlier one fails. Use '&&' to run only on success, or run "
-            "separate shell calls."
+            message + "Split it into separate shell calls, or join the steps with '&&' "
+            f"if each should run only after the previous succeeds: `{split}`."
         )
+    listed = ", then ".join(f"`{_single_line(chunk, limit=200)}`" for chunk in chunks)
+    if len(chunks) > 1:
+        return message + f"Run these as separate shell calls: {listed}."
+    return message + "Remove the trailing ';' or run separate shell calls."
+
+
+# --- Inline-code transport (#2082) -----------------------------------------
+#
+# Quoting is the wrong transport for source code: an escape chosen on the way
+# in can be one the target language cannot read. ``shell(code=...,
+# interpreter=...)`` writes the payload to a temp file and runs the interpreter
+# on it, so the source never passes through a shell. The command path still
+# exists, so the two deterministic hazards from #2082 are refused up front
+# rather than reported as an interpreter-level syntax error that blames the
+# agent's code.
+
+# A source string handed to Python with ``-c`` (also matches ``uv run python -c``
+# and versioned interpreters such as ``python3.13 -c``). Options before ``-c``
+# are allowed, but a ``-m`` module invocation is not: everything after ``-m`` is
+# module argv, so a later ``-c`` (``pytest -c pyproject.toml``) is not source.
+_PYTHON_C_PATTERN = re.compile(r"\bpython[0-9.]*(?:\s+-[A-Za-z]+)*\s+-c(?=[\s'\"]|$)")
+
+# The import the wrong-interpreter hazard is about. A bare ``"decafclaw" in
+# command`` also matches a checkout path passed as an argument, which is not an
+# import (#2082 review).
+_DECAFCLAW_IMPORT_PATTERN = re.compile(r"\b(?:import|from)\s+decafclaw\b")
+
+# Leading ``NAME=value`` assignments do not change which word is the command.
+_ENV_ASSIGNMENT_PATTERN = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=.*")
+
+# Command separators that start a new command word position.
+_COMMAND_SEPARATORS = ("&&", "||", "|", ";", "&", "(", "{", "\n")
+
+# The escape artifacts the transport introduces: ``\x27``/``\x22`` stood in for
+# quotes (Python has no such escape in expression position) and ``\x5c`` for a
+# backslash. Only the mangled-quote shape matches: the escape followed by an
+# identifier, as when a quote delimiter inside an f-string expression became
+# ``\x27LINKDING_TOKEN``. A deliberate ``'\\x27'`` inside a string literal is
+# valid Python and is left alone.
+_TRANSPORT_ESCAPE_PATTERN = re.compile(r"\\x(?:27|22|5c)(?=[A-Za-z_])", re.IGNORECASE)
+
+# Interpreter names the code path accepts, mapped to their source extension.
+_CODE_INTERPRETER_EXTENSIONS = {
+    "python": ".py",
+    "python3": ".py",
+    "bash": ".sh",
+    "sh": ".sh",
+}
+
+_CODE_HEREDOC_BASE = "DECAFCLAW_CODE"
+
+
+def _command_segment_before(command: str, index: int) -> str:
+    """Return the text of the command segment that ends at ``index``."""
+    start = 0
+    for separator in _COMMAND_SEPARATORS:
+        position = command.rfind(separator, 0, index)
+        if position != -1:
+            start = max(start, position + len(separator))
+    return command[start:index]
+
+
+def _is_path_invocation(command: str, start: int) -> bool:
+    """True when the ``python`` at ``start`` is part of a path or longer word.
+
+    ``/usr/bin/python3`` and ``my-python3`` name a specific executable; only a
+    bare command word goes through ``PATH`` resolution.
+    """
+    if start == 0:
+        return False
+    return command[start - 1].isalnum() or command[start - 1] in "/\\._-"
+
+
+def _path_resolved_python(command: str, match: "re.Match[str]") -> tuple[str, str] | None:
+    """Return ``(name, resolved)`` when a bare ``python`` command word misses the checkout.
+
+    Exempt are interpreters named by path (``/usr/bin/python3`` or
+    ``<sys.executable>``), inline scripts under ``uv run`` (which uses the
+    project environment), and any word that is not the command word at all
+    (``echo python3 -c ...``). These are checks the refusal must not
+    contradict: it tells the caller to use ``<sys.executable> -c`` and
+    ``code=``, and ``uv run python -c`` is the project's canonical form
+    (#2082 review).
+    """
+    name = match.group(0).split(maxsplit=1)[0]
+    if _is_path_invocation(command, match.start()):
+        return None
+    words = _command_segment_before(command, match.start()).split()
+    words = [word for word in words if not _ENV_ASSIGNMENT_PATTERN.fullmatch(word)]
+    if words:
+        # ``uv run python -c`` and every other prefixed form are not the bare
+        # PATH lookup this check is about.
+        return None
+    resolved = shutil.which(name)
+    if resolved is None:
+        return None
+    if Path(resolved).resolve() == Path(sys.executable).resolve():
+        return None
+    return name, resolved
+
+
+def _check_shell_transport_rejection(command: str) -> str | None:
+    """Refuse ``python -c`` payloads the quoting layer has already damaged.
+
+    Two deterministic failures from #2082 are caught before approval, so the
+    aux judge never reports a doomed command as "acceptable as-is":
+
+    * An escape artifact (``\\x27``) Python cannot parse, which produces a
+      ``SyntaxError`` pointing at the caller's source instead of the transport.
+    * A bare ``python3 -c`` that resolves through ``PATH`` to an interpreter
+      without this checkout, so ``import decafclaw`` silently confirms the
+      wrong package. An explicit interpreter path and ``uv run`` are exempt:
+      the refusal itself recommends them, and they name where they run.
+
+    Both name the fix: pass the source verbatim through ``code=``.
+    """
+    matches = list(_PYTHON_C_PATTERN.finditer(command))
+    if not matches:
+        return None
+    if escape := _TRANSPORT_ESCAPE_PATTERN.search(command):
+        return (
+            f"the python -c payload contains {escape.group(0)!r}, an escape the quoting "
+            "layer produced and Python cannot read; running it would fail with a "
+            "SyntaxError that blames your source. Pass the source verbatim with "
+            'shell(code=..., interpreter="python3") instead.'
+        )
+    if not _DECAFCLAW_IMPORT_PATTERN.search(command):
+        return None
+    for match in matches:
+        found = _path_resolved_python(command, match)
+        if found is not None:
+            name, resolved = found
+            return (
+                f"{name} -c would run {resolved} and import the installed 'decafclaw' "
+                f"package instead of this checkout. Use shell(code=..., "
+                f'interpreter="python3"), which runs {sys.executable}, or invoke '
+                f"{sys.executable} -c (or 'uv run {name} -c') explicitly."
+            )
     return None
+
+
+def _resolve_code_interpreter(interpreter: str) -> tuple[Path, str] | str:
+    """Resolve a ``code`` payload's interpreter, returning ``(path, extension)``.
+
+    Python always means the interpreter running this process: DecafClaw runs
+    from the checkout's virtualenv, so its ``sys.executable`` imports the
+    checkout rather than an installed copy (#2082). Other interpreters resolve
+    through ``PATH``. An unusable name returns a user-facing error string.
+    """
+    name = (interpreter or "python3").strip().lower()
+    extension = _CODE_INTERPRETER_EXTENSIONS.get(name)
+    if extension is None:
+        supported = ", ".join(sorted(_CODE_INTERPRETER_EXTENSIONS))
+        return f"unsupported interpreter {interpreter!r}; use one of: {supported}"
+    if name in ("python", "python3"):
+        return Path(sys.executable), extension
+    resolved = shutil.which(name)
+    if resolved is None:
+        return f"interpreter not found on PATH: {name}"
+    return Path(resolved), extension
+
+
+def _render_code_command(interpreter: str, code: str) -> str:
+    """Render the approval subject for a code payload as a quoted heredoc.
+
+    The human and the approval tiers see the exact source that will run. The
+    delimiter never appears in the body, so the rendering is unambiguous.
+    Execution itself never uses this string: the payload goes to a temp file,
+    bypassing shell quoting entirely.
+
+    The interpreter appears by name, not by absolute path: the venv lives
+    outside the agent workspace, and an out-of-workspace venv executable in a
+    command is routed to the ``uv run`` redirect rather than approved.
+    """
+    delimiter = _CODE_HEREDOC_BASE
+    while delimiter in code:
+        delimiter += "_"
+    body = code if code.endswith("\n") else f"{code}\n"
+    return f"{interpreter} - <<'{delimiter}'\n{body}{delimiter}"
+
+
+# -- shell dialect (#2081) ------------------------------------------------------
+#
+# Commands run under /bin/sh (POSIX sh, dash on Debian/Ubuntu), never bash. A
+# bash-only construct therefore reaches a shell that cannot parse it, and the
+# failure does not say so: `[[ ... ]]` in an `if` condition becomes
+# "command not found", the condition evaluates false, and the command exits 0
+# having silently done nothing. Name the construct before approval, and name
+# the interpreter plus echo the command when a parse failure slips through.
+
+_SHELL_INTERPRETER = "/bin/sh (POSIX sh)"
+
+# Constructs worth naming explicitly, in the order they are reported: the first
+# one present usually explains the failure, and `[[ ... ]]` reads clearest.
+_BASH_ONLY_CONSTRUCT_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
+    ("[[ ]]", re.compile(r"\[\[(?=\s|$)")),
+    ("<<<", re.compile(r"<<<")),
+    ("<(...)", re.compile(r"[<>]\(")),
+    ("set -o pipefail", re.compile(r"\bset\s+(?:-[A-Za-z]+\s+)*-[A-Za-z]*o[A-Za-z]*\s+pipefail\b")),
+    ("array assignment", re.compile(r"([A-Za-z_][A-Za-z0-9_]*)=\(")),
+)
+
+# Heredoc declarations whose bodies are data, not shell syntax. Identifier-like
+# delimiters only, so arithmetic `$((1 << 2))` is not read as a heredoc.
+_HEREDOC_DECL_RE = re.compile(
+    r"(?<!<)<<(?P<strip>-?)\s*(?P<quote>['\"]?)(?P<delimiter>[A-Za-z_][A-Za-z0-9_]*)(?P=quote)"
+)
+
+
+def _mask_unquoted_regions(command: str) -> str:
+    """Blank quoted text and comments, keeping line breaks.
+
+    What a construct scan sees must be what the interpreter would act on:
+    ``bash -c '[[ ... ]]'`` and ``grep 'set -o pipefail' file`` carry the text
+    inside quotes, where it is data.
+    """
+    masked: list[str] = []
+    quote = ""
+    escaped = False
+    comment = False
+    word_start = True
+    for char in command:
+        if comment:
+            comment = char != "\n"
+            masked.append("\n" if char == "\n" else " ")
+            if not comment:
+                word_start = True
+            continue
+        if escaped:
+            escaped = False
+            masked.append("\n" if char == "\n" else " ")
+            word_start = False
+            continue
+        if char == "\\" and quote != "'":
+            escaped = True
+            masked.append(" ")
+            continue
+        if quote:
+            if char == quote:
+                quote = ""
+            masked.append("\n" if char == "\n" else " ")
+            continue
+        if char in "'\"":
+            quote = char
+            masked.append(" ")
+            word_start = False
+            continue
+        if char == "#" and word_start:
+            comment = True
+            masked.append(" ")
+            continue
+        masked.append(char)
+        word_start = char in " \t\n;&|("
+    return "".join(masked)
+
+
+def _mask_arithmetic_bodies(masked: str) -> str:
+    """Blank ``$(( ... ))`` arithmetic bodies, keeping line breaks.
+
+    Inside arithmetic, ``(``, ``<`` and ``>`` are operators, not shell syntax:
+    ``$((x=(1+2)*3))`` and ``$((a<(b)))`` are POSIX and dash runs them. The
+    input is already quote-masked, so parentheses inside quoted strings are
+    blanks and cannot close the span early.
+    """
+    chars = list(masked)
+    index = 0
+    while index < len(masked) - 2:
+        if masked[index : index + 3] != "$((":
+            index += 1
+            continue
+        depth = 0
+        end = index + 2
+        while end < len(masked):
+            if masked[end] == "(":
+                depth += 1
+            elif masked[end] == ")":
+                depth -= 1
+                if depth == 0:
+                    break
+            end += 1
+        if depth != 0:
+            # Unbalanced: leave the text alone and let the construct scan see it.
+            break
+        for position in range(index + 3, end):
+            if chars[position] != "\n":
+                chars[position] = " "
+        index = end + 1
+    return "".join(chars)
+
+
+def _mask_heredoc_bodies(command: str) -> str:
+    """Blank heredoc body lines: they are data for the command that reads them."""
+    masked: list[str] = []
+    pending: list[tuple[str, bool]] = []
+    for line in command.split("\n"):
+        if pending:
+            delimiter, strip_tabs = pending[0]
+            candidate = line.lstrip("\t") if strip_tabs else line
+            if candidate == delimiter:
+                pending.pop(0)
+            masked.append("")
+            continue
+        # Only an unquoted ``<<`` declares a heredoc; run the original line
+        # through the quote masker to tell the two apart (masking preserves
+        # length, so indexes line up).
+        visible = _mask_unquoted_regions(line)
+        pending.extend(
+            (match.group("delimiter"), bool(match.group("strip")))
+            for match in _HEREDOC_DECL_RE.finditer(line)
+            if visible[match.start() : match.start() + 2] == "<<"
+        )
+        masked.append(line)
+    return "\n".join(masked)
+
+
+def _bash_only_construct(command: str) -> str | None:
+    """Name the first bash-only construct in ``command``, if any."""
+    syntax = _mask_arithmetic_bodies(_mask_unquoted_regions(_mask_heredoc_bodies(command)))
+    for construct, pattern in _BASH_ONLY_CONSTRUCT_PATTERNS:
+        if pattern.search(syntax):
+            return construct
+    return None
+
+
+def _check_bash_only_construct(command: str) -> str | None:
+    """Refuse bash-only syntax before approval, naming the construct (#2081)."""
+    construct = _bash_only_construct(command)
+    if construct is None:
+        return None
+    return (
+        f"bash-only syntax: {construct}. Commands run under {_SHELL_INTERPRETER}, not bash, "
+        "so the shell cannot parse this and the command would fail or silently do nothing. "
+        "Retry as `bash -c '...'`, or rewrite the construct for POSIX sh."
+    )
+
+
+# Output markers that mean the shell could not parse the command, not that the
+# command ran and failed. `set -o pipefail` is an option error; the rest are
+# dash/bash parse diagnostics.
+_SHELL_PARSE_ERROR_MARKERS = ("syntax error", "illegal option", "bad substitution")
+
+# A shell diagnostic starts its line with the interpreter's name (`sh: 1: ...`
+# under dash, `sh: line 1: ...` under bash invoked as sh). A program's own
+# "syntax error" output (`psql -c 'selec 1'`) must not be blamed on the shell.
+_SHELL_DIAGNOSTIC_LINE = re.compile(r"^(?:[^\s:]*/)?sh(?:\s+-c)?:\s", re.IGNORECASE)
+
+
+def _shell_parse_error_note(command: str, exit_code: int | None, stderr_text: str) -> str:
+    """Name the interpreter and echo the command when it failed to parse (#2081)."""
+    if not exit_code or not stderr_text:
+        return ""
+    reported = any(
+        _SHELL_DIAGNOSTIC_LINE.match(line) and any(marker in line.lower() for marker in _SHELL_PARSE_ERROR_MARKERS)
+        for line in stderr_text.splitlines()
+    )
+    if not reported:
+        return ""
+    excerpt = _single_line(command, limit=200)
+    return (
+        f"\n[shell: {_SHELL_INTERPRETER} could not parse this command — bash-only syntax "
+        "(such as [[ ]], <<<, <(...), arrays, or set -o pipefail) needs bash. "
+        f"Retry as `bash -c '...'`. Command: {excerpt}]"
+    )
 
 
 # Native-tool redirects only fire for simple, unambiguous command shapes. Any
@@ -2382,8 +2784,81 @@ def _read_only_gh_denial(args: list[str]) -> str | None:
     return f"read-only mode: `gh {group} {args[1]}` is not recognised as read-only"
 
 
-async def tool_shell(ctx: "Context", command: str, cwd: str | None = None, purpose: str = "") -> ToolResult:
-    """Run a shell command after user confirmation, optionally inside a workspace subdirectory."""
+async def _approval_gate(
+    ctx: "Context", *, command: str, cwd: Path, purpose: str
+) -> tuple[ToolResult | None, dict, str]:
+    """Run the shared approval pipeline for one command or code payload.
+
+    Returns ``(early_result, details, advisory)``. A non-None ``early_result``
+    is a redirect or denial the caller must return unchanged; ``advisory`` is
+    the native-tool suggestion to surface after a successful run.
+    """
+    log.info(f"[tool:shell] requesting confirmation for: {command} (cwd: {cwd})")
+    result = await check_shell_approval(ctx, command, tool_name="shell", cwd=str(cwd), purpose=purpose)
+    details = {
+        "purpose": _single_line(purpose),
+        "approval": {
+            "decision": result.get("decision")
+            or ("redirect" if result.get("redirected") else ("allow" if result.get("approved") else "deny")),
+            "tier": result.get("tier", ""),
+            "reason": _single_line(str(result.get("reason") or result.get("feedback") or ""), limit=500),
+        },
+    }
+    if result.get("redirected"):
+        log.info(f"[tool:shell] redirecting instead of prompting: {command}")
+        return ToolResult(text=_redirect_text(str(result.get("feedback") or "")), details=details), details, ""
+    if not result.get("approved"):
+        reason = result.get("reason") or "denied by user"
+        feedback = str(result.get("feedback") or "").strip()
+        log.info(f"[tool:shell] command denied: {command} (reason: {reason})")
+        text = f"[error: command denied: {reason}]"
+        if feedback:
+            text = f"[error: command denied: {reason}. Feedback: {feedback}]"
+        return ToolResult(text=text, details=details), details, ""
+    return None, details, _single_line(result.get("advisory") or "")
+
+
+async def _run_code_payload(
+    ctx: "Context", *, code: str, interpreter_path: Path, extension: str, cwd: Path, details: dict
+) -> ToolResult:
+    """Write a code payload to a temp file and run the interpreter on it.
+
+    The payload never passes through a shell, so quotes, backslashes, newlines,
+    and f-string expressions arrive exactly as written (#2082). The temp file
+    lives in the conversation's tool_code directory and is removed afterwards.
+    """
+    tool_code_dir = conversation_dir(ctx.config, ctx.conv_id, create=True) / "tool_code"
+    tool_code_dir.mkdir(parents=True, exist_ok=True)
+    tag = ctx.tools.current_call_id or uuid.uuid4().hex[:8]
+    script_path = tool_code_dir / f"{tag}{extension}"
+    script_path.write_text(code, encoding="utf-8")
+    try:
+        run_command = f"{shlex.quote(str(interpreter_path))} {shlex.quote(str(script_path))}"
+        output = await _execute_command(ctx, run_command, timeout=ctx.config.shell.max_runtime_sec, cwd=str(cwd))
+    finally:
+        script_path.unlink(missing_ok=True)
+    output.details = details
+    return output
+
+
+async def tool_shell(
+    ctx: "Context",
+    command: str | None = None,
+    cwd: str | None = None,
+    purpose: str = "",
+    code: str | None = None,
+    interpreter: str | None = None,
+) -> ToolResult:
+    """Run a shell command (or an inline code payload) after user confirmation."""
+    if code is not None and command:
+        return ToolResult(
+            text="[error: pass either `command` or `code`, not both. Use `code` for source text and `command` for a shell command line.]"
+        )
+    if code is not None:
+        return await _tool_shell_code(ctx, code=code, interpreter=interpreter, cwd=cwd, purpose=purpose)
+    if not command:
+        return ToolResult(text="[error: missing `command` (or pass `code` with `interpreter` for an inline script)]")
+
     if getattr(ctx.tools, "read_only", False):
         denial = _read_only_denial(command)
         if denial:
@@ -2402,6 +2877,14 @@ async def tool_shell(ctx: "Context", command: str, cwd: str | None = None, purpo
         log.info(f"[tool:shell] rejected command {command}: {semicolon_err}")
         return ToolResult(text=f"[error: {semicolon_err}]")
 
+    if transport_err := _check_shell_transport_rejection(command):
+        log.info(f"[tool:shell] rejected command {command}: {transport_err}")
+        return ToolResult(text=f"[error: {transport_err}]")
+
+    if dialect_err := _check_bash_only_construct(command):
+        log.info(f"[tool:shell] rejected command {command}: {dialect_err}")
+        return ToolResult(text=f"[error: {dialect_err}]")
+
     try:
         workdir = _resolve_shell_cwd(ctx, cwd)
     except ValueError as exc:
@@ -2414,29 +2897,9 @@ async def tool_shell(ctx: "Context", command: str, cwd: str | None = None, purpo
         log.info(f"[tool:shell] redirected to a native read tool: {command}")
         return redirected
 
-    log.info(f"[tool:shell] requesting confirmation for: {command} (cwd: {workdir})")
-
-    result = await check_shell_approval(ctx, command, tool_name="shell", cwd=str(workdir), purpose=purpose)
-    details = {
-        "purpose": _single_line(purpose),
-        "approval": {
-            "decision": result.get("decision")
-            or ("redirect" if result.get("redirected") else ("allow" if result.get("approved") else "deny")),
-            "tier": result.get("tier", ""),
-            "reason": _single_line(str(result.get("reason") or result.get("feedback") or ""), limit=500),
-        },
-    }
-    if result.get("redirected"):
-        log.info(f"[tool:shell] redirecting instead of prompting: {command}")
-        return ToolResult(text=_redirect_text(str(result.get("feedback") or "")), details=details)
-    if not result.get("approved"):
-        reason = result.get("reason") or "denied by user"
-        feedback = str(result.get("feedback") or "").strip()
-        log.info(f"[tool:shell] command denied: {command} (reason: {reason})")
-        text = f"[error: command denied: {reason}]"
-        if feedback:
-            text = f"[error: command denied: {reason}. Feedback: {feedback}]"
-        return ToolResult(text=text, details=details)
+    early, details, advisory = await _approval_gate(ctx, command=command, cwd=workdir, purpose=purpose)
+    if early is not None:
+        return early
 
     budget = ctx.config.shell.foreground_wait_budget_sec
     if budget is not None and budget > 0:
@@ -2445,11 +2908,52 @@ async def tool_shell(ctx: "Context", command: str, cwd: str | None = None, purpo
         output = await _execute_command(ctx, command, timeout=ctx.config.shell.max_runtime_sec, cwd=str(workdir))
     if isinstance(output, ToolResult):
         output.details = details
-    advisory = _single_line(result.get("advisory") or "")
     if advisory:
         # A native-tool suggestion is advice on an allowed command (#1641
         # Phase 2), never a denial. Surface it after the output so the agent
         # can prefer the tool next time without losing this result.
+        output.text = f"{output.text}\n\n[advisory: {advisory}]"
+    return output
+
+
+async def _tool_shell_code(
+    ctx: "Context", *, code: str, interpreter: str | None, cwd: str | None, purpose: str
+) -> ToolResult:
+    """Run an inline source payload without passing it through shell quoting."""
+    if getattr(ctx.tools, "read_only", False):
+        denial = "inline code execution is not available in read-only mode"
+        log.info(f"[tool:shell] denied code payload by read-only gate: {denial}")
+        return ToolResult(text=f"[error: {denial}]")
+
+    name = (interpreter or "python3").strip().lower()
+    resolved = _resolve_code_interpreter(name)
+    if isinstance(resolved, str):
+        log.info(f"[tool:shell] rejected code payload: {resolved}")
+        return ToolResult(text=f"[error: {resolved}]")
+    interpreter_path, extension = resolved
+
+    try:
+        workdir = _resolve_shell_cwd(ctx, cwd)
+    except ValueError as exc:
+        log.info(f"[tool:shell] rejected code payload: {exc}")
+        return ToolResult(text=f"[error: {exc}]")
+
+    # The approval subject is the source itself as a quoted heredoc, so the
+    # human and the approval tiers see exactly what will run.
+    display = _render_code_command(name, code)
+    early, details, advisory = await _approval_gate(ctx, command=display, cwd=workdir, purpose=purpose)
+    if early is not None:
+        return early
+
+    output = await _run_code_payload(
+        ctx,
+        code=code,
+        interpreter_path=interpreter_path,
+        extension=extension,
+        cwd=workdir,
+        details=details,
+    )
+    if advisory:
         output.text = f"{output.text}\n\n[advisory: {advisory}]"
     return output
 
@@ -2771,6 +3275,7 @@ async def _execute_command(
         output += f"\n[stderr]\n{stderr_text}"
     if not timed_out and exit_code is not None and exit_code != 0:
         output += f"\n[exit code: {exit_code}]"
+        output += _shell_parse_error_note(command, exit_code, stderr_text)
 
     for label, collector in (("stdout", stdout_collector), ("stderr", stderr_collector)):
         exceeded = collector.total_bytes > max_bytes or collector.total_lines > max_lines
@@ -2935,6 +3440,7 @@ async def _execute_command_with_handoff(ctx: "Context", command: str, cwd: str |
         output += f"\n[stderr]\n{stderr_text}"
     if job.exit_code is not None and job.exit_code != 0:
         output += f"\n[exit code: {job.exit_code}]"
+        output += _shell_parse_error_note(command, job.exit_code, stderr_text)
 
     # Drop the job without settling it: it was never a background job. abort()
     # is idempotent — the kill and reader-cancel are no-ops here, and it pops
@@ -3177,9 +3683,18 @@ SHELL_TOOL_DEFINITIONS = [
             "description": (
                 "Run a shell command. REQUIRES USER CONFIRMATION before execution "
                 "unless the command matches an admin-configured allow pattern. "
+                "Commands run under `/bin/sh` (POSIX sh), not bash: bash-only syntax "
+                "such as `[[ ]]`, `<<<`, `<(...)`, array assignments, and "
+                "`set -o pipefail` is refused before execution with the construct named. "
+                "Wrap bash-only syntax as `bash -c '...'`. "
                 "The command runs in the workspace directory, or in the `cwd` "
                 "subdirectory when given. Use `cwd` instead of `cd <path> && ...` "
-                "so the command stays a single atomic invocation. Use for tasks that "
+                "so the command stays a single atomic invocation. Do not chain with "
+                "';': it runs the next segment even when the first fails and is "
+                "rejected. Join safe steps with '&&' only when each should run after "
+                "the previous succeeds, or make separate shell calls. Read-only "
+                "chains may run unconfirmed; a chain that needs review is denied in "
+                "unattended turns, so split it and retry the safe segments. Use for tasks that "
                 "need system interaction: checking disk space, running scripts, "
                 "installing packages, etc. The user will see the command and must "
                 "approve it before it runs. If a foreground time budget is configured, "
@@ -3190,7 +3705,13 @@ SHELL_TOOL_DEFINITIONS = [
                 "you are trying to accomplish; the security and auto-approval evaluators "
                 "use it, and the user sees it on the confirmation prompt. If a command is "
                 "denied with feedback, read the feedback carefully, revise your approach "
-                "to address the concern, and execute the safer alternative."
+                "to address the concern, and execute the safer alternative. "
+                "For an inline script (Python, bash, sh), prefer `code` + `interpreter` "
+                "over quoting source into `command`: the payload is written to a temp "
+                "file and run directly, so quotes, backslashes, newlines, and f-strings "
+                'arrive exactly as written. `interpreter="python3"` runs the project '
+                "interpreter, so `import decafclaw` loads this checkout rather than an "
+                "installed copy."
             ),
             "parameters": {
                 "type": "object",
@@ -3206,7 +3727,23 @@ SHELL_TOOL_DEFINITIONS = [
                     },
                     "command": {
                         "type": "string",
-                        "description": "The shell command to execute",
+                        "description": ("The shell command to execute. Omit when passing `code`."),
+                    },
+                    "code": {
+                        "type": "string",
+                        "description": (
+                            "Inline source text to run, written verbatim to a temp file "
+                            "and executed by `interpreter`. Use instead of quoting a "
+                            "script into `command`. Omit when passing `command`."
+                        ),
+                    },
+                    "interpreter": {
+                        "type": "string",
+                        "enum": ["python3", "python", "bash", "sh"],
+                        "description": (
+                            "Interpreter for `code` (default: python3). Python resolves "
+                            "to the project interpreter; `bash`/`sh` resolve on PATH."
+                        ),
                     },
                     "purpose": {
                         "type": "string",
@@ -3217,7 +3754,7 @@ SHELL_TOOL_DEFINITIONS = [
                         ),
                     },
                 },
-                "required": ["command"],
+                "required": [],
             },
         },
     },

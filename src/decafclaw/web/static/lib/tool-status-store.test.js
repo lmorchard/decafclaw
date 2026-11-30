@@ -231,6 +231,46 @@ describe('ToolStatusStore outcome tags (#1569)', () => {
         expect(msg.timeout_sec).toBe(180);
     });
 
+    it('forwards media render descriptors from TOOL_END (#2044)', () => {
+        const ws = {};
+        const msgStore = { pushMessage: vi.fn(), updateToolCall: vi.fn(), replaceToolCall: vi.fn() };
+        const store = new ToolStatusStore(() => {}, ws, msgStore);
+        const media = [
+            {
+                type: 'image',
+                filename: 'chart.png',
+                content_type: 'image/png',
+                path: 'sessions/conv1/uploads/chart-20260327.png',
+                size: 2048,
+            },
+        ];
+
+        store.handleMessage({ type: MESSAGE_TYPES.TOOL_START, tool_call_id: 'tc11', tool: 'file_share', conv_id: '1' }, '1');
+        store.handleMessage({
+            type: MESSAGE_TYPES.TOOL_END,
+            tool_call_id: 'tc11',
+            tool: 'file_share',
+            result_text: 'Sharing chart.png',
+            conv_id: '1',
+            media,
+        }, '1');
+
+        const msg = msgStore.replaceToolCall.mock.calls[0][1];
+        expect(msg.media).toEqual(media);
+    });
+
+    it('defaults media to null when TOOL_END carries none', () => {
+        const ws = {};
+        const msgStore = { pushMessage: vi.fn(), updateToolCall: vi.fn(), replaceToolCall: vi.fn() };
+        const store = new ToolStatusStore(() => {}, ws, msgStore);
+
+        store.handleMessage({ type: MESSAGE_TYPES.TOOL_START, tool_call_id: 'tc12', tool: 'fast', conv_id: '1' }, '1');
+        store.handleMessage({ type: MESSAGE_TYPES.TOOL_END, tool_call_id: 'tc12', tool: 'fast', result_text: 'ok', conv_id: '1' }, '1');
+
+        const msg = msgStore.replaceToolCall.mock.calls[0][1];
+        expect(msg.media).toBeNull();
+    });
+
     it('defaults outcome tags to false for a successful tool', () => {
         const ws = {};
         const msgStore = { pushMessage: vi.fn(), updateToolCall: vi.fn(), replaceToolCall: vi.fn() };

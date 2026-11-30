@@ -21,7 +21,7 @@ from typing import TYPE_CHECKING
 
 from .archive import append_message
 from .conversation_paths import conversation_dir
-from .media import EndTurnConfirm, ToolResult, WidgetInputPause
+from .media import EndTurnConfirm, ToolResult, WidgetInputPause, media_render_kind
 from .telemetry import get_tracer
 from .tool_outputs import COMPLETE, capture, handle_note
 from .tools import TOOL_DEFINITIONS, execute_tool
@@ -90,7 +90,9 @@ def _media_placeholder_pattern(filename: str) -> _re.Pattern:
 async def process_tool_media(ctx: "Context", result: ToolResult) -> list[str]:
     """Process media items on a tool result — save/upload and replace placeholders.
 
-    For handlers returning workspace_ref: replaces placeholder text with markdown refs.
+    For handlers returning workspace_ref: replaces placeholder text with markdown refs
+    and records a serializable render descriptor on ``result.media_items`` so
+    in-place transports (web) can surface the artifact (#2044).
     For handlers returning file_id: collects file_ids for caller to attach.
 
     Returns list of file_ids (for Mattermost attachment), empty for other channels.
@@ -101,8 +103,10 @@ async def process_tool_media(ctx: "Context", result: ToolResult) -> list[str]:
 
     handler = ctx.media_handler
     if handler is None:
-        log.warning(f"No media handler — {len(result.media)} media item(s) not delivered")
+        dropped = len(result.media)
+        log.warning(f"No media handler — {dropped} media item(s) not delivered")
         result.media.clear()
+        result.text = result.text.rstrip() + f"\n[error: media delivery is unavailable ({dropped} item(s) dropped)]"
         return []
 
     conv_id = ctx.key()
@@ -117,6 +121,9 @@ async def process_tool_media(ctx: "Context", result: ToolResult) -> list[str]:
             save_result = await handler.save_media(conv_id, filename, data, content_type)
         except Exception as e:
             log.warning(f"Failed to save media {filename}: {e}")
+            # Surface the failure in the tool result: a silent drop reads as a
+            # successful share that never arrived (#2044).
+            result.text = result.text.rstrip() + f"\n[error: could not share {filename}: {e}]"
             continue
 
         if save_result.workspace_ref:
@@ -131,6 +138,15 @@ async def process_tool_media(ctx: "Context", result: ToolResult) -> list[str]:
             else:
                 # No placeholder — append ref so the media is discoverable
                 result.text = result.text.rstrip() + "\n" + replacement
+            result.media_items.append(
+                {
+                    "type": media_render_kind(content_type),
+                    "filename": filename,
+                    "content_type": content_type,
+                    "path": save_result.workspace_ref.removeprefix("workspace://"),
+                    "size": len(data),
+                }
+            )
         if save_result.file_id:
             file_ids.append(save_result.file_id)
 
@@ -335,7 +351,7 @@ async def _execute_single_tool_impl(call_ctx, tc, semaphore):
                 "display_short_text": getattr(result, "display_short_text", None),
                 "details": getattr(result, "details", None),
                 "links": result.links or [],
-                "media": result.media or [],
+                "media": result.media_items or [],
                 "tool_call_id": tool_call_id,
                 "conv_id": call_ctx.conv_id,
                 "duration_ms": round((time.perf_counter() - started) * 1000, 1),
@@ -404,6 +420,8 @@ async def _execute_single_tool_impl(call_ctx, tc, semaphore):
         tool_msg["details"] = result.details
     if result.links:
         tool_msg["links"] = result.links
+    if result.media_items:
+        tool_msg["media"] = result.media_items
     # Persist the same outcome tags so reloaded history keeps the loud
     # affordance (#1569).
     if is_error:
