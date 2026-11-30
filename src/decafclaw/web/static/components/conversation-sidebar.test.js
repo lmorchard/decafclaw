@@ -347,3 +347,56 @@ describe('conversation-sidebar controls delegation (#1407)', () => {
     expect(sidebar.querySelector('context-inspector')).toBeTruthy();
   });
 });
+
+// #2064 — tapping a session row on mobile selects the conversation behind the
+// drawer. The row announces `conversation-select` so the sidebar can dismiss
+// itself instead of covering the opened conversation.
+describe('conversation-sidebar mobile drawer (#2064)', () => {
+  let sidebar;
+
+  afterEach(() => {
+    sidebar?.remove();
+  });
+
+  async function mount(storeOverrides = {}) {
+    const store = Object.assign(new EventTarget(), {
+      currentConvId: 'c1',
+      conversations: [{ conv_id: 'c1', title: 'One' }, { conv_id: 'c2', title: 'Two' }],
+      folders: [],
+      archivedConversations: [],
+      archivedFolders: [],
+      systemConversations: [],
+      systemFolders: [],
+      contextUsage: 0,
+      contextLimit: 0,
+      activeModel: '',
+      availableModels: [],
+      defaultModel: '',
+      selectConversation: vi.fn(),
+      listConversations: vi.fn(),
+      listSessions: vi.fn(),
+      ...storeOverrides,
+    });
+    sidebar = /** @type {any} */ (document.createElement('conversation-sidebar'));
+    document.body.append(sidebar);
+    sidebar.store = store;
+    await sidebar.updateComplete;
+    return { sidebar, store };
+  }
+
+  it('closes the mobile drawer when a session row is tapped', async () => {
+    const { sidebar, store } = await mount();
+    sidebar.openMobile();
+    await sidebar.updateComplete;
+    expect(sidebar.hasAttribute('mobile-open')).toBe(true);
+
+    const rows = [...sidebar.querySelectorAll('conversation-list .conv-item')];
+    const row = /** @type {HTMLElement} */ (rows.find((el) => el.textContent.includes('Two')));
+    row.click();
+    await sidebar.updateComplete;
+
+    expect(store.selectConversation).toHaveBeenCalledWith('c2');
+    expect(sidebar._mobileOpen).toBe(false);
+    expect(sidebar.hasAttribute('mobile-open')).toBe(false);
+  });
+});

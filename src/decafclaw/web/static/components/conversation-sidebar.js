@@ -251,6 +251,13 @@ export class ConversationSidebar extends LitElement {
     this.closeMobile();
   }
 
+  /** @param {CustomEvent} _e */
+  #handleConversationSelect(_e) {
+    // A session row selected a conversation. On mobile the drawer must get
+    // out of the way so the conversation it opened is visible (#2064).
+    this.closeMobile();
+  }
+
   /** Load the stored collapse state for a conversation. */
   #applyCollapsed(convId) {
     this._collapsed = convId ? this.#readCollapsed(convId) : false;
@@ -357,6 +364,7 @@ export class ConversationSidebar extends LitElement {
         .store=${this.store}
         .active=${this._sidebarSection === 'conversations'}
         style="${this._sidebarSection !== 'conversations' ? 'display:none' : ''}"
+        @conversation-select=${this.#handleConversationSelect}
       ></conversation-list>
       <conversation-controls .store=${this.store}></conversation-controls>
       <div class="sidebar-footer">

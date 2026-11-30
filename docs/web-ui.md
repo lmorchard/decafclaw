@@ -208,6 +208,11 @@ The header's `Sidebar section` selector switches between Chats, Vault, Files, Sc
 - **Virtual folders**: Archived (preserving folder structure) and System (heartbeat, scheduled, delegated)
 - Folder structure is per-user metadata — archive files stay in place
 
+Selecting a session row (or a session search result, or the Home Lobby
+button) dismisses the mobile sidebar drawer, so the opened conversation is
+visible instead of hidden behind it (#2064). On desktop the drawer is not in
+play; the list dispatches `conversation-select` and the sidebar closes itself.
+
 **Session search (#1451).** The Chats tab has a search box above the listing.
 Typing a phrase debounces 200 ms, then queries `GET /api/conversations/search`,
 which scores the user's session titles and message content — not just titles.
