@@ -349,6 +349,158 @@ def test_evaluates_autonomous_chained_commands_as_ask(tmp_path: Path):
     assert "Autonomous execution" in decision_autonomous.reason
 
 
+def test_autonomous_chain_reason_names_the_segment_and_shows_the_split(tmp_path: Path):
+    """A chain denial must say which segment is chained and how to split it (#2080)."""
+    cmd = "uptime; free -m; git status"
+    decision = evaluate_command(cmd, workspace_path=tmp_path, is_autonomous=True)
+
+    assert decision.status == SecurityStatus.ASK
+    # The first chained segment is named so the agent can drop or move it.
+    assert "`free -m`" in decision.reason
+    assert "separate shell calls" in decision.reason
+    # The &&-split form is spelled out, so the retry succeeds from the message.
+    assert "`uptime && free -m && git status`" in decision.reason
+
+
+@pytest.mark.parametrize(
+    "cmd",
+    [
+        "gh pr list --jq '.[] | .number'",
+        'gh api graphql -f query="query { a } " --jq ".data | keys"',
+        "echo 'a;b'",
+        "grep 'x && y' file.txt",
+        "echo 'a & b'",
+        "cat <<'EOF'\na;b\nEOF",
+    ],
+)
+def test_autonomous_quoted_separators_are_not_chains(tmp_path: Path, cmd: str):
+    """Operators inside quotes or heredoc bodies are literal data, not chains (#2080)."""
+    decision = evaluate_command(cmd, workspace_path=tmp_path, is_autonomous=True)
+    assert decision.status == SecurityStatus.ALLOW, decision.reason
+
+
+@pytest.mark.parametrize(
+    "cmd",
+    [
+        "touch x &",
+        "sleep 100 &",
+        "git status &",
+        "git status & touch y",
+    ],
+)
+def test_autonomous_background_operator_is_still_a_chain(tmp_path: Path, cmd: str):
+    """Backgrounding with `&` stays gated; the quoting fix did not relax it (#2080 review)."""
+    decision = evaluate_command(cmd, workspace_path=tmp_path, is_autonomous=True)
+
+    assert decision.status == SecurityStatus.ASK
+    assert "background" in decision.reason
+
+
+@pytest.mark.parametrize(
+    "cmd",
+    [
+        "cat <<EOF\ndon't $(touch /tmp/pwn)\nEOF",
+        "cat <<EOF\ndon't `touch /tmp/pwn`\nEOF",
+    ],
+)
+def test_autonomous_unquoted_heredoc_substitution_is_flagged(tmp_path: Path, cmd: str):
+    """An unquoted heredoc body still expands substitutions, apostrophes are literal (#2080 review)."""
+    decision = evaluate_command(cmd, workspace_path=tmp_path, is_autonomous=True)
+
+    assert decision.status == SecurityStatus.ASK
+    assert "substitution" in decision.reason
+
+
+@pytest.mark.parametrize(
+    "cmd",
+    [
+        "echo \\<<EOF\ncp /etc/passwd /tmp/opencode/x\nEOF",
+        "echo \\<<EOF\npython3 -c 'import os'\nEOF",
+        "echo \\<<'EOF'\ntouch /tmp/opencode/p\nEOF",
+        "echo \\<<-EOF\ntouch /tmp/opencode/p\nEOF",
+    ],
+)
+def test_autonomous_escaped_heredoc_operator_is_not_a_body(tmp_path: Path, cmd: str):
+    """An escaped ``<`` is a literal, so no heredoc exists and the lines run (#2080 review).
+
+    The tokenizer unescapes, so these lines reach the heredoc detector looking
+    identical to a real declaration. Masking the following lines as body hid
+    real commands from the autonomous gate, which flipped ASK to ALLOW.
+    """
+    decision = evaluate_command(cmd, workspace_path=tmp_path, is_autonomous=True)
+
+    assert decision.status == SecurityStatus.ASK
+
+
+@pytest.mark.parametrize(
+    "cmd",
+    [
+        "echo $'\\'' && touch /tmp/opencode/x",
+        "echo $'\\'' $(id)",
+        "echo $'a\\'b' && touch x",
+        "echo $'\\'' & touch x",
+    ],
+)
+def test_autonomous_ansi_c_quoting_is_not_treated_as_data(tmp_path: Path, cmd: str):
+    """``$'...'`` lets a backslash escape the closing quote, which desyncs the scanners (#2080 review).
+
+    Dash does not implement ANSI-C quoting, so the current ``/bin/sh`` cannot run
+    the hidden command, but the scanners read everything after the closing
+    sequence as quoted data. The unattended gate refuses the form instead.
+    """
+    decision = evaluate_command(cmd, workspace_path=tmp_path, is_autonomous=True)
+
+    assert decision.status == SecurityStatus.ASK
+
+
+def test_autonomous_plain_quotes_are_not_ansi_c(tmp_path: Path):
+    """The ANSI-C guard must key on ``$'`` and not refuse ordinary quoting."""
+    decision = evaluate_command("echo 'hello world'", workspace_path=tmp_path, is_autonomous=True)
+
+    assert decision.status == SecurityStatus.ALLOW
+
+
+def test_autonomous_real_heredoc_is_still_data(tmp_path: Path):
+    """The escaped-operator guard must not stop a genuine heredoc being treated as data."""
+    decision = evaluate_command(
+        "cat <<EOF\necho not-a-command /etc/shadow\nEOF",
+        workspace_path=tmp_path,
+        is_autonomous=True,
+    )
+
+    assert decision.status == SecurityStatus.ALLOW
+
+
+@pytest.mark.parametrize(
+    "cmd",
+    [
+        "make check 2>&1",
+        "make check &>out.log",
+        "make check &>>out.log",
+    ],
+)
+def test_autonomous_ampersand_redirection_is_not_a_chain(tmp_path: Path, cmd: str):
+    """`&>`/`>&` redirect output; they do not start a background command (#2080 review)."""
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    decision = evaluate_command(cmd, workspace_path=workspace, is_autonomous=True)
+    assert decision.status == SecurityStatus.ALLOW, decision.reason
+
+
+@pytest.mark.parametrize(
+    "cmd",
+    [
+        "cat <<'EOF'\ndon't $(touch /tmp/pwn)\nEOF",
+        'cat <<"EOF"\ndon\'t $(touch /tmp/pwn)\nEOF',
+        "cat <<\\EOF\ndon't $(touch /tmp/pwn)\nEOF",
+    ],
+)
+def test_autonomous_quoted_heredoc_substitution_is_data(tmp_path: Path, cmd: str):
+    """A quoted heredoc delimiter disables expansion, so no substitution runs (#2080 review)."""
+    decision = evaluate_command(cmd, workspace_path=tmp_path, is_autonomous=True)
+    assert decision.status == SecurityStatus.ALLOW, decision.reason
+
+
 @pytest.mark.asyncio
 async def test_check_shell_approval_blocks_dangerous_command(tmp_path: Path):
     ctx = MagicMock()
