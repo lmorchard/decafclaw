@@ -628,7 +628,7 @@ async def test_admin_delete_denied(ctx):
 
 @pytest.mark.asyncio
 async def test_mutation_tools_route_through_shared_executor(ctx, monkeypatch):
-    """The four mutating tools must share one executor.
+    """Every mutating admin tool must share one executor.
 
     Spying on ``_run_admin_mutation`` intercepts every tool; a tool that
     re-inlines the write ritual would bypass the spy and fail the assertion.
@@ -652,10 +652,64 @@ async def test_mutation_tools_route_through_shared_executor(ctx, monkeypatch):
     await tool_admin_replace_lines(ctx, "skills/spy/SKILL.md", 1, 1, "new line\n")
     await tool_admin_edit(ctx, "skills/spy/SKILL.md", "old line", "new line")
     await tool_admin_delete(ctx, "skills/spy/SKILL.md")
+    await tool_admin_append(ctx, "skills/spy/SKILL.md", "appended\n")
 
-    assert routed == ["admin_write", "admin_replace_lines", "admin_edit", "admin_delete"]
+    assert routed == ["admin_write", "admin_replace_lines", "admin_edit", "admin_delete", "admin_append"]
     # The spy never applied a mutation: the file is untouched on disk.
     assert target.read_text() == "old line\n"
+
+
+@pytest.mark.asyncio
+async def test_admin_mutation_recovery_routes_through_shared_executor(config, monkeypatch):
+    """Recovery runs the same post-confirmation executor as the interactive path (#1343).
+
+    Spying on ``_apply_confirmed_mutation`` intercepts the recovery path; a
+    recovery implementation that re-inlined lock/revalidate/write would bypass
+    the spy and fail the assertion.
+    """
+    import decafclaw.tools.admin_tools as admin_mod
+    from decafclaw.confirmations import ConfirmationAction, ConfirmationRequest
+    from decafclaw.tools.admin_tools import AdminMutationHandler
+
+    routed: list[str] = []
+
+    async def spy_apply(ctx_, tool_name, path_str, *, snapshot=None, apply):
+        routed.append(tool_name)
+        return f"routed:{tool_name}"
+
+    monkeypatch.setattr(admin_mod, "_apply_confirmed_mutation", spy_apply)
+
+    handler = AdminMutationHandler()
+    target = config.agent_path / "recovered_spy.txt"
+    target.write_text("before")
+
+    mock_ctx = MagicMock()
+    mock_ctx.config = config
+    mock_ctx.conv_id = "test-conv"
+    mock_ctx.cancelled = None
+
+    req = ConfirmationRequest(
+        action_type=ConfirmationAction.ADMIN_MUTATION,
+        action_data={
+            "tool_name": "admin_write",
+            "path": "recovered_spy.txt",
+            "payload": {"content": "after"},
+            "snapshot": {
+                "resolved": str(target.resolve()),
+                "exists": True,
+                "is_dir": False,
+                "content": "before",
+            },
+        },
+    )
+    resp = ConfirmationResponse(confirmation_id=req.confirmation_id, approved=True)
+
+    result = await handler.on_approve(mock_ctx, req, resp)
+    assert routed == ["admin_write"]
+    # The spy never applied a mutation: the file is untouched on disk.
+    assert target.read_text() == "before"
+    # The routed (non-error) result takes the success path.
+    assert "routed:admin_write" in result["inject_message"]
 
 
 # ---------------------------------------------------------------------------
@@ -802,6 +856,9 @@ async def test_admin_mutation_handler_recovery_approve_success(config, tmp_path)
     mock_ctx = MagicMock()
     mock_ctx.config = config
     mock_ctx.conv_id = "test-conv"
+    # The shared executor checks turn cancellation; a real recovery context has
+    # no `cancelled` attribute, so the mock must represent "not cancelled".
+    mock_ctx.cancelled = None
 
     req = ConfirmationRequest(
         action_type=ConfirmationAction.ADMIN_MUTATION,
@@ -836,6 +893,9 @@ async def test_admin_mutation_handler_recovery_approve_aborts_if_stale(config):
     mock_ctx = MagicMock()
     mock_ctx.config = config
     mock_ctx.conv_id = "test-conv"
+    # The shared executor checks turn cancellation; a real recovery context has
+    # no `cancelled` attribute, so the mock must represent "not cancelled".
+    mock_ctx.cancelled = None
 
     req = ConfirmationRequest(
         action_type=ConfirmationAction.ADMIN_MUTATION,
@@ -880,6 +940,44 @@ async def test_admin_mutation_handler_recovery_deny(config):
 
     result = await handler.on_deny(mock_ctx, req, resp)
     assert "denied by user" in result["inject_message"]
+
+
+@pytest.mark.asyncio
+async def test_admin_mutation_handler_recovery_refuses_secret_path(config):
+    """Recovery honors the same secret-refusal guard as the interactive path (#1343)."""
+    from decafclaw.confirmations import ConfirmationAction, ConfirmationRequest
+    from decafclaw.tools.admin_tools import AdminMutationHandler
+
+    handler = AdminMutationHandler()
+    target = config.agent_path / "web_tokens.json"  # default-refused secret store
+    target.write_text('{"token": "real-secret"}\n')
+
+    mock_ctx = MagicMock()
+    mock_ctx.config = config
+    mock_ctx.conv_id = "test-conv"
+    mock_ctx.cancelled = None
+
+    req = ConfirmationRequest(
+        action_type=ConfirmationAction.ADMIN_MUTATION,
+        action_data={
+            "tool_name": "admin_write",
+            "path": "web_tokens.json",
+            "payload": {"content": '{"token": "clobbered"}\n'},
+            "snapshot": {
+                "resolved": str(target.resolve()),
+                "exists": True,
+                "is_dir": False,
+                "content": '{"token": "real-secret"}\n',
+            },
+        },
+    )
+    resp = ConfirmationResponse(confirmation_id=req.confirmation_id, approved=True)
+
+    result = await handler.on_approve(mock_ctx, req, resp)
+    assert "error" in result
+    assert "protected secret" in result["error"]
+    # The refusal fires before the mutation: the secret store is untouched.
+    assert target.read_text() == '{"token": "real-secret"}\n'
 
 
 @pytest.mark.asyncio
