@@ -1,11 +1,13 @@
 """Tests for embedding index operations."""
 
+import json
 import logging
 import struct
 import sys
 import types
 from unittest.mock import AsyncMock, patch
 
+import httpx
 import pytest
 
 import decafclaw.embeddings as embeddings_module
@@ -522,6 +524,135 @@ async def test_fastembed_refuses_remote_fallback_when_unresolved(config, monkeyp
     with caplog.at_level(logging.ERROR):
         assert await _REAL_EMBED_TEXT(config, "private note") is None
     assert "Refusing to fall back" in caplog.text
+
+
+# -- Legacy fallback through the shared transport (#1321) ---------------------
+
+
+def _configure_legacy(config):
+    """An unregistered provider plus a legacy llm group: the fallback path."""
+    from decafclaw.llm import clear_providers
+
+    clear_providers()
+    config.embedding.provider = "unregistered-legacy"
+    config.llm.url = "http://legacy/v1/chat/completions"
+    config.llm.api_key = "test-key"
+
+
+def _legacy_response(status_code: int, json_data=None) -> httpx.Response:
+    """A real ``httpx.Response`` so status/json/raise_for_status behave natively."""
+    request = httpx.Request("POST", "http://legacy/v1/embeddings")
+    content = json.dumps(json_data).encode() if json_data is not None else b""
+    return httpx.Response(status_code, request=request, content=content)
+
+
+def _fake_http_client(responses):
+    """An ``AsyncClient`` stand-in that pops canned responses, in order.
+
+    Returns ``(client_cls, calls)``; patch ``decafclaw.llm.embed.httpx.AsyncClient``
+    with ``client_cls``. Each attempt constructs a fresh client, but they share the
+    response queue and call log so a multi-attempt sequence plays back in order.
+    """
+    queue = list(responses)
+    calls: list[dict] = []
+
+    class _Client:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *exc):
+            return False
+
+        async def post(self, url, *, json=None, headers=None, timeout=None):
+            calls.append({"url": url, "json": json, "headers": headers, "timeout": timeout})
+            return queue.pop(0)
+
+    return _Client, calls
+
+
+async def test_legacy_path_delegates_to_shared_transport(config):
+    """The legacy fallback routes through the shared embedding transport."""
+    _configure_legacy(config)
+
+    with patch.object(embeddings_module, "post_embedding", new=AsyncMock(return_value=[0.1])) as mock_post:
+        vector = await _REAL_EMBED_TEXT(config, "hello")
+
+    assert vector == [0.1]
+    mock_post.assert_awaited_once()
+    kwargs = mock_post.await_args.kwargs
+    # resolved() rewrites the chat-completions path to /embeddings.
+    assert kwargs["url"] == "http://legacy/v1/embeddings"
+    assert kwargs["body"] == {"model": "text-embedding-004", "input": "hello"}
+    assert kwargs["headers"] == {
+        "Content-Type": "application/json",
+        "Authorization": "Bearer test-key",
+    }
+    # The OpenAI-compatible extractor maps the data payload to its vector.
+    assert kwargs["extract"]({"data": [{"embedding": [9.0]}]}) == [9.0]
+
+
+async def test_legacy_path_returns_vector_on_success(config):
+    """The fallback still embeds through the resolved endpoint."""
+    _configure_legacy(config)
+
+    client_cls, calls = _fake_http_client([_legacy_response(200, {"data": [{"embedding": [0.1, 0.2]}]})])
+    with patch("decafclaw.llm.embed.httpx.AsyncClient", client_cls):
+        vector = await _REAL_EMBED_TEXT(config, "hello")
+
+    assert vector == [0.1, 0.2]
+    call = calls[0]
+    assert call["url"] == "http://legacy/v1/embeddings"
+    assert call["json"] == {"model": "text-embedding-004", "input": "hello"}
+    assert call["headers"]["Authorization"] == "Bearer test-key"
+
+
+async def test_legacy_path_retries_429_then_succeeds(config):
+    """Rate limits back off and retry, matching the shared transport."""
+    _configure_legacy(config)
+
+    client_cls, calls = _fake_http_client(
+        [
+            _legacy_response(429),
+            _legacy_response(200, {"data": [{"embedding": [1.0]}]}),
+        ]
+    )
+    with (
+        patch("decafclaw.llm.embed.httpx.AsyncClient", client_cls),
+        patch("decafclaw.llm.embed.asyncio.sleep", new_callable=AsyncMock) as sleep,
+    ):
+        vector = await _REAL_EMBED_TEXT(config, "hello")
+
+    assert vector == [1.0]
+    assert len(calls) == 2
+    sleep.assert_awaited_once_with(1)
+
+
+async def test_legacy_path_fails_open_on_error(config, caplog):
+    """A failed endpoint returns None so callers skip the row."""
+    _configure_legacy(config)
+
+    calls: list = []
+
+    class _RaisingClient:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *exc):
+            return False
+
+        async def post(self, url, *, json=None, headers=None, timeout=None):
+            calls.append(url)
+            raise httpx.ConnectError("boom")
+
+    with (
+        patch("decafclaw.llm.embed.httpx.AsyncClient", _RaisingClient),
+        caplog.at_level(logging.ERROR, logger="decafclaw.llm.embed"),
+    ):
+        vector = await _REAL_EMBED_TEXT(config, "hello")
+
+    assert vector is None
+    assert len(calls) == 1
+    assert "failed" in caplog.text
 
 
 async def test_embed_texts_gathers_for_providers_without_batch(config, monkeypatch):
