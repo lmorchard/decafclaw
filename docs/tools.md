@@ -236,6 +236,23 @@ Requires user confirmation unless pre-approved via `shell_allow_patterns.json`.
 | `shell_patterns` | | Manage the approved shell command allow list |
 | `shell_guidance` | | Manage aux-LLM auto-approval prompt guidance and presets |
 
+### Inline code (`code` + `interpreter`, #2082)
+
+Quoting is the wrong transport for source text. A script encoded into `command` passes through shell (and JSON) quoting, and an escape chosen on the way in can be one the target language cannot read — a nested-quote f-string arrives as `\x27`, and Python fails with a `SyntaxError` that names the caller's source instead of the transport. `shell` therefore accepts `code` + `interpreter` instead of `command`:
+
+- The payload is written **verbatim** to a temp file under the conversation's `tool_code/` directory and the interpreter is run on the file. Quotes, backslashes, newlines, and f-string expressions arrive exactly as written, and the file is removed after the run.
+- `interpreter` is `python3`/`python` (the **project interpreter** — `sys.executable`, so `import decafclaw` loads this checkout instead of an installed copy), or `bash`/`sh` (resolved on `PATH`). Default: `python3`. Unsupported names fail before approval.
+- The approval subject is the source itself rendered as a quoted heredoc (`<interpreter> - <<'DECAFCLAW_CODE' … DECAFCLAW_CODE`), so the human and the approval tiers review exactly what will run. The payload never reaches the text-shaped command checks (`cd`, `;`, native redirects), because source text is data, not a command line.
+- `command` and `code` are mutually exclusive; passing neither is an error. Read-only turns refuse the code path (there is no way to prove a payload is read-only).
+- The code path runs in the foreground with `shell.max_runtime_sec`; it does not use the foreground handoff budget.
+
+The command path keeps two deterministic pre-flights so the aux judge never reports a doomed `python -c` as "acceptable as-is":
+
+- A `python -c` payload containing a mangled-quote escape (`\x27`, `\x22`, or `\x5c` immediately followed by an identifier, as in `env[\x27TOKEN\x27]`) is refused before approval, naming the escape and pointing at `code=`. A deliberate escape inside a Python string literal (`'\x27'`) is valid Python and unaffected.
+- A `python -c` payload that mentions `decafclaw` while `python3` on `PATH` resolves to a different interpreter than `sys.executable` is refused with the correct invocation (`shell(code=..., interpreter="python3")` or `<interpreter> -c`). Snippets that do not touch the package are unaffected, and so are setups where `python3` already resolves to the project interpreter.
+
+A heredoc that arrives intact runs in full: the whole command string reaches `/bin/sh -c` and the body runs to its delimiter (verified by `test_intact_heredoc_runs_in_full`). Truncation reported in #2082 happens in the transport before the tool sees the command; #2081 owns the shell's `/bin/sh` execution contract, including heredoc handling.
+
 ### Interpreter (`/bin/sh`, #2081)
 
 Commands run under `/bin/sh` — POSIX sh, dash on Debian/Ubuntu — never bash. The tool description states this, and the escape hatch is `bash -c '...'`, which passes the security monitor like any other command.

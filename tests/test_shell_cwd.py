@@ -234,9 +234,13 @@ def test_shell_definition_exposes_optional_cwd():
 
     assert params["properties"]["cwd"]["type"] == "string"
     assert params["properties"]["purpose"]["type"] == "string"
-    assert params["required"] == ["command"]
+    # `command` and `code` are alternatives, so neither is unconditionally
+    # required; the tool rejects calls that pass neither or both (#2082).
+    assert params["required"] == []
+    assert params["properties"]["code"]["type"] == "string"
+    assert params["properties"]["interpreter"]["enum"] == ["python3", "python", "bash", "sh"]
     # cwd is ordered first in properties to bias models to set working dir before command (#1467)
-    assert list(params["properties"].keys()) == ["cwd", "command", "purpose"]
+    assert list(params["properties"].keys()) == ["cwd", "command", "code", "interpreter", "purpose"]
 
 
 def test_shell_definition_documents_chaining_policy():
