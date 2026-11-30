@@ -1,7 +1,7 @@
 import { LitElement, html } from 'lit';
 import {
   subscribe, currentSnapshot, dismiss, getActiveConvId,
-  switchToTab, closeTabFromUi,
+  switchToTab, closeTabFromUi, deleteArtifact,
 } from '../lib/canvas-state.js';
 import './widgets/widget-host.js';
 
@@ -98,6 +98,14 @@ export class CanvasPanel extends LitElement {
    * every close path prompts exactly once. @param {string} tabId */
   _closeTab(tabId) {
     closeTabFromUi(tabId);
+  }
+
+  /** Delete the active tab's artifact (content + its views). */
+  _deleteArtifact() {
+    const convId = getActiveConvId();
+    const tab = this._snapshot.activeTab;
+    if (!convId || !tab || !tab.artifact_id) return;
+    deleteArtifact(convId, tab.artifact_id);
   }
 
   /** @param {KeyboardEvent} e */
@@ -201,15 +209,35 @@ export class CanvasPanel extends LitElement {
     `;
   }
 
+  /**
+   * True when an artifact-backed tab has no resolved content — the artifact
+   * was deleted. The server drops these from state and closes them via
+   * `canvas_update kind=close_tab`, so this only covers a stale client view
+   * (an event missed while disconnected). Renders explicitly instead of an
+   * empty widget (#2083).
+   * @param {any} tab
+   */
+  _isOrphaned(tab) {
+    return Boolean(tab && tab.artifact_id) && (!tab.data || Object.keys(tab.data).length === 0);
+  }
+
   render() {
     const active = this._snapshot.activeTab;
     if (!active) {
       this._clearHosts();
       return html`<div class="canvas-empty">No canvas content yet.</div>`;
     }
+    const orphaned = this._isOrphaned(active);
+    if (orphaned) this._clearHosts();
     return html`
       <div class="canvas-tab-strip-desktop">
         ${this._renderTabStrip()}
+        ${active.artifact_id ? html`
+          <button class="canvas-btn canvas-delete-artifact" type="button"
+                  title="Delete this document"
+                  aria-label="Delete artifact ${active.artifact_id}"
+                  @click=${() => this._deleteArtifact()}>🗑</button>
+        ` : ''}
         <button class="canvas-btn canvas-close-panel" type="button"
                 title="Close canvas panel" aria-label="Close canvas panel"
                 @click=${this._onClose}>×</button>
@@ -229,6 +257,12 @@ export class CanvasPanel extends LitElement {
       <main class="canvas-body" id="canvas-tabpanel"
             role="tabpanel" aria-labelledby=${`canvas-tab-${active.id}`}>
       </main>
+      ${orphaned ? html`
+        <div class="canvas-orphaned" role="status">
+          This tab viewed artifact <code>${active.artifact_id}</code>, which was deleted.
+          Close the tab to remove it.
+        </div>
+      ` : html``}
     `;
   }
 
@@ -260,6 +294,9 @@ export class CanvasPanel extends LitElement {
     const seen = new Set();
     for (const t of tabs) {
       seen.add(t.id);
+      // An orphaned tab (artifact deleted) renders a message, never a host
+      // with an empty payload; leftover hosts for it are removed below.
+      if (this._isOrphaned(t)) continue;
       let hostEl = this._hosts.get(t.id);
       if (!hostEl) {
         hostEl = /** @type {any} */ (document.createElement('dc-widget-host'));

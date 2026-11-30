@@ -93,6 +93,18 @@ canvas-panel {
    hosts would still render and stack in the flex column. */
 .canvas-body > dc-widget-host[hidden] { display: none; }
 .canvas-empty { padding: 1rem; color: var(--pico-muted-color); }
+/* Orphaned tab: its artifact was deleted (#2083). The server closes these
+   views; this covers a stale client view that missed the close event. */
+.canvas-orphaned {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 1rem;
+  text-align: center;
+  color: var(--pico-muted-color);
+}
+.canvas-orphaned code { word-break: break-all; }
 
 /* Resummon pill uses .dc-floating-btn for border/radius/shadow.
    Local styles cover sizing + the unread dot. */

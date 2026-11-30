@@ -2626,6 +2626,44 @@ paths:
               - tab_id
               title: CanvasTabRequest
               type: object
+  /api/canvas/{conv_id}/delete_artifact:
+    post:
+      summary: Post Canvas Delete Artifact
+      description: Delete an artifact; closes every tab viewing it (see canvas.delete_artifact).
+      operationId: post_canvas_delete_artifact_api_canvas__conv_id__delete_artifact_post
+      parameters:
+      - name: conv_id
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Conv Id
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CanvasDeleteArtifactResponse'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              properties:
+                artifact_id:
+                  title: Artifact Id
+                  type: string
+              required:
+              - artifact_id
+              title: CanvasArtifactRequest
+              type: object
   /canvas/{conv_id}:
     get:
       summary: Get Canvas Page
@@ -2926,6 +2964,28 @@ components:
       - target_conv_id
       - status
       title: CalendarOccurrenceOut
+    CanvasDeleteArtifactResponse:
+      properties:
+        ok:
+          type: boolean
+          const: true
+          title: Ok
+        closed_tab_ids:
+          items:
+            type: string
+          type: array
+          title: Closed Tab Ids
+        active_tab:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Active Tab
+      type: object
+      required:
+      - ok
+      - closed_tab_ids
+      - active_tab
+      title: CanvasDeleteArtifactResponse
     CanvasMutationResponse:
       properties:
         ok:
