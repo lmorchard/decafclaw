@@ -56,6 +56,7 @@ Dedicated file tools for the agent's administrative directory (`config.agent_pat
 | `admin_read` | | Read an administrative file (supports line ranges) |
 | `admin_list` | | List files and directories under `config.agent_path` |
 | `admin_write` | | Create or overwrite an admin file (requires confirmation) |
+| `admin_append` | | Append text to an admin file (requires confirmation) |
 | `admin_replace_lines` | | Replace or delete a range of lines (requires confirmation) |
 | `admin_edit` | | Exact string replacement in an admin file (requires confirmation) |
 | `admin_delete` | | Delete an admin file or directory (requires confirmation) |

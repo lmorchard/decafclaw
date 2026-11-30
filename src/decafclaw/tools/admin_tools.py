@@ -15,7 +15,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Awaitable, Callable
 
-from ..media import ToolResult, WidgetRequest
+from ..media import ToolResult, ToolStatus, WidgetRequest
 from ..restart_wake import new_restart_wake
 from ..secret_policy import (
     is_redactable,
@@ -327,40 +327,23 @@ async def _confirm_admin_mutation(
     return None
 
 
-async def _run_admin_mutation(
+async def _apply_confirmed_mutation(
     ctx: "Context",
     tool_name: str,
     path_str: str,
-    preview: str,
     *,
-    payload: dict | None = None,
     snapshot: _AdminFileSnapshot,
     apply: Callable[[Path], Awaitable[str | ToolResult]],
 ) -> str | ToolResult:
-    """Shared executor for confirmation-gated admin mutations (issue #1342).
+    """Post-confirmation part of the admin mutation ritual, shared by every path.
 
-    Runs the write ritual every mutating admin tool shares: interactive
-    confirmation gate, per-file lock (on ``snapshot.resolved``), cancellation
-    check, snapshot revalidation, then the mutation itself. ``apply`` receives
-    the revalidated path and performs the tool-specific write or delete,
-    returning the user-facing result (a summary string or a ToolResult with a
-    diff widget).
-
-    The pre-confirmation guards (path resolution, secret refusal, marker guard,
-    snapshot capture) stay in each tool because they vary per mutation; this
-    executor owns everything from the confirmation prompt onward.
+    Locks the target (on ``snapshot.resolved``), checks for turn cancellation,
+    revalidates the pre-confirmation snapshot against on-disk state, then runs
+    ``apply`` with the revalidated path. The interactive executor
+    (:func:`_run_admin_mutation`) and the post-restart recovery path
+    (``AdminMutationHandler._apply_mutation``, issue #1343) both route through
+    here, so a guard added to the ritual is inherited by both.
     """
-    gate = await _confirm_admin_mutation(
-        ctx,
-        tool_name,
-        path_str,
-        preview,
-        payload=payload,
-        snapshot=snapshot,
-    )
-    if gate is not None:
-        return gate
-
     async with file_lock(snapshot.resolved):
         if _is_cancelled(ctx):
             return ToolResult(text="[tool interrupted: agent turn cancelled]")
@@ -374,6 +357,248 @@ async def _run_admin_mutation(
             return await apply(re_resolved)
         except PermissionError as e:
             return _file_error(e, path_str)
+
+
+async def _run_admin_mutation(
+    ctx: "Context",
+    tool_name: str,
+    path_str: str,
+    preview: str,
+    *,
+    payload: dict | None = None,
+    snapshot: _AdminFileSnapshot,
+    apply: Callable[[Path], Awaitable[str | ToolResult]],
+) -> str | ToolResult:
+    """Shared executor for confirmation-gated admin mutations (issue #1342).
+
+    Runs the write ritual every mutating admin tool shares: interactive
+    confirmation gate, then :func:`_apply_confirmed_mutation` (per-file lock,
+    cancellation check, snapshot revalidation, mutation). ``apply`` receives
+    the revalidated path and performs the tool-specific write or delete,
+    returning the user-facing result (a summary string or a ToolResult with a
+    diff widget).
+
+    The pre-confirmation guards (path resolution, secret refusal, marker guard,
+    snapshot capture) stay in each tool because they vary per mutation; this
+    executor owns everything from the confirmation prompt onward. The recovery
+    path (``AdminMutationHandler._apply_mutation``, issue #1343) skips the
+    confirmation gate — the user already approved before the restart — and calls
+    :func:`_apply_confirmed_mutation` directly with the same ``apply`` bodies.
+    """
+    gate = await _confirm_admin_mutation(
+        ctx,
+        tool_name,
+        path_str,
+        preview,
+        payload=payload,
+        snapshot=snapshot,
+    )
+    if gate is not None:
+        return gate
+
+    return await _apply_confirmed_mutation(ctx, tool_name, path_str, snapshot=snapshot, apply=apply)
+
+
+async def _apply_write(resolved: Path, path: str, content: str, snapshot: _AdminFileSnapshot) -> str | ToolResult:
+    """admin_write's mutation body — the single implementation shared by the interactive and recovery paths."""
+    await asyncio.to_thread(resolved.parent.mkdir, parents=True, exist_ok=True)
+    await asyncio.to_thread(resolved.write_text, content, encoding="utf-8")
+    summary = f"Wrote {len(content)} characters to admin file '{path}'"
+    if snapshot.exists:
+        diff = unified_diff(snapshot.content or "", content, path)
+        oversized = (
+            len(snapshot.content or "") > MAX_DIFF_WIDGET_CHARS
+            or len(content) > MAX_DIFF_WIDGET_CHARS
+            or (snapshot.content or "").count("\n") > MAX_DIFF_WIDGET_LINES
+            or content.count("\n") > MAX_DIFF_WIDGET_LINES
+        )
+        if diff and not oversized:
+            return ToolResult(
+                text=f"{summary}\n\n{diff}",
+                widget=WidgetRequest(
+                    widget_type="diff_view",
+                    data={
+                        "before": snapshot.content or "",
+                        "after": content,
+                        "filename": path,
+                        "view": "unified",
+                    },
+                    target="inline",
+                ),
+            )
+    return summary
+
+
+async def _apply_append(
+    resolved: Path, path: str, content: str, new_content: str, snapshot: _AdminFileSnapshot
+) -> str | ToolResult:
+    """admin_append's mutation body — shared by the interactive and recovery paths."""
+    await asyncio.to_thread(resolved.parent.mkdir, parents=True, exist_ok=True)
+    await asyncio.to_thread(resolved.write_text, new_content, encoding="utf-8")
+    summary = f"Appended {len(content)} characters to admin file '{path}'"
+    if snapshot.exists:
+        existing = snapshot.content or ""
+        diff = unified_diff(existing, new_content, path)
+        oversized = (
+            len(existing) > MAX_DIFF_WIDGET_CHARS
+            or len(new_content) > MAX_DIFF_WIDGET_CHARS
+            or existing.count("\n") > MAX_DIFF_WIDGET_LINES
+            or new_content.count("\n") > MAX_DIFF_WIDGET_LINES
+        )
+        if diff and not oversized:
+            return ToolResult(
+                text=f"{summary}\n\n{diff}",
+                widget=WidgetRequest(
+                    widget_type="diff_view",
+                    data={
+                        "before": existing,
+                        "after": new_content,
+                        "filename": path,
+                        "view": "unified",
+                    },
+                    target="inline",
+                ),
+            )
+    return summary
+
+
+async def _apply_replace_lines(
+    resolved: Path,
+    path: str,
+    new_content: str,
+    start_line: int,
+    end_line: int,
+    replacement_count: int,
+    snapshot: _AdminFileSnapshot,
+) -> str | ToolResult:
+    """admin_replace_lines's mutation body — shared by the interactive and recovery paths."""
+    await asyncio.to_thread(resolved.write_text, new_content, encoding="utf-8")
+    if replacement_count == 0:
+        summary = f"Deleted lines {start_line}-{end_line} from admin file '{path}'"
+    else:
+        summary = f"Replaced lines {start_line}-{end_line} with {replacement_count} line(s) in admin file '{path}'"
+    existing = snapshot.content or ""
+    diff = unified_diff(existing, new_content, path)
+    if diff:
+        oversized = (
+            len(existing) > MAX_DIFF_WIDGET_CHARS
+            or len(new_content) > MAX_DIFF_WIDGET_CHARS
+            or existing.count("\n") > MAX_DIFF_WIDGET_LINES
+            or new_content.count("\n") > MAX_DIFF_WIDGET_LINES
+        )
+        if not oversized:
+            return ToolResult(
+                text=f"{summary}\n\n{diff}",
+                widget=WidgetRequest(
+                    widget_type="diff_view",
+                    data={
+                        "before": existing,
+                        "after": new_content,
+                        "filename": path,
+                        "view": "unified",
+                    },
+                    target="inline",
+                ),
+            )
+    return summary
+
+
+async def _apply_edit(
+    resolved: Path, path: str, new_content: str, count: int, snapshot: _AdminFileSnapshot
+) -> str | ToolResult:
+    """admin_edit's mutation body — shared by the interactive and recovery paths."""
+    await asyncio.to_thread(resolved.write_text, new_content, encoding="utf-8")
+    summary = f"Edited admin file '{path}': replaced {count} occurrence(s)"
+    existing = snapshot.content or ""
+    diff = unified_diff(existing, new_content, path)
+    if diff:
+        oversized = (
+            len(existing) > MAX_DIFF_WIDGET_CHARS
+            or len(new_content) > MAX_DIFF_WIDGET_CHARS
+            or existing.count("\n") > MAX_DIFF_WIDGET_LINES
+            or new_content.count("\n") > MAX_DIFF_WIDGET_LINES
+        )
+        if not oversized:
+            return ToolResult(
+                text=f"{summary}\n\n{diff}",
+                widget=WidgetRequest(
+                    widget_type="diff_view",
+                    data={
+                        "before": existing,
+                        "after": new_content,
+                        "filename": path,
+                        "view": "unified",
+                    },
+                    target="inline",
+                ),
+            )
+    return summary
+
+
+async def _apply_delete(resolved: Path, path: str, recursive: bool) -> str | ToolResult:
+    """admin_delete's mutation body — shared by the interactive and recovery paths."""
+    if resolved.is_dir():
+        if recursive:
+            await asyncio.to_thread(shutil.rmtree, resolved)
+        else:
+            await asyncio.to_thread(resolved.rmdir)
+        return f"Deleted admin directory '{path}'"
+    await asyncio.to_thread(resolved.unlink)
+    return f"Deleted admin file '{path}'"
+
+
+async def _apply_tool_mutation(
+    ctx: Any, tool_name: str, resolved: Path, path: str, payload: dict, snapshot: _AdminFileSnapshot
+) -> str | ToolResult:
+    """Dispatch a confirmed admin mutation to its apply body (issue #1343).
+
+    The recovery path has no live tool call to re-invoke, so it rebuilds the
+    mutation from the confirmation's stored payload. File mutations route to
+    the same ``_apply_*`` bodies the interactive tools use — one write
+    implementation per tool, so a guard or behavior added to a body is
+    inherited by both paths. Unknown tools yield an error, not a silent no-op.
+    """
+    if tool_name == "admin_write":
+        return await _apply_write(resolved, path, payload.get("content", ""), snapshot)
+
+    if tool_name == "admin_append":
+        return await _apply_append(resolved, path, payload.get("content", ""), payload.get("new_content", ""), snapshot)
+
+    if tool_name == "admin_replace_lines":
+        return await _apply_replace_lines(
+            resolved,
+            path,
+            payload.get("new_content", ""),
+            payload.get("start_line", 1),
+            payload.get("end_line", 1),
+            payload.get("replacement_count", 0),
+            snapshot,
+        )
+
+    if tool_name == "admin_edit":
+        return await _apply_edit(resolved, path, payload.get("new_content", ""), payload.get("count", 1), snapshot)
+
+    if tool_name == "admin_delete":
+        return await _apply_delete(resolved, path, payload.get("recursive", False))
+
+    if tool_name == "admin_restart":
+        reason = payload.get("reason", "Admin requested restart")
+        on_idle = payload.get("on_idle", True)
+        wake_on_restart = payload.get("wake_on_restart", True)
+        restart_coord = getattr(ctx, "restart_coordinator", None)
+        if not restart_coord and ctx.manager:
+            restart_coord = getattr(ctx.manager, "restart_coordinator", None)
+        if not restart_coord:
+            return ToolResult(text="[error: restart coordinator is not available]")
+        wake = _restart_wake_for_ctx(ctx, reason) if wake_on_restart else None
+        await restart_coord.request_restart(reason=reason, on_idle=on_idle, wake=wake)
+        if on_idle:
+            busy = restart_coord.get_busy_conversations()
+            if busy:
+                return f"Restart scheduled on idle. Waiting for {len(busy)} active conversation(s) to finish ({', '.join(busy)})..."
+        return "Restarting DecafClaw service..."
+
+    return ToolResult(text=f"[error: unknown admin mutation tool '{tool_name}']")
 
 
 def tool_admin_read(
@@ -571,31 +796,7 @@ async def tool_admin_write(ctx: "Context", path: str, content: str) -> str | Too
         preview = f"(new file, {len(content)} characters)\n\n" + (diff if diff else content)
 
     async def apply(re_resolved: Path) -> str | ToolResult:
-        await asyncio.to_thread(re_resolved.parent.mkdir, parents=True, exist_ok=True)
-        await asyncio.to_thread(re_resolved.write_text, content, encoding="utf-8")
-        summary = f"Wrote {len(content)} characters to admin file '{path}'"
-        if snapshot.exists and diff:
-            oversized = (
-                len(snapshot.content or "") > MAX_DIFF_WIDGET_CHARS
-                or len(content) > MAX_DIFF_WIDGET_CHARS
-                or (snapshot.content or "").count("\n") > MAX_DIFF_WIDGET_LINES
-                or content.count("\n") > MAX_DIFF_WIDGET_LINES
-            )
-            if not oversized:
-                return ToolResult(
-                    text=f"{summary}\n\n{diff}",
-                    widget=WidgetRequest(
-                        widget_type="diff_view",
-                        data={
-                            "before": snapshot.content or "",
-                            "after": content,
-                            "filename": path,
-                            "view": "unified",
-                        },
-                        target="inline",
-                    ),
-                )
-        return summary
+        return await _apply_write(re_resolved, path, content, snapshot)
 
     return await _run_admin_mutation(
         ctx,
@@ -639,54 +840,18 @@ async def tool_admin_append(ctx: "Context", path: str, content: str) -> str | To
     else:
         preview = f"(new file, {len(content)} characters)\n\n" + (diff if diff else content)
 
-    gate = await _confirm_admin_mutation(
+    async def apply(re_resolved: Path) -> str | ToolResult:
+        return await _apply_append(re_resolved, path, content, new_content, snapshot)
+
+    return await _run_admin_mutation(
         ctx,
         "admin_append",
         path,
         preview,
         payload={"content": content, "new_content": new_content},
         snapshot=snapshot,
+        apply=apply,
     )
-    if gate is not None:
-        return gate
-
-    async with file_lock(resolved):
-        if _is_cancelled(ctx):
-            return ToolResult(text="[tool interrupted: agent turn cancelled]")
-
-        re_resolved, reval_err = await _revalidate_snapshot(ctx.config, path, snapshot)
-        if reval_err:
-            return reval_err
-        assert re_resolved is not None
-
-        try:
-            await asyncio.to_thread(re_resolved.parent.mkdir, parents=True, exist_ok=True)
-            await asyncio.to_thread(re_resolved.write_text, new_content, encoding="utf-8")
-            summary = f"Appended {len(content)} characters to admin file '{path}'"
-            if snapshot.exists and diff:
-                oversized = (
-                    len(existing) > MAX_DIFF_WIDGET_CHARS
-                    or len(new_content) > MAX_DIFF_WIDGET_CHARS
-                    or existing.count("\n") > MAX_DIFF_WIDGET_LINES
-                    or new_content.count("\n") > MAX_DIFF_WIDGET_LINES
-                )
-                if not oversized:
-                    return ToolResult(
-                        text=f"{summary}\n\n{diff}",
-                        widget=WidgetRequest(
-                            widget_type="diff_view",
-                            data={
-                                "before": existing,
-                                "after": new_content,
-                                "filename": path,
-                                "view": "unified",
-                            },
-                            target="inline",
-                        ),
-                    )
-            return summary
-        except PermissionError as e:
-            return _file_error(e, path)
 
 
 async def tool_admin_replace_lines(
@@ -734,33 +899,9 @@ async def tool_admin_replace_lines(
     }
 
     async def apply(re_resolved: Path) -> str | ToolResult:
-        await asyncio.to_thread(re_resolved.write_text, new_content, encoding="utf-8")
-        if not content:
-            summary = f"Deleted lines {start_line}-{end_line} from admin file '{path}'"
-        else:
-            summary = f"Replaced lines {start_line}-{end_line} with {replacement_count} line(s) in admin file '{path}'"
-        if diff:
-            oversized = (
-                len(existing) > MAX_DIFF_WIDGET_CHARS
-                or len(new_content) > MAX_DIFF_WIDGET_CHARS
-                or existing.count("\n") > MAX_DIFF_WIDGET_LINES
-                or new_content.count("\n") > MAX_DIFF_WIDGET_LINES
-            )
-            if not oversized:
-                return ToolResult(
-                    text=f"{summary}\n\n{diff}",
-                    widget=WidgetRequest(
-                        widget_type="diff_view",
-                        data={
-                            "before": existing,
-                            "after": new_content,
-                            "filename": path,
-                            "view": "unified",
-                        },
-                        target="inline",
-                    ),
-                )
-        return summary
+        return await _apply_replace_lines(
+            re_resolved, path, new_content, start_line, end_line, replacement_count, snapshot
+        )
 
     return await _run_admin_mutation(
         ctx,
@@ -827,30 +968,7 @@ async def tool_admin_edit(
     }
 
     async def apply(re_resolved: Path) -> str | ToolResult:
-        await asyncio.to_thread(re_resolved.write_text, new_content, encoding="utf-8")
-        summary = f"Edited admin file '{path}': replaced {count} occurrence(s)"
-        if diff:
-            oversized = (
-                len(content) > MAX_DIFF_WIDGET_CHARS
-                or len(new_content) > MAX_DIFF_WIDGET_CHARS
-                or content.count("\n") > MAX_DIFF_WIDGET_LINES
-                or new_content.count("\n") > MAX_DIFF_WIDGET_LINES
-            )
-            if not oversized:
-                return ToolResult(
-                    text=f"{summary}\n\n{diff}",
-                    widget=WidgetRequest(
-                        widget_type="diff_view",
-                        data={
-                            "before": content,
-                            "after": new_content,
-                            "filename": path,
-                            "view": "unified",
-                        },
-                        target="inline",
-                    ),
-                )
-        return summary
+        return await _apply_edit(re_resolved, path, new_content, count, snapshot)
 
     return await _run_admin_mutation(
         ctx,
@@ -898,14 +1016,7 @@ async def tool_admin_delete(ctx: "Context", path: str, recursive: bool = False) 
     }
 
     async def apply(re_resolved: Path) -> str | ToolResult:
-        if re_resolved.is_dir():
-            if recursive:
-                await asyncio.to_thread(shutil.rmtree, re_resolved)
-            else:
-                await asyncio.to_thread(re_resolved.rmdir)
-            return f"Deleted admin directory '{path}'"
-        await asyncio.to_thread(re_resolved.unlink)
-        return f"Deleted admin file '{path}'"
+        return await _apply_delete(re_resolved, path, recursive)
 
     return await _run_admin_mutation(
         ctx,
@@ -1006,9 +1117,11 @@ class AdminMutationHandler:
             log.exception("Error executing recovered admin mutation for %s: %s", path, exc)
             return await self._cancel(ctx, path, str(exc))
 
-        if isinstance(result, ToolResult):
-            # Revalidation failed or file error occurred
-            return await self._cancel(ctx, path, result.text)
+        text = result.text if isinstance(result, ToolResult) else str(result)
+
+        if isinstance(result, ToolResult) and result.status is not ToolStatus.SUCCESS:
+            # Revalidation failed, a guard refused the mutation, or the turn was cancelled.
+            return await self._cancel(ctx, path, text)
 
         # Success: write synthetic assistant message documenting the recovery mutation
         if ctx is not None and getattr(ctx, "conv_id", None):
@@ -1019,10 +1132,10 @@ class AdminMutationHandler:
                 ctx.conv_id,
                 {
                     "role": "assistant",
-                    "content": f"[Admin operation completed on recovery: {result}]",
+                    "content": f"[Admin operation completed on recovery: {text}]",
                 },
             )
-        return {"inject_message": str(result), "continue_loop": False}
+        return {"inject_message": text, "continue_loop": False}
 
     async def on_deny(self, ctx: Any, request: "ConfirmationRequest", response: "ConfirmationResponse") -> dict:
         action_data = request.action_data or {}
@@ -1067,6 +1180,12 @@ class AdminMutationHandler:
         is re-applied here after a restart, and without these guards this path is
         a direct bypass of the interactive refusal (see issue #1013; the guard
         was specifically designed to be inherited here).
+
+        After those pre-confirmation guards, the mutation routes through the same
+        shared executor as the interactive path (issue #1343): the post-confirmation
+        ritual (lock, cancellation check, snapshot revalidation) and the tool's
+        mutation body run through :func:`_apply_confirmed_mutation` with the same
+        ``_apply_*`` bodies, so a guard added to either path is inherited by both.
         """
         resolved, err = _resolve_admin_path(ctx.config, path, allow_root=False)
         if err:
@@ -1078,8 +1197,8 @@ class AdminMutationHandler:
         if refusal is not None:
             return refusal
 
-        # Marker guard (per tool): content/new_content/new_text are the write
-        # payloads; admin_delete has no content to guard.
+        # Marker guard (per tool): content/new_content are the write payloads;
+        # admin_delete and admin_restart have no content to guard.
         if tool_name == "admin_write" and marker_in(payload.get("content", "")):
             return ToolResult(text=marker_message(path))
         if tool_name == "admin_replace_lines" and marker_in(payload.get("new_content", "")):
@@ -1091,71 +1210,10 @@ class AdminMutationHandler:
 
         snapshot = _AdminFileSnapshot.from_dict(snapshot_data, default_path=resolved)
 
-        async with file_lock(resolved):
-            re_resolved, err_res = await _revalidate_snapshot(ctx.config, path, snapshot, allow_root=False)
-            if err_res:
-                return err_res
-            assert re_resolved is not None
+        async def apply(re_resolved: Path) -> str | ToolResult:
+            return await _apply_tool_mutation(ctx, tool_name, re_resolved, path, payload, snapshot)
 
-            if tool_name == "admin_write":
-                content = payload.get("content", "")
-                await asyncio.to_thread(re_resolved.parent.mkdir, parents=True, exist_ok=True)
-                await asyncio.to_thread(re_resolved.write_text, content, encoding="utf-8")
-                return f"Wrote {len(content)} characters to admin file '{path}'"
-
-            elif tool_name == "admin_replace_lines":
-                new_content = payload.get("new_content", "")
-                start_line = payload.get("start_line", 1)
-                end_line = payload.get("end_line", 1)
-                replacement_count = payload.get("replacement_count", 0)
-                await asyncio.to_thread(re_resolved.write_text, new_content, encoding="utf-8")
-                if replacement_count == 0:
-                    return f"Deleted lines {start_line}-{end_line} from admin file '{path}'"
-                return f"Replaced lines {start_line}-{end_line} with {replacement_count} line(s) in admin file '{path}'"
-
-            elif tool_name == "admin_edit":
-                new_content = payload.get("new_content", "")
-                count = payload.get("count", 1)
-                await asyncio.to_thread(re_resolved.write_text, new_content, encoding="utf-8")
-                return f"Edited admin file '{path}': replaced {count} occurrence(s)"
-
-            elif tool_name == "admin_append":
-                new_content = payload.get("new_content", "")
-                content = payload.get("content", "")
-                await asyncio.to_thread(re_resolved.parent.mkdir, parents=True, exist_ok=True)
-                await asyncio.to_thread(re_resolved.write_text, new_content, encoding="utf-8")
-                return f"Appended {len(content)} characters to admin file '{path}'"
-
-            elif tool_name == "admin_delete":
-                recursive = payload.get("recursive", False)
-                if re_resolved.is_dir():
-                    if recursive:
-                        await asyncio.to_thread(shutil.rmtree, re_resolved)
-                    else:
-                        await asyncio.to_thread(re_resolved.rmdir)
-                    return f"Deleted admin directory '{path}'"
-                else:
-                    await asyncio.to_thread(re_resolved.unlink)
-                    return f"Deleted admin file '{path}'"
-
-            elif tool_name == "admin_restart":
-                reason = payload.get("reason", "Admin requested restart")
-                on_idle = payload.get("on_idle", True)
-                wake_on_restart = payload.get("wake_on_restart", True)
-                restart_coord = getattr(ctx, "restart_coordinator", None)
-                if not restart_coord and ctx.manager:
-                    restart_coord = getattr(ctx.manager, "restart_coordinator", None)
-                if not restart_coord:
-                    return ToolResult(text="[error: restart coordinator is not available]")
-                wake = _restart_wake_for_ctx(ctx, reason) if wake_on_restart else None
-                await restart_coord.request_restart(reason=reason, on_idle=on_idle, wake=wake)
-                if on_idle:
-                    busy = restart_coord.get_busy_conversations()
-                    if busy:
-                        return f"Restart scheduled on idle. Waiting for {len(busy)} active conversation(s) to finish ({', '.join(busy)})..."
-                return "Restarting DecafClaw service..."
-
-            return ToolResult(text=f"[error: unknown admin mutation tool '{tool_name}']")
+        return await _apply_confirmed_mutation(ctx, tool_name, path, snapshot=snapshot, apply=apply)
 
 
 ADMIN_TOOLS = {
