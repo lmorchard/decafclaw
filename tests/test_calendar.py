@@ -919,8 +919,12 @@ async def test_update_recurrence_rejects_a_mismatched_anchor(ctx, mock_manager):
     created = await tool_calendar_create(ctx, title="One-shot", reason="Later", fire_at=_iso(time.time() + 3600))
     event_id = created.data["event_id"]
 
-    # 2026-11-30 is a Monday; pick a Thursday instead.
-    thursday = datetime(2026, 11, 26, 9, 0, tzinfo=timezone.utc)
+    # Pick a future Thursday. A hardcoded date silently becomes a no-op once it
+    # passes: calendar_update refuses a past fire_at, so the anchor never moves
+    # and the rule below then matches the original Monday and validates cleanly.
+    thursday = datetime.now(timezone.utc).replace(microsecond=0) + timedelta(days=1)
+    while thursday.weekday() != 3:
+        thursday += timedelta(days=1)
     await tool_calendar_update(ctx, event_id, fire_at=thursday.isoformat())
     result = await tool_calendar_update(ctx, event_id, recurrence="FREQ=WEEKLY;BYDAY=MO", timezone="UTC")
 

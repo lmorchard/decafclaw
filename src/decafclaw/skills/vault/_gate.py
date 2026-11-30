@@ -119,5 +119,25 @@ async def _run_gate_or_confirm(
             message=preview,
         )
         if not approval.get("approved"):
+            # The interactive "denied by user" wording is accurate only when a
+            # user was actually asked. On an unattended turn `request_confirmation`
+            # returns {"approved": False, "reason": "interactive confirmations are
+            # not available on unattended turns (...)"} — reporting that as a user
+            # decision invents a human who was never prompted and sends whoever
+            # reads the log looking for a choice that was never made.
+            #
+            # This mirrors `activate_skill`, which grew the same split for the
+            # same reason (#1863): "was denied by user" is reserved for a real
+            # decline, and the unattended path names its own cause.
+            if getattr(ctx, "is_unattended", False):
+                return ToolResult(
+                    text=(
+                        f"[error: {command} was denied on an unattended turn: "
+                        f"interactive confirmation is not available]"
+                    )
+                )
+            reason = str(approval.get("reason") or "").strip()
+            if reason:
+                return ToolResult(text=f"[error: {command} was denied by user: {reason}]")
             return ToolResult(text=denied_error)
     return None

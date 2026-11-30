@@ -19,8 +19,8 @@ def test_retry_error_shape():
 
 
 def test_openai_compat_keeps_private_aliases():
-    """vertex.py and openai_responses.py still import the private names from
-    openai_compat until #1312 (3.2) moves them to ..retry directly."""
+    """vertex.py still imports the private names from openai_compat until #1312
+    (3.2) moves them to ..retry directly."""
     from decafclaw.llm.providers import openai_compat
 
     assert openai_compat._MAX_RETRIES == MAX_RETRIES
