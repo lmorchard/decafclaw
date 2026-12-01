@@ -257,7 +257,10 @@ class TestVaultRead:
         (vault_dir / "Dated.md").write_text("---\ndate: 2026-06-22\ntags:\n- blog\n---\n# Dated\n\nBody.\n")
         result = await tool_vault_read(ctx, "Dated")
         assert result.data is not None
-        assert json.loads(json.dumps(result.data))["frontmatter"] == {
+        assert "frontmatter" not in result.data  # raw YAML is already in text (#2115)
+        assert json.loads(json.dumps(result.data))["has_frontmatter"] is True
+        metadata = await tool_vault_read(ctx, "Dated", metadata_only=True)
+        assert json.loads(json.dumps(metadata.data))["frontmatter"] == {
             "date": "2026-06-22",
             "tags": ["blog"],
         }

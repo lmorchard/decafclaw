@@ -51,7 +51,9 @@ async def test_vault_read_data_shape(ctx, vault_dir):
     assert isinstance(result, ToolResult)
     assert result.data is not None
     assert result.data["path"] == "agent/pages/Sample"
-    assert result.data["frontmatter"]["summary"] == "hi"
+    assert result.data["has_frontmatter"] is True
+    # Parsed frontmatter is opt-in so reads don't repeat the raw YAML (#2115).
+    assert "frontmatter" not in result.data
     assert result.data["body_size"] > 0
     assert result.data["body_lines"] >= 2
 
