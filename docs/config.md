@@ -293,6 +293,23 @@ the global switch is on.
 |-------|------|---------|---------|
 | `enabled` | bool | `true` | `SCHEDULES_ENABLED` |
 
+### `restart`
+
+Graceful-restart draining (#1533, #1800). See
+[deployment — Stop budget](deployment.md#stop-budget-and-the-on-idle-drain).
+
+| Field | Type | Default | Env Var |
+|-------|------|---------|---------|
+| `on_idle_max_wait_sec` | float | `120.0` | `RESTART_ON_IDLE_MAX_WAIT_SEC` |
+
+`on_idle_max_wait_sec` is how long an on-idle restart waits for active turns to
+settle before forcing shutdown. It is **also** the input to the systemd unit's
+`TimeoutStopSec`: `scripts/install-systemd-unit.py` renders the stop budget as
+this value plus 30s of shutdown headroom, so the budget always covers a full
+drain. Changing it needs a unit re-install (`install` then `daemon-reload` and
+`restart`) for the systemd side to follow; `install-systemd-unit.py check`
+reports a live unit that is too small.
+
 ### `pre_script`
 
 Pre-agent scripts for scheduled tasks (#450). A schedule declaring `pre_script:` runs it with the project interpreter before the turn and injects stdout into the prompt, so mechanical work costs no LLM round-trips. See [schedules.md#pre-agent-scripts](schedules.md#pre-agent-scripts).

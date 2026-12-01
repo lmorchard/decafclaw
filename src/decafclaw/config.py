@@ -47,6 +47,7 @@ from .config_types import (
     ReflectionConfig,
     RelevanceConfig,
     RemindersConfig,
+    RestartConfig,
     SchedulesConfig,
     SecretPolicyConfig,
     ShellConfig,
@@ -506,6 +507,7 @@ class Config:
     embedding: EmbeddingConfig = field(default_factory=EmbeddingConfig)
     heartbeat: HeartbeatConfig = field(default_factory=HeartbeatConfig)
     schedules: SchedulesConfig = field(default_factory=SchedulesConfig)
+    restart: RestartConfig = field(default_factory=RestartConfig)
     http: HttpConfig = field(default_factory=HttpConfig)
     terminal: TerminalConfig = field(default_factory=TerminalConfig)
     shell: ShellConfig = field(default_factory=ShellConfig)
@@ -759,6 +761,8 @@ def load_config() -> Config:
         "SCHEDULES",
         env_aliases={"enabled": "SCHEDULES_ENABLED"},
     )
+
+    restart = load_sub_config(RestartConfig, file_data.get("restart", {}), "RESTART")
 
     http = load_sub_config(HttpConfig, file_data.get("http", {}), "HTTP")
 

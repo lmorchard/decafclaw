@@ -190,7 +190,14 @@ async def run_all(app_ctx, *, on_shutdown_complete: Callable[[], None] | None = 
 
     from .restart import RestartCoordinator
 
-    restart_coordinator = RestartCoordinator(shutdown_event, event_bus=app_ctx.event_bus, config=config)
+    restart_coordinator = RestartCoordinator(
+        shutdown_event,
+        event_bus=app_ctx.event_bus,
+        config=config,
+        # The systemd unit's TimeoutStopSec is derived from this same value
+        # (#1800), so a full drain always fits inside the stop budget.
+        max_wait_seconds=config.restart.on_idle_max_wait_sec,
+    )
     app_ctx.restart_coordinator = restart_coordinator
 
     def _signal_handler():

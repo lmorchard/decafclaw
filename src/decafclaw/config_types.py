@@ -20,6 +20,11 @@ from typing import Any
 # Used as keys for the verified image-budget limits below.
 from .model_resolution import PROVIDER_OPENAI, PROVIDER_OPENAI_COMPAT, PROVIDER_VERTEX
 
+# The default on-idle drain budget lives beside the coordinator that performs
+# the drain (restart.py) and is also read by stop_budget.py to derive the
+# systemd unit's TimeoutStopSec, so the two values cannot drift (#1800).
+from .restart import DEFAULT_MAX_WAIT_SECONDS
+
 log = logging.getLogger(__name__)
 
 
@@ -221,6 +226,21 @@ class SchedulesConfig:
     # Global switch for the schedule timer (#957). Per-task `enabled` in
     # SCHEDULE.md frontmatter still applies when this is true.
     enabled: bool = True
+
+
+@dataclass
+class RestartConfig:
+    """Graceful-restart draining (#1533, #1800).
+
+    ``on_idle_max_wait_sec`` is how long an on-idle restart waits for active
+    turns to settle before forcing shutdown. The systemd unit's
+    ``TimeoutStopSec`` is derived from this value at install time (see
+    ``scripts/install-systemd-unit.py``), so the stop budget is always at least
+    as large as the drain. Both values resolve through the same
+    ``RESTART_ON_IDLE_MAX_WAIT_SEC`` env var, so the two cannot drift.
+    """
+
+    on_idle_max_wait_sec: float = DEFAULT_MAX_WAIT_SECONDS
 
 
 @dataclass

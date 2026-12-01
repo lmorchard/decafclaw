@@ -12,8 +12,18 @@ WorkingDirectory=%h/decafclaw
 ExecStart=%h/.local/bin/uv run --extra memory decafclaw
 Restart=always
 RestartSec=5
-# Stop gracefully (SIGTERM), then force after 15s
-TimeoutStopSec=15
+# Stop budget: systemd's SIGTERM-to-SIGKILL deadline for a graceful stop (#1800).
+# It must be at least as large as the drain an on-idle restart performs before
+# shutting down: restart.on_idle_max_wait_sec (RESTART_ON_IDLE_MAX_WAIT_SEC,
+# default 120s) plus 30s of shutdown headroom. The placeholder below is
+# rendered by `python3 scripts/install-systemd-unit.py` from that same setting,
+# so the two cannot drift. Do not install this template unrendered; the
+# script's `check` mode reports a live unit whose budget is too small.
+TimeoutStopSec=${DECAFCLAW_TIMEOUT_STOP_SEC}
+# SIGTERM goes to the main process only, so the daemon drains in-flight turns
+# and closes its children; at the deadline SIGKILL still takes the whole
+# cgroup, so nothing can linger and keep the port bound.
+KillMode=mixed
 
 # Environment
 Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
