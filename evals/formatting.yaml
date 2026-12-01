@@ -1,0 +1,19 @@
+# Markdown response formatting (#1811). The web renderer is `marked` with
+# GFM, so `~~text~~` becomes `<del>`, which Pico styles red. That reads as a
+# correction or mistake when used for emphasis. The fix is a prompt rule, not
+# a renderer change: AGENT.md tells the agent to use `**bold**`/`*italic*`
+# for emphasis and reserve `~~` for real deletions. This case asks for an
+# emphasized answer and asserts the response never reaches for `~~`.
+# Reflection stays on default here; the assertion is about the response
+# text, not tool routing, so there is no `expect_no_tool` to bound.
+
+- name: "emphasizes without strikethrough"
+  tests: answer_quality
+  input: >
+    Give me one short line naming the single most important step to take
+    before deploying to production, and make the key phrase stand out.
+  expect:
+    response_contains: "re:deploy|backup|staging|test"
+    response_not_contains: "~~"
+    max_tool_calls: 2
+    max_tool_errors: 0

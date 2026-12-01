@@ -20,6 +20,9 @@ admin-level (read-only to the agent via file tools), but `USER.md` and
 confirmation-gated `update_system_prompt` tool
 ([Tools → Prompt Sections](tools.md#prompt-sectionstoolsprompt_toolspy)).
 `AGENT.md` is the behavioral core; it holds identity and behavior together.
+Its response-style rules include a markdown formatting rule: use `**bold**`
+or `*italic*` for emphasis and reserve `~~text~~` for actual deletions,
+because the web renderer styles a strikethrough as a red `del` (#1811).
 (SOUL.md was retired in #1892; the user-context CUSTOM.md slot has stayed
 unused, so four files became three rather than a new file being added.)
 
