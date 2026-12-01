@@ -156,7 +156,10 @@ def _extract_body_markdown(msg: EmailMessage) -> str:
         try:
             payload = html_part.get_payload(decode=True)
             charset = html_part.get_content_charset() or "utf-8"
-            raw_html = payload.decode(charset, errors="replace")
+            if isinstance(payload, bytes):
+                raw_html = payload.decode(charset, errors="replace")
+            else:
+                raw_html = str(payload or "")
             return _html_to_markdown(raw_html)
         except Exception as e:
             logger.debug(f"Failed to parse HTML part: {e}")
@@ -165,7 +168,9 @@ def _extract_body_markdown(msg: EmailMessage) -> str:
         try:
             payload = text_part.get_payload(decode=True)
             charset = text_part.get_content_charset() or "utf-8"
-            return payload.decode(charset, errors="replace").strip()
+            if isinstance(payload, bytes):
+                return payload.decode(charset, errors="replace").strip()
+            return str(payload or "").strip()
         except Exception as e:
             logger.debug(f"Failed to parse text part: {e}")
 
