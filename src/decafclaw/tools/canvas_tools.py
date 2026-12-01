@@ -141,9 +141,17 @@ async def tool_canvas_clear(ctx: "Context") -> ToolResult:
 
 
 async def tool_canvas_read(ctx: "Context") -> ToolResult:
-    """Return the full canvas state including all tabs and active_tab."""
+    """Return the full canvas state including all tabs and active_tab.
+
+    Tabs whose artifact no longer resolves are omitted: reporting a tab whose
+    widget payload cannot resolve would send the agent after dead content
+    (#2083). The count of dropped tabs is surfaced in the text so the agent
+    knows the view it saw earlier went away.
+    """
     log.info("[tool:canvas_read]")
-    state = canvas_mod.read_canvas_state(ctx.config, ctx.conv_id)
+    raw_state = canvas_mod.read_canvas_state(ctx.config, ctx.conv_id)
+    state = canvas_mod.resolved_canvas_state(ctx.config, ctx.conv_id)
+    dropped = len(raw_state.get("tabs", [])) - len(state.get("tabs", []))
     payload = {
         "active_tab": state.get("active_tab"),
         "tabs": [
@@ -164,6 +172,11 @@ async def tool_canvas_read(ctx: "Context") -> ToolResult:
     else:
         labels = ", ".join(f"{t['id']}({t['label']})" for t in payload["tabs"])
         text = f"canvas has {len(payload['tabs'])} tab(s): {labels}; active={payload['active_tab']}"
+    if dropped:
+        text += (
+            f"; {dropped} stale tab(s) hidden — their artifact was deleted "
+            "(closed by canvas_delete_artifact or removed from the store)"
+        )
     if payload["artifacts"]:
         kept = ", ".join(f"{a['artifact_id']}({a['label'] or a['widget_type']})" for a in payload["artifacts"])
         text += f"; {len(payload['artifacts'])} artifact(s) kept: {kept}"

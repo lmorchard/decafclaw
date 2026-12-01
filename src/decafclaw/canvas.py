@@ -32,6 +32,12 @@ writes the shared artifact (live binding). ``read_canvas_state`` hydrates
 ``data`` back onto each tab so clients and tools keep their existing shape, and
 ``write_canvas_state`` strips it again so the two files stay separate.
 
+Deleting an artifact (``delete_artifact``) removes the content, so every tab
+viewing it is closed (emitting ``kind='close_tab'`` per view) and the result
+names the deleted artifact. Consumers should drop tabs whose artifact no
+longer resolves rather than render an empty payload: ``tab_is_orphaned`` and
+``resolved_canvas_state`` give them one rule for that.
+
 Mutation functions emit ``canvas_update`` events with one of these
 ``kind`` values: ``new_tab``, ``update``, ``close_tab``, ``set_active``,
 ``clear``. Disk I/O is fail-open: corrupt or missing files are treated
@@ -210,6 +216,41 @@ def read_canvas_state(config, conv_id: str) -> dict:
     return state
 
 
+def tab_is_orphaned(tab: dict) -> bool:
+    """True when an artifact-backed tab points at content that no longer exists.
+
+    ``read_canvas_state`` hydrates artifact tabs with the stored ``data``; a
+    missing artifact yields ``{}``. Any tab that carries an ``artifact_id`` and
+    has no hydrated ``data`` is dead, so consumers must not render it as an
+    empty widget (see #2083).
+    """
+    return bool(tab.get("artifact_id")) and not tab.get("data")
+
+
+def resolved_canvas_state(config, conv_id: str) -> dict:
+    """Return canvas state without dead artifact-backed tabs.
+
+    Same shape as ``read_canvas_state``, but tabs whose artifact no longer
+    resolves are dropped. When the dropped tabs included the active tab, the
+    selection falls back the way ``close_tab`` would: left neighbor, else
+    right, else ``None``. The returned dict is a copy; nothing is written.
+    """
+    state = read_canvas_state(config, conv_id)
+    tabs = state.get("tabs", [])
+    if not any(tab_is_orphaned(tab) for tab in tabs):
+        return state
+    active_id = state.get("active_tab")
+    active_idx = next((i for i, t in enumerate(tabs) if t.get("id") == active_id), -1)
+    kept = [tab for tab in tabs if not tab_is_orphaned(tab)]
+    if active_idx >= 0 and tab_is_orphaned(tabs[active_idx]):
+        if kept:
+            new_idx = min(active_idx, len(kept)) - 1
+            active_id = kept[max(0, new_idx)]["id"]
+        else:
+            active_id = None
+    return {**state, "tabs": kept, "active_tab": active_id}
+
+
 def _strip_tab_for_disk(tab: dict) -> dict:
     """Drop hydrated ``data`` from artifact-backed tabs; content lives in artifacts.json."""
     if tab.get("artifact_id"):
@@ -243,6 +284,8 @@ class CanvasOpResult:
     text: str = ""
     error: str = ""
     tab_id: str | None = None
+    # Optional structured detail (e.g. delete_artifact's closed views).
+    data: dict | None = None
 
 
 # ---------------------------------------------------------------------------
@@ -296,6 +339,22 @@ def _resolve_active_after_create(tabs: list, previous_active: str | None, tab_id
     if previous_active is not None and any(t.get("id") == previous_active for t in tabs):
         return previous_active
     return tab_id
+
+
+def _active_after_removing(tabs: list, previous_active: str | None, removed_idx: int) -> str | None:
+    """Choose active_tab after removing ``tabs[removed_idx]``.
+
+    Only a removed active tab re-selects: prefer the left neighbor, else the
+    right one, else the panel hides (``None``). ``tabs`` is the pre-removal
+    list; ``removed_idx`` indexes into it.
+    """
+    if previous_active != tabs[removed_idx]["id"]:
+        return previous_active
+    if len(tabs) == 1:
+        return None
+    new_idx = removed_idx - 1 if removed_idx - 1 >= 0 else 0
+    remaining = tabs[:removed_idx] + tabs[removed_idx + 1 :]
+    return remaining[new_idx]["id"]
 
 
 def _validate_widget_for_canvas(widget_type: str, data: dict) -> str | None:
@@ -584,21 +643,63 @@ async def close_tab(config, conv_id: str, tab_id: str, emit: EmitFn | None = Non
     idx = next((i for i, t in enumerate(tabs) if t.get("id") == tab_id), -1)
     if idx < 0:
         return CanvasOpResult(ok=False, error=f"tab '{tab_id}' not found")
-    was_active = state.get("active_tab") == tab_id
+    state["active_tab"] = _active_after_removing(tabs, state.get("active_tab"), idx)
     tabs.pop(idx)
-    if was_active:
-        if tabs:
-            # Prefer left (idx-1), else right (idx now points at right neighbor).
-            new_idx = idx - 1 if idx - 1 >= 0 else 0
-            state["active_tab"] = tabs[new_idx]["id"]
-        else:
-            state["active_tab"] = None
     if not write_canvas_state(config, conv_id, state):
         return CanvasOpResult(ok=False, error="failed to write canvas state to disk")
     new_active = state.get("active_tab")
     await _emit_canvas_update(emit, conv_id, "close_tab", active_tab=new_active, tab=None, closed_tab_id=tab_id)
     text = f"tab {tab_id} closed" + (f" (active={new_active})" if new_active else " (canvas hidden — no tabs left)")
     return CanvasOpResult(ok=True, text=text)
+
+
+async def delete_artifact(config, conv_id: str, artifact_id: str, emit: EmitFn | None = None) -> CanvasOpResult:
+    """Delete an artifact's content and every tab viewing it (#2083).
+
+    Closing a tab only hides a view; deleting the artifact removes the content
+    those views pointed at. Leaving the views behind would strand them on a
+    dead id, so this closes each view (emitting ``kind='close_tab'`` exactly
+    like :func:`close_tab`, with the neighbor-selection rule) and reports how
+    many tabs were closed. Ids are never rebound, so a later ``new_tab`` cannot
+    alias the deleted content.
+
+    Returns an error when the artifact does not exist, so a stale handle never
+    reads as a successful delete. The result's ``data`` carries
+    ``closed_tab_ids`` and the new ``active_tab`` for callers that need detail.
+    """
+    artifacts_state = read_artifact_state(config, conv_id)
+    if artifact_id not in artifacts_state.get("artifacts", {}):
+        return CanvasOpResult(ok=False, error=f"artifact '{artifact_id}' not found")
+    state = read_canvas_state(config, conv_id)
+    closed: list[tuple[str, str | None]] = []  # (tab_id, active_after)
+    remaining = list(state.get("tabs", []))
+    # Remove views one at a time in file order, recomputing the selection after
+    # each so a chain of views picks the same neighbors close_tab would.
+    while True:
+        idx = next((i for i, t in enumerate(remaining) if t.get("artifact_id") == artifact_id), -1)
+        if idx < 0:
+            break
+        new_active = _active_after_removing(remaining, state.get("active_tab"), idx)
+        state["active_tab"] = new_active
+        closed.append((remaining.pop(idx)["id"], new_active))
+    del artifacts_state["artifacts"][artifact_id]
+    if not write_artifact_state(config, conv_id, artifacts_state):
+        return CanvasOpResult(ok=False, error="failed to write artifacts to disk")
+    state["tabs"] = remaining
+    if not write_canvas_state(config, conv_id, state):
+        return CanvasOpResult(ok=False, error="failed to write canvas state to disk")
+    for tab_id, active in closed:
+        await _emit_canvas_update(emit, conv_id, "close_tab", active_tab=active, tab=None, closed_tab_id=tab_id)
+    if closed:
+        label = "tab" if len(closed) == 1 else "tabs"
+        text = f"artifact {artifact_id} deleted; closed {len(closed)} canvas {label} viewing it ({', '.join(t for t, _ in closed)})"
+    else:
+        text = f"artifact {artifact_id} deleted"
+    return CanvasOpResult(
+        ok=True,
+        text=text,
+        data={"closed_tab_ids": [t for t, _ in closed], "active_tab": state.get("active_tab")},
+    )
 
 
 async def set_active_tab(config, conv_id: str, tab_id: str, emit: EmitFn | None = None) -> CanvasOpResult:

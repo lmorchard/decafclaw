@@ -169,6 +169,17 @@ class CanvasMutationResponse(BaseModel):
     ok: Literal[True]
 
 
+class CanvasArtifactRequest(BaseModel):
+    artifact_id: str
+
+
+class CanvasDeleteArtifactResponse(BaseModel):
+    ok: Literal[True]
+    # Views that were closed because they pointed at the deleted content.
+    closed_tab_ids: list[str]
+    active_tab: str | None
+
+
 def _user_owns_conv(config, conv_id: str, username: str) -> bool:
     """Authorization gate for canvas routes — caller must own the conv."""
     from .conversations import ConversationIndex
@@ -188,7 +199,9 @@ async def get_canvas_state(request: Request, username: str, conv_id: str) -> JSO
         return JSONResponse({"error": "invalid conv_id"}, status_code=400)
     if not _user_owns_conv(config, conv_id, username):
         return JSONResponse({"error": "not found"}, status_code=404)
-    state = canvas_mod.read_canvas_state(config, conv_id)
+    # Dead artifact-backed tabs are dropped, not served with an empty payload
+    # (#2083); delete_artifact closes them, this covers a hand-edited store.
+    state = canvas_mod.resolved_canvas_state(config, conv_id)
     return JSONResponse(state)
 
 
@@ -358,6 +371,40 @@ async def post_canvas_close_tab(request: Request, username: str, conv_id: str) -
 
 
 @_authenticated
+async def post_canvas_delete_artifact(request: Request, username: str, conv_id: str) -> JSONResponse:
+    """Delete an artifact; closes every tab viewing it (see canvas.delete_artifact)."""
+    from .. import canvas as canvas_mod
+
+    config = request.app.state.config
+    manager = request.app.state.manager
+    if not _is_safe_conv_id(conv_id):
+        return JSONResponse({"error": "invalid conv_id"}, status_code=400)
+    if not _user_owns_conv(config, conv_id, username):
+        return JSONResponse({"error": "not found"}, status_code=404)
+    try:
+        body = await request.json()
+    except json.JSONDecodeError:
+        return JSONResponse({"error": "invalid JSON body"}, status_code=400)
+    if not isinstance(body, dict):
+        return JSONResponse({"error": "body must be a JSON object"}, status_code=400)
+    artifact_id = body.get("artifact_id", "")
+    if not isinstance(artifact_id, str) or not artifact_id:
+        return JSONResponse({"error": "artifact_id must be a non-empty string"}, status_code=400)
+    emit = manager.emit if manager else None
+    result = await canvas_mod.delete_artifact(config, conv_id, artifact_id, emit=emit)
+    if not result.ok:
+        return JSONResponse({"error": result.error}, status_code=404 if "not found" in result.error else 400)
+    detail = result.data or {}
+    return JSONResponse(
+        {
+            "ok": True,
+            "closed_tab_ids": detail.get("closed_tab_ids", []),
+            "active_tab": detail.get("active_tab"),
+        }
+    )
+
+
+@_authenticated
 async def get_canvas_page(request: Request, username: str):
     """Serve the standalone canvas HTML (bare or tab-locked URL)."""
     config = request.app.state.config
@@ -428,6 +475,18 @@ widget_router.add_api_route(
         "requestBody": {
             "required": True,
             "content": {"application/json": {"schema": CanvasTabRequest.model_json_schema()}},
+        }
+    },
+)
+widget_router.add_api_route(
+    "/api/canvas/{conv_id}/delete_artifact",
+    post_canvas_delete_artifact,
+    methods=["POST"],
+    response_model=CanvasDeleteArtifactResponse,
+    openapi_extra={
+        "requestBody": {
+            "required": True,
+            "content": {"application/json": {"schema": CanvasArtifactRequest.model_json_schema()}},
         }
     },
 )

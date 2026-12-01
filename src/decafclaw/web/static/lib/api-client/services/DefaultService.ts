@@ -9,6 +9,7 @@ import type { BookmarksResponse } from '../models/BookmarksResponse';
 import type { CalendarEventListResponse } from '../models/CalendarEventListResponse';
 import type { CalendarEventResponse } from '../models/CalendarEventResponse';
 import type { CalendarOccurrenceListResponse } from '../models/CalendarOccurrenceListResponse';
+import type { CanvasDeleteArtifactResponse } from '../models/CanvasDeleteArtifactResponse';
 import type { CanvasMutationResponse } from '../models/CanvasMutationResponse';
 import type { CanvasNewTabResponse } from '../models/CanvasNewTabResponse';
 import type { CanvasStateResponse } from '../models/CanvasStateResponse';
@@ -2334,6 +2335,33 @@ export class DefaultService {
             discardResponse,
             method: 'POST',
             url: '/api/canvas/{conv_id}/close_tab',
+            path: {
+                'conv_id': convId,
+            },
+            body: requestBody,
+            mediaType: 'application/json',
+            errors: {
+                422: `Validation Error`,
+            },
+        });
+    }
+    /**
+     * Post Canvas Delete Artifact
+     * Delete an artifact; closes every tab viewing it (see canvas.delete_artifact).
+     * @param convId
+     * @param requestBody
+     * @returns CanvasDeleteArtifactResponse Successful Response
+     * @throws ApiError
+     */
+    public static postCanvasDeleteArtifactApiCanvasConvIdDeleteArtifactPost(
+        convId: string,
+        requestBody: {
+            artifact_id: string;
+        },
+    ): CancelablePromise<CanvasDeleteArtifactResponse> {
+        return __request(OpenAPI, {
+            method: 'POST',
+            url: '/api/canvas/{conv_id}/delete_artifact',
             path: {
                 'conv_id': convId,
             },

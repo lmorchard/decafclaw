@@ -243,6 +243,43 @@ export async function closeTabById(convId, tabId) {
 }
 
 /**
+ * Delete the artifact a tab views. The server removes the content and closes
+ * every tab that pointed at it (emitting `canvas_update kind=close_tab`), so
+ * no view is left stranded on a dead id (#2083). Confirm first: destructive.
+ *
+ * @param {string} convId
+ * @param {string} artifactId
+ */
+export async function deleteArtifact(convId, artifactId) {
+  if (!convId || !artifactId) return;
+  const ok = await showConfirm(
+    `Delete this document? Every open tab showing it will be closed. This cannot be undone.`,
+    { confirmLabel: 'Delete' },
+  );
+  if (!ok) return;
+  const result = await apiCall(() => DefaultService.postCanvasDeleteArtifactApiCanvasConvIdDeleteArtifactPost(
+    convId, { artifact_id: artifactId }));
+  if (!result.ok) {
+    if (result.error instanceof ApiError) console.debug('canvas delete_artifact POST failed', apiErrorMessage(result.error));
+    else console.warn('canvas delete_artifact POST failed', result.error);
+    return;
+  }
+  // Mirror the server's close locally in case the socket is disconnected.
+  const s = _state.byConv.get(convId);
+  if (!s) return;
+  const closed = new Set((result.data && result.data.closed_tab_ids) || []);
+  if (closed.size) {
+    s.tabs = s.tabs.filter((t) => !closed.has(t.id));
+    s.activeTabId = (result.data && 'active_tab' in result.data) ? result.data.active_tab : s.activeTabId;
+    if (s.tabs.length === 0) {
+      s.dismissed = false;
+      _saveDismissed(convId, false);
+    }
+    if (convId === _state.active) _publish();
+  }
+}
+
+/**
  * User clicks [×] on a tab — confirm, then close via REST.
  * @param {string} tabId
  */
