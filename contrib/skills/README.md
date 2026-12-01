@@ -146,6 +146,16 @@ Syncs watched YouTube videos into per-video vault pages under `agent/pages/youtu
 
 **Schedule:** Daily at 5am UTC (`0 5 * * *`), **disabled by default** (contrib SCHEDULE.md is forced `enabled: false` — opt in via an overlay at `data/{agent_id}/schedules/youtube-ingest.md`).
 
+### email-ingest
+
+Fetches and ingests emails and newsletters from Fastmail (or standard IMAP) into markdown pages under `agent/pages/newsletters/` in your Obsidian vault. Converts HTML/plain-text multipart bodies into clean Markdown (stripping tracking pixels and scripts), extracts summaries, writes structured frontmatter, and marks processed messages as `\Seen` on IMAP while tracking folder `UIDVALIDITY` and high-water mark UIDs in `skill-state/email-ingest/state.json`.
+
+**Requires:** Standard IMAP server with SSL support. Configure via environment variables (`IMAP_HOST`, `IMAP_PORT`, `IMAP_USERNAME`, `IMAP_PASSWORD`, `IMAP_FOLDER`, `EMAIL_OUTPUT_FOLDER`) or `config.json` (`skills.email-ingest.*`).
+
+**Tests:** `uv run pytest contrib/skills/email-ingest/test_email_ingest.py`
+
+**Schedule:** Every 2 hours (`0 */2 * * *`), **disabled by default** (contrib SCHEDULE.md is forced `enabled: false` — opt in via an overlay at `data/{agent_id}/schedules/email-ingest.md`). Also runs on demand via `/email-ingest`.
+
 ### writing-clearly
 
 Edits prose drafts (docs, commit messages, replies, blog posts) using William Strunk Jr.'s *The Elements of Style* (1918). Exposes one tool, `edit_with_strunk(draft, focus="")`, which inlines the rulebook into a `delegate_task` child agent — the corpus (~12k tokens) never enters the parent conversation.
