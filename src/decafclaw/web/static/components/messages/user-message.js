@@ -24,13 +24,24 @@ export class UserMessage extends LitElement {
 
   /** @param {AttachmentResponse} att */
   #renderAttachment(att) {
-    const isImage = att.mime_type?.startsWith('image/');
+    const mime = att.mime_type || '';
+    const isImage = mime.startsWith('image/');
     const url = buildNativeWorkspaceUrl(att.path);
     if (isImage) {
       return html`
         <a href=${url} target="_blank" rel="noopener noreferrer" class="attachment-image-link">
           <img src=${url} alt=${att.filename} class="attachment-image">
         </a>
+      `;
+    }
+    if (mime.startsWith('audio/')) {
+      return html`
+        <audio controls preload="metadata" src=${url} aria-label=${att.filename} class="attachment-audio"></audio>
+      `;
+    }
+    if (mime.startsWith('video/')) {
+      return html`
+        <video controls preload="metadata" src=${url} aria-label=${att.filename} class="attachment-video"></video>
       `;
     }
     return html`

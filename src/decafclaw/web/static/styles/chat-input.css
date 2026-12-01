@@ -366,3 +366,15 @@ chat-input .attachment-remove {
   border-radius: 4px;
   font-size: 0.85rem;
 }
+
+.attachment-audio {
+  width: min(320px, 100%);
+  vertical-align: middle;
+}
+
+.attachment-video {
+  max-width: 320px;
+  max-height: 240px;
+  border-radius: 6px;
+  border: 1px solid var(--pico-muted-border-color);
+}

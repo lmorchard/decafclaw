@@ -13,12 +13,57 @@ import { buildNativeWorkspaceUrl } from './api-client/index.js';
 
 const renderer = new marked.Renderer();
 
+const AUDIO_EXTENSIONS = new Set(['mp3', 'wav', 'ogg', 'm4a', 'oga', 'opus', 'flac', 'aac']);
+const VIDEO_EXTENSIONS = new Set(['mp4', 'webm', 'ogv', 'mov', 'm4v']);
+
+/**
+ * Lowercased file extension from a URL path, ignoring query and fragment.
+ * @param {string} url
+ * @returns {string}
+ */
+function fileExtension(url) {
+  const path = url.split(/[?#]/, 1)[0];
+  const match = /\.([^./]+)$/.exec(path);
+  return match ? match[1].toLowerCase() : '';
+}
+
+/**
+ * Native player tag for a media URL, or null for non-media files.
+ * @param {string} url
+ * @returns {'audio' | 'video' | null}
+ */
+function mediaTag(url) {
+  const ext = fileExtension(url);
+  if (AUDIO_EXTENSIONS.has(ext)) return 'audio';
+  if (VIDEO_EXTENSIONS.has(ext)) return 'video';
+  return null;
+}
+
+/**
+ * Render a `workspace://` audio or video file as a native player element.
+ * @param {'audio' | 'video'} tag
+ * @param {string} path Workspace path without the `workspace://` scheme.
+ * @param {string} [title] Markdown title, used as the accessible label.
+ * @returns {string}
+ */
+function renderWorkspaceMedia(tag, path, title) {
+  const src = buildNativeWorkspaceUrl(path, 'raw');
+  const label = title ? ` aria-label="${escapeAttr(title)}"` : '';
+  const element = `<${tag} controls preload="metadata" src="${escapeAttr(src)}"${label}></${tag}>`;
+  return `<div class="workspace-media">${element}</div>`;
+}
+
 const originalImage = renderer.image.bind(renderer);
 /** @type {(token: {href: string, title: string|null, text: string}) => string} */
 renderer.image = function(token) {
   let href = token.href || '';
   if (href.startsWith('workspace://')) {
-    href = buildNativeWorkspaceUrl(href.slice('workspace://'.length), 'raw');
+    const path = href.slice('workspace://'.length);
+    const tag = mediaTag(path);
+    if (tag) {
+      return renderWorkspaceMedia(tag, path, token.title || token.text);
+    }
+    href = buildNativeWorkspaceUrl(path, 'raw');
     token = { ...token, href };
   }
   return originalImage(token);
@@ -56,6 +101,10 @@ renderer.link = function(token) {
   // ordinary click to the in-session file editor instead (#1485).
   if (href.startsWith('workspace://')) {
     const path = href.slice('workspace://'.length);
+    const tag = mediaTag(path);
+    if (tag) {
+      return renderWorkspaceMedia(tag, path, token.title || undefined);
+    }
     const html = originalLink({
       ...token,
       href: buildNativeWorkspaceUrl(path, 'raw'),
@@ -123,8 +172,8 @@ export function renderMarkdown(text) {
     renderer,
   }));
   return DOMPurify.sanitize(raw, {
-    ADD_ATTR: ['target', 'data-wiki-page', 'data-workspace-path'],
-    ADD_TAGS: ['img'],
-    ADD_DATA_URI_TAGS: ['img'],
+    ADD_ATTR: ['target', 'data-wiki-page', 'data-workspace-path', 'controls', 'preload', 'aria-label'],
+    ADD_TAGS: ['img', 'audio', 'video', 'source'],
+    ADD_DATA_URI_TAGS: ['img', 'audio', 'video'],
   });
 }
