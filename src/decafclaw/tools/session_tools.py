@@ -270,32 +270,106 @@ async def tool_session_home(ctx: "Context", reason: str = "") -> ToolResult:
     return await tool_session_switch(ctx, "home", reason=reason or "Returning to home lobby")
 
 
-async def tool_session_create(ctx: "Context", title: str = "", initial_topic: str = "") -> ToolResult:
-    """Create a new conversation session and immediately switch the client into it."""
+async def tool_session_create(
+    ctx: "Context",
+    title: str = "",
+    initial_topic: str = "",
+    initial_prompt: str = "",
+) -> ToolResult:
+    """Create a new conversation session and immediately switch the client into it.
+
+    When ``initial_prompt`` is set, the prompt is submitted as the first user
+    turn of the new conversation (#2124), so the new session starts working
+    on it right away instead of opening empty. This is not a fork: the new
+    session starts with only the first user turn, no copied history.
+    """
     from ..web.conversations import ConversationIndex
 
     username = _resolve_username(ctx)
     index = ConversationIndex(ctx.config)
+    kickoff = initial_prompt.strip() if initial_prompt else ""
     conv_title = title.strip() or initial_topic.strip() or "New session"
+    # A kickoff prompt makes a good default title when none was given.
+    if not title.strip() and not initial_topic.strip() and kickoff:
+        conv_title = _preview_title(kickoff) or conv_title
     new_conv = index.create(username, title=conv_title)
 
     sender_conv_id = _resolve_conv_id(ctx)
+
+    kickoff_error = ""
+    queued = False
+    if kickoff:
+        manager = ctx.manager
+        if manager is None:
+            kickoff_error = "session_create requires a ConversationManager to submit initial_prompt"
+        else:
+            from ..conversation_manager import TurnKind
+
+            def context_setup(turn_ctx) -> None:
+                turn_ctx.channel_name = "web"
+                turn_ctx.transport = "web"
+
+            try:
+                future = await manager.enqueue_turn(
+                    new_conv.conv_id,
+                    kind=TurnKind.USER,
+                    prompt=kickoff,
+                    user_id=ctx.user_id or username,
+                    context_setup=context_setup,
+                    metadata={"source_conv_id": sender_conv_id, "session_kickoff": True},
+                )
+                queued = future.queued is True
+            except Exception as exc:
+                log.warning("session_create kickoff turn failed for %s: %s", new_conv.conv_id, exc)
+                kickoff_error = str(exc)
+
     if sender_conv_id:
         await _emit_switch_event(
             ctx,
             sender_conv_id,
             new_conv.conv_id,
             new_conv.title,
-            f"Created new session: {conv_title}",
+            f"Created new session: {new_conv.title}",
         )
 
+    data = {
+        "target_conv_id": new_conv.conv_id,
+        "title": new_conv.title,
+        "initial_prompt": bool(kickoff),
+    }
+    if kickoff_error:
+        return ToolResult(
+            text=(
+                f"Created and switched client to new session '{new_conv.title}' "
+                f"(`{new_conv.conv_id}`), but the initial prompt could not be submitted: {kickoff_error}"
+            ),
+            data=data,
+        )
+    if not kickoff:
+        return ToolResult(
+            text=f"Created and switched client to new session '{new_conv.title}' (`{new_conv.conv_id}`).",
+            data=data,
+        )
+    detail = " (it will run after the conversation's current turn)" if queued else ""
     return ToolResult(
-        text=f"Created and switched client to new session '{new_conv.title}' (`{new_conv.conv_id}`).",
-        data={
-            "target_conv_id": new_conv.conv_id,
-            "title": new_conv.title,
-        },
+        text=(
+            f"Created and switched client to new session '{new_conv.title}' "
+            f"(`{new_conv.conv_id}`). Queued the initial prompt as its first user turn{detail}."
+        ),
+        data={**data, "queued": queued},
     )
+
+
+def _preview_title(text: str, limit: int = 60) -> str:
+    """First line of ``text`` cut to ``limit`` characters at a word break."""
+    first_line = text.strip().splitlines()[0].strip() if text.strip() else ""
+    if len(first_line) <= limit:
+        return first_line
+    cut = first_line[:limit]
+    last_space = cut.rfind(" ")
+    if last_space > limit // 2:
+        cut = cut[:last_space]
+    return cut + "..."
 
 
 SESSION_TOOLS = {
@@ -470,7 +544,9 @@ SESSION_TOOL_DEFINITIONS = [
             "description": (
                 "Create a dedicated new conversation session and immediately "
                 "switch the client into it. Use when starting a new project, "
-                "topic, or when the user asks for a fresh thread."
+                "topic, or when the user asks for a fresh thread. Pass "
+                "initial_prompt to start the new session with a kickoff prompt "
+                "as its first user turn."
             ),
             "parameters": {
                 "type": "object",
@@ -482,6 +558,17 @@ SESSION_TOOL_DEFINITIONS = [
                     "initial_topic": {
                         "type": "string",
                         "description": "Optional topic or description for the session.",
+                    },
+                    "initial_prompt": {
+                        "type": "string",
+                        "description": (
+                            "Optional kickoff prompt submitted as the new session's "
+                            "first user turn. The new session starts with only this "
+                            "prompt (no copied history, unlike a fork) and the agent "
+                            "begins working on it immediately. Use this to hand a "
+                            "side mission or a condensed task briefing to a fresh "
+                            "session."
+                        ),
                     },
                 },
             },

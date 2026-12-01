@@ -300,6 +300,93 @@ class TestSessionTools:
         assert events[0]["target_conv_id"].startswith("web-lmorchard-")
 
     @pytest.mark.asyncio
+    async def test_session_create_with_initial_prompt_enqueues_user_turn(self, session_ctx):
+        from unittest.mock import AsyncMock
+
+        from decafclaw.conversation_manager import TurnKind
+
+        mock_manager = AsyncMock()
+        session_ctx.manager = mock_manager
+
+        res = await tool_session_create(
+            session_ctx,
+            title="Side Mission",
+            initial_prompt="Here is the context for the fresh session.",
+        )
+
+        new_conv_id = res.data["target_conv_id"]
+        mock_manager.enqueue_turn.assert_awaited_once()
+        args, kwargs = mock_manager.enqueue_turn.await_args
+        assert args[0] == new_conv_id
+        assert kwargs["kind"] is TurnKind.USER
+        assert kwargs["prompt"] == "Here is the context for the fresh session."
+        assert kwargs["user_id"] == "lmorchard"
+        assert res.data["initial_prompt"] is True
+        assert "Queued the initial prompt" in res.text
+
+        # The new conversation exists in the index and has no history yet.
+        index = ConversationIndex(session_ctx.config)
+        assert index.get(new_conv_id) is not None
+        from decafclaw.archive import read_archive
+
+        assert read_archive(session_ctx.config, new_conv_id) == []
+
+    @pytest.mark.asyncio
+    async def test_session_create_with_initial_prompt_still_switches(self, session_ctx):
+        from unittest.mock import AsyncMock
+
+        mock_manager = AsyncMock()
+        session_ctx.manager = mock_manager
+        events = []
+
+        async def _emit(conv_id, event):
+            events.append(event)
+
+        mock_manager.emit.side_effect = _emit
+
+        res = await tool_session_create(session_ctx, initial_prompt="Kick off the audit.")
+
+        assert len(events) == 1
+        assert events[0]["type"] == "switch_conversation"
+        assert events[0]["target_conv_id"] == res.data["target_conv_id"]
+
+    @pytest.mark.asyncio
+    async def test_session_create_initial_prompt_titles_untitled_session(self, session_ctx):
+        from unittest.mock import AsyncMock
+
+        session_ctx.manager = AsyncMock()
+
+        res = await tool_session_create(
+            session_ctx,
+            initial_prompt="Audit the kitchen blinds automation for timing bugs.",
+        )
+
+        assert res.data["title"] == "Audit the kitchen blinds automation for timing bugs."
+
+    @pytest.mark.asyncio
+    async def test_session_create_without_initial_prompt_does_not_enqueue(self, session_ctx):
+        from unittest.mock import AsyncMock
+
+        mock_manager = AsyncMock()
+        session_ctx.manager = mock_manager
+
+        res = await tool_session_create(session_ctx, title="Empty Session")
+
+        mock_manager.enqueue_turn.assert_not_awaited()
+        assert res.data["initial_prompt"] is False
+        assert "Queued the initial prompt" not in res.text
+
+    @pytest.mark.asyncio
+    async def test_session_create_initial_prompt_without_manager_reports_error(self, session_ctx):
+        assert session_ctx.manager is None
+
+        res = await tool_session_create(session_ctx, initial_prompt="Kick off.")
+
+        assert "the initial prompt could not be submitted" in res.text
+        assert "ConversationManager" in res.text
+        assert res.data["target_conv_id"]
+
+    @pytest.mark.asyncio
     async def test_session_switch_calls_manager_emit(self, session_ctx):
         from unittest.mock import AsyncMock
 
