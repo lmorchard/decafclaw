@@ -390,7 +390,9 @@ tools — the implicit active-tab model from Phase 3 is gone. See
 - `canvas_read()` — return `{active_tab, tabs: [{id, label,
   widget_type, data, artifact_id?}, ...], artifacts: [{artifact_id,
   widget_type, label}]}` via `ToolResult.data`. The `artifacts` list
-  includes content whose tab was closed, so the agent can reopen it.
+  includes content whose tab was closed, so the agent can reopen it. Tabs
+  whose artifact no longer resolves are omitted and the text says how many
+  were hidden (#2083).
 
 ### Durable artifact identity (#1253)
 
@@ -402,6 +404,18 @@ clients and tools see the same shape as before.
 
 - **Close hides, never deletes.** `canvas_close_tab`/`canvas_clear` remove views
   and leave artifacts in place.
+- **Delete closes every view (#2083).** `canvas.delete_artifact` (HTTP
+  `POST /api/canvas/{conv}/delete_artifact` with `{artifact_id}`; the panel's 🗑
+  button for the active artifact tab) removes the content and closes every tab
+  that viewed it, emitting one `canvas_update kind=close_tab` per view with the
+  same neighbor-selection rule as `canvas_close_tab`. The result names the
+  deleted artifact and lists the closed tab ids. An unknown id errors rather
+  than reporting a successful delete. Consumers never render a tab whose
+  artifact no longer resolves: `canvas.read_canvas_state` keeps the hydrated
+  `{}` (so callers can detect it), and `canvas.resolved_canvas_state` (used by
+  `canvas_read` and `GET /api/canvas`) drops such tabs and repairs
+  `active_tab`. The panel and standalone page render an explicit
+  "artifact deleted" message if a stale client view misses the close event.
 - **Reopen creates a fresh handle.** `canvas_new_tab(artifact_id=...)` (state op
   `canvas.reopen_artifact`) adds `canvas_N` pointing at the same content. Tab ids
   are never rebound, so a tab-locked URL `/canvas/{conv}/{tab_id}` for the closed

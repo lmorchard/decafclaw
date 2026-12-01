@@ -659,7 +659,10 @@ selects nothing). `canvas_update` on any view writes the shared artifact, so all
 views of it show the new content. `GET /api/canvas/{conv_id}` still returns each
 tab's hydrated `data` plus its `artifact_id`, so the client contract is
 unchanged. The store is per-conversation: an artifact id from another
-conversation does not resolve.
+conversation does not resolve. Deleting an artifact (🗑 on the active artifact
+tab, or `POST /api/canvas/{conv_id}/delete_artifact`) removes the content and
+closes every tab viewing it; `GET /api/canvas` omits any tab whose artifact no
+longer resolves, so a pruned store never renders an empty widget (#2083).
 
 **Tab strip (desktop):** horizontal strip above the content area.
 Each tab has a label (truncated) + `[×]` close button. Click a tab body

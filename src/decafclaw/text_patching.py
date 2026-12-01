@@ -21,6 +21,9 @@ import re
 # Context lines shown in unified diffs
 DIFF_CONTEXT_LINES = 3
 
+# Context lines echoed around an anchored span
+_SPAN_CONTEXT_LINES = 3
+
 _PHYSICAL_LINE_SPLIT_RE = re.compile(r"(\r\n|\r|\n)")
 
 
@@ -44,6 +47,14 @@ class InvalidLineRange(PatchError):
     """The requested line range is outside the file or inverted."""
 
 
+class AnchorNotFound(PatchError):
+    """An ``before``/``after`` anchor for an anchored span does not occur."""
+
+    def __init__(self, field: str):
+        self.field = field
+        super().__init__(f"{field} anchor not found")
+
+
 def split_physical_lines(text: str, keepends: bool = False) -> list[str]:
     """Split text on physical newlines (\\r\\n, \\r, \\n) only, preserving 1-based source line numbering."""
     if not text:
@@ -55,6 +66,15 @@ def split_physical_lines(text: str, keepends: bool = False) -> list[str]:
     if len(parts) % 2 == 1 and parts[-1]:
         result.append(parts[-1])
     return result
+
+
+def count_lines(text: str) -> int:
+    """Number of physical lines in ``text``, matching ``split_physical_lines``.
+
+    Counts ``\\r\\n``, bare ``\\r``, and ``\\n`` as line breaks, so line
+    numbers agree with ``vault_read`` on every line-ending style.
+    """
+    return len(split_physical_lines(text))
 
 
 def content_version(content: str) -> str:
@@ -175,3 +195,157 @@ def patch_line_range(
     new_lines[start_line - 1 : end_line] = replacement
     updated = "".join(new_lines)
     return updated, unified_diff(content, updated)
+
+
+class AnchoredSpan:
+    """A span located by literal anchors instead of line numbers (#2079).
+
+    ``before`` is the line above the span and ``after`` the line below it.
+    Either anchor may be ``None`` when the span runs to the start or end of
+    the content. The span runs from the start of the line after ``before``
+    to the start of the ``after`` line, so the anchors themselves and the
+    newline that follows ``after`` are never clipped.
+    """
+
+    __slots__ = (
+        "before",
+        "after",
+        "start",
+        "end",
+        "text",
+        "line",
+        "end_line",
+        "context_before",
+        "context_after",
+    )
+
+    def __init__(
+        self,
+        before: str | None,
+        after: str | None,
+        start: int,
+        end: int,
+        text: str,
+        line: int,
+        end_line: int,
+    ):
+        self.before = before
+        self.after = after
+        self.start = start
+        self.end = end
+        self.text = text
+        self.line = line
+        self.end_line = end_line
+        self.context_before: list[str] = []
+        self.context_after: list[str] = []
+
+    def description(self, verb: str = "Replaced") -> str:
+        """Echo the span and a few surrounding lines, numbered like a read.
+
+        A boundary slip is then visible in the tool result itself instead of
+        on a later re-read. An empty span renders as an insertion point
+        between the anchors, which no numbered line would show.
+        """
+        removed = split_physical_lines(self.text)
+        if not self.text:
+            header = f"{verb} span (empty), inserted between lines {self.line - 1} and {self.line}"
+        else:
+            line_word = "line" if self.line == self.end_line else "lines"
+            header = f"{verb} span, {line_word} {self.line}-{self.end_line} ({len(removed)} lines)"
+        lines = [header]
+        for offset, text in zip(range(len(self.context_before), 0, -1), self.context_before):
+            lines.append(f"{self.line - offset}| {text}")
+        width = len(str(self.end_line))
+        for index, text in enumerate(removed):
+            lines.append(f"{str(self.line + index).rjust(width)}| {text}")
+        for index, text in enumerate(self.context_after):
+            lines.append(f"{str(self.end_line + 1 + index).rjust(width)}| {text}")
+        if len(lines) == 1:
+            return header + "\n(the new content is the only text between the anchors)"
+        return "\n".join(lines)
+
+
+def find_line(content: str, anchor: str) -> tuple[int, int]:
+    """``(line_start, line_end)`` offsets of the first line containing ``anchor``.
+
+    ``line_end`` is the offset just past that line's newline, or the content
+    length for an unterminated last line. The anchor must fall within one
+    physical line, so a multi-line anchor is reported as not found rather
+    than silently spanning lines.
+    """
+    start = 0
+    for raw in content.splitlines(keepends=True):
+        if anchor in raw:
+            return start, start + len(raw)
+        start += len(raw)
+    raise AnchorNotFound("anchor")
+
+
+def locate_anchored_span(
+    content: str,
+    before: str | None,
+    after: str | None,
+) -> AnchoredSpan:
+    """Locate the span between ``before`` and ``after`` in ``content``.
+
+    ``before`` and ``after`` each match their own line, so an anchor that
+    shares text with the other (``## Notes`` twice on a page) is not a
+    problem. ``after`` is searched only below ``before``, so anchors in the
+    wrong order report not found. Raises ``AnchorNotFound`` naming the
+    missing anchor.
+    """
+    try:
+        if before:
+            _before_start, span_start = find_line(content, before)
+        else:
+            span_start = 0
+    except AnchorNotFound as exc:
+        raise AnchorNotFound("before") from exc
+
+    if after:
+        try:
+            offset, _line_end = find_line(content[span_start:], after)
+        except AnchorNotFound as exc:
+            raise AnchorNotFound("after") from exc
+        span_end = span_start + offset
+    else:
+        span_end = len(content)
+
+    line = count_lines(content[:span_start]) + 1
+    end_line = line + count_lines(content[span_start:span_end])
+    # A span ending at a line start replaced whole lines; the last one is
+    # end_line - 1. A non-empty span ending mid-line includes its last line.
+    if span_end > span_start and (span_end == len(content) or content[span_end - 1] in "\r\n"):
+        end_line -= 1
+    span = AnchoredSpan(before, after, span_start, span_end, content[span_start:span_end], line, end_line)
+    span.context_before = split_physical_lines(content[:span_start])[-_SPAN_CONTEXT_LINES:]
+    span.context_after = split_physical_lines(content[span_end:])[:_SPAN_CONTEXT_LINES]
+    return span
+
+
+def patch_anchored_span(
+    content: str,
+    before: str | None,
+    after: str | None,
+    new_content: str = "",
+) -> tuple[str, str, AnchoredSpan]:
+    """Replace the span between anchors and return ``(updated, diff, span)``.
+
+    Line endings are preserved: an empty ``new_content`` removes the span
+    whole, and a non-empty one is normalized to the file's line ending (a
+    trailing newline is added when missing) so the ``after`` anchor keeps
+    its own line. The returned span describes the replaced region in the
+    original content, for the caller to echo back.
+    """
+    span = locate_anchored_span(content, before, after)
+    eol = "\r\n" if "\r\n" in content else "\n"
+
+    replacement = new_content
+    if replacement:
+        replacement = replacement.replace("\r\n", "\n")
+        if not replacement.endswith("\n"):
+            replacement += "\n"
+        replacement = replacement.replace("\n", eol)
+
+    updated = content[: span.start] + replacement + content[span.end :]
+    return updated, unified_diff(content, updated), span

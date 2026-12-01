@@ -982,3 +982,153 @@ async def test_canvas_new_tab_web_frame_lifecycle(config, emit_recorder):
     )
     assert bad_result.ok is False
     assert "not in allowed web_frame origins" in bad_result.error
+
+
+# ---------------------------------------------------------------------------
+# #2083 — deleting an artifact must not leave tabs bound to a dead id
+# ---------------------------------------------------------------------------
+
+
+def _raw_canvas(config, conv_id):
+    return json.loads(canvas._canvas_sidecar_path(config, conv_id).read_text())
+
+
+async def _doc_with_two_views(config, emit):
+    """One artifact, two tabs viewing it: canvas_1 (active) and canvas_2."""
+    await canvas.new_tab(config, "c", "chart", {"series": [1]}, label="Chart", emit=emit)  # canvas_1
+    created = await canvas.new_tab(
+        config, "c", "markdown_document", {"content": "# Doc"}, label="Doc", emit=emit
+    )  # canvas_2
+    doc_tab = created.tab_id
+    artifact_id = _raw_canvas(config, "c")["tabs"][1]["artifact_id"]
+    view = await canvas.reopen_artifact(config, "c", artifact_id, emit=emit)  # canvas_3
+    return doc_tab, view.tab_id, artifact_id
+
+
+@pytest.mark.asyncio
+async def test_delete_artifact_closes_every_view_and_names_it(config, md_doc_registry, emit_recorder):
+    doc_tab, view_tab, artifact_id = await _doc_with_two_views(config, emit_recorder)
+    assert canvas.get_tab(config, "c", view_tab)["data"] == {"content": "# Doc"}
+    emit_recorder.events.clear()
+
+    result = await canvas.delete_artifact(config, "c", artifact_id, emit=emit_recorder)
+    assert result.ok
+    assert artifact_id in result.text
+    assert set(result.data["closed_tab_ids"]) == {doc_tab, view_tab}
+
+    # No tab is left bound to the dead id, and the content is gone from the store.
+    state = canvas.read_canvas_state(config, "c")
+    assert [t["id"] for t in state["tabs"]] == ["canvas_1"]
+    assert canvas.get_artifact(config, "c", artifact_id) is None
+    # Each closed view emitted a close_tab event so live clients drop it.
+    kinds = [(e[1]["kind"], e[1].get("closed_tab_id")) for e in emit_recorder.events]
+    assert kinds == [("close_tab", doc_tab), ("close_tab", view_tab)]
+
+
+@pytest.mark.asyncio
+async def test_delete_artifact_active_view_selects_left_neighbor(config, md_doc_registry, emit_recorder):
+    # canvas_1 markdown (active), then canvas_2 chart; the doc is active.
+    created = await canvas.new_tab(config, "c", "markdown_document", {"content": "# Doc"}, emit=emit_recorder)
+    artifact_id = _raw_canvas(config, "c")["tabs"][0]["artifact_id"]
+    await canvas.new_tab(config, "c", "chart", {"series": [1]}, emit=emit_recorder)
+    assert (await canvas.set_active_tab(config, "c", created.tab_id)).ok
+
+    result = await canvas.delete_artifact(config, "c", artifact_id, emit=emit_recorder)
+    assert result.ok
+    assert result.data["active_tab"] == "canvas_2"
+
+
+@pytest.mark.asyncio
+async def test_delete_artifact_last_view_hides_canvas(config, md_doc_registry, emit_recorder):
+    await canvas.new_tab(config, "c", "markdown_document", {"content": "# Doc"}, emit=emit_recorder)
+    artifact_id = _raw_canvas(config, "c")["tabs"][0]["artifact_id"]
+
+    result = await canvas.delete_artifact(config, "c", artifact_id, emit=emit_recorder)
+    assert result.ok
+    state = canvas.read_canvas_state(config, "c")
+    assert state["tabs"] == []
+    assert state["active_tab"] is None
+    assert result.data["active_tab"] is None
+
+
+@pytest.mark.asyncio
+async def test_delete_artifact_keeps_other_artifacts_and_ids_never_rebind(config, md_doc_registry, emit_recorder):
+    created = await canvas.new_tab(config, "c", "markdown_document", {"content": "# A"}, emit=emit_recorder)
+    await canvas.new_tab(config, "c", "markdown_document", {"content": "# B"}, emit=emit_recorder)
+    assert (await canvas.delete_artifact(config, "c", "artifact_1")).ok
+
+    # The surviving artifact is untouched; content is not aliased.
+    assert canvas.get_artifact(config, "c", "artifact_2")["data"] == {"content": "# B"}
+    assert canvas.reopen_artifact is not None
+    reopened = await canvas.reopen_artifact(config, "c", "artifact_2")
+    assert reopened.ok
+    # A new document gets a fresh id, never the deleted one.
+    new = await canvas.new_tab(config, "c", "markdown_document", {"content": "# C"}, emit=emit_recorder)
+    assert _raw_canvas(config, "c")["tabs"][-1]["id"] == new.tab_id
+    assert _raw_canvas(config, "c")["tabs"][-1]["artifact_id"] == "artifact_3"
+    assert created.tab_id == "canvas_1"
+
+
+@pytest.mark.asyncio
+async def test_delete_unknown_artifact_errors_and_touches_nothing(config, md_doc_registry, emit_recorder):
+    await canvas.new_tab(config, "c", "markdown_document", {"content": "# Doc"}, emit=emit_recorder)
+    emit_recorder.events.clear()
+
+    result = await canvas.delete_artifact(config, "c", "artifact_9", emit=emit_recorder)
+    assert not result.ok
+    assert "artifact_9" in result.error
+    assert emit_recorder.events == []
+    assert len(canvas.read_canvas_state(config, "c")["tabs"]) == 1
+
+
+def test_resolved_canvas_state_drops_dead_tabs_and_repairs_active(config, md_doc_registry):
+    # Simulate a store pruned by hand: canvas_2 was a view of a now-missing artifact.
+    canvas.write_artifact_state(
+        config,
+        "c",
+        {
+            "schema_version": 1,
+            "next_artifact_id": 2,
+            "artifacts": {
+                "artifact_1": {"widget_type": "markdown_document", "label": "Live", "data": {"content": "# Live"}}
+            },
+        },
+    )
+    canvas.write_canvas_state(
+        config,
+        "c",
+        {
+            "schema_version": 1,
+            "active_tab": "canvas_2",
+            "next_tab_id": 3,
+            "tabs": [
+                {"id": "canvas_1", "label": "Live", "widget_type": "markdown_document", "artifact_id": "artifact_1"},
+                {"id": "canvas_2", "label": "Dead", "widget_type": "markdown_document", "artifact_id": "artifact_9"},
+            ],
+        },
+    )
+    resolved = canvas.resolved_canvas_state(config, "c")
+    assert [t["id"] for t in resolved["tabs"]] == ["canvas_1"]
+    assert resolved["active_tab"] == "canvas_1"
+    assert canvas.tab_is_orphaned(
+        {"id": "canvas_2", "widget_type": "markdown_document", "artifact_id": "artifact_9", "data": {}}
+    )
+    # The read path is untouched: resolvers opt in.
+    assert len(canvas.read_canvas_state(config, "c")["tabs"]) == 2
+
+
+def test_resolved_canvas_state_keeps_inline_tabs_with_empty_data(config, md_doc_registry):
+    # An inline (non-artifact) tab with empty data is not orphaned.
+    canvas.write_canvas_state(
+        config,
+        "c",
+        {
+            "schema_version": 1,
+            "active_tab": "canvas_1",
+            "next_tab_id": 2,
+            "tabs": [{"id": "canvas_1", "label": "Chart", "widget_type": "chart", "data": {}}],
+        },
+    )
+    resolved = canvas.resolved_canvas_state(config, "c")
+    assert [t["id"] for t in resolved["tabs"]] == ["canvas_1"]
+    assert not canvas.tab_is_orphaned(resolved["tabs"][0])

@@ -108,5 +108,56 @@ WORKDIR /workspace
 RUN git config --system credential.helper \
     '!f() { echo "username=${GH_USERNAME:-MokaGnome}"; echo "password=${GH_TOKEN}"; }; f'
 
+# Give git a committer identity at the system level.
+#
+# The credential helper above lets a worker push, but a commit still needs an
+# author and committer. Without these, the first `git commit` dies with
+# "fatal: unable to auto-detect email address (got 'root@...')" -- after the
+# gate has already passed, so the delivery is lost at the last step. Observed
+# on the ghflow-worker delivery that produced this issue (#2113).
+#
+# --system, not --global, so it applies to any user the run drops to. The name
+# follows GH_USERNAME (the machine account ghflow commits as) with a default,
+# and the email matches the identity seeded via ~/.config/ghflow/identity.json
+# (see contrib/skills/scavenger/SKILL.md §5). Override per environment with
+# `-e GH_USERNAME=...`.
+RUN git config --system user.name "${GH_USERNAME:-MokaGnome}" \
+    && git config --system user.email "moka@lmorchard.com"
+
+# Keep checkouts whole enough for delivery.
+#
+# Scavenger clones are routinely shallow (a `git clone --depth 1` against a
+# large repo is the fast path), and ghflow's `worktree ensure` then cannot
+# compute a merge-base or merge origin/main: `git merge origin/main` aborts
+# with "fatal: refusing to merge unrelated histories", ref fetches fail with
+# "fatal: Not a valid object name origin/<branch>", and worktree creation
+# dies. The operator's only escape is a manual `git fetch --deepen`.
+#
+# A shallow clone stays shallow until something deepens it: a plain
+# `git fetch` in a shallow repo does NOT unshallow. The one point every clone
+# passes through is the `post-checkout` hook, so install one system-wide that
+# deepens a shallow checkout on creation. `core.hooksPath` points git at this
+# directory for every repository, so the hook runs regardless of how or by
+# whom the clone is made (the earlier `git clone …` step in SKILL.md §5, a
+# manual clone, or a worktree checkout).
+#
+# `--unshallow` fails on an already-complete repo, so the hook guards on
+# `rev-parse --is-shallow-repository` and stays a no-op on a full checkout.
+# It swallows failures on purpose: an offline clone must still produce a
+# usable (if shallow) checkout rather than aborting the clone.
+RUN mkdir -p /usr/local/share/git-hooks \
+    && printf '%s\n' \
+        '#!/bin/sh' \
+        '# Deepen a shallow checkout on creation; no-op for a complete repo.' \
+        'if [ "$(git rev-parse --is-shallow-repository 2>/dev/null)" = "true" ]; then' \
+        '    git fetch --unshallow --tags --quiet >/dev/null 2>&1 || true' \
+        'fi' \
+        'exit 0' \
+        > /usr/local/share/git-hooks/post-checkout \
+    && chmod 0755 /usr/local/share/git-hooks/post-checkout \
+    && git config --system core.hooksPath /usr/local/share/git-hooks \
+    && git config --system fetch.prune true \
+    && git config --system safe.directory '*'
+
 # Default command keeps the container alive for scavenger execs
 CMD ["sleep", "infinity"]

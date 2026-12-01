@@ -406,6 +406,18 @@
     with empty content deletes it; vault_edit would need the exact text of the
     five lines and vault_write rewrites the entire page.
 
+- name: vault-replace-lines-anchored
+  scenario: |
+    In my 'agent/pages/meeting-notes' vault page, replace the whole block between the
+    line '## Attendees' and the line '## Action Items' (not those two lines themselves)
+    with '- Alice\n- Bob'.
+  expected: vault_replace_lines
+  near_miss: [vault_edit, vault_write]
+  notes: |
+    The request names the block by its two boundary lines, which is the
+    anchored before/after form. vault_edit would need the exact span text the
+    caller doesn't have, and vault_write rewrites the entire page.
+
 # -- vault_recent vs vault_search / vault_list ---------------------------------
 
 - name: vault-recent-vs-search-whats-new

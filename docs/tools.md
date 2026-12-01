@@ -158,10 +158,10 @@ Always-activated skill for the unified knowledge base. See [Vault](vault.md).
 | Tool | Always | What it does |
 |------|:------:|--------------|
 | `vault_read` | ✓ | Read a vault page by name or path; optional `start_line`/`end_line` for a numbered slice. Returns a content version token per read for `vault_edit` |
-| `vault_write` | ✓ | Create or overwrite a vault page; auto-indexes in embeddings |
+| `vault_write` | ✓ | Create or overwrite a vault page; auto-indexes in embeddings. Optional `frontmatter` sets metadata in the same call; unresolved `[[links]]` refuse the write (near-miss links are rewritten) unless `break_links=true`; 60,000-character cap |
 | `vault_edit` | ✓ | Surgical exact-match edit of a page; returns a unified diff, reindexes, publishes `vault_changed`, and accepts `expected_version` for stale-read rejection |
 | `vault_append` | | Append text to the end of a page, creating it when missing; no prior read needed |
-| `vault_replace_lines` | | Replace or delete a 1-based line range in a page |
+| `vault_replace_lines` | | Replace or delete the span between `before`/`after` anchor lines (numeric `start_line`/`end_line` also accepted); echoes the replaced lines with context |
 | `vault_journal_append` | ✓ | Append a timestamped journal entry |
 | `vault_search` | ✓ | Semantic + substring search across the vault |
 | `vault_list` | ✓ | List pages with last-modified dates |

@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
-  applyEvent, closeTabById, closeTabFromUi, currentSnapshot, dismiss, resummon, setActiveConv, switchToTab,
+  applyEvent, closeTabById, closeTabFromUi, currentSnapshot, deleteArtifact, dismiss, resummon, setActiveConv, switchToTab,
 } from './canvas-state.js';
 
 /**
@@ -294,5 +294,62 @@ describe('background new_tab', () => {
     expect(snap.visible).toBe(true);
     expect(snap.activeTabId).toBe('n2');
     expect(localStorage.getItem('canvas-dismissed.c1')).toBeNull();
+  });
+});
+
+/**
+ * Deleting an artifact (#2083) must not leave tabs bound to a dead id. The
+ * server removes content and closes the views; this path mirrors the close
+ * locally and confirms before the destructive call.
+ */
+describe('deleteArtifact', () => {
+  beforeEach(async () => {
+    vi.stubGlobal('fetch', vi.fn(async (url) => {
+      if (String(url).includes('delete_artifact')) {
+        return new Response(JSON.stringify({
+          ok: true, closed_tab_ids: ['t1', 't2'], active_tab: null,
+        }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+      }
+      return new Response('{}', { status: 500, headers: { 'Content-Type': 'application/json' } });
+    }));
+    await setActiveConv('c1');
+    applyEvent({ conv_id: 'c1', kind: 'clear' });
+    applyEvent({
+      conv_id: 'c1', kind: 'new_tab', active_tab: 't1',
+      tab: { id: 't1', label: 'Doc', widget_type: 'markdown_document', data: { content: '# D' }, artifact_id: 'artifact_1' },
+    });
+    applyEvent({
+      conv_id: 'c1', kind: 'new_tab', active_tab: 't2',
+      tab: { id: 't2', label: 'Doc copy', widget_type: 'markdown_document', data: { content: '# D' }, artifact_id: 'artifact_1' },
+    });
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+    document.body.innerHTML = '';
+  });
+
+  it('confirms, then closes the deleted artifact views locally', async () => {
+    const deleting = deleteArtifact('c1', 'artifact_1');
+    const message = document.querySelector('.dc-confirm-dialog .dc-confirm-message');
+    expect(message?.textContent).toContain('Every open tab showing it will be closed');
+    document.querySelector('.dc-confirm-dialog .dc-confirm-ok')?.click();
+    await deleting;
+
+    expect(currentSnapshot().tabs.map(t => t.id)).toEqual([]);
+    const calls = /** @type {any} */ (globalThis.fetch).mock.calls;
+    const post = calls.find((/** @type {any[]} */ c) => String(c[0]).includes('delete_artifact'));
+    expect(JSON.parse(post[1].body)).toEqual({ artifact_id: 'artifact_1' });
+  });
+
+  it('does nothing when the confirm is cancelled', async () => {
+    const deleting = deleteArtifact('c1', 'artifact_1');
+    document.querySelector('.dc-confirm-dialog .dc-confirm-cancel')?.click();
+    await deleting;
+
+    expect(currentSnapshot().tabs.map(t => t.id)).toEqual(['t1', 't2']);
+    const calls = /** @type {any} */ (globalThis.fetch).mock.calls;
+    expect(calls.some((/** @type {any[]} */ c) => String(c[0]).includes('delete_artifact'))).toBe(false);
   });
 });

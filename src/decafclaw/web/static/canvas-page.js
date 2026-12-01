@@ -60,6 +60,12 @@ function showTab(tab) {
     showEmpty(lockedTabId ? `Tab "${lockedTabId}" no longer exists.` : 'No canvas content yet.');
     return;
   }
+  // Artifact-backed tab whose content is gone (deleted): name the artifact
+  // rather than mounting an empty widget (#2083).
+  if (tab.artifact_id && tab.data && Object.keys(tab.data).length === 0) {
+    showEmpty(`The artifact "${tab.artifact_id}" this tab viewed was deleted.`);
+    return;
+  }
   if (empty) empty.hidden = true;
   host.hidden = false;
   host.widgetType = tab.widget_type;

@@ -1743,13 +1743,43 @@ def _rewrite_cd_chain(command: str, cwd: str | None) -> tuple[str, str] | None:
     return rest, target_dir
 
 
+def _blank_ansi_c_quotes(command: str) -> str:
+    """Blank ``$'...'`` spans so a plain quote scan does not desynchronise (#2108).
+
+    The scanners in this module end a quote at its own character, but an
+    ANSI-C string lets a backslash escape the closing quote, so its text leaks
+    into the following scan. Blanking the whole span keeps a ``;`` that
+    separates commands visible and keeps one inside the string hidden. This
+    mask only decides what counts as a semicolon; ANSI-C quoting itself stays
+    a bash-only construct (#2081) and still reaches its own rejection.
+    """
+    masked: list[str] = []
+    index = 0
+    length = len(command)
+    while index < length:
+        if command.startswith("$'", index):
+            end = index + 2
+            while end < length and command[end] != "'":
+                # Backslash escapes the next character, including the quote.
+                end += 2 if command[end] == "\\" else 1
+            if end < length:
+                # Keep length identical so any index-based caller stays aligned.
+                masked.append(" " * (end + 1 - index))
+                index = end + 1
+                continue
+        masked.append(command[index])
+        index += 1
+    return "".join(masked)
+
+
 def _has_unquoted_semicolon(command: str) -> bool:
     """Report whether ``command`` contains a semicolon outside quotes.
 
-    Escaped and quoted semicolons are literal data, and heredoc bodies are
-    masked before the scan so their text is not read as syntax (#2080).
+    Escaped and quoted semicolons are literal data, and heredoc bodies and
+    ANSI-C strings are masked before the scan so their text is not read as
+    syntax (#2080, #2108).
     """
-    command = mask_heredoc_bodies(command)
+    command = _blank_ansi_c_quotes(mask_heredoc_bodies(command))
     quote = ""
     escaped = False
     for char in command:
@@ -1793,11 +1823,20 @@ def _check_semicolon_rejection(command: str) -> str | None:
     The rejection names the first segment after ``;`` and spells out the split
     (#2080), so the agent can retry from the message instead of abandoning the
     whole batch. A chain containing pipes is listed as separate calls rather
-    than rewritten with ``&&``, which would change its meaning.
+    than rewritten with ``&&``, which would change its meaning. Segment text
+    comes from the same ANSI-C mask as the scan, so both agree on quoting
+    (#2108).
     """
     if not _has_unquoted_semicolon(command):
         return None
-    pairs = chain_segments(command)
+    # Blanking keeps length, so each masked segment maps back to the command
+    # text the user wrote, even where the splitter cannot read the quoting.
+    masked = _blank_ansi_c_quotes(mask_heredoc_bodies(command))
+    pairs: list[tuple[str, str]] = []
+    cursor = 0
+    for segment, separator in chain_segments(masked):
+        pairs.append((command[cursor : cursor + len(segment)], separator))
+        cursor += len(segment) + 1
     separators = [separator for _, separator in pairs[1:]]
 
     chunks = _semicolon_chunks(pairs)

@@ -33,11 +33,13 @@ Vault pages sync across Linux, macOS, Windows, and mobile devices (Android / iOS
 ## Boundaries
 
 - `vault_write` modifies files in the vault. Default to writing in `agent/pages/`.
-- **`vault_write` does not generate frontmatter.** It persists exactly the content you pass, so a new page written without a frontmatter block stays without one — and nothing else repairs that automatically. When creating a page, include `tags`, `summary`, and `keywords` in the frontmatter block yourself. `importance` is recomputed from the link graph by garden, so it can be omitted on a new page.
+- **`vault_write` does not generate frontmatter on its own.** It persists exactly the content you pass, so a new page written without a frontmatter block stays without one — and nothing else repairs that automatically. When creating a page, pass `frontmatter={"tags": [...], "summary": "...", "keywords": [...]}` to `vault_write` (or include the block in `content` yourself). `importance` is recomputed from the link graph by garden, so it can be omitted on a new page.
+- **Links must resolve.** Before writing, `vault_write` checks every `[[link]]` against the page index. A clear misspelling that has a close match is rewritten to the real page (the result lists `[[guess]] -> [[real]]`). A link that matches no page refuses the write with a suggestion; create the page first or pass `break_links=true` when the dangling link is intentional. `vault_search` or `vault_list` finds the real page name.
+- **Writes are capped at 60,000 characters.** An oversized `vault_write`, `vault_append`, or `vault_replace_lines` payload is refused with the limit named; write a first section, then append the rest.
 - Prefer `vault_edit` for surgical changes — it replaces an exact block of text without rewriting the page. Use `vault_read` (optionally with `start_line`/`end_line`) to get the exact text and the page's version token; pass that token as `expected_version` so a stale edit is rejected.
 - Use `vault_write` for a new page or a substantial rewrite; it overwrites the entire page, so `vault_read` first when updating an existing one.
 - `vault_append` adds text to the end of a page (creating it if missing) without a prior read.
-- `vault_replace_lines` replaces a 1-based line range; `vault_read` with `start_line`/`end_line` shows the numbers.
+- `vault_replace_lines` replaces the span between two anchor lines: `before` (the exact line above) and `after` (the exact line below). That boundary cannot clip a neighbour. The numeric `start_line`/`end_line` form still exists for same-step reads.
 - `vault_rename` renames or moves an existing page (updates the embedding index). Prefer it over delete + rewrite when the content stays the same.
 - `vault_delete` permanently removes a page. Only for pages that are definitively wrong, duplicate, or no longer reachable — prefer editing over deleting when the page can be salvaged. It refuses pages with inbound links unless `allow_broken_links=true` (then reports the pages left dangling), and unattended calls default to dry-run. Use `vault_delete_plan` for batches. Pages outside `agent/` will trigger a user confirmation.
 - `vault_update_frontmatter` merges metadata fields (summary, keywords, tags, importance) into a page without touching the body. Pages outside `agent/` will trigger a user confirmation in interactive conversations; scheduled maintenance (dream/garden) can update frontmatter vault-wide without confirmation since it can't prompt.
@@ -48,7 +50,7 @@ Vault pages sync across Linux, macOS, Windows, and mobile devices (Android / iOS
 Pick the smallest tool that does the job:
 
 - `vault_edit(page, old_text, new_text)` — the default for typo fixes, sentence rewrites, and multi-line block changes. Copy `old_text` from a fresh `vault_read` so the match is exact; it fails if the text is missing or matches more than once (`replace_all=true` for bulk).
-- `vault_replace_lines(page, start_line, end_line, content)` — edits by line number (boundary rewrites, deletions by range).
+- `vault_replace_lines(page, before, after, content)` — boundary-anchored edits: replace or delete the block between two exact anchor lines. Prefer this over line numbers; numbers shift if the page changed since you read it. Pass `before` only to replace to the end of the page.
 - `vault_append(page, content)` — additions at the end of a page, no prior read needed.
 - `vault_write(page, content)` — new pages or rewrites of most of the page.
 

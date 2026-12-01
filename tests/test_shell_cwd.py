@@ -469,6 +469,46 @@ async def test_tool_shell_allows_quoted_semicolon(ctx):
 
 
 @pytest.mark.asyncio
+async def test_tool_shell_semicolon_rejection_sees_through_ansi_c_quoting(ctx):
+    """A ``$'...'`` string must not hide a following ``;`` from the scan (#2108)."""
+    _workspace(ctx)
+
+    with (
+        patch("decafclaw.tools.shell_tools.check_shell_approval", new_callable=AsyncMock) as mock_approval,
+        patch("decafclaw.tools.shell_tools._execute_command", new_callable=AsyncMock) as mock_exec,
+    ):
+        result = await tool_shell(ctx, "echo $'\\'' ; touch x")
+
+    assert "';' chaining" in result.text
+    # The retry keeps the ANSI-C string; only the chain is split.
+    assert "`echo $'\\'' && touch x`" in result.text
+    mock_approval.assert_not_awaited()
+    mock_exec.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_tool_shell_allows_semicolon_inside_ansi_c_quoting(ctx):
+    """A ``;`` inside ``$'...'`` is data, not a chain (#2108)."""
+    _workspace(ctx)
+
+    with (
+        patch(
+            "decafclaw.tools.shell_tools.check_shell_approval",
+            new_callable=AsyncMock,
+            return_value={"approved": True},
+        ),
+        patch(
+            "decafclaw.tools.shell_tools._execute_command",
+            new_callable=AsyncMock,
+            return_value=ToolResult(text="ok"),
+        ),
+    ):
+        result = await tool_shell(ctx, "bash -c $'echo hi; touch x'")
+
+    assert result.text == "ok"
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
     "command",
     [

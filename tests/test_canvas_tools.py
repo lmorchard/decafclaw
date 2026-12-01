@@ -360,3 +360,38 @@ async def test_canvas_new_tab_unknown_artifact_errors(config, md_doc_registry, m
     result = await canvas_tools.tool_canvas_new_tab(ctx, artifact_id="artifact_7")
     assert result.text.startswith("[error:")
     assert "artifact_7" in result.text
+
+
+# ---------------------------------------------------------------------------
+# #2083 — canvas_read never reports a tab whose data cannot resolve
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_canvas_read_omits_tab_bound_to_deleted_artifact(config, md_doc_registry):
+    from decafclaw import canvas as canvas_mod
+
+    ctx = _make_ctx(config, MagicMock(emit=AsyncMock()))
+    await canvas_tools.tool_canvas_new_tab(ctx, "markdown_document", {"content": "# Kept"}, label="Kept")
+    artifact_id = canvas_mod.list_artifacts(config, "conv1")[0]["artifact_id"]
+    assert (await canvas_mod.delete_artifact(config, "conv1", artifact_id)).ok
+
+    result = await canvas_tools.tool_canvas_read(ctx)
+    assert result.data["tabs"] == []
+    assert result.data["artifacts"] == []
+
+
+@pytest.mark.asyncio
+async def test_canvas_read_flags_stale_tab_from_hand_pruned_store(config, md_doc_registry):
+    """A store pruned without closing views: canvas_read drops the dead tab."""
+    from decafclaw import canvas as canvas_mod
+
+    ctx = _make_ctx(config, MagicMock(emit=AsyncMock()))
+    await canvas_tools.tool_canvas_new_tab(ctx, "markdown_document", {"content": "# Doc"}, label="Doc")
+    # Remove the content out from under the tab (simulates a partial delete).
+    canvas_mod.write_artifact_state(config, "conv1", canvas_mod.empty_artifact_state())
+
+    result = await canvas_tools.tool_canvas_read(ctx)
+    assert result.data["tabs"] == []
+    assert result.data["active_tab"] is None
+    assert "stale tab" in result.text

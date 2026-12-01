@@ -2096,6 +2096,28 @@ var DefaultService = class {
     });
   }
   /**
+   * Post Canvas Delete Artifact
+   * Delete an artifact; closes every tab viewing it (see canvas.delete_artifact).
+   * @param convId
+   * @param requestBody
+   * @returns CanvasDeleteArtifactResponse Successful Response
+   * @throws ApiError
+   */
+  static postCanvasDeleteArtifactApiCanvasConvIdDeleteArtifactPost(convId, requestBody) {
+    return request2(OpenAPI, {
+      method: "POST",
+      url: "/api/canvas/{conv_id}/delete_artifact",
+      path: {
+        "conv_id": convId
+      },
+      body: requestBody,
+      mediaType: "application/json",
+      errors: {
+        422: `Validation Error`
+      }
+    });
+  }
+  /**
    * Get Canvas Page
    * Serve the standalone canvas HTML (bare or tab-locked URL).
    * @returns any Successful Response

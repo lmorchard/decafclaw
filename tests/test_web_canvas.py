@@ -566,3 +566,60 @@ async def test_canvas_state_never_serves_another_conversations_artifact(
     resp = await authed_client.get(f"/api/canvas/{other_user_conv}")
     assert resp.status_code == 404
     assert "Secret" not in resp.text
+
+
+# ---------------------------------------------------------------------------
+# #2083 — deleting an artifact closes its canvas views
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_delete_artifact_closes_views_and_broadcasts(authed_client, manager_mock, owned_conv):
+    created = await authed_client.post(
+        f"/api/canvas/{owned_conv}/new_tab",
+        json={"widget_type": "markdown_document", "data": {"content": "# Doc"}, "label": "Doc"},
+    )
+    tab_id = created.json()["tab_id"]
+    artifact_id = (await authed_client.get(f"/api/canvas/{owned_conv}")).json()["tabs"][0]["artifact_id"]
+    manager_mock.emit.reset_mock()
+
+    resp = await authed_client.post(f"/api/canvas/{owned_conv}/delete_artifact", json={"artifact_id": artifact_id})
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    assert body == {"ok": True, "closed_tab_ids": [tab_id], "active_tab": None}
+
+    state = (await authed_client.get(f"/api/canvas/{owned_conv}")).json()
+    assert state["tabs"] == []
+    args = manager_mock.emit.await_args
+    assert args.args[1]["kind"] == "close_tab"
+    assert args.args[1]["closed_tab_id"] == tab_id
+
+
+@pytest.mark.asyncio
+async def test_delete_artifact_unknown_is_404(authed_client, owned_conv):
+    resp = await authed_client.post(f"/api/canvas/{owned_conv}/delete_artifact", json={"artifact_id": "artifact_9"})
+    assert resp.status_code == 404
+    assert "artifact_9" in resp.text
+
+
+@pytest.mark.asyncio
+async def test_delete_artifact_other_user_conv_404(authed_client, other_user_conv):
+    resp = await authed_client.post(
+        f"/api/canvas/{other_user_conv}/delete_artifact", json={"artifact_id": "artifact_1"}
+    )
+    assert resp.status_code == 404
+
+
+@pytest.mark.asyncio
+async def test_canvas_state_omits_stale_artifact_tab(authed_client, owned_conv, http_config):
+    """A store pruned by hand never serves a tab whose data cannot resolve."""
+    from decafclaw import canvas as canvas_mod
+
+    await authed_client.post(
+        f"/api/canvas/{owned_conv}/new_tab",
+        json={"widget_type": "markdown_document", "data": {"content": "# Doc"}},
+    )
+    canvas_mod.write_artifact_state(http_config, owned_conv, canvas_mod.empty_artifact_state())
+    state = (await authed_client.get(f"/api/canvas/{owned_conv}")).json()
+    assert state["tabs"] == []
+    assert state["active_tab"] is None

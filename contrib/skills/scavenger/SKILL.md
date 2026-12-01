@@ -161,6 +161,7 @@ Arrangement (A) is the one that needs the bookends from ghflow#293/#297. Arrange
 - An `opencode-dev` container recipe, already cached on the target host.
 - A model id the container's `opencode.json` knows about; the bundled recipe ships one that resolves its API key from `OPENAI_API_KEY` at runtime.
 - A ghflow identity, in the container, **before the first run** (see below).
+- A **full-history** checkout of the target repo. A `--depth 1` clone breaks `ghflow worktree ensure`: `git merge origin/main` aborts with "refusing to merge unrelated histories", `git fetch` fails on a missing `origin/<branch>`, and worktree creation dies (#2113). The `opencode-dev` image installs a system-wide `post-checkout` hook (`core.hooksPath`) that runs `git fetch --unshallow`, so a shallow clone made from that image deepens itself; the image also sets `user.name`/`user.email` at the system level so commits do not fail on identity detection. Only a checkout made **outside** such a container is still at risk, so clone without `--depth` there.
 
 ### Seed the ghflow identity
 
@@ -216,6 +217,8 @@ scavenger_env_destroy("ghflow-1940")
 | Adapter reports "OpenCode 1.x" inside a container | Arrangement (A) configured while running (B), or no lease for the version probe. |
 | `PermissionError` on `--worker-cmd <runner>` | Adapter lacks the exec bit (`chmod +x`); `worker_cmd` is a single string passed to `Popen`. |
 | `.env is not a file in the primary checkout` | Project facts declare a `.env` copy; a fresh container clone has none. Non-fatal — the worktree is created anyway. |
+| `fatal: refusing to merge unrelated histories` / `Not a valid object name origin/<branch>` | The checkout is shallow, so there is no merge-base with `main`. Clone without `--depth` or run `git fetch --unshallow`; the `opencode-dev` image's `post-checkout` hook handles this for clones it creates (#2113). |
+| `fatal: unable to auto-detect email address` on commit | git has no committer identity. The `opencode-dev` image sets one at the system level; outside it, run `git config user.name` / `git config user.email` (#2113). |
 | Image pull at create time | Recipe not cached on that host yet; the first create builds it. |
 | Run exits 0 but no PR appears | Agent produced no commits, or `build complete` failed at publish. Read the session log before assuming success. |
 | Wake never fires | `env_exec` without `wake_on`; re-arm with `env_watch`. |

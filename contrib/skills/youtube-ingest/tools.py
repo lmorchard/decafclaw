@@ -279,6 +279,9 @@ def _render_youtube_page(
         "last_synced": now.replace(microsecond=0).isoformat(),
     }
 
+    # The channel page is not created by the ingest, so the link may point at a
+    # page that does not exist yet. Vault writes refuse unresolved links
+    # (#2079); the writer passes break_links to keep this link intentional.
     body_lines: list[str] = [
         f"**Channel:** [[{video.channel}]] · [Watch on YouTube]({video.url})",
         "",
@@ -328,7 +331,7 @@ async def youtube_ingest_video(ctx: "Context", url_or_id: str) -> ToolResult:
     now = datetime.now(timezone.utc)
     md_content = _render_youtube_page(video, snippets, now)
 
-    write_result = await tool_vault_write(ctx, page=page_path, content=md_content)
+    write_result = await tool_vault_write(ctx, page=page_path, content=md_content, break_links=True)
     if isinstance(write_result, ToolResult) and write_result.text.startswith("[error:"):
         return write_result
 
@@ -383,7 +386,7 @@ async def youtube_sync_history(
                 None, _fetch_transcript, video.video_id, _skill_config.default_languages
             )
             md_content = _render_youtube_page(video, snippets, now)
-            w_res = await tool_vault_write(ctx, page=page_path, content=md_content)
+            w_res = await tool_vault_write(ctx, page=page_path, content=md_content, break_links=True)
             if isinstance(w_res, ToolResult) and w_res.text.startswith("[error:"):
                 failures.append((video.video_id, w_res.text))
             else:
