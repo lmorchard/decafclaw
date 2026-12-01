@@ -1,6 +1,0 @@
-- **Stop budget now derives from the drain it must cover.** `deploy/decafclaw.service` no longer hardcodes `TimeoutStopSec=15`; it carries a placeholder that `scripts/install-systemd-unit.py` renders as `restart.on_idle_max_wait_sec` (`RESTART_ON_IDLE_MAX_WAIT_SEC`, default 120s) plus 30s of shutdown headroom — 150s at the defaults, so a forced restart can finish draining instead of being SIGKILLed at the deadline (`Result=timeout` / `status=9/KILL`).
-- **The coordinator actually honours the setting.** `RestartCoordinator` takes the configured on-idle budget from the runner and uses it as `request_restart()`'s default, so the config knob and the unit are one value that cannot drift.
-- **New `install` / `check` / `print` modes** in `scripts/install-systemd-unit.py`; `check` fails when the installed unit is still unrendered or its budget is below the configured drain. `setup-vm.sh` installs through the same script.
-- **`KillMode=mixed` and docs**: SIGTERM reaches only the daemon (so it drains and closes MCP children/background jobs) while SIGKILL at the deadline still takes the whole cgroup; `docs/deployment.md` documents the coupling and `docs/config.md` documents the new `restart` group. Unit tests cover the derivation, rendering, the live-unit check, and the coordinator wiring.
-
-Closes #1800

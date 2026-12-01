@@ -60,4 +60,65 @@ describe('markdown', () => {
         const html = renderMarkdown('Hello <script>alert("xss")</script>');
         expect(html).not.toContain('<script>');
     });
+
+    describe('inline media players (#143)', () => {
+        /** @param {string} html @returns {HTMLElement | null} */
+        function query(html, selector) {
+            const template = document.createElement('template');
+            template.innerHTML = html;
+            return template.content.querySelector(selector);
+        }
+
+        it.each(['mp3', 'wav', 'ogg', 'm4a'])(
+            'renders a sanitized <audio controls> for workspace:// .%s image references',
+            (ext) => {
+                const html = renderMarkdown(`![clip](workspace://path/to/clip.${ext})`);
+                expect(html).not.toContain('<img');
+                const audio = query(html, 'audio');
+                expect(audio).toBeTruthy();
+                expect(audio.hasAttribute('controls')).toBe(true);
+                expect(audio.getAttribute('src')).toBe(`/api/workspace/path/to/clip.${ext}`);
+            },
+        );
+
+        it.each(['mp4', 'webm', 'ogv', 'mov'])(
+            'renders a sanitized <video controls> for workspace:// .%s image references',
+            (ext) => {
+                const html = renderMarkdown(`![clip](workspace://path/to/clip.${ext})`);
+                expect(html).not.toContain('<img');
+                const video = query(html, 'video');
+                expect(video).toBeTruthy();
+                expect(video.hasAttribute('controls')).toBe(true);
+                expect(video.getAttribute('src')).toBe(`/api/workspace/path/to/clip.${ext}`);
+            },
+        );
+
+        it('renders an audio player for a plain workspace:// audio link', () => {
+            const audio = query(renderMarkdown('[clip](workspace://path/to/clip.mp3)'), 'audio');
+            expect(audio).toBeTruthy();
+            expect(audio.hasAttribute('controls')).toBe(true);
+            expect(audio.getAttribute('src')).toBe('/api/workspace/path/to/clip.mp3');
+        });
+
+        it('renders a video player for a plain workspace:// video link', () => {
+            const video = query(renderMarkdown('[clip](workspace://path/to/clip.mp4)'), 'video');
+            expect(video).toBeTruthy();
+            expect(video.hasAttribute('controls')).toBe(true);
+            expect(video.getAttribute('src')).toBe('/api/workspace/path/to/clip.mp4');
+        });
+
+        it('still renders non-media workspace:// images as <img>', () => {
+            const html = renderMarkdown('![alt](workspace://path/to/img.png)');
+            expect(query(html, 'img')).toBeTruthy();
+            expect(query(html, 'audio')).toBeNull();
+            expect(query(html, 'video')).toBeNull();
+        });
+
+        it('drops event-handler attributes on raw media elements', () => {
+            const html = renderMarkdown('<video controls onerror="alert(1)" src="x.mp4"></video>');
+            const video = query(html, 'video');
+            expect(video.hasAttribute('controls')).toBe(true);
+            expect(video.hasAttribute('onerror')).toBe(false);
+        });
+    });
 });

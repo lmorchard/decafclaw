@@ -469,6 +469,21 @@ chat-message .message.assistant .content img {
   margin: 0.5rem 0;
 }
 
+chat-message .message.assistant .content .workspace-media {
+  margin: 0.5rem 0;
+}
+
+chat-message .message.assistant .content video {
+  max-width: 100%;
+  max-height: 400px;
+  border-radius: 4px;
+}
+
+chat-message .message.assistant .content audio {
+  width: min(360px, 100%);
+  vertical-align: middle;
+}
+
 chat-message .message .usage-info {
   font-size: 0.7rem;
   color: var(--pico-muted-color);
