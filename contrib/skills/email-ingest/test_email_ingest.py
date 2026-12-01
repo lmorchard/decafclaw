@@ -3,9 +3,9 @@
 from __future__ import annotations
 
 import email
-from email.message import EmailMessage
 import importlib.util
 import json
+from email.message import EmailMessage
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 

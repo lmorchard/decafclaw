@@ -152,7 +152,7 @@ Fetches and ingests emails and newsletters from Fastmail (or standard IMAP) into
 
 **Requires:** Standard IMAP server with SSL support. Configure via environment variables (`IMAP_HOST`, `IMAP_PORT`, `IMAP_USERNAME`, `IMAP_PASSWORD`, `IMAP_FOLDER`, `EMAIL_OUTPUT_FOLDER`) or `config.json` (`skills.email-ingest.*`).
 
-**Tests:** `uv run pytest contrib/skills/email-ingest/`
+**Tests:** `uv run pytest contrib/skills/email-ingest/test_email_ingest.py`
 
 **Schedule:** Every 2 hours (`0 */2 * * *`), **disabled by default** (contrib SCHEDULE.md is forced `enabled: false` — opt in via an overlay at `data/{agent_id}/schedules/email-ingest.md`). Also runs on demand via `/email-ingest`.
 

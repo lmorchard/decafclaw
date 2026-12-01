@@ -1,14 +1,14 @@
-from dataclasses import dataclass, field
 import email
-from email import policy
-from email.header import decode_header
 import html
 import imaplib
 import json
 import logging
 import os
-from pathlib import Path
 import re
+from dataclasses import dataclass, field
+from email import policy
+from email.header import decode_header
+from pathlib import Path
 from typing import Any
 
 from bs4 import BeautifulSoup, NavigableString, Tag
@@ -116,7 +116,7 @@ def _html_to_markdown(html_content: str) -> str:
             return f"- {inner.strip()}\n"
         if name == "blockquote":
             lines = inner.strip().splitlines()
-            return "\n\n" + "\n".join(f"> {l}" for l in lines) + "\n\n"
+            return "\n\n" + "\n".join(f"> {line}" for line in lines) + "\n\n"
         if name in ("div", "section", "article", "table", "tr"):
             return f"\n{inner}\n"
         if name in ("td", "th"):
@@ -172,9 +172,12 @@ def _extract_body_markdown(msg: email.message.EmailMessage) -> str:
 
 def _extract_summary(body_md: str) -> str:
     lines = [
-        l.strip()
-        for l in body_md.splitlines()
-        if l.strip() and not l.startswith("#") and not l.startswith("!") and not l.startswith("---")
+        raw_line.strip()
+        for raw_line in body_md.splitlines()
+        if raw_line.strip()
+        and not raw_line.startswith("#")
+        and not raw_line.startswith("!")
+        and not raw_line.startswith("---")
     ]
     for line in lines:
         cleaned = re.sub(r"\[([^\]]+)\]\([^\)]+\)", r"\1", line)
@@ -197,13 +200,16 @@ def _extract_summary(body_md: str) -> str:
 def _parse_date(msg_date: str) -> str:
     if not msg_date:
         import datetime
+
         return datetime.date.today().isoformat()
     try:
         from email.utils import parsedate_to_datetime
+
         dt = parsedate_to_datetime(msg_date)
         return dt.strftime("%Y-%m-%d")
     except Exception:
         import datetime
+
         return datetime.date.today().isoformat()
 
 
@@ -415,13 +421,15 @@ sources:
             if mark_seen:
                 client.uid("STORE", str(uid), "+FLAGS", "(\\Seen)")
 
-            ingested.append({
-                "uid": uid,
-                "title": safe_title,
-                "from": from_addr,
-                "date": iso_date,
-                "page": rel_page_path,
-            })
+            ingested.append(
+                {
+                    "uid": uid,
+                    "title": safe_title,
+                    "from": from_addr,
+                    "date": iso_date,
+                    "page": rel_page_path,
+                }
+            )
             highest_uid = max(highest_uid, uid)
 
         # Update state file
