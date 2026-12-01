@@ -340,8 +340,53 @@ Key settings:
 - `StartLimitBurst=5` / `StartLimitIntervalSec=300` — a repeatedly failing
   start lands in `failed` instead of crash-looping forever
 - `RestartSec=5` — 5 second delay between restarts
-- `TimeoutStopSec=15` — graceful shutdown gets 15 seconds before SIGKILL
+- `TimeoutStopSec` — graceful shutdown budget before SIGKILL. **Derived, not
+  hand-written** (#1800): it is rendered from the same setting that bounds the
+  on-idle restart drain. See [Stop budget](#stop-budget-and-the-on-idle-drain).
+- `KillMode=mixed` — SIGTERM goes to the daemon only, so it can drain
+  in-flight turns and close MCP children and background jobs itself; at the
+  deadline SIGKILL still takes the whole cgroup so nothing can keep the port
+  bound.
 - `EnvironmentFile` — loads `.env` for configuration
+
+### Stop budget and the on-idle drain
+
+An on-idle restart (`RestartCoordinator`, #1533) waits up to
+`restart.on_idle_max_wait_sec` — env `RESTART_ON_IDLE_MAX_WAIT_SEC`, default
+`120` seconds — for active turns to finish before it forces shutdown. The unit's
+`TimeoutStopSec` must cover that whole drain plus the shutdown that follows it,
+or systemd SIGKILLs the daemon mid-drain and the journal reports
+`State 'stop-sigterm' timed out` / `status=9/KILL` / `Result=timeout` — which
+looks like a crash or an OOM kill rather than the graceful restart it was
+(#1800).
+
+So the two values **derive from one knob**. `deploy/decafclaw.service` carries a
+placeholder instead of a literal:
+
+```ini
+TimeoutStopSec=${DECAFCLAW_TIMEOUT_STOP_SEC}
+```
+
+`scripts/install-systemd-unit.py` renders it as
+
+```
+TimeoutStopSec = RESTART_ON_IDLE_MAX_WAIT_SEC + 30s shutdown headroom
+```
+
+giving `150s` at the defaults. Install or verify with:
+
+```bash
+python3 scripts/install-systemd-unit.py install   # render + daemon-reload
+python3 scripts/install-systemd-unit.py check     # exit 1 if the live unit is too small
+python3 scripts/install-systemd-unit.py print     # show the rendered unit
+```
+
+`check` fails when the installed unit still has the unrendered placeholder or
+a `TimeoutStopSec` below the configured drain, so a unit copied by hand from an
+old checkout is caught instead of silently falling back to systemd's default.
+If you raise `RESTART_ON_IDLE_MAX_WAIT_SEC`, re-run `install` (and
+`daemon-reload` + `restart`) so the budget grows with it. Lowering it is safe:
+the budget only ever has to be at least the drain.
 
 Combined with DecafClaw's built-in auto-restart loop (10 attempts with backoff), the service is very resilient: the app tries to recover internally first, and if it still crashes, systemd brings it back.
 
@@ -444,10 +489,16 @@ cat /sys/fs/cgroup/user.slice/user-$(id -u).slice/user@$(id -u).service/cgroup.c
 If you modify `deploy/decafclaw.service`:
 
 ```bash
-cp deploy/decafclaw.service ~/.config/systemd/user/
-systemctl --user daemon-reload
+python3 scripts/install-systemd-unit.py install
 systemctl --user restart decafclaw
 ```
+
+`install` renders `TimeoutStopSec` from `RESTART_ON_IDLE_MAX_WAIT_SEC`, so
+never copy the template unrendered — the placeholder would land in the live
+unit and systemd would fall back to its own default. `python3
+scripts/install-systemd-unit.py check` reports a live unit whose stop budget is
+too small for the configured drain (see
+[Stop budget and the on-idle drain](#stop-budget-and-the-on-idle-drain)).
 
 ## Troubleshooting
 

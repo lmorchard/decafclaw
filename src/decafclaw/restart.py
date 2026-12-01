@@ -30,11 +30,16 @@ class RestartCoordinator:
         manager: Any | None = None,
         event_bus: Any | None = None,
         config: Any | None = None,
+        max_wait_seconds: float = DEFAULT_MAX_WAIT_SECONDS,
     ) -> None:
         self.shutdown_event = shutdown_event
         self.manager = manager
         self.event_bus = event_bus
         self.config = config
+        # Default on-idle drain budget for every request_restart() call. The
+        # runner binds ``config.restart.on_idle_max_wait_sec`` here so the
+        # configured budget is the one actually used (#1800).
+        self.max_wait_seconds = max_wait_seconds
         self.restart_pending = False
         self.restart_reason = ""
         self.restart_requested_at: float | None = None
@@ -79,7 +84,7 @@ class RestartCoordinator:
         *,
         reason: str,
         on_idle: bool = True,
-        max_wait_seconds: float = DEFAULT_MAX_WAIT_SECONDS,
+        max_wait_seconds: float | None = None,
         poll_interval: float = DEFAULT_POLL_INTERVAL_SECONDS,
         wake: RestartWake | None = None,
     ) -> bool:
@@ -93,7 +98,14 @@ class RestartCoordinator:
         conversation (#1554). It is persisted before any restart state changes,
         so a write failure leaves the restart unrequested. Cancelling the
         restart removes it.
+
+        ``max_wait_seconds`` overrides the coordinator's drain budget (the
+        ``restart.on_idle_max_wait_sec`` config value, #1800); ``None`` keeps
+        the bound budget. The systemd unit's ``TimeoutStopSec`` is derived from
+        the same setting, so a full drain fits inside the stop budget.
         """
+        if max_wait_seconds is None:
+            max_wait_seconds = self.max_wait_seconds
         async with self._lock:
             if wake is not None:
                 config = self._config()
