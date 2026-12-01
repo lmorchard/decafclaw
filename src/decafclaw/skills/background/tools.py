@@ -39,6 +39,14 @@ _STICKY_THROTTLE_SEC = 0.5  # min interval between sticky-slot progress updates
 _STICKY_EMIT_TIMEOUT_SEC = 2.0  # delivery timeout for background sticky updates
 _STICKY_NOTE_MAX = 200  # max chars of a single output line shown in the sticky slot
 _MAX_PENDING_CHARS = 65536  # 64 KB cap to bound pending stream buffer
+# Finished jobs stay readable by shell_background_status for this long after
+# they exit, whatever their execution lifetime (#2114). The clock starts at
+# completion: a short job started with a tiny max_lifetime used to be reaped by
+# the next cleanup_expired sweep before the agent could read its result.
+_FINISHED_JOB_RETENTION_SEC = 3600  # 1 hour
+# Hard cap on retained finished jobs, so a flood of short jobs cannot grow the
+# manager without bound. The oldest finished jobs are collected first.
+_MAX_FINISHED_JOBS = 100
 
 
 def _format_lifetime(seconds: float) -> str:
@@ -128,6 +136,10 @@ class BackgroundJob:
     progress_parser: ProgressParserPreset = ProgressParserPreset.AUTO  # parser preset (#1137, #1384)
     parser: BaseProgressParser | None = None
     last_output_line: str = ""  # latest stdout/stderr line observed (#1104)
+    # time.monotonic() when the process left RUNNING; None while running. The
+    # finished-job retention window is measured from here, not from started_at
+    # (#2114), so a completed job is never reaped just for having run a while.
+    finished_at: float | None = None
     finalized: bool = False
     manager: Any = None
     sticky_publish_task: asyncio.Task | None = None
@@ -524,6 +536,8 @@ async def _finalize_job(job: BackgroundJob) -> None:
     if job.finalized:
         return
     job.finalized = True
+    if job.finished_at is None:
+        job.finished_at = time.monotonic()
     # Unblock any shell_background_status(wait=...) caller before the slower
     # archive/notification/wake sequence.
     job.done_event.set()
@@ -719,6 +733,7 @@ def format_status_text(
     stderr: str,
     kill_note: str | None = None,
     captured_output: bool = False,
+    source_note: str | None = None,
 ) -> str:
     """Render a background-job status as markdown text.
 
@@ -730,6 +745,8 @@ def format_status_text(
     when omitted it is derived from ``exit_code``. ``captured_output`` says the
     job produced lines that this particular view omitted (a caught-up cursor),
     so the "none captured before termination" fallback must not fire.
+    ``source_note`` adds a line explaining a non-live view (e.g. served from
+    the conversation archive once the in-memory job is gone, #2114).
     """
     parts = [f"**Job `{job_id}`** — {status}"]
     parts.append(f"- **Command:** `{command}`")
@@ -747,6 +764,8 @@ def format_status_text(
         note = kill_note or describe_kill(exit_code, label="Background command")
         if note:
             parts.append(f"- **Likely cause:** {note}")
+    if source_note:
+        parts.append(f"- **Source:** {source_note}")
     if stdout:
         parts.append(f"**stdout:**\n```\n{stdout}\n```")
     if stderr:
@@ -942,7 +961,13 @@ class BackgroundJobManager:
         return list(self.jobs.values())
 
     async def cleanup_expired(self) -> list[BackgroundJob]:
-        """Kill expired jobs and remove stale finished jobs."""
+        """Kill expired jobs and remove stale finished jobs.
+
+        Finished jobs are kept for ``_FINISHED_JOB_RETENTION_SEC`` measured from
+        their completion time, so a short job is never reaped before its result
+        can be read (#2114). Beyond the time window, at most
+        ``_MAX_FINISHED_JOBS`` finished jobs are retained; the oldest go first.
+        """
         now = time.monotonic()
         expired = []
         to_remove = []
@@ -961,14 +986,21 @@ class BackgroundJobManager:
                 await _finalize_job(job)
                 expired.append(job)
             elif job.status != JobStatus.RUNNING:
-                # Remove stale finished jobs to prevent unbounded growth. A
-                # job with expiry disabled still needs a retention window,
-                # or it would never be collected (#1746).
-                retention = job.max_lifetime if math.isfinite(job.max_lifetime) else _DEFAULT_MAX_LIFETIME
-                if (now - job.started_at) > retention:
+                # A job that somehow left RUNNING without finalizing still gets
+                # a retention clock, so it cannot linger forever (#1746).
+                finished_at = job.finished_at if job.finished_at is not None else job.started_at
+                if (now - finished_at) > _FINISHED_JOB_RETENTION_SEC:
                     to_remove.append(job.job_id)
         for job_id in to_remove:
             del self.jobs[job_id]
+
+        # Bound the finished-job ring buffer by count, oldest completion first.
+        finished = [j for j in self.jobs.values() if j.status != JobStatus.RUNNING]
+        if len(finished) > _MAX_FINISHED_JOBS:
+            finished.sort(key=lambda j: j.finished_at if j.finished_at is not None else j.started_at)
+            for job in finished[: len(finished) - _MAX_FINISHED_JOBS]:
+                log.info(f"Background job {job.job_id} collected: finished-job cap reached")
+                del self.jobs[job.job_id]
         return expired
 
     async def cleanup_all(self) -> list[BackgroundJob]:
@@ -1002,6 +1034,70 @@ def _get_job_manager(ctx: "Context") -> BackgroundJobManager:
 
 
 # -- Tool functions -----------------------------------------------------------
+
+
+def _find_archived_job_record(ctx: "Context", job_id: str) -> dict | None:
+    """Return the most recent background_event for ``job_id`` in this conversation.
+
+    Fallback for shell_background_status when the in-memory job is gone: the
+    manager may have been re-instantiated, or the job reaped after finishing.
+    _finalize_job persisted the outcome to the archive, so the result is still
+    recoverable (#2114). Fail-open: a missing archive or unreadable line is
+    just "no record", and the caller keeps its not-found error.
+    """
+    conv_id = ctx.conv_id or ctx.context_id
+    if not conv_id or ctx.config is None:
+        return None
+    from decafclaw.archive import iter_archive_messages
+
+    found: dict | None = None
+    for rec in iter_archive_messages(ctx.config, conv_id):
+        if rec.get("role") == "background_event" and rec.get("job_id") == job_id:
+            found = rec  # keep scanning: the last match is the freshest
+    return found
+
+
+def _status_from_archive_record(rec: dict) -> ToolResult:
+    """Render a reaped job's status from its persisted background_event (#2114)."""
+    elapsed_ms = int(rec.get("elapsed_ms") or 0)
+    stdout = rec.get("stdout_tail") or ""
+    stderr = rec.get("stderr_tail") or ""
+    command = rec.get("command") or ""
+    exit_code = rec.get("exit_code")
+    text = format_status_text(
+        job_id=rec.get("job_id", ""),
+        status=rec.get("status", "?"),
+        command=command,
+        pid=0,  # the process is long gone; no live pid to report
+        elapsed_ms=elapsed_ms,
+        remaining_ms=None,
+        exit_code=exit_code,
+        stdout=stdout,
+        stderr=stderr,
+        captured_output=bool(stdout or stderr),
+        source_note="conversation archive; the in-memory job was reaped, and output is the persisted tail",
+    )
+    return ToolResult(
+        text=text,
+        data={
+            "status": rec.get("status", "?"),
+            "exit_code": exit_code,
+            "stdout": stdout,
+            "stderr": stderr,
+            "pid": 0,
+            "command": command,
+            "elapsed_ms": elapsed_ms,
+            "remaining_ms": None,
+            "wait_timed_out": False,
+            "source": "archive",
+            "cursor": {
+                "stdout": 0,
+                "stderr": 0,
+                "stdout_total": 0,
+                "stderr_total": 0,
+            },
+        },
+    )
 
 
 async def tool_shell_background_start(
@@ -1158,6 +1254,15 @@ async def tool_shell_background_status(
 
     job = manager.get(job_id)
     if job is None:
+        # The manager is in-memory only. Serve a finished job from its
+        # persisted background_event record before declaring it gone (#2114).
+        try:
+            archived = _find_archived_job_record(ctx, job_id)
+        except Exception as exc:  # noqa: BLE001 - fallback is fail-open
+            log.warning(f"shell_background_status: archive fallback for {job_id} failed: {exc}")
+            archived = None
+        if archived is not None:
+            return _status_from_archive_record(archived)
         return ToolResult(
             text=f"[error: job '{job_id}' not found]",
             data={"status": "error"},

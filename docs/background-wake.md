@@ -209,6 +209,31 @@ The in-memory deques (`_OUTPUT_BUFFER_SIZE = 500`) remain the authoritative
 source for richer data via a live `shell_background_status` call during the
 job's lifetime.
 
+## Status reads after a job is reaped ([#2114](https://github.com/lmorchard/decafclaw/issues/2114))
+
+`shell_background_status` has to keep working after a job leaves memory, or a
+completed command's result is lost and the agent re-runs or guesses at work it
+already did. Two mechanisms cover that:
+
+1. **Finished-job retention.** `cleanup_expired` retains finished jobs for
+   `_FINISHED_JOB_RETENTION_SEC` (1 hour), measured from **completion**
+   (`BackgroundJob.finished_at`), never from start. A short job started with a
+   tiny `max_lifetime_sec`, or one that had been running for a while before
+   exiting, stays readable. At most `_MAX_FINISHED_JOBS` (100) finished jobs
+   are kept; past that, the oldest completions are collected first.
+2. **Archive fallback.** The archive is the durable record: `_finalize_job`
+   already appends a `background_event` for every job that exits. When
+   `manager.get(job_id)` misses (manager re-instantiated, job reaped, server
+   restarted), the status tool scans the conversation archive for the matching
+   `background_event` and rebuilds the status from it. The reply carries
+   `source: "archive"` and a **Source** line, and its stdout/stderr are the
+   persisted `completion_tail_lines` tail rather than the full 500-line buffer.
+   The scan is fail-open: an unreadable archive leaves the original
+   `job not found` error in place.
+
+A job that never finalized (for example, one aborted before handoff never had a
+record) has nothing to fall back on and still reports `job not found`.
+
 ## `pin_sticky` and `progress_parser` parameters
 
 `shell_background_start` accepts optional `pin_sticky` and `progress_parser`

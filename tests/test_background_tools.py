@@ -3,6 +3,7 @@
 import asyncio
 import math
 import os
+import time
 from types import SimpleNamespace
 
 import pytest
@@ -1956,13 +1957,21 @@ async def test_cleanup_expired_skips_disabled_lifetime(tmp_path):
 
 @pytest.mark.asyncio
 async def test_cleanup_removes_finished_job_with_disabled_lifetime(tmp_path):
-    """Expiry-disabled jobs still need a retention window once finished (#1746)."""
+    """Expiry-disabled jobs still get a retention window once finished (#1746, #2114).
+
+    The window runs from completion, not from start, so a just-finished job is
+    never removed on its first cleanup; once it is past the window it goes.
+    """
     manager = BackgroundJobManager()
     job = await manager.start("echo done", cwd=str(tmp_path), max_lifetime=math.inf)
     assert job.reader_task is not None
     await job.reader_task
-    job.started_at -= 10_000  # past the retention floor
+    job.started_at -= 10_000  # start time alone must not decide retention
 
+    await manager.cleanup_expired()
+    assert manager.get(job.job_id) is job
+
+    job.finished_at = time.monotonic() - (tools._FINISHED_JOB_RETENTION_SEC + 1)
     await manager.cleanup_expired()
     assert manager.get(job.job_id) is None
 
@@ -2235,3 +2244,181 @@ def test_expanded_legacy_record_without_kill_note_still_explains():
     }
     expanded = _expand_background_event(rec)
     assert "memory cap" in expanded[1]["content"]
+
+
+# ---------------------------------------------------------------------------
+# #2114: shell_background_status must not lose completed/reaped jobs
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_finished_job_survives_plain_cleanup(ctx, monkeypatch):
+    """A short job that finishes is still readable after cleanup_expired (#2114).
+
+    Before the fix, cleanup_expired removed any finished job once
+    (now - started_at) passed its max_lifetime. A job started with a tiny
+    lifetime — or one that had simply been alive a while — vanished even
+    though it had just completed, so the next status call said "not found".
+    """
+    ctx.config.workspace_path.mkdir(parents=True, exist_ok=True)
+    monkeypatch.setattr("decafclaw.tools.shell_tools.check_shell_approval", _yes_approval)
+
+    from decafclaw.skills.background.tools import (
+        _get_job_manager,
+        tool_shell_background_start,
+        tool_shell_background_status,
+    )
+
+    result = await tool_shell_background_start(ctx, command="echo kept-alive", max_lifetime_sec=0.01)
+    mgr = _get_job_manager(ctx)
+    job = mgr.get(result.data["job_id"])
+    assert job is not None
+    await job.reader_task
+    assert job.status == JobStatus.COMPLETED
+
+    expired = await mgr.cleanup_expired()
+    assert expired == []
+
+    status = await tool_shell_background_status(ctx, result.data["job_id"])
+    assert "not found" not in status.text
+    assert status.data["status"] == JobStatus.COMPLETED
+    assert "kept-alive" in status.data["stdout"]
+
+    await mgr.cleanup_all()
+
+
+@pytest.mark.asyncio
+async def test_cleanup_expired_reaps_finished_jobs_after_grace(tmp_path, monkeypatch):
+    """Finished jobs are retained for a grace window, then collected (#2114).
+
+    The retention clock starts when the job finishes, not when it started, so
+    a long-running job that just completed is not reaped the moment it exits.
+    """
+    manager = BackgroundJobManager()
+    job = await manager.start("echo done", cwd=str(tmp_path), max_lifetime=0.1)
+    assert job.reader_task is not None
+    await job.reader_task
+
+    assert job.finished_at is not None
+
+    # Inside the retention window (and well past the old started_at+max_lifetime
+    # rule): the job must survive the sweep.
+    job.started_at -= 10_000
+    job.finished_at = time.monotonic() - 1.0
+    assert await manager.cleanup_expired() == []
+    assert manager.get(job.job_id) is not None
+
+    # Past the retention window: collected.
+    job.finished_at = time.monotonic() - (tools._FINISHED_JOB_RETENTION_SEC + 1)
+    assert await manager.cleanup_expired() == []
+    assert manager.get(job.job_id) is None
+
+
+@pytest.mark.asyncio
+async def test_cleanup_expired_caps_finished_jobs(tmp_path):
+    """The ring buffer keeps at most _MAX_FINISHED_JOBS finished jobs (#2114)."""
+    manager = BackgroundJobManager()
+    jobs = []
+    for i in range(tools._MAX_FINISHED_JOBS + 3):
+        job = await manager.start(f"echo {i}", cwd=str(tmp_path))
+        assert job.reader_task is not None
+        await job.reader_task
+        jobs.append(job)
+
+    await manager.cleanup_expired()
+
+    remaining = [j.job_id for j in manager.list_jobs()]
+    assert len(remaining) == tools._MAX_FINISHED_JOBS
+    # Oldest finished jobs go first; the most recent ones stay readable.
+    assert jobs[0].job_id not in remaining
+    assert jobs[-1].job_id in remaining
+
+
+@pytest.mark.asyncio
+async def test_status_falls_back_to_archive_record(ctx, monkeypatch):
+    """A reaped job's status is served from its background_event record (#2114).
+
+    When the in-memory job is gone (manager re-instantiated, or the job
+    reaped), the completed job's archive record still carries the command,
+    exit code, and captured output. Before the fix, status returned
+    "job not found" and the result was lost.
+    """
+    ctx.config.workspace_path.mkdir(parents=True, exist_ok=True)
+    monkeypatch.setattr("decafclaw.tools.shell_tools.check_shell_approval", _yes_approval)
+
+    from decafclaw.archive import append_message
+    from decafclaw.skills.background.tools import _get_job_manager, tool_shell_background_status
+
+    job_id = "abc123def456"
+    append_message(
+        ctx.config,
+        ctx.conv_id,
+        {
+            "role": "background_event",
+            "timestamp": "2026-11-30T00:00:00Z",
+            "job_id": job_id,
+            "command": "find . -name '*.py'",
+            "status": JobStatus.COMPLETED.value,
+            "exit_code": 0,
+            "stdout_tail": "./src/decafclaw/voids.py",
+            "stderr_tail": "",
+            "elapsed_ms": 12_300,
+        },
+    )
+    # Nothing in memory for this conversation: the manager is fresh.
+    mgr = _get_job_manager(ctx)
+    assert mgr.get(job_id) is None
+
+    status = await tool_shell_background_status(ctx, job_id)
+
+    assert "not found" not in status.text
+    assert status.data["status"] == JobStatus.COMPLETED
+    assert status.data["exit_code"] == 0
+    assert status.data["command"] == "find . -name '*.py'"
+    assert "./src/decafclaw/voids.py" in status.data["stdout"]
+    assert status.data["elapsed_ms"] == 12_300
+    assert "archive" in status.text.lower()
+
+
+@pytest.mark.asyncio
+async def test_status_archive_fallback_ignores_other_jobs(ctx, monkeypatch):
+    """The fallback matches the exact job_id; an unknown id still errors (#2114)."""
+    ctx.config.workspace_path.mkdir(parents=True, exist_ok=True)
+
+    from decafclaw.archive import append_message
+    from decafclaw.skills.background.tools import tool_shell_background_status
+
+    append_message(
+        ctx.config,
+        ctx.conv_id,
+        {
+            "role": "background_event",
+            "job_id": "known0000000",
+            "command": "true",
+            "status": JobStatus.COMPLETED.value,
+            "exit_code": 0,
+            "stdout_tail": "",
+            "stderr_tail": "",
+            "elapsed_ms": 1,
+        },
+    )
+
+    status = await tool_shell_background_status(ctx, "unknown00000")
+    assert "not found" in status.text
+    assert status.data["status"] == "error"
+
+
+@pytest.mark.asyncio
+async def test_status_archive_fallback_survives_unreadable_archive(ctx, monkeypatch):
+    """A failing archive read is fail-open: the original not-found error stands (#2114)."""
+    ctx.config.workspace_path.mkdir(parents=True, exist_ok=True)
+
+    from decafclaw.skills.background.tools import tool_shell_background_status
+
+    def boom(*a, **k):
+        raise OSError("archive unreadable")
+
+    monkeypatch.setattr("decafclaw.archive.iter_archive_messages", boom)
+
+    status = await tool_shell_background_status(ctx, "unknown00000")
+    assert "not found" in status.text
