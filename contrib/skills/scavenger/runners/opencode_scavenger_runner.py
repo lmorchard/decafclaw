@@ -22,6 +22,17 @@ DEFAULT_ENV_ID = "ghflow-worker"
 # callers pass --standalone. Bump this when the recipe's base version moves.
 ADAPTER_TARGET_VERSION = "2.4.2"
 
+# Provider credentials collect_env_vars forwards from the environment when the
+# scavenger env_vars store does not supply them.
+FORWARDED_ENV_KEYS = (
+    "ANTHROPIC_API_KEY",
+    "ANTHROPIC_BASE_URL",
+    "OPENAI_API_KEY",
+    "OPENAI_BASE_URL",
+    "GEMINI_API_KEY",
+    "OPENCODE_MODEL",
+)
+
 
 def _import_scavenger():
     """Import the scavenger module from either package or direct-script execution."""
@@ -116,14 +127,7 @@ def collect_env_vars(
     stored = _load_env_vars_store(env_id) if env_id else {}
     env_vars: Dict[str, str] = dict(stored)
 
-    for key in (
-        "ANTHROPIC_API_KEY",
-        "ANTHROPIC_BASE_URL",
-        "OPENAI_API_KEY",
-        "OPENAI_BASE_URL",
-        "GEMINI_API_KEY",
-        "OPENCODE_MODEL",
-    ):
+    for key in FORWARDED_ENV_KEYS:
         if key in env_vars:
             continue
         val = os.environ.get(key)

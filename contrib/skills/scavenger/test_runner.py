@@ -36,20 +36,29 @@ def _write_config(tmp_path, mode=0o600):
 
 
 def _clear_credential_env(monkeypatch):
-    for key in (
-        "ANTHROPIC_API_KEY",
-        "ANTHROPIC_BASE_URL",
-        "OPENAI_API_KEY",
-        "OPENAI_BASE_URL",
-        "GEMINI_API_KEY",
-        "OPENCODE_MODEL",
-        "GH_TOKEN",
-        "GITHUB_TOKEN",
-    ):
+    """Clear every variable collect_env_vars can read from the environment.
+
+    The credential set comes from the runner itself so a newly forwarded variable
+    cannot be forgotten here. Tests must not depend on ambient environment state:
+    a scavenger container injects provider credentials into every exec.
+    """
+    for key in (*runner.FORWARDED_ENV_KEYS, "GH_TOKEN", "GITHUB_TOKEN"):
         monkeypatch.delenv(key, raising=False)
 
 
+def _set_full_credential_env(monkeypatch):
+    """Set every variable collect_env_vars can read from the environment.
+
+    The exact opposite of _clear_credential_env, so an environment-precedence
+    test cannot half-set and accidentally pass.
+    """
+    for key in runner.FORWARDED_ENV_KEYS:
+        monkeypatch.setenv(key, f"env-{key.lower().replace('_', '-')}")
+    monkeypatch.setenv("GH_TOKEN", "env-gh-token")
+
+
 def test_collect_env_vars_defaults_and_env(monkeypatch, tmp_path):
+    _clear_credential_env(monkeypatch)
     monkeypatch.setenv("OPENAI_API_KEY", "env-openai-key")
     monkeypatch.setenv("ANTHROPIC_API_KEY", "env-anthropic-key")
     monkeypatch.setenv("GH_TOKEN", "env-gh-token")
@@ -57,6 +66,23 @@ def test_collect_env_vars_defaults_and_env(monkeypatch, tmp_path):
     env = runner.collect_env_vars(config_path=tmp_path / "missing.json")
     assert env["OPENAI_API_KEY"] == "env-openai-key"
     assert env["ANTHROPIC_API_KEY"] == "env-anthropic-key"
+    assert env["GH_TOKEN"] == "env-gh-token"
+    assert env["GITHUB_TOKEN"] == "env-gh-token"
+
+
+def test_collect_env_vars_prefers_environment_over_config(monkeypatch, tmp_path):
+    """Every forwarded variable comes from the environment, never the config."""
+    _clear_credential_env(monkeypatch)
+    _set_full_credential_env(monkeypatch)
+    cfg_file = _write_config(tmp_path)
+
+    env = runner.collect_env_vars(config_path=cfg_file)
+
+    for key in runner.FORWARDED_ENV_KEYS:
+        assert env[key] == os.environ[key]
+        assert env[key].startswith("env-")
+    assert env["OPENAI_BASE_URL"] == "env-openai-base-url"
+    assert env["ANTHROPIC_BASE_URL"] == "env-anthropic-base-url"
     assert env["GH_TOKEN"] == "env-gh-token"
     assert env["GITHUB_TOKEN"] == "env-gh-token"
 
