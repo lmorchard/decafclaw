@@ -59,14 +59,16 @@ def test_extract_summary():
 
 
 def test_sanitize_title():
-    raw = 'Issue #42: "What is next?" | The Future <Special>'
+    raw = 'Issue #42: "What is next?" | The Future <Special> [lmorchard/decafclaw] \\path'
     cleaned = _sanitize_title(raw)
     assert ":" not in cleaned
     assert '"' not in cleaned
     assert "|" not in cleaned
     assert "<" not in cleaned
     assert ">" not in cleaned
-    assert "Issue #42 - What is next - The Future - Special" == cleaned
+    assert "/" not in cleaned
+    assert "\\" not in cleaned
+    assert "Issue #42 - What is next - The Future - Special - [lmorchard - decafclaw] - path" == cleaned
 
 
 @pytest.mark.asyncio

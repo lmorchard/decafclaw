@@ -8,10 +8,12 @@ import re
 from dataclasses import dataclass, field
 from email import policy
 from email.header import decode_header
+from email.message import EmailMessage
 from pathlib import Path
 from typing import Any
 
-from bs4 import BeautifulSoup, NavigableString, Tag
+from bs4 import BeautifulSoup
+from bs4.element import NavigableString, Tag
 
 from decafclaw.media import ToolResult
 from decafclaw.skill_state import skill_state
@@ -69,9 +71,9 @@ def _html_to_markdown(html_content: str) -> str:
 
     # Drop tracking pixels / tiny images
     for img in soup.find_all("img"):
-        src = img.get("src", "")
-        width = img.get("width", "")
-        height = img.get("height", "")
+        src = str(img.get("src") or "")
+        width = str(img.get("width") or "")
+        height = str(img.get("height") or "")
         if width in ("0", "1") or height in ("0", "1") or "pixel" in src.lower() or "tracker" in src.lower():
             img.decompose()
 
@@ -103,7 +105,7 @@ def _html_to_markdown(html_content: str) -> str:
             s = inner.strip()
             return f"*{s}*" if s else ""
         if name == "a":
-            href = node.get("href", "").strip()
+            href = str(node.get("href") or "").strip()
             text = inner.strip()
             if not text:
                 return ""
@@ -129,7 +131,7 @@ def _html_to_markdown(html_content: str) -> str:
     return md.strip()
 
 
-def _extract_body_markdown(msg: email.message.EmailMessage) -> str:
+def _extract_body_markdown(msg: EmailMessage) -> str:
     html_part = None
     text_part = None
 
@@ -214,7 +216,7 @@ def _parse_date(msg_date: str) -> str:
 
 
 def _sanitize_title(title: str) -> str:
-    for ch in [":", "?", "*", '"', "<", ">", "|"]:
+    for ch in [":", "?", "*", '"', "<", ">", "|", "/", "\\"]:
         title = title.replace(ch, " - ")
     title = re.sub(r"(?:\s*-\s*)+", " - ", title)
     title = re.sub(r"\s+", " ", title).strip(" -")
@@ -309,7 +311,7 @@ async def email_ingest_sync(
         else:
             search_crit = "ALL"
 
-        res, data = client.uid("SEARCH", None, search_crit)
+        res, data = client.uid("SEARCH", "ALL" if last_seen_uid <= 0 else search_crit)
         if res != "OK" or not data or not data[0]:
             client.close()
             client.logout()
