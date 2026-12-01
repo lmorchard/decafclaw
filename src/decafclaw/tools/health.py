@@ -81,6 +81,23 @@ def _format_uptime(seconds: float) -> str:
     return " ".join(parts)
 
 
+def _humanize_bytes(value: int | None) -> str | None:
+    """Format a byte count as a compact binary-prefix string.
+
+    ``GiB``/``MiB``/``KiB`` match what ``df -h`` and a human operator say, which
+    is what an agent deciding "will this fit?" wants to read. ``None`` passes
+    through so an unreadable gauge stays visibly unknown rather than ``0``.
+    """
+    if value is None:
+        return None
+    size = float(value)
+    for unit in ("B", "KiB", "MiB", "GiB", "TiB"):
+        if abs(size) < 1024.0 or unit == "TiB":
+            return f"{size:.1f} {unit}" if unit != "B" else f"{int(size)} B"
+        size /= 1024.0
+    return f"{size:.1f} TiB"
+
+
 def _format_relative_time(seconds: float) -> str:
     """Format a time delta as 'in 25m' (future) or 'overdue by 5m' (past)."""
     abs_secs = abs(seconds)
@@ -115,6 +132,143 @@ def get_process_data() -> dict:
         "uptime_seconds": round(uptime, 1),
         "memory_rss_mb": round(rss_mb, 1),
     }
+
+
+def get_host_resources_data() -> dict:
+    """Return live host capacity metrics as a JSON-serializable dict.
+
+    Reuses :mod:`decafclaw.host_metrics`, the same in-process gauges that feed
+    ``/api/host`` and the web control bar. No subprocess is spawned and no
+    shell command is executed: ``/proc`` and ``statvfs`` are read directly.
+
+    The sampler's ``snapshot()`` refreshes the cheap host-wide fields while
+    preserving the last CPU delta, so this call also reports ``cpu_percent``
+    when the sampler has ticked at least twice. It costs a few ``/proc`` reads
+    and never advances the CPU window on its own.
+    """
+    from ..host_metrics import get_sampler
+
+    snapshot = get_sampler().snapshot()
+
+    memory = snapshot.get("memory")
+    disk_root = snapshot.get("disk_root")
+    disk_tmpfs = snapshot.get("disk_tmpfs")
+    load = snapshot.get("load")
+
+    human: dict = {}
+    if memory is not None:
+        human["memory"] = {
+            "total": _humanize_bytes(memory.get("total_bytes")),
+            "available": _humanize_bytes(memory.get("available_bytes")),
+            "used": _humanize_bytes(memory.get("used_bytes")),
+            "swap_total": _humanize_bytes(memory.get("swap_total_bytes")),
+            "swap_used": _humanize_bytes(memory.get("swap_used_bytes")),
+        }
+    if disk_root is not None:
+        human["disk_root"] = {
+            "total": _humanize_bytes(disk_root.get("total_bytes")),
+            "available": _humanize_bytes(disk_root.get("available_bytes")),
+            "used": _humanize_bytes(disk_root.get("used_bytes")),
+        }
+    if disk_tmpfs is not None:
+        human["disk_tmpfs"] = {
+            "total": _humanize_bytes(disk_tmpfs.get("total_bytes")),
+            "available": _humanize_bytes(disk_tmpfs.get("available_bytes")),
+            "used": _humanize_bytes(disk_tmpfs.get("used_bytes")),
+        }
+
+    return {
+        "timestamp": snapshot.get("timestamp"),
+        "cpu_count": snapshot.get("cpu_count"),
+        "cpu_percent": snapshot.get("cpu_percent"),
+        "memory": memory,
+        "disk_root": disk_root,
+        "disk_tmpfs": disk_tmpfs,
+        "load": load,
+        "process_count": snapshot.get("process_count"),
+        "uptime_seconds": snapshot.get("uptime_seconds"),
+        "human": human,
+    }
+
+
+def _host_resources_section(data: dict) -> list[str]:
+    """Render the host capacity snapshot as readable markdown."""
+    lines = ["## Host Resources", ""]
+
+    cpu_count = data.get("cpu_count")
+    cpu_percent = data.get("cpu_percent")
+    cpu = "unknown" if cpu_count is None else str(cpu_count)
+    busy = "unknown (warming up)" if cpu_percent is None else f"{cpu_percent}%"
+    lines.append(f"- **CPU:** {cpu} logical cores, busy {busy}")
+
+    load = data.get("load")
+    if load is None:
+        lines.append("- **Load average:** unavailable")
+    else:
+        running = load.get("running")
+        total_tasks = load.get("total")
+        tasks = ""
+        if running is not None and total_tasks is not None:
+            tasks = f" ({running}/{total_tasks} runnable)"
+        lines.append(f"- **Load average:** {load['one']} / {load['five']} / {load['fifteen']} (1m / 5m / 15m){tasks}")
+
+    uptime = data.get("uptime_seconds")
+    if uptime is not None:
+        lines.append(f"- **Uptime:** {_format_uptime(uptime)}")
+
+    process_count = data.get("process_count")
+    if process_count is not None:
+        lines.append(f"- **Processes:** {process_count}")
+
+    lines.append("")
+
+    memory = data.get("memory")
+    human = data.get("human") or {}
+    if memory is None:
+        lines.extend(["### Memory", "- unavailable", ""])
+    else:
+        mem_human = human.get("memory", {})
+        lines.extend(
+            [
+                "### Memory",
+                f"- **RAM:** {mem_human.get('used')} used of {mem_human.get('total')} "
+                f"({memory['used_percent']}%), {mem_human.get('available')} available",
+                f"- **Swap:** {mem_human.get('swap_used')} used of "
+                f"{mem_human.get('swap_total')} ({memory['swap_used_percent']}%)",
+                "",
+            ]
+        )
+
+    disk_root = data.get("disk_root")
+    if disk_root is None:
+        lines.extend(["### Root Disk (/)", "- unavailable", ""])
+    else:
+        root_human = human.get("disk_root", {})
+        lines.extend(
+            [
+                "### Root Disk (/)",
+                f"- **Capacity:** {root_human.get('used')} used of {root_human.get('total')} "
+                f"({disk_root['used_percent']}%), {root_human.get('available')} available",
+                "",
+            ]
+        )
+
+    disk_tmpfs = data.get("disk_tmpfs")
+    if disk_tmpfs is None:
+        lines.extend(["### Tmpfs (/tmp)", "- unavailable", ""])
+    else:
+        tmpfs_human = human.get("disk_tmpfs", {})
+        lines.extend(
+            [
+                "### Tmpfs (/tmp)",
+                f"- **Capacity:** {tmpfs_human.get('used')} used of {tmpfs_human.get('total')} "
+                f"({disk_tmpfs['used_percent']}%), {tmpfs_human.get('available')} available",
+                "- Note: /tmp is RAM-backed on the host VM; filling it consumes memory.",
+                "",
+            ]
+        )
+
+    return lines
 
 
 def get_mcp_data() -> dict:
@@ -557,8 +711,19 @@ async def tool_health_status(ctx: "Context") -> str:
     return "\n".join(sections)
 
 
+async def tool_host_resources(ctx: "Context") -> str:
+    """Report live host capacity: memory, swap, disk, tmpfs, load, CPU."""
+    log.info("[tool:host_resources]")
+    try:
+        data = get_host_resources_data()
+    except Exception as e:
+        return f"[error: host metrics unavailable: {e}]"
+    return "\n".join(_host_resources_section(data)).rstrip()
+
+
 HEALTH_TOOLS = {
     "health_status": tool_health_status,
+    "host_resources": tool_host_resources,
 }
 
 HEALTH_TOOL_DEFINITIONS = [
@@ -574,6 +739,30 @@ HEALTH_TOOL_DEFINITIONS = [
                 "Reports process uptime, memory usage, MCP server connections, "
                 "heartbeat timing, tool deferral stats, and embedding index size. "
                 "Use when asked about agent status, health, diagnostics, or uptime."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {},
+                "required": [],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "priority": "low",
+        "writes": False,
+        "summary": "Read live host capacity: memory, swap, root disk, /tmp tmpfs usage, load, and CPU.",
+        "function": {
+            "name": "host_resources",
+            "description": (
+                "Read live host capacity for the VM DecafClaw runs on, with no shell "
+                "command. Reports available and total memory, memory used percent, "
+                "swap usage, root disk (/) capacity, /tmp tmpfs capacity (RAM-backed "
+                "on the host), load average (1m/5m/15m) with the runnable task count, "
+                "CPU count and busy percent, process count, and uptime. Values are "
+                "given in MiB/GiB. Use this before writing large temporary artifacts, "
+                "running builds or downloads, or deciding whether local resources are "
+                "sufficient; do not call free, df, or top through the shell for this."
             ),
             "parameters": {
                 "type": "object",

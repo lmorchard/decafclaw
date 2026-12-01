@@ -562,6 +562,7 @@ See [Tool Search](tool-search.md).
 | Tool | What it does |
 |------|--------------|
 | `health_status` | Uptime, MCP status, heartbeat, tool count, embeddings stats |
+| `host_resources` | Live host capacity from `host_metrics` (#2126): available/total memory, memory and swap used percent, root disk and `/tmp` tmpfs capacity, load average with runnable task count, CPU count and busy percent, process count, uptime. Read-only and in-process — reads `/proc` and `statvfs`, never spawns a shell. Use it before large writes, builds, or downloads instead of shelling out to `free`/`df`/`top`. |
 
 ## Heartbeat (`tools/heartbeat_tools.py`)
 
