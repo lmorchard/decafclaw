@@ -66,7 +66,12 @@ _EXPECTED_PARAMETERS = {
     },
     "vault_write": {
         "type": "object",
-        "properties": {"page": {"type": "string"}, "content": {"type": "string"}},
+        "properties": {
+            "page": {"type": "string"},
+            "content": {"type": "string"},
+            "frontmatter": {"type": "object"},
+            "break_links": {"type": "boolean"},
+        },
         "required": ["page", "content"],
     },
     "vault_delete": {
@@ -145,8 +150,10 @@ _EXPECTED_PARAMETERS = {
             "start_line": {"type": "integer"},
             "end_line": {"type": "integer"},
             "content": {"type": "string"},
+            "before": {"type": "string"},
+            "after": {"type": "string"},
         },
-        "required": ["page", "start_line", "end_line"],
+        "required": ["page"],
     },
     "vault_update_frontmatter": {
         "type": "object",
