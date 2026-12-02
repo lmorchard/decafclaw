@@ -532,8 +532,19 @@ async def fork_conversation(request: Request, username: str, id: str) -> JSONRes
     message_timestamp = body.get("message_timestamp", "")
     if not isinstance(message_timestamp, str):
         return JSONResponse({"error": "message_timestamp must be a string"}, status_code=400)
-    if message_index is None and not message_timestamp:
-        return JSONResponse({"error": "message_index or message_timestamp is required"}, status_code=400)
+    tool_call_id = body.get("tool_call_id", "")
+    if not isinstance(tool_call_id, str):
+        return JSONResponse({"error": "tool_call_id must be a string"}, status_code=400)
+    template = body.get("template", "")
+    if not isinstance(template, str):
+        return JSONResponse({"error": "template must be a string"}, status_code=400)
+    instruction = body.get("instruction", "")
+    if not isinstance(instruction, str):
+        return JSONResponse({"error": "instruction must be a string"}, status_code=400)
+    if message_index is None and not message_timestamp and not tool_call_id:
+        return JSONResponse({"error": "message_index, message_timestamp, or tool_call_id is required"}, status_code=400)
+    if template == "dissect" and not instruction:
+        instruction = conversation_fork.DISSECT_INSTRUCTION
     folder_index = ConversationFolderIndex(config, username)
     source_folder = await folder_index.get_folder(id)
     try:
@@ -544,6 +555,9 @@ async def fork_conversation(request: Request, username: str, id: str) -> JSONRes
             id,
             message_index=message_index,
             message_timestamp=message_timestamp,
+            instruction=instruction,
+            tool_call_id=tool_call_id,
+            template=template,
         )
     except conversation_fork.ForkError as exc:
         return JSONResponse({"error": str(exc)}, status_code=400)

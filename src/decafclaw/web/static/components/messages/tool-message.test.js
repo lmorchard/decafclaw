@@ -300,3 +300,32 @@ it('copies the raw result from a widget raw pane', async () => {
     await vi.waitFor(() => expect(copyToClipboard).toHaveBeenCalledWith('raw prompt body'));
     el.remove();
 });
+
+it('offers Dissect on a failed tool call and forwards its id', async () => {
+    const el = document.createElement('tool-message');
+    el.tool = 'shell';
+    el.toolCallId = 'call-1';
+    el.content = '[error: command failed]';
+    el.isError = true;
+    const dissectConversation = vi.fn();
+    el.closest = () => /** @type {any} */ ({ store: { dissectConversation } });
+    document.body.append(el);
+    await el.updateComplete;
+
+    const btn = el.querySelector('.dissect-btn');
+    expect(btn).not.toBeNull();
+    btn.click();
+    expect(dissectConversation).toHaveBeenCalledWith('call-1');
+    el.remove();
+});
+
+it('hides Dissect on successful tool calls', async () => {
+    const el = document.createElement('tool-message');
+    el.tool = 'shell';
+    el.toolCallId = 'call-1';
+    el.content = 'ok';
+    document.body.append(el);
+    await el.updateComplete;
+    expect(el.querySelector('.dissect-btn')).toBeNull();
+    el.remove();
+});
