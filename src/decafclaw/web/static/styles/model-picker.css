@@ -2,6 +2,12 @@
    generic <picker-popup> (#2011). Only conversation-specific sizing lives
    here; the popup chrome is in picker-popup.css. */
 
+/* Control strip: the generic 240px cap truncated provider-prefixed model ids
+   on the trigger. Let it claim more of the strip before ellipsizing. */
+model-picker .picker-popup-root {
+  max-width: 20rem;
+}
+
 /* Sidebar fallback: the picker fills the sidebar row like the old select. */
 conversation-sidebar .model-picker .picker-popup-root {
   display: block;
