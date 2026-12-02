@@ -2048,7 +2048,7 @@ def cmd_env_create(args: argparse.Namespace) -> int:
         ttl=args.ttl,
         arch=args.arch,
         recipes_dir=resolve_recipes_dir(args.recipes_dir, args.config),
-        env_vars=parse_env_assignments(getattr(args, "env", None)),
+        env_vars=parse_env_assignments(getattr(args, "env", None)) if getattr(args, "env", None) is not None else None,
     )
     # env-create has always printed JSON; keep that regardless of --json.
     print(json.dumps(dataclasses.asdict(res), indent=2))
