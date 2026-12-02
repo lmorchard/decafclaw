@@ -65,6 +65,12 @@ class TestCreateFolder:
         assert not ok
         assert "empty" in err
 
+    @pytest.mark.asyncio
+    async def test_reject_whitespace_around_segments(self, folder_index):
+        ok, err = await folder_index.create_folder("blogging / lmorchard.com")
+        assert not ok
+        assert "whitespace" in err
+
 
 class TestDeleteFolder:
     @pytest.mark.asyncio
@@ -126,6 +132,26 @@ class TestRenameFolder:
         ok, err = await folder_index.rename_folder("nope", "new")
         assert not ok
         assert "not found" in err
+
+    @pytest.mark.asyncio
+    async def test_rename_rejects_slash_in_name(self, folder_index):
+        await folder_index.create_folder("blogging")
+        oks = [
+            await folder_index.rename_folder("blogging", "blogging / lmorchard.com"),
+            await folder_index.rename_folder("blogging", "blogging/lmorchard.com"),
+        ]
+        for ok, err in oks:
+            assert not ok
+            assert "/" in err or "whitespace" in err
+        folders = await folder_index.list_folders()
+        assert folders == ["blogging"]
+
+    @pytest.mark.asyncio
+    async def test_rename_nested_folder_can_move_same_depth(self, folder_index):
+        await folder_index.create_folder("source/child")
+        ok, err = await folder_index.rename_folder("source/child", "target/renamed")
+        assert ok, err
+        assert await folder_index.list_folders("target") == ["renamed"]
 
     @pytest.mark.asyncio
     async def test_rename_to_reserved_prefix(self, folder_index):

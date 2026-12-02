@@ -7,6 +7,17 @@ import { showConfirm, showPrompt } from '../lib/confirm.js';
 import { showToast } from '../lib/toast.js';
 
 /**
+ * Validate a folder display name (one segment, not a full path). Folder names
+ * are flat labels: `/` is a hierarchy delimiter and must not appear in a name.
+ * @param {string} name
+ * @returns {string|null} Error message, or null when the name is valid.
+ */
+export function folderNameError(name) {
+  if (name.includes('/')) return "Folder names cannot contain '/'.";
+  return null;
+}
+
+/**
  * The conversation list: the scrollable hierarchy of chat folders and
  * conversations for the active sidebar section. Renders session groups as one
  * parent row per session with per-row status badges (#1115, #2013), the folder
@@ -141,6 +152,11 @@ export class ConversationList extends LitElement {
   async #createChatFolder() {
     const name = await showPrompt('New folder name:');
     if (!name) return;
+    const nameError = folderNameError(name);
+    if (nameError) {
+      showToast(nameError);
+      return;
+    }
     if (name.startsWith('_')) {
       showToast('Folder names starting with "_" are reserved.');
       return;
@@ -157,6 +173,11 @@ export class ConversationList extends LitElement {
   async #renameChatFolder(folderPath, folderName) {
     const newName = await showPrompt('Rename folder:', folderName);
     if (!newName || newName === folderName) return;
+    const nameError = folderNameError(newName);
+    if (nameError) {
+      showToast(nameError);
+      return;
+    }
     if (newName.startsWith('_')) {
       showToast('Folder names starting with "_" are reserved.');
       return;

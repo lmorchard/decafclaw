@@ -5,9 +5,11 @@ import { fileURLToPath } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { DefaultService } from '../lib/api-client/index.js';
 import { showToast } from '../lib/toast.js';
-import './conversation-list.js';
+import { showPrompt } from '../lib/confirm.js';
+import { folderNameError } from './conversation-list.js';
 
 vi.mock('../lib/toast.js', () => ({ showToast: vi.fn() }));
+vi.mock('../lib/confirm.js', () => ({ showPrompt: vi.fn(), showConfirm: vi.fn() }));
 
 // #1115 — the list renders the server-grouped session hierarchy
 // (`GET /api/sessions`). #2013 removed the sidebar's subagent rows and session
@@ -72,6 +74,19 @@ describe('conversation-list session hierarchy (#1115, #2013)', () => {
   afterEach(() => {
     list?.remove();
     document.body.replaceChildren();
+    vi.clearAllMocks();
+  });
+
+  it('rejects folder names containing a slash', async () => {
+    expect(folderNameError('blogging / lmorchard.com')).toBe("Folder names cannot contain '/'.");
+    expect(folderNameError('blogging')).toBeNull();
+    const createFolder = vi.fn(async () => true);
+    const { list } = await mountSessions({ createFolder });
+    showPrompt.mockResolvedValueOnce('blogging / lmorchard.com');
+    /** @type {HTMLElement} */ (list.querySelector('.wiki-new-folder-btn')).click();
+    await Promise.resolve();
+    expect(showToast).toHaveBeenCalledWith("Folder names cannot contain '/'.");
+    expect(createFolder).not.toHaveBeenCalled();
   });
 
   async function mountSessions(storeOverrides = {}) {
