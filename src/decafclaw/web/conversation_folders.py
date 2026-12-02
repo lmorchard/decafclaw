@@ -21,6 +21,8 @@ def _validate_path(path: str) -> str | None:
         return "Path segments starting with '_' are reserved"
     if any(seg == "" for seg in path.split("/")):
         return "Path cannot contain empty segments"
+    if any(seg != seg.strip() for seg in path.split("/")):
+        return "Path segments cannot have leading or trailing whitespace"
     return None
 
 
@@ -129,6 +131,8 @@ class ConversationFolderIndex:
         err = _validate_path(new_path)
         if err:
             return False, err
+        if new_path.count("/") != old_path.count("/"):
+            return False, "Folder names cannot contain '/'"
         async with self._lock:
             data = self._load()
             if old_path not in data["folders"]:
