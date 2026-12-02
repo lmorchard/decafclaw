@@ -61,6 +61,37 @@ def test_save_empty_mapping_clears_entry(env_store):
     assert json.loads(env_store.read_text(encoding="utf-8")) == {}
 
 
+def test_cmd_env_create_omitted_env_preserves_store(env_store, monkeypatch):
+    sc.save_env_vars("e1", {"A": "1"})
+    parser = sc.build_parser()
+    args = parser.parse_args(["env-create", "e1", "--kind", "container", "--image", "alpine"])
+    assert getattr(args, "env", None) is None
+
+    # Mock env_create to verify env_vars is passed as None
+    passed = {}
+
+    def fake_env_create(**kwargs):
+        passed["env_vars"] = kwargs.get("env_vars")
+        return sc.EnvReservation(
+            env_id="e1",
+            host="box",
+            kind="container",
+            created_at=100.0,
+            expires_at=200.0,
+            ttl_seconds=100,
+            container_name="scavenger-env-e1",
+            workspace_path="workspaces/e1",
+        )
+
+    monkeypatch.setattr(sc, "env_create", fake_env_create)
+    monkeypatch.setattr(sc, "_load_fleet", lambda a: {})
+    code = sc.cmd_env_create(args)
+    assert code == 0
+    assert passed["env_vars"] is None
+    # Store was untouched
+    assert sc.load_env_vars("e1") == {"A": "1"}
+
+
 def test_drop_env_vars_removes_only_target(env_store):
     sc.save_env_vars("e1", {"A": "1"})
     sc.save_env_vars("e2", {"B": "2"})
