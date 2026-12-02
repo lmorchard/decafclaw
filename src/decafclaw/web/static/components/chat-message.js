@@ -193,7 +193,7 @@ export class ChatMessage extends LitElement {
     }
 
     if (this.role === 'tool') {
-      return html`<tool-message .tool=${this.tool} .command=${this.command} .content=${this.content} .display_short_text=${this.display_short_text || ''} .details=${this.details} .links=${this.links} .media=${this.media} .statusHistory=${this.statusHistory} .timestamp=${this.timestamp} .widget=${this.widget} .submitted=${this.submitted} .response=${this.response} .isError=${this.isError} .timedOut=${this.timedOut} .timeoutSec=${this.timeoutSec}></tool-message>`;
+      return html`<tool-message .tool=${this.tool} .command=${this.command} .content=${this.content} .display_short_text=${this.display_short_text || ''} .details=${this.details} .links=${this.links} .media=${this.media} .statusHistory=${this.statusHistory} .timestamp=${this.timestamp} .widget=${this.widget} .submitted=${this.submitted} .response=${this.response} .isError=${this.isError} .timedOut=${this.timedOut} .timeoutSec=${this.timeoutSec} .toolCallId=${this.toolCallId}></tool-message>`;
     }
 
     if (this.role === 'thinking') {

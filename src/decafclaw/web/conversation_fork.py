@@ -28,6 +28,13 @@ if TYPE_CHECKING:
     from .conversations import ConversationMeta
 
 
+DISSECT_INSTRUCTION = (
+    "Investigate this failure, identify the root cause, fix it, and verify with the "
+    "narrowest relevant test. Do not modify the parent. Activate `project` and "
+    "`postmortem` when available; use an isolated worktree."
+)
+
+
 class ForkError(ValueError):
     """User-facing fork refusal (bad anchor, empty slice, unknown message)."""
 
@@ -58,6 +65,28 @@ def resolve_anchor(messages: list[dict], *, message_index: int | None, message_t
                 return idx
         raise ForkError("message not found in conversation archive")
     raise ForkError("message_index or message_timestamp is required")
+
+
+def resolve_tool_anchor(messages: list[dict], tool_call_id: str) -> tuple[int, bool]:
+    """Resolve a tool call id to an anchor index and whether it is a completed result.
+
+    A recorded tool result (role ``tool``) is itself a complete boundary because
+    it answers the assistant's ``tool_calls``; the dissect preset ends the copy
+    there so the failing call and its error stay in the child. An unanswered
+    call anchors at the assistant turn and is walked back like any other message.
+    """
+    for idx in range(len(messages) - 1, -1, -1):
+        message = messages[idx]
+        if message.get("role") == "tool" and message.get("tool_call_id") == tool_call_id:
+            return idx, True
+    for idx in range(len(messages) - 1, -1, -1):
+        message = messages[idx]
+        if message.get("role") != "assistant":
+            continue
+        for call in message.get("tool_calls") or []:
+            if isinstance(call, dict) and (call.get("id") == tool_call_id or call.get("tool_call_id") == tool_call_id):
+                return idx, False
+    raise ForkError("tool call not found in conversation archive")
 
 
 def turn_boundary(messages: list[dict], anchor: int) -> int:
@@ -156,20 +185,35 @@ def fork_conversation(
     *,
     message_index: int | None = None,
     message_timestamp: str = "",
+    instruction: str = "",
+    tool_call_id: str = "",
+    template: str = "",
 ) -> tuple["ConversationMeta", str]:
     """Copy ``source_conv_id``'s history up to an anchor into a new conversation.
+
+    ``tool_call_id`` is the dissect preset's anchor: it may point at any
+    recorded failure, not just the latest exchange. ``instruction`` is appended
+    as one user turn in the child. ``template="dissect"`` switches the child
+    title to ``Dissect: …``; message/anchor behavior is otherwise unchanged.
 
     Returns the new conversation's metadata and the active model inherited
     from the slice (empty when the source never recorded one).
     """
     messages = read_archive(config, source_conv_id)
-    anchor = resolve_anchor(messages, message_index=message_index, message_timestamp=message_timestamp)
-    cut = turn_boundary(messages, anchor)
+    if tool_call_id:
+        anchor, complete = resolve_tool_anchor(messages, tool_call_id)
+        cut = anchor if complete else turn_boundary(messages, anchor)
+    else:
+        anchor = resolve_anchor(messages, message_index=message_index, message_timestamp=message_timestamp)
+        cut = turn_boundary(messages, anchor)
     sliced = messages[: cut + 1]
+    turns = count_turns(sliced)
+    if instruction:
+        sliced = [*sliced, {"role": "user", "content": instruction}]
 
     source = index.get(source_conv_id)
     source_title = source.title if source else source_conv_id
-    title = f"Fork of {source_title} (turn {count_turns(sliced)})"
+    title = f"Dissect: {source_title}" if template == "dissect" else f"Fork of {source_title} (turn {turns})"
     conv = index.create(user_id, title=title)
     try:
         # A fork title carries its provenance; background auto-titling must

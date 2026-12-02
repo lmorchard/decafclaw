@@ -30,6 +30,7 @@ export class ToolMessage extends LitElement {
     response: { type: Object, attribute: false },
     /** Structured failure tag from tool_end/archive (#1569) */
     isError: { type: Boolean, attribute: false },
+    toolCallId: { type: String, attribute: false },
     /** Watchdog killed the tool (#1569) */
     timedOut: { type: Boolean, attribute: false },
     /** Watchdog limit in seconds, for the Timed Out pill (#1569) */
@@ -60,6 +61,7 @@ export class ToolMessage extends LitElement {
     /** @type {object|null} */
     this.response = null;
     this.isError = false;
+    this.toolCallId = '';
     this.timedOut = false;
     /** @type {number|null} */
     this.timeoutSec = null;
@@ -211,6 +213,18 @@ export class ToolMessage extends LitElement {
     `;
   }
 
+  /**
+   * Open a forked conversation seeded at this failing tool result (#1570).
+   * The store is reached through the chat-view ancestor, like the branch button.
+   * @param {Event} ev
+   */
+  #dissect(ev) {
+    ev.preventDefault();
+    ev.stopPropagation();
+    const host = /** @type {any} */ (this.closest('chat-view'));
+    host?.store?.dissectConversation?.(this.toolCallId);
+  }
+
   render() {
     const hasContent = this.content && this.content.length > 0;
     const hasHistory = this.statusHistory?.length > 0;
@@ -228,6 +242,14 @@ export class ToolMessage extends LitElement {
           <span class="tool-icon">${failed ? '\u26a0\ufe0f' : this.icon}</span>
           <span class="tool-name">${this.tool}</span>
           ${failureLabel ? html`<span class="tool-badge">${failureLabel}</span>` : nothing}
+          ${failed && this.toolCallId ? html`
+            <button
+              class="dissect-btn"
+              type="button"
+              title="Dissect this failure in a new conversation"
+              @click=${this.#dissect}
+            >\u{1f52c} Dissect</button>
+          ` : nothing}
           ${hasContent ? html`
             <span class="tool-preview">${this.display_short_text || this.#truncate(this.content)}</span>
           ` : nothing}

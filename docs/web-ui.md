@@ -131,6 +131,11 @@ event banners offer no branch anchor. The slice always ends on a complete
 turn, so branching from a tool exchange starts the fork at the preceding user
 message — see [conversations](conversations.md#forking-from-a-message-1581).
 
+**Dissect a tool failure (#1570).** An errored or timed-out tool card also
+shows a `🔬 Dissect` button. It forks the conversation at that tool result and
+seeds one instruction turn asking the child to diagnose and fix the failure in
+an isolated worktree, so the parent transcript stays clean.
+
 **Command autocomplete.** Typing `/` or `!` at the start of a line in the
 composer opens a suggestion menu listing every user-invokable skill command
 plus every MCP prompt (`mcp__<server>__<prompt>`), each with its

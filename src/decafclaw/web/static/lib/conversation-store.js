@@ -687,6 +687,33 @@ export class ConversationStore extends EventTarget {
     return conv;
   }
 
+  /**
+   * Dissect an errored tool call into a new conversation (#1570): fork the
+   * parent at the failing tool result and seed one debugging instruction.
+   * @param {string} toolCallId
+   * @returns {Promise<ConversationMeta|null>}
+   */
+  async dissectConversation(toolCallId) {
+    const sourceConvId = this.#currentConvId;
+    if (!sourceConvId || !toolCallId) return null;
+    if (parentConvIdOf(sourceConvId)) return null;
+    const result = await apiCall(() => DefaultService.forkConversationApiConversationsIdForkPost(
+      sourceConvId,
+      /** @type {any} */ ({ tool_call_id: toolCallId, template: 'dissect' }),
+    ));
+    if (!result.ok) {
+      if (!(result.error instanceof ApiError)) console.error('Failed to dissect conversation:', result.error);
+      showToast(`Could not dissect conversation: ${apiErrorMessage(result.error)}`);
+      return null;
+    }
+    const conv = result.data;
+    if (!conv) return null;
+    this.#conversations.unshift(conv);
+    this.selectConversation(conv.conv_id);
+    await this.listSessions(conv.folder ?? this.#currentFolder);
+    return conv;
+  }
+
   /** @param {string} convId @param {string} title */
   async renameConversation(convId, title) {
     const result = await apiCall(() => DefaultService.renameConversationApiConversationsIdPatch(convId, { title }));

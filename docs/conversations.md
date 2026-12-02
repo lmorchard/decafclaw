@@ -57,6 +57,14 @@ The fork inherits the source's folder, and its title is
 auto-titling leaves it alone. Unarchived in-flight assistant text is not part
 of the copy; only archived messages are.
 
+**Dissect a tool failure (#1570).** The same endpoint accepts optional
+`tool_call_id`, `instruction`, and `template`. `tool_call_id` anchors the copy
+at that recorded tool result — including a stale failure from earlier in the
+archive — and keeps the failing call and its error in the child. `template:
+"dissect"` titles the child `Dissect: …` and, when `instruction` is omitted,
+seeds the default debugging instruction as one user turn. The parent archive is
+never modified.
+
 ### Cancelled turns
 
 When a user cancels an in-progress agent turn (Ctrl+C in the TUI, the cancel button in the web UI), `ConversationManager` persists:

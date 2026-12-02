@@ -255,3 +255,116 @@ def test_fork_conversation_keeps_missing_attachment_path(config):
 
     conv, _ = fork_conversation(config, index, "alice", source.conv_id, message_index=0)
     assert read_archive(config, conv.conv_id)[0]["attachments"][0]["path"] == missing["path"]
+
+
+# -- Dissect preset (#1570) ----------------------------------------------------
+
+
+def test_resolve_tool_anchor_prefers_recorded_result():
+    from decafclaw.web.conversation_fork import resolve_tool_anchor
+
+    messages = _messages()
+    assert resolve_tool_anchor(messages, "c1") == (2, True)
+
+
+def test_resolve_tool_anchor_unanswered_call_walks_back():
+    from decafclaw.web.conversation_fork import resolve_tool_anchor
+
+    messages = [{"role": "user", "content": "hi"}, {"role": "assistant", "tool_calls": [{"id": "c1"}]}]
+    assert resolve_tool_anchor(messages, "c1") == (1, False)
+
+
+def test_resolve_tool_anchor_rejects_unknown_id():
+    from decafclaw.web.conversation_fork import resolve_tool_anchor
+
+    with pytest.raises(ForkError):
+        resolve_tool_anchor(_messages(), "missing")
+
+
+def test_fork_conversation_dissect_keeps_failing_result_and_seeds_instruction(config):
+    from decafclaw.web.conversation_fork import DISSECT_INSTRUCTION
+
+    config.agent_path.mkdir(parents=True, exist_ok=True)
+    config.workspace_path.mkdir(parents=True, exist_ok=True)
+    index = ConversationIndex(config)
+    source = index.create("alice", "Original")
+    for message in _messages():
+        append_message(config, source.conv_id, message)
+
+    conv, _ = fork_conversation(
+        config,
+        index,
+        "alice",
+        source.conv_id,
+        tool_call_id="c1",
+        instruction=DISSECT_INSTRUCTION,
+        template="dissect",
+    )
+
+    assert conv.title == "Dissect: Original"
+    assert conv.custom_title is True
+    forked = read_archive(config, conv.conv_id)
+    # Real transcript through the failing tool result, then one instruction.
+    assert [m["content"] for m in forked[:-1]] == ["hi", "calling", "result"]
+    assert forked[-1] == {"role": "user", "content": DISSECT_INSTRUCTION, "timestamp": forked[-1]["timestamp"]}
+
+
+def test_fork_conversation_dissect_can_anchor_a_stale_failure(config):
+    config.agent_path.mkdir(parents=True, exist_ok=True)
+    config.workspace_path.mkdir(parents=True, exist_ok=True)
+    index = ConversationIndex(config)
+    source = index.create("alice", "Original")
+    for message in _messages():
+        append_message(config, source.conv_id, message)
+    # A later exchange must not hide the explicit earlier failure.
+    append_message(config, source.conv_id, {"role": "user", "content": "later", "timestamp": "t6"})
+    append_message(config, source.conv_id, {"role": "assistant", "content": "ok", "timestamp": "t7"})
+
+    conv, _ = fork_conversation(config, index, "alice", source.conv_id, tool_call_id="c1")
+    assert [m["content"] for m in read_archive(config, conv.conv_id)] == ["hi", "calling", "result"]
+
+
+@pytest.mark.asyncio
+async def test_fork_route_dissect_seeds_child_and_leaves_parent_byte_identical(client, http_config):
+    from decafclaw.archive import archive_path
+
+    source = _seed(http_config)
+    parent_before = archive_path(http_config, source.conv_id).read_bytes()
+
+    resp = await client.post(
+        f"/api/conversations/{source.conv_id}/fork",
+        json={"tool_call_id": "c1", "template": "dissect"},
+    )
+    assert resp.status_code == 201
+    body = resp.json()
+    assert body["title"] == "Dissect: Original"
+
+    history = await client.get(f"/api/conversations/{body['conv_id']}/history")
+    rows = history.json()["messages"]
+    assert [m["content"] for m in rows[:-1]] == ["hi", "calling", "result"]
+    assert rows[-1]["role"] == "user"
+    assert "Investigate this failure" in rows[-1]["content"]
+    assert archive_path(http_config, source.conv_id).read_bytes() == parent_before
+
+
+@pytest.mark.asyncio
+async def test_fork_route_dissect_uses_custom_instruction(client, http_config):
+    source = _seed(http_config)
+    resp = await client.post(
+        f"/api/conversations/{source.conv_id}/fork",
+        json={"tool_call_id": "c1", "template": "dissect", "instruction": "Look at the timeout."},
+    )
+    assert resp.status_code == 201
+    history = await client.get(f"/api/conversations/{resp.json()['conv_id']}/history")
+    assert history.json()["messages"][-1]["content"] == "Look at the timeout."
+
+
+@pytest.mark.asyncio
+async def test_fork_route_rejects_unknown_tool_call(client, http_config):
+    source = _seed(http_config)
+    resp = await client.post(
+        f"/api/conversations/{source.conv_id}/fork",
+        json={"tool_call_id": "nope"},
+    )
+    assert resp.status_code == 400
+    assert resp.json()["error"] == "tool call not found in conversation archive"
