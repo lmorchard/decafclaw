@@ -231,3 +231,128 @@ describe('conversation-controls subagent panel (#2033)', () => {
     expect(panel(controls)?.subagents[0].status).toBe('waiting');
   });
 });
+
+/**
+ * #2112 — the files-modified panel is the subagent panel's cousin: summoned
+ * from `chat-controls`, owned here, closed on conversation change.
+ */
+describe('conversation-controls files modified panel (#2112)', () => {
+  /** @type {any} */
+  let controls;
+
+  const MESSAGES = [{
+    role: 'tool',
+    tool: 'workspace_write',
+    timestamp: '2026-01-01T00:01:00Z',
+    links: [{ kind: 'workspace', path: 'reports/q4.md', label: 'reports/q4.md' }],
+  }];
+
+  afterEach(() => {
+    controls?.remove();
+    controls = null;
+  });
+
+  async function mount(storeOverrides = {}) {
+    const store = Object.assign(new EventTarget(), {
+      currentConvId: 'c1',
+      contextUsage: 0,
+      contextLimit: 0,
+      availableModels: [],
+      currentMessages: MESSAGES,
+      getSubagents: () => [],
+      getConversationStatus: () => 'idle',
+      selectConversation: vi.fn(),
+      ...storeOverrides,
+    });
+    controls = /** @type {any} */ (document.createElement('conversation-controls'));
+    document.body.append(controls);
+    controls.store = store;
+    await controls.updateComplete;
+    return { controls, store };
+  }
+
+  /** @param {any} el */
+  function panel(el) {
+    return /** @type {any} */ (el.querySelector('modified-files-panel'));
+  }
+
+  it('renders the panel closed with the active session transcript', async () => {
+    const { controls } = await mount();
+    expect(panel(controls)?.convId).toBe('c1');
+    expect(panel(controls)?.open).toBe(false);
+    expect(panel(controls)?.messages).toEqual(MESSAGES);
+  });
+
+  it('opens the panel on toggle-modified-files-panel and closes on the next one', async () => {
+    const { controls } = await mount();
+
+    document.dispatchEvent(new CustomEvent('toggle-modified-files-panel', { detail: { convId: 'c1' } }));
+    await controls.updateComplete;
+    expect(panel(controls)?.open).toBe(true);
+
+    document.dispatchEvent(new CustomEvent('toggle-modified-files-panel', { detail: { convId: 'c1' } }));
+    await controls.updateComplete;
+    expect(panel(controls)?.open).toBe(false);
+  });
+
+  it('closes the panel when the conversation changes', async () => {
+    const { controls, store } = await mount();
+
+    document.dispatchEvent(new CustomEvent('toggle-modified-files-panel', { detail: { convId: 'c1' } }));
+    await controls.updateComplete;
+    expect(panel(controls)?.open).toBe(true);
+
+    store.currentConvId = 'c2';
+    store.currentMessages = [];
+    store.dispatchEvent(new Event('change'));
+    await controls.updateComplete;
+
+    expect(panel(controls)?.convId).toBe('c2');
+    expect(panel(controls)?.open).toBe(false);
+    expect(panel(controls)?.messages).toEqual([]);
+  });
+
+  it('lets a row click open the file editor and close the panel', async () => {
+    const { controls } = await mount();
+    document.dispatchEvent(new CustomEvent('toggle-modified-files-panel', { detail: { convId: 'c1' } }));
+    await controls.updateComplete;
+    await panel(controls).updateComplete;
+
+    const opened = vi.fn();
+    document.addEventListener('file-open', opened);
+    const row = /** @type {HTMLElement|null} */ (
+      document.querySelector('.modified-files-panel-mount .modified-files-row')
+    );
+    expect(row).toBeTruthy();
+    row.click();
+    await controls.updateComplete;
+    document.removeEventListener('file-open', opened);
+
+    expect(opened).toHaveBeenCalledTimes(1);
+    expect(opened.mock.calls[0][0].detail).toEqual({ path: 'reports/q4.md' });
+    expect(panel(controls)?.open).toBe(false);
+  });
+
+  it('refreshes an open panel when the transcript gains a file touch', async () => {
+    const messages = [...MESSAGES];
+    await mount({ currentMessages: messages });
+    document.dispatchEvent(new CustomEvent('toggle-modified-files-panel', { detail: { convId: 'c1' } }));
+    await controls.updateComplete;
+    await panel(controls).updateComplete;
+    expect(document.querySelectorAll('.modified-files-panel-mount .modified-files-row')).toHaveLength(1);
+
+    // The store appends to the same array; the owner must hand the panel a
+    // fresh array so Lit sees the change while the panel stays open.
+    messages.push({
+      role: 'tool',
+      tool: 'workspace_edit',
+      timestamp: '2026-01-01T00:02:00Z',
+      links: [{ kind: 'workspace', path: 'notes/draft.md', label: 'notes/draft.md' }],
+    });
+    controls.store.dispatchEvent(new Event('change'));
+    await controls.updateComplete;
+    await panel(controls).updateComplete;
+
+    expect(document.querySelectorAll('.modified-files-panel-mount .modified-files-row')).toHaveLength(2);
+  });
+});

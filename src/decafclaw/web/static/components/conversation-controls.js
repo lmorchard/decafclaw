@@ -1,6 +1,7 @@
 import { LitElement, html } from 'lit';
 import './context-inspector.js';
 import './subagent-panel.js';
+import './modified-files-panel.js';
 
 /**
  * The sidebar's context inspector (#1407) and subagent panel (#2033).
@@ -11,8 +12,10 @@ import './subagent-panel.js';
  * extracting that dead markup would have kept it dead. What the sidebar does
  * still own is the context inspector, summoned by `chat-controls`' meter and
  * the composer's conversation menu through `toggle-context-inspector`, and
- * its sibling the subagent panel, summoned by `chat-controls`' subagent
- * indicator and the conversation menu through `toggle-subagent-panel`.
+ * its siblings the subagent panel, summoned by `chat-controls`' subagent
+ * indicator and the conversation menu through `toggle-subagent-panel`, and
+ * the files-modified panel (#2112), summoned by the control strip's pen
+ * button and the mobile menu through `toggle-modified-files-panel`.
  *
  * The parent {@link ConversationSidebar} forwards the shared store; this
  * component reads straight from it on change events rather than mirroring
@@ -24,6 +27,7 @@ export class ConversationControls extends LitElement {
     _contextInspectorOpen: { type: Boolean, state: true },
     _contextVersion: { type: Number, state: true },
     _subagentPanelOpen: { type: Boolean, state: true },
+    _modifiedFilesPanelOpen: { type: Boolean, state: true },
   };
 
   createRenderRoot() { return this; }
@@ -43,6 +47,7 @@ export class ConversationControls extends LitElement {
     this._contextInspectorOpen = false;
     this._contextVersion = 0;
     this._subagentPanelOpen = false;
+    this._modifiedFilesPanelOpen = false;
   }
 
   connectedCallback() {
@@ -60,6 +65,12 @@ export class ConversationControls extends LitElement {
       this._subagentPanelOpen = !this._subagentPanelOpen;
     };
     document.addEventListener('toggle-subagent-panel', this._onToggleSubagentPanel);
+    // chat-controls' files-modified button summons the session file panel
+    // (#2112) the same way.
+    this._onToggleModifiedFilesPanel = () => {
+      this._modifiedFilesPanelOpen = !this._modifiedFilesPanelOpen;
+    };
+    document.addEventListener('toggle-modified-files-panel', this._onToggleModifiedFilesPanel);
     // The store is the single source of truth: render() reads its getters
     // directly, so this handler only runs the per-change side effects and
     // asks Lit to re-render (#1408).
@@ -70,6 +81,7 @@ export class ConversationControls extends LitElement {
         // panel: their contents belong to the previous conversation.
         this._contextInspectorOpen = false;
         this._subagentPanelOpen = false;
+        this._modifiedFilesPanelOpen = false;
       }
       this.#lastConvId = newId;
       // Bump the inspector's version only when the usage actually changed,
@@ -87,6 +99,7 @@ export class ConversationControls extends LitElement {
     super.disconnectedCallback();
     document.removeEventListener('toggle-context-inspector', this._onToggleInspector);
     document.removeEventListener('toggle-subagent-panel', this._onToggleSubagentPanel);
+    document.removeEventListener('toggle-modified-files-panel', this._onToggleModifiedFilesPanel);
     this.store?.removeEventListener('change', this._onStoreChange);
   }
 
@@ -152,6 +165,12 @@ export class ConversationControls extends LitElement {
         @open-subagent=${this.#handleOpenSubagent}
         @close=${() => { this._subagentPanelOpen = false; }}
       ></subagent-panel>
+      <modified-files-panel
+        .convId=${convId}
+        .open=${this._modifiedFilesPanelOpen}
+        .messages=${Array.isArray(this.store?.currentMessages) ? [...this.store.currentMessages] : []}
+        @close=${() => { this._modifiedFilesPanelOpen = false; }}
+      ></modified-files-panel>
     `;
   }
 }

@@ -102,6 +102,17 @@ export class ChatControls extends LitElement {
     this.dispatchEvent(new CustomEvent('open-side-question', { bubbles: true, composed: true }));
   }
 
+  // The files-modified button summons the session file panel (#2112). The
+  // panel is owned by conversation-controls, which listens on document — the
+  // same pattern as the context inspector and subagent panel.
+  #handleModifiedFilesClick() {
+    this.dispatchEvent(new CustomEvent('toggle-modified-files-panel', {
+      detail: { convId: this.store?.currentConvId || '' },
+      bubbles: true,
+      composed: true,
+    }));
+  }
+
   // The context meter summons the context inspector. The inspector is owned
   // by conversation-controls, which listens for this event on document.
   #handleContextClick() {
@@ -204,6 +215,13 @@ export class ChatControls extends LitElement {
               @click=${() => resummon()}
             >&#x1F4C4;<span class="resummon-label"> Canvas</span></button>
           ` : nothing}
+          <button
+            type="button"
+            class="modified-files-open-btn dc-floating-btn"
+            title="Files modified in this session"
+            aria-label="Files modified in this session"
+            @click=${this.#handleModifiedFilesClick}
+          >&#x1F4DD;</button>
           <button
             type="button"
             class="terminal-open-btn dc-floating-btn"

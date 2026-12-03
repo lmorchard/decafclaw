@@ -1,0 +1,139 @@
+/* Files-modified panel (#2112) — light DOM styles, scoped to the body-level
+   `.modified-files-panel-mount` portal (see modified-files-panel.js). Shares
+   the floating-card frame with the context inspector and subagent panel. */
+
+.modified-files-panel-mount .modified-files-panel {
+  position: fixed;
+  z-index: 1000;
+  bottom: 7.25rem;
+  right: 1.5rem;
+  width: min(600px, calc(100vw - 3rem));
+  max-height: 460px;
+  display: flex;
+  flex-direction: column;
+  background: var(--pico-card-background-color, #fff);
+  border: 1px solid var(--pico-muted-border-color, #ddd);
+  border-radius: 8px;
+  box-shadow: 0 8px 32px rgba(0, 0, 0, 0.22);
+  padding: 0;
+  font-size: 0.8rem;
+  color: var(--pico-color, #333);
+  box-sizing: border-box;
+  overflow: hidden;
+}
+
+.modified-files-panel-mount .modified-files-panel-header {
+  justify-content: space-between;
+  margin: 0;
+  flex-shrink: 0;
+}
+
+.modified-files-panel-mount .modified-files-panel-header h3 {
+  margin: 0;
+  font-size: 0.95rem;
+  white-space: nowrap;
+}
+
+.modified-files-panel-mount .modified-files-table {
+  width: 100%;
+  border-collapse: collapse;
+  margin: 0;
+  display: block;
+  overflow-y: auto;
+  min-height: 0;
+}
+
+.modified-files-panel-mount .modified-files-table thead,
+.modified-files-panel-mount .modified-files-table tbody {
+  display: table;
+  width: 100%;
+  table-layout: fixed;
+}
+
+.modified-files-panel-mount .modified-files-table th,
+.modified-files-panel-mount .modified-files-table td {
+  padding: 0.45rem 0.75rem;
+  text-align: left;
+  vertical-align: top;
+  border-bottom: 1px solid var(--pico-muted-border-color, #eee);
+  font-size: 0.78rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.modified-files-panel-mount .modified-files-table th {
+  font-weight: 600;
+  color: var(--pico-muted-color);
+  text-transform: uppercase;
+  font-size: 0.65rem;
+  letter-spacing: 0.02em;
+  white-space: nowrap;
+}
+
+.modified-files-panel-mount .modified-files-table th:first-child,
+.modified-files-panel-mount .modified-files-table td:first-child {
+  width: 58%;
+}
+
+.modified-files-panel-mount .modified-files-row {
+  cursor: pointer;
+}
+
+.modified-files-panel-mount .modified-files-row:hover,
+.modified-files-panel-mount .modified-files-row:focus-within {
+  background: var(--pico-code-background-color, rgba(127, 127, 127, 0.12));
+}
+
+.modified-files-panel-mount button.modified-files-path-btn {
+  display: inline;
+  background: none;
+  border: none;
+  padding: 0;
+  margin: 0;
+  font: inherit;
+  color: var(--pico-primary);
+  text-align: left;
+  cursor: pointer;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 100%;
+}
+
+.modified-files-panel-mount button.modified-files-path-btn:hover {
+  text-decoration: underline;
+}
+
+.modified-files-panel-mount .modified-files-action,
+.modified-files-panel-mount .modified-files-when {
+  color: var(--pico-muted-color);
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.modified-files-panel-mount .modified-files-empty {
+  padding: 1rem 0.75rem;
+  margin: 0;
+  color: var(--pico-muted-color);
+}
+
+@media (max-width: 700px) {
+  .modified-files-panel-mount .modified-files-panel {
+    left: 0.75rem;
+    right: 0.75rem;
+    bottom: 0.75rem;
+    width: auto;
+    max-height: 70vh;
+  }
+
+  .modified-files-panel-mount .modified-files-table th,
+  .modified-files-panel-mount .modified-files-table td {
+    padding: 0.4rem 0.5rem;
+    font-size: 0.72rem;
+  }
+
+  .modified-files-panel-mount .modified-files-table th:first-child,
+  .modified-files-panel-mount .modified-files-table td:first-child {
+    width: 50%;
+  }
+}

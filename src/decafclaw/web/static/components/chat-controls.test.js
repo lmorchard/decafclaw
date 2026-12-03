@@ -285,6 +285,28 @@ describe('chat-controls', () => {
     expect(indicator.dataset.done).toBe('1');
   });
 
+  // #2112 — the files-modified button belongs to the conversation action
+  // cluster and summons the session file panel.
+  it('dispatches toggle-modified-files-panel with the current convId when clicked', async () => {
+    const { el } = await mount();
+    const handler = vi.fn();
+    document.addEventListener('toggle-modified-files-panel', handler);
+
+    /** @type {HTMLElement} */ (el.querySelector('.modified-files-open-btn')).click();
+
+    expect(handler).toHaveBeenCalledTimes(1);
+    expect(handler.mock.calls[0][0].detail).toEqual({ convId: 'c1' });
+    document.removeEventListener('toggle-modified-files-panel', handler);
+  });
+
+  it('hides the files-modified button when there is no active conversation', async () => {
+    const { el, store } = await mount();
+    store.currentConvId = '';
+    store.dispatchEvent(new Event('change'));
+    await el.updateComplete;
+    expect(el.querySelector('.modified-files-open-btn')).toBeNull();
+  });
+
   // Issue #1192: the copy-conversation-menu moves out of the chat-control
   // strip and into the context inspector raw pane. The strip must not mount it.
   it('no longer mounts the copy conversation menu in the control strip', async () => {
