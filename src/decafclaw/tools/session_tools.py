@@ -275,22 +275,30 @@ async def tool_session_create(
     title: str = "",
     initial_topic: str = "",
     initial_prompt: str = "",
+    switch: bool = True,
+    background: bool = False,
 ) -> ToolResult:
-    """Create a new conversation session and immediately switch the client into it.
+    """Create a new conversation session, optionally switching the client into it.
 
     When ``initial_prompt`` is set, the prompt is submitted as the first user
     turn of the new conversation (#2124), so the new session starts working
     on it right away instead of opening empty. This is not a fork: the new
     session starts with only the first user turn, no copied history.
+
+    With ``switch=False`` (or the ``background=True`` alias) the session is
+    created and persisted (and its kickoff turn queued) without emitting the
+    client switch event, so the user's active conversation stays put (#2176).
+    This lets the agent stage background sessions for later review or
+    parallel work.
     """
     from ..web.conversations import ConversationIndex
 
     username = _resolve_username(ctx)
     index = ConversationIndex(ctx.config)
-    kickoff = initial_prompt.strip() if initial_prompt else ""
+    kickoff = (initial_prompt or initial_topic).strip()
     conv_title = title.strip() or initial_topic.strip() or "New session"
     # A kickoff prompt makes a good default title when none was given.
-    if not title.strip() and not initial_topic.strip() and kickoff:
+    if not title.strip() and kickoff:
         conv_title = _preview_title(kickoff) or conv_title
     new_conv = index.create(username, title=conv_title)
 
@@ -323,7 +331,8 @@ async def tool_session_create(
                 log.warning("session_create kickoff turn failed for %s: %s", new_conv.conv_id, exc)
                 kickoff_error = str(exc)
 
-    if sender_conv_id:
+    switched = bool(switch and not background and sender_conv_id)
+    if switched:
         await _emit_switch_event(
             ctx,
             sender_conv_id,
@@ -336,26 +345,26 @@ async def tool_session_create(
         "target_conv_id": new_conv.conv_id,
         "title": new_conv.title,
         "initial_prompt": bool(kickoff),
+        "switched": switched,
     }
+    where = (
+        f"Created and switched client to new session '{new_conv.title}'"
+        if switched
+        else f"Created new session '{new_conv.title}' in the background without switching the client"
+    )
     if kickoff_error:
         return ToolResult(
-            text=(
-                f"Created and switched client to new session '{new_conv.title}' "
-                f"(`{new_conv.conv_id}`), but the initial prompt could not be submitted: {kickoff_error}"
-            ),
+            text=f"{where} (`{new_conv.conv_id}`), but the initial prompt could not be submitted: {kickoff_error}",
             data=data,
         )
     if not kickoff:
         return ToolResult(
-            text=f"Created and switched client to new session '{new_conv.title}' (`{new_conv.conv_id}`).",
+            text=f"{where} (`{new_conv.conv_id}`).",
             data=data,
         )
     detail = " (it will run after the conversation's current turn)" if queued else ""
     return ToolResult(
-        text=(
-            f"Created and switched client to new session '{new_conv.title}' "
-            f"(`{new_conv.conv_id}`). Queued the initial prompt as its first user turn{detail}."
-        ),
+        text=(f"{where} (`{new_conv.conv_id}`). Queued the initial prompt as its first user turn{detail}."),
         data={**data, "queued": queued},
     )
 
@@ -538,15 +547,17 @@ SESSION_TOOL_DEFINITIONS = [
         "type": "function",
         "priority": "normal",
         "writes": True,
-        "summary": "Create a new conversation session and switch the client to it.",
+        "summary": "Create a new conversation session, optionally switching the client to it.",
         "function": {
             "name": "session_create",
             "description": (
-                "Create a dedicated new conversation session and immediately "
+                "Create a dedicated new conversation session and, by default, "
                 "switch the client into it. Use when starting a new project, "
                 "topic, or when the user asks for a fresh thread. Pass "
                 "initial_prompt to start the new session with a kickoff prompt "
-                "as its first user turn."
+                "as its first user turn. Pass switch=false to create the session "
+                "in the background without moving the user's active view; it "
+                "still appears in their session list for later review."
             ),
             "parameters": {
                 "type": "object",
@@ -568,6 +579,23 @@ SESSION_TOOL_DEFINITIONS = [
                             "begins working on it immediately. Use this to hand a "
                             "side mission or a condensed task briefing to a fresh "
                             "session."
+                        ),
+                    },
+                    "switch": {
+                        "type": "boolean",
+                        "description": (
+                            "Whether to redirect the client into the new session "
+                            "(default true). Set false to create the session in the "
+                            "background without moving the user's active view; the "
+                            "session is still persisted, its initial_prompt is still "
+                            "queued, and it appears in the session list."
+                        ),
+                    },
+                    "background": {
+                        "type": "boolean",
+                        "description": (
+                            "Alias for switch=false: create the session in the "
+                            "background without switching the client (default false)."
                         ),
                     },
                 },
