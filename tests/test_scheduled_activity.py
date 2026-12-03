@@ -413,7 +413,10 @@ def test_extract_degradations_ignores_marker_in_successful_result(tmp_path):
                     {
                         "id": "c4",
                         "type": "function",
-                        "function": {"name": "vault_read", "arguments": json.dumps({"page": "agent/journal/2026/2026-12-01"})},
+                        "function": {
+                            "name": "vault_read",
+                            "arguments": json.dumps({"page": "agent/journal/2026/2026-12-01"}),
+                        },
                     }
                 ],
             },
@@ -433,7 +436,10 @@ def test_extract_degradations_ignores_marker_in_successful_result(tmp_path):
                     {
                         "id": "c5",
                         "type": "function",
-                        "function": {"name": "vault_edit", "arguments": json.dumps({"page": "agent/pages/ambient-vibes/2026-W49"})},
+                        "function": {
+                            "name": "vault_edit",
+                            "arguments": json.dumps({"page": "agent/pages/ambient-vibes/2026-W49"}),
+                        },
                     }
                 ],
             },
