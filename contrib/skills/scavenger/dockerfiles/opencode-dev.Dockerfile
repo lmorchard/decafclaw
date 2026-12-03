@@ -84,6 +84,32 @@ RUN mkdir -p /root/.config/opencode && cat > /root/.config/opencode/opencode.jso
         "deepseek-v4.1-flash-1017": {
           "name": "DeepSeek V4.1 Flash 1017",
           "id": "deepseek/deepseek-v4.1-flash-1017"
+        },
+        "deepseek-v4-pro": {
+          "name": "DeepSeek V4 Pro",
+          "id": "deepseek/deepseek-v4-pro"
+        }
+      }
+    },
+    "portia-ollama": {
+      "npm": "@ai-sdk/openai-compatible",
+      "name": "Portia Ollama Local",
+      "options": {
+        "baseURL": "http://100.119.43.100:11434/v1",
+        "apiKey": "ollama"
+      },
+      "models": {
+        "qwen3.8-27b": {
+          "name": "Qwen 3.8 27B MLX",
+          "id": "qwen3.8:27b-mlx"
+        },
+        "flint-40b": {
+          "name": "Flint 40B Reviewer",
+          "id": "flint:40b-a2b-qat-int4"
+        },
+        "inkling-2-mini-64k": {
+          "name": "Thinking Machines Inkling 2 Mini (64k)",
+          "id": "inkling-2-mini-64k-ctx:latest"
         }
       }
     }
