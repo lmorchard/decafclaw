@@ -150,6 +150,27 @@ def test_collect_env_vars_environment_token_is_quiet(monkeypatch, tmp_path, capl
     assert caplog.records == []
 
 
+def test_collect_env_vars_ghflow_identity_token_file(monkeypatch, tmp_path, caplog):
+    _clear_credential_env(monkeypatch)
+    tok_file = tmp_path / "bot.token"
+    tok_file.write_text("bot-secret-token\n", encoding="utf-8")
+    id_file = tmp_path / "identity.json"
+    id_file.write_text(json.dumps({"login": "MokaGnome", "token_file": str(tok_file)}), encoding="utf-8")
+
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    (tmp_path / ".config/ghflow").mkdir(parents=True)
+    (tmp_path / ".config/ghflow/identity.json").write_text(
+        json.dumps({"login": "MokaGnome", "token_file": str(tok_file)}), encoding="utf-8"
+    )
+
+    caplog.set_level(logging.WARNING)
+    env = runner.collect_env_vars(config_path=tmp_path / "missing.json", env_id="e1")
+
+    assert env["GH_TOKEN"] == "bot-secret-token"
+    assert env["GITHUB_TOKEN"] == "bot-secret-token"
+    assert caplog.records == []
+
+
 def test_collect_env_vars_gh_auth_token_fallback_is_loud(monkeypatch, tmp_path, caplog):
     _clear_credential_env(monkeypatch)
 
