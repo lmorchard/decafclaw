@@ -2170,7 +2170,9 @@ def cmd_env_set(args: argparse.Namespace) -> int:
     if getattr(args, "json", False):
         _emit(args, {"env_id": args.env_id, "keys": sorted(current.keys()), "count": len(current)})
     else:
-        print(f"Updated environment variables for '{args.env_id}' ({len(current)} keys: {', '.join(sorted(current.keys()))})")
+        print(
+            f"Updated environment variables for '{args.env_id}' ({len(current)} keys: {', '.join(sorted(current.keys()))})"
+        )
     return 0
 
 
