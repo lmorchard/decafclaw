@@ -69,6 +69,7 @@ export type { SessionConversationItem } from './models/SessionConversationItem';
 export type { SessionConversationsResponse } from './models/SessionConversationsResponse';
 export type { SessionEntry } from './models/SessionEntry';
 export type { SessionListingResponse } from './models/SessionListingResponse';
+export type { SessionPinResponse } from './models/SessionPinResponse';
 export type { SideQuestionCancelResponse } from './models/SideQuestionCancelResponse';
 export type { StickyResponse } from './models/StickyResponse';
 export type { SystemConversationListingItem } from './models/SystemConversationListingItem';

@@ -34,7 +34,7 @@ import logging
 from typing import Any, Literal, NotRequired, TypedDict
 
 from fastapi import APIRouter, Request
-from pydantic import BaseModel, JsonValue
+from pydantic import BaseModel, Field, JsonValue
 from starlette.responses import JSONResponse, Response
 
 from .http_auth import _authenticated
@@ -123,6 +123,9 @@ class SessionEntry(BaseModel):
 class SessionListingResponse(BaseModel):
     folder: str
     sessions: list[SessionEntry]
+    # Pinned sessions are global: their root may live in any folder, so they
+    # are returned alongside (and excluded from) the folder-scoped list.
+    pinned: list[SessionEntry] = Field(default_factory=list)
 
 
 class SessionConversationsResponse(BaseModel):
@@ -361,6 +364,16 @@ async def list_sessions(request: Request, username: str, folder: str = "") -> Se
     convs = index.list_for_user(username)
     convs = convs + discover_child_convs(config, index, username)
     assignments = await folder_index.get_all_assignments()
+    pinned_ids = await folder_index.list_pinned()
+    manager = getattr(request.app.state, "manager", None)
+
+    # Pinned sessions are global: build them from every active conversation,
+    # regardless of the folder being listed, and in pin order. A pinned id
+    # whose root was archived or deleted simply drops out of the hierarchy.
+    all_sessions = group_conversations_into_sessions(convs, manager)
+    sessions_by_id = {session["session_id"]: session for session in all_sessions}
+    pinned_sessions = [sessions_by_id[conv_id] for conv_id in pinned_ids if conv_id in sessions_by_id]
+    pinned_roots = {session["session_id"] for session in pinned_sessions}
 
     def _in_folder(c) -> bool:
         # A session's folder is its root's assignment — children have no
@@ -372,13 +385,15 @@ async def list_sessions(request: Request, username: str, folder: str = "") -> Se
             return assignments.get(c.conv_id, "") == folder_param
         return assignments.get(parent_id, "") == folder_param
 
-    convs = [c for c in convs if _in_folder(c)]
-    manager = getattr(request.app.state, "manager", None)
+    # Pinned sessions render in their own section, so leave them out of the
+    # folder-scoped list to avoid duplicate rows.
+    convs = [c for c in convs if _in_folder(c) and (parent_conv_id_of(c.conv_id) or c.conv_id) not in pinned_roots]
     sessions = group_conversations_into_sessions(convs, manager)
     return SessionListingResponse.model_validate(
         {
             "folder": folder_param,
             "sessions": sessions,
+            "pinned": pinned_sessions,
         }
     )
 
@@ -418,6 +433,42 @@ async def list_session_conversations(
     sessions = group_conversations_into_sessions(members, manager)
     conversations = sessions[0]["conversations"] if sessions else []
     return SessionConversationsResponse.model_validate({"session_id": root_id, "conversations": conversations})
+
+
+class SessionPinResponse(BaseModel):
+    ok: Literal[True]
+    pinned: bool
+
+
+@_authenticated
+async def pin_session(request: Request, username: str, session_id: str) -> SessionPinResponse | JSONResponse:
+    """Pin a session to the top of the sidebar. ``session_id`` may name a
+    subagent conversation; it resolves to its root session."""
+    from .conversation_folders import ConversationFolderIndex
+    from .conversations import ConversationIndex, parent_conv_id_of
+
+    config = request.app.state.config
+    root_id = parent_conv_id_of(session_id) or session_id
+    conv = ConversationIndex(config).get(root_id)
+    if conv is None or conv.user_id != username:
+        return JSONResponse({"error": "not found"}, status_code=404)
+    await ConversationFolderIndex(config, username).pin(root_id)
+    return SessionPinResponse(ok=True, pinned=True)
+
+
+@_authenticated
+async def unpin_session(request: Request, username: str, session_id: str) -> SessionPinResponse | JSONResponse:
+    """Remove a session from the pinned section. Idempotent when not pinned."""
+    from .conversation_folders import ConversationFolderIndex
+    from .conversations import ConversationIndex, parent_conv_id_of
+
+    config = request.app.state.config
+    root_id = parent_conv_id_of(session_id) or session_id
+    conv = ConversationIndex(config).get(root_id)
+    if conv is None or conv.user_id != username:
+        return JSONResponse({"error": "not found"}, status_code=404)
+    await ConversationFolderIndex(config, username).unpin(root_id)
+    return SessionPinResponse(ok=True, pinned=False)
 
 
 # Schema-only input: the handler retains legacy JSON parsing and coercions.
@@ -923,6 +974,7 @@ async def export_conversation(request: Request, username: str, id: str) -> Respo
 @_authenticated
 async def archive_conversation(request: Request, username: str, id: str) -> JSONResponse:
     """Archive a conversation (hide from list, keep data)."""
+    from .conversation_folders import ConversationFolderIndex
     from .conversations import ConversationIndex
 
     config = request.app.state.config
@@ -932,6 +984,9 @@ async def archive_conversation(request: Request, username: str, id: str) -> JSON
     if not conv or conv.user_id != username:
         return JSONResponse({"error": "not found"}, status_code=404)
     index.archive(conv_id)
+    # An archived session is not listed, so its pin would be invisible and
+    # unremovable; drop it with the archive.
+    await ConversationFolderIndex(config, username).unpin(conv_id)
     return JSONResponse({"ok": True})
 
 
@@ -984,6 +1039,7 @@ async def delete_conversation(request: Request, username: str, id: str) -> JSONR
     index.delete(conv_id)
     folder_index = ConversationFolderIndex(config, username)
     await folder_index.remove_assignment(conv_id)
+    await folder_index.unpin(conv_id)
     return JSONResponse({"ok": True})
 
 
@@ -1091,6 +1147,18 @@ conversation_router.add_api_route(
     list_session_conversations,
     methods=["GET"],
     response_model=SessionConversationsResponse,
+)
+conversation_router.add_api_route(
+    "/api/sessions/{session_id}/pin",
+    pin_session,
+    methods=["POST"],
+    response_model=SessionPinResponse,
+)
+conversation_router.add_api_route(
+    "/api/sessions/{session_id}/pin",
+    unpin_session,
+    methods=["DELETE"],
+    response_model=SessionPinResponse,
 )
 conversation_router.add_api_route(
     "/api/conversations",

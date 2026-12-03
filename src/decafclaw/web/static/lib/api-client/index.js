@@ -835,6 +835,45 @@ var DefaultService = class {
     });
   }
   /**
+   * Pin Session
+   * Pin a session to the top of the sidebar. ``session_id`` may name a
+   * subagent conversation; it resolves to its root session.
+   * @param sessionId
+   * @returns SessionPinResponse Successful Response
+   * @throws ApiError
+   */
+  static pinSessionApiSessionsSessionIdPinPost(sessionId) {
+    return request2(OpenAPI, {
+      method: "POST",
+      url: "/api/sessions/{session_id}/pin",
+      path: {
+        "session_id": sessionId
+      },
+      errors: {
+        422: `Validation Error`
+      }
+    });
+  }
+  /**
+   * Unpin Session
+   * Remove a session from the pinned section. Idempotent when not pinned.
+   * @param sessionId
+   * @returns SessionPinResponse Successful Response
+   * @throws ApiError
+   */
+  static unpinSessionApiSessionsSessionIdPinDelete(sessionId) {
+    return request2(OpenAPI, {
+      method: "DELETE",
+      url: "/api/sessions/{session_id}/pin",
+      path: {
+        "session_id": sessionId
+      },
+      errors: {
+        422: `Validation Error`
+      }
+    });
+  }
+  /**
    * Fork Conversation
    * Fork a conversation up to one message (#1581).
    *

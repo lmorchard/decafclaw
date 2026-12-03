@@ -209,9 +209,16 @@ The header's `Sidebar section` selector switches between Chats, Vault, Files, Sc
   rows are neither move sources nor drop targets. A successful move refreshes
   both the folder listing and the session hierarchy; a failed move shows an
   error toast and leaves the listing unchanged.
+- **Pin** a session to the top of the Chats view from its row menu. Pins are
+  global: the session stays in the **Pinned** section above the folders even
+  while browsing another folder, and pin order is preserved. Unpin from the
+  same row in the pinned section, or archive/delete the session (both drop its
+  pin). Pinned sessions are not repeated in the folder-scoped list they came
+  from (#2144).
 - **Archive** / **unarchive** conversations
 - **Virtual folders**: Archived (preserving folder structure) and System (heartbeat, scheduled, delegated)
 - Folder structure is per-user metadata — archive files stay in place
+- Pins are per-user metadata stored alongside folder assignments
 
 Selecting a session row (or a session search result, or the Home Lobby
 button) dismisses the mobile sidebar drawer, so the opened conversation is
@@ -912,8 +919,10 @@ iteration, before tool calls, before a confirmation prompt, and on turn end.
 |--------|----------|-------------|
 | `GET` | `/api/conversations?folder=` | List conversations + subfolders in a folder |
 | `GET` | `/api/conversations/search?q=&limit=&include_archived=` | Search session titles and message content (default includes archived) |
-| `GET` | `/api/sessions?folder=` | List sessions (root + delegated subagents) for the sidebar hierarchy |
+| `GET` | `/api/sessions?folder=` | List sessions (root + delegated subagents) for the sidebar hierarchy; includes global `pinned` sessions |
 | `GET` | `/api/sessions/{session_id}/conversations` | List one session's conversations (a subagent id resolves to its parent session) |
+| `POST` | `/api/sessions/{session_id}/pin` | Pin a session to the top of the sidebar |
+| `DELETE` | `/api/sessions/{session_id}/pin` | Unpin a session |
 | `GET` | `/api/conversations/archived?folder=` | List archived conversations by folder |
 | `GET` | `/api/conversations/system?folder=` | List system conversations by type |
 | `POST` | `/api/conversations` | Create conversation (optional: folder, model) |
@@ -935,7 +944,7 @@ iteration, before tool calls, before a confirmation prompt, and on turn end.
 | `DELETE` | `/api/conversations/folders/{path}` | Delete an empty folder |
 | `PUT` | `/api/conversations/folders/{path}` | Rename/move a folder (merges on collision) |
 
-Folder structure is per-user metadata stored in `data/{agent_id}/web/users/{username}/conversation_folders.json`. Archive files stay in place.
+Folder structure and pinned session ids are per-user metadata stored in `data/{agent_id}/web/users/{username}/conversation_folders.json`. Archive files stay in place.
 
 ### Vault
 

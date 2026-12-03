@@ -141,6 +141,23 @@ conversation-sidebar .new-conv-btn {
   padding: 0.4rem 0.75rem;
 }
 
+/* Global pinned sessions above the folder tree (#2144): a compact label keeps
+   the section visually distinct from the folders and unpinned sessions below. */
+conversation-sidebar .conv-pinned {
+  margin-bottom: 0.5rem;
+  padding-bottom: 0.35rem;
+  border-bottom: 1px solid var(--pico-muted-border-color);
+}
+
+conversation-sidebar .conv-pinned-heading {
+  padding: 0.15rem 0.75rem 0.3rem;
+  color: var(--pico-muted-color);
+  font-size: 0.72rem;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+
 conversation-sidebar .conv-item {
   padding: 0.5rem 0.75rem;
   border-radius: 4px;

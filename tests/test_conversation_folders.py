@@ -259,6 +259,43 @@ class TestListFolders:
         assert folders == []
 
 
+class TestPinnedSessions:
+    @pytest.mark.asyncio
+    async def test_pin_and_unpin(self, folder_index):
+        assert await folder_index.list_pinned() == []
+        await folder_index.pin("conv-1")
+        assert await folder_index.list_pinned() == ["conv-1"]
+        assert await folder_index.is_pinned("conv-1") is True
+        assert await folder_index.unpin("conv-1") is True
+        assert await folder_index.list_pinned() == []
+        assert await folder_index.is_pinned("conv-1") is False
+
+    @pytest.mark.asyncio
+    async def test_pin_is_idempotent_and_preserves_order(self, folder_index):
+        await folder_index.pin("conv-1")
+        await folder_index.pin("conv-2")
+        await folder_index.pin("conv-1")
+        assert await folder_index.list_pinned() == ["conv-1", "conv-2"]
+
+    @pytest.mark.asyncio
+    async def test_unpin_missing_returns_false(self, folder_index):
+        assert await folder_index.unpin("nope") is False
+
+    @pytest.mark.asyncio
+    async def test_pins_persist_across_instances(self, config):
+        idx1 = ConversationFolderIndex(config, "testuser")
+        await idx1.pin("conv-1")
+        idx2 = ConversationFolderIndex(config, "testuser")
+        assert await idx2.list_pinned() == ["conv-1"]
+
+    @pytest.mark.asyncio
+    async def test_load_drops_malformed_and_duplicate_pins(self, config):
+        index = ConversationFolderIndex(config, "testuser")
+        index._path.parent.mkdir(parents=True, exist_ok=True)
+        index._path.write_text('{"folders": [], "assignments": {}, "pinned": ["conv-1", 3, null, "conv-1", ""]}')
+        assert await index.list_pinned() == ["conv-1"]
+
+
 class TestPersistence:
     @pytest.mark.asyncio
     async def test_data_persists_across_instances(self, config):
