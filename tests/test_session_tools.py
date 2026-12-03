@@ -332,6 +332,74 @@ class TestSessionTools:
         assert read_archive(session_ctx.config, new_conv_id) == []
 
     @pytest.mark.asyncio
+    async def test_session_create_background_does_not_switch(self, session_ctx):
+        events = []
+
+        async def _subscriber(event):
+            events.append(event)
+
+        session_ctx.event_bus.subscribe(_subscriber)
+
+        res = await tool_session_create(session_ctx, title="Side Mission", switch=False)
+
+        assert res.data["target_conv_id"].startswith("web-lmorchard-")
+        assert res.data["switched"] is False
+        assert "in the background" in res.text
+        assert "switched client" not in res.text
+        assert events == []
+
+        # The session is still persisted and visible in the index.
+        index = ConversationIndex(session_ctx.config)
+        assert index.get(res.data["target_conv_id"]) is not None
+
+    @pytest.mark.asyncio
+    async def test_session_create_background_alias_does_not_switch(self, session_ctx):
+        events = []
+
+        async def _subscriber(event):
+            events.append(event)
+
+        session_ctx.event_bus.subscribe(_subscriber)
+
+        res = await tool_session_create(session_ctx, title="Alias Session", background=True)
+
+        assert res.data["switched"] is False
+        assert events == []
+
+    @pytest.mark.asyncio
+    async def test_session_create_background_with_initial_prompt_enqueues(self, session_ctx):
+        from unittest.mock import AsyncMock
+
+        from decafclaw.conversation_manager import TurnKind
+
+        mock_manager = AsyncMock()
+        session_ctx.manager = mock_manager
+        events = []
+
+        async def _emit(conv_id, event):
+            events.append(event)
+
+        mock_manager.emit.side_effect = _emit
+
+        res = await tool_session_create(
+            session_ctx,
+            title="Background Audit",
+            initial_prompt="Audit the kitchen blinds automation.",
+            switch=False,
+        )
+
+        new_conv_id = res.data["target_conv_id"]
+        mock_manager.enqueue_turn.assert_awaited_once()
+        args, kwargs = mock_manager.enqueue_turn.await_args
+        assert args[0] == new_conv_id
+        assert kwargs["kind"] is TurnKind.USER
+        assert kwargs["prompt"] == "Audit the kitchen blinds automation."
+        assert res.data["initial_prompt"] is True
+        assert res.data["switched"] is False
+        assert "Queued the initial prompt" in res.text
+        assert events == []
+
+    @pytest.mark.asyncio
     async def test_session_create_with_initial_prompt_still_switches(self, session_ctx):
         from unittest.mock import AsyncMock
 
