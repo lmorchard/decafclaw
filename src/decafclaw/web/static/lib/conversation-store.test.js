@@ -1256,6 +1256,75 @@ describe('session hierarchy wiring (#1115)', () => {
   });
 });
 
+// #2144 — pinned sessions arrive alongside every `GET /api/sessions` response
+// and the store exposes them separately so the sidebar can render a global
+// section above the folder tree.
+describe('pinned sessions (#2144)', () => {
+  let ws, store;
+  /** @type {import('vitest').Mock} */
+  let fetchMock;
+
+  const pinnedSession = {
+    session_id: 'web-alice-r1',
+    title: 'Root chat',
+    updated_at: 't1',
+    status: 'idle',
+    conversations: [
+      { conv_id: 'web-alice-r1', title: 'Root chat', kind: 'parent', status: 'idle' },
+    ],
+  };
+
+  beforeEach(() => {
+    ws = new FakeWS();
+    store = makeStore(ws);
+    fetchMock = vi.fn(async (url) => {
+      const u = String(url);
+      if (u.endsWith('/pin')) {
+        return new Response(JSON.stringify({ ok: true, pinned: true }), {
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      return new Response(JSON.stringify({ folder: '', sessions: [], pinned: [pinnedSession] }), {
+        headers: { 'Content-Type': 'application/json' },
+      });
+    });
+    vi.stubGlobal('fetch', fetchMock);
+  });
+
+  afterEach(() => { vi.unstubAllGlobals(); });
+
+  const sessionsCalls = () =>
+    fetchMock.mock.calls.filter(([u]) => String(u).startsWith('/api/sessions') && !String(u).endsWith('/pin')).length;
+
+  it('loads pinned sessions from the session listing', async () => {
+    await store.listSessions();
+    expect(store.pinnedSessions).toEqual([pinnedSession]);
+    expect(store.getConversationTitle('web-alice-r1')).toBe('Root chat');
+  });
+
+  it('pins a session and refreshes the hierarchy', async () => {
+    await store.listSessions();
+    expect(sessionsCalls()).toBe(1);
+
+    const ok = await store.pinSession('web-alice-r1');
+    expect(ok).toBe(true);
+    const [url, init] = fetchMock.mock.calls.find(([u]) => String(u).endsWith('/pin'));
+    expect(String(url)).toContain('/api/sessions/web-alice-r1/pin');
+    expect(init.method).toBe('POST');
+    expect(sessionsCalls()).toBe(2);
+  });
+
+  it('unpins a session and refreshes the hierarchy', async () => {
+    await store.listSessions();
+    const ok = await store.unpinSession('web-alice-r1');
+    expect(ok).toBe(true);
+    const [url, init] = fetchMock.mock.calls.find(([u]) => String(u).endsWith('/pin'));
+    expect(String(url)).toContain('/api/sessions/web-alice-r1/pin');
+    expect(init.method).toBe('DELETE');
+    expect(sessionsCalls()).toBe(2);
+  });
+});
+
 // #1274 — the sidebar's active section renders from the session hierarchy
 // (`GET /api/sessions`), but conversation mutations only refreshed the flat
 // listing, so archive/rename/unarchive/move left the hierarchy stale until a

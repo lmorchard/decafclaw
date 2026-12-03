@@ -128,3 +128,85 @@ async def test_session_conversations_requires_root_ownership(client, http_config
     resp_child = await client.get(f"/api/sessions/{foreign_child}/conversations")
     assert resp_root.status_code == 404
     assert resp_child.status_code == 404
+
+
+@pytest.mark.asyncio
+async def test_pinned_session_is_global_and_not_duplicated(client, http_config):
+    """A pinned folder session surfaces above the tree from any folder (#2144)."""
+    parent = ConversationIndex(http_config).create("testuser", "Parent chat")
+    child_id = _spawn_child(http_config, parent.conv_id)
+    folder_index = ConversationFolderIndex(http_config, "testuser")
+    ok, _ = await folder_index.create_folder("work")
+    assert ok
+    ok, _ = await folder_index.set_folder(parent.conv_id, "work")
+    assert ok
+
+    resp = await client.post(f"/api/sessions/{parent.conv_id}/pin")
+    assert resp.status_code == 200
+    assert resp.json() == {"ok": True, "pinned": True}
+
+    # Top level: the session is only in the pinned section, not duplicated in
+    # the folder-scoped listing.
+    top = (await client.get("/api/sessions")).json()
+    assert top["sessions"] == []
+    assert [s["session_id"] for s in top["pinned"]] == [parent.conv_id]
+    assert [c["conv_id"] for c in top["pinned"][0]["conversations"]] == [parent.conv_id, child_id]
+
+    # Browsing its own folder keeps it in the global pinned section.
+    foldered = (await client.get("/api/sessions", params={"folder": "work"})).json()
+    assert foldered["sessions"] == []
+    assert [s["session_id"] for s in foldered["pinned"]] == [parent.conv_id]
+
+
+@pytest.mark.asyncio
+async def test_unpin_returns_session_to_its_folder(client, http_config):
+    parent = ConversationIndex(http_config).create("testuser", "Parent chat")
+    folder_index = ConversationFolderIndex(http_config, "testuser")
+    ok, _ = await folder_index.create_folder("work")
+    assert ok
+    ok, _ = await folder_index.set_folder(parent.conv_id, "work")
+    assert ok
+    await client.post(f"/api/sessions/{parent.conv_id}/pin")
+
+    resp = await client.delete(f"/api/sessions/{parent.conv_id}/pin")
+    assert resp.status_code == 200
+    assert resp.json() == {"ok": True, "pinned": False}
+
+    foldered = (await client.get("/api/sessions", params={"folder": "work"})).json()
+    assert [s["session_id"] for s in foldered["sessions"]] == [parent.conv_id]
+    assert foldered["pinned"] == []
+
+
+@pytest.mark.asyncio
+async def test_pinning_subagent_pins_its_root_session(client, http_config):
+    parent = ConversationIndex(http_config).create("testuser", "Parent chat")
+    child_id = _spawn_child(http_config, parent.conv_id)
+
+    resp = await client.post(f"/api/sessions/{child_id}/pin")
+    assert resp.status_code == 200
+
+    data = (await client.get("/api/sessions")).json()
+    assert [s["session_id"] for s in data["pinned"]] == [parent.conv_id]
+    assert await ConversationFolderIndex(http_config, "testuser").is_pinned(parent.conv_id)
+    assert not await ConversationFolderIndex(http_config, "testuser").is_pinned(child_id)
+
+
+@pytest.mark.asyncio
+async def test_pin_foreign_session_is_not_found(client, http_config):
+    foreign_root = ConversationIndex(http_config).create("otheruser", "Foreign chat")
+
+    pin = await client.post(f"/api/sessions/{foreign_root.conv_id}/pin")
+    unpin = await client.delete(f"/api/sessions/{foreign_root.conv_id}/pin")
+    assert pin.status_code == 404
+    assert unpin.status_code == 404
+    assert await ConversationFolderIndex(http_config, "testuser").list_pinned() == []
+
+
+@pytest.mark.asyncio
+async def test_archiving_a_pinned_session_drops_its_pin(client, http_config):
+    parent = ConversationIndex(http_config).create("testuser", "Parent chat")
+    await client.post(f"/api/sessions/{parent.conv_id}/pin")
+
+    resp = await client.post(f"/api/conversations/{parent.conv_id}/archive")
+    assert resp.status_code == 200
+    assert await ConversationFolderIndex(http_config, "testuser").list_pinned() == []

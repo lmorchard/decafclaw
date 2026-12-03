@@ -319,7 +319,7 @@ describe('conversation-sidebar row keyboard access', () => {
     await sidebar.updateComplete;
 
     const labels = [...row.querySelectorAll('.conv-menu-item')].map((b) => b.textContent.trim());
-    expect(labels).toEqual(['Rename…', 'Move to folder…', 'Archive conversation', 'Regenerate title']);
+    expect(labels).toEqual(['Pin to top', 'Rename…', 'Move to folder…', 'Archive conversation', 'Regenerate title']);
   });
 
   // #944: the row buttons are hidden until hover. Focus inside the row must

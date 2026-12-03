@@ -6,5 +6,6 @@ import type { SessionEntry } from './SessionEntry';
 export type SessionListingResponse = {
     folder: string;
     sessions: Array<SessionEntry>;
+    pinned?: Array<SessionEntry>;
 };
 

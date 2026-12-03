@@ -36,8 +36,13 @@ class ConversationFolderIndex:
         "folders": ["projects", "projects/bot-redesign", "research"],
         "assignments": {
             "web-les-abc123": "projects/bot-redesign"
-        }
+        },
+        "pinned": ["web-les-abc123"]
     }
+
+    ``pinned`` holds session root conversation ids in pin order. Pins are
+    independent of folder assignments, so a session stays at the top of the
+    sidebar while it lives deep in another folder (issue #2144).
     """
 
     def __init__(self, config, username: str):
@@ -46,7 +51,7 @@ class ConversationFolderIndex:
 
     def _load(self) -> dict:
         if not self._path.exists():
-            return {"folders": [], "assignments": {}}
+            return {"folders": [], "assignments": {}, "pinned": []}
         try:
             data = json.loads(self._path.read_text())
             # Ensure expected shape
@@ -54,10 +59,20 @@ class ConversationFolderIndex:
                 data["folders"] = []
             if not isinstance(data.get("assignments"), dict):
                 data["assignments"] = {}
+            if not isinstance(data.get("pinned"), list):
+                data["pinned"] = []
+            # Drop malformed entries and duplicates while preserving pin order.
+            seen: set[str] = set()
+            pinned: list[str] = []
+            for conv_id in data["pinned"]:
+                if isinstance(conv_id, str) and conv_id and conv_id not in seen:
+                    seen.add(conv_id)
+                    pinned.append(conv_id)
+            data["pinned"] = pinned
             return data
         except (json.JSONDecodeError, OSError) as e:
             log.warning(f"Could not read folder index: {e}")
-            return {"folders": [], "assignments": {}}
+            return {"folders": [], "assignments": {}, "pinned": []}
 
     def _save(self, data: dict) -> None:
         self._path.parent.mkdir(parents=True, exist_ok=True)
@@ -215,3 +230,33 @@ class ConversationFolderIndex:
         async with self._lock:
             data = self._load()
         return dict(data["assignments"])
+
+    async def list_pinned(self) -> list[str]:
+        """Return pinned session root ids in pin order (oldest pin first)."""
+        async with self._lock:
+            data = self._load()
+        return list(data["pinned"])
+
+    async def is_pinned(self, conv_id: str) -> bool:
+        """Whether a session root is pinned."""
+        async with self._lock:
+            data = self._load()
+        return conv_id in data["pinned"]
+
+    async def pin(self, conv_id: str) -> None:
+        """Pin a session root. Idempotent; keeps the existing pin position."""
+        async with self._lock:
+            data = self._load()
+            if conv_id not in data["pinned"]:
+                data["pinned"].append(conv_id)
+                self._save(data)
+
+    async def unpin(self, conv_id: str) -> bool:
+        """Unpin a session root. Returns True when a pin was removed."""
+        async with self._lock:
+            data = self._load()
+            if conv_id not in data["pinned"]:
+                return False
+            data["pinned"].remove(conv_id)
+            self._save(data)
+            return True

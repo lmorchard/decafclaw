@@ -515,6 +515,84 @@
         }
       }
     },
+    "/api/sessions/{session_id}/pin": {
+      "post": {
+        "summary": "Pin Session",
+        "description": "Pin a session to the top of the sidebar. ``session_id`` may name a\nsubagent conversation; it resolves to its root session.",
+        "operationId": "pin_session_api_sessions__session_id__pin_post",
+        "parameters": [
+          {
+            "name": "session_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Session Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionPinResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "summary": "Unpin Session",
+        "description": "Remove a session from the pinned section. Idempotent when not pinned.",
+        "operationId": "unpin_session_api_sessions__session_id__pin_delete",
+        "parameters": [
+          {
+            "name": "session_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Session Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionPinResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/conversations/{id}/fork": {
       "post": {
         "summary": "Fork Conversation",
@@ -6537,6 +6615,13 @@
             },
             "type": "array",
             "title": "Sessions"
+          },
+          "pinned": {
+            "items": {
+              "$ref": "#/components/schemas/SessionEntry"
+            },
+            "type": "array",
+            "title": "Pinned"
           }
         },
         "type": "object",
@@ -6545,6 +6630,25 @@
           "sessions"
         ],
         "title": "SessionListingResponse"
+      },
+      "SessionPinResponse": {
+        "properties": {
+          "ok": {
+            "type": "boolean",
+            "const": true,
+            "title": "Ok"
+          },
+          "pinned": {
+            "type": "boolean",
+            "title": "Pinned"
+          }
+        },
+        "type": "object",
+        "required": [
+          "ok",
+          "pinned"
+        ],
+        "title": "SessionPinResponse"
       },
       "SideQuestionCancelResponse": {
         "properties": {
