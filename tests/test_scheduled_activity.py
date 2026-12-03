@@ -406,6 +406,42 @@ def test_extract_degradations_ignores_marker_in_successful_result(tmp_path):
                 "tool_call_id": "c3",
                 "content": "Found 10 matching conversation entries: ... was denied ...",
             },
+            {
+                "role": "assistant",
+                "content": "",
+                "tool_calls": [
+                    {
+                        "id": "c4",
+                        "type": "function",
+                        "function": {"name": "vault_read", "arguments": json.dumps({"page": "agent/journal/2026/2026-12-01"})},
+                    }
+                ],
+            },
+            {
+                "role": "tool",
+                "tool_call_id": "c4",
+                "content": (
+                    "## 2026-12-01 11:24\n"
+                    "- Encountered [error: activation of skill 'email-ingest' was denied on an unattended turn: "
+                    "workspace-tier skill with no standing grant].\n"
+                ),
+            },
+            {
+                "role": "assistant",
+                "content": "",
+                "tool_calls": [
+                    {
+                        "id": "c5",
+                        "type": "function",
+                        "function": {"name": "vault_edit", "arguments": json.dumps({"page": "agent/pages/ambient-vibes/2026-W49"})},
+                    }
+                ],
+            },
+            {
+                "role": "tool",
+                "tool_call_id": "c5",
+                "content": "Edited vault page 'agent/pages/ambient-vibes/2026-W49'",
+            },
             {"role": "assistant", "content": "Consolidated 3 pages."},
         ],
     )
