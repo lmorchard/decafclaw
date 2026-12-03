@@ -72,15 +72,31 @@ def _gh_auth_identity() -> Optional[str]:
 
 
 def get_token(destination: Optional[str] = None) -> Optional[str]:
-    """Retrieve GitHub token from the environment, else loudly from `gh auth token`.
+    """Retrieve GitHub token from the environment, ghflow identity, else loudly from `gh auth token`.
 
-    The `gh auth token` fallback borrows the controller's active account, which
-    may not be the identity this job should use. It stays for compatibility but
-    is logged with the resolved identity so a wrong-account run is visible.
+    Preference order:
+    1. GH_TOKEN / GITHUB_TOKEN environment variables.
+    2. Token file referenced in ~/.config/ghflow/identity.json (machine bot identity, e.g. MokaGnome).
+    3. `gh auth token` fallback (active controller user).
     """
     token = os.environ.get("GH_TOKEN") or os.environ.get("GITHUB_TOKEN")
     if token:
         return token
+
+    # Check for a configured ghflow machine identity token file
+    ghflow_id_file = Path.home() / ".config/ghflow/identity.json"
+    if ghflow_id_file.is_file():
+        try:
+            id_data = json.loads(ghflow_id_file.read_text(encoding="utf-8"))
+            tok_file_ref = id_data.get("token_file")
+            if tok_file_ref:
+                tok_path = Path(tok_file_ref).expanduser()
+                if tok_path.is_file():
+                    tok_val = tok_path.read_text(encoding="utf-8").strip()
+                    if tok_val:
+                        return tok_val
+        except Exception as e:
+            log.debug("Could not read ghflow identity token: %s", e)
 
     try:
         res = subprocess.run(["gh", "auth", "token"], capture_output=True, text=True, check=True)
