@@ -295,10 +295,10 @@ async def tool_session_create(
 
     username = _resolve_username(ctx)
     index = ConversationIndex(ctx.config)
-    kickoff = initial_prompt.strip() if initial_prompt else ""
+    kickoff = (initial_prompt or initial_topic).strip()
     conv_title = title.strip() or initial_topic.strip() or "New session"
     # A kickoff prompt makes a good default title when none was given.
-    if not title.strip() and not initial_topic.strip() and kickoff:
+    if not title.strip() and kickoff:
         conv_title = _preview_title(kickoff) or conv_title
     new_conv = index.create(username, title=conv_title)
 

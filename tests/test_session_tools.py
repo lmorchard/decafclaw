@@ -400,6 +400,31 @@ class TestSessionTools:
         assert events == []
 
     @pytest.mark.asyncio
+    async def test_session_create_with_initial_topic_dispatches_kickoff(self, session_ctx):
+        from unittest.mock import AsyncMock
+
+        from decafclaw.conversation_manager import TurnKind
+
+        mock_manager = AsyncMock()
+        session_ctx.manager = mock_manager
+
+        res = await tool_session_create(
+            session_ctx,
+            title="Topic Session",
+            initial_topic="Explore the attic insulation options",
+            switch=False,
+        )
+
+        new_conv_id = res.data["target_conv_id"]
+        mock_manager.enqueue_turn.assert_awaited_once()
+        args, kwargs = mock_manager.enqueue_turn.await_args
+        assert args[0] == new_conv_id
+        assert kwargs["kind"] is TurnKind.USER
+        assert kwargs["prompt"] == "Explore the attic insulation options"
+        assert res.data["initial_prompt"] is True
+        assert "Queued the initial prompt" in res.text
+
+    @pytest.mark.asyncio
     async def test_session_create_with_initial_prompt_still_switches(self, session_ctx):
         from unittest.mock import AsyncMock
 
