@@ -549,7 +549,12 @@ ws.addEventListener('message', (e) => {
     console.warn('[ws] unknown message type from server:', msg.type, msg);
   }
   if (msg?.type === MESSAGE_TYPES.ERROR && msg?.message) {
-    showToast(msg.message);
+    // #2188 — conversation turn failures render as a persistent inline
+    // error in the timeline (handled by the message store); toasting
+    // them too would announce the same failure twice.
+    if (msg.kind !== 'turn_error') {
+      showToast(msg.message);
+    }
   }
   if (msg?.type === MESSAGE_TYPES.SWITCH_CONVERSATION && msg?.title) {
     showToast(`Switched to ${msg.title}`);

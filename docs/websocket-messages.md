@@ -169,12 +169,13 @@ Activity status of a conversation changed (busy, waiting, finished, or idle).
 
 ### `error`
 
-Generic error surfaced to the client (bad request, unknown conversation, internal error).
+Generic error surfaced to the client (bad request, unknown conversation, internal error). `kind` discriminates the error class: `turn_error` marks a failed agent turn, which clients render as a persistent inline error in the conversation instead of a transient toast (#2188).
 
 **Fields:**
 
 - `message` — string
 - `conv_id` — string?
+- `kind` — string?
 
 ### `message_complete`
 

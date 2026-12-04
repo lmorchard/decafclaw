@@ -559,9 +559,11 @@ async def test_exception_during_turn_archives_marker(
 
     messages = read_archive(config, conv_id)
     roles = [m["role"] for m in messages]
-    assert roles == ["user", "turn_aborted"]
+    assert roles == ["user", "turn_aborted", "turn_error"]
     assert messages[0]["content"] == "please do the thing"
     assert messages[1]["content"] == TURN_ABORTED_MARKER_TEXT
+    # #2188 — the human-facing record carries the failure message.
+    assert messages[2]["content"] == "Agent turn failed: boom"
 
 
 @pytest.mark.asyncio
@@ -606,9 +608,10 @@ async def test_exception_during_turn_archives_partial_then_marker(
 
     messages = read_archive(config, conv_id)
     roles = [m["role"] for m in messages]
-    assert roles == ["user", "assistant", "turn_aborted"]
+    assert roles == ["user", "assistant", "turn_aborted", "turn_error"]
     assert messages[1]["content"] == "Sure, here goes: the answer is..."
     assert messages[2]["content"] == TURN_ABORTED_MARKER_TEXT
+    assert messages[3]["content"] == "Agent turn failed: LLM provider crashed mid-stream"
 
 
 @pytest.mark.asyncio
@@ -665,6 +668,7 @@ async def test_exception_partial_already_archived_no_duplicate(
         "user",
         "assistant",
         "turn_aborted",
+        "turn_error",
     ]
     assert messages[1]["content"] == "Hello world"
 
@@ -727,11 +731,13 @@ async def test_turn_aborted_latch_resets_between_failing_turns(
     assert roles == [
         "user",
         "turn_aborted",
+        "turn_error",
         "user",
         "turn_aborted",
+        "turn_error",
     ], f"expected a marker after each failing turn; got roles={roles}"
     assert messages[1]["content"] == TURN_ABORTED_MARKER_TEXT
-    assert messages[3]["content"] == TURN_ABORTED_MARKER_TEXT
+    assert messages[4]["content"] == TURN_ABORTED_MARKER_TEXT
 
 
 # -- Turn start rollback-------------------------------------------------------

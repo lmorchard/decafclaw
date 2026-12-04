@@ -1151,6 +1151,16 @@ export class ConversationStore extends EventTarget {
           this.listSessions(this.#currentFolder);
         }
       }
+      // #2188 review — a failed turn arrives as an ERROR tagged
+      // kind=turn_error; the message store renders it as an inline row and
+      // claims it here, so the generic ERROR branch below never runs. Wind
+      // the turn machinery down explicitly or the composer stays busy after
+      // a failed turn.
+      if (msg.type === MESSAGE_TYPES.ERROR && msg.kind === 'turn_error') {
+        this.#setConversationStatus(msg.conv_id || this.#currentConvId, 'idle');
+        this.#busy = false;
+        this.#toolStatusStore.clearToolStatus();
+      }
       this.#emitChange();
       return;
     }

@@ -206,6 +206,9 @@ async def test_error_settle_order(tmp_path):
         errors = [ev for ev in h.events if ev["type"] == "error"]
         assert errors
         assert errors[0]["message"].startswith("Agent turn failed")
+        # #2188 — the event is tagged so clients render it as a
+        # persistent inline error instead of a transient toast.
+        assert errors[0].get("kind") == "turn_error"
         assert "message_complete" not in types
         assert types.index("error") < types.index("turn_complete")
         assert types.count("turn_complete") == 1

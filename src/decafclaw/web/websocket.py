@@ -40,6 +40,7 @@ from decafclaw.web.message_types import (
     SrvConfirmRequest,
     SrvConvHistory,
     SrvConvSelected,
+    SrvError,
     SrvMessageComplete,
     SrvStickyClear,
     SrvStickySet,
@@ -250,6 +251,20 @@ def _annotate_widget_responses(messages: list[dict], hidden_roles: set[str]) -> 
     return without_provider_data(visible)
 
 
+def _drop_paired_turn_aborted(messages: list[dict]) -> list[dict]:
+    """Hide a turn_aborted row when a turn_error row directly follows it.
+
+    Issue #2188: failed turns archive both rows; the error widget carries
+    the failure message, so the generic aborted banner would render twice.
+    """
+    out: list[dict] = []
+    for i, m in enumerate(messages):
+        if m.get("role") == "turn_aborted" and i + 1 < len(messages) and messages[i + 1].get("role") == "turn_error":
+            continue
+        out.append(m)
+    return out
+
+
 async def _handle_load_history(ws_send: WSSendCallable, index, username, msg, state) -> None:
     config = state["config"]
     conv_id = msg.get("conv_id", "")
@@ -340,6 +355,12 @@ async def _handle_load_history(ws_send: WSSendCallable, index, username, msg, st
         summary = compacted[0]
         is_summary = summary.get("role") == "user" and str(summary.get("content") or "").startswith(SUMMARY_PREFIX)
         display_msgs = [m for m in working if not (is_summary and m is summary)]
+
+    # A failed turn writes two archive rows (#2188): the model-facing
+    # turn_aborted marker and the human-facing turn_error record. Show
+    # only the error widget — the generic aborted banner next to it is
+    # duplicate noise in the transcript.
+    display_msgs = _drop_paired_turn_aborted(display_msgs)
 
     # Paginate: filter by timestamp, take last N. The cursor is an opaque
     # string handed back by the client from a row it already rendered, so a
@@ -1335,13 +1356,16 @@ async def _forward_turn_complete(conv_ctx: _ConvEventContext, event: dict[str, A
 
 
 async def _forward_error(conv_ctx: _ConvEventContext, event: dict[str, Any]) -> None:
-    await conv_ctx.ws_send(
-        {
-            "type": WSMessageType.ERROR,
-            "conv_id": _event_conv_id(conv_ctx, event),
-            "message": event.get("message", ""),
-        }
-    )
+    forwarded: SrvError = {
+        "type": WSMessageType.ERROR,
+        "conv_id": _event_conv_id(conv_ctx, event),
+        "message": event.get("message", ""),
+    }
+    # #2188 — `kind: turn_error` lets clients render a failed turn as a
+    # persistent inline error instead of a transient toast.
+    if event.get("kind"):
+        forwarded["kind"] = event["kind"]
+    await conv_ctx.ws_send(forwarded)
 
 
 async def _forward_recovery_decision(conv_ctx: _ConvEventContext, event: dict[str, Any]) -> None:

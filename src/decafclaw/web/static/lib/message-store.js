@@ -375,6 +375,21 @@ export class MessageStore {
         }
         return true;
 
+      case MESSAGE_TYPES.ERROR:
+        // #2188 — a failed agent turn arrives as an error event tagged
+        // kind=turn_error. Render it as a persistent inline error row in
+        // the timeline (app.js suppresses the toast for this kind); the
+        // same record comes back from history on reload.
+        if (msg.kind === 'turn_error' && msg.conv_id === currentConvId) {
+          this.#currentMessages.push({
+            role: 'turn_error',
+            content: msg.message || '',
+            timestamp: new Date().toISOString(),
+          });
+          return true;
+        }
+        return false;
+
       default:
         return false;
     }

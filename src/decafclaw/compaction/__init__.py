@@ -390,8 +390,11 @@ def flatten_messages(messages: list[dict]) -> str:
             preview = content[:500] + "..." if len(content) > 500 else content
             tool_id = msg.get("tool_call_id", "?")
             lines.append(f"Tool result ({tool_id}): {preview}")
-        elif role in ("skill_hint", "context_status"):
+        elif role in ("skill_hint", "context_status", "turn_error"):
             # Per-turn meta for the live agent; nothing worth summarizing.
+            # `turn_error` carries the raw provider error text (#2188): it is
+            # display-only and must never enter the compaction summarizer (or
+            # the memory sweep that shares this flattening).
             continue
         elif role in ("vault_retrieval", "vault_references", "recent_journal", "conversation_notes"):
             preview = content[:500] + "..." if len(content) > 500 else content
@@ -413,7 +416,9 @@ def estimate_history_tokens(messages: list[dict]) -> int:
     total = 0
     for msg in messages:
         role = msg.get("role")
-        if role in ("compaction", "model", "mode"):
+        if role in ("compaction", "model", "mode", "turn_error"):
+            # `turn_error` is display-only (#2188); its text is never sent to
+            # the model, so it must not inflate the context meter.
             continue
         total += estimate_tokens(str(msg.get("content") or ""))
         for tc in msg.get("tool_calls") or []:

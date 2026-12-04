@@ -410,6 +410,31 @@ describe('MessageStore', () => {
             expect(store.currentMessages[2].role).toBe('background_event');
         });
 
+        it('renders a live turn_error event as an inline error row (#2188)', () => {
+            const store = new MessageStore(() => {});
+            const handled = store.handleMessage({
+                type: MESSAGE_TYPES.ERROR,
+                conv_id: '1',
+                kind: 'turn_error',
+                message: 'Agent turn failed: LLM API error (400): context size exceeded',
+            }, '1');
+            expect(handled).toBe(true);
+            expect(store.currentMessages.length).toBe(1);
+            expect(store.currentMessages[0].role).toBe('turn_error');
+            expect(store.currentMessages[0].content).toBe('Agent turn failed: LLM API error (400): context size exceeded');
+        });
+
+        it('ignores error events that are not turn failures', () => {
+            const store = new MessageStore(() => {});
+            const handled = store.handleMessage({
+                type: MESSAGE_TYPES.ERROR,
+                conv_id: '1',
+                message: 'Conversation not found',
+            }, '1');
+            expect(handled).toBe(false);
+            expect(store.currentMessages.length).toBe(0);
+        });
+
         it('marks a failed compaction as failed, not silently compacted (#1005)', () => {
             const store = new MessageStore(() => {});
             store.handleMessage({
@@ -467,6 +492,7 @@ describe('MessageStore', () => {
                     },
                     { role: 'cancel_marker', content: '[User cancelled]', timestamp: 't7' },
                     { role: 'turn_aborted', content: '[Turn failed]', timestamp: 't8' },
+                    { role: 'turn_error', content: 'Agent turn failed: boom', timestamp: 't9' },
                 ],
             }, '1');
 
@@ -479,6 +505,7 @@ describe('MessageStore', () => {
                 'compaction',
                 'cancel_marker',
                 'turn_aborted',
+                'turn_error',
             ]);
             expect(store.currentMessages[5].record).toEqual({
                 before_messages: 20,

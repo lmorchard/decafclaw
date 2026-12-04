@@ -91,6 +91,23 @@ describe('chat-message role rendering', () => {
     el.remove();
   });
 
+  it('renders turn_error as a persistent inline error widget (#2188)', async () => {
+    const el = document.createElement('chat-message');
+    el.role = 'turn_error';
+    el.content = 'Agent turn failed: LLM API error (400): context size exceeded';
+    document.body.append(el);
+    await el.updateComplete;
+
+    const widget = el.querySelector('.chat-event.turn-error');
+    expect(widget).not.toBeNull();
+    expect(widget?.querySelector('.title')?.textContent).toBe('Turn failed');
+    // The full provider message stays available in the widget body.
+    expect(widget?.querySelector('.error-body')?.textContent).toContain('context size exceeded');
+    expect(el.querySelector('user-message')).toBeNull();
+    expect(el.querySelector('assistant-message')).toBeNull();
+    el.remove();
+  });
+
   it('renders compaction notice with metrics', async () => {
     const el = document.createElement('chat-message');
     el.role = 'compaction';
