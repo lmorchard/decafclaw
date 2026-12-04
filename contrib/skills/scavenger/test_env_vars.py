@@ -359,5 +359,6 @@ def test_env_exec_extra_env_passed_to_command(monkeypatch, env_store):
     proc = sc.env_exec(fleet, res, "env", extra_env={"EXTRA": "2"})
 
     assert proc.returncode == 0
+    assert captured_cmd is not None
     assert "BASE=1" in captured_cmd
     assert "EXTRA=2" in captured_cmd
