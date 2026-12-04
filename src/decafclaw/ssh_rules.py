@@ -5,8 +5,9 @@ the workspace). Each line is:
 
     {"tool": "ssh_exec", "host": "scavenger-*", "action": "allow"}
 
-``tool`` may be ``ssh_exec``, ``ssh_copy``, or ``*``. ``host`` is an fnmatch
-pattern over the SSH alias. ``action`` is ``allow``, ``ask``, or ``deny``.
+``tool`` may be ``ssh_exec``, ``ssh_copy``, ``ssh_background_start``, or ``*``.
+``host`` is an fnmatch pattern over the SSH alias. ``action`` is ``allow``,
+``ask``, or ``deny``.
 
 Safety: a malformed or unreadable rulebook fails open to the normal behavior
 (known host runs; unlisted host asks). Precedence is deny > allow > ask; a
@@ -25,7 +26,7 @@ log = logging.getLogger(__name__)
 
 RULES_FILENAME = "ssh_rules.jsonl"
 ACTIONS = ("allow", "ask", "deny")
-TOOLS = ("ssh_exec", "ssh_copy", "*")
+TOOLS = ("ssh_exec", "ssh_copy", "ssh_background_start", "*")
 
 
 @dataclass(frozen=True)

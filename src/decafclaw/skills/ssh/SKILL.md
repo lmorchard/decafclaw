@@ -5,7 +5,7 @@ description: Run commands and copy files on SSH host aliases, and manage the hos
 
 # SSH hosts
 
-Use this skill when the user asks for work on a remote machine, or when a task needs a file or command on a configured SSH host. Use `ssh_exec` and `ssh_copy` — do not bury `ssh`/`scp` inside the generic `shell` tool. The native tools resolve hosts, enforce non-interactive flags, return structured output, and apply the host rulebook.
+Use this skill when the user asks for work on a remote machine, or when a task needs a file or command on a configured SSH host. Use `ssh_exec` and `ssh_copy` — do not bury `ssh`/`scp` inside the generic `shell` tool. The native tools resolve hosts, enforce non-interactive flags, return structured output, and apply the host rulebook. For remote work that outlives `ssh_exec`'s timeout, use `ssh_background_start` instead of `shell_background_start("ssh ...")`.
 
 ## Hosts
 
@@ -29,7 +29,16 @@ The result carries structured data:
 {"host": "sandbox", "exit_code": 0, "stdout": "...", "stderr": ""}
 ```
 
-Check `exit_code` instead of guessing from text. A non-zero exit is a real failure; a timeout sets `timed_out: true`.
+Check `exit_code` instead of guessing from text. A non-zero exit is a real failure; a timeout sets `timed_out: true`. The `timeout` parameter is clamped to 1–300 seconds.
+
+## Background commands
+
+`ssh_background_start(host, command, cwd="", max_lifetime_sec=None, purpose="", allow_unlisted_host=False)` returns a job ID immediately for remote work that outlives `ssh_exec`: builds, benchmarks, recorders, or servers. It keeps `ssh_rules.jsonl` enforcement and clean process management.
+
+- `cwd` is a **remote** directory; the command runs as `cd <cwd> && <command>`.
+- Poll with `ssh_background_status(job_id, wait=...)`, using `wait` or `cursor="auto"` instead of busy-looping.
+- Stop with `ssh_background_stop(job_id)`; list SSH jobs with `ssh_background_list()`.
+- `max_lifetime_sec` defaults to the background config; `0` disables expiry. Partial output survives expiry or stop.
 
 ## Files
 
@@ -46,10 +55,11 @@ Admin rules live at `data/{agent_id}/ssh_rules.jsonl` (admin-protected, outside 
 ```json
 {"tool": "ssh_exec", "host": "scavenger-*", "action": "allow"}
 {"tool": "ssh_copy", "host": "edge-*", "action": "deny"}
+{"tool": "ssh_background_start", "host": "builder-*", "action": "allow"}
 {"tool": "*", "host": "sandbox", "action": "ask"}
 ```
 
-- `tool`: `ssh_exec`, `ssh_copy`, or `*`.
+- `tool`: `ssh_exec`, `ssh_copy`, `ssh_background_start`, or `*`.
 - `host`: an `fnmatch` pattern over the alias.
 - `action`: `allow`, `ask`, or `deny`.
 
