@@ -2181,6 +2181,104 @@ var DefaultService = class {
     });
   }
   /**
+   * List Asides
+   * Return aside records newest first, plus whether emission is snoozed.
+   * @returns AsideListResponse Successful Response
+   * @throws ApiError
+   */
+  static listAsidesApiAsidesGet() {
+    return request2(OpenAPI, {
+      method: "GET",
+      url: "/api/asides"
+    });
+  }
+  /**
+   * Aside Snooze
+   * Snooze aside emission for ``seconds`` (shared state with the observer).
+   * @param requestBody
+   * @returns AsideSnoozeResponse Successful Response
+   * @throws ApiError
+   */
+  static asideSnoozeApiAsidesSnoozePost(requestBody) {
+    return request2(OpenAPI, {
+      method: "POST",
+      url: "/api/asides/snooze",
+      body: requestBody,
+      mediaType: "application/json",
+      errors: {
+        422: `Validation Error`
+      }
+    });
+  }
+  /**
+   * Aside Dismiss
+   * Dismiss an aside: it quietly evaporates.
+   * @param id
+   * @returns AsideResolveResponse Successful Response
+   * @throws ApiError
+   */
+  static asideDismissApiAsidesIdDismissPost(id) {
+    return request2(OpenAPI, {
+      method: "POST",
+      url: "/api/asides/{id}/dismiss",
+      path: {
+        "id": id
+      },
+      errors: {
+        422: `Validation Error`
+      }
+    });
+  }
+  /**
+   * Aside Answer
+   * Micro-commit: record a 1-line answer, journal it, and close the aside.
+   * @param id
+   * @param requestBody
+   * @returns AsideResolveResponse Successful Response
+   * @throws ApiError
+   */
+  static asideAnswerApiAsidesIdAnswerPost(id, requestBody) {
+    return request2(OpenAPI, {
+      method: "POST",
+      url: "/api/asides/{id}/answer",
+      path: {
+        "id": id
+      },
+      body: requestBody,
+      mediaType: "application/json",
+      errors: {
+        422: `Validation Error`
+      }
+    });
+  }
+  /**
+   * Aside Fork
+   * Fork the aside topic into a fresh dedicated session.
+   *
+   * Creates the conversation through the shared :class:`ConversationIndex`
+   * and queues the origin context as its first user turn when a
+   * ConversationManager is available. The primary conversation is untouched;
+   * the response carries ``target_conv_id`` so the UI can offer navigation.
+   * @param id
+   * @param requestBody
+   * @returns AsideForkResponse Successful Response
+   * @throws ApiError
+   */
+  static asideForkApiAsidesIdForkPost(id, requestBody) {
+    return request2(OpenAPI, {
+      method: "POST",
+      url: "/api/asides/{id}/fork",
+      path: {
+        "id": id
+      },
+      body: requestBody,
+      mediaType: "application/json",
+      errors: {
+        422: `Validation Error`
+      }
+    });
+  }
+  /**
    * Serve Index
    * @returns any Successful Response
    * @throws ApiError

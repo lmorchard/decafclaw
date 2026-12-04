@@ -3,6 +3,13 @@ import { textRequest as __textRequest } from '../core/request';
 /* istanbul ignore file */
 /* tslint:disable */
 /* eslint-disable */
+import type { AsideAnswerRequest } from '../models/AsideAnswerRequest';
+import type { AsideForkRequest } from '../models/AsideForkRequest';
+import type { AsideForkResponse } from '../models/AsideForkResponse';
+import type { AsideListResponse } from '../models/AsideListResponse';
+import type { AsideResolveResponse } from '../models/AsideResolveResponse';
+import type { AsideSnoozeRequest } from '../models/AsideSnoozeRequest';
+import type { AsideSnoozeResponse } from '../models/AsideSnoozeResponse';
 import type { AttachmentResponse } from '../models/AttachmentResponse';
 import type { AutocompleteResponse } from '../models/AutocompleteResponse';
 import type { BookmarksResponse } from '../models/BookmarksResponse';
@@ -2438,6 +2445,114 @@ export class DefaultService {
         return __request(OpenAPI, {
             method: 'GET',
             url: '/canvas/{conv_id}/{tab_id}',
+        });
+    }
+    /**
+     * List Asides
+     * Return aside records newest first, plus whether emission is snoozed.
+     * @returns AsideListResponse Successful Response
+     * @throws ApiError
+     */
+    public static listAsidesApiAsidesGet(): CancelablePromise<AsideListResponse> {
+        return __request(OpenAPI, {
+            method: 'GET',
+            url: '/api/asides',
+        });
+    }
+    /**
+     * Aside Snooze
+     * Snooze aside emission for ``seconds`` (shared state with the observer).
+     * @param requestBody
+     * @returns AsideSnoozeResponse Successful Response
+     * @throws ApiError
+     */
+    public static asideSnoozeApiAsidesSnoozePost(
+        requestBody: AsideSnoozeRequest,
+    ): CancelablePromise<AsideSnoozeResponse> {
+        return __request(OpenAPI, {
+            method: 'POST',
+            url: '/api/asides/snooze',
+            body: requestBody,
+            mediaType: 'application/json',
+            errors: {
+                422: `Validation Error`,
+            },
+        });
+    }
+    /**
+     * Aside Dismiss
+     * Dismiss an aside: it quietly evaporates.
+     * @param id
+     * @returns AsideResolveResponse Successful Response
+     * @throws ApiError
+     */
+    public static asideDismissApiAsidesIdDismissPost(
+        id: string,
+    ): CancelablePromise<AsideResolveResponse> {
+        return __request(OpenAPI, {
+            method: 'POST',
+            url: '/api/asides/{id}/dismiss',
+            path: {
+                'id': id,
+            },
+            errors: {
+                422: `Validation Error`,
+            },
+        });
+    }
+    /**
+     * Aside Answer
+     * Micro-commit: record a 1-line answer, journal it, and close the aside.
+     * @param id
+     * @param requestBody
+     * @returns AsideResolveResponse Successful Response
+     * @throws ApiError
+     */
+    public static asideAnswerApiAsidesIdAnswerPost(
+        id: string,
+        requestBody: AsideAnswerRequest,
+    ): CancelablePromise<AsideResolveResponse> {
+        return __request(OpenAPI, {
+            method: 'POST',
+            url: '/api/asides/{id}/answer',
+            path: {
+                'id': id,
+            },
+            body: requestBody,
+            mediaType: 'application/json',
+            errors: {
+                422: `Validation Error`,
+            },
+        });
+    }
+    /**
+     * Aside Fork
+     * Fork the aside topic into a fresh dedicated session.
+     *
+     * Creates the conversation through the shared :class:`ConversationIndex`
+     * and queues the origin context as its first user turn when a
+     * ConversationManager is available. The primary conversation is untouched;
+     * the response carries ``target_conv_id`` so the UI can offer navigation.
+     * @param id
+     * @param requestBody
+     * @returns AsideForkResponse Successful Response
+     * @throws ApiError
+     */
+    public static asideForkApiAsidesIdForkPost(
+        id: string,
+        requestBody: AsideForkRequest,
+    ): CancelablePromise<AsideForkResponse> {
+        return __request(OpenAPI, {
+            method: 'POST',
+            url: '/api/asides/{id}/fork',
+            path: {
+                'id': id,
+            },
+            body: requestBody,
+            mediaType: 'application/json',
+            errors: {
+                422: `Validation Error`,
+            },
         });
     }
     /**

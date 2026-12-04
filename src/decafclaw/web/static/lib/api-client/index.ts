@@ -7,6 +7,14 @@ export { CancelablePromise, CancelError } from './core/CancelablePromise';
 export { OpenAPI } from './core/OpenAPI';
 export type { OpenAPIConfig } from './core/OpenAPI';
 
+export type { AsideAnswerRequest } from './models/AsideAnswerRequest';
+export type { AsideForkRequest } from './models/AsideForkRequest';
+export type { AsideForkResponse } from './models/AsideForkResponse';
+export type { AsideListResponse } from './models/AsideListResponse';
+export type { AsideResolveResponse } from './models/AsideResolveResponse';
+export type { AsideResponse } from './models/AsideResponse';
+export type { AsideSnoozeRequest } from './models/AsideSnoozeRequest';
+export type { AsideSnoozeResponse } from './models/AsideSnoozeResponse';
 export type { AttachmentResponse } from './models/AttachmentResponse';
 export type { AutocompleteResponse } from './models/AutocompleteResponse';
 export { BookmarkEntry } from './models/BookmarkEntry';

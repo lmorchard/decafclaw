@@ -9,6 +9,31 @@ WebSocket message types exchanged between the decafclaw server (`src/decafclaw/w
 
 ## Server → Client
 
+### `aside_created`
+
+A new out-of-band aside was raised by the agent after a settled turn (#2150); the margin tray should show it. Asides never enter the conversation history.
+
+**Fields:**
+
+- `aside` — object
+
+### `aside_resolved`
+
+An aside was dismissed, answered, or forked into a dedicated session (#2150); clients should drop or update it in the margin tray.
+
+**Fields:**
+
+- `id` — string
+- `status` — string
+
+### `aside_snoozed`
+
+Aside emission was manually snoozed (#2150); clients should reflect the quiet period.
+
+**Fields:**
+
+- `snooze_until` — number
+
 ### `background_event`
 
 Background-task lifecycle event surfaced into a conversation timeline (e.g. delegated task started/finished).

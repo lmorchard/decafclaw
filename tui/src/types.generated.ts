@@ -1,6 +1,22 @@
 // DO NOT EDIT — regenerate via 'make gen-message-types'
 // Source: src/decafclaw/web/message_types.json
 
+export interface SrvAsideCreated {
+  type: "aside_created";
+  aside: Record<string, unknown>;
+}
+
+export interface SrvAsideResolved {
+  type: "aside_resolved";
+  id: string;
+  status: string;
+}
+
+export interface SrvAsideSnoozed {
+  type: "aside_snoozed";
+  snooze_until: number;
+}
+
 export interface SrvBackgroundEvent {
   type: "background_event";
   conv_id: string;
@@ -341,6 +357,9 @@ export interface CliWidgetResponse {
 }
 
 export type ServerMessage =
+  | SrvAsideCreated
+  | SrvAsideResolved
+  | SrvAsideSnoozed
   | SrvBackgroundEvent
   | SrvCalendarChanged
   | SrvCanvasUpdate
