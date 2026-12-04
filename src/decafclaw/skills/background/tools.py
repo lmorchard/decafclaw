@@ -150,6 +150,10 @@ class BackgroundJob:
     # wake). The handoff path clears it synchronously on budget expiry, so a job
     # that becomes background always settles exactly once through _finalize_job.
     foreground: bool = False
+    # Origin of the job (#2171): "shell" for shell_background_start, "ssh" for
+    # ssh_background_start. ssh_background_list filters on it so the two tools
+    # do not report each other's jobs.
+    kind: str = "shell"
 
     @property
     def lifetime_anchor(self) -> float:
@@ -822,6 +826,7 @@ class BackgroundJobManager:
         pin_sticky: bool = False,
         progress_parser: str | ProgressParserPreset = ProgressParserPreset.AUTO,
         env: dict | None = None,
+        kind: str = "shell",
     ) -> BackgroundJob:
         """Start a background process. Returns immediately.
 
@@ -833,7 +838,8 @@ class BackgroundJobManager:
         attended jobs skip the inbox notification (#1842). ``env``
         replaces the inherited environment (None = inherit, as before); the
         budgeted foreground shell path (#1136) uses it to expose
-        DECAFCLAW_WORKSPACE like the legacy foreground runner did.
+        DECAFCLAW_WORKSPACE like the legacy foreground runner did. ``kind``
+        records the originating tool family ("shell" or "ssh", #2171).
         """
         # Same cgroup caps as the foreground shell path: a long-running command
         # is more likely to grow, not less, so a background job that outgrows
@@ -886,6 +892,7 @@ class BackgroundJobManager:
             pin_sticky=pin_sticky,
             progress_parser=preset,
             parser=parser,
+            kind=kind,
         )
         job.reader_task = asyncio.create_task(_run_reader(job))
         self.jobs[job.job_id] = job
@@ -1031,6 +1038,15 @@ def _get_job_manager(ctx: "Context") -> BackgroundJobManager:
     for cid in empty:
         del _managers[cid]
     return manager
+
+
+def get_job_manager(ctx: "Context") -> BackgroundJobManager:
+    """Public accessor for the per-conversation job manager (#2171).
+
+    Other tool modules (ssh_tools) share the same registry so job IDs, status,
+    stop, and list observe every background process in the conversation.
+    """
+    return _get_job_manager(ctx)
 
 
 # -- Tool functions -----------------------------------------------------------

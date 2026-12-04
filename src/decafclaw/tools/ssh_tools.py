@@ -12,7 +12,9 @@ import asyncio
 import ipaddress
 import json
 import logging
+import math
 import shlex
+import time
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -26,6 +28,11 @@ if TYPE_CHECKING:
 log = logging.getLogger(__name__)
 
 _SSH_OPTIONS = ("-o", "BatchMode=yes", "-o", "ConnectTimeout=5")
+
+# Mirrors the wire values of background.tools.JobStatus. That module imports
+# shell_tools, so importing it at module load closes a cycle through the tool
+# registry; keep this string in sync instead (tests assert the match, #2171).
+_BACKGROUND_STATUS_VALUES = "running/completed/error/expired/stopped"
 
 
 def _ssh_config_hosts(path: Path | None = None) -> set[str]:
@@ -297,9 +304,184 @@ async def tool_ssh_rule_remove(ctx: "Context", tool: str, host: str, action: str
     return await _write_rule_lines(ctx, kept)
 
 
+def _host_access_error(
+    ctx: "Context",
+    tool: str,
+    host: str,
+    allow_unlisted_host: bool,
+) -> ToolResult | None:
+    """Return the rulebook/host-access refusal, or None when the call may run."""
+    rule = ssh_rule_decision(ctx.config, tool, host)
+    if rule == "deny":
+        return ToolResult(
+            text=f"[error: host '{host}' is denied by the SSH rulebook]",
+            data={"error": "ssh_rule_denied", "host": host},
+        )
+    if rule != "allow" and not allow_unlisted_host and not _host_allowed(host):
+        return ToolResult(
+            text=(
+                f"[error: host '{host}' is not a concrete alias in ~/.ssh/config. "
+                "Add it there or approve and retry with allow_unlisted_host=True.]"
+            ),
+            end_turn=_confirmation(host),
+            data={"error": "unlisted_host", "host": host},
+        )
+    return None
+
+
+# -- Background execution (#2171) ---------------------------------------------
+
+
+async def tool_ssh_background_start(
+    ctx: "Context",
+    host: str,
+    command: str,
+    cwd: str = "",
+    max_lifetime_sec: float | None = None,
+    purpose: str = "",
+    allow_unlisted_host: bool = False,
+) -> ToolResult:
+    """Start a long-running remote command through the conversation job manager."""
+    # Imported lazily: background.tools imports shell_tools, so a module-level
+    # import cycles back through the tool registry (#2171).
+    from decafclaw.skills.background import tools as background_tools
+
+    host = str(host or "").strip()
+    command = str(command or "").strip()
+    cwd = str(cwd or "").strip()
+    if not host:
+        return ToolResult(text="[error: host is required]")
+    if not command:
+        return ToolResult(text="[error: command is required]")
+    denied = _host_access_error(ctx, "ssh_background_start", host, allow_unlisted_host)
+    if denied is not None:
+        return denied
+
+    if max_lifetime_sec is None:
+        max_lifetime = ctx.config.background.default_max_lifetime_sec
+    else:
+        max_lifetime = float(max_lifetime_sec)
+    if max_lifetime < 0 or not math.isfinite(max_lifetime):
+        return ToolResult(
+            text="[error: max_lifetime_sec must be a finite number >= 0 (0 disables expiry)]",
+            data={"status": "error"},
+        )
+    if max_lifetime == 0:
+        max_lifetime = math.inf
+
+    remote_command = f"cd {shlex.quote(cwd)} && {command}" if cwd else command
+    ssh_command = shlex.join(["ssh", *_SSH_OPTIONS, host, remote_command])
+    manager = background_tools.get_job_manager(ctx)
+    await manager.cleanup_expired()
+    try:
+        job = await manager.start(
+            ssh_command,
+            str(ctx.config.workspace_path),
+            max_lifetime=max_lifetime,
+            config=ctx.config,
+            conv_id=ctx.conv_id,
+            event_bus=ctx.event_bus,
+            attended=not ctx.is_unattended,
+            completion_tail_lines=ctx.config.background.default_completion_tail_lines,
+            manager=ctx.manager,
+            kind="ssh",
+        )
+    except Exception as exc:  # noqa: BLE001 - spawn failure is a tool error
+        return ToolResult(
+            text=f"[error: failed to start SSH background process: {exc}]",
+            data={"status": "error", "host": host},
+        )
+
+    lifetime = "none (expiry disabled)" if math.isinf(job.max_lifetime) else f"{job.max_lifetime:.0f}s"
+    cwd_line = f"\n- **Remote CWD:** `{cwd}`" if cwd else ""
+    return ToolResult(
+        text=(
+            f"SSH background command started.\n"
+            f"- **Job ID:** `{job.job_id}`\n"
+            f"- **Host:** `{host}`\n"
+            f"- **Command:** `{command}`\n"
+            f"- **PID:** {job.pid}\n"
+            f"- **Max lifetime:** {lifetime}{cwd_line}"
+        ),
+        data={
+            "job_id": job.job_id,
+            "status": "running",
+            "kind": "ssh",
+            "host": host,
+            "command": command,
+            "pid": job.pid,
+            "max_lifetime_sec": None if math.isinf(job.max_lifetime) else job.max_lifetime,
+            "purpose": purpose,
+        },
+    )
+
+
+async def tool_ssh_background_status(
+    ctx: "Context",
+    job_id: str,
+    wait: float = 0.0,
+    cursor: str = "",
+    from_start: bool = False,
+    tail_lines: int | None = None,
+) -> ToolResult:
+    """Check an SSH background job; shares the conversation job manager."""
+    from decafclaw.skills.background import tools as background_tools
+
+    log.info(f"[tool:ssh_background_status] job_id={job_id} wait={wait}")
+    return await background_tools.tool_shell_background_status(
+        ctx,
+        job_id,
+        wait=wait,
+        cursor=cursor,
+        from_start=from_start,
+        tail_lines=tail_lines,
+    )
+
+
+async def tool_ssh_background_stop(ctx: "Context", job_id: str) -> ToolResult:
+    """Terminate an SSH background job; shares the conversation job manager."""
+    from decafclaw.skills.background import tools as background_tools
+
+    log.info(f"[tool:ssh_background_stop] job_id={job_id}")
+    return await background_tools.tool_shell_background_stop(ctx, job_id)
+
+
+async def tool_ssh_background_list(ctx: "Context") -> ToolResult:
+    """List only SSH background jobs for the current conversation."""
+    from decafclaw.skills.background import tools as background_tools
+
+    log.info("[tool:ssh_background_list]")
+    manager = background_tools.get_job_manager(ctx)
+    await manager.cleanup_expired()
+    jobs = [job for job in manager.list_jobs() if job.kind == "ssh"]
+    if not jobs:
+        return ToolResult(text="No SSH background jobs.", data={"jobs": []})
+
+    now = time.monotonic()
+    lines = [f"**SSH background jobs:** ({len(jobs)})\n"]
+    job_list = []
+    for job in jobs:
+        elapsed = now - job.started_at
+        lines.append(f"- `{job.job_id}` — {job.status} | `{job.command[:80]}` | pid={job.pid} | elapsed={elapsed:.0f}s")
+        job_list.append(
+            {
+                "job_id": job.job_id,
+                "command": job.command,
+                "status": job.status,
+                "pid": job.pid,
+                "elapsed_ms": int(elapsed * 1000),
+            }
+        )
+    return ToolResult(text="\n".join(lines), data={"jobs": job_list})
+
+
 SSH_TOOLS = {
     "ssh_exec": tool_ssh_exec,
     "ssh_copy": tool_ssh_copy,
+    "ssh_background_start": tool_ssh_background_start,
+    "ssh_background_status": tool_ssh_background_status,
+    "ssh_background_stop": tool_ssh_background_stop,
+    "ssh_background_list": tool_ssh_background_list,
     "ssh_rule_list": tool_ssh_rule_list,
     "ssh_rule_add": tool_ssh_rule_add,
     "ssh_rule_remove": tool_ssh_rule_remove,
@@ -310,6 +492,7 @@ SSH_TOOL_DEFINITIONS = [
         "type": "function",
         "priority": "normal",
         "writes": True,
+        "timeout": None,
         "summary": "Run a command on an SSH host alias.",
         "function": {
             "name": "ssh_exec",
@@ -337,6 +520,7 @@ SSH_TOOL_DEFINITIONS = [
         "type": "function",
         "priority": "normal",
         "writes": True,
+        "timeout": None,
         "summary": "Copy a file to or from an SSH host alias.",
         "function": {
             "name": "ssh_copy",
@@ -365,6 +549,127 @@ SSH_TOOL_DEFINITIONS = [
     {
         "type": "function",
         "priority": "normal",
+        "writes": True,
+        "summary": "Start a long-running command on an SSH host alias.",
+        "function": {
+            "name": "ssh_background_start",
+            "description": (
+                "Start a long-running command on a host alias from ~/.ssh/config and "
+                "return a job_id immediately. Use for remote jobs that outlive "
+                "ssh_exec's timeout (benchmarks, builds, recorders). The process is "
+                "owned by the conversation background job manager: monitor with "
+                "ssh_background_status, terminate with ssh_background_stop, list with "
+                "ssh_background_list. Enforces ssh_rules.jsonl before starting. Unknown "
+                "aliases and raw IPs require confirmation; after approval retry with "
+                "allow_unlisted_host=true."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "host": {"type": "string", "description": "SSH config Host alias"},
+                    "command": {"type": "string", "description": "Remote command to run"},
+                    "cwd": {
+                        "type": "string",
+                        "description": "Optional remote working directory; prepended as `cd <cwd> && <command>`",
+                    },
+                    "max_lifetime_sec": {
+                        "type": "number",
+                        "description": (
+                            "Maximum seconds before the remote job is terminated "
+                            "(SIGTERM, then SIGKILL after 2s). Optional; defaults to "
+                            "config.background.default_max_lifetime_sec. Set 0 to disable expiry."
+                        ),
+                    },
+                    "purpose": {
+                        "type": "string",
+                        "description": (
+                            "Brief explanation of what the remote command accomplishes. "
+                            "Recorded with the job and useful in audit logs."
+                        ),
+                    },
+                    "allow_unlisted_host": {
+                        "type": "boolean",
+                        "description": "Set only after confirming an unlisted host",
+                    },
+                },
+                "required": ["host", "command"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "priority": "normal",
+        "writes": False,
+        "timeout": None,  # wait= can intentionally block past the default tool timeout
+        "summary": "Check an SSH background job.",
+        "function": {
+            "name": "ssh_background_status",
+            "description": (
+                "Check the status and output of a job started with ssh_background_start. "
+                f"Returns {_BACKGROUND_STATUS_VALUES} status, exit code, "
+                "and recent stdout/stderr. While the job runs, the default is its last 20 "
+                "lines (tail_lines overrides); a finished job returns its full buffered "
+                "output. Use wait to block until it finishes, and cursor='auto' for only "
+                "the output since the previous cursor read."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "job_id": {"type": "string", "description": "Job ID from ssh_background_start"},
+                    "wait": {
+                        "type": "number",
+                        "description": "Seconds to block waiting for the job to leave running (default 0)",
+                    },
+                    "cursor": {
+                        "type": "string",
+                        "enum": ["auto"],
+                        "description": "Return only output since this conversation's previous cursor read",
+                    },
+                    "from_start": {
+                        "type": "boolean",
+                        "description": "Re-read the entire buffered output without advancing the cursor",
+                    },
+                    "tail_lines": {
+                        "type": "integer",
+                        "description": "Trailing lines to return while the job is still running (default 20)",
+                    },
+                },
+                "required": ["job_id"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "priority": "normal",
+        "writes": True,
+        "summary": "Stop an SSH background job.",
+        "function": {
+            "name": "ssh_background_stop",
+            "description": (
+                "Terminate a job started with ssh_background_start. Sends SIGTERM, then "
+                "SIGKILL after 2 seconds if the remote command is still alive. Returns final output."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {"job_id": {"type": "string", "description": "Job ID to stop"}},
+                "required": ["job_id"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "priority": "normal",
+        "writes": False,
+        "summary": "List SSH background jobs.",
+        "function": {
+            "name": "ssh_background_list",
+            "description": "List only the SSH background jobs for the current conversation.",
+            "parameters": {"type": "object", "properties": {}, "required": []},
+        },
+    },
+    {
+        "type": "function",
+        "priority": "normal",
         "writes": False,
         "summary": "List SSH host approval rules.",
         "function": {
@@ -387,7 +692,7 @@ SSH_TOOL_DEFINITIONS = [
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "tool": {"type": "string", "enum": ["ssh_exec", "ssh_copy", "*"]},
+                    "tool": {"type": "string", "enum": ["ssh_exec", "ssh_copy", "ssh_background_start", "*"]},
                     "host": {"type": "string", "description": "fnmatch host pattern, e.g. scavenger-*"},
                     "action": {"type": "string", "enum": ["allow", "ask", "deny"]},
                 },
@@ -409,7 +714,7 @@ SSH_TOOL_DEFINITIONS = [
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "tool": {"type": "string", "enum": ["ssh_exec", "ssh_copy", "*"]},
+                    "tool": {"type": "string", "enum": ["ssh_exec", "ssh_copy", "ssh_background_start", "*"]},
                     "host": {"type": "string", "description": "Exact host pattern to remove"},
                     "action": {"type": "string", "enum": ["allow", "ask", "deny"]},
                 },
