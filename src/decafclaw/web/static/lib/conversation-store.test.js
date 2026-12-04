@@ -789,6 +789,55 @@ describe('conversation activity status tracking', () => {
   });
 });
 
+describe('failed agent turn releases busy (#2188 review)', () => {
+  /** @type {FakeWS} */
+  let ws;
+  /** @type {ConversationStore} */
+  let store;
+
+  beforeEach(() => {
+    const fetchMock = vi.fn(async () => ({
+      ok: true,
+      json: async () => ({ conversations: [], folders: [], folder: '' }),
+    }));
+    vi.stubGlobal('fetch', fetchMock);
+    ws = new FakeWS();
+    store = makeStore(ws);
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it('clears busy and sets the conversation idle on a kind=turn_error ERROR after a send', () => {
+    store.selectConversation('c1');
+    store.sendMessage('hello');
+    expect(store.isBusy).toBe(true);
+    expect(store.getConversationStatus('c1')).toBe('busy');
+
+    ws.fireMessage({ type: MESSAGE_TYPES.ERROR, conv_id: 'c1', kind: 'turn_error', message: 'provider exploded' });
+
+    expect(store.isBusy).toBe(false);
+    expect(store.getConversationStatus('c1')).toBe('idle');
+  });
+
+  it('still renders the inline turn_error row in the timeline', () => {
+    store.selectConversation('c1');
+    ws.fireMessage({ type: MESSAGE_TYPES.ERROR, conv_id: 'c1', kind: 'turn_error', message: 'provider exploded' });
+    expect(/** @type {any} */ (store.currentMessages.at(-1)).role).toBe('turn_error');
+  });
+
+  it('a send after a failed turn is a fresh turn, not steering', () => {
+    store.selectConversation('c1');
+    store.sendMessage('hello');
+    ws.fireMessage({ type: MESSAGE_TYPES.ERROR, conv_id: 'c1', kind: 'turn_error', message: 'boom' });
+
+    store.sendMessage('again');
+    expect(store.isBusy).toBe(true);
+    expect(/** @type {any} */ (ws.sent.at(-1)).steering).toBeFalsy();
+  });
+});
+
 describe('outbound send failures (#1416)', () => {
   /** @type {FakeWS} */
   let ws;
