@@ -110,6 +110,37 @@ describe('MessageStore', () => {
             expect(store.currentMessages.map(m => m.content)).toEqual(['hi', 'ok', 'done']);
         });
 
+        it('advances historyLoadCount for the current conversation only', () => {
+            const store = new MessageStore(() => {});
+            expect(store.historyLoadCount).toBe(0);
+
+            store.handleMessage({
+                type: MESSAGE_TYPES.CONV_HISTORY,
+                conv_id: 'other',
+                has_more: false,
+                messages: [{ role: 'user', content: 'hi', timestamp: 't1' }],
+            }, '1');
+            expect(store.historyLoadCount).toBe(0);
+
+            store.handleMessage({
+                type: MESSAGE_TYPES.CONV_HISTORY,
+                conv_id: '1',
+                has_more: false,
+                messages: [{ role: 'user', content: 'hi', timestamp: 't1' }],
+            }, '1');
+            expect(store.historyLoadCount).toBe(1);
+
+            // A refetched page that dedupes to no new rows still counts:
+            // the history request resolved either way.
+            store.handleMessage({
+                type: MESSAGE_TYPES.CONV_HISTORY,
+                conv_id: '1',
+                has_more: false,
+                messages: [{ role: 'user', content: 'hi', timestamp: 't1' }],
+            }, '1');
+            expect(store.historyLoadCount).toBe(2);
+        });
+
         it('prepends an older page that does not overlap (#1823)', () => {
             const store = new MessageStore(() => {});
             store.pushMessage({ role: 'user', content: 'newest', timestamp: 't2' });

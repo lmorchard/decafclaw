@@ -41,6 +41,7 @@ export class ChatView extends LitElement {
     this._hasMore = false;
     this._loadingMore = false;
     this._savedScrollHeight = 0;
+    this._loadMoreGen = null;
     this._resizeObserver = null;
     this._showContextProvenance = loadShowContextProvenance();
   }
@@ -74,32 +75,44 @@ export class ChatView extends LitElement {
         this._showScrollBtn = false;
         this._savedScrollHeight = 0;
         this._loadingMore = false;
+        this._loadMoreGen = null;
       }
 
       // Older messages were prepended (load more) — anchor scroll position.
-      // The pending anchor is consumed by the very next change event: if it
-      // carries genuinely older rows (first row changed), re-anchor; any
-      // other change (empty load-more batch, or an unrelated append racing
-      // the request) drops it. Otherwise a stale anchor survives and the
-      // next append jumps the view to `scrollHeight - saved` — the mobile
-      // "scrolls backward after losing & regaining focus" report (#2175),
-      // where a focus-restoration refetch resolves the load-more with an
-      // overlapping page (#1823 dedupe) and the stale anchor later yanks
-      // the transcript backward.
+      // The anchor is armed by #handleLoadMore and survives changes that do
+      // not resolve the history request: streaming chunks, tool status, and
+      // appends racing the request all leave it intact, so the genuine
+      // prepend that follows is still anchored. It is consumed only when the
+      // store reports the history request resolved (`historyLoadCount`
+      // advanced — re-anchor for a genuine prepend, drop for an empty or
+      // overlapping batch), when the message list is cleared, or when the
+      // conversation switches. Dropping it precisely matters: a stale anchor
+      // left armed after a focus-restoration refetch yanks the transcript to
+      // `scrollHeight - saved` on the next append — the mobile "scrolls
+      // backward after losing & regaining focus" report (#2175).
       if (this._savedScrollHeight > 0) {
         const saved = this._savedScrollHeight;
-        this._savedScrollHeight = 0;
-        this._loadingMore = false;
+        const gen = this.store?.historyLoadCount;
+        const historyResolved =
+          typeof gen === 'number' && gen !== this._loadMoreGen;
+        const cleared = prevMsgCount > 0 && this._messages.length === 0;
         const prepended =
           this._messages.length > prevMsgCount &&
           this._messages[0]?.timestamp !== prevFirstTimestamp;
-        if (prepended) {
-          requestAnimationFrame(() => {
-            this.scrollTop = this.scrollHeight - saved;
-          });
-          return;
+        if (historyResolved || cleared || prepended) {
+          this._savedScrollHeight = 0;
+          this._loadingMore = false;
+          this._loadMoreGen = null;
+          if (prepended) {
+            requestAnimationFrame(() => {
+              this.scrollTop = this.scrollHeight - saved;
+            });
+            return;
+          }
+          // Fall through to the normal follow logic below.
         }
-        // Fall through to the normal follow logic below.
+        // Unrelated change (streaming chunk, racing append): keep the anchor
+        // armed for the genuine prepend and fall through to the follow logic.
       }
 
       if (this._scrollOnLoad && this._messages.length > 0) {
@@ -169,6 +182,11 @@ export class ChatView extends LitElement {
     if (this._loadingMore) return;
     this._loadingMore = true;
     this._savedScrollHeight = this.scrollHeight;
+    // Remember the store's history-load counter so the anchor is consumed
+    // exactly when the history request resolves — not by the next unrelated
+    // change (#2175 review: streaming chunks used to eat the pending anchor).
+    const gen = this.store?.historyLoadCount;
+    this._loadMoreGen = typeof gen === 'number' ? gen : null;
     this.store?.loadMoreHistory();
   }
 
