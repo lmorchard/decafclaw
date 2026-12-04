@@ -138,7 +138,7 @@ class SrvAsideResolved(TypedDict):
 
 class SrvAsideSnoozed(TypedDict):
     type: Literal[WSMessageType.ASIDE_SNOOZED]
-    snooze_until: int
+    snooze_until: float
 
 
 class SrvBackgroundEvent(TypedDict):

@@ -42,6 +42,7 @@ log = logging.getLogger(__name__)
 
 ASIDES_FILENAME = "asides.jsonl"
 SNOOZE_FILENAME = "asides_snooze.json"
+EMISSIONS_FILENAME = "asides_emissions.json"
 
 #: Lifecycle states of an aside record.
 ASIDE_STATUSES = ("pending", "dismissed", "answered", "forked")
@@ -61,6 +62,11 @@ def asides_path(config: Any) -> Path:
 def snooze_path(config: Any) -> Path:
     """Return the snooze-state path beside the asides store."""
     return Path(config.workspace_path) / SNOOZE_FILENAME
+
+
+def emissions_path(config: Any) -> Path:
+    """Return the emissions-history path beside the asides store."""
+    return Path(config.workspace_path) / EMISSIONS_FILENAME
 
 
 def make_aside_id(now: datetime | None = None, *, suffix: str | None = None) -> str:
@@ -210,6 +216,10 @@ def resolve_aside(
             if not isinstance(record, dict) or record.get("id") != aside_id:
                 out_lines.append(line)
                 continue
+            if record.get("status") != "pending":
+                # Already in a terminal status — ignore to remain idempotent and
+                # prevent re-answering / re-forking (#2150 review).
+                return None
             record["status"] = status
             record["resolved_at"] = stamp
             if extra:
@@ -268,7 +278,8 @@ class RateGate:
     - at most one aside per ``min_interval_seconds`` (default 30 minutes),
     - at most ``max_per_day`` asides in any rolling 24-hour window
       (``max_per_day <= 0`` means unlimited),
-    - silenced while a manual snooze (persisted beside the store) is active.
+    - silenced while a manual snooze (persisted beside the store) is active,
+    - emission timestamps persisted to ``emissions_file`` across restarts.
 
     The clock is injectable so tests never sleep; the snooze file uses
     wall-clock epoch seconds and is shared with the REST API.
@@ -281,12 +292,34 @@ class RateGate:
         max_per_day: int = 3,
         clock=time.time,
         snooze_file: Path | None = None,
+        emissions_file: Path | None = None,
     ):
         self.min_interval_seconds = max(0.0, float(min_interval_seconds))
         self.max_per_day = int(max_per_day)
         self._clock = clock
         self._snooze_file = snooze_file
-        self._emissions: list[float] = []
+        self._emissions_file = emissions_file
+        self._emissions: list[float] = self._load_emissions()
+
+    def _load_emissions(self) -> list[float]:
+        if self._emissions_file is None:
+            return []
+        try:
+            data = json.loads(self._emissions_file.read_text(encoding="utf-8"))
+            if isinstance(data, list):
+                return [float(x) for x in data if isinstance(x, (int, float))]
+        except (FileNotFoundError, json.JSONDecodeError, OSError, ValueError, TypeError):
+            pass
+        return []
+
+    def _save_emissions(self) -> None:
+        if self._emissions_file is None:
+            return
+        try:
+            self._emissions_file.parent.mkdir(parents=True, exist_ok=True)
+            self._emissions_file.write_text(json.dumps(self._emissions) + "\n", encoding="utf-8")
+        except OSError as e:
+            log.warning("Failed to save asides emissions: %s", e)
 
     def snoozed_until(self) -> float:
         if self._snooze_file is None:
@@ -297,8 +330,12 @@ class RateGate:
         return self.snoozed_until() > self._clock()
 
     def _recent(self, now: float) -> list[float]:
+        if self._emissions_file is not None:
+            self._emissions = self._load_emissions()
         recent = [t for t in self._emissions if now - t < _DAY_SECONDS]
-        self._emissions = recent
+        if len(recent) != len(self._emissions):
+            self._emissions = recent
+            self._save_emissions()
         return recent
 
     def allowed(self) -> bool:
@@ -315,7 +352,11 @@ class RateGate:
 
     def record_emit(self) -> None:
         """Record an emission so the interval and daily caps engage."""
-        self._emissions.append(self._clock())
+        now = self._clock()
+        if self._emissions_file is not None:
+            self._emissions = self._load_emissions()
+        self._emissions.append(now)
+        self._save_emissions()
 
 
 # -- Resolution side effects ----------------------------------------------------

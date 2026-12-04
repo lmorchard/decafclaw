@@ -1577,7 +1577,9 @@ def _make_aside_forwarder(ws_send: WSSendCallable):
                 }
             )
         elif t == "aside_snoozed":
-            await ws_send({"type": WSMessageType.ASIDE_SNOOZED, "snooze_until": event.get("snooze_until") or 0})
+            await ws_send(
+                {"type": WSMessageType.ASIDE_SNOOZED, "snooze_until": float(event.get("snooze_until") or 0.0)}
+            )
 
     return _forward
 

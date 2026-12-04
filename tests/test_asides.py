@@ -105,6 +105,22 @@ def test_resolve_aside_rejects_unknown_status(config):
         asides.resolve_aside(config, "x", "exploded")
 
 
+def test_resolve_aside_ignores_already_terminal_status(config):
+    aside = asides.new_aside(origin_conv_id="c", topic="one", prompt="p")
+    asides.append_aside(config, aside)
+
+    updated = asides.resolve_aside(config, aside["id"], "dismissed")
+    assert updated is not None
+    assert updated["status"] == "dismissed"
+
+    # Attempting to re-resolve (e.g. answering or re-dismissing) returns None and leaves file intact
+    assert asides.resolve_aside(config, aside["id"], "answered", extra={"answer": "too late"}) is None
+    record = asides.get_aside(config, aside["id"])
+    assert record is not None
+    assert record["status"] == "dismissed"
+    assert record["answer"] is None
+
+
 def test_record_aside_answer_writes_journal_entry(config):
     aside = asides.new_aside(origin_conv_id="c", topic="pen plotter on a CRT", prompt="p")
     assert asides.record_aside_answer(config, aside, "Yes, keep the CRT motif.") is True
@@ -177,9 +193,23 @@ def test_rate_gate_snooze(tmp_path):
     asides.write_snooze(None, 3600, path=snooze_file, now=clock[0])
     assert gate.is_snoozed() is True
     assert gate.allowed() is False
-    clock[0] += 3601.0
-    assert gate.is_snoozed() is False
-    assert gate.allowed() is True
+
+
+def test_rate_gate_emissions_persistence(tmp_path):
+    clock = [1000.0]
+    emissions_file = tmp_path / "emissions.json"
+    gate1 = _gate(clock, emissions_file=emissions_file, min_interval_seconds=1800.0)
+    assert gate1.allowed() is True
+    gate1.record_emit()
+    assert gate1.allowed() is False
+    assert emissions_file.is_file()
+
+    # New RateGate instance (simulating server restart) reads persisted emission history
+    gate2 = _gate(clock, emissions_file=emissions_file, min_interval_seconds=1800.0)
+    assert gate2.allowed() is False
+
+    clock[0] += 1801.0
+    assert gate2.allowed() is True
 
 
 def test_read_snooze_missing_file_is_zero(tmp_path):

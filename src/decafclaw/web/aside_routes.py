@@ -111,6 +111,9 @@ async def list_asides(request: Request, username: str) -> JSONResponse:
     """Return aside records newest first, plus whether emission is snoozed."""
     config = request.app.state.config
     records = asides.read_asides(config)
+    status_filter = request.query_params.get("status", "pending")
+    if status_filter and status_filter != "all":
+        records = [r for r in records if r.get("status") == status_filter]
     records.reverse()
     snoozed = asides.read_snooze(config) > time.time()
     return JSONResponse({"asides": [_to_response(r) for r in records], "snoozed": snoozed})
@@ -129,9 +132,16 @@ async def aside_snooze(request: Request, username: str, body: AsideSnoozeRequest
 async def aside_dismiss(request: Request, username: str, id: str) -> JSONResponse:
     """Dismiss an aside: it quietly evaporates."""
     config = request.app.state.config
+    existing = asides.get_aside(config, id)
+    if existing is None:
+        return JSONResponse({"error": "aside not found"}, status_code=404)
+    if existing.get("status") != "pending":
+        if existing.get("status") == "dismissed":
+            return JSONResponse({"ok": True, "aside": _to_response(existing)})
+        return JSONResponse({"error": f"aside already {existing.get('status')}"}, status_code=409)
     updated = asides.resolve_aside(config, id, "dismissed")
     if updated is None:
-        return JSONResponse({"error": "aside not found"}, status_code=404)
+        return JSONResponse({"error": "aside not found or already resolved"}, status_code=404)
     await asides.publish_aside_event(request.app.state.event_bus, "aside_resolved", id=id, status="dismissed")
     return JSONResponse({"ok": True, "aside": _to_response(updated)})
 
@@ -146,10 +156,12 @@ async def aside_answer(request: Request, username: str, id: str, body: AsideAnsw
     existing = asides.get_aside(config, id)
     if existing is None:
         return JSONResponse({"error": "aside not found"}, status_code=404)
+    if existing.get("status") != "pending":
+        return JSONResponse({"error": f"aside already {existing.get('status')}"}, status_code=409)
     asides.record_aside_answer(config, existing, answer)
     updated = asides.resolve_aside(config, id, "answered", extra={"answer": answer})
     if updated is None:
-        return JSONResponse({"error": "aside not found"}, status_code=404)
+        return JSONResponse({"error": "aside not found or already resolved"}, status_code=404)
     await asides.publish_aside_event(request.app.state.event_bus, "aside_resolved", id=id, status="answered")
     return JSONResponse({"ok": True, "aside": _to_response(updated)})
 
@@ -159,7 +171,7 @@ async def aside_fork(request: Request, username: str, id: str, body: AsideForkRe
     """Fork the aside topic into a fresh dedicated session.
 
     Creates the conversation through the shared :class:`ConversationIndex`
-    and queues the origin context as its first user turn when a
+    and queues the aside topic/prompt as its first user turn when a
     ConversationManager is available. The primary conversation is untouched;
     the response carries ``target_conv_id`` so the UI can offer navigation.
     """
@@ -168,6 +180,8 @@ async def aside_fork(request: Request, username: str, id: str, body: AsideForkRe
     existing = asides.get_aside(config, id)
     if existing is None:
         return JSONResponse({"error": "aside not found"}, status_code=404)
+    if existing.get("status") != "pending":
+        return JSONResponse({"error": f"aside already {existing.get('status')}"}, status_code=409)
 
     from ..web.conversations import ConversationIndex
 

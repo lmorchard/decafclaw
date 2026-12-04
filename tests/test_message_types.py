@@ -66,6 +66,7 @@ def test_js_constants_match_python_enum() -> None:
     [
         ("string", "str", "string", True),
         ("number", "int", "number", True),
+        ("float", "float", "number", True),
         ("boolean", "bool", "boolean", True),
         ("object", "dict[str, object]", "Record<string, unknown>", True),
         ("array of string", "list[str]", "string[]", True),

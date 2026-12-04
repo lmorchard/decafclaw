@@ -2855,7 +2855,7 @@ paths:
 
         Creates the conversation through the shared :class:`ConversationIndex`
 
-        and queues the origin context as its first user turn when a
+        and queues the aside topic/prompt as its first user turn when a
 
         ConversationManager is available. The primary conversation is untouched;
 

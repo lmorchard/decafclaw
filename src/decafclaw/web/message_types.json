@@ -15,7 +15,7 @@
     "aside_snoozed": {
       "direction": "server_to_client",
       "description": "Aside emission was manually snoozed (#2150); clients should reflect the quiet period.",
-      "fields": {"snooze_until": "number"}
+      "fields": {"snooze_until": "float"}
     },
     "background_event": {
       "direction": "server_to_client",

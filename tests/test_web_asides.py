@@ -48,7 +48,9 @@ async def anon_client(app):
 
 
 def _seed_aside(config, **kwargs):
-    aside = asides.new_aside(origin_conv_id="origin-conv", topic="stochastic foraging", prompt="File a page?", **kwargs)
+    params = {"origin_conv_id": "origin-conv", "topic": "stochastic foraging", "prompt": "File a page?"}
+    params.update(kwargs)
+    aside = asides.new_aside(**params)
     asides.append_aside(config, aside)
     return aside
 
@@ -73,17 +75,34 @@ async def test_actions_require_auth(anon_client):
 
 @pytest.mark.asyncio
 async def test_list_returns_pending_asides_newest_first(authed_client, http_config):
-    _seed_aside(http_config)
+    a1 = _seed_aside(http_config, topic="first")
+    a2 = _seed_aside(http_config, topic="second")
+    a3 = _seed_aside(http_config, topic="third")
+    # Mark a2 dismissed; only pending asides should be returned by default.
+    asides.resolve_aside(http_config, a2["id"], "dismissed")
+
     resp = await authed_client.get("/api/asides")
     assert resp.status_code == 200
     data = resp.json()
-    assert len(data["asides"]) == 1
+    assert len(data["asides"]) == 2
+    # Newest first: a3 was created after a1.
+    assert data["asides"][0]["id"] == a3["id"]
+    assert data["asides"][1]["id"] == a1["id"]
+    # Resolved aside a2 is excluded from pending listing.
+    assert not any(a["id"] == a2["id"] for a in data["asides"])
+
     aside = data["asides"][0]
     # The structured contract: id, topic, prompt, origin_conv_id, created_at.
     for field in ("id", "topic", "prompt", "origin_conv_id", "created_at", "status"):
         assert field in aside
     assert aside["status"] == "pending"
     assert data["snoozed"] is False
+
+    # ?status=all includes all asides in reverse chronological order
+    all_resp = await authed_client.get("/api/asides?status=all")
+    assert all_resp.status_code == 200
+    all_ids = [a["id"] for a in all_resp.json()["asides"]]
+    assert all_ids == [a3["id"], a2["id"], a1["id"]]
 
 
 @pytest.mark.asyncio
@@ -124,6 +143,18 @@ async def test_dismiss_unknown_aside_is_404(authed_client):
     assert resp.status_code == 404
 
 
+@pytest.mark.asyncio
+async def test_dismiss_already_dismissed_is_idempotent(authed_client, http_config):
+    aside = _seed_aside(http_config)
+    resp1 = await authed_client.post(f"/api/asides/{aside['id']}/dismiss")
+    assert resp1.status_code == 200
+
+    resp2 = await authed_client.post(f"/api/asides/{aside['id']}/dismiss")
+    assert resp2.status_code == 200
+    assert resp2.json()["ok"] is True
+    assert resp2.json()["aside"]["status"] == "dismissed"
+
+
 # -- Answer (micro-commit) -------------------------------------------------------
 
 
@@ -162,6 +193,31 @@ async def test_answer_rejects_empty(authed_client, http_config):
 async def test_answer_unknown_aside_is_404(authed_client):
     resp = await authed_client.post("/api/asides/nope/answer", json={"answer": "x"})
     assert resp.status_code == 404
+
+
+@pytest.mark.asyncio
+async def test_answer_already_resolved_aside_is_conflict(authed_client, http_config):
+    aside = _seed_aside(http_config)
+    resp = await authed_client.post(f"/api/asides/{aside['id']}/dismiss")
+    assert resp.status_code == 200
+
+    resp = await authed_client.post(f"/api/asides/{aside['id']}/answer", json={"answer": "too late"})
+    assert resp.status_code == 409
+    assert "already" in resp.json()["error"].lower()
+    # No vault entry should have been written
+    journal_files = list(http_config.vault_agent_journal_dir.rglob("*.md"))
+    assert not journal_files
+
+
+@pytest.mark.asyncio
+async def test_fork_already_resolved_aside_is_conflict(authed_client, http_config):
+    aside = _seed_aside(http_config)
+    resp = await authed_client.post(f"/api/asides/{aside['id']}/dismiss")
+    assert resp.status_code == 200
+
+    resp = await authed_client.post(f"/api/asides/{aside['id']}/fork", json={})
+    assert resp.status_code == 409
+    assert "already" in resp.json()["error"].lower()
 
 
 # -- Fork ----------------------------------------------------------------------

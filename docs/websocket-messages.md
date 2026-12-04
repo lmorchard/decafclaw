@@ -5,7 +5,7 @@
 
 WebSocket message types exchanged between the decafclaw server (`src/decafclaw/web/websocket.py`) and the in-browser client. This page is generated from `src/decafclaw/web/message_types.json` — edit the manifest and run `make gen-message-types` to regenerate.
 
-> **Field types are enforced.** The codegen at `scripts/gen_message_types.py` parses these field-type strings and emits matching TypedDicts (Python) and TypeScript interfaces (`tui/src/types.generated.ts`). Pyright validates every `ws_send` call site against the Python TypedDicts; tsc validates every TUI consumer against the TS interfaces. Drift between this manifest and either typed surface fails `make check-message-types`. Type-string grammar: `string`, `number`, `boolean`, `object`, `array of string`, `array of object`, `X | Y` unions; trailing `?` marks optional fields.
+> **Field types are enforced.** The codegen at `scripts/gen_message_types.py` parses these field-type strings and emits matching TypedDicts (Python) and TypeScript interfaces (`tui/src/types.generated.ts`). Pyright validates every `ws_send` call site against the Python TypedDicts; tsc validates every TUI consumer against the TS interfaces. Drift between this manifest and either typed surface fails `make check-message-types`. Type-string grammar: `string`, `number`, `float`, `boolean`, `object`, `array of string`, `array of object`, `X | Y` unions; trailing `?` marks optional fields.
 
 ## Server → Client
 
@@ -32,7 +32,7 @@ Aside emission was manually snoozed (#2150); clients should reflect the quiet pe
 
 **Fields:**
 
-- `snooze_until` — number
+- `snooze_until` — float
 
 ### `background_event`
 

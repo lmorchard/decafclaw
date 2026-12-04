@@ -46,6 +46,7 @@ import './components/calendar-page.js';
 import './components/copy-conversation-menu.js';
 import './components/chat-controls.js';
 import './components/side-question-drawer.js';
+import './components/aside-tray.js';
 
 // -- Services -----------------------------------------------------------------
 

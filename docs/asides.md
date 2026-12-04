@@ -74,9 +74,10 @@ margin-tray stack beside the chat, with the three resolution actions:
   `POST /api/asides/{id}/answer` with a one-line `answer`; the answer is
   journaled into today's vault journal entry and the aside closes.
 - **Fork** — `POST /api/asides/{id}/fork` creates a dedicated session
-  through the shared `ConversationIndex` and queues the origin context as
-  its first user turn, leaving the primary conversation untouched. The
-  response carries `target_conv_id` so the UI can point at the new thread.
+  through the shared `ConversationIndex` and queues the aside topic/prompt as
+  its kickoff user turn (with `source_conv_id` recorded in turn metadata),
+  leaving the primary conversation untouched. The response carries
+  `target_conv_id` so the UI can point at the new thread.
 
 REST endpoints: `GET /api/asides` (list newest-first plus snooze state) and
 the three actions above, all under `/api/asides` in `web/aside_routes.py`.

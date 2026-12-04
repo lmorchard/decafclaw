@@ -262,6 +262,7 @@ class AsideObserverExtension(BaseExtension):
             max_per_day=self.max_per_day,
             clock=clock,
             snooze_file=asides.snooze_path(config),
+            emissions_file=asides.emissions_path(config),
         )
 
     def enable(self, bus: EventBus) -> list[str]:

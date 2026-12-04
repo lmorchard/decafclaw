@@ -2530,7 +2530,7 @@ export class DefaultService {
      * Fork the aside topic into a fresh dedicated session.
      *
      * Creates the conversation through the shared :class:`ConversationIndex`
-     * and queues the origin context as its first user turn when a
+     * and queues the aside topic/prompt as its first user turn when a
      * ConversationManager is available. The primary conversation is untouched;
      * the response carries ``target_conv_id`` so the UI can offer navigation.
      * @param id
