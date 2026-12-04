@@ -128,6 +128,8 @@ History compaction settings. Note: `url`, `model`, and `api_key` are deprecated 
 
 `decisions_*` controls the structured decision slice that's threaded forward through every compaction (see [context-composer.md#decision-slice-through-compaction](context-composer.md#decision-slice-through-compaction) and #302). The slice persists at `{workspace}/conversations/{conv_id}/decisions.json`. `decisions_enabled: false` disables the prompt addendum, parse step, and sidecar write entirely. `decisions_max_per_category: 0` removes the FIFO cap.
 
+`preserve_turns` is the number of recent turns kept intact across compaction. When the compaction budget is already exceeded and a conversation has fewer turns than `preserve_turns`, compaction floors preserved turns to 1 rather than refusing to compact (#2200).
+
 `threshold_ratio` (e.g. `0.4`) is the compaction trigger as a fraction of the model's context window: when set and the model window is known, the effective threshold is `int(context_window_size * ratio)` instead of the fixed `max_tokens` cap; when unset (`None`) the fixed `max_tokens` default applies. Per-conversation overrides (`compaction_threshold` / `compaction_threshold_ratio`) ride the same resolution through conversation state and the PATCH API (#1099).
 
 ### `notes`
