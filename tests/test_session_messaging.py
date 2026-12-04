@@ -420,6 +420,67 @@ class TestSessionSendNoteMode:
         assert "out-of-band cross-session dispatch" in rows[0]["content"]
 
     @pytest.mark.asyncio
+    async def test_note_mode_updates_live_history_for_cached_conversation(self, ctx, deliver_mock):
+        """A note reaches a conversation whose history is already cached in-process (#2177 review).
+
+        ``load_history`` serves the in-memory cache for conversations this
+        process has already seen; an archive-only append would be invisible
+        to their next turn.
+        """
+        from decafclaw.archive import read_archive
+        from decafclaw.web.conversations import ConversationIndex
+
+        index = ConversationIndex(ctx.config)
+        target = index.create("testuser", title="Cached Session")
+        # Populate the manager's live cache the way a conversation that has
+        # already run in this process would.
+        ctx.manager.set_initial_history(target.conv_id, [{"role": "user", "content": "prior turn"}])
+        assert ctx.manager.load_history(target.conv_id) == [{"role": "user", "content": "prior turn"}]
+
+        result = await tool_session_send(ctx, target.conv_id, "note while cached", cross_session=True, mode="note")
+
+        assert not result.text.startswith("[error:")
+        assert deliver_mock == {}  # no wake turn enqueued
+
+        # The next turn's history (the manager cache) includes the note...
+        history = ctx.manager.load_history(target.conv_id)
+        assert len(history) == 2
+        assert history[1]["role"] == "user"
+        assert "note while cached" in history[1]["content"]
+        # ...and so does the archive, for a future process.
+        rows = read_archive(ctx.config, target.conv_id)
+        assert len(rows) == 1
+        assert "note while cached" in rows[0]["content"]
+
+    @pytest.mark.asyncio
+    async def test_note_mode_index_touch_runs_on_event_loop(self, ctx, deliver_mock, monkeypatch):
+        """ConversationIndex.touch must stay on the event loop thread (#2177 review).
+
+        Its non-atomic _load/_save read-modify-write is only safe when it
+        runs synchronously on the event loop; a worker-thread touch can
+        interleave with loop-thread index mutations and lose an update.
+        """
+        import threading
+
+        from decafclaw.web.conversations import ConversationIndex
+
+        loop_thread = threading.current_thread()
+        touched = []
+
+        def spy_touch(self, conv_id):
+            touched.append(threading.current_thread())
+
+        monkeypatch.setattr(ConversationIndex, "touch", spy_touch)
+        index = ConversationIndex(ctx.config)
+        target = index.create("testuser", title="Touched Session")
+
+        result = await tool_session_send(ctx, target.conv_id, "touch me", cross_session=True, mode="note")
+
+        assert not result.text.startswith("[error:")
+        assert touched, "index touch was never called"
+        assert all(t is loop_thread for t in touched)
+
+    @pytest.mark.asyncio
     async def test_unknown_mode_refused(self, ctx, deliver_mock):
         result = await tool_session_send(ctx, "test-conv--child-abc", "hello", mode="shout")
 

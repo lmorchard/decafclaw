@@ -155,14 +155,23 @@ async def tool_session_send(
                 f"{text}"
             )
         try:
-            from ..archive import append_message
+            from ..archive import append_message, now_iso
             from ..web.conversations import ConversationIndex
 
-            def _append_and_touch():
-                append_message(ctx.config, target_conv_id, {"role": "user", "content": note})
-                ConversationIndex(ctx.config).touch(target_conv_id)
-
-            await asyncio.to_thread(_append_and_touch)
+            message = {"role": "user", "content": note, "timestamp": now_iso()}
+            # Only the archive append is blocking file I/O; it runs off the
+            # event loop. The index touch stays ON the loop: ConversationIndex's
+            # non-atomic _load/_save read-modify-write is only safe when it
+            # runs synchronously on the event loop (see web/conversations.py),
+            # so a worker-thread touch could interleave with loop-thread index
+            # mutations and lose an update.
+            await asyncio.to_thread(append_message, ctx.config, target_conv_id, message)
+            ConversationIndex(ctx.config).touch(target_conv_id)
+            # A conversation already loaded in this process serves turns from
+            # its cached in-memory history, so update that cache too or the
+            # note would be invisible until the next process start.
+            if ctx.manager is not None:
+                await ctx.manager.append_note_to_history(target_conv_id, message)
         except Exception as exc:
             log.warning("session_send note from %s to %s failed: %s", sender_conv_id, target_conv_id, exc)
             return ToolResult(text=f"[error: appending session note failed: {exc}]")

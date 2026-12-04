@@ -1858,6 +1858,23 @@ class ConversationManager:
         if not state.history:
             state.history = history
 
+    async def append_note_to_history(self, conv_id: str, message: dict) -> None:
+        """Append an out-of-band note to a conversation's live in-memory history.
+
+        ``load_history`` serves the cached in-memory history for any
+        conversation this process has already seen, so an archive-only
+        append (``session_send(mode="note")``, #2177) would be invisible
+        to the target's next turn. This appends the message in place,
+        under the conversation's lock, so the next ``load_history``
+        includes it. Conversations this process has not seen have no
+        cache and pick the note up from the archive on first load.
+        """
+        state = self._conversations.get(conv_id)
+        if state is None or not state.history:
+            return
+        async with state.lock:
+            state.history.append(message)
+
     def set_flag(self, conv_id: str, key: str, value) -> None:
         """Set a per-conversation flag (e.g., skip_vault_retrieval, active_model).
 
