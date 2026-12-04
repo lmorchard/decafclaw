@@ -264,6 +264,7 @@ class SrvError(TypedDict):
     type: Literal[WSMessageType.ERROR]
     message: str
     conv_id: NotRequired[str]
+    kind: NotRequired[str]
 
 
 class SrvMessageComplete(TypedDict):

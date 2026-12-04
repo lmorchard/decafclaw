@@ -1,5 +1,6 @@
 """Native SSH tool tests (#1750)."""
 
+import os
 from pathlib import Path
 
 import pytest
@@ -235,3 +236,130 @@ async def test_rule_remove_preserves_unrelated_and_malformed(ctx, monkeypatch):
 
     missing = await ssh_tools.tool_ssh_rule_remove(ctx, "ssh_exec", "missing")
     assert missing.data["error"] == "not_found"
+
+
+# ---------------------------------------------------------------------------
+# Background execution (#2171)
+# ---------------------------------------------------------------------------
+
+
+def _fake_ssh_bin(tmp_path, monkeypatch, *, slow=False):
+    """Put a fake ``ssh`` on PATH so background jobs never touch the network."""
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    script = bin_dir / "ssh"
+    body = "#!/bin/sh\n"
+    if slow:
+        body += "sleep 30\n"
+    body += 'echo "fake-ssh $*"\nexit 0\n'
+    script.write_text(body)
+    script.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{bin_dir}:{os.environ.get('PATH', '')}")
+    return bin_dir
+
+
+def _job_manager(ctx):
+    from decafclaw.skills.background.tools import get_job_manager
+
+    return get_job_manager(ctx)
+
+
+@pytest.mark.asyncio
+async def test_background_start_denied_by_rule(ctx):
+    _write_rules(ctx.config, ['{"tool": "ssh_background_start", "host": "edge-*", "action": "deny"}'])
+    result = await ssh_tools.tool_ssh_background_start(ctx, "edge-1", "uptime")
+    assert "denied by the SSH rulebook" in result.text
+    assert result.data["error"] == "ssh_rule_denied"
+
+
+@pytest.mark.asyncio
+async def test_background_start_unlisted_host_returns_confirmation(ctx, monkeypatch):
+    monkeypatch.setattr(ssh_tools, "_ssh_config_hosts", lambda: set())
+    result = await ssh_tools.tool_ssh_background_start(ctx, "raw-host", "uptime")
+    assert isinstance(result.end_turn, EndTurnConfirm)
+    assert result.data["error"] == "unlisted_host"
+
+
+@pytest.mark.asyncio
+async def test_background_start_runs_ssh_and_status_reads_output(ctx, monkeypatch, tmp_path):
+    _write_rules(ctx.config, ['{"tool": "ssh_background_start", "host": "scavenger-*", "action": "allow"}'])
+    monkeypatch.setattr(ssh_tools, "_ssh_config_hosts", lambda: set())
+    Path(ctx.config.workspace_path).mkdir(parents=True, exist_ok=True)
+    _fake_ssh_bin(tmp_path, monkeypatch)
+
+    result = await ssh_tools.tool_ssh_background_start(ctx, "scavenger-1", "echo hello")
+    assert result.data["host"] == "scavenger-1"
+    assert result.data["kind"] == "ssh"
+
+    manager = _job_manager(ctx)
+    job = manager.get(result.data["job_id"])
+    assert job is not None
+    assert job.kind == "ssh"
+    assert "BatchMode=yes" in job.command
+    await job.reader_task
+
+    status = await ssh_tools.tool_ssh_background_status(ctx, result.data["job_id"])
+    assert status.data["status"] == "completed"
+    assert "fake-ssh" in status.data["stdout"]
+
+    await manager.cleanup_all()
+
+
+@pytest.mark.asyncio
+async def test_background_status_and_stop_manage_running_ssh_job(ctx, monkeypatch, tmp_path):
+    _write_rules(ctx.config, ['{"tool": "ssh_background_start", "host": "scavenger-*", "action": "allow"}'])
+    monkeypatch.setattr(ssh_tools, "_ssh_config_hosts", lambda: set())
+    Path(ctx.config.workspace_path).mkdir(parents=True, exist_ok=True)
+    _fake_ssh_bin(tmp_path, monkeypatch, slow=True)
+
+    result = await ssh_tools.tool_ssh_background_start(ctx, "scavenger-1", "sleep 30")
+    job_id = result.data["job_id"]
+    manager = _job_manager(ctx)
+    job = manager.get(job_id)
+    assert job is not None
+
+    running = await ssh_tools.tool_ssh_background_status(ctx, job_id)
+    assert running.data["status"] == "running"
+
+    stopped = await ssh_tools.tool_ssh_background_stop(ctx, job_id)
+    assert stopped.data["status"] == "stopped"
+
+    await manager.cleanup_all()
+
+
+@pytest.mark.asyncio
+async def test_background_list_only_lists_ssh_jobs(ctx):
+    workspace = str(ctx.config.workspace_path)
+    Path(workspace).mkdir(parents=True, exist_ok=True)
+    manager = _job_manager(ctx)
+    shell_job = await manager.start("true", cwd=workspace, kind="shell")
+    ssh_job = await manager.start("true", cwd=workspace, kind="ssh")
+    await shell_job.reader_task
+    await ssh_job.reader_task
+
+    result = await ssh_tools.tool_ssh_background_list(ctx)
+    job_ids = [item["job_id"] for item in result.data["jobs"]]
+    assert ssh_job.job_id in job_ids
+    assert shell_job.job_id not in job_ids
+
+    await manager.cleanup_all()
+
+
+def test_validate_rule_accepts_background_tool():
+    rule = validate_rule("ssh_background_start", "scavenger-*", "allow")
+    assert rule.tool == "ssh_background_start"
+
+
+def test_ssh_tools_opt_out_of_default_watchdog(ctx):
+    from decafclaw.tools.dispatch import _resolve_tool_timeout
+
+    assert _resolve_tool_timeout(ctx, "ssh_exec") is None
+    assert _resolve_tool_timeout(ctx, "ssh_background_status") is None
+
+
+def test_background_status_schema_lists_job_status_values():
+    from decafclaw.skills.background.tools import JobStatus
+
+    definition = next(d for d in ssh_tools.SSH_TOOL_DEFINITIONS if d["function"]["name"] == "ssh_background_status")
+    expected = "/".join(status.value for status in JobStatus)
+    assert f"Returns {expected} status" in definition["function"]["description"]

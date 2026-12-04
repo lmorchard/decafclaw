@@ -98,6 +98,17 @@ export class ChatControls extends LitElement {
     store?.sendMessage?.(SIDE_EFFECT_COMMANDS.TERMINAL);
   }
 
+  // The visor button (issue #2172) toggles the drop-down shell pane. The
+  // pane lives in app.js's DOM wiring; this dispatches the same document
+  // event the global Ctrl+` / F12 shortcut resolves to, so both entry
+  // points share one code path.
+  #handleVisorClick() {
+    this.dispatchEvent(new CustomEvent('toggle-visor', {
+      bubbles: true,
+      composed: true,
+    }));
+  }
+
   #handleSideQuestion() {
     this.dispatchEvent(new CustomEvent('open-side-question', { bubbles: true, composed: true }));
   }
@@ -229,6 +240,13 @@ export class ChatControls extends LitElement {
             aria-label="Open a terminal"
             @click=${this.#handleTerminalClick}
           >&gt;_</button>
+          <button
+            type="button"
+            class="visor-toggle-btn dc-floating-btn"
+            title="Toggle visor terminal (Ctrl+&#96;)"
+            aria-label="Toggle visor terminal"
+            @click=${this.#handleVisorClick}
+          >&#x25BE;</button>
           <button
             type="button"
             class="side-question-action-btn dc-floating-btn"

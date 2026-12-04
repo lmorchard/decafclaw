@@ -84,8 +84,8 @@
     },
     "error": {
       "direction": "server_to_client",
-      "description": "Generic error surfaced to the client (bad request, unknown conversation, internal error).",
-      "fields": {"message": "string", "conv_id": "string?"}
+      "description": "Generic error surfaced to the client (bad request, unknown conversation, internal error). `kind` discriminates the error class: `turn_error` marks a failed agent turn, which clients render as a persistent inline error in the conversation instead of a transient toast (#2188).",
+      "fields": {"message": "string", "conv_id": "string?", "kind": "string?"}
     },
     "message_complete": {
       "direction": "server_to_client",

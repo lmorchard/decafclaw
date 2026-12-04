@@ -140,6 +140,7 @@ export interface SrvError {
   type: "error";
   message: string;
   conv_id?: string;
+  kind?: string;
 }
 
 export interface SrvMessageComplete {

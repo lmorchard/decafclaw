@@ -16,7 +16,7 @@ An unknown alias or raw IP returns an error and an explicit confirmation prompt.
 ssh_exec(host, command, timeout=30, allow_unlisted_host=False)
 ```
 
-Runs `ssh -o BatchMode=yes -o ConnectTimeout=5 <host> <command>` with a bounded wall-clock timeout. `BatchMode=yes` prevents password, host-key, and sudo prompts from hanging the turn; `ConnectTimeout=5` bounds the connection attempt.
+Runs `ssh -o BatchMode=yes -o ConnectTimeout=5 <host> <command>` with a bounded wall-clock timeout. `BatchMode=yes` prevents password, host-key, and sudo prompts from hanging the turn; `ConnectTimeout=5` bounds the connection attempt. The wall-clock timeout is clamped to 1–300 seconds, and the tool opts out of the global per-call watchdog so its own `timeout` parameter governs the run.
 
 The result carries structured data:
 
@@ -25,6 +25,15 @@ The result carries structured data:
 ```
 
 A non-zero exit returns an `[error: ssh exited N ...]` text with the same data. A timeout kills the process and sets `timed_out: true`.
+
+## Background execution
+
+`ssh_background_start(host, command, cwd="", max_lifetime_sec=None, purpose="", allow_unlisted_host=False)` starts a long-running remote command and returns a job ID immediately. It targets commands that outlive `ssh_exec`'s 300-second ceiling: benchmarks, builds, headless recorders, or a remote server.
+
+- The process is tracked by the conversation's `BackgroundJobManager`, the same manager behind `shell_background_*`. `ssh_background_status(job_id, wait=0, cursor="auto", from_start=False, tail_lines=None)` reads output and blocks with `wait`; `ssh_background_stop(job_id)` terminates the remote command; `ssh_background_list()` lists only SSH jobs.
+- `cwd` is a **remote** working directory, prepended as `cd <cwd> && <command>`. The local process runs from the workspace root.
+- `max_lifetime_sec` defaults to `config.background.default_max_lifetime_sec`; `0` disables expiry. On expiry or stop, partial stdout/stderr remains readable.
+- Host validation and `ssh_rules.jsonl` are enforced **before** the process starts, with the same confirmation path as `ssh_exec`. Use `tool: "ssh_background_start"` in a rule to target only background starts, or `tool: "*"` to cover every SSH tool.
 
 ## `ssh_copy`
 
@@ -41,10 +50,11 @@ Admin rules live at `data/{agent_id}/ssh_rules.jsonl`, outside the agent-writabl
 ```json
 {"tool": "ssh_exec", "host": "scavenger-*", "action": "allow"}
 {"tool": "ssh_copy", "host": "edge-*", "action": "deny"}
+{"tool": "ssh_background_start", "host": "builder-*", "action": "allow"}
 {"tool": "*", "host": "sandbox", "action": "ask"}
 ```
 
-`tool` is `ssh_exec`, `ssh_copy`, or `*`. `host` is an `fnmatch` pattern over the alias. `action` is `allow`, `ask`, or `deny`.
+`tool` is `ssh_exec`, `ssh_copy`, `ssh_background_start`, or `*`. `host` is an `fnmatch` pattern over the alias. `action` is `allow`, `ask`, or `deny`.
 
 Precedence is **deny > allow > ask** across all matching rules. `allow` runs the host without the unlisted-host confirmation; `deny` refuses; `ask` or no match keeps the normal behavior (known aliases run, unlisted aliases ask). A missing or malformed rulebook fails open to that normal behavior, and malformed lines are skipped — never treated as `allow`.
 

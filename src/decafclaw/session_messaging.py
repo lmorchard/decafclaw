@@ -67,6 +67,7 @@ async def deliver_session_message(
     *,
     context_setup=None,
     user_id: str = "",
+    metadata_extra: dict | None = None,
 ) -> "TurnFuture":
     """Deliver an asynchronous peer message into the target conversation.
 
@@ -92,6 +93,8 @@ async def deliver_session_message(
         text: Message body to inject as the turn prompt.
         context_setup: Optional context setup closure for the delivered turn.
         user_id: User id to stamp on the delivered turn.
+        metadata_extra: Optional extra metadata entries merged onto the
+            delivered turn (e.g. ``cross_session`` / ``source_title`` #2177).
 
     Returns:
         The manager's ``TurnFuture`` the delivered turn resolves on; its
@@ -111,6 +114,6 @@ async def deliver_session_message(
         history=[],
         context_setup=context_setup,
         user_id=user_id,
-        metadata={"source_conv_id": source_conv_id, "session_message": True},
+        metadata={"source_conv_id": source_conv_id, "session_message": True, **(metadata_extra or {})},
     )
     return future

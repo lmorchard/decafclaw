@@ -1,0 +1,116 @@
+/* Visor terminal pane (issue #2172).
+   Quake-style drop-down shell: a wide, short terminal that toggles in from
+   the top (drop-down shade) or the bottom (slide-up drawer) of the viewport.
+   Fixed-position overlay above chat content; the element stays mounted while
+   closed (transform + visibility, not display:none) so the xterm surface,
+   its ResizeObserver metrics, and the open WebSocket all survive a toggle. */
+
+visor-terminal {
+  /* Wide, short aspect ratio: prioritize column width over vertical scrollback. */
+  --visor-height: 38vh;
+  position: fixed;
+  left: 0;
+  right: 0;
+  height: var(--visor-height);
+  /* Above chat/canvas/sidebar overlays (≤200), below resize handles (900),
+     connection overlay (950), and toasts/modals (1000). */
+  z-index: 250;
+  display: flex;
+  flex-direction: column;
+  background: var(--pico-card-background-color);
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.3);
+  transition: transform 0.18s ease, visibility 0.18s ease;
+  box-sizing: border-box;
+}
+
+visor-terminal[position="top"] {
+  top: 0;
+  border-bottom: 1px solid var(--pico-muted-border-color);
+}
+
+visor-terminal[position="bottom"] {
+  bottom: 0;
+  border-top: 1px solid var(--pico-muted-border-color);
+}
+
+/* Closed: slid off-screen and out of the a11y tree / tab order. Layout is
+   preserved (unlike display:none), so xterm keeps valid metrics and no
+   0×0 fit ever reaches the PTY. */
+visor-terminal:not([open])[position="top"] {
+  transform: translateY(-100%);
+  visibility: hidden;
+}
+
+visor-terminal:not([open])[position="bottom"] {
+  transform: translateY(100%);
+  visibility: hidden;
+}
+
+visor-terminal .visor-header {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0.3rem 0.75rem;
+  min-height: 40px;
+  border-bottom: 1px solid var(--pico-muted-border-color);
+  background: var(--pico-card-sectioning-background-color);
+  box-sizing: border-box;
+  flex: 0 0 auto;
+}
+
+visor-terminal .visor-title {
+  font-family: var(--pico-font-family-monospace, monospace);
+  font-weight: 700;
+  color: var(--pico-muted-color);
+}
+
+visor-terminal .visor-heading {
+  font-weight: 600;
+  font-size: 0.9rem;
+}
+
+visor-terminal .visor-status {
+  font-size: 0.75rem;
+  color: var(--pico-muted-color);
+}
+
+visor-terminal .visor-header-actions {
+  margin-left: auto;
+  display: flex;
+  align-items: center;
+  gap: 0.25rem;
+}
+
+/* xterm renders into this host div (opened imperatively); flex:1 fills the
+   pane under the header. min-height:0 lets it shrink inside the column. */
+visor-terminal .visor-surface-host {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: hidden;
+}
+
+visor-terminal .visor-banner {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.75rem;
+  padding: 0.4rem 1rem;
+  font-size: 0.85rem;
+  background: var(--pico-card-sectioning-background-color);
+  border-bottom: 1px solid var(--pico-muted-border-color);
+}
+
+/* Descendant + tag to match Pico's `button:not(...)` specificity. */
+visor-terminal .visor-banner button {
+  width: auto;
+  margin: 0;
+  padding: 0.15rem 0.6rem;
+  font-size: 0.8rem;
+}
+
+visor-terminal .visor-banner--alert {
+  background: var(--pico-del-color);
+  border-bottom-color: var(--pico-del-color);
+  color: white;
+}

@@ -138,6 +138,20 @@ class TestFlattenMessages:
         assert "vault_retrieval: " + "v" * 500 + "..." in result
         assert "vault_references: " + "r" * 500 + "..." in result
 
+    def test_skips_turn_error_rows(self):
+        """The human-facing turn_error row carries the raw provider error and
+        must never be summarized into the compaction input (#2188 review)."""
+        messages = [
+            {"role": "user", "content": "hello"},
+            {"role": "turn_error", "content": "provider exploded: 429 rate limit exceeded"},
+            {"role": "assistant", "content": "hi there"},
+        ]
+        result = flatten_messages(messages)
+        assert "provider exploded" not in result
+        assert "turn_error" not in result
+        assert "User: hello" in result
+        assert "Assistant: hi there" in result
+
 
 class TestEstimateTokens:
     def test_basic(self):
@@ -168,6 +182,15 @@ class TestEstimateHistoryTokens:
 
     def test_skips_metadata_roles(self):
         assert estimate_history_tokens([{"role": "model", "content": "gemini-4-argon"}]) == 0
+
+    def test_skips_turn_error_rows(self):
+        """The turn_error row is display-only; counting its text inflates the
+        context meter (#2188 review)."""
+        messages = [
+            {"role": "user", "content": "hello"},
+            {"role": "turn_error", "content": "provider exploded: " + "x" * 5000},
+        ]
+        assert estimate_history_tokens(messages) == estimate_tokens("hello")
 
 
 class TestCompactHistory:

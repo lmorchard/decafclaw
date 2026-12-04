@@ -8,7 +8,6 @@ state are owned by the ConversationManager.
 import asyncio
 import json
 import logging
-import os
 import re
 import uuid
 from dataclasses import dataclass
@@ -30,6 +29,7 @@ from decafclaw.model_catalog import (
     picker_models,
 )
 from decafclaw.skills.vault._events import VAULT_CHANGED_EVENT_TYPE
+from decafclaw.terminals import VISOR_TAB_ID, default_terminal_target
 from decafclaw.web.auto_titling import maybe_auto_title
 from decafclaw.web.message_types import (
     ServerMessage,
@@ -40,6 +40,7 @@ from decafclaw.web.message_types import (
     SrvConfirmRequest,
     SrvConvHistory,
     SrvConvSelected,
+    SrvError,
     SrvMessageComplete,
     SrvStickyClear,
     SrvStickySet,
@@ -250,6 +251,20 @@ def _annotate_widget_responses(messages: list[dict], hidden_roles: set[str]) -> 
     return without_provider_data(visible)
 
 
+def _drop_paired_turn_aborted(messages: list[dict]) -> list[dict]:
+    """Hide a turn_aborted row when a turn_error row directly follows it.
+
+    Issue #2188: failed turns archive both rows; the error widget carries
+    the failure message, so the generic aborted banner would render twice.
+    """
+    out: list[dict] = []
+    for i, m in enumerate(messages):
+        if m.get("role") == "turn_aborted" and i + 1 < len(messages) and messages[i + 1].get("role") == "turn_error":
+            continue
+        out.append(m)
+    return out
+
+
 async def _handle_load_history(ws_send: WSSendCallable, index, username, msg, state) -> None:
     config = state["config"]
     conv_id = msg.get("conv_id", "")
@@ -340,6 +355,12 @@ async def _handle_load_history(ws_send: WSSendCallable, index, username, msg, st
         summary = compacted[0]
         is_summary = summary.get("role") == "user" and str(summary.get("content") or "").startswith(SUMMARY_PREFIX)
         display_msgs = [m for m in working if not (is_summary and m is summary)]
+
+    # A failed turn writes two archive rows (#2188): the model-facing
+    # turn_aborted marker and the human-facing turn_error record. Show
+    # only the error widget — the generic aborted banner next to it is
+    # duplicate noise in the transcript.
+    display_msgs = _drop_paired_turn_aborted(display_msgs)
 
     # Paginate: filter by timestamp, take last N. The cursor is an opaque
     # string handed back by the client from a row it already rendered, so a
@@ -712,7 +733,7 @@ async def _handle_terminal_command(ws_send: WSSendCallable, conv_id, text, usern
         return
 
     arg = text[len("/terminal") :].strip()
-    default_cwd = tcfg.default_cwd or str(config.workspace_path)
+    default_cwd, shell = default_terminal_target(config)
     cwd = str(Path(arg).expanduser()) if arg else default_cwd
 
     roots = tcfg.allowed_cwd_roots or [str(config.workspace_path), str(Path.home())]
@@ -726,7 +747,6 @@ async def _handle_terminal_command(ws_send: WSSendCallable, conv_id, text, usern
         await _msg("Max sessions reached for this conversation.")
         return
 
-    shell = tcfg.shell_override or os.environ.get("SHELL") or "/bin/sh"
     session_id = uuid.uuid4().hex
     manager = state.get("manager")
     emit = manager.emit if manager else None
@@ -1336,13 +1356,16 @@ async def _forward_turn_complete(conv_ctx: _ConvEventContext, event: dict[str, A
 
 
 async def _forward_error(conv_ctx: _ConvEventContext, event: dict[str, Any]) -> None:
-    await conv_ctx.ws_send(
-        {
-            "type": WSMessageType.ERROR,
-            "conv_id": _event_conv_id(conv_ctx, event),
-            "message": event.get("message", ""),
-        }
-    )
+    forwarded: SrvError = {
+        "type": WSMessageType.ERROR,
+        "conv_id": _event_conv_id(conv_ctx, event),
+        "message": event.get("message", ""),
+    }
+    # #2188 — `kind: turn_error` lets clients render a failed turn as a
+    # persistent inline error instead of a transient toast.
+    if event.get("kind"):
+        forwarded["kind"] = event["kind"]
+    await conv_ctx.ws_send(forwarded)
 
 
 async def _forward_recovery_decision(conv_ctx: _ConvEventContext, event: dict[str, Any]) -> None:
@@ -1839,6 +1862,13 @@ async def websocket_terminal(websocket: WebSocket, config, registry) -> None:
     tab_id = websocket.path_params["tab_id"]
     await websocket.accept()
     session = registry.get(conv_id, tab_id)
+    if session is None and tab_id == VISOR_TAB_ID:
+        # The visor pane (issue #2172) is a stable get-or-spawn key: its
+        # WebSocket attaches to the conversation's visor shell, spawning one
+        # on first open. Hide/reveal toggles and a server restart therefore
+        # reuse (or cleanly replace) the same session instead of tombstoning.
+        cwd, shell = default_terminal_target(config)
+        session = await registry.ensure(conv_id, tab_id, cwd, shell)
     if session is None:
         # The tab exists (canvas.json is on disk) but the PTY does not: the
         # registry is in-memory only, so a server restart leaves every

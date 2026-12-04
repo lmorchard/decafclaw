@@ -194,6 +194,197 @@ describe('chat-view scroll following on resize (#1090)', () => {
   });
 });
 
+describe('chat-view load-more scroll anchoring (#2175)', () => {
+  let fakeROCallbacks = [];
+
+  class TestResizeObserver {
+    constructor(callback) {
+      fakeROCallbacks.push(callback);
+    }
+    observe() {}
+    disconnect() {}
+  }
+
+  const originalRO = globalThis.ResizeObserver;
+
+  beforeEach(() => {
+    fakeROCallbacks = [];
+    globalThis.ResizeObserver = TestResizeObserver;
+  });
+
+  afterEach(() => {
+    globalThis.ResizeObserver = originalRO;
+    document.body.innerHTML = '';
+  });
+
+  /** Fake store whose messages/hasMore the test can mutate between changes. */
+  function createLoadMoreStore() {
+    return Object.assign(new EventTarget(), {
+      currentConvId: 'conv-1',
+      currentMessages: [
+        { role: 'user', content: 'm1', timestamp: 't1' },
+        { role: 'assistant', content: 'm2', timestamp: 't2' },
+      ],
+      streamingText: '',
+      streamingThinking: '',
+      streamingProvenance: {},
+      isBusy: false,
+      toolStatus: null,
+      pendingConfirms: [],
+      hasMore: true,
+      // Mirrors the real store's history-load signal: advances when a
+      // CONV_HISTORY response lands (even one that dedupes to no new rows).
+      historyLoadCount: 0,
+      loadMoreCalls: 0,
+      loadMoreHistory() { this.loadMoreCalls++; },
+    });
+  }
+
+  async function mountLoaded() {
+    const store = createLoadMoreStore();
+    const el = /** @type {any} */ (document.createElement('chat-view'));
+    el.store = store;
+    document.body.appendChild(el);
+    await el.updateComplete;
+    // Geometry: 500px viewport, 1000px of content, writable so the test can
+    // change the content height between store changes.
+    Object.defineProperty(el, 'clientHeight', { value: 500, configurable: true });
+    Object.defineProperty(el, 'scrollHeight', { value: 1000, configurable: true, writable: true });
+    // Let the initial conversation-switch scroll's deferred rAF re-application
+    // land before the test starts mutating geometry/scrollTop.
+    await nextFrame();
+    return { store, el };
+  }
+
+  /** User sits at the top of the transcript; a scroll event arms load-more. */
+  function triggerLoadMore(el) {
+    el.scrollTop = 0;
+    el.dispatchEvent(new Event('scroll'));
+  }
+
+  function nextFrame() {
+    return new Promise((resolve) => requestAnimationFrame(resolve));
+  }
+
+  it('arms load-more when the user scrolls to the top', async () => {
+    const { store, el } = await mountLoaded();
+    triggerLoadMore(el);
+    expect(store.loadMoreCalls).toBe(1);
+    expect(el._savedScrollHeight).toBe(1000);
+  });
+
+  it('drops the pending anchor when load-more returns no new rows', async () => {
+    const { store, el } = await mountLoaded();
+    triggerLoadMore(el);
+
+    // The load-more response arrives with no new rows: the store's
+    // history-load counter advances (CONV_HISTORY landed) while the message
+    // list stays the same (message-store dedupe, #1823).
+    store.historyLoadCount++;
+    store.dispatchEvent(new Event('change'));
+    expect(el._savedScrollHeight).toBe(0);
+    expect(el._loadingMore).toBe(false);
+
+    // A later append (e.g. the user's message echo after focus restoration)
+    // must not be yanked by the stale anchor.
+    el.scrollHeight = 1500;
+    store.currentMessages = [...store.currentMessages, { role: 'user', content: 'm3', timestamp: 't3' }];
+    store.dispatchEvent(new Event('change'));
+    await nextFrame();
+
+    expect(el.scrollTop).toBe(0);
+    expect(el._showScrollBtn).toBe(true);
+  });
+
+  it('keeps the pending anchor across an unrelated store change (streaming chunk)', async () => {
+    const { store, el } = await mountLoaded();
+    triggerLoadMore(el);
+
+    // A streaming chunk fires `change` without touching the message list.
+    // It must not consume the armed anchor, or the genuine load-more
+    // prepend that follows would land unanchored (viewport left at the top
+    // of the newly prepended page).
+    store.streamingText = 'partial answer…';
+    store.dispatchEvent(new Event('change'));
+    expect(el._savedScrollHeight).toBe(1000);
+    expect(el._loadingMore).toBe(true);
+
+    // The real load-more response then prepends older rows: still anchored.
+    el.scrollHeight = 1800;
+    store.currentMessages = [
+      { role: 'user', content: 'm0', timestamp: 't0' },
+      ...store.currentMessages,
+    ];
+    store.dispatchEvent(new Event('change'));
+    await nextFrame();
+
+    // Anchored to the pre-prepend position: 1800 - 1000 saved height.
+    expect(el.scrollTop).toBe(800);
+    expect(el._savedScrollHeight).toBe(0);
+    expect(el._loadingMore).toBe(false);
+  });
+
+  it('keeps the anchor for the genuine prepend after a racing append', async () => {
+    const { store, el } = await mountLoaded();
+    triggerLoadMore(el);
+
+    // A new message arrives before the load-more response: the first row is
+    // unchanged, so this is an append, not a prepend. It must not jump the
+    // view backward…
+    el.scrollHeight = 1500;
+    store.currentMessages = [...store.currentMessages, { role: 'user', content: 'm3', timestamp: 't3' }];
+    store.dispatchEvent(new Event('change'));
+    await nextFrame();
+    expect(el.scrollTop).toBe(0);
+
+    // …and it must not consume the anchor either: the genuine load-more
+    // prepend that follows is still anchored.
+    el.scrollHeight = 2300;
+    store.currentMessages = [
+      { role: 'user', content: 'm0', timestamp: 't0' },
+      ...store.currentMessages,
+    ];
+    store.dispatchEvent(new Event('change'));
+    await nextFrame();
+
+    // 2300 - 1000 saved height.
+    expect(el.scrollTop).toBe(1300);
+    expect(el._savedScrollHeight).toBe(0);
+    expect(el._loadingMore).toBe(false);
+  });
+
+  it('treats an append as an append while load-more is pending', async () => {
+    const { store, el } = await mountLoaded();
+    triggerLoadMore(el);
+
+    // A new message arrives before the load-more response: the first row is
+    // unchanged, so this is an append, not a prepend.
+    el.scrollHeight = 1500;
+    store.currentMessages = [...store.currentMessages, { role: 'user', content: 'm3', timestamp: 't3' }];
+    store.dispatchEvent(new Event('change'));
+    await nextFrame();
+
+    expect(el.scrollTop).toBe(0);
+    expect(el._showScrollBtn).toBe(true);
+  });
+
+  it('still anchors scroll when load-more genuinely prepends older rows', async () => {
+    const { store, el } = await mountLoaded();
+    triggerLoadMore(el);
+
+    el.scrollHeight = 1800;
+    store.currentMessages = [
+      { role: 'user', content: 'm0', timestamp: 't0' },
+      ...store.currentMessages,
+    ];
+    store.dispatchEvent(new Event('change'));
+    await nextFrame();
+
+    // Anchored to the pre-prepend position: 1800 - 1000 saved height.
+    expect(el.scrollTop).toBe(800);
+  });
+});
+
 describe('chat-view context provenance preference (#1563)', () => {
   afterEach(() => {
     document.body.innerHTML = '';

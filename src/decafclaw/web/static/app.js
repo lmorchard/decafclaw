@@ -16,6 +16,7 @@ import { load as loadBookmarks } from './lib/bookmarks-store.js';
 import { handleConversationLinkClick } from './lib/conversation-links.js';
 import { setupResizeHandle } from './lib/utils.js';
 import { isMobileKeyboardDevice, shouldFocusChatInput } from './lib/chat-focus.js';
+import { isVisorToggleShortcut } from './lib/visor-state.js';
 import { applyPageTitle } from './lib/page-title.js';
 import { updateFaviconBadge } from './lib/favicon-badge.js';
 import { showToast } from './lib/toast.js';
@@ -47,6 +48,7 @@ import './components/copy-conversation-menu.js';
 import './components/chat-controls.js';
 import './components/side-question-drawer.js';
 import './components/aside-tray.js';
+import './components/visor-terminal.js';
 
 // -- Services -----------------------------------------------------------------
 
@@ -94,6 +96,7 @@ const chatLayout = document.getElementById('chat-layout');
 const sidebar = /** @type {any} */ (document.querySelector('conversation-sidebar'));
 const chatView = /** @type {any} */ (document.querySelector('chat-view'));
 const chatInput = /** @type {any} */ (document.querySelector('chat-input'));
+const visorTerminal = /** @type {any} */ (document.querySelector('visor-terminal'));
 
 // -- Wire services to components ----------------------------------------------
 
@@ -191,7 +194,13 @@ if (chatMain) {
 // Keyboard shortcuts
 document.addEventListener('keydown', (e) => {
   const mod = e.metaKey || e.ctrlKey;
-  if (mod && e.key === 'k') {
+  if (isVisorToggleShortcut(e)) {
+    // Global visor toggle (Ctrl+` / F12, issue #2172). Checked first: the
+    // pane is a drop-down console, so the shortcut must work no matter which
+    // element holds focus (including the terminal itself).
+    e.preventDefault();
+    visorTerminal?.toggle();
+  } else if (mod && e.key === 'k') {
     e.preventDefault();
     store.createConversation();
   } else if (mod && e.key === '/') {
@@ -541,7 +550,12 @@ ws.addEventListener('message', (e) => {
     console.warn('[ws] unknown message type from server:', msg.type, msg);
   }
   if (msg?.type === MESSAGE_TYPES.ERROR && msg?.message) {
-    showToast(msg.message);
+    // #2188 — conversation turn failures render as a persistent inline
+    // error in the timeline (handled by the message store); toasting
+    // them too would announce the same failure twice.
+    if (msg.kind !== 'turn_error') {
+      showToast(msg.message);
+    }
   }
   if (msg?.type === MESSAGE_TYPES.SWITCH_CONVERSATION && msg?.title) {
     showToast(`Switched to ${msg.title}`);
@@ -834,3 +848,21 @@ function setupSideQuestion() {
 }
 
 setupSideQuestion();
+
+// -- Visor terminal pane (issue #2172) ----------------------------------------
+//
+// The drop-down shell tracks the active conversation like the side-question
+// drawer does, and is summoned two ways: the global Ctrl+` / F12 shortcut
+// (above) and the `toggle-visor` document event fired by the control-strip
+// button and the mobile conversation-actions menu.
+
+function setupVisorTerminal() {
+  if (!visorTerminal) return;
+  visorTerminal.convId = store.currentConvId || '';
+  store.addEventListener('change', () => {
+    visorTerminal.convId = store.currentConvId || '';
+  });
+  document.addEventListener('toggle-visor', () => visorTerminal.toggle());
+}
+
+setupVisorTerminal();

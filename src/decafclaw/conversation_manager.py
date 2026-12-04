@@ -813,10 +813,16 @@ class _TurnLifecycle:
             # doesn't see an open prior request and re-fulfill it
             # (issue #517, parallel to #491's cancel marker).
             self.manager._write_turn_aborted_marker_once(conv_id, self.state)
+            # Persist a human-facing turn-error record alongside the
+            # model-facing marker (#2188): the transcript needs the
+            # failure message so it survives reload, while the model
+            # keeps seeing only TURN_ABORTED_MARKER_TEXT.
+            self.manager._write_turn_error_record(conv_id, f"Agent turn failed: {e}")
             await self.manager.emit(
                 conv_id,
                 {
                     "type": "error",
+                    "kind": "turn_error",
                     "message": f"Agent turn failed: {e}",
                 },
             )
@@ -1650,6 +1656,34 @@ class ConversationManager:
                 exc,
             )
 
+    def _write_turn_error_record(self, conv_id: str, message: str) -> None:
+        """Append a human-facing turn-error record to the archive (#2188).
+
+        Parallel to the turn-aborted marker but for the transcript, not
+        the model: the record carries the failure message so the web UI
+        can render a persistent inline error that survives reload, while
+        the model context keeps seeing only the canonical
+        ``TURN_ABORTED_MARKER_TEXT``. The ``turn_error`` role is absent
+        from ``context_types.ROLE_REMAP`` and ``LLM_ROLES``, so provider
+        history never sees it. Fail-open on archive-write failures, same
+        posture as the marker helpers.
+        """
+        try:
+            append_message(
+                self.config,
+                conv_id,
+                {
+                    "role": "turn_error",
+                    "content": message,
+                },
+            )
+        except Exception as exc:
+            log.warning(
+                "Failed to write turn-error record for %s: %s",
+                conv_id,
+                exc,
+            )
+
     async def cancel_turn(self, conv_id: str) -> None:
         """Cancel an in-progress agent turn.
 
@@ -1857,6 +1891,23 @@ class ConversationManager:
         state = self._get_or_create(conv_id)
         if not state.history:
             state.history = history
+
+    async def append_note_to_history(self, conv_id: str, message: dict) -> None:
+        """Append an out-of-band note to a conversation's live in-memory history.
+
+        ``load_history`` serves the cached in-memory history for any
+        conversation this process has already seen, so an archive-only
+        append (``session_send(mode="note")``, #2177) would be invisible
+        to the target's next turn. This appends the message in place,
+        under the conversation's lock, so the next ``load_history``
+        includes it. Conversations this process has not seen have no
+        cache and pick the note up from the archive on first load.
+        """
+        state = self._conversations.get(conv_id)
+        if state is None or not state.history:
+            return
+        async with state.lock:
+            state.history.append(message)
 
     def set_flag(self, conv_id: str, key: str, value) -> None:
         """Set a per-conversation flag (e.g., skip_vault_retrieval, active_model).

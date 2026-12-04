@@ -1,4 +1,4 @@
-"""Session-scoped messaging tools (#1114).
+"""Session-scoped messaging tools (#1114, #2177).
 
 ``session_send`` is the agent-facing producer for the session-messaging
 primitive (``session_messaging.deliver_session_message``): a conversation
@@ -7,9 +7,17 @@ message to the session root or a child of that root. Delivery is a WAKE
 turn: it triggers a real handling turn in the target without
 interrupting any in-flight turn.
 
-Sends are session-scoped: the target must be the sender's session root
-(``parent_conv_id_of`` of the sender) or a child of that root
-(``is_child_conv_id``). Cross-session sends are refused.
+Sends are session-scoped by default: the target must be the sender's
+session root (``parent_conv_id_of`` of the sender) or a child of that
+root (``is_child_conv_id``). Cross-session sends are refused unless the
+caller opts in with ``cross_session=True`` (#2177), which allows
+dispatching a note to any other conversation owned by the same user
+(found via ``session_list`` / ``session_search``).
+
+Two delivery modes: ``mode="wake"`` (default) queues a WAKE turn behind
+any in-flight work; ``mode="note"`` appends the message to the target's
+transcript archive as a passive note, present on the next resume without
+triggering a turn.
 """
 
 import asyncio
@@ -60,43 +68,151 @@ async def _emit_switch_event(
             log.warning("Failed to publish switch_conversation to event bus: %s", exc)
 
 
-async def tool_session_send(ctx: "Context", target_conv_id: str, text: str) -> ToolResult:
-    """Post an asynchronous session message to the session root or a child of it."""
-    manager = ctx.manager
-    if manager is None:
-        return ToolResult(text="[error: session_send requires a ConversationManager; no manager on ctx]")
+def _sender_title(ctx: "Context", sender_conv_id: str) -> str:
+    """Best-effort title for the sender conversation, for attribution."""
+    from ..web.conversations import ConversationIndex
+
+    try:
+        meta = ConversationIndex(ctx.config).get(sender_conv_id)
+    except Exception as exc:  # fail-open: attribution must not block delivery
+        log.warning("Could not look up sender title for %s: %s", sender_conv_id, exc)
+        return ""
+    return meta.title if meta else ""
+
+
+async def tool_session_send(
+    ctx: "Context",
+    target_conv_id: str,
+    text: str,
+    cross_session: bool = False,
+    mode: str = "wake",
+) -> ToolResult:
+    """Post an asynchronous message to the session root, a child, or (with
+    ``cross_session=True``) any conversation owned by the same user."""
     sender_conv_id = _resolve_conv_id(ctx)
     if not sender_conv_id:
         return ToolResult(text="[error: session_send requires a conversation id; none on ctx]")
     if not target_conv_id or not text or not text.strip():
         return ToolResult(text="[error: session_send needs a non-empty target_conv_id and text]")
-
-    # Session-scope guard: the target must be the sender's session root or
-    # a child of that root. Anything else is a cross-session send —
-    # refused (#1114: messaging stays inside one parent+children session).
-    session_root = parent_conv_id_of(sender_conv_id) or sender_conv_id
+    if mode not in ("wake", "note"):
+        return ToolResult(text=f"[error: session_send mode must be 'wake' or 'note', got '{mode}']")
     if target_conv_id == sender_conv_id:
         return ToolResult(
             text=f"[error: session_send cannot target the sending conversation itself ({target_conv_id})]"
         )
-    if target_conv_id != session_root and not is_child_conv_id(target_conv_id, session_root):
+
+    # Scope guard: the target must be the sender's session root or a child
+    # of that root. Anything else is a cross-session send — refused unless
+    # the caller opts in with cross_session=True (#1114: messaging stays
+    # inside one parent+children session; #2177: explicit opt-in).
+    session_root = parent_conv_id_of(sender_conv_id) or sender_conv_id
+    in_session = target_conv_id == session_root or is_child_conv_id(target_conv_id, session_root)
+    if not in_session:
+        if not cross_session:
+            return ToolResult(
+                text=(
+                    f"[error: refused — target conversation {target_conv_id} is outside this "
+                    f"session (sender {sender_conv_id}; session root {session_root}). "
+                    "session_send can only reach the session root or children of it; pass "
+                    "cross_session=true to dispatch to another session owned by the user.]"
+                )
+            )
+        # Cross-session opt-in: the target must be a real conversation
+        # owned by the same user (the same population session_list and
+        # session_search surface).
+        from ..web.conversations import ConversationIndex
+
+        username = _resolve_username(ctx)
+        target_meta = ConversationIndex(ctx.config).get(target_conv_id)
+        if target_meta is None or target_meta.user_id != username:
+            return ToolResult(
+                text=(
+                    f"[error: refused — cross-session target {target_conv_id} is not a "
+                    f"conversation owned by user '{username}'. Use session_list or "
+                    "session_search to find a valid target.]"
+                )
+            )
+
+    source_title = _sender_title(ctx, sender_conv_id) if cross_session else ""
+    source_label = (
+        f"session '{source_title}' (`{sender_conv_id}`)" if source_title else f"conversation `{sender_conv_id}`"
+    )
+
+    if mode == "note":
+        # Passive delivery: append the note to the target's transcript
+        # archive so it is present on the next resume, without triggering
+        # a wake turn (#2177). Archive writes are blocking file I/O.
+        if cross_session:
+            note = (
+                f"[Message from {source_label} — out-of-band cross-session dispatch. "
+                "No reply is expected; do not send an automatic response.]\n\n"
+                f"{text}"
+            )
+        else:
+            note = (
+                f"[Session message from conversation `{sender_conv_id}` — passive note, "
+                "no wake turn and no reply expected.]\n\n"
+                f"{text}"
+            )
+        try:
+            from ..archive import append_message, now_iso
+            from ..web.conversations import ConversationIndex
+
+            message = {"role": "user", "content": note, "timestamp": now_iso()}
+            # Only the archive append is blocking file I/O; it runs off the
+            # event loop. The index touch stays ON the loop: ConversationIndex's
+            # non-atomic _load/_save read-modify-write is only safe when it
+            # runs synchronously on the event loop (see web/conversations.py),
+            # so a worker-thread touch could interleave with loop-thread index
+            # mutations and lose an update.
+            await asyncio.to_thread(append_message, ctx.config, target_conv_id, message)
+            ConversationIndex(ctx.config).touch(target_conv_id)
+            # A conversation already loaded in this process serves turns from
+            # its cached in-memory history, so update that cache too or the
+            # note would be invisible until the next process start.
+            if ctx.manager is not None:
+                await ctx.manager.append_note_to_history(target_conv_id, message)
+        except Exception as exc:
+            log.warning("session_send note from %s to %s failed: %s", sender_conv_id, target_conv_id, exc)
+            return ToolResult(text=f"[error: appending session note failed: {exc}]")
         return ToolResult(
             text=(
-                f"[error: refused — target conversation {target_conv_id} is outside this "
-                f"session (sender {sender_conv_id}; session root {session_root}). "
-                "session_send can only reach the session root or children of it.]"
-            )
+                f"Session note appended to {target_conv_id}'s transcript (no wake turn; "
+                "it will be present when the conversation next runs)."
+            ),
+            data={
+                "target_conv_id": target_conv_id,
+                "source_conv_id": sender_conv_id,
+                "mode": "note",
+                "cross_session": cross_session,
+            },
         )
+
+    manager = ctx.manager
+    if manager is None:
+        return ToolResult(text="[error: session_send requires a ConversationManager; no manager on ctx]")
 
     # The delivered turn runs from a bare prompt with no history, so the
     # handling agent needs the sender's identity to route a reply.
-    prompt = (
-        f"[Session message from conversation `{sender_conv_id}`]\n\n"
-        f"{text}\n\n"
-        "(This turn was triggered by an asynchronous session message, not a "
-        "user message. Reply via `session_send` to the sending conversation "
-        "if one is needed, or answer BACKGROUND_WAKE_OK to end silently.)"
-    )
+    if cross_session:
+        # Loop guard (#2177): cross-session messages must not invite an
+        # automatic reply, or two sessions can ping-pong wake turns.
+        prompt = (
+            f"[Message from {source_label}]\n\n"
+            f"{text}\n\n"
+            "(This turn was triggered by an out-of-band cross-session message from "
+            "another of the user's sessions, not a user message. No reply is "
+            "expected — do not send an automatic response; answer "
+            "BACKGROUND_WAKE_OK to end silently unless the note asks for action.)"
+        )
+    else:
+        prompt = (
+            f"[Session message from conversation `{sender_conv_id}`]\n\n"
+            f"{text}\n\n"
+            "(This turn was triggered by an asynchronous session message, not a "
+            "user message. Reply via `session_send` to the sending conversation "
+            "if one is needed, or answer BACKGROUND_WAKE_OK to end silently.)"
+        )
     try:
         future = await deliver_session_message(
             manager,
@@ -104,6 +220,7 @@ async def tool_session_send(ctx: "Context", target_conv_id: str, text: str) -> T
             sender_conv_id,
             prompt,
             user_id=ctx.user_id,
+            metadata_extra={"cross_session": True, "source_title": source_title} if cross_session else None,
         )
     except Exception as exc:
         log.warning("session_send from %s to %s failed: %s", sender_conv_id, target_conv_id, exc)
@@ -125,6 +242,8 @@ async def tool_session_send(ctx: "Context", target_conv_id: str, text: str) -> T
         data={
             "target_conv_id": target_conv_id,
             "source_conv_id": sender_conv_id,
+            "mode": "wake",
+            "cross_session": cross_session,
             "queued": queued,
         },
     )
@@ -396,20 +515,27 @@ SESSION_TOOL_DEFINITIONS = [
         "type": "function",
         "priority": "normal",
         "writes": True,
-        "summary": "Send a message to another conversation in this session tree.",
+        "summary": "Send a message to another conversation in this session tree, or cross-session.",
         "function": {
             "name": "session_send",
             "description": (
-                "Send an asynchronous message to another conversation in "
-                "this session — the session root (parent) conversation or "
-                "a child of it. Delivered as a wake turn: it queues behind "
-                "any in-flight turn in the target conversation and never "
-                "interrupts it. This does NOT return the target's reply — "
-                "a reply, if any, arrives later as a session message back "
-                "to you. Use this for fire-and-forget progress reports or "
-                "non-blocking requests to peer conversations while you "
-                "keep working; use `delegate_task` instead when you need "
-                "a sub-agent's result back synchronously."
+                "Send an asynchronous message to another conversation. By "
+                "default the target must be inside the sender's session — "
+                "the session root (parent) conversation or a child of it. "
+                "Pass cross_session=true to dispatch a note to ANY "
+                "conversation owned by the user (find ids with "
+                "session_list or session_search); the delivered message is "
+                "attributed to the sending session and must not be "
+                "auto-replied to. Delivered as a wake turn: it queues "
+                "behind any in-flight turn in the target conversation and "
+                "never interrupts it. This does NOT return the target's "
+                "reply — a reply, if any, arrives later as a session "
+                "message back to you. Use mode='note' for a passive "
+                "dispatch that is appended to the target's transcript "
+                "without triggering a wake turn. Use this for "
+                "fire-and-forget progress reports or non-blocking requests "
+                "while you keep working; use `delegate_task` instead when "
+                "you need a sub-agent's result back synchronously."
             ),
             "parameters": {
                 "type": "object",
@@ -419,12 +545,35 @@ SESSION_TOOL_DEFINITIONS = [
                         "description": (
                             "Conversation id of the recipient: the session "
                             "root, or a child of it (``{root}--child-...``). "
-                            "Cross-session targets are refused."
+                            "With cross_session=true, any conversation id "
+                            "owned by the user (see session_list / "
+                            "session_search); other targets are refused."
                         ),
                     },
                     "text": {
                         "type": "string",
                         "description": "Message body delivered to the target conversation.",
+                    },
+                    "cross_session": {
+                        "type": "boolean",
+                        "description": (
+                            "Set true to dispatch to a conversation outside "
+                            "this session tree (default false). The target "
+                            "must be owned by the same user; the delivered "
+                            "message is attributed to the sending session "
+                            "and expects no automatic reply."
+                        ),
+                    },
+                    "mode": {
+                        "type": "string",
+                        "enum": ["wake", "note"],
+                        "description": (
+                            "Delivery mode: 'wake' (default) queues a wake "
+                            "turn so the target handles the message behind "
+                            "its in-flight work; 'note' appends the message "
+                            "to the target's transcript as a passive note, "
+                            "present when it next runs, with no wake turn."
+                        ),
                     },
                 },
                 "required": ["target_conv_id", "text"],

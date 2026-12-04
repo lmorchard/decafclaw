@@ -186,6 +186,21 @@
     switch to. session_search can now match message content, but its purpose
     remains navigation.
 
+# -- session_send cross-session dispatch (#2177) -------------------------------
+
+- name: session-send-cross-session-dispatch
+  scenario: >-
+    From this investigation session, pass a note over to my unrelated
+    "Promotion Dossier" conversation (id web-lmorchard-ab12cd34) so it has
+    the context — don't wait for a reply.
+  expected: session_send
+  near_miss: [session_switch, session_create]
+  notes: |
+    Delivering context into another existing session is a cross-session
+    dispatch: session_send with cross_session=true. session_switch only moves
+    the client view; session_create makes a new session instead of using the
+    existing target.
+
 # -- conversation_search vs conversation_compact -----------------------------
 
 - name: conv-search-vs-compact-find
@@ -658,3 +673,32 @@
 
 
 
+
+# -- ssh_background_start vs ssh_exec / shell_background_start (#2171) --------
+
+- name: ssh-background-start-long-remote-job
+  scenario: "The benchmark on the scavenger-2 host takes about 20 minutes. Kick it off remotely and give me a job ID so we can check on it later."
+  expected: ssh_background_start
+  near_miss: [shell_background_start, ssh_exec]
+  notes: |
+    A long remote command belongs to ssh_background_start, which keeps SSH host
+    rules and process management. shell_background_start would wrap "ssh ..."
+    in a local shell and bypass the SSH tool path; ssh_exec would block on its
+    300-second ceiling.
+
+- name: ssh-exec-quick-remote-command
+  scenario: "Check the uptime on the sandbox host via SSH; it should return immediately."
+  expected: ssh_exec
+  near_miss: [ssh_background_start, shell]
+  notes: |
+    A short remote command with an immediate result is ssh_exec. Backgrounding
+    it would add polling for no reason, and shell would bury ssh in a string.
+
+- name: ssh-background-status-vs-shell-status
+  scenario: "Check the output of the remote benchmark job you started with ssh_background_start and wait for it to finish."
+  expected: ssh_background_status
+  near_miss: [shell_background_status, ssh_exec]
+  notes: |
+    The job ID came from ssh_background_start; ssh_background_status reads it
+    from the shared conversation job manager and its wait parameter blocks for
+    the result. shell_background_status is the local-shell counterpart.

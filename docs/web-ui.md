@@ -54,6 +54,24 @@ as soon as the socket reopens. The overlay is a sibling of `#chat-layout`
 (`lib/connection-overlay.js`), and `WebSocketClient` emits `reconnecting` with
 `{attempt, delayMs}` so the attempt line stays current.
 
+**Transcript scroll anchoring (#2175).** Scrolling to the top of a
+conversation arms load-more; `chat-view.js` saves the content height and
+re-anchors the scroll position when the older page arrives. The pending
+anchor survives unrelated store changes (streaming chunks, tool status,
+appends racing the request) and is consumed only when the history request
+resolves: `MessageStore` advances a `historyLoadCount` on every
+`CONV_HISTORY` response for the current conversation, and the view then
+re-anchors if that change genuinely prepends older rows (the first row's
+timestamp changes) or drops the anchor if the batch adds no rows — e.g. a
+pagination request whose page overlaps what is already on screen (#1823
+dedupe keeps the count unchanged). A dropped anchor cannot later yank an
+append (like the user's message echo after regaining focus) backward to
+`scrollHeight - saved` against fresh geometry. The reconnect path is
+separate: `#resubscribe` clears the transcript (`MessageStore.clear()`)
+and refetches a fresh page, so the count drops to zero and grows again;
+the count-unchanged case above is the empty pagination batch, not the
+reconnect refetch.
+
 **Outbound queue (#1416).** `WebSocketClient.send()` never drops: while the
 socket is not open it buffers the frame (`pendingCount` tracks the queue) and
 flushes the buffer in order on `open`, ahead of reconnect housekeeping. A frame
@@ -779,6 +797,13 @@ server-side side-effect command: it spawns the shell and opens the tab
 directly, with no LLM turn and no archive write. See [Web Terminal](web-terminal.md)
 for the full architecture, security model, and configuration reference.
 
+The **visor terminal** (issue #2172) is a second, Quake-style surface: a
+wide, short drop-down shell pane that toggles over the chat via Ctrl+` /
+F12 or the control-strip button, from the top or the bottom (user choice,
+persisted in localStorage). It reuses the same `/ws/terminal/{conv_id}/visor`
+endpoint with a stable session key, so the shell survives hide/reveal
+toggles. See [Web Terminal — Visor pane](web-terminal.md#visor-pane).
+
 ## Architecture
 
 ### Frontend
@@ -790,7 +815,7 @@ Lit web components in `src/decafclaw/web/static/`:
 | `chat-view` | `components/chat-view.js` | Main chat area with message list |
 | `chat-input` | `components/chat-input.js` | Message input with file upload progress and command autocomplete |
 | `chat-message` | `components/chat-message.js` | Individual message rendering |
-| `chat-controls` | `components/chat-controls.js` | Conversation control strip: model/context controls plus the conversation action cluster (issue #1190), the files-modified button (#2112), and the subagent indicator (#2033); on mobile (≤639px) the strip is replaced by the conversation-actions menu (issue #1192) |
+| `chat-controls` | `components/chat-controls.js` | Conversation control strip: model/context controls plus the conversation action cluster (issue #1190), the files-modified button (#2112), the visor toggle button (#2172), and the subagent indicator (#2033); on mobile (≤639px) the strip is replaced by the conversation-actions menu (issue #1192) |
 | `conversation-sidebar` | `components/conversation-sidebar.js` | Sidebar shell: section selector, per-section panels (vault, files, schedules, calendar, tags), config footer; delegates the list to `conversation-list` and the controls to `conversation-controls` |
 | `conversation-list` | `components/conversation-list.js` | Conversation hierarchy: folders, one parent row per session group, status badges, search, create actions (#1406) |
 | `conversation-controls` | `components/conversation-controls.js` | Context inspector, subagent panel, and files-modified panel owned by the sidebar; `chat-controls`' meter summons the inspector via `toggle-context-inspector` (#1407), its indicator and files button summon the panels via `toggle-subagent-panel` (#2033) and `toggle-modified-files-panel` (#2112) |
