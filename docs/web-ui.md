@@ -779,6 +779,13 @@ server-side side-effect command: it spawns the shell and opens the tab
 directly, with no LLM turn and no archive write. See [Web Terminal](web-terminal.md)
 for the full architecture, security model, and configuration reference.
 
+The **visor terminal** (issue #2172) is a second, Quake-style surface: a
+wide, short drop-down shell pane that toggles over the chat via Ctrl+` /
+F12 or the control-strip button, from the top or the bottom (user choice,
+persisted in localStorage). It reuses the same `/ws/terminal/{conv_id}/visor`
+endpoint with a stable session key, so the shell survives hide/reveal
+toggles. See [Web Terminal — Visor pane](web-terminal.md#visor-pane).
+
 ## Architecture
 
 ### Frontend
@@ -790,7 +797,7 @@ Lit web components in `src/decafclaw/web/static/`:
 | `chat-view` | `components/chat-view.js` | Main chat area with message list |
 | `chat-input` | `components/chat-input.js` | Message input with file upload progress and command autocomplete |
 | `chat-message` | `components/chat-message.js` | Individual message rendering |
-| `chat-controls` | `components/chat-controls.js` | Conversation control strip: model/context controls plus the conversation action cluster (issue #1190), the files-modified button (#2112), and the subagent indicator (#2033); on mobile (≤639px) the strip is replaced by the conversation-actions menu (issue #1192) |
+| `chat-controls` | `components/chat-controls.js` | Conversation control strip: model/context controls plus the conversation action cluster (issue #1190), the files-modified button (#2112), the visor toggle button (#2172), and the subagent indicator (#2033); on mobile (≤639px) the strip is replaced by the conversation-actions menu (issue #1192) |
 | `conversation-sidebar` | `components/conversation-sidebar.js` | Sidebar shell: section selector, per-section panels (vault, files, schedules, calendar, tags), config footer; delegates the list to `conversation-list` and the controls to `conversation-controls` |
 | `conversation-list` | `components/conversation-list.js` | Conversation hierarchy: folders, one parent row per session group, status badges, search, create actions (#1406) |
 | `conversation-controls` | `components/conversation-controls.js` | Context inspector, subagent panel, and files-modified panel owned by the sidebar; `chat-controls`' meter summons the inspector via `toggle-context-inspector` (#1407), its indicator and files button summon the panels via `toggle-subagent-panel` (#2033) and `toggle-modified-files-panel` (#2112) |

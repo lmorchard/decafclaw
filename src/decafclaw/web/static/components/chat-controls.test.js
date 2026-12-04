@@ -299,6 +299,27 @@ describe('chat-controls', () => {
     document.removeEventListener('toggle-modified-files-panel', handler);
   });
 
+  // Issue #2172 — the visor button toggles the drop-down shell pane through
+  // the same document event the global Ctrl+` / F12 shortcut resolves to.
+  it('dispatches toggle-visor when the visor button is clicked', async () => {
+    const { el } = await mount();
+    const handler = vi.fn();
+    document.addEventListener('toggle-visor', handler);
+
+    /** @type {HTMLElement} */ (el.querySelector('.visor-toggle-btn')).click();
+
+    expect(handler).toHaveBeenCalledTimes(1);
+    document.removeEventListener('toggle-visor', handler);
+  });
+
+  it('hides the visor button when there is no active conversation', async () => {
+    const { el, store } = await mount();
+    store.currentConvId = '';
+    store.dispatchEvent(new Event('change'));
+    await el.updateComplete;
+    expect(el.querySelector('.visor-toggle-btn')).toBeNull();
+  });
+
   it('hides the files-modified button when there is no active conversation', async () => {
     const { el, store } = await mount();
     store.currentConvId = '';

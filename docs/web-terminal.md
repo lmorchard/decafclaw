@@ -164,6 +164,45 @@ Three details are load-bearing and easy to regress:
   imperatively-appended surface. The banner has to be reordered in the flex
   layer to sit above a surviving terminal (the `exited` case).
 
+## Visor pane
+
+Issue [#2172](https://github.com/lmorchard/decafclaw/issues/2172) added a
+second human-only shell surface: the **visor**, a Quake-style drop-down
+terminal pane that overlays the chat instead of living in a canvas tab.
+
+- **Component**: `web/static/components/visor-terminal.js` (`<visor-terminal>`),
+  mounted in `#chat-main` by `index.html`. Pure state helpers live in
+  `web/static/lib/visor-state.js`; layout in `styles/visor.css`.
+- **Opening / toggling**: the global shortcut (Ctrl+` — matched by key value
+  and physical code — or F12) handled in `app.js`, the visor button in the
+  `chat-controls` action cluster (mobile: the conversation-actions menu),
+  or the pane's own close button. All three resolve to the same
+  `toggle()`; the button and menu dispatch a `toggle-visor` document event.
+- **Position**: top (drop-down shade from the header) or bottom (slide-up
+  drawer above the chat input), user-toggleable from the pane's header. The
+  preference persists in localStorage under `decafclaw-visor-position`
+  (`loadVisorPosition` / `saveVisorPosition`). The pane is wide and short
+  (`--visor-height: 38vh`) to prioritize column width over vertical
+  scrollback.
+- **Backend target**: the same local host shell as canvas terminals — the
+  pane connects to `/ws/terminal/{conv_id}/visor`. `visor` is a stable,
+  reserved tab id (canvas tabs use `canvas_N`), and `TerminalRegistry.ensure()`
+  get-or-spawns the session behind it under the registry lock: the first
+  open forks the shell, later opens reattach, and a server restart cleanly
+  replaces it. The per-conversation cap and the `terminal.enabled` gate
+  apply exactly as they do for `/terminal`.
+- **State across toggles**: hiding only slides the pane off-screen
+  (`transform` + `visibility`, never `display:none`); the element stays
+  mounted, the WebSocket stays open, and the server-side ring buffer keeps
+  accumulating — so reveal shows the live shell, not a reconnect. The pane
+  retargets (drops the socket, reconnects) only when the active conversation
+  changes while attached.
+- **Dead sessions**: because the route get-or-spawns, `no_session` from the
+  server means the spawn was *refused* (session cap, fork failure) — the
+  pane shows a retry banner instead of closing anything. An `exited` shell
+  keeps its final screenful readable and offers **Restart shell** (the
+  reconnect get-spawns a fresh one).
+
 ## Security model
 
 - **`terminal.enabled` is the trust boundary.** The `/terminal` command

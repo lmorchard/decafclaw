@@ -8,7 +8,7 @@ import pytest
 from starlette.testclient import TestClient
 from starlette.websockets import WebSocketDisconnect
 
-from decafclaw.terminals import TerminalRegistry, TerminalSession
+from decafclaw.terminals import TerminalRegistry, TerminalSession, default_terminal_target
 from decafclaw.web.auth import create_token
 from decafclaw.web.websocket import websocket_terminal
 
@@ -62,6 +62,94 @@ def test_terminal_ws_session_not_found_sends_ended(authed_client):
     with authed_client.websocket_connect("/ws/terminal/c1/canvas_1") as ws:
         msg = ws.receive_json()
         assert msg == {"type": "session_ended", "reason": "no_session", "exit_status": None}
+
+
+# ---------------------------------------------------------------------------
+# Visor get-or-spawn route semantics (issue #2172)
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture
+def stub_registry(app):
+    """Swap the app's registry for a MagicMock and hand it back for
+    assertions. The real registry forks PTYs, which cannot cross TestClient's
+    portal loop — these tests pin the route's wiring, not the fork itself
+    (tests/test_terminals.py covers real spawns)."""
+    registry = MagicMock()
+    # The route awaits these; a plain MagicMock would raise TypeError.
+    registry.attach = AsyncMock()
+    registry.detach = AsyncMock()
+    registry.drop_viewport = AsyncMock()
+    app.state.terminal_registry = registry
+    return registry
+
+
+def _visor_session(buffer: bytes = b"") -> TerminalSession:
+    return TerminalSession(
+        conv_id="c1",
+        tab_id="visor",
+        session_id="s1",
+        cwd="/tmp",
+        shell="/bin/sh",
+        pid=123,
+        fd=9,
+        buffer=bytearray(buffer),
+    )
+
+
+def test_terminal_ws_visor_tab_get_or_spawns(app, http_config, authed_client, stub_registry):
+    """The visor tab id is a stable get-or-spawn key: when the registry has
+    no session, the route spawns one via `ensure` (default cwd/shell) instead
+    of tombstoning, then serves it like any other session."""
+    session = _visor_session(buffer=b"hello\n")
+    stub_registry.get.return_value = None
+    stub_registry.ensure = AsyncMock(return_value=session)
+
+    with authed_client.websocket_connect("/ws/terminal/c1/visor") as ws:
+        assert ws.receive_bytes() == b"hello\n"
+        assert ws.receive_json()["type"] == "buffer_replay_done"
+
+    stub_registry.ensure.assert_awaited_once()
+    conv_id, tab_id, cwd, shell = stub_registry.ensure.await_args.args
+    assert (conv_id, tab_id) == ("c1", "visor")
+    assert (cwd, shell) == default_terminal_target(http_config)
+
+
+def test_terminal_ws_visor_existing_session_is_not_respawned(app, http_config, authed_client, stub_registry):
+    """Hide/reveal toggles reuse the live shell: when the session exists,
+    `ensure` must not even be consulted."""
+    stub_registry.get.return_value = _visor_session(buffer=b"")
+    stub_registry.ensure = AsyncMock()
+
+    with authed_client.websocket_connect("/ws/terminal/c1/visor") as ws:
+        assert ws.receive_json()["type"] == "buffer_replay_done"
+
+    stub_registry.ensure.assert_not_awaited()
+
+
+def test_terminal_ws_visor_spawn_failure_sends_no_session(app, http_config, authed_client, stub_registry):
+    """ensure() returning None (session cap reached, fork failure) surfaces
+    the same `no_session` frame the tombstone path uses — the visor client
+    turns it into a retryable banner."""
+    stub_registry.get.return_value = None
+    stub_registry.ensure = AsyncMock(return_value=None)
+
+    with authed_client.websocket_connect("/ws/terminal/c1/visor") as ws:
+        msg = ws.receive_json()
+        assert msg == {"type": "session_ended", "reason": "no_session", "exit_status": None}
+
+
+def test_terminal_ws_non_visor_tab_never_ensures(app, http_config, authed_client, stub_registry):
+    """Canvas tab ids keep their tombstone semantics: the get-or-spawn path
+    is exclusive to the visor's stable key."""
+    stub_registry.get.return_value = None
+    stub_registry.ensure = AsyncMock()
+
+    with authed_client.websocket_connect("/ws/terminal/c1/canvas_1") as ws:
+        msg = ws.receive_json()
+        assert msg["reason"] == "no_session"
+
+    stub_registry.ensure.assert_not_awaited()
 
 
 def test_terminal_ws_replays_buffer_then_done(authed_client_with_session):
