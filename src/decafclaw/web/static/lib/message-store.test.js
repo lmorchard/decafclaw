@@ -302,6 +302,70 @@ describe('MessageStore', () => {
             expect(store.currentMessages[1].content).toBe('world');
         });
 
+        it('keeps attachments on a live USER_MESSAGE echo (#2149)', () => {
+            const attachments = [
+                { filename: 'pic.png', path: 'sessions/1/uploads/pic.png', mime_type: 'image/png' },
+            ];
+            const store = new MessageStore(() => {});
+            store.handleMessage({
+                type: MESSAGE_TYPES.USER_MESSAGE,
+                conv_id: '1',
+                text: 'look at this',
+                attachments,
+            }, '1');
+
+            expect(store.currentMessages.length).toBe(1);
+            expect(store.currentMessages[0].attachments).toEqual(attachments);
+        });
+
+        it('adds missed attachments to an optimistic row from USER_MESSAGE (#2149)', () => {
+            const attachments = [
+                { filename: 'pic.png', path: 'sessions/1/uploads/pic.png', mime_type: 'image/png' },
+            ];
+            const store = new MessageStore(() => {});
+            store.pushMessage({ role: 'user', content: 'look at this', timestamp: 'client' });
+
+            store.handleMessage({
+                type: MESSAGE_TYPES.USER_MESSAGE,
+                conv_id: '1',
+                text: 'look at this',
+                attachments,
+            }, '1');
+
+            expect(store.currentMessages.length).toBe(1);
+            expect(store.currentMessages[0].attachments).toEqual(attachments);
+        });
+
+        it('merges attachments from an overlapping history row (#2149)', () => {
+            const attachments = [
+                { filename: 'pic.png', path: 'sessions/1/uploads/pic.png', mime_type: 'image/png' },
+            ];
+            const store = new MessageStore(() => {});
+            // A live echo can reach the store before the archived row does —
+            // e.g. while switching away and back during a turn. The archived
+            // row then overlaps by role + content but carries the attachment
+            // metadata the live row lacks.
+            store.pushMessage({ role: 'user', content: 'look at this', timestamp: 'client' });
+
+            store.handleMessage({
+                type: MESSAGE_TYPES.CONV_HISTORY,
+                conv_id: '1',
+                has_more: false,
+                messages: [
+                    {
+                        role: 'user',
+                        content: 'look at this',
+                        attachments,
+                        timestamp: 'server',
+                    },
+                ],
+            }, '1');
+
+            expect(store.currentMessages.length).toBe(1);
+            expect(store.currentMessages[0].attachments).toEqual(attachments);
+            expect(store.currentMessages[0].timestamp).toBe('server');
+        });
+
         it('handles COMMAND_ACK, COMPACTION_DONE, BACKGROUND_EVENT', () => {
             const store = new MessageStore(() => {});
             store.handleMessage({ type: MESSAGE_TYPES.COMMAND_ACK, conv_id: '1', skill: 'test_skill' }, '1');

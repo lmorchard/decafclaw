@@ -374,12 +374,13 @@ An agent turn has started; clients should clear any draft and show in-flight UI.
 
 ### `user_message`
 
-Echo of a user-authored message to all subscribers of the conversation (used for multi-tab sync).
+Echo of a user-authored message to all subscribers of the conversation (used for multi-tab sync). Carries the same attachment metadata as the archived user row so clients can render uploads without waiting for a history reload.
 
 **Fields:**
 
 - `conv_id` — string
 - `text` — string
+- `attachments` — array of object?
 
 ### `vault_changed`
 

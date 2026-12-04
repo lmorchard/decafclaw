@@ -272,6 +272,7 @@ export interface SrvUserMessage {
   type: "user_message";
   conv_id: string;
   text: string;
+  attachments?: Array<Record<string, unknown>>;
 }
 
 export interface SrvVaultChanged {

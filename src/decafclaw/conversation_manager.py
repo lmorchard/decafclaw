@@ -1105,6 +1105,11 @@ class ConversationManager:
                         "type": "user_message",
                         "text": archive_text or prompt,
                         "user_id": user_id,
+                        # Mirror the upload metadata the originating tab
+                        # already has. Other tabs (and a client rebuilding
+                        # from the live echo) render attachments from this
+                        # frame, not the archive (#2149).
+                        "attachments": attachments or None,
                     },
                 )
 

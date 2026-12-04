@@ -195,8 +195,23 @@ export class MessageStore {
           const split = [];
           for (const m of incoming) split.push(...this.#splitThinking(m));
           const rendered = this.#mergeToolMessages(split);
-          const overlap = this.#overlapWithCurrent(rendered);
-          const fresh = overlap > 0 ? rendered.slice(0, rendered.length - overlap) : rendered;
+          const overlap = this.#findOverlap(rendered);
+          let fresh = rendered;
+          if (overlap) {
+            // The overlapping rows are already on screen, but the archived
+            // copies can be richer: user rows carry attachment metadata and
+            // tool rows carry details the live echo never had (#2149,
+            // #2127). Merge the archived fields into the rows we keep
+            // instead of dropping the incoming copies wholesale.
+            const tail = rendered.slice(rendered.length - overlap.length);
+            const current = [...this.#currentMessages];
+            for (let i = 0; i < overlap.length; i++) {
+              const idx = overlap.start + i;
+              current[idx] = { ...current[idx], ...tail[i] };
+            }
+            this.#currentMessages = current;
+            fresh = rendered.slice(0, rendered.length - overlap.length);
+          }
           this.#currentMessages = [...fresh, ...this.#currentMessages];
           this.#hasMore = msg.has_more;
         }
@@ -254,20 +269,32 @@ export class MessageStore {
         // the optimistic add and this event — see !newsletter / any
         // inline command's double-bubble symptom.
         if (msg.conv_id === currentConvId) {
-          let foundDupe = false;
+          const attachments = msg.attachments?.length ? msg.attachments : null;
+          let dupeIndex = -1;
           for (let i = this.#currentMessages.length - 1; i >= 0; i--) {
             const m = this.#currentMessages[i];
             if (m.role === 'user') {
-              foundDupe = m.content === msg.text;
+              if (m.content === msg.text) dupeIndex = i;
               break;
             }
           }
-          if (!foundDupe) {
-            this.#currentMessages.push({
+          if (dupeIndex >= 0) {
+            // The optimistic echo usually wins, but it may have been rebuilt
+            // from an older copy that lacked the upload metadata (#2149).
+            const existing = this.#currentMessages[dupeIndex];
+            if (attachments && !existing.attachments?.length) {
+              this.#currentMessages = [...this.#currentMessages];
+              this.#currentMessages[dupeIndex] = { ...existing, attachments };
+            }
+          } else {
+            /** @type {ChatMessage} */
+            const row = {
               role: 'user',
               content: msg.text,
               timestamp: new Date().toISOString(),
-            });
+            };
+            if (attachments) row.attachments = attachments;
+            this.#currentMessages.push(row);
           }
         }
         return true;
@@ -385,11 +412,11 @@ export class MessageStore {
    * stable tool id, so an older page whose last row merely repeats an earlier
    * message is not dropped (#1823).
    * @param {ChatMessage[]} rendered
-   * @returns {number}
+   * @returns {{start: number, length: number}|null} match in currentMessages
    */
-  #overlapWithCurrent(rendered) {
+  #findOverlap(rendered) {
     const current = this.#currentMessages;
-    if (!rendered.length || !current.length) return 0;
+    if (!rendered.length || !current.length) return null;
     const renderedKeys = rendered.map((m) => this.#rowKey(m));
     const currentKeys = current.map((m) => this.#rowKey(m));
     const max = Math.min(renderedKeys.length, currentKeys.length);
@@ -401,10 +428,10 @@ export class MessageStore {
         if (i !== k) continue;
         const endsAtCurrent = start + k === currentKeys.length;
         const hasStableId = rendered.slice(suffixStart).some((m) => Boolean(m.tool_call_id));
-        if (endsAtCurrent || hasStableId) return k;
+        if (endsAtCurrent || hasStableId) return { start, length: k };
       }
     }
-    return 0;
+    return null;
   }
 
   /**
