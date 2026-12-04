@@ -23,6 +23,7 @@
 @import './styles/subagent-panel.css';
 @import './styles/modified-files-panel.css';
 @import './styles/notification-inbox.css';
+@import './styles/aside-tray.css';
 @import './styles/chat.css';
 @import './styles/chat-controls.css';
 @import './styles/host-gauges.css';

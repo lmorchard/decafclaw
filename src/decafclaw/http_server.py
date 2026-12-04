@@ -17,6 +17,7 @@ from starlette.routing import BaseRoute, Mount, WebSocketRoute
 from starlette.staticfiles import StaticFiles
 
 from .mattermost_ui import get_token_registry
+from .web.aside_routes import aside_router
 from .web.bookmarks import KINDS_BY_TARGET, BookmarkStore, validate_bookmark_path
 from .web.calendar_routes import calendar_router
 from .web.config_routes import config_router
@@ -955,6 +956,9 @@ def create_app(config, event_bus, app_ctx=None, manager=None) -> FastAPI:
         # The terminal resource's route lives in web/terminal_routes.py; its
         # router registers it in its historical position.
         *terminal_router.routes,
+        # The asides resource's routes live in web/aside_routes.py (#2150).
+        # Appended last so existing OpenAPI path order is undisturbed.
+        *aside_router.routes,
     ]
 
     # Static file serving for web UI

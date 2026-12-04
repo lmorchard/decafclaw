@@ -2,6 +2,21 @@
   "$schema_version": 1,
   "_doc_header": "WebSocket message types exchanged between the decafclaw server (`src/decafclaw/web/websocket.py`) and the in-browser client. This page is generated from `src/decafclaw/web/message_types.json` — edit the manifest and run `make gen-message-types` to regenerate.",
   "messages": {
+    "aside_created": {
+      "direction": "server_to_client",
+      "description": "A new out-of-band aside was raised by the agent after a settled turn (#2150); the margin tray should show it. Asides never enter the conversation history.",
+      "fields": {"aside": "object"}
+    },
+    "aside_resolved": {
+      "direction": "server_to_client",
+      "description": "An aside was dismissed, answered, or forked into a dedicated session (#2150); clients should drop or update it in the margin tray.",
+      "fields": {"id": "string", "status": "string"}
+    },
+    "aside_snoozed": {
+      "direction": "server_to_client",
+      "description": "Aside emission was manually snoozed (#2150); clients should reflect the quiet period.",
+      "fields": {"snooze_until": "number"}
+    },
     "background_event": {
       "direction": "server_to_client",
       "description": "Background-task lifecycle event surfaced into a conversation timeline (e.g. delegated task started/finished).",

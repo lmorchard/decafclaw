@@ -1,0 +1,265 @@
+"""Asides resource routes — per-resource route module (#2150).
+
+One ``web/<resource>_routes.py`` module holds a resource's request/response
+models, its handlers, and an ``APIRouter`` that ties them together.
+``http_server.create_app`` aggregates the routers.
+
+The asides resource serves the web UI's margin tray: the out-of-band
+"Reverse BTW" channel where the agent taps the user on the shoulder after a
+turn settles. Endpoints under ``/api/asides`` implement the bounded
+1-turn resolution contract:
+
+- ``GET  /api/asides`` — list aside records (newest first) plus snooze state.
+- ``POST /api/asides/{id}/dismiss`` — the aside quietly evaporates.
+- ``POST /api/asides/{id}/answer`` — a one-line micro-commit answer is
+  recorded (and journaled); the aside closes.
+- ``POST /api/asides/{id}/fork`` — branch the topic into a fresh dedicated
+  session via the conversation index (and the manager's turn queue), leaving
+  the primary conversation untouched.
+- ``POST /api/asides/snooze`` — manual snooze of aside emission.
+
+Asides never enter the conversation history; these routes only read and
+update ``workspace/asides.jsonl`` and publish ``aside_resolved``/
+``aside_snoozed`` events on the bus for multi-tab sync.
+"""
+
+import logging
+import time
+
+from fastapi import APIRouter, Request
+from pydantic import BaseModel
+from starlette.responses import JSONResponse
+
+from .. import asides
+from .http_auth import _authenticated
+
+log = logging.getLogger(__name__)
+
+
+# -- Models --------------------------------------------------------------------
+
+
+class AsideResponse(BaseModel):
+    id: str
+    topic: str
+    prompt: str
+    origin_conv_id: str
+    created_at: str
+    status: str
+    resolved_at: str | None = None
+    answer: str | None = None
+    fork_conv_id: str | None = None
+
+
+class AsideListResponse(BaseModel):
+    asides: list[AsideResponse]
+    snoozed: bool
+
+
+class AsideResolveResponse(BaseModel):
+    ok: bool
+    aside: AsideResponse | None = None
+
+
+class AsideAnswerRequest(BaseModel):
+    answer: str
+
+
+class AsideSnoozeRequest(BaseModel):
+    seconds: float
+
+
+class AsideSnoozeResponse(BaseModel):
+    ok: bool
+    snooze_until: float
+
+
+class AsideForkRequest(BaseModel):
+    title: str = ""
+    prompt: str = ""
+
+
+class AsideForkResponse(BaseModel):
+    ok: bool
+    aside: AsideResponse | None = None
+    target_conv_id: str | None = None
+    error: str | None = None
+
+
+# -- Helpers -------------------------------------------------------------------
+
+
+def _to_response(record: dict) -> dict:
+    return {
+        "id": record.get("id", ""),
+        "topic": record.get("topic", ""),
+        "prompt": record.get("prompt", ""),
+        "origin_conv_id": record.get("origin_conv_id", ""),
+        "created_at": record.get("created_at", ""),
+        "status": record.get("status", ""),
+        "resolved_at": record.get("resolved_at"),
+        "answer": record.get("answer"),
+        "fork_conv_id": record.get("fork_conv_id"),
+    }
+
+
+# -- Handlers ------------------------------------------------------------------
+
+
+@_authenticated
+async def list_asides(request: Request, username: str) -> JSONResponse:
+    """Return aside records newest first, plus whether emission is snoozed."""
+    config = request.app.state.config
+    records = asides.read_asides(config)
+    records.reverse()
+    snoozed = asides.read_snooze(config) > time.time()
+    return JSONResponse({"asides": [_to_response(r) for r in records], "snoozed": snoozed})
+
+
+@_authenticated
+async def aside_snooze(request: Request, username: str, body: AsideSnoozeRequest) -> JSONResponse:
+    """Snooze aside emission for ``seconds`` (shared state with the observer)."""
+    config = request.app.state.config
+    until = asides.write_snooze(config, body.seconds)
+    await asides.publish_aside_event(request.app.state.event_bus, "aside_snoozed", snooze_until=until)
+    return JSONResponse({"ok": True, "snooze_until": until})
+
+
+@_authenticated
+async def aside_dismiss(request: Request, username: str, id: str) -> JSONResponse:
+    """Dismiss an aside: it quietly evaporates."""
+    config = request.app.state.config
+    updated = asides.resolve_aside(config, id, "dismissed")
+    if updated is None:
+        return JSONResponse({"error": "aside not found"}, status_code=404)
+    await asides.publish_aside_event(request.app.state.event_bus, "aside_resolved", id=id, status="dismissed")
+    return JSONResponse({"ok": True, "aside": _to_response(updated)})
+
+
+@_authenticated
+async def aside_answer(request: Request, username: str, id: str, body: AsideAnswerRequest) -> JSONResponse:
+    """Micro-commit: record a 1-line answer, journal it, and close the aside."""
+    config = request.app.state.config
+    answer = (body.answer or "").strip()
+    if not answer:
+        return JSONResponse({"error": "answer must not be empty"}, status_code=400)
+    existing = asides.get_aside(config, id)
+    if existing is None:
+        return JSONResponse({"error": "aside not found"}, status_code=404)
+    asides.record_aside_answer(config, existing, answer)
+    updated = asides.resolve_aside(config, id, "answered", extra={"answer": answer})
+    if updated is None:
+        return JSONResponse({"error": "aside not found"}, status_code=404)
+    await asides.publish_aside_event(request.app.state.event_bus, "aside_resolved", id=id, status="answered")
+    return JSONResponse({"ok": True, "aside": _to_response(updated)})
+
+
+@_authenticated
+async def aside_fork(request: Request, username: str, id: str, body: AsideForkRequest) -> JSONResponse:
+    """Fork the aside topic into a fresh dedicated session.
+
+    Creates the conversation through the shared :class:`ConversationIndex`
+    and queues the origin context as its first user turn when a
+    ConversationManager is available. The primary conversation is untouched;
+    the response carries ``target_conv_id`` so the UI can offer navigation.
+    """
+    config = request.app.state.config
+    manager = getattr(request.app.state, "manager", None)
+    existing = asides.get_aside(config, id)
+    if existing is None:
+        return JSONResponse({"error": "aside not found"}, status_code=404)
+
+    from ..web.conversations import ConversationIndex
+
+    kickoff = (body.prompt or existing.get("prompt") or "").strip()
+    title = (body.title or existing.get("topic") or "").strip() or "Aside discussion"
+    index = ConversationIndex(config)
+    new_conv = index.create(username, title=title)
+
+    error = ""
+    if kickoff and manager is not None:
+        from ..conversation_manager import TurnKind
+
+        def context_setup(turn_ctx) -> None:
+            turn_ctx.channel_name = "web"
+            turn_ctx.transport = "web"
+
+        try:
+            await manager.enqueue_turn(
+                new_conv.conv_id,
+                kind=TurnKind.USER,
+                prompt=kickoff,
+                user_id=username,
+                context_setup=context_setup,
+                metadata={"source_conv_id": existing.get("origin_conv_id"), "aside_fork": True},
+            )
+        except Exception as exc:
+            log.warning("aside fork kickoff turn failed for %s: %s", new_conv.conv_id, exc)
+            error = str(exc)
+    elif kickoff and manager is None:
+        error = "no ConversationManager available to submit the fork's initial prompt"
+
+    updated = asides.resolve_aside(config, id, "forked", extra={"fork_conv_id": new_conv.conv_id})
+    await asides.publish_aside_event(request.app.state.event_bus, "aside_resolved", id=id, status="forked")
+    return JSONResponse(
+        {
+            "ok": True,
+            "aside": _to_response(updated) if updated else None,
+            "target_conv_id": new_conv.conv_id,
+            "error": error or None,
+        }
+    )
+
+
+# -- Router --------------------------------------------------------------------
+
+aside_router = APIRouter()
+
+aside_router.add_api_route(
+    "/api/asides",
+    list_asides,
+    methods=["GET"],
+    response_model=AsideListResponse,
+)
+aside_router.add_api_route(
+    "/api/asides/snooze",
+    aside_snooze,
+    methods=["POST"],
+    response_model=AsideSnoozeResponse,
+    openapi_extra={
+        "requestBody": {
+            "required": True,
+            "content": {"application/json": {"schema": AsideSnoozeRequest.model_json_schema()}},
+        }
+    },
+)
+aside_router.add_api_route(
+    "/api/asides/{id}/dismiss",
+    aside_dismiss,
+    methods=["POST"],
+    response_model=AsideResolveResponse,
+)
+aside_router.add_api_route(
+    "/api/asides/{id}/answer",
+    aside_answer,
+    methods=["POST"],
+    response_model=AsideResolveResponse,
+    openapi_extra={
+        "requestBody": {
+            "required": True,
+            "content": {"application/json": {"schema": AsideAnswerRequest.model_json_schema()}},
+        }
+    },
+)
+aside_router.add_api_route(
+    "/api/asides/{id}/fork",
+    aside_fork,
+    methods=["POST"],
+    response_model=AsideForkResponse,
+    openapi_extra={
+        "requestBody": {
+            "required": True,
+            "content": {"application/json": {"schema": AsideForkRequest.model_json_schema()}},
+        }
+    },
+)

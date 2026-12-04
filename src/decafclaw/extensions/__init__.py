@@ -150,6 +150,7 @@ def ensure_builtin_extension_types() -> None:
     here. Modules are imported lazily: ``mem0`` imports ``BaseExtension`` from
     this module, and a top-level import would cycle.
     """
+    from . import aside_observer as _aside_observer
     from . import compaction as _compaction
     from . import diagnostics_and_telemetry as _diagnostics_and_telemetry
     from . import improvement_scout as _improvement_scout
@@ -206,6 +207,8 @@ def ensure_builtin_extension_types() -> None:
         register_extension_type("mem0", _mem0.Mem0Extension)
     if get_extension_type("improvement_scout") is None:
         register_extension_type("improvement_scout", _improvement_scout.ImprovementScoutExtension)
+    if get_extension_type("aside_observer") is None:
+        register_extension_type("aside_observer", _aside_observer.AsideObserverExtension)
 
 
 @runtime_checkable

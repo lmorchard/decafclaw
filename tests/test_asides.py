@@ -1,0 +1,432 @@
+"""Tests for the out-of-band aside mechanism (#2150, the "Reverse BTW" channel)."""
+
+import asyncio
+import copy
+import json
+
+import pytest
+
+from decafclaw import asides
+from decafclaw.asides import RateGate
+from decafclaw.config_types import ExtensionConfig
+from decafclaw.events import EventBus, TurnLifecycle
+from decafclaw.extensions import aside_observer as observer
+from decafclaw.extensions import clear_extension_types, init_extensions
+from decafclaw.extensions.aside_observer import AsideObserverExtension, _detect_trigger
+
+_ASIDE = {"topic": "stochastic foraging", "prompt": "Want a vault page for stochastic foraging?"}
+
+
+def _llm_reply(stub_llm, payload=None):
+    stub_llm.response = {
+        "content": json.dumps(payload if payload is not None else _ASIDE),
+        "role": "assistant",
+        "tool_calls": None,
+        "usage": {},
+    }
+
+
+def _extension(config, *, model="test-model", clock=None, **options):
+    options.setdefault("model", model)
+    kwargs = {} if clock is None else {"clock": clock}
+    return AsideObserverExtension(options, config, **kwargs)
+
+
+def _concept_transcript():
+    return [
+        {"role": "user", "content": 'let us call it "stochastic foraging" for now'},
+        {"role": "assistant", "content": "Noted."},
+    ]
+
+
+def _quiet_transcript():
+    return [
+        {"role": "user", "content": "run the tests"},
+        {"role": "assistant", "content": "All 42 passed."},
+    ]
+
+
+def _tool_run_transcript():
+    messages = [{"role": "user", "content": 'what is "stochastic foraging" again'}]
+    messages.extend({"role": "tool", "content": "ok"} for _ in range(12))
+    return messages
+
+
+# ---------------------------------------------------------------------------
+# Store (asides.jsonl)
+# ---------------------------------------------------------------------------
+
+
+def test_append_read_roundtrip(config):
+    aside = asides.new_aside(origin_conv_id="conv-1", topic="t", prompt="p")
+    asides.append_aside(config, aside)
+    records = asides.read_asides(config)
+    assert len(records) == 1
+    assert records[0]["id"] == aside["id"]
+    assert records[0]["topic"] == "t"
+    assert records[0]["prompt"] == "p"
+    assert records[0]["origin_conv_id"] == "conv-1"
+    assert records[0]["created_at"].endswith("Z")
+    assert records[0]["status"] == "pending"
+
+
+def test_read_tolerates_malformed_lines(config, caplog):
+    path = asides.asides_path(config)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    good = asides.new_aside(origin_conv_id="c", topic="t", prompt="p")
+    path.write_text("not json\n[1,2]\n" + json.dumps(good) + "\n", encoding="utf-8")
+    with caplog.at_level("WARNING"):
+        records = asides.read_asides(config)
+    assert len(records) == 1
+    assert "malformed" in caplog.text.lower() or "non-object" in caplog.text.lower()
+
+
+def test_resolve_aside_updates_and_preserves_unrelated_lines(config):
+    a1 = asides.new_aside(origin_conv_id="c", topic="one", prompt="p")
+    a2 = asides.new_aside(origin_conv_id="c", topic="two", prompt="p")
+    asides.append_aside(config, a1)
+    asides.append_aside(config, a2)
+
+    updated = asides.resolve_aside(config, a1["id"], "answered", extra={"answer": "yes, file it"})
+    assert updated is not None
+    assert updated["status"] == "answered"
+    assert updated["answer"] == "yes, file it"
+    assert updated["resolved_at"]
+
+    records = {r["id"]: r for r in asides.read_asides(config)}
+    assert records[a1["id"]]["status"] == "answered"
+    assert records[a2["id"]]["status"] == "pending"
+    assert asides.get_aside(config, "missing") is None
+    assert asides.resolve_aside(config, "missing", "dismissed") is None
+
+
+def test_resolve_aside_rejects_unknown_status(config):
+    with pytest.raises(ValueError):
+        asides.resolve_aside(config, "x", "exploded")
+
+
+def test_record_aside_answer_writes_journal_entry(config):
+    aside = asides.new_aside(origin_conv_id="c", topic="pen plotter on a CRT", prompt="p")
+    assert asides.record_aside_answer(config, aside, "Yes, keep the CRT motif.") is True
+    journal_files = list(config.vault_agent_journal_dir.rglob("*.md"))
+    assert len(journal_files) == 1
+    text = journal_files[0].read_text(encoding="utf-8")
+    assert "Yes, keep the CRT motif." in text
+    assert "pen plotter on a CRT" in text
+    assert "aside" in text
+
+
+def test_record_aside_answer_fails_open(config, monkeypatch):
+    def _boom(*args, **kwargs):
+        raise OSError("vault unreadable")
+
+    monkeypatch.setattr("builtins.open", _boom, raising=False)
+    aside = asides.new_aside(origin_conv_id="c", topic="t", prompt="p")
+    assert asides.record_aside_answer(config, aside, "answer") is False
+
+
+# ---------------------------------------------------------------------------
+# Rate gate
+# ---------------------------------------------------------------------------
+
+
+def _gate(clock, **kwargs):
+    kwargs.setdefault("min_interval_seconds", 1800.0)
+    kwargs.setdefault("max_per_day", 3)
+    return RateGate(clock=lambda: clock[0], **kwargs)
+
+
+def test_rate_gate_min_interval():
+    clock = [0.0]
+    gate = _gate(clock)
+    assert gate.allowed() is True
+    gate.record_emit()
+    assert gate.allowed() is False
+    clock[0] = 1799.0
+    assert gate.allowed() is False
+    clock[0] = 1800.0
+    assert gate.allowed() is True
+
+
+def test_rate_gate_daily_cap():
+    clock = [0.0]
+    gate = _gate(clock, min_interval_seconds=0.0, max_per_day=3)
+    for _ in range(3):
+        assert gate.allowed() is True
+        gate.record_emit()
+        clock[0] += 1.0
+    assert gate.allowed() is False
+    # The rolling window slides: after the oldest emission ages out, one fits.
+    clock[0] = 86400.0
+    assert gate.allowed() is True
+
+
+def test_rate_gate_max_per_day_zero_is_unlimited():
+    clock = [0.0]
+    gate = _gate(clock, min_interval_seconds=0.0, max_per_day=0)
+    for _ in range(10):
+        assert gate.allowed() is True
+        gate.record_emit()
+
+
+def test_rate_gate_snooze(tmp_path):
+    clock = [1000.0]
+    snooze_file = tmp_path / "snooze.json"
+    gate = _gate(clock, snooze_file=snooze_file)
+    assert gate.is_snoozed() is False
+    asides.write_snooze(None, 3600, path=snooze_file, now=clock[0])
+    assert gate.is_snoozed() is True
+    assert gate.allowed() is False
+    clock[0] += 3601.0
+    assert gate.is_snoozed() is False
+    assert gate.allowed() is True
+
+
+def test_read_snooze_missing_file_is_zero(tmp_path):
+    assert asides.read_snooze(None, path=tmp_path / "nope.json") == 0.0
+
+
+# ---------------------------------------------------------------------------
+# Heuristics
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("content", "kind"),
+    [
+        ('call it "stochastic foraging"', "concept"),
+        ("this reminds me of the old pen plotter days", "metaphor"),
+        ("I am not sure which directory you meant", "ambiguity"),
+    ],
+)
+def test_trigger_kinds(content, kind):
+    trigger = _detect_trigger([{"role": "user", "content": content}])
+    assert trigger is not None
+    assert trigger.kind == kind
+
+
+@pytest.mark.parametrize(
+    "content",
+    ["run the tests", "all good, thanks", "please retry the request", "the build finished"],
+)
+def test_quiet_turns_do_not_trigger(content):
+    assert _detect_trigger([{"role": "user", "content": content}]) is None
+
+
+def test_triggers_ignore_tool_messages():
+    transcript = [{"role": "tool", "content": 'output of "stochastic foraging"'}]
+    assert _detect_trigger(transcript) is None
+
+
+# ---------------------------------------------------------------------------
+# Extension behavior
+# ---------------------------------------------------------------------------
+
+
+def test_clean_transcript_costs_zero_llm_calls(config, ctx, stub_llm):
+    ext = _extension(config)
+    asyncio.run(ext.on_turn_settle_hook(ctx, _quiet_transcript()))
+    assert stub_llm == []
+    assert not asides.asides_path(config).exists()
+
+
+@pytest.mark.asyncio
+async def test_triggered_turn_appends_and_publishes_aside(config, ctx, stub_llm):
+    _llm_reply(stub_llm)
+    bus = EventBus()
+    published = []
+
+    async def _record(event):
+        published.append(event)
+
+    bus.subscribe(_record)
+    ext = _extension(config)
+    ext.enable(bus)
+
+    await ext.on_turn_settle_hook(ctx, _concept_transcript())
+
+    records = asides.read_asides(config)
+    assert len(records) == 1
+    assert records[0]["topic"] == _ASIDE["topic"]
+    assert records[0]["prompt"] == _ASIDE["prompt"]
+    assert records[0]["origin_conv_id"] == "test-conv"
+    assert records[0]["status"] == "pending"
+    assert stub_llm[0]["model_name"] == "test-model"
+    pushes = [e for e in published if e.get("type") == "aside_created"]
+    assert len(pushes) == 1
+    assert pushes[0]["aside"]["id"] == records[0]["id"]
+
+
+@pytest.mark.asyncio
+async def test_model_skip_produces_no_aside(config, ctx, stub_llm):
+    _llm_reply(stub_llm, {"skip": True})
+    ext = _extension(config)
+
+    await ext.on_turn_settle_hook(ctx, _concept_transcript())
+
+    assert not asides.asides_path(config).exists()
+
+
+@pytest.mark.asyncio
+async def test_missing_model_skips_without_llm(config, ctx, stub_llm):
+    config.default_model = ""
+    ext = _extension(config, model=None)
+
+    await ext.on_turn_settle_hook(ctx, _concept_transcript())
+
+    assert stub_llm == []
+    assert not asides.asides_path(config).exists()
+
+
+@pytest.mark.asyncio
+async def test_rate_limit_blocks_burst_asides(config, ctx, stub_llm):
+    _llm_reply(stub_llm)
+    clock = [0.0]
+    ext = _extension(config, clock=lambda: clock[0], min_interval_seconds=1800)
+
+    await ext.on_turn_settle_hook(ctx, _concept_transcript())
+    assert len(asides.read_asides(config)) == 1
+
+    # A second aside inside the cooldown window is suppressed with zero LLM cost.
+    await ext.on_turn_settle_hook(ctx, _concept_transcript())
+    assert len(asides.read_asides(config)) == 1
+    assert len(stub_llm) == 1
+
+    clock[0] = 1801.0
+    await ext.on_turn_settle_hook(ctx, _concept_transcript())
+    assert len(asides.read_asides(config)) == 2
+
+
+@pytest.mark.asyncio
+async def test_daily_cap_limits_asides(config, ctx, stub_llm):
+    _llm_reply(stub_llm)
+    clock = [0.0]
+    ext = _extension(config, clock=lambda: clock[0], min_interval_seconds=0, max_per_day=2)
+
+    for _ in range(5):
+        await ext.on_turn_settle_hook(ctx, _concept_transcript())
+        clock[0] += 1.0
+
+    assert len(asides.read_asides(config)) == 2
+
+
+@pytest.mark.asyncio
+async def test_snooze_suppresses_emission(config, ctx, stub_llm):
+    _llm_reply(stub_llm)
+    ext = _extension(config)
+    asides.write_snooze(config, 3600)
+
+    await ext.on_turn_settle_hook(ctx, _concept_transcript())
+
+    assert stub_llm == []
+    assert not asides.asides_path(config).exists()
+
+
+@pytest.mark.asyncio
+async def test_high_tempo_tool_run_is_suppressed(config, ctx, stub_llm):
+    ext = _extension(config, max_tool_messages=8)
+
+    await ext.on_turn_settle_hook(ctx, _tool_run_transcript())
+
+    assert stub_llm == []
+    assert not asides.asides_path(config).exists()
+
+
+@pytest.mark.asyncio
+async def test_hook_never_mutates_transcript_or_conversation_history(config, ctx, stub_llm):
+    _llm_reply(stub_llm)
+    transcript = _concept_transcript()
+    before = copy.deepcopy(transcript)
+    ctx.history = list(transcript)
+    ext = _extension(config)
+
+    await ext.on_turn_settle_hook(ctx, transcript)
+
+    assert transcript == before
+    assert ctx.history == before
+
+
+@pytest.mark.asyncio
+async def test_evaluation_failure_fails_open(config, ctx, stub_llm, monkeypatch, caplog):
+    async def _boom(*args, **kwargs):
+        raise RuntimeError("provider exploded")
+
+    monkeypatch.setattr(observer.llm, "call_llm", _boom)
+    ext = _extension(config)
+
+    with caplog.at_level("WARNING", logger="decafclaw.extensions.aside_observer"):
+        await ext.on_turn_settle_hook(ctx, _concept_transcript())
+
+    assert not asides.asides_path(config).exists()
+    assert any("provider exploded" in record.message for record in caplog.records)
+
+
+@pytest.mark.asyncio
+async def test_parser_accepts_fenced_json(config, ctx, stub_llm):
+    stub_llm.response = {
+        "content": "```json\n" + json.dumps(_ASIDE) + "\n```",
+        "role": "assistant",
+        "tool_calls": None,
+        "usage": {},
+    }
+    ext = _extension(config)
+
+    await ext.on_turn_settle_hook(ctx, _concept_transcript())
+
+    assert len(asides.read_asides(config)) == 1
+
+
+@pytest.mark.asyncio
+async def test_unparseable_output_produces_no_aside(config, ctx, stub_llm):
+    stub_llm.response = {"content": "not json at all", "role": "assistant", "tool_calls": None, "usage": {}}
+    ext = _extension(config)
+
+    await ext.on_turn_settle_hook(ctx, _concept_transcript())
+
+    assert not asides.asides_path(config).exists()
+
+
+# ---------------------------------------------------------------------------
+# Registration
+# ---------------------------------------------------------------------------
+
+
+def test_enabled_config_registers_listener(config, ctx, stub_llm):
+    clear_extension_types()
+    config.extensions["aside_observer"] = ExtensionConfig(
+        enabled=True,
+        type="aside_observer",
+        options={"model": "test-model"},
+    )
+    _llm_reply(stub_llm)
+    bus = EventBus()
+
+    manager = init_extensions(config, bus)
+
+    assert manager.is_enabled("aside_observer")
+    hooks = bus.get_lifecycle_hooks(TurnLifecycle.ON_TURN_SETTLE)
+    assert len(hooks) == 1
+    assert hooks[0] == manager.get("aside_observer").on_turn_settle_hook
+
+    asyncio.run(hooks[0](ctx, _concept_transcript()))
+    assert len(asides.read_asides(config)) == 1
+
+
+def test_disable_detaches_listener(config):
+    ext = _extension(config)
+    bus = EventBus()
+    ids = ext.enable(bus)
+    assert len(ids) == 1
+    assert len(bus.get_lifecycle_hooks(TurnLifecycle.ON_TURN_SETTLE)) == 1
+
+    ext.disable(bus)
+    assert bus.get_lifecycle_hooks(TurnLifecycle.ON_TURN_SETTLE) == []
+
+
+def test_extension_does_not_mutate_config(config):
+    before = repr(config)
+    ext = _extension(config)
+    bus = EventBus()
+    ext.enable(bus)
+    ext.disable(bus)
+    assert repr(config) == before
