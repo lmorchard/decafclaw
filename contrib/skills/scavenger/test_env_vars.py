@@ -311,3 +311,53 @@ def test_env_destroy_drops_vars(monkeypatch, env_store):
 
     assert sc.env_destroy(fleet, "e1") is True
     assert sc.load_env_vars("e1") == {}
+
+
+def test_merge_env_vars(env_store):
+    sc.save_env_vars("e1", {"A": "1", "B": "2"})
+    result = sc.merge_env_vars("e1", {"B": "updated", "C": "3"})
+    assert result == {"A": "1", "B": "updated", "C": "3"}
+    assert sc.load_env_vars("e1") == {"A": "1", "B": "updated", "C": "3"}
+
+
+def test_load_env_file_dotenv(tmp_path):
+    env_file = tmp_path / "test.env"
+    env_file.write_text("# Comment\nFOO=bar\nBAZ=qux\n\nEMPTY=\n", encoding="utf-8")
+    loaded = sc.load_env_file(str(env_file))
+    assert loaded == {"FOO": "bar", "BAZ": "qux", "EMPTY": ""}
+
+
+def test_load_env_file_json(tmp_path):
+    json_file = tmp_path / "test.json"
+    json_file.write_text(json.dumps({"KEY1": "val1", "KEY2": "val2"}), encoding="utf-8")
+    loaded = sc.load_env_file(str(json_file))
+    assert loaded == {"KEY1": "val1", "KEY2": "val2"}
+
+
+def test_cmd_env_set(env_store, monkeypatch):
+    sc.save_env_vars("e1", {"ORIGINAL": "val"})
+    parser = sc.build_parser()
+    args = parser.parse_args(["env-set", "e1", "--env", "ADDED=new"])
+    code = args.cmd_func(args)
+    assert code == 0
+    assert sc.load_env_vars("e1") == {"ORIGINAL": "val", "ADDED": "new"}
+
+
+def test_env_exec_extra_env_passed_to_command(monkeypatch, env_store):
+    sc.save_env_vars("e1", {"BASE": "1"})
+    fleet = {"box": HostConfig(name="box", ssh_alias="scavenger-box", engine="docker")}
+    res = _lease("e1", kind="container")
+
+    captured_cmd = None
+
+    def fake_run_ssh(alias, cmd, **kwargs):
+        nonlocal captured_cmd
+        captured_cmd = cmd
+        return sc.subprocess.CompletedProcess([], 0, "ok", "")
+
+    monkeypatch.setattr(sc, "run_ssh", fake_run_ssh)
+    proc = sc.env_exec(fleet, res, "env", extra_env={"EXTRA": "2"})
+
+    assert proc.returncode == 0
+    assert "BASE=1" in captured_cmd
+    assert "EXTRA=2" in captured_cmd

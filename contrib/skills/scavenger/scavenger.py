@@ -27,6 +27,7 @@ import tempfile
 import time
 import uuid
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import IO, Any, Callable, Dict, Iterator, List, Optional, Tuple
 
 log = logging.getLogger(__name__)
@@ -275,6 +276,18 @@ def save_env_vars(env_id: str, env_vars: Optional[Dict[str, str]]) -> None:
     _write_env_vars_file(data)
 
 
+def merge_env_vars(env_id: str, new_vars: Dict[str, str]) -> Dict[str, str]:
+    """Merge new variables into the stored mapping for an environment and save them.
+    Returns the resulting dictionary.
+    """
+    data = _load_env_vars_file()
+    current = dict(data.get(env_id) or {})
+    current.update(new_vars)
+    data[env_id] = current
+    _write_env_vars_file(data)
+    return current
+
+
 def load_env_vars(env_id: str) -> Dict[str, str]:
     """Return the stored variables for one environment, or an empty mapping."""
     return dict(_load_env_vars_file().get(env_id) or {})
@@ -301,6 +314,30 @@ def parse_env_assignments(values: Optional[List[str]]) -> Dict[str, str]:
             raise ValueError(f"--env KEY must be a valid environment variable name, got {key!r}")
         parsed[key] = value
     return parsed
+
+
+def load_env_file(path: str) -> Dict[str, str]:
+    """Parse a file containing environment variables (.env format or JSON)."""
+    p = Path(path).expanduser()
+    if not p.is_file():
+        raise FileNotFoundError(f"Environment payload file not found: {path}")
+    raw = p.read_text(encoding="utf-8").strip()
+    if not raw:
+        return {}
+    if raw.startswith("{"):
+        try:
+            data = json.loads(raw)
+            if isinstance(data, dict):
+                return {str(k): str(v) for k, v in data.items()}
+        except Exception:
+            pass
+    lines: List[str] = []
+    for line in raw.splitlines():
+        line = line.strip()
+        if not line or line.startswith("#"):
+            continue
+        lines.append(line)
+    return parse_env_assignments(lines)
 
 
 def parse_ttl(ttl_str: str) -> int:
@@ -1224,6 +1261,7 @@ def env_create(
     arch: Optional[str] = None,
     recipes_dir: Optional[str] = None,
     env_vars: Optional[Dict[str, str]] = None,
+    merge_env: bool = True,
 ) -> EnvReservation:
     """
     Reserve a stateful environment (container or native workspace) on the fleet.
@@ -1248,7 +1286,10 @@ def env_create(
     existing = find_lease(fleet, env_id)
     if existing and existing.expires_at > now:
         if env_vars is not None:
-            save_env_vars(env_id, env_vars)
+            if merge_env:
+                merge_env_vars(env_id, env_vars)
+            else:
+                save_env_vars(env_id, env_vars)
         return existing
 
     # Select host
@@ -1382,7 +1423,10 @@ def env_create(
 
     update_leases(record)
     if env_vars is not None:
-        save_env_vars(env_id, env_vars)
+        if merge_env:
+            merge_env_vars(env_id, env_vars)
+        else:
+            save_env_vars(env_id, env_vars)
     return res
 
 
@@ -1391,6 +1435,7 @@ def env_exec(
     res: EnvReservation,
     command: str,
     timeout_seconds: int = 1800,
+    extra_env: Optional[Dict[str, str]] = None,
 ) -> subprocess.CompletedProcess[str]:
     """Execute a command inside an active reserved environment.
 
@@ -1406,6 +1451,9 @@ def env_exec(
         raise ValueError(f"Unknown host {res.host} for environment {res.env_id}")
 
     env_vars = load_env_vars(res.env_id)
+    if extra_env:
+        env_vars = dict(env_vars)
+        env_vars.update(extra_env)
     if res.kind == "native":
         exports = " ".join(f"{k}={shlex.quote(v)}" for k, v in sorted(env_vars.items()))
         prefix = f"export {exports} && " if exports else ""
@@ -1424,6 +1472,7 @@ def env_exec_bg(
     command: str,
     log_file: str = ".scavenger_exec.log",
     exit_file: str = ".scavenger_exec.exit",
+    extra_env: Optional[Dict[str, str]] = None,
 ) -> Dict[str, Any]:
     """Execute a command in the background inside an active reserved environment."""
     host = fleet.get(res.host)
@@ -1431,6 +1480,9 @@ def env_exec_bg(
         raise ValueError(f"Unknown host {res.host} for environment {res.env_id}")
 
     env_vars = load_env_vars(res.env_id)
+    if extra_env:
+        env_vars = dict(env_vars)
+        env_vars.update(extra_env)
     b64_cmd = base64.b64encode(command.encode("utf-8")).decode("ascii")
     # Native environments have no engine to pass -e through, so the exports ride
     # inside the wrapped script instead.
@@ -2033,6 +2085,16 @@ def cmd_exec_native(args: argparse.Namespace) -> int:
 
 def cmd_env_create(args: argparse.Namespace) -> int:
     fleet = _load_fleet(args)
+    env_vars: Optional[Dict[str, str]] = None
+    if getattr(args, "env_file", None):
+        env_vars = load_env_file(args.env_file)
+    if getattr(args, "env", None) is not None:
+        parsed = parse_env_assignments(args.env)
+        if env_vars is None:
+            env_vars = parsed
+        else:
+            env_vars.update(parsed)
+
     res = env_create(
         fleet=fleet,
         env_id=args.env_id,
@@ -2048,7 +2110,7 @@ def cmd_env_create(args: argparse.Namespace) -> int:
         ttl=args.ttl,
         arch=args.arch,
         recipes_dir=resolve_recipes_dir(args.recipes_dir, args.config),
-        env_vars=parse_env_assignments(getattr(args, "env", None)) if getattr(args, "env", None) is not None else None,
+        env_vars=env_vars,
     )
     # env-create has always printed JSON; keep that regardless of --json.
     print(json.dumps(dataclasses.asdict(res), indent=2))
@@ -2071,13 +2133,48 @@ def cmd_env_exec(args: argparse.Namespace) -> int:
     if not res:
         return _fail(args, f"No active lease for environment '{args.env_id}'")
 
-    proc = env_exec(fleet, res, args.command, timeout_seconds=args.timeout)
+    extra_env: Optional[Dict[str, str]] = None
+    if getattr(args, "env_file", None):
+        extra_env = load_env_file(args.env_file)
+    if getattr(args, "env", None) is not None:
+        parsed = parse_env_assignments(args.env)
+        if extra_env is None:
+            extra_env = parsed
+        else:
+            extra_env.update(parsed)
+
+    proc = env_exec(fleet, res, args.command, timeout_seconds=args.timeout, extra_env=extra_env)
     if args.json:
         _emit(args, {"env_id": res.env_id, "exit_code": proc.returncode, "stdout": proc.stdout, "stderr": proc.stderr})
     else:
         sys.stdout.write(proc.stdout or "")
         sys.stderr.write(proc.stderr or "")
     return proc.returncode
+
+
+def cmd_env_set(args: argparse.Namespace) -> int:
+    new_vars: Dict[str, str] = {}
+    if getattr(args, "env_file", None):
+        new_vars.update(load_env_file(args.env_file))
+    if getattr(args, "env", None):
+        new_vars.update(parse_env_assignments(args.env))
+
+    if not new_vars and not getattr(args, "clear", False):
+        return _fail(args, "No environment variables provided. Use --env KEY=VALUE or --env-file PATH.")
+
+    if getattr(args, "clear", False):
+        save_env_vars(args.env_id, new_vars if new_vars else None)
+    else:
+        merge_env_vars(args.env_id, new_vars)
+
+    current = load_env_vars(args.env_id)
+    if getattr(args, "json", False):
+        _emit(args, {"env_id": args.env_id, "keys": sorted(current.keys()), "count": len(current)})
+    else:
+        print(
+            f"Updated environment variables for '{args.env_id}' ({len(current)} keys: {', '.join(sorted(current.keys()))})"
+        )
+    return 0
 
 
 def cmd_env_info(args: argparse.Namespace) -> int:
@@ -2267,11 +2364,25 @@ def build_parser() -> argparse.ArgumentParser:
         metavar="KEY=VALUE",
         help="Environment variable passed to every env-exec in this environment; repeatable",
     )
+    p_ec.add_argument("--env-file", help="Path to .env or .json file containing environment variables")
 
     p_ee = add("env-exec", "Run command inside a reserved environment", cmd_env_exec)
     p_ee.add_argument("env_id", help="Environment identifier")
     p_ee.add_argument("command", help="Command to execute")
     p_ee.add_argument("--timeout", type=int, default=1800, help="Timeout in seconds")
+    p_ee.add_argument(
+        "--env",
+        action="append",
+        metavar="KEY=VALUE",
+        help="Extra environment variable for this execution; repeatable",
+    )
+    p_ee.add_argument("--env-file", help="Path to .env or .json file containing extra environment variables")
+
+    p_eset = add("env-set", "Set or update environment variables for an environment", cmd_env_set)
+    p_eset.add_argument("env_id", help="Environment identifier")
+    p_eset.add_argument("--env", action="append", metavar="KEY=VALUE", help="KEY=VALUE assignment; repeatable")
+    p_eset.add_argument("--env-file", help="Path to .env or .json file containing variable definitions")
+    p_eset.add_argument("--clear", action="store_true", help="Clear existing stored variables before setting new ones")
 
     p_ei = add("env-info", "Show details and remaining TTL for one environment", cmd_env_info)
     p_ei.add_argument("env_id", help="Environment identifier")

@@ -40,8 +40,10 @@ try:
         find_lease,
         home_shell_path,
         job_remote_script,
+        load_env_vars,
         load_fleet_config,
         load_leases,
+        merge_env_vars,
         new_job_dir,
         parse_env_assignments,
         probe_host,
@@ -49,6 +51,7 @@ try:
         remote_argv,
         resolve_recipes_dir,
         run_ssh,
+        save_env_vars,
         select_best_host,
         validate_env_id,
         wake_host,
@@ -71,8 +74,10 @@ except ImportError:
         find_lease,
         home_shell_path,
         job_remote_script,
+        load_env_vars,
         load_fleet_config,
         load_leases,
+        merge_env_vars,
         new_job_dir,
         parse_env_assignments,
         probe_host,
@@ -80,6 +85,7 @@ except ImportError:
         remote_argv,
         resolve_recipes_dir,
         run_ssh,
+        save_env_vars,
         select_best_host,
         validate_env_id,
         wake_host,
@@ -378,12 +384,14 @@ async def scavenger_env_exec(
     timeout: int = 1800,
     bg: bool = False,
     wake_on: str = "",
+    env_vars: Optional[Dict[str, str]] = None,
 ) -> str:
     """
     Execute a command inside a reserved stateful environment.
     If bg=True, runs asynchronously in the background.
     Optional wake_on (e.g. 'exit', 'pattern:BUILD SUCCESSFUL', 'file:app.apk') arms an
     automated wake event so DecafClaw is woken when the condition triggers.
+    Optional env_vars payload supplies execution-time environment variables.
     """
     invalid = _env_id_error(env_id)
     if invalid:
@@ -393,10 +401,19 @@ async def scavenger_env_exec(
     if not res:
         return f"Error: No active lease found for environment '{env_id}'"
 
+    clean_extra: Optional[Dict[str, str]] = None
+    if env_vars:
+        if not isinstance(env_vars, dict):
+            return "Error: env_vars must be an object mapping names to values."
+        try:
+            clean_extra = parse_env_assignments([f"{k}={v}" for k, v in env_vars.items()])
+        except ValueError as e:
+            return f"Error: {e}"
+
     if bg:
         log_file = f".scavenger_exec_{int(time.time())}.log"
         exit_file = f".scavenger_exec_{int(time.time())}.exit"
-        bg_info = env_exec_bg(fleet, res, command, log_file=log_file, exit_file=exit_file)
+        bg_info = env_exec_bg(fleet, res, command, log_file=log_file, exit_file=exit_file, extra_env=clean_extra)
 
         output = [
             f"Env: {res.env_id} | Host: {res.host} ({res.kind}) [BACKGROUND JOB]",
@@ -448,7 +465,7 @@ async def scavenger_env_exec(
 
         return "\n".join(output)
 
-    proc = env_exec(fleet, res, command, timeout_seconds=timeout)
+    proc = env_exec(fleet, res, command, timeout_seconds=timeout, extra_env=clean_extra)
     output = [
         f"Env: {res.env_id} | Host: {res.host} ({res.kind})",
         f"Exit Code: {proc.returncode}",
@@ -459,6 +476,32 @@ async def scavenger_env_exec(
         output.append("\n--- STDERR ---\n" + proc.stderr.strip())
 
     return "\n".join(output)
+
+
+def scavenger_env_set(
+    ctx: Any,
+    env_id: str,
+    env_vars: Dict[str, str],
+    clear: bool = False,
+) -> str:
+    """Set or update environment variables stored for a reserved environment."""
+    invalid = _env_id_error(env_id)
+    if invalid:
+        return invalid
+    if not isinstance(env_vars, dict):
+        return "Error: env_vars must be an object mapping names to values."
+    try:
+        clean_env = parse_env_assignments([f"{k}={v}" for k, v in env_vars.items()])
+    except ValueError as e:
+        return f"Error: {e}"
+
+    if clear:
+        save_env_vars(env_id, clean_env if clean_env else None)
+    else:
+        merge_env_vars(env_id, clean_env)
+
+    current = load_env_vars(env_id)
+    return f"Updated environment variables for '{env_id}' ({len(current)} keys: {', '.join(sorted(current.keys()))})"
 
 
 async def scavenger_env_watch(
@@ -715,6 +758,7 @@ TOOLS = {
     "scavenger_exec_native": scavenger_exec_native,
     "scavenger_env_create": scavenger_env_create,
     "scavenger_env_exec": scavenger_env_exec,
+    "scavenger_env_set": scavenger_env_set,
     "scavenger_env_watch": scavenger_env_watch,
     "scavenger_env_info": scavenger_env_info,
     "scavenger_env_terminal": scavenger_env_terminal,
@@ -925,8 +969,39 @@ TOOL_DEFINITIONS = [
                         "type": "string",
                         "description": "Optional automated wake condition when bg=true: 'exit' (when process exits), 'pattern:<regex>' (when log matches), or 'file:<rel_path>' (when file is created).",
                     },
+                    "env_vars": {
+                        "type": "object",
+                        "description": "Optional execution-time environment variables for this run.",
+                        "additionalProperties": {"type": "string"},
+                    },
                 },
                 "required": ["env_id", "command"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "scavenger_env_set",
+            "description": "Set or merge environment variables stored for a reserved environment.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "env_id": {
+                        "type": "string",
+                        "description": "The reserved environment identifier.",
+                    },
+                    "env_vars": {
+                        "type": "object",
+                        "description": "Dictionary of environment variables to set or merge.",
+                        "additionalProperties": {"type": "string"},
+                    },
+                    "clear": {
+                        "type": "boolean",
+                        "description": "If true, clears existing stored variables before setting new ones. Default false merges.",
+                    },
+                },
+                "required": ["env_id", "env_vars"],
             },
         },
     },
