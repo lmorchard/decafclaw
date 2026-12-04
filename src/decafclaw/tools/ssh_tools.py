@@ -18,8 +18,6 @@ import time
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from decafclaw.skills.background import tools as background_tools
-
 from ..media import EndTurnConfirm, ToolResult
 from ..ssh_rules import decide as ssh_rule_decision
 from ..ssh_rules import format_rule, load_rules, rules_path, validate_rule
@@ -30,6 +28,11 @@ if TYPE_CHECKING:
 log = logging.getLogger(__name__)
 
 _SSH_OPTIONS = ("-o", "BatchMode=yes", "-o", "ConnectTimeout=5")
+
+# Mirrors the wire values of background.tools.JobStatus. That module imports
+# shell_tools, so importing it at module load closes a cycle through the tool
+# registry; keep this string in sync instead (tests assert the match, #2171).
+_BACKGROUND_STATUS_VALUES = "running/completed/error/expired/stopped"
 
 
 def _ssh_config_hosts(path: Path | None = None) -> set[str]:
@@ -339,6 +342,10 @@ async def tool_ssh_background_start(
     allow_unlisted_host: bool = False,
 ) -> ToolResult:
     """Start a long-running remote command through the conversation job manager."""
+    # Imported lazily: background.tools imports shell_tools, so a module-level
+    # import cycles back through the tool registry (#2171).
+    from decafclaw.skills.background import tools as background_tools
+
     host = str(host or "").strip()
     command = str(command or "").strip()
     cwd = str(cwd or "").strip()
@@ -398,7 +405,7 @@ async def tool_ssh_background_start(
         ),
         data={
             "job_id": job.job_id,
-            "status": background_tools.JobStatus.RUNNING,
+            "status": "running",
             "kind": "ssh",
             "host": host,
             "command": command,
@@ -418,6 +425,8 @@ async def tool_ssh_background_status(
     tail_lines: int | None = None,
 ) -> ToolResult:
     """Check an SSH background job; shares the conversation job manager."""
+    from decafclaw.skills.background import tools as background_tools
+
     log.info(f"[tool:ssh_background_status] job_id={job_id} wait={wait}")
     return await background_tools.tool_shell_background_status(
         ctx,
@@ -431,12 +440,16 @@ async def tool_ssh_background_status(
 
 async def tool_ssh_background_stop(ctx: "Context", job_id: str) -> ToolResult:
     """Terminate an SSH background job; shares the conversation job manager."""
+    from decafclaw.skills.background import tools as background_tools
+
     log.info(f"[tool:ssh_background_stop] job_id={job_id}")
     return await background_tools.tool_shell_background_stop(ctx, job_id)
 
 
 async def tool_ssh_background_list(ctx: "Context") -> ToolResult:
     """List only SSH background jobs for the current conversation."""
+    from decafclaw.skills.background import tools as background_tools
+
     log.info("[tool:ssh_background_list]")
     manager = background_tools.get_job_manager(ctx)
     await manager.cleanup_expired()
@@ -593,7 +606,7 @@ SSH_TOOL_DEFINITIONS = [
             "name": "ssh_background_status",
             "description": (
                 "Check the status and output of a job started with ssh_background_start. "
-                f"Returns {'/'.join(s.value for s in background_tools.JobStatus)} status, exit code, "
+                f"Returns {_BACKGROUND_STATUS_VALUES} status, exit code, "
                 "and recent stdout/stderr. While the job runs, the default is its last 20 "
                 "lines (tail_lines overrides); a finished job returns its full buffered "
                 "output. Use wait to block until it finishes, and cursor='auto' for only "

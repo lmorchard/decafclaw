@@ -355,3 +355,11 @@ def test_ssh_tools_opt_out_of_default_watchdog(ctx):
 
     assert _resolve_tool_timeout(ctx, "ssh_exec") is None
     assert _resolve_tool_timeout(ctx, "ssh_background_status") is None
+
+
+def test_background_status_schema_lists_job_status_values():
+    from decafclaw.skills.background.tools import JobStatus
+
+    definition = next(d for d in ssh_tools.SSH_TOOL_DEFINITIONS if d["function"]["name"] == "ssh_background_status")
+    expected = "/".join(status.value for status in JobStatus)
+    assert f"Returns {expected} status" in definition["function"]["description"]
