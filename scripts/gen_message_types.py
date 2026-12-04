@@ -58,6 +58,7 @@ def sorted_messages(data: dict) -> list[tuple[str, dict]]:
 _SCALAR_TYPES = {
     "string": ("str", "string"),
     "number": ("int", "number"),
+    "float": ("float", "number"),
     "boolean": ("bool", "boolean"),
     "object": ("dict[str, object]", "Record<string, unknown>"),
     "null": ("None", "null"),
@@ -97,7 +98,7 @@ def parse_field_type(s: str) -> tuple[str, str, bool]:
     suffix (TS) when ``required`` is False.
 
     Grammar:
-      * scalar: "string" | "number" | "boolean" | "object" | "null"
+      * scalar: "string" | "number" | "float" | "boolean" | "object" | "null"
       * array:  "array of <scalar>"
       * union:  "<scalar> | <scalar>" (two members; e.g. "string | null")
       * optional: any of the above with a trailing "?"
@@ -302,7 +303,7 @@ def render_doc(data: dict) -> str:
         "every `ws_send` call site against the Python TypedDicts; tsc validates "
         "every TUI consumer against the TS interfaces. Drift between this manifest "
         "and either typed surface fails `make check-message-types`. "
-        "Type-string grammar: `string`, `number`, `boolean`, `object`, "
+        "Type-string grammar: `string`, `number`, `float`, `boolean`, `object`, "
         "`array of string`, `array of object`, `X | Y` unions; trailing `?` "
         "marks optional fields."
     )

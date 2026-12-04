@@ -1579,6 +1579,34 @@ def _make_notification_forwarder(ws_send: WSSendCallable):
     return _forward
 
 
+def _make_aside_forwarder(ws_send: WSSendCallable):
+    """Forward aside events (#2150) from the global bus to one socket.
+
+    Asides are out-of-band: they are never tied to a conversation, so the
+    forwarder has no conversation filter — every open tab receives the push
+    and its margin tray updates in place.
+    """
+
+    async def _forward(event: dict):
+        t = event.get("type")
+        if t == "aside_created":
+            await ws_send({"type": WSMessageType.ASIDE_CREATED, "aside": event.get("aside") or {}})
+        elif t == "aside_resolved":
+            await ws_send(
+                {
+                    "type": WSMessageType.ASIDE_RESOLVED,
+                    "id": event.get("id") or "",
+                    "status": event.get("status") or "",
+                }
+            )
+        elif t == "aside_snoozed":
+            await ws_send(
+                {"type": WSMessageType.ASIDE_SNOOZED, "snooze_until": float(event.get("snooze_until") or 0.0)}
+            )
+
+    return _forward
+
+
 def _make_vault_change_forwarder(ws_send: WSSendCallable):
     """Forward `vault_changed` events from the global bus to a single socket.
 
@@ -1775,6 +1803,7 @@ async def websocket_chat(websocket: WebSocket, config, event_bus, app_ctx, manag
     # unsubscribes — otherwise a raise during setup could leak the
     # subscriber. See docs/notifications.md for the push architecture.
     notif_sub_id = event_bus.subscribe(_make_notification_forwarder(ws_send))
+    aside_sub_id = event_bus.subscribe(_make_aside_forwarder(ws_send))
     vault_sub_id = event_bus.subscribe(_make_vault_change_forwarder(ws_send))
     models_sub_id = event_bus.subscribe(_make_models_available_forwarder(ws_send, config))
     status_sub_id = event_bus.subscribe(_make_conversation_status_forwarder(ws_send, config, index, username))
@@ -1804,6 +1833,7 @@ async def websocket_chat(websocket: WebSocket, config, event_bus, app_ctx, manag
         log.error(f"WebSocket error for {username}: {e}", exc_info=True)
     finally:
         event_bus.unsubscribe(notif_sub_id)
+        event_bus.unsubscribe(aside_sub_id)
         event_bus.unsubscribe(vault_sub_id)
         event_bus.unsubscribe(models_sub_id)
         event_bus.unsubscribe(status_sub_id)

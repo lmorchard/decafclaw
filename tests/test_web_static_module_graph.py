@@ -102,3 +102,60 @@ def test_guard_covers_the_entry_module():
     passes while covering nothing that matters.
     """
     assert STATIC_DIR / "app.js" in _served_modules()
+
+
+_SCRIPT_MODULE_RE = re.compile(r"""<script\s+[^>]*type=["']module["'][^>]*src=["']([^"']+)["']""")
+_CUSTOM_ELEMENT_TAG_RE = re.compile(r"""<([a-z0-9]+-[a-z0-9-]+)""")
+_CUSTOM_ELEMENT_DEFINE_RE = re.compile(r"""customElements\.define\(\s*['"]([a-z0-9]+-[a-z0-9-]+)['"]""")
+
+
+def _reachable_modules(entry_points: list[pathlib.Path]) -> set[pathlib.Path]:
+    visited: set[pathlib.Path] = set()
+    queue = list(entry_points)
+    while queue:
+        mod = queue.pop(0)
+        if mod in visited or not mod.is_file():
+            continue
+        visited.add(mod)
+        for _, spec in _specifiers(mod):
+            target = _resolve(mod, spec)
+            if target and target.is_file() and target.is_relative_to(STATIC_DIR) and target not in visited:
+                queue.append(target)
+    return visited
+
+
+def test_index_html_custom_elements_are_reachable():
+    """Every custom element used in `index.html` must be defined by a reachable module.
+
+    If a custom element like `<aside-tray>` is in `index.html` but its registering
+    script is never loaded or imported by `app.js` or `index.html`, the element
+    silently never upgrades in the browser (#2150).
+    """
+    index_file = STATIC_DIR / "index.html"
+    index_text = index_file.read_text(encoding="utf-8")
+
+    custom_tags = set(_CUSTOM_ELEMENT_TAG_RE.findall(index_text))
+    assert custom_tags, "No custom elements found in index.html"
+    assert "aside-tray" in custom_tags, "<aside-tray> missing from index.html"
+
+    entry_modules: list[pathlib.Path] = []
+    for match in _SCRIPT_MODULE_RE.finditer(index_text):
+        src = match.group(1)
+        resolved = _resolve(index_file, src)
+        if resolved and resolved.is_file():
+            entry_modules.append(resolved)
+
+    assert any(m.name == "app.js" for m in entry_modules), "app.js not in index.html script tags"
+
+    reachable = _reachable_modules(entry_modules)
+
+    defined_elements: set[str] = set()
+    for mod in reachable:
+        for match in _CUSTOM_ELEMENT_DEFINE_RE.finditer(mod.read_text(encoding="utf-8")):
+            defined_elements.add(match.group(1))
+
+    missing = custom_tags - defined_elements
+    assert not missing, (
+        f"Custom elements declared in index.html are not defined by any reachable module: {sorted(missing)}. "
+        "Ensure their registering component is imported by app.js or loaded in index.html."
+    )

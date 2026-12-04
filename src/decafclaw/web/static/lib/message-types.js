@@ -2,6 +2,9 @@
 // Source: src/decafclaw/web/message_types.json
 
 export const MESSAGE_TYPES = Object.freeze({
+  ASIDE_CREATED: 'aside_created',
+  ASIDE_RESOLVED: 'aside_resolved',
+  ASIDE_SNOOZED: 'aside_snoozed',
   BACKGROUND_EVENT: 'background_event',
   CALENDAR_CHANGED: 'calendar_changed',
   CANVAS_UPDATE: 'canvas_update',

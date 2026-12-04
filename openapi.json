@@ -4265,6 +4265,240 @@
         }
       }
     },
+    "/api/asides": {
+      "get": {
+        "summary": "List Asides",
+        "description": "Return aside records newest first, plus whether emission is snoozed.",
+        "operationId": "list_asides_api_asides_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AsideListResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/asides/snooze": {
+      "post": {
+        "summary": "Aside Snooze",
+        "description": "Snooze aside emission for ``seconds`` (shared state with the observer).",
+        "operationId": "aside_snooze_api_asides_snooze_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AsideSnoozeRequest",
+                "properties": {
+                  "seconds": {
+                    "type": "number",
+                    "title": "Seconds"
+                  }
+                },
+                "type": "object",
+                "required": [
+                  "seconds"
+                ],
+                "title": "AsideSnoozeRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AsideSnoozeResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/asides/{id}/dismiss": {
+      "post": {
+        "summary": "Aside Dismiss",
+        "description": "Dismiss an aside: it quietly evaporates.",
+        "operationId": "aside_dismiss_api_asides__id__dismiss_post",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AsideResolveResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/asides/{id}/answer": {
+      "post": {
+        "summary": "Aside Answer",
+        "description": "Micro-commit: record a 1-line answer, journal it, and close the aside.",
+        "operationId": "aside_answer_api_asides__id__answer_post",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AsideAnswerRequest",
+                "properties": {
+                  "answer": {
+                    "title": "Answer",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "answer"
+                ],
+                "title": "AsideAnswerRequest",
+                "type": "object"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AsideResolveResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/asides/{id}/fork": {
+      "post": {
+        "summary": "Aside Fork",
+        "description": "Fork the aside topic into a fresh dedicated session.\n\nCreates the conversation through the shared :class:`ConversationIndex`\nand queues the aside topic/prompt as its first user turn when a\nConversationManager is available. The primary conversation is untouched;\nthe response carries ``target_conv_id`` so the UI can offer navigation.",
+        "operationId": "aside_fork_api_asides__id__fork_post",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AsideForkRequest",
+                "properties": {
+                  "title": {
+                    "default": "",
+                    "title": "Title",
+                    "type": "string"
+                  },
+                  "prompt": {
+                    "default": "",
+                    "title": "Prompt",
+                    "type": "string"
+                  }
+                },
+                "title": "AsideForkRequest",
+                "type": "object"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AsideForkResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/": {
       "get": {
         "summary": "Serve Index",
@@ -4284,6 +4518,226 @@
   },
   "components": {
     "schemas": {
+      "AsideAnswerRequest": {
+        "properties": {
+          "answer": {
+            "type": "string",
+            "title": "Answer"
+          }
+        },
+        "type": "object",
+        "required": [
+          "answer"
+        ],
+        "title": "AsideAnswerRequest"
+      },
+      "AsideForkRequest": {
+        "properties": {
+          "title": {
+            "type": "string",
+            "title": "Title",
+            "default": ""
+          },
+          "prompt": {
+            "type": "string",
+            "title": "Prompt",
+            "default": ""
+          }
+        },
+        "type": "object",
+        "title": "AsideForkRequest"
+      },
+      "AsideForkResponse": {
+        "properties": {
+          "ok": {
+            "type": "boolean",
+            "title": "Ok"
+          },
+          "aside": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/AsideResponse"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "target_conv_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Target Conv Id"
+          },
+          "error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Error"
+          }
+        },
+        "type": "object",
+        "required": [
+          "ok"
+        ],
+        "title": "AsideForkResponse"
+      },
+      "AsideListResponse": {
+        "properties": {
+          "asides": {
+            "items": {
+              "$ref": "#/components/schemas/AsideResponse"
+            },
+            "type": "array",
+            "title": "Asides"
+          },
+          "snoozed": {
+            "type": "boolean",
+            "title": "Snoozed"
+          }
+        },
+        "type": "object",
+        "required": [
+          "asides",
+          "snoozed"
+        ],
+        "title": "AsideListResponse"
+      },
+      "AsideResolveResponse": {
+        "properties": {
+          "ok": {
+            "type": "boolean",
+            "title": "Ok"
+          },
+          "aside": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/AsideResponse"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "type": "object",
+        "required": [
+          "ok"
+        ],
+        "title": "AsideResolveResponse"
+      },
+      "AsideResponse": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "title": "Id"
+          },
+          "topic": {
+            "type": "string",
+            "title": "Topic"
+          },
+          "prompt": {
+            "type": "string",
+            "title": "Prompt"
+          },
+          "origin_conv_id": {
+            "type": "string",
+            "title": "Origin Conv Id"
+          },
+          "created_at": {
+            "type": "string",
+            "title": "Created At"
+          },
+          "status": {
+            "type": "string",
+            "title": "Status"
+          },
+          "resolved_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Resolved At"
+          },
+          "answer": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Answer"
+          },
+          "fork_conv_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Fork Conv Id"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "topic",
+          "prompt",
+          "origin_conv_id",
+          "created_at",
+          "status"
+        ],
+        "title": "AsideResponse"
+      },
+      "AsideSnoozeRequest": {
+        "properties": {
+          "seconds": {
+            "type": "number",
+            "title": "Seconds"
+          }
+        },
+        "type": "object",
+        "required": [
+          "seconds"
+        ],
+        "title": "AsideSnoozeRequest"
+      },
+      "AsideSnoozeResponse": {
+        "properties": {
+          "ok": {
+            "type": "boolean",
+            "title": "Ok"
+          },
+          "snooze_until": {
+            "type": "number",
+            "title": "Snooze Until"
+          }
+        },
+        "type": "object",
+        "required": [
+          "ok",
+          "snooze_until"
+        ],
+        "title": "AsideSnoozeResponse"
+      },
       "AttachmentResponse": {
         "properties": {
           "filename": {

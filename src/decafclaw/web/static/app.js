@@ -47,6 +47,7 @@ import './components/calendar-page.js';
 import './components/copy-conversation-menu.js';
 import './components/chat-controls.js';
 import './components/side-question-drawer.js';
+import './components/aside-tray.js';
 import './components/visor-terminal.js';
 
 // -- Services -----------------------------------------------------------------
@@ -580,6 +581,17 @@ ws.addEventListener('message', (e) => {
   }
   if (msg?.type === MESSAGE_TYPES.CALENDAR_CHANGED) {
     window.dispatchEvent(new CustomEvent('calendar-changed', { detail: msg }));
+  }
+  // Aside push events (#2150) — the margin tray listens at the window level,
+  // mirroring the notification bell, so it never needs the raw ws instance.
+  if (msg?.type === MESSAGE_TYPES.ASIDE_CREATED) {
+    window.dispatchEvent(new CustomEvent('aside-created', { detail: msg }));
+  }
+  if (msg?.type === MESSAGE_TYPES.ASIDE_RESOLVED) {
+    window.dispatchEvent(new CustomEvent('aside-resolved', { detail: msg }));
+  }
+  if (msg?.type === MESSAGE_TYPES.ASIDE_SNOOZED) {
+    window.dispatchEvent(new CustomEvent('aside-snoozed', { detail: msg }));
   }
   if (msg?.type === MESSAGE_TYPES.CANVAS_UPDATE) {
     applyEvent(msg);

@@ -285,6 +285,19 @@ describe("dispatcher", () => {
     expect(s1.model).toBe("claude-opus-4-7");
   });
 
+  it("aside events are no-ops in the TUI (#2150 — asides resolve in the web UI)", () => {
+    const s0 = { ...initialState, conv_id: CONV };
+    const s1 = dispatch(s0, {
+      type: "aside_created",
+      aside: { id: "a1", topic: "stochastic foraging" },
+    });
+    const s2 = dispatch(s1, { type: "aside_resolved", id: "a1", status: "dismissed" });
+    const s3 = dispatch(s2, { type: "aside_snoozed", snooze_until: 1893456000 });
+    expect(s1).toBe(s0); // referential equality — no copy
+    expect(s2).toBe(s0);
+    expect(s3).toBe(s0);
+  });
+
   it("unknown type returns state unchanged (forward-compat)", () => {
     const s0 = { ...initialState, conv_id: CONV };
     const unknown = { type: "future_message", conv_id: CONV } as unknown as ServerMessage;

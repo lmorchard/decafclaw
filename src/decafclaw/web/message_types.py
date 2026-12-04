@@ -13,6 +13,9 @@ from typing import Literal, NotRequired, TypedDict
 class WSMessageType(StrEnum):
     """WebSocket wire message types."""
 
+    ASIDE_CREATED = "aside_created"
+    ASIDE_RESOLVED = "aside_resolved"
+    ASIDE_SNOOZED = "aside_snoozed"
     BACKGROUND_EVENT = "background_event"
     CALENDAR_CHANGED = "calendar_changed"
     CANVAS_UPDATE = "canvas_update"
@@ -62,6 +65,9 @@ KNOWN_MESSAGE_TYPES: frozenset[WSMessageType] = frozenset(WSMessageType)
 
 S2C_MESSAGE_TYPES: frozenset[WSMessageType] = frozenset(
     {
+        WSMessageType.ASIDE_CREATED,
+        WSMessageType.ASIDE_RESOLVED,
+        WSMessageType.ASIDE_SNOOZED,
         WSMessageType.BACKGROUND_EVENT,
         WSMessageType.CALENDAR_CHANGED,
         WSMessageType.CANVAS_UPDATE,
@@ -117,6 +123,22 @@ BIDIRECTIONAL_MESSAGE_TYPES: frozenset[WSMessageType] = frozenset()
 
 
 # -- TypedDicts (one per wire message) --
+
+
+class SrvAsideCreated(TypedDict):
+    type: Literal[WSMessageType.ASIDE_CREATED]
+    aside: dict[str, object]
+
+
+class SrvAsideResolved(TypedDict):
+    type: Literal[WSMessageType.ASIDE_RESOLVED]
+    id: str
+    status: str
+
+
+class SrvAsideSnoozed(TypedDict):
+    type: Literal[WSMessageType.ASIDE_SNOOZED]
+    snooze_until: float
 
 
 class SrvBackgroundEvent(TypedDict):
@@ -462,7 +484,10 @@ class CliWidgetResponse(TypedDict):
 # -- Discriminated unions --
 
 ServerMessage = (
-    SrvBackgroundEvent
+    SrvAsideCreated
+    | SrvAsideResolved
+    | SrvAsideSnoozed
+    | SrvBackgroundEvent
     | SrvCalendarChanged
     | SrvCanvasUpdate
     | SrvChunk

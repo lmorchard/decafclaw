@@ -5,9 +5,34 @@
 
 WebSocket message types exchanged between the decafclaw server (`src/decafclaw/web/websocket.py`) and the in-browser client. This page is generated from `src/decafclaw/web/message_types.json` — edit the manifest and run `make gen-message-types` to regenerate.
 
-> **Field types are enforced.** The codegen at `scripts/gen_message_types.py` parses these field-type strings and emits matching TypedDicts (Python) and TypeScript interfaces (`tui/src/types.generated.ts`). Pyright validates every `ws_send` call site against the Python TypedDicts; tsc validates every TUI consumer against the TS interfaces. Drift between this manifest and either typed surface fails `make check-message-types`. Type-string grammar: `string`, `number`, `boolean`, `object`, `array of string`, `array of object`, `X | Y` unions; trailing `?` marks optional fields.
+> **Field types are enforced.** The codegen at `scripts/gen_message_types.py` parses these field-type strings and emits matching TypedDicts (Python) and TypeScript interfaces (`tui/src/types.generated.ts`). Pyright validates every `ws_send` call site against the Python TypedDicts; tsc validates every TUI consumer against the TS interfaces. Drift between this manifest and either typed surface fails `make check-message-types`. Type-string grammar: `string`, `number`, `float`, `boolean`, `object`, `array of string`, `array of object`, `X | Y` unions; trailing `?` marks optional fields.
 
 ## Server → Client
+
+### `aside_created`
+
+A new out-of-band aside was raised by the agent after a settled turn (#2150); the margin tray should show it. Asides never enter the conversation history.
+
+**Fields:**
+
+- `aside` — object
+
+### `aside_resolved`
+
+An aside was dismissed, answered, or forked into a dedicated session (#2150); clients should drop or update it in the margin tray.
+
+**Fields:**
+
+- `id` — string
+- `status` — string
+
+### `aside_snoozed`
+
+Aside emission was manually snoozed (#2150); clients should reflect the quiet period.
+
+**Fields:**
+
+- `snooze_until` — float
 
 ### `background_event`
 

@@ -1,0 +1,303 @@
+"""Tests for the asides REST endpoints (#2150)."""
+
+import pytest
+from httpx import ASGITransport, AsyncClient
+
+from decafclaw import asides
+from decafclaw.events import EventBus
+from decafclaw.http_server import create_app
+from decafclaw.web.auth import create_token
+
+
+@pytest.fixture
+def http_config(config):
+    config.http.enabled = True
+    config.http.secret = "test-secret"
+    config.http.host = "127.0.0.1"
+    config.http.port = 18881
+    config.http.base_url = ""
+    config.agent_path.mkdir(parents=True, exist_ok=True)
+    return config
+
+
+@pytest.fixture
+def bus():
+    return EventBus()
+
+
+@pytest.fixture
+def app(http_config, bus):
+    return create_app(http_config, bus)
+
+
+@pytest.fixture
+async def authed_client(app, http_config):
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as c:
+        token = create_token(http_config, "testuser")
+        login = await c.post("/api/auth/login", json={"token": token})
+        c.cookies.update(login.cookies)
+        yield c
+
+
+@pytest.fixture
+async def anon_client(app):
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as c:
+        yield c
+
+
+def _seed_aside(config, **kwargs):
+    params = {"origin_conv_id": "origin-conv", "topic": "stochastic foraging", "prompt": "File a page?"}
+    params.update(kwargs)
+    aside = asides.new_aside(**params)
+    asides.append_aside(config, aside)
+    return aside
+
+
+# -- Auth guards ---------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_list_requires_auth(anon_client):
+    resp = await anon_client.get("/api/asides")
+    assert resp.status_code == 401
+
+
+@pytest.mark.asyncio
+async def test_actions_require_auth(anon_client):
+    resp = await anon_client.post("/api/asides/x/dismiss")
+    assert resp.status_code == 401
+
+
+# -- List ----------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_list_returns_pending_asides_newest_first(authed_client, http_config):
+    a1 = _seed_aside(http_config, topic="first")
+    a2 = _seed_aside(http_config, topic="second")
+    a3 = _seed_aside(http_config, topic="third")
+    # Mark a2 dismissed; only pending asides should be returned by default.
+    asides.resolve_aside(http_config, a2["id"], "dismissed")
+
+    resp = await authed_client.get("/api/asides")
+    assert resp.status_code == 200
+    data = resp.json()
+    assert len(data["asides"]) == 2
+    # Newest first: a3 was created after a1.
+    assert data["asides"][0]["id"] == a3["id"]
+    assert data["asides"][1]["id"] == a1["id"]
+    # Resolved aside a2 is excluded from pending listing.
+    assert not any(a["id"] == a2["id"] for a in data["asides"])
+
+    aside = data["asides"][0]
+    # The structured contract: id, topic, prompt, origin_conv_id, created_at.
+    for field in ("id", "topic", "prompt", "origin_conv_id", "created_at", "status"):
+        assert field in aside
+    assert aside["status"] == "pending"
+    assert data["snoozed"] is False
+
+    # ?status=all includes all asides in reverse chronological order
+    all_resp = await authed_client.get("/api/asides?status=all")
+    assert all_resp.status_code == 200
+    all_ids = [a["id"] for a in all_resp.json()["asides"]]
+    assert all_ids == [a3["id"], a2["id"], a1["id"]]
+
+
+@pytest.mark.asyncio
+async def test_list_reports_snooze_state(authed_client, http_config):
+    asides.write_snooze(http_config, 3600)
+    resp = await authed_client.get("/api/asides")
+    assert resp.json()["snoozed"] is True
+
+
+# -- Dismiss -------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_dismiss_closes_aside(authed_client, http_config, bus):
+    aside = _seed_aside(http_config)
+    published = []
+
+    async def _record(event):
+        published.append(event)
+
+    bus.subscribe(_record)
+
+    resp = await authed_client.post(f"/api/asides/{aside['id']}/dismiss")
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["ok"] is True
+    assert data["aside"]["status"] == "dismissed"
+    assert data["aside"]["resolved_at"]
+    assert any(e.get("type") == "aside_resolved" and e.get("status") == "dismissed" for e in published)
+
+    records = asides.read_asides(http_config)
+    assert records[0]["status"] == "dismissed"
+
+
+@pytest.mark.asyncio
+async def test_dismiss_unknown_aside_is_404(authed_client):
+    resp = await authed_client.post("/api/asides/nope/dismiss")
+    assert resp.status_code == 404
+
+
+@pytest.mark.asyncio
+async def test_dismiss_already_dismissed_is_idempotent(authed_client, http_config):
+    aside = _seed_aside(http_config)
+    resp1 = await authed_client.post(f"/api/asides/{aside['id']}/dismiss")
+    assert resp1.status_code == 200
+
+    resp2 = await authed_client.post(f"/api/asides/{aside['id']}/dismiss")
+    assert resp2.status_code == 200
+    assert resp2.json()["ok"] is True
+    assert resp2.json()["aside"]["status"] == "dismissed"
+
+
+# -- Answer (micro-commit) -------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_answer_records_and_journals(authed_client, http_config, bus):
+    aside = _seed_aside(http_config)
+    published = []
+
+    async def _record(event):
+        published.append(event)
+
+    bus.subscribe(_record)
+
+    resp = await authed_client.post(f"/api/asides/{aside['id']}/answer", json={"answer": "Yes, file a stub."})
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["ok"] is True
+    assert data["aside"]["status"] == "answered"
+    assert data["aside"]["answer"] == "Yes, file a stub."
+    assert any(e.get("type") == "aside_resolved" and e.get("status") == "answered" for e in published)
+
+    journal_files = list(http_config.vault_agent_journal_dir.rglob("*.md"))
+    assert len(journal_files) == 1
+    assert "Yes, file a stub." in journal_files[0].read_text(encoding="utf-8")
+
+
+@pytest.mark.asyncio
+async def test_answer_rejects_empty(authed_client, http_config):
+    aside = _seed_aside(http_config)
+    resp = await authed_client.post(f"/api/asides/{aside['id']}/answer", json={"answer": "   "})
+    assert resp.status_code == 400
+    assert asides.read_asides(http_config)[0]["status"] == "pending"
+
+
+@pytest.mark.asyncio
+async def test_answer_unknown_aside_is_404(authed_client):
+    resp = await authed_client.post("/api/asides/nope/answer", json={"answer": "x"})
+    assert resp.status_code == 404
+
+
+@pytest.mark.asyncio
+async def test_answer_already_resolved_aside_is_conflict(authed_client, http_config):
+    aside = _seed_aside(http_config)
+    resp = await authed_client.post(f"/api/asides/{aside['id']}/dismiss")
+    assert resp.status_code == 200
+
+    resp = await authed_client.post(f"/api/asides/{aside['id']}/answer", json={"answer": "too late"})
+    assert resp.status_code == 409
+    assert "already" in resp.json()["error"].lower()
+    # No vault entry should have been written
+    journal_files = list(http_config.vault_agent_journal_dir.rglob("*.md"))
+    assert not journal_files
+
+
+@pytest.mark.asyncio
+async def test_fork_already_resolved_aside_is_conflict(authed_client, http_config):
+    aside = _seed_aside(http_config)
+    resp = await authed_client.post(f"/api/asides/{aside['id']}/dismiss")
+    assert resp.status_code == 200
+
+    resp = await authed_client.post(f"/api/asides/{aside['id']}/fork", json={})
+    assert resp.status_code == 409
+    assert "already" in resp.json()["error"].lower()
+
+
+# -- Fork ----------------------------------------------------------------------
+
+
+class _FakeManager:
+    def __init__(self):
+        self.turns = []
+
+    async def enqueue_turn(self, conv_id, **kwargs):
+        self.turns.append((conv_id, kwargs))
+
+        class _Future:
+            queued = False
+
+        return _Future()
+
+
+@pytest.mark.asyncio
+async def test_fork_creates_session_and_queues_kickoff(http_config, bus):
+    manager = _FakeManager()
+    app = create_app(http_config, bus, manager=manager)
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as c:
+        token = create_token(http_config, "testuser")
+        login = await c.post("/api/auth/login", json={"token": token})
+        c.cookies.update(login.cookies)
+
+        aside = _seed_aside(http_config)
+        resp = await c.post(f"/api/asides/{aside['id']}/fork", json={})
+        assert resp.status_code == 200
+        data = resp.json()
+        assert data["ok"] is True
+        assert data["error"] is None
+        target = data["target_conv_id"]
+        assert target
+        assert data["aside"]["status"] == "forked"
+        assert data["aside"]["fork_conv_id"] == target
+
+    assert len(manager.turns) == 1
+    conv_id, kwargs = manager.turns[0]
+    assert conv_id == target
+    assert kwargs["prompt"] == "File a page?"
+    assert kwargs["metadata"]["aside_fork"] is True
+
+
+@pytest.mark.asyncio
+async def test_fork_without_manager_reports_error_but_creates_session(authed_client, http_config):
+    aside = _seed_aside(http_config)
+    resp = await authed_client.post(f"/api/asides/{aside['id']}/fork", json={})
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["ok"] is True
+    assert data["target_conv_id"]
+    assert data["error"]
+    assert data["aside"]["status"] == "forked"
+
+
+@pytest.mark.asyncio
+async def test_fork_unknown_aside_is_404(authed_client):
+    resp = await authed_client.post("/api/asides/nope/fork", json={})
+    assert resp.status_code == 404
+
+
+# -- Snooze ---------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_snooze_persists_and_publishes(authed_client, http_config, bus):
+    published = []
+
+    async def _record(event):
+        published.append(event)
+
+    bus.subscribe(_record)
+
+    resp = await authed_client.post("/api/asides/snooze", json={"seconds": 900})
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["ok"] is True
+    assert data["snooze_until"] > 0
+    assert any(e.get("type") == "aside_snoozed" for e in published)
+    assert asides.read_snooze(http_config) == pytest.approx(data["snooze_until"])

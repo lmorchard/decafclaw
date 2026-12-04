@@ -65,6 +65,7 @@ These docs are as much for me as they are for agents working on this project. Th
 - [Eval Loop](eval-loop.md) — Test prompts and tools with real LLM calls
 - [Suggested-Prompt Survey](suggested-prompt-survey.md) — Archive-replay harness for next-message prediction: offered-option ceiling, vault-direction calibration, baseline scoring
 - [Notifications](notifications.md) — Inbox for agent-initiated events: heartbeat, schedule, background-job, compaction, reflection
+- [Asides](asides.md) — Out-of-band "Reverse BTW" agent observations: ON_TURN_SETTLE observer, rate-gated margin tray with dismiss/answer/fork resolution
 - [Newsletter](newsletter.md) — Periodic narrative recap of autonomous agent activity
 - [Email](email.md) — Outbound email via SMTP: agent tool (`send_email`) + notification channel, shared SMTP core
 - [Background Job Agent Wake](background-wake.md) — Agent wake turns when background processes exit: archive record, tool-result framing, sentinel, rate limiting
