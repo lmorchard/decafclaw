@@ -114,6 +114,24 @@ chat-message .chat-event.turn-aborted {
   border-left-color: var(--pico-del-color, #e67e22);
 }
 
+/* Persistent inline error for a failed agent turn (#2188) */
+chat-message .chat-event.turn-error {
+  border-left-color: var(--pico-del-color, #c0392b);
+}
+
+chat-message .chat-event.turn-error .error-body {
+  width: 100%;
+  margin: 0.25rem 0 0;
+  font-size: 0.75rem;
+  max-height: 6rem;
+  overflow-y: auto;
+  white-space: pre-wrap;
+  word-break: break-word;
+  padding: 0.4rem;
+  border-radius: 3px;
+  background: var(--pico-code-background-color, rgba(0,0,0,0.08));
+}
+
 chat-message .chat-event.wake-status {
   display: block;
 }

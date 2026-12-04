@@ -89,6 +89,8 @@ When an agent turn aborts via an unexpected exception (issue #517, follow-up to 
 
 The marker text deliberately does not echo the raw exception — that could leak internal state into the LLM-visible history. The write-once latch (`ConversationState.turn_aborted_marker_written`) is independent of `cancel_marker_written`: `CancelledError` is a `BaseException` (not `Exception`) so the two `except` branches never fire on the same turn in practice. Like `cancel_marker`, the composer remaps `turn_aborted` to `user` via `ROLE_REMAP` so the marker reaches the LLM at the right position across all providers.
 
+Alongside the marker, the same branch appends a `turn_error` row (`_write_turn_error_record`) carrying the human-readable failure message (`"Agent turn failed: …"`). This record is transcript-only: `turn_error` is absent from `ROLE_REMAP` and `LLM_ROLES`, so the raw provider error never enters the model context, while the web UI renders it as a persistent inline error that survives reload (issue #2188). The live `error` WebSocket event is tagged `kind: "turn_error"` so clients render the inline widget instead of a transient toast; web history hides a `turn_aborted` row when its paired `turn_error` row follows it, so the transcript shows the error widget rather than the generic aborted banner.
+
 Two adjacent abort paths intentionally do **not** write this marker:
 
 - **Max-iterations exhaustion**: `_finalize_max_iterations` in `agent.py` already archives an `assistant` row with the limit-reached notice. That row is itself a clear LLM-visible closure signal — adding a marker on top would be double-signaling.

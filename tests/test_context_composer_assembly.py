@@ -862,6 +862,12 @@ class TestTurnAbortedMarker:
                     "user to clarify.]"
                 ),
             },
+            {
+                # #2188 — the human-facing failure record rides along in
+                # the archive but must never reach the model context.
+                "role": "turn_error",
+                "content": "Agent turn failed: LLM API error (400): context size exceeded",
+            },
         ]
         with (
             patch("decafclaw.context_tools.collect_all_tool_defs", return_value=[]),
@@ -887,6 +893,11 @@ class TestTurnAbortedMarker:
         )
         # No turn_aborted role should leak through to the LLM.
         assert not any(m.get("role") == "turn_aborted" for m in result.messages)
+        # #2188 — the raw provider error in the turn_error record must
+        # not be injected into the model context.
+        assert not any(
+            m.get("role") == "turn_error" or "LLM API error (400)" in str(m.get("content", "")) for m in result.messages
+        )
 
 
 # -- Diagnostics and sidecars

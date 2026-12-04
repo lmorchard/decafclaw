@@ -813,10 +813,16 @@ class _TurnLifecycle:
             # doesn't see an open prior request and re-fulfill it
             # (issue #517, parallel to #491's cancel marker).
             self.manager._write_turn_aborted_marker_once(conv_id, self.state)
+            # Persist a human-facing turn-error record alongside the
+            # model-facing marker (#2188): the transcript needs the
+            # failure message so it survives reload, while the model
+            # keeps seeing only TURN_ABORTED_MARKER_TEXT.
+            self.manager._write_turn_error_record(conv_id, f"Agent turn failed: {e}")
             await self.manager.emit(
                 conv_id,
                 {
                     "type": "error",
+                    "kind": "turn_error",
                     "message": f"Agent turn failed: {e}",
                 },
             )
@@ -1646,6 +1652,34 @@ class ConversationManager:
         except Exception as exc:
             log.warning(
                 "Failed to write turn-aborted marker for %s: %s",
+                conv_id,
+                exc,
+            )
+
+    def _write_turn_error_record(self, conv_id: str, message: str) -> None:
+        """Append a human-facing turn-error record to the archive (#2188).
+
+        Parallel to the turn-aborted marker but for the transcript, not
+        the model: the record carries the failure message so the web UI
+        can render a persistent inline error that survives reload, while
+        the model context keeps seeing only the canonical
+        ``TURN_ABORTED_MARKER_TEXT``. The ``turn_error`` role is absent
+        from ``context_types.ROLE_REMAP`` and ``LLM_ROLES``, so provider
+        history never sees it. Fail-open on archive-write failures, same
+        posture as the marker helpers.
+        """
+        try:
+            append_message(
+                self.config,
+                conv_id,
+                {
+                    "role": "turn_error",
+                    "content": message,
+                },
+            )
+        except Exception as exc:
+            log.warning(
+                "Failed to write turn-error record for %s: %s",
                 conv_id,
                 exc,
             )

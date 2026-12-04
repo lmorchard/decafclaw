@@ -166,6 +166,19 @@ export class ChatMessage extends LitElement {
       `;
     }
 
+    if (this.role === 'turn_error') {
+      // #2188 — persistent inline error for a failed agent turn. The
+      // failure message can be long provider JSON, so the body sits in a
+      // capped, scrollable box instead of flooding the timeline.
+      return html`
+        <div class="chat-event turn-error">
+          <span class="icon">⛔</span>
+          <span class="title">Turn failed</span>
+          ${this.content ? html`<pre class="error-body">${this.content}</pre>` : ''}
+        </div>
+      `;
+    }
+
     if (this.role === 'shell_approval') {
       const isDeclined = this.tool && this.tool.includes('DECLINED');
       const icon = isDeclined ? '\u{1f6d1}' : '\u{1f6e1}\u{fe0f}'; // STOP sign or SHIELD
