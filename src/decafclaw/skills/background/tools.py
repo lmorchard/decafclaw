@@ -838,7 +838,8 @@ class BackgroundJobManager:
         attended jobs skip the inbox notification (#1842). ``env``
         replaces the inherited environment (None = inherit, as before); the
         budgeted foreground shell path (#1136) uses it to expose
-        DECAFCLAW_WORKSPACE like the legacy foreground runner did.
+        DECAFCLAW_WORKSPACE like the legacy foreground runner did. ``kind``
+        records the originating tool family ("shell" or "ssh", #2171).
         """
         # Same cgroup caps as the foreground shell path: a long-running command
         # is more likely to grow, not less, so a background job that outgrows

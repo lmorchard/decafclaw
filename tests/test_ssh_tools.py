@@ -258,7 +258,7 @@ def _fake_ssh_bin(tmp_path, monkeypatch, *, slow=False):
     return bin_dir
 
 
-def _cleanup_jobs(ctx):
+def _job_manager(ctx):
     from decafclaw.skills.background.tools import get_job_manager
 
     return get_job_manager(ctx)
@@ -291,7 +291,7 @@ async def test_background_start_runs_ssh_and_status_reads_output(ctx, monkeypatc
     assert result.data["host"] == "scavenger-1"
     assert result.data["kind"] == "ssh"
 
-    manager = _cleanup_jobs(ctx)
+    manager = _job_manager(ctx)
     job = manager.get(result.data["job_id"])
     assert job is not None
     assert job.kind == "ssh"
@@ -314,7 +314,7 @@ async def test_background_status_and_stop_manage_running_ssh_job(ctx, monkeypatc
 
     result = await ssh_tools.tool_ssh_background_start(ctx, "scavenger-1", "sleep 30")
     job_id = result.data["job_id"]
-    manager = _cleanup_jobs(ctx)
+    manager = _job_manager(ctx)
     job = manager.get(job_id)
     assert job is not None
 
@@ -331,7 +331,7 @@ async def test_background_status_and_stop_manage_running_ssh_job(ctx, monkeypatc
 async def test_background_list_only_lists_ssh_jobs(ctx):
     workspace = str(ctx.config.workspace_path)
     Path(workspace).mkdir(parents=True, exist_ok=True)
-    manager = _cleanup_jobs(ctx)
+    manager = _job_manager(ctx)
     shell_job = await manager.start("true", cwd=workspace, kind="shell")
     ssh_job = await manager.start("true", cwd=workspace, kind="ssh")
     await shell_job.reader_task
