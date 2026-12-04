@@ -190,6 +190,12 @@ export function dispatch(s: State, m: ServerMessage): State {
     }
 
     // Spike-deferred. Acknowledged in types.ts but not surfaced in UI.
+    case "aside_created":
+    case "aside_resolved":
+    case "aside_snoozed":
+      // #2150 — out-of-band asides are resolved in the web UI margin tray;
+      // the TUI has no aside surface yet, so these are acknowledged no-ops.
+      return s;
     case "background_event":
     case "calendar_changed":
     case "canvas_update":
