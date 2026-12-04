@@ -390,6 +390,7 @@ class SrvUserMessage(TypedDict):
     type: Literal[WSMessageType.USER_MESSAGE]
     conv_id: str
     text: str
+    attachments: NotRequired[list[dict[str, object]]]
 
 
 class SrvVaultChanged(TypedDict):

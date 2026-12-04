@@ -139,8 +139,8 @@
     },
     "user_message": {
       "direction": "server_to_client",
-      "description": "Echo of a user-authored message to all subscribers of the conversation (used for multi-tab sync).",
-      "fields": {"conv_id": "string", "text": "string"}
+      "description": "Echo of a user-authored message to all subscribers of the conversation (used for multi-tab sync). Carries the same attachment metadata as the archived user row so clients can render uploads without waiting for a history reload.",
+      "fields": {"conv_id": "string", "text": "string", "attachments": "array of object?"}
     },
     "vault_changed": {
       "direction": "server_to_client",

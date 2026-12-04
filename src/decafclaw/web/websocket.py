@@ -48,6 +48,7 @@ from decafclaw.web.message_types import (
     SrvToolEnd,
     SrvTurnComplete,
     SrvTurnProvenance,
+    SrvUserMessage,
     WSMessageType,
     WSSendCallable,
 )
@@ -1120,13 +1121,15 @@ async def _forward_user_message(conv_ctx: _ConvEventContext, event: dict[str, An
     # Multi-tab sync: show user messages from other tabs.
     # Sent as distinct type so the client can deduplicate
     # (the originating tab already has the message locally).
-    await conv_ctx.ws_send(
-        {
-            "type": WSMessageType.USER_MESSAGE,
-            "conv_id": _event_conv_id(conv_ctx, event),
-            "text": event.get("text", ""),
-        }
-    )
+    frame: SrvUserMessage = {
+        "type": WSMessageType.USER_MESSAGE,
+        "conv_id": _event_conv_id(conv_ctx, event),
+        "text": event.get("text", ""),
+    }
+    attachments = event.get("attachments")
+    if attachments:
+        frame["attachments"] = attachments
+    await conv_ctx.ws_send(frame)
 
 
 async def _forward_chunk(conv_ctx: _ConvEventContext, event: dict[str, Any]) -> None:
