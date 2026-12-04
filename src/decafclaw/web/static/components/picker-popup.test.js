@@ -242,6 +242,23 @@ describe('picker-popup', () => {
     expect(el.querySelector('.picker-popup-panel')).toBeNull();
   });
 
+  it('sizes the desktop panel for long provider-prefixed labels', async () => {
+    // #2145: model ids like `openrouter/anthropic/claude-3.5-sonnet:beta` are
+    // routinely longer than the old 352px panel. The panel must use the wider
+    // desktop budget instead of truncating the label.
+    const originalWidth = window.innerWidth;
+    Object.defineProperty(window, 'innerWidth', { configurable: true, value: 1280 });
+
+    try {
+      const el = await mount();
+      await open(el);
+      const panel = /** @type {HTMLElement} */ (el.querySelector('.picker-popup-panel'));
+      expect(panel.style.getPropertyValue('--pp-width')).toBe('448px');
+    } finally {
+      Object.defineProperty(window, 'innerWidth', { configurable: true, value: originalWidth });
+    }
+  });
+
   it('does not open while disabled', async () => {
     const el = await mount({ disabled: true });
     const trigger = el.querySelector('.picker-popup-trigger');

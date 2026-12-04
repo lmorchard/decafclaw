@@ -197,7 +197,10 @@ export class PickerPopup extends LitElement {
     const rect = trigger.getBoundingClientRect();
     const viewportWidth = window.innerWidth || 1024;
     const viewportHeight = window.innerHeight || 768;
-    const width = Math.min(352, viewportWidth - 16);
+    // Provider-prefixed model ids (OpenRouter, Ollama) run long. Give the
+    // panel a wider desktop budget than a generic menu, clamped to the
+    // viewport so narrow screens still get the bottom-sheet treatment.
+    const width = Math.min(448, viewportWidth - 16);
     const left = Math.min(Math.max(8, rect.left), Math.max(8, viewportWidth - width - 8));
     // The control strip sits above the composer near the bottom of the
     // viewport, so "below the trigger" often has no room. Flip the panel

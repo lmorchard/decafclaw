@@ -128,6 +128,9 @@ export class ConversationStore extends EventTarget {
   // -- Session hierarchy state (#1115) --
   /** @type {SessionEntry[]} */
   #sessions = [];
+  // -- Pinned sessions (#2144) --
+  /** @type {SessionEntry[]} */
+  #pinnedSessions = [];
   /**
    * Last resolved session's delegated children, kept across folder-scoped
    * listings so the subagent indicator does not vanish while children exist
@@ -297,6 +300,8 @@ export class ConversationStore extends EventTarget {
   get systemCurrentFolder() { return this.#systemCurrentFolder; }
   /** @returns {SessionEntry[]} */
   get sessions() { return this.#sessions; }
+  /** @returns {SessionEntry[]} global pinned sessions, in pin order (#2144) */
+  get pinnedSessions() { return this.#pinnedSessions; }
   /** @returns {string} last active-listing failure text ('' when healthy) */
   get conversationsError() { return this.#conversationsError; }
   /** @returns {string} last archived-listing failure text ('' when healthy) */
@@ -335,7 +340,7 @@ export class ConversationStore extends EventTarget {
       const match = (list || []).find((c) => c?.conv_id === convId);
       if (match?.title) return match.title;
     }
-    for (const session of this.#sessions || []) {
+    for (const session of [...(this.#sessions || []), ...(this.#pinnedSessions || [])]) {
       const match = (session?.conversations || []).find((c) => c?.conv_id === convId);
       if (match?.title) return match.title;
     }
@@ -372,7 +377,7 @@ export class ConversationStore extends EventTarget {
    */
   getSubagents(convId) {
     if (!convId) return [];
-    const session = (this.#sessions || []).find(
+    const session = [...(this.#sessions || []), ...(this.#pinnedSessions || [])].find(
       (s) => s.session_id === convId || (s.conversations || []).some((c) => c.conv_id === convId),
     );
     if (session) {
@@ -523,11 +528,48 @@ export class ConversationStore extends EventTarget {
     }
     this.#sessionsError = '';
     this.#sessions = data.sessions || [];
+    this.#pinnedSessions = data.pinned || [];
     this.#syncConversationStatuses(
-      (this.#sessions || []).flatMap((s) => s.conversations || []),
+      [...(this.#sessions || []), ...(this.#pinnedSessions || [])].flatMap((s) => s.conversations || []),
       reqSeq,
     );
     this.#emitChange();
+  }
+
+  /**
+   * Pin a session root to the top of the sidebar (#2144). The server answers
+   * with the updated hierarchy; a failure leaves the listing untouched.
+   * @param {string} sessionId
+   * @returns {Promise<boolean>}
+   */
+  async pinSession(sessionId) {
+    return this.#setSessionPinned(sessionId, true);
+  }
+
+  /**
+   * Remove a session root from the pinned section (#2144).
+   * @param {string} sessionId
+   * @returns {Promise<boolean>}
+   */
+  async unpinSession(sessionId) {
+    return this.#setSessionPinned(sessionId, false);
+  }
+
+  /**
+   * @param {string} sessionId
+   * @param {boolean} pinned
+   * @returns {Promise<boolean>}
+   */
+  async #setSessionPinned(sessionId, pinned) {
+    const result = await apiCall(() => pinned
+      ? DefaultService.pinSessionApiSessionsSessionIdPinPost(sessionId)
+      : DefaultService.unpinSessionApiSessionsSessionIdPinDelete(sessionId));
+    if (!result.ok) {
+      console.error(`Failed to ${pinned ? 'pin' : 'unpin'} session:`, apiErrorMessage(result.error));
+      return false;
+    }
+    await this.listSessions(this.#currentFolder);
+    return true;
   }
 
   /**
@@ -577,7 +619,7 @@ export class ConversationStore extends EventTarget {
     if (inList(this.#conversations) || inList(this.#archivedConversations) || inList(this.#systemConversations)) {
       return true;
     }
-    return (this.#sessions || []).some((s) => inList(s?.conversations));
+    return [...(this.#sessions || []), ...(this.#pinnedSessions || [])].some((s) => inList(s?.conversations));
   }
 
   /**

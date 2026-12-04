@@ -1,3 +1,7 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import './model-picker.js';
@@ -193,6 +197,26 @@ describe('model-picker (conversation consumer)', () => {
     await el.updateComplete;
     document.removeEventListener('set-model', handler);
     expect(handler).toHaveBeenCalledTimes(1);
+  });
+
+  it('widens the trigger beyond the generic popup cap (#2145)', async () => {
+    const stylesDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../styles');
+    const styleEl = document.createElement('style');
+    styleEl.textContent = [
+      fs.readFileSync(path.join(stylesDir, 'picker-popup.css'), 'utf8'),
+      fs.readFileSync(path.join(stylesDir, 'model-picker.css'), 'utf8'),
+    ].join('\n');
+    document.head.append(styleEl);
+
+    try {
+      const el = await mount();
+      const root = /** @type {HTMLElement} */ (popupOf(el).querySelector('.picker-popup-root'));
+      // picker-popup.css caps the generic root at 240px; the conversation
+      // consumer raises that so provider-prefixed ids stay readable.
+      expect(getComputedStyle(root).maxWidth).toBe('20rem');
+    } finally {
+      styleEl.remove();
+    }
   });
 
   it('disables the trigger', async () => {

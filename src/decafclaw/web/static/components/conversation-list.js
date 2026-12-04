@@ -474,6 +474,18 @@ export class ConversationList extends LitElement {
     this.store?.archiveConversation(convId);
   }
 
+  /** @param {string} convId */
+  async #handlePin(convId) {
+    const ok = await this.store?.pinSession?.(convId);
+    if (!ok) showToast('Failed to pin session');
+  }
+
+  /** @param {string} convId */
+  async #handleUnpin(convId) {
+    const ok = await this.store?.unpinSession?.(convId);
+    if (!ok) showToast('Failed to unpin session');
+  }
+
   /**
    * @param {string} convId
    * @param {string} currentTitle
@@ -497,7 +509,12 @@ export class ConversationList extends LitElement {
    */
   #sessionGroups() {
     const sessions = this.store?.sessions || [];
-    return sessions.length > 0 ? sessions : this.#groupSessions(this.store?.conversations || []);
+    if (sessions.length > 0) return sessions;
+    // Pinned sessions render in their own section. The flat fallback still
+    // contains a top-level pinned root, so drop it to avoid a duplicate row
+    // (#2144).
+    const pinnedRoots = new Set((this.store?.pinnedSessions || []).map((s) => s.session_id));
+    return this.#groupSessions(this.store?.conversations || []).filter((g) => !pinnedRoots.has(g.session_id));
   }
 
   /**
@@ -507,6 +524,9 @@ export class ConversationList extends LitElement {
    * @returns {boolean}
    */
   #isRootConvId(convId) {
+    if ((this.store?.pinnedSessions || []).some((g) => (g.conversations?.[0]?.conv_id || g.session_id) === convId)) {
+      return true;
+    }
     const groups = this.#sessionGroups();
     return groups.some((g) => {
       const root = (g.conversations || [])[0];
@@ -700,6 +720,8 @@ export class ConversationList extends LitElement {
    * @param {string}   [opts.action2Title] - Menu label for the second action
    * @param {function} [opts.onAction2]   - Handler for the second action
    * @param {function} [opts.onRename]    - Rename handler (menu item)
+   * @param {function} [opts.onPin]       - Pin handler (menu item, #2144)
+   * @param {function} [opts.onUnpin]     - Unpin handler (menu item, #2144)
    * @param {function} [opts.onDblClick]  - Double-click handler on the title span
    * @param {function} [opts.onMove]      - Move-to-folder handler (root rows, #1277)
    * @param {string}   [opts.moveTitle]   - Move menu label
@@ -728,6 +750,14 @@ export class ConversationList extends LitElement {
 
     /** @type {Array<{label: string, run: (e: MouseEvent) => void}>} */
     const menuItems = [];
+    // Pinning is a session-level action (#2144). The menu label flips between
+    // pin and unpin depending on which section rendered the row.
+    if (opts.onPin) {
+      menuItems.push({ label: 'Pin to top', run: () => opts.onPin(conv.conv_id) });
+    }
+    if (opts.onUnpin) {
+      menuItems.push({ label: 'Unpin from top', run: () => opts.onUnpin(conv.conv_id) });
+    }
     if (opts.onRename) {
       menuItems.push({ label: 'Rename…', run: () => opts.onRename(conv.conv_id) });
     }
@@ -863,9 +893,10 @@ export class ConversationList extends LitElement {
    * children stay in the grouped data but no longer render in the sidebar
    * (#2013; #2033 replaces their listing in the conversation control bar).
    * @param {object} g
+   * @param {{pinned?: boolean}} [opts]
    * @returns {import('lit').TemplateResult}
    */
-  #renderSessionGroup(g) {
+  #renderSessionGroup(g, { pinned = false } = {}) {
     const parent = (g.conversations || [])[0];
     const parentOpts = {
       isActive: parent?.conv_id === this.#activeId,
@@ -875,6 +906,10 @@ export class ConversationList extends LitElement {
       onAction2: (id) => this.#handleRetitle(id),
       onRename: () => this.#handleRename(parent.conv_id, parent.title),
       onDblClick: (/** @type {Event} */ e) => { e.stopPropagation(); this.#handleRename(parent.conv_id, parent.title); },
+      // #2144 — pinned rows unpin; every other root row can be pinned.
+      ...(pinned
+        ? { onUnpin: (/** @type {string} */ id) => { void this.#handleUnpin(id); } }
+        : { onPin: (/** @type {string} */ id) => { void this.#handlePin(id); } }),
       // #1277 — root rows are the only move sources.
       onMove: (/** @type {string} */ id, /** @type {HTMLElement} */ trigger) => {
         void this.#openMovePicker(id, trigger);
@@ -885,6 +920,20 @@ export class ConversationList extends LitElement {
       onDragEnd: () => this.#resetDragState(),
     };
     return this.#renderConversationItem(parent, parentOpts);
+  }
+
+  /** Global pinned sessions above the folder tree (#2144). */
+  #renderPinnedSection() {
+    const groups = this.store?.pinnedSessions || [];
+    if (groups.length === 0 || this._chatSection !== '') return nothing;
+    return html`
+      <div class="conv-pinned" aria-label="Pinned sessions">
+        <div class="conv-pinned-heading">Pinned</div>
+        ${groups.map((g) => html`
+          <div class="conv-session">${this.#renderSessionGroup(g, { pinned: true })}</div>
+        `)}
+      </div>
+    `;
   }
 
   /**
@@ -931,7 +980,8 @@ export class ConversationList extends LitElement {
    */
   #sectionEmpty({ conversations, folders }) {
     if (conversations.length > 0 || folders.length > 0) return false;
-    return this._chatSection !== '' || (this.store?.sessions || []).length === 0;
+    if (this._chatSection !== '') return true;
+    return (this.store?.sessions || []).length === 0 && (this.store?.pinnedSessions || []).length === 0;
   }
 
   /**
@@ -976,6 +1026,7 @@ export class ConversationList extends LitElement {
       <div class="conv-list">
         ${this.#renderSearchBox()}
         ${this._searchQuery.trim() ? this.#renderSearchResults() : html`
+        ${this.#renderPinnedSection()}
         ${this.#renderChatBreadcrumbs()}
         ${folders.map(f => {
           const isVirtual = ('virtual' in f && f.virtual) || f.path === '_archived' || f.path === '_system' || this._chatSection !== '';

@@ -209,9 +209,16 @@ The header's `Sidebar section` selector switches between Chats, Vault, Files, Sc
   rows are neither move sources nor drop targets. A successful move refreshes
   both the folder listing and the session hierarchy; a failed move shows an
   error toast and leaves the listing unchanged.
+- **Pin** a session to the top of the Chats view from its row menu. Pins are
+  global: the session stays in the **Pinned** section above the folders even
+  while browsing another folder, and pin order is preserved. Unpin from the
+  same row in the pinned section, or archive/delete the session (both drop its
+  pin). Pinned sessions are not repeated in the folder-scoped list they came
+  from (#2144).
 - **Archive** / **unarchive** conversations
 - **Virtual folders**: Archived (preserving folder structure) and System (heartbeat, scheduled, delegated)
 - Folder structure is per-user metadata — archive files stay in place
+- Pins are per-user metadata stored alongside folder assignments
 
 Selecting a session row (or a session search result, or the Home Lobby
 button) dismisses the mobile sidebar drawer, so the opened conversation is
@@ -584,6 +591,33 @@ the last resolved session's children the way it remembers the active
 conversation's title (#1503), so browsing another folder keeps the
 indicator instead of claiming "No subagents".
 
+### Files modified panel
+
+A shortcut to the files a session touched (#2112). A pen button in the
+`chat-controls` conversation action cluster (or the **Files modified (n)**
+item in the mobile conversation-actions menu, since the strip is hidden at
+mobile width) dispatches `toggle-modified-files-panel`. The sidebar-owned
+`conversation-controls` listens and renders `<modified-files-panel>`: one
+row per unique workspace path with the last touch's action and clock time.
+A touch today shows the clock time; an earlier one gains its short date.
+
+The list is client-side and needs no new server state. Completed
+file-writing tool rows already carry a validated workspace link
+(`workspace_write`, `workspace_edit`, `workspace_append`,
+`workspace_insert`, `workspace_replace_lines`), and the panel derives the
+rows from the active conversation transcript. A first `workspace_write`
+touch reports `created`; every other touch, including a rewrite or an
+append/edit/insert, reports `modified`. Duplicate paths collapse to their
+last touch, and paths sort newest first. Read-only tools and vault pages do
+not enter the list. Delete is not a source, so a deleted file is never
+listed as a target.
+
+Clicking a row dispatches `file-open` with the path — the same event the
+files sidebar sends — so `app.js` opens the workspace file editor and the
+panel closes. The panel portals to a body-level
+`.modified-files-panel-mount` div for the same transformed-sidebar reason as
+the inspector and subagent panel, and closes on conversation change.
+
 ### Copy conversation
 
 The conversation copy buttons live inside the context inspector raw pane, not
@@ -756,11 +790,12 @@ Lit web components in `src/decafclaw/web/static/`:
 | `chat-view` | `components/chat-view.js` | Main chat area with message list |
 | `chat-input` | `components/chat-input.js` | Message input with file upload progress and command autocomplete |
 | `chat-message` | `components/chat-message.js` | Individual message rendering |
-| `chat-controls` | `components/chat-controls.js` | Conversation control strip: model/context controls plus the conversation action cluster (issue #1190) and the subagent indicator (#2033); on mobile (≤639px) the strip is replaced by the conversation-actions menu (issue #1192) |
+| `chat-controls` | `components/chat-controls.js` | Conversation control strip: model/context controls plus the conversation action cluster (issue #1190), the files-modified button (#2112), and the subagent indicator (#2033); on mobile (≤639px) the strip is replaced by the conversation-actions menu (issue #1192) |
 | `conversation-sidebar` | `components/conversation-sidebar.js` | Sidebar shell: section selector, per-section panels (vault, files, schedules, calendar, tags), config footer; delegates the list to `conversation-list` and the controls to `conversation-controls` |
 | `conversation-list` | `components/conversation-list.js` | Conversation hierarchy: folders, one parent row per session group, status badges, search, create actions (#1406) |
-| `conversation-controls` | `components/conversation-controls.js` | Context inspector and subagent panel owned by the sidebar; `chat-controls`' meter summons the inspector via `toggle-context-inspector` (#1407), its indicator summons the panel via `toggle-subagent-panel` (#2033) |
+| `conversation-controls` | `components/conversation-controls.js` | Context inspector, subagent panel, and files-modified panel owned by the sidebar; `chat-controls`' meter summons the inspector via `toggle-context-inspector` (#1407), its indicator and files button summon the panels via `toggle-subagent-panel` (#2033) and `toggle-modified-files-panel` (#2112) |
 | `subagent-panel` | `components/subagent-panel.js` | Subagent detail popover: status, title, spawn time, duration; a row click opens that child (#2033) |
+| `modified-files-panel` | `components/modified-files-panel.js` | Session file popover: one row per workspace path with created/modified and last-touch time; a row click opens the file editor (#2112) |
 | `wiki-editor` | `components/wiki-editor.js` | WYSIWYG markdown page editor (see [host contract](#the-wiki-editor-host-contract)) |
 | `wiki-page` | `components/wiki-page.js` | Page viewer/renderer |
 | `wiki-metadata` | `components/wiki-metadata.js` | Frontmatter panel content: view-mode summary + tags, edit-mode typed controls and raw YAML editor. The disclosure toggle is owned by `wiki-page` and rendered in the toolbar. |
@@ -912,8 +947,10 @@ iteration, before tool calls, before a confirmation prompt, and on turn end.
 |--------|----------|-------------|
 | `GET` | `/api/conversations?folder=` | List conversations + subfolders in a folder |
 | `GET` | `/api/conversations/search?q=&limit=&include_archived=` | Search session titles and message content (default includes archived) |
-| `GET` | `/api/sessions?folder=` | List sessions (root + delegated subagents) for the sidebar hierarchy |
+| `GET` | `/api/sessions?folder=` | List sessions (root + delegated subagents) for the sidebar hierarchy; includes global `pinned` sessions |
 | `GET` | `/api/sessions/{session_id}/conversations` | List one session's conversations (a subagent id resolves to its parent session) |
+| `POST` | `/api/sessions/{session_id}/pin` | Pin a session to the top of the sidebar |
+| `DELETE` | `/api/sessions/{session_id}/pin` | Unpin a session |
 | `GET` | `/api/conversations/archived?folder=` | List archived conversations by folder |
 | `GET` | `/api/conversations/system?folder=` | List system conversations by type |
 | `POST` | `/api/conversations` | Create conversation (optional: folder, model) |
@@ -935,7 +972,7 @@ iteration, before tool calls, before a confirmation prompt, and on turn end.
 | `DELETE` | `/api/conversations/folders/{path}` | Delete an empty folder |
 | `PUT` | `/api/conversations/folders/{path}` | Rename/move a folder (merges on collision) |
 
-Folder structure is per-user metadata stored in `data/{agent_id}/web/users/{username}/conversation_folders.json`. Archive files stay in place.
+Folder structure and pinned session ids are per-user metadata stored in `data/{agent_id}/web/users/{username}/conversation_folders.json`. Archive files stay in place.
 
 ### Vault
 

@@ -883,6 +883,50 @@ describe('chat-input conversation actions menu (issue #1192)', () => {
     expect(labels.some((label) => label.startsWith('Subagents'))).toBe(false);
   });
 
+  // #2112 — the strip's files-modified button is hidden on mobile, so the
+  // conversation menu carries the same entry.
+  it('adds a files-modified menu item only when the session touched files', async () => {
+    const el = await mount();
+    el.convId = 'c1';
+    el.store = Object.assign(new EventTarget(), { currentMessages: [] });
+    await el.updateComplete;
+
+    let menu = await openMenu(el);
+    let labels = [...menu.querySelectorAll('.conversation-menu-label')].map((n) => n.textContent.trim());
+    expect(labels).not.toContain('Files modified');
+
+    el.store.currentMessages = [
+      {
+        role: 'tool',
+        tool: 'workspace_write',
+        timestamp: '2026-01-01T00:01:00Z',
+        links: [{ kind: 'workspace', path: 'notes/draft.md', label: 'notes/draft.md' }],
+      },
+    ];
+    el.store.dispatchEvent(new Event('change'));
+    await el.updateComplete;
+
+    // The menu stays open across the store push; read it in place rather than
+    // toggling the button closed and back open.
+    menu = el.querySelector('.conversation-menu');
+    expect(menu).toBeTruthy();
+    labels = [...menu.querySelectorAll('.conversation-menu-label')].map((n) => n.textContent.trim());
+    expect(labels).toContain('Files modified (1)');
+
+    const item = /** @type {HTMLElement} */ ([...menu.querySelectorAll('.conversation-menu-item')].find(
+      (b) => b.querySelector('.conversation-menu-label')?.textContent.trim() === 'Files modified (1)',
+    ));
+    const handler = vi.fn();
+    document.addEventListener('toggle-modified-files-panel', handler);
+    item.click();
+    await el.updateComplete;
+    document.removeEventListener('toggle-modified-files-panel', handler);
+
+    expect(handler).toHaveBeenCalledTimes(1);
+    expect(handler.mock.calls[0][0].detail).toEqual({ convId: 'c1' });
+    expect(el.querySelector('.conversation-menu')).toBeNull();
+  });
+
   it('renders the model picker inside the menu when the store provides options', async () => {
     const el = await mount();
     const store = /** @type {any} */ (new EventTarget());

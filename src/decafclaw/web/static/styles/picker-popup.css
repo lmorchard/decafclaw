@@ -75,7 +75,7 @@ button.picker-popup-trigger:focus-visible {
   left: var(--pp-left, 8px);
   top: var(--pp-top, 8px);
   bottom: var(--pp-bottom, auto);
-  width: var(--pp-width, 22rem);
+  width: var(--pp-width, 28rem);
   max-height: var(--pp-max, 60vh);
   display: flex;
   flex-direction: column;

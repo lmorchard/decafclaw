@@ -1,5 +1,7 @@
 """ToolResult.links: in-session file/page links for tool rows (#1829)."""
 
+import pytest
+
 from decafclaw.media import ToolResult, ToolStatus
 from decafclaw.tools import _attach_links
 
@@ -7,6 +9,18 @@ from decafclaw.tools import _attach_links
 def test_workspace_tool_links_the_path_argument():
     result = ToolResult(text="Wrote 3 characters to notes.md")
     _attach_links(result, "workspace_write", {"path": "notes.md", "content": "abc"})
+    assert result.links == [{"kind": "workspace", "path": "notes.md", "label": "notes.md"}]
+
+
+@pytest.mark.parametrize(
+    "tool",
+    ["workspace_append", "workspace_insert", "workspace_replace_lines"],
+)
+def test_other_workspace_write_tools_also_link_the_path(tool):
+    # The files-modified panel (#2112) reads these links to list every
+    # file-writing tool, not just write/edit.
+    result = ToolResult(text="Changed notes.md")
+    _attach_links(result, tool, {"path": "notes.md"})
     assert result.links == [{"kind": "workspace", "path": "notes.md", "label": "notes.md"}]
 
 

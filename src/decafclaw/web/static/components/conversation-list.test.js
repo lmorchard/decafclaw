@@ -42,6 +42,7 @@ async function mountSessionList(storeOverrides = {}) {
     archivedFolders: [],
     systemConversations: [],
     systemFolders: [],
+    pinnedSessions: [],
     contextUsage: 0,
     contextLimit: 0,
     activeModel: '',
@@ -144,6 +145,83 @@ describe('conversation-list session hierarchy (#1115, #2013)', () => {
     /** @type {HTMLElement} */ (list.querySelector('.wiki-folder-item')).click();
     await list.updateComplete;
     expect(store.listSessions).toHaveBeenCalledWith('Work');
+  });
+});
+
+// #2144 — pinned sessions render in a global section above the folders, with
+// row-menu actions that call the store's pin/unpin methods.
+describe('conversation-list pinned sessions (#2144)', () => {
+  /** @type {any} */
+  let list;
+
+  afterEach(() => {
+    list?.remove();
+    document.body.replaceChildren();
+    vi.clearAllMocks();
+  });
+
+  const pinned = {
+    session_id: 'web-alice-r1',
+    title: 'Root chat',
+    updated_at: '2026-01-02T00:00:00+00:00',
+    status: 'idle',
+    conversations: [{ ...parent, kind: 'parent' }],
+  };
+
+  async function mountPinned(storeOverrides = {}) {
+    const mounted = await mountSessionList({
+      folders: [{ name: 'Work', path: 'Work' }],
+      sessions: [],
+      pinnedSessions: [pinned],
+      ...storeOverrides,
+    });
+    list = mounted.list;
+    return mounted;
+  }
+
+  it('renders the pinned section above the folders', async () => {
+    await mountPinned();
+    const section = list.querySelector('.conv-pinned');
+    expect(section).toBeTruthy();
+    expect(section.textContent).toContain('Pinned');
+    expect(section.querySelector('.conv-item').textContent).toContain('Root chat');
+    // The section precedes the folder rows in document order.
+    const folder = list.querySelector('.wiki-folder-item');
+    expect(folder).toBeTruthy();
+    expect(section.compareDocumentPosition(folder) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
+  it('does not show the empty placeholder when only pinned sessions exist', async () => {
+    await mountPinned();
+    expect(list.textContent).not.toContain('No conversations');
+  });
+
+  it('does not duplicate a pinned top-level session in the flat fallback list', async () => {
+    await mountPinned({ conversations: [parent] });
+    expect(list.querySelectorAll('.conv-session .conv-item')).toHaveLength(1);
+  });
+
+  it('offers Unpin on a pinned row and calls the store', async () => {
+    const unpinSession = vi.fn(async () => true);
+    const { list } = await mountPinned({ unpinSession });
+    const row = list.querySelector('.conv-pinned .conv-item');
+    const item = [...row.querySelectorAll('.conv-menu-item')].find((b) => b.textContent.includes('Unpin'));
+    expect(item).toBeTruthy();
+    item.click();
+    await Promise.resolve();
+    expect(unpinSession).toHaveBeenCalledWith('web-alice-r1');
+  });
+
+  it('offers Pin to top on an unpinned session row and calls the store', async () => {
+    const pinSession = vi.fn(async () => true);
+    const { list } = await mountPinned({ pinSession, pinnedSessions: [], sessions: [pinned] });
+    // With no pinned rows the session renders in the normal hierarchy.
+    const row = list.querySelector('.conv-session .conv-item');
+    const item = [...row.querySelectorAll('.conv-menu-item')].find((b) => b.textContent.includes('Pin to top'));
+    expect(item).toBeTruthy();
+    item.click();
+    await Promise.resolve();
+    expect(pinSession).toHaveBeenCalledWith('web-alice-r1');
   });
 });
 

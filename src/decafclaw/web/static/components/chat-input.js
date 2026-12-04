@@ -1,6 +1,7 @@
 import { LitElement, html, nothing } from 'lit';
 import { ApiError, DefaultService } from '../lib/api-client/index.js';
 import { uploadFileWithProgress } from '../lib/upload-client.js';
+import { deriveModifiedFiles } from '../lib/modified-files.js';
 import {
   PREFERENCE_EVENT,
   broadcastShowContextProvenance,
@@ -92,6 +93,7 @@ export class ChatInput extends LitElement {
     _conversationMenuOpen: { type: Boolean, state: true },
     _showContextProvenance: { type: Boolean, state: true },
     _subagentCount: { type: Number, state: true },
+    _modifiedFileCount: { type: Number, state: true },
   };
 
   createRenderRoot() { return this; }
@@ -116,6 +118,7 @@ export class ChatInput extends LitElement {
       // order relative to ours is not guaranteed; recompute here so the menu's
       // "Subagents (n)" label never describes the previous conversation.
       this._subagentCount = (this.store.getSubagents?.(this.convId) || []).length;
+      this._modifiedFileCount = this.#modifiedFileCount();
     }
   }
 
@@ -157,6 +160,12 @@ export class ChatInput extends LitElement {
     // same entry (#2033). It stays out of the menu when the session has no
     // delegated children.
     this._subagentCount = (this.store.getSubagents?.(this.convId) || []).length;
+    this._modifiedFileCount = this.#modifiedFileCount();
+  }
+
+  /** Unique files modified in the active session, from its transcript (#2112). */
+  #modifiedFileCount() {
+    return deriveModifiedFiles(this.store?.currentMessages || []).length;
   }
 
   /** Escape keeps the menu shut for the token it dismissed. */
@@ -195,6 +204,7 @@ export class ChatInput extends LitElement {
     this._conversationMenuOpen = false;
     this._showContextProvenance = loadShowContextProvenance();
     this._subagentCount = 0;
+    this._modifiedFileCount = 0;
     this._onContextProvenancePreference = (e) => {
       this._showContextProvenance = Boolean(e.detail?.enabled);
     };
@@ -407,6 +417,16 @@ export class ChatInput extends LitElement {
   #handleMenuSubagents() {
     this._conversationMenuOpen = false;
     this.dispatchEvent(new CustomEvent('toggle-subagent-panel', {
+      detail: { convId: this.convId },
+      bubbles: true,
+      composed: true,
+    }));
+  }
+
+  /** Files modified item: summon the session file panel (#2112). */
+  #handleMenuModifiedFiles() {
+    this._conversationMenuOpen = false;
+    this.dispatchEvent(new CustomEvent('toggle-modified-files-panel', {
       detail: { convId: this.convId },
       bubbles: true,
       composed: true,
@@ -839,6 +859,13 @@ export class ChatInput extends LitElement {
               <button type="button" class="conversation-menu-item" @click=${this.#handleMenuSubagents}>
                 <span class="conversation-menu-icon" aria-hidden="true">&#x1F465;</span>
                 <span class="conversation-menu-label">Subagents (${this._subagentCount})</span>
+              </button>
+            ` : nothing}
+            ${this._modifiedFileCount > 0 ? html`
+              <button type="button" class="conversation-menu-item modified-files-menu-item"
+                @click=${this.#handleMenuModifiedFiles}>
+                <span class="conversation-menu-icon" aria-hidden="true">&#x1F4DD;</span>
+                <span class="conversation-menu-label">Files modified (${this._modifiedFileCount})</span>
               </button>
             ` : nothing}
             <button type="button" class="conversation-menu-item" @click=${this.#handleMenuCanvas}>

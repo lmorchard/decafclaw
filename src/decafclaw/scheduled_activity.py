@@ -98,17 +98,21 @@ def extract_activity(
 def _is_error_result(content: str) -> bool:
     """True when a tool result is an error rather than a successful payload.
 
-    Every refusal the agent can act on is delivered as ``[error: ...]``. A bare
-    marker substring proves nothing: a successful result can quote the phrase —
-    a vault page about a credential denial, a search hit, or a page that
-    *documents* the refusal-message bug. Treating those as refusals fabricated
-    four degradations out of a run that had none (#2050).
+    Every refusal the agent can act on is delivered as ``[error: ...]`` (or
+    ``[cancelled: ...]``). A bare marker substring proves nothing: a successful
+    result can quote the phrase — a vault page about a credential denial, a
+    search hit, or a page that *documents* the refusal-message bug.
+    Treating those as refusals fabricated four degradations out of a run that
+    had none (#2050). The result must actually start with an error tag; quoting
+    one mid-body (e.g. reading a journal entry documenting an error) is not
+    a tool failure.
 
     Both detectors below must agree on this, or the newsletter reports faults
     that ``extract_activity`` does not see as errors. One predicate, so the two
     cannot drift.
     """
-    return "[error:" in content
+    stripped = content.lstrip()
+    return stripped.startswith("[error") or stripped.startswith("[cancelled:")
 
 
 def extract_activity(
