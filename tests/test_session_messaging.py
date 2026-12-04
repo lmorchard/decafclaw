@@ -178,28 +178,30 @@ class TestDeliverSessionMessageBusyPath:
         assert result is not None and result.text == "handled"
 
 
+@pytest.fixture
+def deliver_mock(monkeypatch):
+    """Stub the delivery primitive; returns the captured-kwargs holder."""
+    captured = {}
+
+    async def fake_deliver(manager, target, source, text, *, user_id="", context_setup=None, metadata_extra=None):
+        captured["manager"] = manager
+        captured["target"] = target
+        captured["source"] = source
+        captured["text"] = text
+        captured["user_id"] = user_id
+        captured["metadata_extra"] = metadata_extra
+        fut = TurnFuture()
+        fut.set_result(None)
+        fut.queued = False
+        fut.rate_limited = False
+        return fut
+
+    monkeypatch.setattr("decafclaw.tools.session_tools.deliver_session_message", fake_deliver)
+    return captured
+
+
 class TestSessionSendTool:
     """The agent-facing producer: session-scoped validation + delivery."""
-
-    @pytest.fixture
-    def deliver_mock(self, monkeypatch):
-        """Stub the delivery primitive; returns the captured-kwargs holder."""
-        captured = {}
-
-        async def fake_deliver(manager, target, source, text, *, user_id="", context_setup=None):
-            captured["manager"] = manager
-            captured["target"] = target
-            captured["source"] = source
-            captured["text"] = text
-            captured["user_id"] = user_id
-            fut = TurnFuture()
-            fut.set_result(None)
-            fut.queued = False
-            fut.rate_limited = False
-            return fut
-
-        monkeypatch.setattr("decafclaw.tools.session_tools.deliver_session_message", fake_deliver)
-        return captured
 
     @pytest.mark.asyncio
     async def test_child_sends_to_session_root(self, ctx, deliver_mock):
@@ -262,7 +264,7 @@ class TestSessionSendTool:
 
     @pytest.mark.asyncio
     async def test_rate_limited_delivery_reports_drop(self, ctx, monkeypatch):
-        async def fake_deliver(manager, target, source, text, *, user_id="", context_setup=None):
+        async def fake_deliver(manager, target, source, text, *, user_id="", context_setup=None, metadata_extra=None):
             fut = TurnFuture()
             fut.set_result(None)
             fut.queued = False
@@ -285,6 +287,205 @@ class TestSessionSendTool:
 
         assert result.text.startswith("[error:")
         assert "bus overloaded" in result.text
+
+
+class TestSessionSendCrossSession:
+    """Cross-session opt-in dispatch to any conversation owned by the user (#2177)."""
+
+    @pytest.mark.asyncio
+    async def test_cross_session_refused_without_opt_in(self, ctx, deliver_mock):
+        from decafclaw.web.conversations import ConversationIndex
+
+        target = ConversationIndex(ctx.config).create("testuser", title="Promotion Dossier")
+        ctx.conv_id = "unrelated-root"
+
+        result = await tool_session_send(ctx, target.conv_id, "hello?")
+
+        assert result.text.startswith("[error:")
+        assert "outside this session" in result.text
+        assert "cross_session=true" in result.text
+        assert deliver_mock == {}
+
+    @pytest.mark.asyncio
+    async def test_cross_session_opt_in_delivers_with_attribution(self, ctx, deliver_mock):
+        from decafclaw.web.conversations import ConversationIndex
+
+        index = ConversationIndex(ctx.config)
+        # Register the sender (with a title for attribution) and a target
+        # conversation owned by the same user.
+        index.get_or_create("source-session", "testuser", title="Morning Briefing")
+        target = index.create("testuser", title="Promotion Dossier")
+        ctx.conv_id = "source-session"
+
+        result = await tool_session_send(ctx, target.conv_id, "Found a relevant spark for you.", cross_session=True)
+
+        assert "queued for delivery to" in result.text
+        assert deliver_mock["target"] == target.conv_id
+        assert deliver_mock["source"] == "source-session"
+        # Attribution: source session id and title in the delivered prompt.
+        assert "Morning Briefing" in deliver_mock["text"]
+        assert "source-session" in deliver_mock["text"]
+        assert "Found a relevant spark for you." in deliver_mock["text"]
+        # Loop guard: no automatic reply expected.
+        assert "do not send an automatic response" in deliver_mock["text"].lower()
+        assert deliver_mock["metadata_extra"] == {"cross_session": True, "source_title": "Morning Briefing"}
+        assert result.data["cross_session"] is True
+        assert result.data["mode"] == "wake"
+
+    @pytest.mark.asyncio
+    async def test_cross_session_unknown_target_refused(self, ctx, deliver_mock):
+        ctx.conv_id = "unrelated-root"
+
+        result = await tool_session_send(ctx, "no-such-conversation", "hello?", cross_session=True)
+
+        assert result.text.startswith("[error:")
+        assert "not a conversation owned by user" in result.text
+        assert deliver_mock == {}
+
+    @pytest.mark.asyncio
+    async def test_cross_session_other_users_conversation_refused(self, ctx, deliver_mock):
+        from decafclaw.web.conversations import ConversationIndex
+
+        other = ConversationIndex(ctx.config).create("someone-else", title="Private Dossier")
+        ctx.conv_id = "unrelated-root"
+
+        result = await tool_session_send(ctx, other.conv_id, "hello?", cross_session=True)
+
+        assert result.text.startswith("[error:")
+        assert "not a conversation owned by user" in result.text
+        assert deliver_mock == {}
+
+    @pytest.mark.asyncio
+    async def test_cross_session_self_send_still_refused(self, ctx, deliver_mock):
+        result = await tool_session_send(ctx, "test-conv", "note to self", cross_session=True)
+
+        assert result.text.startswith("[error:")
+        assert deliver_mock == {}
+
+
+class TestSessionSendNoteMode:
+    """Passive 'note' delivery appends to the transcript without a wake turn (#2177)."""
+
+    @pytest.mark.asyncio
+    async def test_note_mode_appends_to_transcript_without_manager(self, config, deliver_mock):
+        from decafclaw.archive import read_archive
+        from decafclaw.context import Context
+        from decafclaw.web.conversations import ConversationIndex
+
+        bare = Context(config=config, event_bus=EventBus())
+        bare.conv_id = "note-sender"
+        bare.user_id = "testuser"
+        bare.manager = None  # note mode needs no manager
+        index = ConversationIndex(config)
+        target = index.create("testuser", title="Spike Session")
+
+        result = await tool_session_send(bare, target.conv_id, "A contextual spark.", cross_session=True, mode="note")
+
+        assert not result.text.startswith("[error:")
+        assert "Session note appended" in result.text
+        assert deliver_mock == {}  # no wake turn enqueued
+
+        rows = read_archive(config, target.conv_id)
+        assert len(rows) == 1
+        assert rows[0]["role"] == "user"
+        assert "A contextual spark." in rows[0]["content"]
+        assert "note-sender" in rows[0]["content"]
+        assert result.data["mode"] == "note"
+        assert result.data["cross_session"] is True
+
+    @pytest.mark.asyncio
+    async def test_note_mode_cross_session_attributes_source(self, ctx, deliver_mock):
+        from decafclaw.archive import read_archive
+        from decafclaw.web.conversations import ConversationIndex
+
+        index = ConversationIndex(ctx.config)
+        target = index.create("testuser", title="Promotion Dossier")
+
+        result = await tool_session_send(
+            ctx,
+            target.conv_id,
+            "Dispatching this note over.",
+            cross_session=True,
+            mode="note",
+        )
+
+        assert not result.text.startswith("[error:")
+        assert deliver_mock == {}
+        assert result.data["cross_session"] is True
+
+        rows = read_archive(ctx.config, target.conv_id)
+        assert len(rows) == 1
+        assert "test-conv" in rows[0]["content"]
+        assert "Dispatching this note over." in rows[0]["content"]
+        assert "out-of-band cross-session dispatch" in rows[0]["content"]
+
+    @pytest.mark.asyncio
+    async def test_note_mode_updates_live_history_for_cached_conversation(self, ctx, deliver_mock):
+        """A note reaches a conversation whose history is already cached in-process (#2177 review).
+
+        ``load_history`` serves the in-memory cache for conversations this
+        process has already seen; an archive-only append would be invisible
+        to their next turn.
+        """
+        from decafclaw.archive import read_archive
+        from decafclaw.web.conversations import ConversationIndex
+
+        index = ConversationIndex(ctx.config)
+        target = index.create("testuser", title="Cached Session")
+        # Populate the manager's live cache the way a conversation that has
+        # already run in this process would.
+        ctx.manager.set_initial_history(target.conv_id, [{"role": "user", "content": "prior turn"}])
+        assert ctx.manager.load_history(target.conv_id) == [{"role": "user", "content": "prior turn"}]
+
+        result = await tool_session_send(ctx, target.conv_id, "note while cached", cross_session=True, mode="note")
+
+        assert not result.text.startswith("[error:")
+        assert deliver_mock == {}  # no wake turn enqueued
+
+        # The next turn's history (the manager cache) includes the note...
+        history = ctx.manager.load_history(target.conv_id)
+        assert len(history) == 2
+        assert history[1]["role"] == "user"
+        assert "note while cached" in history[1]["content"]
+        # ...and so does the archive, for a future process.
+        rows = read_archive(ctx.config, target.conv_id)
+        assert len(rows) == 1
+        assert "note while cached" in rows[0]["content"]
+
+    @pytest.mark.asyncio
+    async def test_note_mode_index_touch_runs_on_event_loop(self, ctx, deliver_mock, monkeypatch):
+        """ConversationIndex.touch must stay on the event loop thread (#2177 review).
+
+        Its non-atomic _load/_save read-modify-write is only safe when it
+        runs synchronously on the event loop; a worker-thread touch can
+        interleave with loop-thread index mutations and lose an update.
+        """
+        import threading
+
+        from decafclaw.web.conversations import ConversationIndex
+
+        loop_thread = threading.current_thread()
+        touched = []
+
+        def spy_touch(self, conv_id):
+            touched.append(threading.current_thread())
+
+        monkeypatch.setattr(ConversationIndex, "touch", spy_touch)
+        index = ConversationIndex(ctx.config)
+        target = index.create("testuser", title="Touched Session")
+
+        result = await tool_session_send(ctx, target.conv_id, "touch me", cross_session=True, mode="note")
+
+        assert not result.text.startswith("[error:")
+        assert touched, "index touch was never called"
+        assert all(t is loop_thread for t in touched)
+
+    @pytest.mark.asyncio
+    async def test_unknown_mode_refused(self, ctx, deliver_mock):
+        result = await tool_session_send(ctx, "test-conv--child-abc", "hello", mode="shout")
+
+        assert result.text.startswith("[error:")
+        assert deliver_mock == {}
 
 
 class TestSessionSendRegistration:

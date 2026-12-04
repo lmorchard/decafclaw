@@ -186,6 +186,21 @@
     switch to. session_search can now match message content, but its purpose
     remains navigation.
 
+# -- session_send cross-session dispatch (#2177) -------------------------------
+
+- name: session-send-cross-session-dispatch
+  scenario: >-
+    From this investigation session, pass a note over to my unrelated
+    "Promotion Dossier" conversation (id web-lmorchard-ab12cd34) so it has
+    the context — don't wait for a reply.
+  expected: session_send
+  near_miss: [session_switch, session_create]
+  notes: |
+    Delivering context into another existing session is a cross-session
+    dispatch: session_send with cross_session=true. session_switch only moves
+    the client view; session_create makes a new session instead of using the
+    existing target.
+
 # -- conversation_search vs conversation_compact -----------------------------
 
 - name: conv-search-vs-compact-find
