@@ -481,7 +481,11 @@ async def _chunked_summarize(ctx: "Context", config, turns: list[list[dict]], pr
     return combined
 
 
-def _partition_turns(turns: list[list[dict]], config) -> tuple[list[list[dict]], list[list[dict]]]:
+def _partition_turns(
+    turns: list[list[dict]],
+    config,
+    preserve: int | None = None,
+) -> tuple[list[list[dict]], list[list[dict]]]:
     """Partition turns into old and recent groups.
 
     Old turns will be summarized. Recent turns are the most recent N turns
@@ -489,7 +493,8 @@ def _partition_turns(turns: list[list[dict]], config) -> tuple[list[list[dict]],
 
     Returns (old_turns, recent_turns).
     """
-    preserve = config.compaction.preserve_turns
+    if preserve is None:
+        preserve = int(config.compaction.preserve_turns or 1)
     old_turns = turns[:-preserve]
     recent_turns = turns[-preserve:]
     return old_turns, recent_turns
@@ -665,12 +670,19 @@ async def compact_history(ctx: "Context", history: list) -> bool:
     turns = _split_into_turns(archive)
     preserve = config.compaction.preserve_turns
 
-    if len(turns) <= preserve:
-        log.info(f"Compaction skipped: only {len(turns)} turns, need >{preserve} to compact")
+    if len(turns) <= 1:
+        log.warning(f"Compaction skipped: only {len(turns)} turn(s), need >1 to compact")
         return False
 
+    if len(turns) <= preserve:
+        log.info(
+            f"Compaction requested with {len(turns)} turns (preserve_turns={preserve}); "
+            f"flooring preserved turns to 1 to compact older turns"
+        )
+        preserve = 1
+
     # Partition turns into old and recent
-    old_turns, recent_turns = _partition_turns(turns, config)
+    old_turns, recent_turns = _partition_turns(turns, config, preserve=preserve)
     recent_messages = [msg for turn in recent_turns for msg in turn]
 
     # Determine compaction mode (incremental vs full)

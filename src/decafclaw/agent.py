@@ -68,6 +68,22 @@ log = logging.getLogger(__name__)
 # Track background tasks to prevent GC and surface exceptions
 
 
+CONTEXT_OVERFLOW_PATTERNS = (
+    "context_length_exceeded",
+    "maximum context length",
+    "too many tokens",
+    "exceeds the limit",
+    "token limit exceeded",
+    "string_too_long",
+    "request payload size exceeds the limit",
+    "exceeds the maximum number of tokens allowed",
+    "exceeds the available context size",
+    "input token count exceeds the maximum",
+    "exceeds the available context",
+    "prompt is too long",
+)
+
+
 def _is_context_length_exceeded(exc: Exception) -> bool:
     from .llm.types import ContextLengthExceededError
 
@@ -82,33 +98,11 @@ def _is_context_length_exceeded(exc: Exception) -> bool:
             body = exc.response.text.lower()
         except (AttributeError, RuntimeError, UnicodeDecodeError):
             body = ""
-        if status in (400, 413) and any(
-            k in body
-            for k in [
-                "context_length_exceeded",
-                "maximum context length",
-                "too many tokens",
-                "exceeds the limit",
-                "token limit exceeded",
-                "string_too_long",
-                "request payload size exceeds the limit",
-            ]
-        ):
+        if status in (400, 413) and any(k in body for k in CONTEXT_OVERFLOW_PATTERNS):
             return True
 
     err_str = str(exc).lower()
-    if ("400" in err_str or "413" in err_str) and any(
-        k in err_str
-        for k in [
-            "context_length_exceeded",
-            "maximum context length",
-            "too many tokens",
-            "exceeds the limit",
-            "token limit exceeded",
-            "string_too_long",
-            "request payload size exceeds the limit",
-        ]
-    ):
+    if ("400" in err_str or "413" in err_str) and any(k in err_str for k in CONTEXT_OVERFLOW_PATTERNS):
         return True
 
     return False
@@ -149,13 +143,15 @@ def _composer_mode_for(ctx: "Context") -> ComposerMode:
     return TASK_MODE_TRAITS[ctx.task_mode].composer_mode
 
 
-async def _maybe_compact(ctx: "Context", config, history, prompt_tokens, lowered: int | None = None) -> None:
+async def _maybe_compact(ctx: "Context", config, history, prompt_tokens, lowered: int | None = None) -> bool:
     """Run the lightweight tool-result clear pass, then trigger
     full compaction if the token budget is exceeded.
 
     Interactive turns preserve sent history by default. Opting out via
     cleanup.preserve_prompt_cache restores per-iteration clearing. Full
     compaction remains the normal history-rewrite boundary.
+
+    Returns True if compaction was performed, False otherwise.
     """
     # Lightweight tier first — see #298 and docs/context-composer.md. The
     # composer mode gates the resolved-error pruning pass (#540); the
@@ -185,8 +181,8 @@ async def _maybe_compact(ctx: "Context", config, history, prompt_tokens, lowered
     policy = find_compaction_extension(ctx)
     if policy is None:
         log.debug("Compaction extension disabled; skipping proactive compaction")
-        return
-    await policy.maybe_compact(ctx, history, prompt_tokens, lowered=lowered)
+        return False
+    return await policy.maybe_compact(ctx, history, prompt_tokens, lowered=lowered)
 
 
 def _extract_call_signatures(tool_calls, messages) -> list[CallSignature]:
@@ -777,6 +773,13 @@ class TurnRunner:
             except Exception as exc:
                 log.exception("BEFORE_LLM_CALL interceptor failed: %s", exc)
 
+    def _estimate_upcoming_request_tokens(self, all_tools: list[dict]) -> int:
+        """Estimate the total token count of the upcoming LLM request."""
+        from .compaction import estimate_history_tokens
+        from .tools.tool_registry import estimate_tool_tokens
+
+        return estimate_history_tokens(self.messages) + estimate_tool_tokens(all_tools)
+
     async def _run_iteration(self, iteration: int) -> IterationOutcome:
         with _tracer.start_as_current_span("TurnRunner._run_iteration") as span:
             span.set_attribute("iteration", iteration)
@@ -799,6 +802,24 @@ class TurnRunner:
         else:
             refresh_dynamic_tools(self.ctx)
             all_tools, _, _ = build_tool_list(self.ctx)
+
+        # Pre-flight compaction check before the LLM call (#2200):
+        # Prevent runaway turns spanning large tool results from exceeding
+        # the context window before compaction is consulted.
+        estimated_tokens = self._estimate_upcoming_request_tokens(all_tools)
+        if await _maybe_compact(
+            self.ctx,
+            self.config,
+            self.history,
+            estimated_tokens,
+            lowered=self.lowered_compaction_threshold,
+        ):
+            await self._compose()
+            if self.composer is not None:
+                all_tools = self.composer.update_iteration_tools(self.ctx, self.messages)
+            else:
+                refresh_dynamic_tools(self.ctx)
+                all_tools, _, _ = build_tool_list(self.ctx)
 
         self._dispatch_before_llm_call(self.messages, all_tools)
 

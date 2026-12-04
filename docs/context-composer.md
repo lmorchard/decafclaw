@@ -222,6 +222,15 @@ model with tools but not the instructions governing them.
 - `context_window_size` on the model config is the hard upper bound; when unset, `llm.ensure_model_context_window` fills it from provider discovery (or Vertex family defaults) before composition, else the `compaction.max_tokens` proxy applies. See [context-window resolution](model-selection.md#context-window-resolution)
 - `compaction.max_tokens` triggers compaction based on `prompt_tokens` from the API (system prompt + tools + all messages)
 - `compaction.threshold_ratio` (optional, default `None`) sets the compaction trigger as a fraction of the model context window; when set and the model window is known (`context_window_size > 0`) the effective threshold is `int(context_window_size * ratio)`, otherwise the fixed `compaction.max_tokens` cap applies. Per-conversation overrides (`compaction_threshold` / `compaction_threshold_ratio`) ride the same resolution through conversation state (#1099).
+- **Compaction threshold resolution precedence** (`effective_compaction_threshold`):
+  1. `lowered` — turn-local reactive lowering applied after a context overflow error (beats user and config thresholds to recover a stuck turn).
+  2. Per-conversation absolute override (`compaction_threshold`).
+  3. Per-conversation ratio override (`compaction_threshold_ratio`) applied to the model window, else global `compaction.threshold_ratio`.
+  4. Fixed `compaction.max_tokens` fallback.
+- **Compaction gating (`_maybe_compact`)**:
+  - **Pre-flight check**: Before each LLM call in the iteration loop (`TurnRunner._run_iteration`), the runner estimates upcoming request tokens (messages + active tool declarations). If the estimated request size exceeds the effective threshold, compaction triggers immediately. Re-composition (`_compose`) runs before the LLM call so runaway tool-loop iterations cannot blow past the context window (#2200).
+  - **Turn-exit check**: At turn exit (`_Final`), compaction checks whether the completed turn's actual `prompt_tokens` exceeded the threshold.
+  - **Safety net flooring**: When compaction triggers with fewer turns than `compaction.preserve_turns`, the preserved turn count is floored to 1 rather than vetoing compaction, ensuring older turns are compacted when budget is exceeded (#2200).
 - Tool definitions are fixed overhead on every turn — [tool deferral](tool-search.md) keeps this in check
 - Vault context competes for remaining budget after fixed costs (see [Vault Retrieval](#vault-retrieval) below)
 

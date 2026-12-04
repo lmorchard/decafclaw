@@ -1,0 +1,275 @@
+import asyncio
+from unittest.mock import AsyncMock, patch
+
+import httpx
+import pytest
+
+from decafclaw.agent import TurnRunner, _Final, _is_context_length_exceeded
+from decafclaw.archive import append_message
+from decafclaw.compaction import compact_history
+from decafclaw.conversation_manager import ConversationManager, TurnKind
+from decafclaw.events import EventBus
+
+
+@pytest.fixture
+def manager(config):
+    from decafclaw.extensions import (
+        ExtensionManager,
+        ensure_builtin_extension_types,
+        get_default_enabled_extension_types,
+        get_extension_type,
+    )
+
+    bus = EventBus()
+    ensure_builtin_extension_types()
+    extension_manager = ExtensionManager(bus, config)
+    for name in get_default_enabled_extension_types():
+        factory = get_extension_type(name)
+        assert factory is not None
+        extension_manager.register(name, factory({}, config))
+        extension_manager.enable(name)
+    return ConversationManager(config, bus, extension_manager=extension_manager)
+
+
+def test_is_context_length_exceeded_verbatim_vertex_error():
+    # Verbatim Vertex error from issue #2200 evidence
+    err = Exception(
+        'Vertex API error (400): {"error":{"code":400,"message":'
+        '"The input token count exceeds the maximum number of tokens allowed '
+        '(1048576); input token count: 1049183.","status":"INVALID_ARGUMENT"}}'
+    )
+    assert _is_context_length_exceeded(err) is True
+
+
+def test_is_context_length_exceeded_verbatim_llamacpp_ollama_error():
+    # Verbatim llama.cpp / Ollama error from issue #2200 evidence
+    err = Exception(
+        'LLM API error (400): {"error":{"code":400,"message":'
+        '"request (47023 tokens) exceeds the available context size (32768 tokens)"}}'
+    )
+    assert _is_context_length_exceeded(err) is True
+
+
+def test_is_context_length_exceeded_httpx_status_error():
+    req = httpx.Request("POST", "http://test")
+    resp_vertex = httpx.Response(
+        400,
+        request=req,
+        content=b'{"error":{"message":"The input token count exceeds the maximum number of tokens allowed (1048576); input token count: 1048905"}}',
+    )
+    assert _is_context_length_exceeded(httpx.HTTPStatusError("error", request=req, response=resp_vertex)) is True
+
+    resp_ollama = httpx.Response(
+        400,
+        request=req,
+        content=b'{"error":{"message":"request (47023 tokens) exceeds the available context size (32768 tokens)"}}',
+    )
+    assert _is_context_length_exceeded(httpx.HTTPStatusError("error", request=req, response=resp_ollama)) is True
+
+
+def test_is_context_length_exceeded_unrelated_errors():
+    assert _is_context_length_exceeded(Exception("Vertex API error (400): Invalid argument name")) is False
+    assert _is_context_length_exceeded(Exception("Connection timeout")) is False
+    assert _is_context_length_exceeded(Exception("500 Internal Server Error")) is False
+
+
+@pytest.mark.asyncio
+async def test_compact_history_floors_preserve_turns_when_budget_exceeded(ctx, config):
+    """When budget is exceeded on a conversation with fewer turns than preserve_turns,
+    preserve_turns is floored to 1 so older turns are compacted rather than silently vetoed (#2200)."""
+    conv_id = "test-conv-few-turns"
+    ctx.conv_id = conv_id
+    config.compaction.preserve_turns = 5
+
+    # Seed 3 turns: turn 0, turn 1, turn 2
+    append_message(config, conv_id, {"role": "user", "content": "turn 0 user"})
+    append_message(config, conv_id, {"role": "assistant", "content": "turn 0 assistant"})
+    append_message(config, conv_id, {"role": "user", "content": "turn 1 user"})
+    append_message(config, conv_id, {"role": "assistant", "content": "turn 1 assistant"})
+    append_message(config, conv_id, {"role": "user", "content": "turn 2 user"})
+    append_message(config, conv_id, {"role": "assistant", "content": "turn 2 assistant"})
+
+    history = [
+        {"role": "user", "content": "turn 0 user"},
+        {"role": "assistant", "content": "turn 0 assistant"},
+        {"role": "user", "content": "turn 1 user"},
+        {"role": "assistant", "content": "turn 1 assistant"},
+        {"role": "user", "content": "turn 2 user"},
+        {"role": "assistant", "content": "turn 2 assistant"},
+    ]
+
+    mock_response = {
+        "content": "Summary of turns 0 and 1",
+        "tool_calls": None,
+        "role": "assistant",
+        "usage": None,
+    }
+    with patch("decafclaw.context.call_llm", new_callable=AsyncMock, return_value=mock_response):
+        result = await compact_history(ctx, history)
+
+    assert result is True
+    # The history should now contain 1 summary message + recent turn 2 (2 messages)
+    assert len(history) == 3
+    assert "[Conversation summary]" in history[0]["content"]
+    assert "Summary of turns 0 and 1" in history[0]["content"]
+    assert history[1]["content"] == "turn 2 user"
+    assert history[2]["content"] == "turn 2 assistant"
+
+
+@pytest.mark.asyncio
+async def test_compact_history_skips_when_only_one_turn(ctx, config):
+    """When a conversation has only 1 turn, it cannot be partitioned and skips (#2200)."""
+    conv_id = "test-conv-one-turn"
+    ctx.conv_id = conv_id
+    config.compaction.preserve_turns = 5
+
+    append_message(config, conv_id, {"role": "user", "content": "only turn"})
+    append_message(config, conv_id, {"role": "assistant", "content": "only reply"})
+
+    history = [
+        {"role": "user", "content": "only turn"},
+        {"role": "assistant", "content": "only reply"},
+    ]
+
+    result = await compact_history(ctx, history)
+    assert result is False
+
+
+@pytest.mark.asyncio
+async def test_pre_flight_budget_check_compacts_before_llm_call(ctx, config, monkeypatch):
+    """A turn spanning tool calls whose output causes the request size to exceed
+    the compaction threshold must trigger compaction pre-flight before sending
+    the request to the LLM (#2200)."""
+    config.reflection.enabled = False
+
+    # Turn history has 2 turns
+    conv_id = "preflight-conv"
+    ctx.conv_id = conv_id
+    config.compaction.preserve_turns = 5
+
+    append_message(config, conv_id, {"role": "user", "content": "turn 0"})
+    append_message(config, conv_id, {"role": "assistant", "content": "turn 0 reply"})
+    append_message(config, conv_id, {"role": "user", "content": "turn 1"})
+    append_message(config, conv_id, {"role": "assistant", "content": "turn 1 reply"})
+
+    history = [
+        {"role": "user", "content": "turn 0"},
+        {"role": "assistant", "content": "turn 0 reply"},
+        {"role": "user", "content": "turn 1"},
+        {"role": "assistant", "content": "turn 1 reply"},
+    ]
+
+    runner = TurnRunner(
+        ctx=ctx,
+        config=config,
+        history=history,
+        user_message="turn 2",
+        archive_text="",
+        attachments=None,
+    )
+    await runner._compose()
+
+    base_estimate = runner._estimate_upcoming_request_tokens([])
+    # Set compaction threshold slightly above the baseline composed tokens
+    config.compaction.max_tokens = base_estimate + 2000
+
+    # Pre-flight check before iteration 0: request tokens under threshold
+    assert runner._estimate_upcoming_request_tokens([]) < config.compaction.max_tokens
+
+    # Simulate tool iteration: tool output adds ~6000 tokens (> threshold)
+    large_tool_output = "x" * 24000  # ~6000 tokens
+    tool_msg = {"role": "tool", "content": large_tool_output, "tool_call_id": "call_1"}
+    runner.messages.append(tool_msg)
+    runner.history.append(tool_msg)
+    append_message(config, conv_id, tool_msg)
+
+    # Now estimated tokens exceeds threshold
+    est = runner._estimate_upcoming_request_tokens([])
+    assert est > config.compaction.max_tokens
+
+    llm_called_with_messages = []
+
+    async def mock_call_llm_with_events(ctx, config, messages, tools, **kwargs):
+        llm_called_with_messages.append(list(messages))
+        return {"content": "Final answer after compaction", "role": "assistant"}
+
+    monkeypatch.setattr("decafclaw.agent._call_llm_with_events", mock_call_llm_with_events)
+
+    mock_summary_response = {
+        "content": "Compacted summary",
+        "tool_calls": None,
+        "role": "assistant",
+        "usage": None,
+    }
+    with patch("decafclaw.context.call_llm", new_callable=AsyncMock, return_value=mock_summary_response):
+        outcome = await runner._run_iteration(1)
+
+    assert isinstance(outcome, _Final)
+    # The LLM must have been called with the compacted history, not the oversized messages
+    assert len(llm_called_with_messages) == 1
+    # Check that compaction happened in history
+    assert any("[Conversation summary]" in str(m.get("content")) for m in runner.history)
+
+
+@pytest.mark.asyncio
+async def test_e2e_turn_recovers_from_vertex_overflow_error(manager, config, monkeypatch):
+    """When a provider returns a context-length exceeded error (such as Vertex's 1048576 error),
+    the turn must catch the error, dynamically lower threshold, compact, and recover (#2200)."""
+    conv_id = "test-e2e-overflow"
+    config.reflection.enabled = False
+    manager.config.reflection.enabled = False
+    config.schedules.enabled = False
+    manager.config.schedules.enabled = False
+    config.compaction.memory_sweep_enabled = False
+    manager.config.compaction.memory_sweep_enabled = False
+    monkeypatch.setattr("decafclaw.schedules.run_schedule_task", AsyncMock())
+
+    config.compaction.max_tokens = 50000
+    manager.config.compaction.max_tokens = 50000
+
+    # Seed some history so compaction has material to compact
+    append_message(config, conv_id, {"role": "user", "content": "turn 0 text"})
+    append_message(config, conv_id, {"role": "assistant", "content": "turn 0 answer"})
+    append_message(config, conv_id, {"role": "user", "content": "turn 1 text"})
+    append_message(config, conv_id, {"role": "assistant", "content": "turn 1 answer"})
+
+    call_count = 0
+
+    async def mock_call_llm_with_events(ctx, config, messages, tools, **kwargs):
+        nonlocal call_count
+        if ctx.conv_id != conv_id:
+            return {"content": "ok", "role": "assistant"}
+        call_count += 1
+        if call_count == 1:
+            # Vertex error verbatim
+            raise Exception(
+                'Vertex API error (400): {"error":{"code":400,"message":'
+                '"The input token count exceeds the maximum number of tokens allowed '
+                '(1048576); input token count: 1048905.","status":"INVALID_ARGUMENT"}}'
+            )
+        return {"content": "Recovered response after compaction", "role": "assistant"}
+
+    monkeypatch.setattr("decafclaw.agent._call_llm_with_events", mock_call_llm_with_events)
+
+    mock_summary = {
+        "content": "Compacted summary of previous turns",
+        "role": "assistant",
+        "tool_calls": None,
+        "usage": None,
+    }
+    with patch("decafclaw.context.call_llm", new_callable=AsyncMock, return_value=mock_summary):
+        events = []
+        manager.subscribe(conv_id, lambda e: events.append(e))
+        fut = await manager.enqueue_turn(
+            conv_id=conv_id,
+            kind=TurnKind.USER,
+            prompt="turn 2 request",
+            history=[],
+        )
+        await asyncio.wait_for(fut, timeout=10.0)
+
+    # Turn must recover and complete rather than aborting
+    assert call_count == 2
+    complete_events = [e for e in events if e.get("type") == "message_complete"]
+    assert complete_events
+    assert complete_events[-1].get("text") == "Recovered response after compaction"
