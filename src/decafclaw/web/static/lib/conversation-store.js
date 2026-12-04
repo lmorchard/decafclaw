@@ -259,6 +259,8 @@ export class ConversationStore extends EventTarget {
   get isBusy() { return this.#busy; }
   /** @returns {boolean} */
   get hasMore() { return this.#messageStore.hasMore; }
+  /** See `MessageStore.historyLoadCount` — the load-more anchor's resolve signal (#2175). */
+  get historyLoadCount() { return this.#messageStore.historyLoadCount; }
   /** @returns {PendingConfirm[]} */
   get pendingConfirms() { return this.#toolStatusStore.pendingConfirms; }
   /** @returns {string|null} */

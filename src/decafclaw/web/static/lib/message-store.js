@@ -18,6 +18,8 @@ export class MessageStore {
   #streamingProvenance = {};
   /** @type {boolean} */
   #hasMore = false;
+  /** Monotonic counter of CONV_HISTORY responses for the current conversation. */
+  #historyLoadCount = 0;
   /** @type {() => void} */
   #onChange;
 
@@ -38,6 +40,14 @@ export class MessageStore {
   get streamingProvenance() { return this.#streamingProvenance; }
   /** @returns {boolean} */
   get hasMore() { return this.#hasMore; }
+  /**
+   * Advances on every CONV_HISTORY response for the current conversation,
+   * including one that dedupes to no new rows. Consumers (the chat-view
+   * load-more anchor, #2175) use it to tell "the history request resolved"
+   * apart from an unrelated change such as a streaming chunk.
+   * @returns {number}
+   */
+  get historyLoadCount() { return this.#historyLoadCount; }
 
   // -- Mutations --------------------------------------------------------------
 
@@ -214,6 +224,7 @@ export class MessageStore {
           }
           this.#currentMessages = [...fresh, ...this.#currentMessages];
           this.#hasMore = msg.has_more;
+          this.#historyLoadCount++;
         }
         return true;
 

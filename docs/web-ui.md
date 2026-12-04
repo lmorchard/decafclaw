@@ -54,6 +54,24 @@ as soon as the socket reopens. The overlay is a sibling of `#chat-layout`
 (`lib/connection-overlay.js`), and `WebSocketClient` emits `reconnecting` with
 `{attempt, delayMs}` so the attempt line stays current.
 
+**Transcript scroll anchoring (#2175).** Scrolling to the top of a
+conversation arms load-more; `chat-view.js` saves the content height and
+re-anchors the scroll position when the older page arrives. The pending
+anchor survives unrelated store changes (streaming chunks, tool status,
+appends racing the request) and is consumed only when the history request
+resolves: `MessageStore` advances a `historyLoadCount` on every
+`CONV_HISTORY` response for the current conversation, and the view then
+re-anchors if that change genuinely prepends older rows (the first row's
+timestamp changes) or drops the anchor if the batch adds no rows — e.g. a
+pagination request whose page overlaps what is already on screen (#1823
+dedupe keeps the count unchanged). A dropped anchor cannot later yank an
+append (like the user's message echo after regaining focus) backward to
+`scrollHeight - saved` against fresh geometry. The reconnect path is
+separate: `#resubscribe` clears the transcript (`MessageStore.clear()`)
+and refetches a fresh page, so the count drops to zero and grows again;
+the count-unchanged case above is the empty pagination batch, not the
+reconnect refetch.
+
 **Outbound queue (#1416).** `WebSocketClient.send()` never drops: while the
 socket is not open it buffers the frame (`pendingCount` tracks the queue) and
 flushes the buffer in order on `open`, ahead of reconnect housekeeping. A frame
