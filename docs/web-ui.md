@@ -54,6 +54,17 @@ as soon as the socket reopens. The overlay is a sibling of `#chat-layout`
 (`lib/connection-overlay.js`), and `WebSocketClient` emits `reconnecting` with
 `{attempt, delayMs}` so the attempt line stays current.
 
+**Transcript scroll anchoring (#2175).** Scrolling to the top of a
+conversation arms load-more; `chat-view.js` saves the content height and
+re-anchors the scroll position when the older page arrives. The pending
+anchor is consumed by the very next store change: it re-anchors only when
+that change genuinely prepends older rows (the first row's timestamp
+changes). An empty load-more batch — common when a focus-restoration or
+reconnect refetch returns an overlapping page (#1823 dedupe keeps the
+count unchanged) — drops the anchor instead of leaving it armed, so a later
+append (like the user's message echo after regaining focus) cannot be yanked
+backward to `scrollHeight - saved` against fresh geometry.
+
 **Outbound queue (#1416).** `WebSocketClient.send()` never drops: while the
 socket is not open it buffers the frame (`pendingCount` tracks the queue) and
 flushes the buffer in order on `open`, ahead of reconnect housekeeping. A frame

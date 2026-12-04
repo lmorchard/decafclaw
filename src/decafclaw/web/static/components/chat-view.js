@@ -57,6 +57,7 @@ export class ChatView extends LitElement {
     this._onStoreChange = () => {
       const prevConvId = this._convId;
       const prevMsgCount = this._messages.length;
+      const prevFirstTimestamp = this._messages[0]?.timestamp;
       this._messages = this.store?.currentMessages || [];
       this._streamingText = this.store?.streamingText || '';
       this._streamingThinking = this.store?.streamingThinking || '';
@@ -75,15 +76,30 @@ export class ChatView extends LitElement {
         this._loadingMore = false;
       }
 
-      // Older messages were prepended (load more) — anchor scroll position
-      if (this._savedScrollHeight > 0 && this._messages.length > prevMsgCount) {
+      // Older messages were prepended (load more) — anchor scroll position.
+      // The pending anchor is consumed by the very next change event: if it
+      // carries genuinely older rows (first row changed), re-anchor; any
+      // other change (empty load-more batch, or an unrelated append racing
+      // the request) drops it. Otherwise a stale anchor survives and the
+      // next append jumps the view to `scrollHeight - saved` — the mobile
+      // "scrolls backward after losing & regaining focus" report (#2175),
+      // where a focus-restoration refetch resolves the load-more with an
+      // overlapping page (#1823 dedupe) and the stale anchor later yanks
+      // the transcript backward.
+      if (this._savedScrollHeight > 0) {
         const saved = this._savedScrollHeight;
         this._savedScrollHeight = 0;
         this._loadingMore = false;
-        requestAnimationFrame(() => {
-          this.scrollTop = this.scrollHeight - saved;
-        });
-        return;
+        const prepended =
+          this._messages.length > prevMsgCount &&
+          this._messages[0]?.timestamp !== prevFirstTimestamp;
+        if (prepended) {
+          requestAnimationFrame(() => {
+            this.scrollTop = this.scrollHeight - saved;
+          });
+          return;
+        }
+        // Fall through to the normal follow logic below.
       }
 
       if (this._scrollOnLoad && this._messages.length > 0) {
