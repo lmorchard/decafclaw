@@ -453,6 +453,16 @@ export class ChatInput extends LitElement {
     }));
   }
 
+  /** Visor item: toggle the drop-down shell pane (issue #2172). Same
+   *  document event the control-strip button and Ctrl+` shortcut use. */
+  #handleMenuVisor() {
+    this._conversationMenuOpen = false;
+    this.dispatchEvent(new CustomEvent('toggle-visor', {
+      bubbles: true,
+      composed: true,
+    }));
+  }
+
   /** Side question item: open the side-question drawer. */
   #handleMenuSideQuestion() {
     this._conversationMenuOpen = false;
@@ -875,6 +885,10 @@ export class ChatInput extends LitElement {
             <button type="button" class="conversation-menu-item" @click=${this.#handleMenuTerminal}>
               <span class="conversation-menu-icon" aria-hidden="true">&#x1F5A5;</span>
               <span class="conversation-menu-label">Terminal</span>
+            </button>
+            <button type="button" class="conversation-menu-item" @click=${this.#handleMenuVisor}>
+              <span class="conversation-menu-icon" aria-hidden="true">&#x25BE;</span>
+              <span class="conversation-menu-label">Visor terminal</span>
             </button>
             <button type="button" class="conversation-menu-item" @click=${this.#handleMenuSideQuestion}>
               <span class="conversation-menu-icon" aria-hidden="true">&#x2753;</span>

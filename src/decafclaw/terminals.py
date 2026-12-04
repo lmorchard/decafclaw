@@ -12,11 +12,19 @@ import pty
 import signal
 import struct
 import termios
+import uuid
 from dataclasses import dataclass, field
 
 log = logging.getLogger(__name__)
 
 _READ_CHUNK = 64 * 1024
+
+# Stable tab id for the visor terminal pane (issue #2172): the Quake-style
+# drop-down shell in the web UI connects to /ws/terminal/{conv_id}/visor and
+# the registry get-or-spawns the session behind it, so hide/reveal toggles
+# (and even a server restart) never orphan or duplicate the shell. Canvas
+# tab ids use the `canvas_N` counter format, so this name cannot collide.
+VISOR_TAB_ID = "visor"
 
 
 @dataclass
@@ -102,6 +110,28 @@ class TerminalRegistry:
         loop.add_reader(fd, self._on_readable, session)
         log.info("terminal spawned conv=%s tab=%s pid=%s cwd=%s shell=%s", conv_id, tab_id, pid, cwd, shell)
         return session
+
+    async def ensure(self, conv_id: str, tab_id: str, cwd: str, shell: str) -> TerminalSession | None:
+        """Get-or-spawn for a stable session key, under the registry lock.
+
+        The visor pane (``VISOR_TAB_ID``) uses this so concurrent attaches
+        cannot double-spawn and hide/reveal toggles reuse one shell. Returns
+        ``None`` when the per-conversation cap is reached or the fork fails —
+        callers decide how to surface that (the WS route sends the
+        ``no_session`` frame either way).
+        """
+        async with self._lock:
+            session = self._sessions.get((conv_id, tab_id))
+            if session is not None:
+                return session
+            if self.count_for_conv(conv_id) >= self._config.terminal.max_sessions_per_conv:
+                log.info("terminal ensure refused conv=%s tab=%s: session cap reached", conv_id, tab_id)
+                return None
+            try:
+                return await self.spawn(conv_id, tab_id, uuid.uuid4().hex, cwd, shell)
+            except (OSError, RuntimeError, ValueError) as exc:
+                log.warning("terminal ensure spawn failed conv=%s tab=%s: %s", conv_id, tab_id, exc)
+                return None
 
     # -- output --------------------------------------------------------------
     def _on_readable(self, session):
@@ -233,6 +263,20 @@ class TerminalRegistry:
                 await self.kill(session, grace=0.2)
                 self._sessions.pop(key, None)
                 self._json_sinks.pop(id(session), None)
+
+
+def default_terminal_target(config):
+    """Resolve the default ``(cwd, shell)`` pair for human-opened terminals.
+
+    Mirrors the ``/terminal`` command's no-argument defaults: ``default_cwd``
+    (falling back to the agent workspace) and ``shell_override`` (falling
+    back to ``$SHELL`` then ``/bin/sh``). Shared by the ``/terminal`` command
+    handler and the visor's get-or-spawn route (issue #2172).
+    """
+    tcfg = config.terminal
+    cwd = tcfg.default_cwd or str(config.workspace_path)
+    shell = tcfg.shell_override or os.environ.get("SHELL") or "/bin/sh"
+    return cwd, shell
 
 
 class AgentTerminalHandle:

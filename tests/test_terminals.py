@@ -5,7 +5,7 @@ import os
 import pytest
 
 from decafclaw.config import load_config
-from decafclaw.terminals import TerminalRegistry, TerminalSession
+from decafclaw.terminals import TerminalRegistry, TerminalSession, default_terminal_target
 
 
 def _session(**kw) -> TerminalSession:
@@ -98,6 +98,125 @@ def test_count_for_conv():
     reg._sessions[("c2", "canvas_1")] = _session(conv_id="c2")
     assert reg.count_for_conv("c1") == 2
     assert reg.count_for_conv("c2") == 1
+
+
+# ---------------------------------------------------------------------------
+# Visor get-or-spawn (issue #2172)
+# ---------------------------------------------------------------------------
+
+
+def test_default_terminal_target_prefers_config_overrides():
+    cfg = dataclasses.replace(
+        load_config(),
+        terminal=dataclasses.replace(
+            load_config().terminal,
+            default_cwd="/srv/app",
+            shell_override="/bin/zsh",
+        ),
+    )
+    cwd, shell = default_terminal_target(cfg)
+    assert cwd == "/srv/app"
+    assert shell == "/bin/zsh"
+
+
+def test_default_terminal_target_falls_back(monkeypatch):
+    cfg = dataclasses.replace(
+        load_config(),
+        terminal=dataclasses.replace(load_config().terminal, default_cwd=None, shell_override=None),
+    )
+    monkeypatch.setenv("SHELL", "/bin/fish")
+    cwd, shell = default_terminal_target(cfg)
+    assert cwd == str(cfg.workspace_path)
+    assert shell == "/bin/fish"
+    monkeypatch.delenv("SHELL", raising=False)
+    _, shell = default_terminal_target(cfg)
+    assert shell == "/bin/sh"
+
+
+@pytest.mark.asyncio
+async def test_ensure_returns_existing_session_without_spawning(monkeypatch):
+    reg = TerminalRegistry(load_config())
+    s = _session(tab_id="visor")
+    reg._sessions[("c1", "visor")] = s
+    spawned = []
+
+    async def fake_spawn(conv_id, tab_id, session_id, cwd, shell):
+        spawned.append((conv_id, tab_id))
+        return s
+
+    monkeypatch.setattr(reg, "spawn", fake_spawn)
+    out = await reg.ensure("c1", "visor", "/tmp", "/bin/sh")
+    assert out is s
+    assert spawned == []
+
+
+@pytest.mark.asyncio
+async def test_ensure_spawns_with_given_target_when_missing(monkeypatch):
+    reg = TerminalRegistry(load_config())
+    calls = []
+
+    async def fake_spawn(conv_id, tab_id, session_id, cwd, shell):
+        calls.append((conv_id, tab_id, cwd, shell))
+        s = _session(tab_id=tab_id)
+        reg._sessions[(conv_id, tab_id)] = s
+        return s
+
+    monkeypatch.setattr(reg, "spawn", fake_spawn)
+    out = await reg.ensure("c1", "visor", "/tmp", "/bin/bash")
+    assert out is not None
+    assert out.tab_id == "visor"
+    assert calls == [("c1", "visor", "/tmp", "/bin/bash")]
+
+
+@pytest.mark.asyncio
+async def test_ensure_respects_per_conv_session_cap(monkeypatch):
+    cfg = dataclasses.replace(
+        load_config(),
+        terminal=dataclasses.replace(load_config().terminal, max_sessions_per_conv=1),
+    )
+    reg = TerminalRegistry(cfg)
+    reg._sessions[("c1", "canvas_1")] = _session()  # cap already reached
+    spawned = []
+
+    async def fake_spawn(conv_id, tab_id, session_id, cwd, shell):
+        spawned.append((conv_id, tab_id))
+        return _session(tab_id=tab_id)
+
+    monkeypatch.setattr(reg, "spawn", fake_spawn)
+    out = await reg.ensure("c1", "visor", "/tmp", "/bin/sh")
+    assert out is None
+    assert spawned == []
+
+
+@pytest.mark.asyncio
+async def test_ensure_spawn_failure_returns_none(monkeypatch):
+    reg = TerminalRegistry(load_config())
+
+    async def boom(conv_id, tab_id, session_id, cwd, shell):
+        raise OSError("fork failed")
+
+    monkeypatch.setattr(reg, "spawn", boom)
+    out = await reg.ensure("c1", "visor", "/tmp", "/bin/sh")
+    assert out is None
+
+
+# The spawn path deliberately keeps Python 3.13's forkpty DeprecationWarning
+# visible in production (terminals.py:71-73) — this fork is safe (chdir+execvpe
+# only between fork and exec). Exempt it per-site rather than suite-wide so an
+# unaudited forkpty elsewhere still dirties the suite. #638
+@pytest.mark.filterwarnings("ignore:.*use of forkpty.*:DeprecationWarning")
+@pytest.mark.asyncio
+async def test_ensure_real_spawn_is_get_or_spawn():
+    """Two concurrent-style ensures for the same visor key must return ONE
+    live PTY, not fork two shells (the registry lock serializes them)."""
+    reg = TerminalRegistry(load_config())
+    first = await reg.ensure("c1", "visor", "/tmp", "/bin/cat")
+    assert first is not None
+    second = await reg.ensure("c1", "visor", "/tmp", "/bin/cat")
+    assert second is first
+    assert first.pid > 0
+    await reg.kill(first, grace=0.1)
+    reg._sessions.pop(("c1", "visor"), None)
 
 
 # The spawn path deliberately keeps Python 3.13's forkpty DeprecationWarning
@@ -228,8 +347,11 @@ def test_agent_terminal_handle_exposes_no_pty_access():
         "Agent terminal handle must provide callable 'kill' method"
     )
 
-    # Verify the handle does NOT expose forbidden PTY-access methods
-    forbidden = ["spawn", "attach", "detach", "write_input", "set_viewport", "shutdown_all"]
+    # Verify the handle does NOT expose forbidden PTY-access methods.
+    # `ensure` belongs on the list too: it is spawn-equivalent (it forks a
+    # shell when the key is missing), so the agent-facing handle must not
+    # grow it even though it is not raw PTY access.
+    forbidden = ["spawn", "attach", "detach", "write_input", "set_viewport", "shutdown_all", "ensure"]
     exposed = []
     for method_name in forbidden:
         if hasattr(handle, method_name):
