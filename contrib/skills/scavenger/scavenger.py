@@ -134,6 +134,17 @@ def load_fleet_config(config_path: Optional[str] = None) -> Dict[str, HostConfig
 DEFAULT_RECIPES_DIR = "dockerfiles"
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 
+# Build context passed to ``<engine> build`` for recipe images. The Dockerfile
+# arrives on stdin (``-f -``) and no recipe uses COPY or ADD, so the context is
+# never read — but the legacy builder still walks it and aborts on an entry it
+# cannot stat. This is a literal shell command substitution, expanded by the
+# remote shell at run time into a fresh empty directory (see
+# ``image_build_args`` and ``ensure_remote_image``). It replaced a hardcoded
+# ``/tmp``, which on macOS is ``/private/tmp`` — a shared directory whose
+# foreign-owned entries (root ``__KMP_REGISTERED_LIB_*``, etc.) aborted every
+# build. shlex.quote leaves ``$(...)`` intact so it survives ``remote_argv``.
+EMPTY_BUILD_CONTEXT = "$(mktemp -d)"
+
 # Environment variables for reserved environments live here rather than in the
 # lease cache: reconcile_leases() rebuilds that cache from host labels, so
 # anything stored there would be wiped on the next sweep. The file is mode 0600
@@ -1029,9 +1040,28 @@ def image_exists_args(host: HostConfig, tag: str) -> List[str]:
     return [host.engine, "image", "inspect", tag]
 
 
-def image_build_args(host: HostConfig, tag: str) -> List[str]:
-    """Build argv that builds an image from a Dockerfile on stdin."""
-    return [host.engine, "build", "-t", tag, "-f", "-", "/tmp"]
+def image_build_args(host: HostConfig, tag: str, build_context: str = EMPTY_BUILD_CONTEXT) -> List[str]:
+    """Build argv that builds an image from a Dockerfile on stdin.
+
+    The Dockerfile arrives on stdin (``-f -``), so the leading build context is
+    never read: every scavenger recipe is self-contained and none uses COPY or
+    ADD (see ``dockerfiles/``). It must still name *some* directory, because the
+    legacy builder walks the context before building and aborts on an entry it
+    cannot stat. The context defaults to the literal, escaped shell token
+    ``$(mktemp -d)``: the remote shell creates a fresh, empty, user-owned
+    directory at run time (see :func:`ensure_remote_image`), so the walk sees
+    nothing to fail on.
+
+    ``/tmp`` used to be that directory. On macOS the canonical temp path is
+    ``/private/tmp``, a shared world-writable directory that accumulates
+    foreign-owned files this user cannot stat (root ``__KMP_REGISTERED_LIB_*``,
+    a co-worker's ``claude-501``). A single unreadable entry aborts the whole
+    build with "no permission to read from ...", which is why Darwin hosts
+    could not build while Linux/podman hosts could.
+
+    ``build_context`` is an override for tests that pin the literal argument.
+    """
+    return [host.engine, "build", "-t", tag, "-f", "-", build_context]
 
 
 def list_containers_args(host: HostConfig) -> List[str]:
@@ -1232,7 +1262,18 @@ def ensure_remote_image(host: HostConfig, tag: str, dockerfile_path: str) -> Non
     with open(dockerfile_path, "rb") as f:
         dockerfile_bytes = f.read()
 
-    build_cmd = remote_argv(image_build_args(host, tag))
+    # Build in an empty directory under an explicit user-owned temp root rather
+    # than the engine's default context. On macOS the default -- a shared
+    # /private/tmp holding foreign-owned files the scavenger user cannot stat --
+    # aborts the legacy builder before the Dockerfile is even read. The
+    # directory is removed on the way out whether the build succeeds or fails.
+    tmp_root = "$HOME/.cache/scavenger/tmp"
+    build_cmd = (
+        f"mkdir -p {tmp_root} && "
+        f"BUILD_CTX=$(mktemp -d {tmp_root}/ctx.XXXXXX) && "
+        f"trap 'rm -rf $BUILD_CTX' EXIT && "
+        f"{remote_argv(image_build_args(host, tag))} $BUILD_CTX"
+    )
     ssh_proc = subprocess.Popen(
         ["ssh", "-o", "BatchMode=yes", host.ssh_alias, build_cmd],
         stdin=subprocess.PIPE,
