@@ -51,6 +51,7 @@ from .config_types import (
     SchedulesConfig,
     SecretPolicyConfig,
     ShellConfig,
+    StandingModelsConfig,
     TelemetryConfig,
     TerminalConfig,
     VaultConfig,
@@ -372,7 +373,6 @@ def _load_extensions(file_data: dict[str, Any]) -> dict[str, ExtensionConfig]:
 
     # Legacy migration: parse the old block through load_sub_config so
     # MEMORY_* env vars keep their precedence. Nothing is written back.
-    legacy_present = "memory" in file_data
     legacy_raw = file_data.get("memory")
     if legacy_raw is not None and not isinstance(legacy_raw, dict):
         log.warning(
@@ -384,7 +384,11 @@ def _load_extensions(file_data: dict[str, Any]) -> dict[str, ExtensionConfig]:
     # enable mem0 the way they did before extensions existed.
     memory = load_sub_config(MemoryConfig, legacy_raw or {}, "MEMORY")
     if "mem0" in extensions:
-        if legacy_present:
+        # Only mem0-specific keys make the block "legacy" — a block carrying
+        # just standing_models (#1817) shares the namespace but is not the
+        # deprecated mem0 config, so it must not be urged away.
+        mem0_keys = {f.name for f in dc_fields(MemoryConfig)} & set(legacy_raw or {})
+        if mem0_keys:
             log.warning(
                 "config.json 'memory' block is ignored because extensions.mem0 is configured; "
                 "remove the legacy 'memory' block."
@@ -539,6 +543,13 @@ class Config:
     importance: ImportanceConfig = field(default_factory=ImportanceConfig)
     vault: VaultConfig = field(default_factory=VaultConfig)
     vault_guide: VaultGuideConfig = field(default_factory=VaultGuideConfig)
+    # Ambient standing models (#1817): vault-relative page paths or glob
+    # patterns whose L1 abstracts are injected as HEAD context on every
+    # interactive turn. Resolved from the ``memory`` block in config.json
+    # (``memory.standing_models``); flattened onto Config here so callers
+    # read ``config.standing_models`` / ``config.standing_models_max_tokens``.
+    standing_models: list[str] = field(default_factory=list)
+    standing_models_max_tokens: int = 400
     notifications: NotificationsConfig = field(default_factory=NotificationsConfig)
     audit_log: AuditLogConfig = field(default_factory=AuditLogConfig)
     email: EmailConfig = field(default_factory=EmailConfig)
@@ -851,6 +862,28 @@ def load_config() -> Config:
     vault = load_sub_config(VaultConfig, file_data.get("vault", {}), "VAULT")
 
     vault_guide = load_sub_config(VaultGuideConfig, file_data.get("vault_guide", {}), "VAULT_GUIDE")
+
+    # Ambient standing models (#1817) live under the ``memory`` block in
+    # config.json (``memory.standing_models``). The same block feeds the
+    # deprecated mem0 migration in _load_extensions; StandingModelsConfig
+    # declares only its own fields, so the two parsers ignore each other's
+    # keys. A non-object memory block is normalized here without warning —
+    # _load_extensions already logs that case.
+    memory_block = file_data.get("memory")
+    if not isinstance(memory_block, dict):
+        memory_block = {}
+    standing_models_cfg = load_sub_config(StandingModelsConfig, memory_block, "MEMORY")
+    standing_models = standing_models_cfg.standing_models
+    standing_models_max_tokens = standing_models_cfg.standing_models_max_tokens
+    # load_sub_config passes a JSON scalar/null through untouched (see the
+    # vault.user_writable_paths guard below); a standing_models value that
+    # is not a list would iterate as characters at compose time.
+    if not isinstance(standing_models, list):
+        log.warning(
+            "memory.standing_models must be a list of vault page paths or glob patterns; got %s. Treating as empty.",
+            type(standing_models).__name__,
+        )
+        standing_models = []
 
     notifications = load_sub_config(NotificationsConfig, file_data.get("notifications", {}), "NOTIFICATIONS")
 

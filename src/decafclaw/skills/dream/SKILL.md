@@ -64,6 +64,15 @@ For each finding from the gather phase:
 3. Note corrections in the Sources section (e.g. "Updated 2026-03-23: corrected per conversation").
 4. Check for `[[wiki-links]]` that could be added between pages you've touched.
 
+## Standing Models (ambient ground truth)
+
+Some vault pages are designated *standing models* — pre-compiled mental models injected into every interactive conversation without retrieval (configured via `memory.standing_models`; conventionally kept under `agent/pages/standing/`). They carry settled world facts: fleet topology (which service runs on which VM), core conventions (option precedence, commit standards, backup policies), and operator preferences (active projects, notification channels). Treat them as first-class consolidation targets:
+
+1. When a finding updates settled world state that a standing page covers, update that page with `vault_write` — in addition to, or instead of, creating a new topic page. Standing pages are the only vault content injected without retrieval, so a stale fact there silently poisons every session.
+2. Keep each page's `> tl;dr:` abstract dense: key-value facts plus explicit `[[wiki-links]]` to deeper L2 pages. The abstract is injected verbatim on every turn within a ~400-token budget total across all standing pages — full conventions or port maps belong in the L2 body, not the abstract.
+3. When you verify or update a standing page, set a `last_verified` frontmatter field to today's date (via `vault_update_frontmatter`, like the other metadata in Phase 3). If a standing page's `last_verified` is missing or older than 30 days, re-verify its facts against journal and conversation evidence before leaving it ambient — correct what no longer holds and note the correction in the page's `## Sources` section.
+4. Do not mirror `USER.md` / `CUSTOM.md` content into standing pages: those carry identity and hard guardrails (admin-maintained), while standing pages carry mutable world/fleet state. When a fact belongs to both, the standing page should link to it rather than duplicate it, so the two never drift.
+
 ## Finishing Up
 
 End with a short narrative summary: what you consolidated this cycle and any new pages created. If the journal was quiet and nothing new came up, begin your summary with `HEARTBEAT_OK` on its own line followed by a brief quiet-cycle note — the leading marker lets the scheduler log a tidy line, and the narrative keeps the archive readable for the newsletter.
