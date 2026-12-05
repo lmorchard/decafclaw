@@ -520,6 +520,10 @@ _VERTEX_UNSUPPORTED_KEYS = frozenset(
         "else",
         # Numeric constraint Vertex rejects on some schema versions.
         "multipleOf",
+        # JSON Schema 2020-12 tuple validation; OpenAPI 3.0 has no equivalent.
+        # Collapsed onto `items` + bounds by `_normalize_tuple_items` first, so
+        # this entry is only the safety net for malformed prefixItems.
+        "prefixItems",
     }
 )
 
@@ -653,6 +657,69 @@ def _normalize_type_list(node: dict) -> tuple[dict, list[str]]:
     return out, []
 
 
+def _normalize_tuple_items(node: dict) -> tuple[dict, list[str]]:
+    """Rewrite JSON Schema 2020-12 tuple validation into Vertex's OpenAPI form.
+
+    Two constructs reach us from MCP servers and break Vertex's
+    ``Schema`` protobuf, which is an OpenAPI 3.0 subset:
+
+    - ``items: false`` / ``items: true`` — ``items`` must be a schema *object*.
+      A bool fails Pydantic coercion with "Input should be a valid dictionary
+      or object to extract fields from", which surfaces as an HTTP 400 against
+      the whole request (#2214).
+    - ``prefixItems`` — positional tuple validation with no OpenAPI 3.0
+      equivalent. Dropping it silently would lose the element constraints, so
+      it collapses onto ``items``:
+        * all prefix entries identical → they reduce losslessly to one
+          ``items`` schema; ``minItems``/``maxItems`` already bound the count
+          (this is the Homarr ``rgb`` case);
+        * prefix entries differ → ``items: {anyOf: [...]}`` plus a description
+          naming the positional constraint, matching the ``_semantic_notes``
+          approach of preserving meaning as prose rather than dropping it.
+
+    Returns ``(node, diagnostics)``; the input node is not mutated.
+    """
+    diags: list[str] = []
+    out = dict(node)
+
+    items = out.get("items")
+    if isinstance(items, bool):
+        # A positive bound already expresses "exactly this many elements", so
+        # the negative form needs no further text.
+        if items:
+            out["items"] = {}
+        else:
+            out.pop("items", None)
+        diags.append(f"normalized boolean 'items: {str(items).lower()}' into an object schema")
+
+    prefix = out.get("prefixItems")
+    if isinstance(prefix, list) and prefix:
+        entries = [e for e in prefix if isinstance(e, dict)]
+        if len(entries) == len(prefix) and entries:
+            distinct: list[dict] = []
+            for entry in entries:
+                if entry not in distinct:
+                    distinct.append(entry)
+            if len(distinct) == 1:
+                # Uniform tuple — a plain array schema with a count bound.
+                if not isinstance(items, dict):
+                    out["items"] = dict(distinct[0])
+                diags.append(f"collapsed {len(entries)} identical prefixItems into 'items'")
+            else:
+                if not isinstance(items, dict):
+                    out["items"] = {"anyOf": [dict(d) for d in distinct]}
+                positional = ", ".join(f"[{i}]: {(e.get('type') or 'value')}" for i, e in enumerate(entries))
+                note = f"tuple positions — {positional}"
+                base = out.get("description") or ""
+                out["description"] = f"{base}; {note}" if base else note
+                diags.append(f"collapsed {len(entries)} differing prefixItems into 'items.anyOf' with positional note")
+        else:
+            diags.append("dropped malformed prefixItems (non-object entries)")
+        out.pop("prefixItems", None)
+
+    return out, diags
+
+
 def _clean_schema_preserving(
     schema: dict, root: dict | None = None, seen_refs: set[str] | None = None
 ) -> tuple[dict, list[str]]:
@@ -715,6 +782,12 @@ def _clean_schema_preserving(
         seen_refs.add(ref)
         resolved_path.append(ref)
         source = {**resolved, **{k: v for k, v in source.items() if k != "$ref"}}
+
+    # Tuple validation must collapse onto `items` while `prefixItems` is still
+    # readable, so this runs before the denylist strip — otherwise the strip
+    # removes the very key this pass needs (#2214).
+    source, tuple_diags = _normalize_tuple_items(source)
+    diags.extend(tuple_diags)
 
     cleaned = {k: v for k, v in source.items() if k not in _VERTEX_UNSUPPORTED_KEYS}
     diags.extend(_structural_diagnostics(source))
