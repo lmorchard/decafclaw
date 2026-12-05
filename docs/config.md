@@ -566,6 +566,7 @@ Agent identity, loop limits, tool loading, and delegation.
 | `child_max_tool_iterations` | int | `10` | `CHILD_MAX_TOOL_ITERATIONS` |
 | `child_timeout_sec` | int | `300` | `CHILD_TIMEOUT_SEC` |
 | `tool_timeout_sec` | int | `180` | `TOOL_TIMEOUT_SEC` |
+| `tool_error_budget` | int | `3` | `TOOL_ERROR_BUDGET` |
 | `confirmation_timeout_sec` | int \| None | `null` | `CONFIRMATION_TIMEOUT_SEC` |
 | `max_parallel_delegates` | int | `3` | `MAX_PARALLEL_DELEGATES` |
 | `max_tasks_per_delegate_call` | int | `10` | `MAX_TASKS_PER_DELEGATE_CALL` |

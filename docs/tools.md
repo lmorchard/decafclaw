@@ -537,6 +537,27 @@ that publishes its own `tool_status` suppresses the heartbeat for the next
 interval; `Context.publish` records the timestamp on the per-call
 `ToolState.last_status_at`.
 
+### Per-tool circuit breaker (#325)
+
+A tool that fails `agent.tool_error_budget` (default 3, env
+`TOOL_ERROR_BUDGET`) **consecutive** times within a conversation has its
+circuit opened: further calls to that tool during the conversation return
+`[error: Tool <name> is temporarily unavailable due to repeated failures.]`
+immediately, without executing the tool function, so an agent retry loop
+against a broken tool stops burning tokens and time. A successful call
+resets that tool's consecutive failure count to zero; an open breaker is
+only cleared by a success (or a process restart).
+
+Implementation lives in `circuit_breaker.py`: `ToolCircuitBreaker` holds
+per-tool failure counts, and a module-level registry keyed by
+`Context.key()` keeps one breaker per conversation. State is in-memory and
+survives across turns of a conversation, but is never persisted to disk.
+`tool_error_budget <= 0` disables the breaker. The fast-fail result is a
+real execution-layer error (`is_error`/`ToolStatus.ERROR`), so transports
+render it like any other tool failure. This is distinct from the per-turn
+[loop breaker](loop-breaker.md) (identical-argument thrash within one turn)
+and the Mattermost turn-rate breaker (`mattermost.circuit_breaker_*`).
+
 ## MCP (`skills/mcp/tools.py`)
 
 MCP admin tools live in the bundled `mcp` skill (auto-activates). See [MCP Server Support](mcp-servers.md).
