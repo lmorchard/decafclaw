@@ -76,7 +76,18 @@ Perform a holistic maintenance pass over your agent pages in the vault. This is 
 - Flag pages that are both orphaned (zero inbound links in `vault_graph_report`) and rarely retrieved (low importance after recompute) — these are strong split/merge/delete candidates for a future pass, not something to act on unilaterally.
 - Also flag weakly-linked pages (one or two thin connections) as candidates for Step 4's "add missing connections" work next time around.
 
-## Step 9: Backfill Missing Frontmatter
+## Step 9: Drift-Check Pages Against Sources
+
+Synthesized pages can drift from the material that produced them — smoothing over contradictions or omitting things that appeared since the page was last consolidated. Pages remember their material: the `sources:` frontmatter lists journal dates (`journal:YYYY-MM-DD`), conversation ids (`conv:<id>`), vault pages (`vault:[[Page]]`), and source URLs.
+
+- Call `vault_drift_check` to sample a few pages that declare sources, preferring ones never validated (`last_validated`) or validated longest ago. The tool resolves each ref and stamps `last_validated`; it does not judge content.
+- For each sampled page, `vault_read` the page and each source the tool reports as `resolved` (the tool gives you a path per ref).
+- Ask of each page, against its sources: **does the page contradict the sources, or omit material from them that would change the page's claims?** Not "does the page contain everything" — dream's lossy compression is deliberate. A journal entry "tried X today, didn't work" distilled to "X is unreliable for our case" is not drift.
+- If a page drifts, do not rewrite it. Call `send_notification` (category `vault-drift`, priority `normal`) naming the page, the contradicting or omitted material, and the source refs involved, so a human can review. One notification per drifted page, kept short.
+- Refs the tool reports as `missing` (journal file gone, page deleted, conversation archived away) or `unresolved` are stale provenance: mention them in your finishing summary. `remote` URL refs cannot be checked offline; skip them.
+- If no page declares sources, that is expected while coverage grows organically — say so and move on.
+
+## Step 10: Backfill Missing Frontmatter
 
 Writing tools do not generate frontmatter — `vault_write` persists exactly what the caller passes, so any page written by a skill or agent that skipped metadata lands without it. Nothing else repairs that, so it accumulates:
 
@@ -89,4 +100,4 @@ Writing tools do not generate frontmatter — `vault_write` persists exactly wha
 
 ## Finishing Up
 
-End with a short narrative summary of what you tidied: pages merged, links fixed, summaries added, and **pages deleted with explicit counts** (including any deletion refused by the inbound-link guard and why). If the vault was already in good shape and nothing needed attention, begin your summary with `HEARTBEAT_OK` on its own line followed by a brief quiet-cycle note — the leading marker lets the scheduler log a tidy line, and the narrative keeps the archive readable for the newsletter.
+End with a short narrative summary of what you tidied: pages merged, links fixed, summaries added, pages drift-checked (and any drift notifications sent), and **pages deleted with explicit counts** (including any deletion refused by the inbound-link guard and why). If the vault was already in good shape and nothing needed attention, begin your summary with `HEARTBEAT_OK` on its own line followed by a brief quiet-cycle note — the leading marker lets the scheduler log a tidy line, and the narrative keeps the archive readable for the newsletter.

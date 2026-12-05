@@ -38,6 +38,7 @@ Focuses on structural quality:
 - Update stale summaries
 - Split oversized pages into sub-pages
 - Review orphan pages (no backlinks)
+- Drift-check sampled pages against their `sources:` frontmatter (stale-first by `last_validated`; contradictions or material omissions are reported to the inbox, never auto-rewritten)
 
 ## Skill Schedule Frontmatter
 

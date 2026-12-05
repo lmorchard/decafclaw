@@ -74,6 +74,7 @@ _EXPECTED_PARAMETERS = {
             "content": {"type": "string"},
             "frontmatter": {"type": "object"},
             "break_links": {"type": "boolean"},
+            "sources": {"type": "array", "items": {"type": "string"}},
         },
         "required": ["page", "content"],
     },

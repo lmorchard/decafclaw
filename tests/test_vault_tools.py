@@ -402,6 +402,61 @@ class TestVaultWrite:
         assert not [e for e in captured if e.get("type") == "vault_changed"]
 
 
+class TestVaultWriteSources:
+    """``vault_write(sources=...)`` records provenance refs in frontmatter (#377)."""
+
+    @pytest.mark.asyncio
+    async def test_sources_param_records_refs_in_frontmatter(self, ctx, agent_pages):
+        with patch("decafclaw.embeddings.index_entry", new_callable=AsyncMock):
+            result = await tool_vault_write(
+                ctx,
+                "agent/pages/Sourced",
+                "Body text.\n",
+                sources=["journal:2026-04-12", "https://example.com/article"],
+            )
+        assert not result.text.startswith("[error:")
+        metadata, body = parse_frontmatter((agent_pages / "Sourced.md").read_text())
+        assert metadata["sources"] == ["journal:2026-04-12", "https://example.com/article"]
+        assert body == "Body text.\n"
+
+    @pytest.mark.asyncio
+    async def test_sources_param_unions_with_inline_frontmatter(self, ctx, agent_pages):
+        content = "---\nsources: [journal:2026-04-12]\n---\nBody text.\n"
+        with patch("decafclaw.embeddings.index_entry", new_callable=AsyncMock):
+            await tool_vault_write(
+                ctx,
+                "agent/pages/Sourced",
+                content,
+                sources=["journal:2026-04-15"],
+            )
+        metadata, _ = parse_frontmatter((agent_pages / "Sourced.md").read_text())
+        assert metadata["sources"] == ["journal:2026-04-12", "journal:2026-04-15"]
+
+    @pytest.mark.asyncio
+    async def test_sources_param_accepts_mapping_refs(self, ctx, agent_pages):
+        refs = [{"url": "https://example.com/a", "date": "2026-04-12", "added_by": "linkding-ingest"}]
+        with patch("decafclaw.embeddings.index_entry", new_callable=AsyncMock):
+            await tool_vault_write(ctx, "agent/pages/Sourced", "Body.\n", sources=refs)
+        metadata, _ = parse_frontmatter((agent_pages / "Sourced.md").read_text())
+        assert metadata["sources"] == refs
+
+    @pytest.mark.asyncio
+    async def test_omitting_sources_writes_identical_bytes(self, ctx, agent_pages):
+        """The new parameter must be a no-op when omitted: no frontmatter
+        block appears that a plain write would not have produced."""
+        content = "Body text.\n"
+        with patch("decafclaw.embeddings.index_entry", new_callable=AsyncMock):
+            await tool_vault_write(ctx, "agent/pages/Plain", content)
+        assert (agent_pages / "Plain.md").read_text() == content
+
+    @pytest.mark.asyncio
+    async def test_empty_sources_list_is_a_no_op(self, ctx, agent_pages):
+        content = "Body text.\n"
+        with patch("decafclaw.embeddings.index_entry", new_callable=AsyncMock):
+            await tool_vault_write(ctx, "agent/pages/Plain", content, sources=[])
+        assert (agent_pages / "Plain.md").read_text() == content
+
+
 class TestVaultWriteUserFolders:
     """Phase 2: vault_write to user folders via the three-tier gate.
 
@@ -2127,6 +2182,34 @@ class TestVaultUpdateFrontmatter:
         )
         meta, _ = parse_frontmatter(p.read_text())
         assert meta["importance"] == 0.9
+
+    @pytest.mark.asyncio
+    async def test_sources_append_union_without_dropping(self, ctx, agent_pages):
+        """Provenance lists accumulate: a dream/ingest pass appending refs
+        must keep the ones already on the page (#377)."""
+        p = agent_pages / "topic.md"
+        p.write_text("---\nsources: [journal:2026-04-12]\n---\nBody.\n")
+        await tool_vault_update_frontmatter(
+            ctx,
+            page="agent/pages/topic.md",
+            fields={"sources": ["journal:2026-04-15"]},
+            overwrite=False,
+        )
+        meta, _ = parse_frontmatter(p.read_text())
+        assert meta["sources"] == ["journal:2026-04-12", "journal:2026-04-15"]
+
+    @pytest.mark.asyncio
+    async def test_sources_append_skips_duplicate_refs(self, ctx, agent_pages):
+        p = agent_pages / "topic.md"
+        p.write_text("---\nsources: [journal:2026-04-12]\n---\nBody.\n")
+        await tool_vault_update_frontmatter(
+            ctx,
+            page="agent/pages/topic.md",
+            fields={"sources": ["journal:2026-04-12", "https://example.com/a"]},
+            overwrite=True,
+        )
+        meta, _ = parse_frontmatter(p.read_text())
+        assert meta["sources"] == ["journal:2026-04-12", "https://example.com/a"]
 
     @pytest.mark.asyncio
     async def test_clamps_importance_and_coerces_lists(self, ctx, agent_pages):
