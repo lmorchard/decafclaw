@@ -33,6 +33,7 @@ from .tool_definitions import (
     refresh_dynamic_tools,
 )
 from .tools.tool_registry import (
+    build_degradation_guidance_text,
     estimate_tool_tokens,
     get_critical_names,
     get_fetched_tools,
@@ -279,6 +280,21 @@ class ContextComposer:
         active_tools, deferred_tools, deferred_text, guidance_text, tools_entry = self._compose_tools(ctx)
         sources.append(tools_entry)
 
+        # -- Tool degradation guidance (#326) --
+        # When a tool's circuit breaker has tripped (#325), the model must
+        # know: it no longer receives the tool's active schema and must fall
+        # back or tell the user. Computed before the fixed-cost phase so its
+        # tokens are charged and diagnostics can attribute the block.
+        degradation_text = build_degradation_guidance_text(ctx.tools.tripped_tools)
+        if degradation_text:
+            sources.append(
+                SourceEntry(
+                    source="tool_degradation",
+                    tokens_estimated=estimate_tokens(degradation_text),
+                    items_included=1,
+                )
+            )
+
         # -- Compute fixed costs for dynamic budget allocation --
         # Archived prior-turn content only: fresh injections are appended after
         # all token accounting. Counts match the LLM-visible message list.
@@ -466,6 +482,8 @@ class ContextComposer:
             messages.append({"role": "system", "content": deferred_text})
         if guidance_text:
             messages.append({"role": "system", "content": guidance_text})
+        if degradation_text:
+            messages.append({"role": "system", "content": degradation_text})
 
         # -- PRE_COMPOSE HEAD contributions (#1486) --
         # Mount after the system-message block and before history. HEAD is
@@ -582,8 +600,13 @@ class ContextComposer:
         return update_iteration_tools(ctx, messages, self.state)
 
     @staticmethod
-    def sync_tool_messages(messages: list[dict], deferred_text: str | None, guidance_text: str | None) -> None:
-        sync_tool_messages(messages, deferred_text, guidance_text)
+    def sync_tool_messages(
+        messages: list[dict],
+        deferred_text: str | None,
+        guidance_text: str | None,
+        degradation_text: str | None = None,
+    ) -> None:
+        sync_tool_messages(messages, deferred_text, guidance_text, degradation_text)
 
     def _record_prefix(self, ctx: "Context", messages: list[dict], tools: list[dict]) -> None:
         record_prefix(ctx, messages, tools, self.state)

@@ -133,6 +133,14 @@ class ToolState:
     # MCP servers register on the next turn rather than altering tools mid-turn.
     mcp_definitions: list[dict[str, Any]] | None = None
     mcp_frozen: bool = False
+    # Tools whose circuit breaker has tripped (#325/#326): the model must not
+    # receive their active schema. The composer omits them from the active
+    # tool list, labels them ``[degraded: repeated errors]`` in the deferred
+    # catalogue, and injects fallback guidance into the system prompt. The
+    # trip/reset machinery is owned by #325; this set is the contract it
+    # writes and the composer reads. Per-conversation state: a fresh Context
+    # per conversation resets degraded status when the conversation restarts.
+    tripped_tools: set[str] = field(default_factory=set)
 
 
 @dataclass
