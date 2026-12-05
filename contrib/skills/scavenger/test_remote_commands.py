@@ -127,9 +127,35 @@ def test_image_exists_args_per_engine():
     assert sc.image_exists_args(_host(engine="docker"), "img:1") == ["docker", "image", "inspect", "img:1"]
 
 
-def test_image_build_args():
+def test_image_build_args_never_uses_tmp_as_context():
+    """The build context must not be /tmp.
+
+    On macOS /tmp is /private/tmp, a shared directory whose foreign-owned
+    entries (root ``__KMP_REGISTERED_LIB_*``, etc.) abort the legacy builder
+    with "no permission to read from ...". Recipe images pipe the Dockerfile on
+    stdin and never use the context, so it must be an empty, freshly-created
+    directory instead.
+    """
     argv = sc.image_build_args(_host(), "scavenger-recipe-x:abc")
-    assert argv == ["docker", "build", "-t", "scavenger-recipe-x:abc", "-f", "-", "/tmp"]
+    assert argv == ["docker", "build", "-t", "scavenger-recipe-x:abc", "-f", "-", sc.EMPTY_BUILD_CONTEXT]
+    # The context is the token the remote shell expands, not a literal /tmp.
+    assert argv[-1] == "$(mktemp -d)"
+    assert "/tmp" not in argv
+    assert "tmp" not in argv[-1].replace("$(mktemp -d)", "")
+
+
+def test_image_build_args_renders_a_shell_expanded_context():
+    """A literal /tmp is gone: the context survives remote_argv as a substitution."""
+    rendered = sc.remote_argv(sc.image_build_args(_host(engine="podman"), "img:1"))
+    # The command substitution must reach the remote shell, not be neutralized.
+    assert "$(mktemp -d)" in rendered
+    assert not rendered.rstrip().endswith(" /tmp")
+
+
+def test_image_build_args_accepts_an_explicit_context():
+    """A caller may pin a literal context directory (used by the job-dir path)."""
+    argv = sc.image_build_args(_host(), "img:1", build_context="/var/empty/ctx")
+    assert argv[-1] == "/var/empty/ctx"
 
 
 def test_list_args():
@@ -357,6 +383,64 @@ def test_env_sync_down_reports_remote_stderr_on_failure():
     message = str(excinfo.value)
     assert reason in message, f"remote stderr dropped from: {message}"
     assert "tar exit 2" in message and "ssh exit 2" in message
+
+
+# ---------------------------------------------------------------------------
+# ensure_remote_image build context
+# ---------------------------------------------------------------------------
+
+
+def test_ensure_remote_image_builds_in_a_fresh_temp_context(tmp_path):
+    """The remote build command must create its own empty context and clean it up.
+
+    Regression guard for the macOS ``/private/tmp`` failure: the build context
+    must not be a shared directory like /tmp, and the temp directory must be
+    removed after the build so repeated builds do not litter the host.
+    """
+    dockerfile = tmp_path / "opencode-dev.Dockerfile"
+    dockerfile.write_text("FROM alpine\nRUN true\n", encoding="utf-8")
+
+    build_commands = []
+
+    def fake_popen(argv, **kwargs):
+        build_commands.append(list(argv))
+        proc = MagicMock(returncode=0)
+        proc.communicate.return_value = (b"", b"")
+        return proc
+
+    # image_exists must report missing so the build path is taken.
+    with (
+        patch.object(sc, "run_ssh", _ok_ssh([])),
+        patch.object(sc.subprocess, "Popen", side_effect=fake_popen),
+    ):
+        sc.ensure_remote_image(_host(), "scavenger-recipe-opencode-dev:abc", str(dockerfile))
+
+    assert build_commands, "ensure_remote_image never invoked a remote build"
+    remote_cmd = build_commands[-1][-1]
+    argv = shlex_split(remote_cmd)
+
+    # The engine build argv uses the shell-expanded context token, never /tmp.
+    assert "$(mktemp -d)" in remote_cmd, remote_cmd
+    assert "/tmp" not in argv, f"/tmp leaked into build argv: {argv}"
+
+    # A temp directory under the user's own cache is created and cleaned up.
+    assert "mktemp -d" in remote_cmd
+    assert "trap" in remote_cmd and "rm -rf" in remote_cmd
+
+
+def test_ensure_remote_image_skips_the_build_when_present(tmp_path):
+    """A present image short-circuits before any build command runs."""
+    dockerfile = tmp_path / "x.Dockerfile"
+    dockerfile.write_text("FROM alpine\n", encoding="utf-8")
+
+    builds = []
+    with (
+        patch.object(sc, "run_ssh", lambda *a, **k: subprocess.CompletedProcess([], 0, "", "")),
+        patch.object(sc.subprocess, "Popen", side_effect=lambda *a, **k: builds.append(a) or MagicMock()),
+    ):
+        sc.ensure_remote_image(_host(), "img:1", str(dockerfile))
+
+    assert builds == [], "a present image should not reach the build path"
 
 
 # ---------------------------------------------------------------------------
