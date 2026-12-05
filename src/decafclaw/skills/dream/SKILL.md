@@ -42,12 +42,12 @@ For each finding from the gather phase:
    - `vault_read` the page
    - Revise the page with new information — rewrite and restructure, don't just append
    - Update the `## Sources` section with where the new information came from
-   - `vault_write` the updated page
+   - `vault_write` the updated page, passing `sources=[...]` with the journal dates (`journal:YYYY-MM-DD`) and conversation ids (`conv:<id>`) the new material came from — the list appends to any refs the page already carries, so re-running dream accumulates provenance instead of replacing it
 3. If no relevant page exists:
    - Create a new page in `agent/pages/` with a descriptive, cross-platform safe title (never use `:`, `?`, `*`, `"`, `<`, `>`, `|`; replace colons with ` - ` to prevent Android/Windows sync failures)
    - Use `[[wiki-links]]` to connect to related pages
    - Include a `## Sources` section
-   - `vault_write` the new page
+   - `vault_write` the new page, passing `sources=[...]` with the journal dates (and conversation ids) it was distilled from, so the provenance is machine-readable and garden can drift-check the page later
 4. Convert any relative dates ("yesterday", "last week") to absolute dates.
 5. For pages that have grown longer than ~20 lines, add or update a `> tl;dr:` summary blockquote after the title.
 6. After `vault_write`, call `vault_update_frontmatter(page, fields, overwrite=False)` on the same page to fill in metadata:
@@ -55,7 +55,7 @@ For each finding from the gather phase:
    - `keywords` — a short list of terms someone would search for.
    - `tags` — a short list of topical tags.
    - `importance` — a float 0–1. Score higher for pages that consolidate many journal entries or sit central to the wiki-link graph; score lower for a page capturing a single passing note.
-   - `overwrite=False` respects fields a human already set by hand — never clobber manually-curated frontmatter, even though the tool already enforces this.
+   - `overwrite=False` respects fields a human already set by hand — never clobber manually-curated frontmatter, even though the tool already enforces this. The one exception is `sources`, which is append-only by design: new refs union into the existing list, never replace it.
 
 ## Phase 4: Prune
 

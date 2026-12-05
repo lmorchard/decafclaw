@@ -4,13 +4,16 @@
 
 import bisect
 import difflib
+import json
 import logging
 import re
 from dataclasses import dataclass
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import TYPE_CHECKING, cast
 
 from decafclaw import backlinks, tags
+from decafclaw.conversation_paths import conversation_dir
 from decafclaw.frontmatter import (
     get_frontmatter_field,
     parse_frontmatter,
@@ -50,6 +53,10 @@ class SkillConfig:
     # content nobody authored, and they skew every count they appear in
     # (notifications/ alone was 216 pages at 69% isolate).
     excluded_folders: tuple[str, ...] = ("notifications", "kindle")
+    # Pages sampled per drift-check run (#377). Small by default: each
+    # sample costs the running agent one page-plus-sources comparison, and
+    # provenance coverage grows organically as dream/ingest populate it.
+    drift_sample_size: int = 5
 
 
 # Shared state holder (#1373): the dataclass defaults are the fallback until
@@ -162,6 +169,231 @@ async def tool_vault_recompute_importance(ctx: "Context", dry_run: bool = False)
     else:
         text = f"Recomputed importance for {len(scores)} page(s): {written} updated, {len(scores) - written} unchanged."
     return ToolResult(text=text, data={"deltas": deltas, "dry_run": dry_run})
+
+
+# -- Drift-check pass (#377) ----------------------------------------------------
+
+_JOURNAL_DATE_RE = re.compile(r"\d{4}-\d{2}-\d{2}")
+
+
+def _rel_to(base: Path, path: Path) -> str:
+    """POSIX path of *path* relative to *base*, falling back to its own
+    posix form when it lives outside *base*."""
+    try:
+        return path.resolve().relative_to(base.resolve()).as_posix()
+    except ValueError:
+        return path.as_posix()
+
+
+def _ref_text(ref) -> str:
+    """String form of a source ref.
+
+    Loose string refs ("journal:2026-04-12", "vault:[[Page]]", URLs) are
+    used as written; ``{url, date, added_by}`` mappings (the linkding/mastodon
+    ingest convention) resolve through their ``url`` field, falling back to
+    ``id``/``title``.
+    """
+    if isinstance(ref, dict):
+        for key in ("url", "id", "title"):
+            value = ref.get(key)
+            if value:
+                return str(value)
+        return json.dumps(ref, sort_keys=True, default=str)
+    return str(ref)
+
+
+def _resolve_source_ref(ctx: "Context", ref) -> dict:
+    """Classify one source ref and, when it names a local document, locate it.
+
+    Returns ``{"ref", "kind", "status", "path"}``. *status* is ``resolved``
+    (local document found), ``missing`` (a local document was expected but is
+    absent — stale provenance), ``remote`` (URL: not verifiable offline), or
+    ``unresolved`` (unrecognized ref shape). *path* is vault-relative for
+    journal/vault refs and workspace-relative for conversation archives, so
+    the agent can read them with ``vault_read``/``workspace_read``; ``None``
+    otherwise.
+    """
+    text = _ref_text(ref).strip()
+    if not text:
+        return {"ref": text, "kind": "empty", "status": "unresolved", "path": None}
+    if text.lower().startswith(("http://", "https://")):
+        return {"ref": text, "kind": "url", "status": "remote", "path": None}
+
+    kind, _, target = text.partition(":")
+    kind = kind.strip().lower()
+    target = target.strip()
+
+    if kind == "journal" and _JOURNAL_DATE_RE.fullmatch(target):
+        path = ctx.config.vault_agent_journal_dir / target[:4] / f"{target}.md"
+        if path.is_file():
+            return {
+                "ref": text,
+                "kind": "journal",
+                "status": "resolved",
+                "path": _rel_to(ctx.config.vault_root, path),
+            }
+        return {"ref": text, "kind": "journal", "status": "missing", "path": None}
+
+    if kind == "vault":
+        # vault:[[Some Page]] or vault:path/to/page; aliases and heading
+        # anchors are stripped the same way wiki-links are.
+        name = target
+        if name.startswith("[[") and name.endswith("]]"):
+            name = name[2:-2]
+        name = name.split("|")[0].split("#")[0].strip()
+        if not name:
+            return {"ref": text, "kind": "vault", "status": "unresolved", "path": None}
+        path = resolve_page(ctx.config, name)
+        if path is not None:
+            return {
+                "ref": text,
+                "kind": "vault",
+                "status": "resolved",
+                "path": _rel_to(ctx.config.vault_root, path),
+            }
+        return {"ref": text, "kind": "vault", "status": "missing", "path": None}
+
+    if kind == "conv":
+        if not target:
+            return {"ref": text, "kind": "conv", "status": "unresolved", "path": None}
+        conv_dir = conversation_dir(ctx.config, target)
+        for name in ("archive.jsonl", "compacted.jsonl"):
+            archive = conv_dir / name
+            if archive.is_file():
+                return {
+                    "ref": text,
+                    "kind": "conv",
+                    "status": "resolved",
+                    "path": _rel_to(ctx.config.workspace_path, archive),
+                }
+        return {"ref": text, "kind": "conv", "status": "missing", "path": None}
+
+    # No known scheme: a path-shaped bare ref is a best-effort vault page.
+    if "/" in text or text.endswith(".md"):
+        path = resolve_page(ctx.config, text)
+        if path is not None:
+            return {
+                "ref": text,
+                "kind": "vault",
+                "status": "resolved",
+                "path": _rel_to(ctx.config.vault_root, path),
+            }
+    return {"ref": text, "kind": "unknown", "status": "unresolved", "path": None}
+
+
+def _utc_stamp() -> str:
+    """UTC ISO-8601 stamp for ``last_validated``; lexical order == chrono order."""
+    return datetime.now(tz=timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+async def tool_vault_drift_check(
+    ctx: "Context",
+    sample_size: int | None = None,
+    dry_run: bool | None = None,
+) -> ToolResult:
+    """Sample agent pages that declare ``sources:`` frontmatter (#377).
+
+    Selects up to *sample_size* pages — never-validated first, then oldest
+    ``last_validated``, then path — resolves each ref to a local document
+    (journal file, vault page, conversation archive), stamps ``last_validated``
+    so the next run prefers the staleest pages, and reports unresolved refs.
+    It does not judge content: the garden agent compares each sampled page
+    against its resolved sources for contradictions or material omissions —
+    not completeness — and reports drift to the inbox via ``send_notification``
+    instead of rewriting pages. Pages without ``sources:`` are skipped.
+    """
+    if sample_size is None:
+        sample_size = cast(int, _skill_config.drift_sample_size)
+    limit = max(0, int(sample_size))
+    if dry_run is None:
+        dry_run = _skill_config.dry_run
+    log.info(f"[tool:vault_drift_check] sample_size={limit} dry_run={dry_run}")
+
+    candidates: list[tuple[str, list, str | None]] = []
+    for rel, path in _iter_importance_candidates(ctx.config):
+        try:
+            text = path.read_text(encoding="utf-8")
+        except OSError as exc:
+            log.debug("vault_drift_check: could not read %s: %s", rel, exc)
+            continue
+        metadata, _body = parse_frontmatter(text)
+        refs = cast(list, get_frontmatter_field(metadata, "sources", []))
+        if not refs:
+            continue  # nothing to check against
+        raw_validated = metadata.get("last_validated")
+        last_validated = str(raw_validated) if raw_validated is not None else None
+        candidates.append((rel, refs, last_validated))
+
+    # Stale-first: never-validated pages (None -> "") sort ahead of any stamp,
+    # then oldest stamp, then path for determinism.
+    candidates.sort(key=lambda item: (item[2] or "", item[0]))
+    sampled = candidates[:limit]
+
+    entries: list[dict] = []
+    unresolved: list[dict] = []
+    for rel, refs, last_validated in sampled:
+        ref_entries = []
+        for ref in refs:
+            resolution = _resolve_source_ref(ctx, ref)
+            ref_entries.append(resolution)
+            if resolution["status"] in ("missing", "unresolved"):
+                unresolved.append({"page": rel, **resolution})
+        if not dry_run:
+            stamped = await tool_vault_update_frontmatter(
+                ctx,
+                rel,
+                {"last_validated": _utc_stamp()},
+                overwrite=True,
+            )
+            if stamped.text.startswith("[error:"):
+                log.warning("vault_drift_check: could not stamp %s: %s", rel, stamped.text)
+        counts = {
+            "resolved": sum(1 for r in ref_entries if r["status"] == "resolved"),
+            "missing": sum(1 for r in ref_entries if r["status"] == "missing"),
+            "remote": sum(1 for r in ref_entries if r["status"] == "remote"),
+            "unresolved": sum(1 for r in ref_entries if r["status"] == "unresolved"),
+        }
+        entries.append(
+            {
+                "page": rel,
+                "last_validated": last_validated,
+                "sources": ref_entries,
+                "ref_counts": counts,
+                "dry_run": dry_run,
+            }
+        )
+
+    if not candidates:
+        text = "Drift check: no agent pages declare sources; nothing to sample."
+    elif not sampled:
+        text = f"Drift check: sample_size={limit}; nothing sampled."
+    else:
+        example_lines = [
+            f"- {entry['page']}: {len(entry['sources'])} ref(s) — "
+            f"{entry['ref_counts']['resolved']} resolved, {entry['ref_counts']['missing']} missing, "
+            f"{entry['ref_counts']['remote']} remote, {entry['ref_counts']['unresolved']} unresolved"
+            for entry in entries[:10]
+        ]
+        text = (
+            f"Drift check: sampled {len(sampled)} of {len(candidates)} page(s) with sources, "
+            f"{len(unresolved)} unresolved ref(s)"
+            + (" (dry run — last_validated not stamped)" if dry_run else ", last_validated stamped")
+            + ":\n"
+            + "\n".join(example_lines)
+        )
+    return ToolResult(
+        text=text,
+        data={
+            "sampled": entries,
+            "unresolved_refs": unresolved,
+            "counts": {
+                "pages_with_sources": len(candidates),
+                "sampled": len(sampled),
+                "unresolved_refs": len(unresolved),
+            },
+            "dry_run": dry_run,
+        },
+    )
 
 
 async def tool_vault_delete_plan(
@@ -989,6 +1221,7 @@ async def tool_vault_reorganize_folders(ctx: "Context", dry_run: bool | None = N
 
 TOOLS = {
     "vault_recompute_importance": tool_vault_recompute_importance,
+    "vault_drift_check": tool_vault_drift_check,
     "vault_graph_report": tool_vault_graph_report,
     "vault_broken_links": tool_vault_broken_links,
     "vault_frontmatter_audit": tool_vault_frontmatter_audit,
@@ -1009,6 +1242,45 @@ TOOL_DEFINITIONS = [
             "parameters": {
                 "type": "object",
                 "properties": {"dry_run": {"type": "boolean"}},
+            },
+        },
+    },
+    {
+        "type": "function",
+        "writes": True,
+        "priority": "normal",
+        "function": {
+            "name": "vault_drift_check",
+            "description": (
+                "Sample agent pages that declare `sources:` frontmatter "
+                "(provenance refs: journal dates, conversation ids, vault "
+                "pages, URLs) and report each ref's resolution: resolved "
+                "(with a path you can vault_read/workspace_read), missing "
+                "(stale provenance), remote (URL, not verifiable offline), "
+                "or unresolved. Sampling is stale-first by `last_validated`, "
+                "which the call stamps so the next run prefers the staleest "
+                "pages. This tool selects and locates sources — it does not "
+                "judge content. After calling it, compare each sampled page "
+                "against its resolved sources for contradictions or material "
+                "omissions (not completeness — dream's lossy compression is "
+                "deliberate) and report drift with send_notification rather "
+                "than rewriting pages. Pages without sources are skipped."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "sample_size": {
+                        "type": "integer",
+                        "description": ("Maximum pages to sample this run (default 5 from the garden skill config)."),
+                    },
+                    "dry_run": {
+                        "type": "boolean",
+                        "description": (
+                            "Report the sample without stamping last_validated. Defaults from the garden skill config."
+                        ),
+                    },
+                },
+                "required": [],
             },
         },
     },

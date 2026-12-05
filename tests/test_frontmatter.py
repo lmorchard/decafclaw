@@ -141,6 +141,28 @@ class TestGetFrontmatterField:
     def test_summary_number(self):
         assert get_frontmatter_field({"summary": 42}, "summary") == "42"
 
+    # -- sources (#377) ---------------------------------------------------------
+
+    def test_sources_bare_string_becomes_single_element_list(self):
+        assert get_frontmatter_field({"sources": "journal:2026-04-12"}, "sources") == ["journal:2026-04-12"]
+
+    def test_sources_list_elements_keep_their_shape(self):
+        """Unlike keywords/tags, elements are not stringified: {url, date,
+        added_by} mappings must survive the getter."""
+        refs = [{"url": "https://a.example", "date": "2026-04-01", "added_by": "linkding-ingest"}]
+        assert get_frontmatter_field({"sources": refs}, "sources") == refs
+
+    def test_sources_single_mapping_is_wrapped(self):
+        assert get_frontmatter_field({"sources": {"url": "https://a.example"}}, "sources") == [
+            {"url": "https://a.example"}
+        ]
+
+    def test_sources_missing_returns_default(self):
+        assert get_frontmatter_field({}, "sources", []) == []
+
+    def test_sources_unusable_value_returns_default(self):
+        assert get_frontmatter_field({"sources": 7}, "sources", []) == []
+
 
 # -- build_composite_text ------------------------------------------------------
 
@@ -368,6 +390,56 @@ class TestMergeFrontmatter:
         coerces to None, so the key still ends up present but null."""
         merged = merge_frontmatter({}, {"summary": None}, overwrite=False)
         assert merged == {"summary": None}
+
+    # -- sources: append-only provenance lists (#377) --------------------------
+
+    def test_sources_merge_appends_in_first_seen_order(self):
+        merged = merge_frontmatter(
+            {"sources": ["journal:2026-04-12"]},
+            {"sources": ["journal:2026-04-15"]},
+            overwrite=False,
+        )
+        assert merged["sources"] == ["journal:2026-04-12", "journal:2026-04-15"]
+
+    def test_sources_merge_drops_duplicate_refs(self):
+        merged = merge_frontmatter(
+            {"sources": ["journal:2026-04-12"]},
+            {"sources": ["journal:2026-04-12", "https://example.com/a"]},
+            overwrite=False,
+        )
+        assert merged["sources"] == ["journal:2026-04-12", "https://example.com/a"]
+
+    def test_sources_merge_is_additive_even_with_overwrite_true(self):
+        """overwrite=True replaces scalar fields, but a provenance log must
+        never lose history: sources always union."""
+        merged = merge_frontmatter({"sources": ["a"]}, {"sources": ["b"]}, overwrite=True)
+        assert merged["sources"] == ["a", "b"]
+
+    def test_sources_merge_wraps_existing_bare_string(self):
+        merged = merge_frontmatter(
+            {"sources": "journal:2026-04-12"},
+            {"sources": ["journal:2026-04-15"]},
+            overwrite=False,
+        )
+        assert merged["sources"] == ["journal:2026-04-12", "journal:2026-04-15"]
+
+    def test_sources_merge_preserves_mapping_ref_shape(self):
+        """The linkding/mastodon ingest convention writes {url, date,
+        added_by} mappings; the union must keep them as mappings, not
+        stringify them."""
+        first = {"url": "https://a.example", "date": "2026-04-01", "added_by": "linkding-ingest"}
+        second = {"url": "https://b.example", "date": "2026-04-02", "added_by": "mastodon-ingest"}
+        merged = merge_frontmatter({"sources": [first]}, {"sources": [first, second]}, overwrite=False)
+        assert merged["sources"] == [first, second]
+
+    def test_sources_merge_fills_absent_field(self):
+        merged = merge_frontmatter({}, {"sources": ["journal:2026-04-12"]}, overwrite=False)
+        assert merged["sources"] == ["journal:2026-04-12"]
+
+    def test_sources_none_is_a_no_op_not_a_null(self):
+        """None carries no new refs, so existing provenance survives intact."""
+        merged = merge_frontmatter({"sources": ["a"]}, {"sources": None}, overwrite=True)
+        assert merged["sources"] == ["a"]
 
 
 # -- to_json_safe --------------------------------------------------------------
