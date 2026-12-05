@@ -397,7 +397,10 @@ async def scavenger_env_exec(
     if invalid:
         return invalid
     fleet = load_fleet_config()
-    res = find_lease(fleet, env_id)
+    # find_lease() rebuilds the lease cache from the fleet on a miss, which sshs
+    # to every host with a 20s timeout each (scavenger.py list_host_envs). Keep
+    # it off the loop like any other blocking call (issue #2216).
+    res = await asyncio.to_thread(find_lease, fleet, env_id)
     if not res:
         return f"Error: No active lease found for environment '{env_id}'"
 
@@ -413,7 +416,9 @@ async def scavenger_env_exec(
     if bg:
         log_file = f".scavenger_exec_{int(time.time())}.log"
         exit_file = f".scavenger_exec_{int(time.time())}.exit"
-        bg_info = env_exec_bg(fleet, res, command, log_file=log_file, exit_file=exit_file, extra_env=clean_extra)
+        bg_info = await asyncio.to_thread(
+            env_exec_bg, fleet, res, command, log_file=log_file, exit_file=exit_file, extra_env=clean_extra
+        )
 
         output = [
             f"Env: {res.env_id} | Host: {res.host} ({res.kind}) [BACKGROUND JOB]",
@@ -440,7 +445,8 @@ async def scavenger_env_exec(
                 target = exit_file
                 pattern = ""
 
-            env_arm_watch(
+            await asyncio.to_thread(
+                env_arm_watch,
                 fleet=fleet,
                 res=res,
                 watch_type=w_type,
@@ -528,7 +534,10 @@ async def scavenger_env_watch(
     if invalid:
         return invalid
     fleet = load_fleet_config()
-    res = find_lease(fleet, env_id)
+    # find_lease() rebuilds the lease cache from the fleet on a miss, which sshs
+    # to every host with a 20s timeout each (scavenger.py list_host_envs). Keep
+    # it off the loop like any other blocking call (issue #2216).
+    res = await asyncio.to_thread(find_lease, fleet, env_id)
     if not res:
         return f"Error: No active lease found for environment '{env_id}'"
 
@@ -603,7 +612,10 @@ async def scavenger_env_terminal(ctx: Any, env_id: str, shell: str = "sh") -> st
     if invalid:
         return invalid
     fleet = load_fleet_config()
-    res = find_lease(fleet, env_id)
+    # find_lease() rebuilds the lease cache from the fleet on a miss, which sshs
+    # to every host with a 20s timeout each (scavenger.py list_host_envs). Keep
+    # it off the loop like any other blocking call (issue #2216).
+    res = await asyncio.to_thread(find_lease, fleet, env_id)
     if not res:
         return f"Error: No active lease found for environment '{env_id}'"
 

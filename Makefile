@@ -145,7 +145,7 @@ test-tui: install-tui
 # `check` used to carry its own `ruff check src/ tests/` line, so widening the
 # `lint` target did not widen what CI actually gates — the same duplication
 # that let check-message-types and check-js run nowhere before #854.
-check: install-js check-npm-policy check-message-types check-skill-annotations fmt-check lint typecheck check-js check-browser-assets
+check: install-js check-npm-policy check-message-types check-skill-annotations check-async-blocking fmt-check lint typecheck check-js check-browser-assets
 
 # Regenerate every committed generated output. Run this before committing code
 # that changes wire types or the HTTP API; `make check` verifies the committed
@@ -177,6 +177,13 @@ check-npm-policy:
 # never carries its own copy of this command.
 check-skill-annotations:
 	uv run python scripts/check_skill_annotations.py
+
+# Fail when an `async def` in a skill tool module can reach a blocking call,
+# directly or through local helpers. Such a call never yields, so the whole
+# asyncio loop stalls — HTTP, heartbeat, scheduler, and shutdown all go dark.
+# That is issue #2216. Composed into `check` below so CI gates it.
+check-async-blocking:
+	uv run python scripts/check_async_blocking.py
 
 # Auto-fix lint issues
 lint-fix:

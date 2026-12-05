@@ -1,0 +1,14 @@
+# Known violations of the async-blocking gate, reviewed and accepted.
+#
+# Format: <repo-relative path>:<enclosing async function>
+# Deliberately NOT keyed by line number, so ordinary edits don't churn this file.
+#
+# Run `uv run python scripts/check_async_blocking.py --show-baseline` to list them.
+#
+# To retire one: fix it, then delete its line here. Anything not listed is a new
+# instance and fails `make check`.
+#
+# EMPTY as of the gate's introduction: the scavenger violations that prompted it
+# (issue #2216) were fixed rather than baselined. Add an entry only when a hit is
+# genuinely reviewed and accepted as harmless — the bar is "cannot block for a
+# meaningful time", not "inconvenient to fix".
