@@ -43,6 +43,7 @@ export class ChatView extends LitElement {
     this._savedScrollHeight = 0;
     this._loadMoreGen = null;
     this._resizeObserver = null;
+    this._hiddenScrollFollowing = null;
     this._showContextProvenance = loadShowContextProvenance();
   }
 
@@ -139,6 +140,26 @@ export class ChatView extends LitElement {
       });
       this._resizeObserver.observe(this);
     }
+    // Mobile browsers move the scroll offset while the page is hidden —
+    // screen lock/unlock, tab restoration, and viewport recalculation on
+    // resume can leave a transcript that was following the bottom stranded
+    // above the newest messages (the mobile "scrolls backward when losing &
+    // regaining focus" report, #2175). Snapshot the follow intent while
+    // hidden and re-pin a follower to the bottom once visible, so the
+    // browser's own scroll restoration/anchoring cannot leave the view adrift.
+    // A user who deliberately scrolled up keeps their position.
+    this._onVisibilityChange = () => {
+      if (document.visibilityState === 'hidden') {
+        this._hiddenScrollFollowing = !this._showScrollBtn;
+        return;
+      }
+      const following = this._hiddenScrollFollowing;
+      this._hiddenScrollFollowing = null;
+      // The deferred rAF re-application in #scrollToBottom lands after the
+      // browser's own resume-time scroll adjustments settle.
+      if (following) this.#scrollToBottom();
+    };
+    document.addEventListener('visibilitychange', this._onVisibilityChange);
     this._onContextProvenancePreference = (e) => {
       this._showContextProvenance = Boolean(e.detail?.enabled);
     };
@@ -150,6 +171,7 @@ export class ChatView extends LitElement {
     this.store?.removeEventListener('change', this._onStoreChange);
     this._resizeObserver?.disconnect();
     this._resizeObserver = null;
+    document.removeEventListener('visibilitychange', this._onVisibilityChange);
     document.removeEventListener(PREFERENCE_EVENT, this._onContextProvenancePreference);
   }
 
