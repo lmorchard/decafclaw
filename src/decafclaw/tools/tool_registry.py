@@ -37,6 +37,11 @@ _PRIORITY_RANK = {
 # Top-level keys that never reach the provider as part of the tool schema.
 _SCHEMA_EXCLUDED_KEYS = ("prompt_guidelines", "summary")
 
+# Catalogue label appended to a degraded tool's deferred entry (#326). The
+# circuit breaker (#325) trips on repeated failures; the notice tells the
+# model the tool exists but must not be called until it recovers.
+DEGRADED_NOTICE = "[degraded: repeated errors]"
+
 
 def estimate_tool_tokens(tool_defs: list[dict]) -> int:
     """Estimate token cost of tool definitions.
@@ -117,6 +122,7 @@ def classify_tools(
     skill_tool_names: set[str] | None = None,
     *,
     model_name: str = "",
+    tripped_names: set[str] | None = None,
 ) -> tuple[list[dict], list[dict], int]:
     """Split tool definitions into active and deferred sets by priority.
 
@@ -127,6 +133,12 @@ def classify_tools(
     3. ``normal`` tools added one at a time while under the effective budget.
     4. ``low`` tools added only if room remains after ``normal``.
     5. Everything else goes to deferred.
+
+    Tools whose circuit breaker has tripped (``tripped_names``, #326) never
+    enter the active set regardless of priority, fetch promotion, or skill
+    activation: the model must not receive an active schema for a repeatedly
+    failing tool. They land in the deferred pool, where the catalogue renders
+    them with the :data:`DEGRADED_NOTICE` label.
 
     The token budget is the only limit on the active set; there is no
     tool-count cap (#1692). The budget scales with the context window of
@@ -154,6 +166,7 @@ def classify_tools(
     # fetched-tools set is JSON-serialized as a sorted list).
     fetched_names = set(fetched_names or ())
     skill_tool_names = set(skill_tool_names or ())
+    tripped_names = set(tripped_names or ())
     skill_tool_owners = getattr(config, "skill_tool_owners", {}) or {}
 
     always_loaded_tools = get_always_loaded_tool_names(config)
@@ -187,6 +200,7 @@ def classify_tools(
     # because seeing the schema there teaches the agent to call the tool
     # directly, skipping the skill body that documents how to use it.
     hidden_skill_tools: list[dict] = []
+    tripped_tool_defs: list[dict] = []
     critical: list[dict] = []
     normal: list[dict] = []
     low: list[dict] = []
@@ -194,6 +208,12 @@ def classify_tools(
     for td in all_tool_defs:
         name = td.get("function", {}).get("name", "")
         token_cost[id(td)] = estimate_tool_tokens([td])
+        if name in tripped_names:
+            # Tripped circuit breaker (#326): no active schema, regardless
+            # of priority, fetch promotion, or skill activation. The
+            # deferred catalogue labels these with DEGRADED_NOTICE.
+            tripped_tool_defs.append(td)
+            continue
         if name in skill_tool_owners and name not in skill_tool_names and name not in always_loaded_tools:
             hidden_skill_tools.append(td)
             continue
@@ -244,16 +264,20 @@ def classify_tools(
 
     # Hidden skill tools (from non-activated skills) always land in
     # deferred regardless of budget — they're for tool_search lookup,
-    # never for direct callability via the active set.
+    # never for direct callability via the active set. Tripped tools
+    # (#326) join them in the deferred pool, labelled with
+    # DEGRADED_NOTICE when the catalogue renders them.
     deferred.extend(hidden_skill_tools)
+    deferred.extend(tripped_tool_defs)
 
     if deferred:
         log.info(
-            "Tool classification: %d active (%d tokens), %d deferred (%d hidden skill tools)",
+            "Tool classification: %d active (%d tokens), %d deferred (%d hidden skill tools, %d tripped)",
             len(active),
             active_tokens,
             len(deferred),
             len(hidden_skill_tools),
+            len(tripped_tool_defs),
         )
     return active, deferred, effective_budget
 
@@ -425,6 +449,8 @@ def _deferred_sort_key(tool_def: dict) -> tuple:
 def build_deferred_list_text(
     deferred_defs: list[dict],
     core_names: set[str],
+    *,
+    degraded_names: set[str] | None = None,
 ) -> str:
     """Build the deferred tool list block for system prompt injection.
 
@@ -433,6 +459,11 @@ def build_deferred_list_text(
     high-priority tools appear first and tools from the same skill or
     MCP server cluster together.
 
+    Tools named in ``degraded_names`` (tripped circuit breakers, #326)
+    keep their catalogue line but gain the :data:`DEGRADED_NOTICE`
+    suffix, so the model sees the tool exists without receiving an
+    active schema for it.
+
     ``core_names`` is required: the caller owns the built-in catalogue and
     passes its names. Reading them here used to import the ``tools`` package
     __init__, which made this module part of the registry cycle (#1339).
@@ -440,6 +471,7 @@ def build_deferred_list_text(
     if not deferred_defs:
         return ""
 
+    degraded_names = set(degraded_names or ())
     core_tools: list[dict] = []
     mcp_tools: dict[str, list[dict]] = {}
 
@@ -460,7 +492,10 @@ def build_deferred_list_text(
         rendered = []
         for td in defs_sorted:
             name = td.get("function", {}).get("name", "")
-            rendered.append(f"- {name} — {get_tool_summary(td)}")
+            line = f"- {name} — {get_tool_summary(td)}"
+            if name in degraded_names:
+                line += f" {DEGRADED_NOTICE}"
+            rendered.append(line)
         return rendered
 
     lines = ["## Available tools (use tool_search to load)\n"]
@@ -489,6 +524,31 @@ def build_deferred_list_text(
     # the main system prompt. The empty-input early-return above still
     # yields "" (no dangling wrapper). See docs/context-composer.md.
     return "<deferred_tools>\n" + "\n".join(lines) + "\n</deferred_tools>"
+
+
+def build_degradation_guidance_text(degraded_names: set[str] | None) -> str | None:
+    """Build the <tool_degradation> system prompt block (#326).
+
+    When a tool's circuit breaker has tripped (#325), the model must not
+    keep selecting it and must not silently drop the user's request. This
+    block names the degraded tools and instructs the model to use an
+    available fallback or tell the user about the temporary
+    unavailability.
+
+    Returns ``None`` when no tools are degraded, so callers can skip the
+    system message entirely and healthy conversations pay no prompt tokens.
+    """
+    names = sorted(name for name in (degraded_names or ()) if name)
+    if not names:
+        return None
+    listing = ", ".join(names)
+    return (
+        "<tool_degradation>\n"
+        f"The following tools are temporarily unavailable after repeated errors: {listing}.\n"
+        "Do not call them. Use an available alternative tool to complete the task, "
+        "or tell the user that these tools are temporarily unavailable and suggest alternatives.\n"
+        "</tool_degradation>"
+    )
 
 
 # -- Fetched tools helpers (list↔set for JSON serialization) -----------------

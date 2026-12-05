@@ -10,7 +10,7 @@ from typing import TYPE_CHECKING
 
 from .context_types import ComposerState, SourceEntry
 from .tool_definitions import build_tool_list, collect_all_tool_defs, refresh_dynamic_tools
-from .tools.tool_registry import estimate_tool_tokens
+from .tools.tool_registry import build_degradation_guidance_text, estimate_tool_tokens
 from .util import estimate_tokens
 
 if TYPE_CHECKING:
@@ -52,7 +52,10 @@ def update_iteration_tools(ctx: "Context", messages: list[dict], state: Composer
     """
     refresh_dynamic_tools(ctx)
     all_tools, deferred_text, guidance_text = build_tool_list(ctx)
-    sync_tool_messages(messages, deferred_text, guidance_text)
+    # A breaker that trips mid-turn (#326) must update the prompt on the
+    # next iteration, exactly like a deferred/guidance change.
+    degradation_text = build_degradation_guidance_text(ctx.tools.tripped_tools)
+    sync_tool_messages(messages, deferred_text, guidance_text, degradation_text)
     record_prefix(ctx, messages, all_tools, state)
     return all_tools
 
@@ -84,37 +87,41 @@ def record_prefix(ctx: "Context", messages: list[dict], tools: list[dict], state
             source.details["prefix_changes"] = changed
 
 
-def sync_tool_messages(messages: list[dict], deferred_text: str | None, guidance_text: str | None) -> None:
-    """Synchronize <deferred_tools> and <tool_guidance> system messages in-place.
+def sync_tool_messages(
+    messages: list[dict],
+    deferred_text: str | None,
+    guidance_text: str | None,
+    degradation_text: str | None = None,
+) -> None:
+    """Synchronize <deferred_tools>, <tool_guidance>, and <tool_degradation> system messages in-place.
 
     Maintains the invariant:
     - If deferred_text is present, a <deferred_tools> message exists.
     - If guidance_text is present, a <tool_guidance> message exists, placed
       immediately after <deferred_tools> (or where <deferred_tools> would be).
-    - If either is None, any corresponding existing message is removed.
+    - If degradation_text is present, a <tool_degradation> message exists,
+      placed immediately after <tool_guidance> (or <deferred_tools>).
+    - If any is None, any corresponding existing message is removed.
     """
-    def_idx = next(
-        (
-            i
-            for i, m in enumerate(messages)
-            if m.get("role") == "system" and m.get("content", "").startswith("<deferred_tools>")
-        ),
-        None,
-    )
-    gui_idx = next(
-        (
-            i
-            for i, m in enumerate(messages)
-            if m.get("role") == "system" and m.get("content", "").startswith("<tool_guidance>")
-        ),
-        None,
-    )
+
+    def _find(prefix: str) -> int | None:
+        return next(
+            (
+                i
+                for i, m in enumerate(messages)
+                if m.get("role") == "system" and m.get("content", "").startswith(prefix)
+            ),
+            None,
+        )
+
+    def_idx = _find("<deferred_tools>")
+    gui_idx = _find("<tool_guidance>")
 
     # Base insertion target: after system prompt (index 0) and vault guide if present
     base_target = 1
     if len(messages) > 1 and messages[1].get("role") == "system":
         content = messages[1].get("content", "")
-        if not content.startswith(("<deferred_tools>", "<tool_guidance>")):
+        if not content.startswith(("<deferred_tools>", "<tool_guidance>", "<tool_degradation>")):
             base_target = 2
 
     # 1. Sync deferred_tools
@@ -144,3 +151,20 @@ def sync_tool_messages(messages: list[dict], deferred_text: str | None, guidance
             messages.insert(target, gui_msg)
     elif gui_idx is not None:
         messages.pop(gui_idx)
+
+    # 3. Sync tool_degradation (#326). Anchors are re-scanned fresh: steps
+    # 1-2 may have shifted positions, and a stale index would overwrite the
+    # wrong message.
+    deg_idx = _find("<tool_degradation>")
+    if degradation_text:
+        deg_msg = {"role": "system", "content": degradation_text}
+        if deg_idx is not None:
+            messages[deg_idx] = deg_msg
+        else:
+            anchor = _find("<tool_guidance>")
+            if anchor is None:
+                anchor = _find("<deferred_tools>")
+            target = (anchor + 1) if anchor is not None else base_target
+            messages.insert(target, deg_msg)
+    elif deg_idx is not None:
+        messages.pop(deg_idx)
