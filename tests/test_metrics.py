@@ -202,3 +202,138 @@ def test_telemetry_config_exposes_metrics_flag():
     assert not any(
         f.name.startswith("metrics_") and f.name != "metrics_enabled" for f in dataclasses.fields(TelemetryConfig)
     )
+
+
+# -- scavenger fleet metrics (#1752) -----------------------------------------
+#
+# The scavenger fleet runs no daemons on the target boxen, so the controller
+# records probe/lease/job state here and Prometheus scrapes /metrics instead.
+# The helpers are duck-typed (Protocols), so these stubs stand in for the
+# skill's HostStatus / EnvReservation dataclasses.
+
+
+class _StubHostStatus:
+    name = "portia"
+    arch = "arm64"
+    online = True
+    eligible = True
+    on_ac_power = None
+    mem_available_gb = 8.0
+    load_avg = "1.25"
+
+
+class _StubLease:
+    env_id = "e1"
+    host = "portia"
+    kind = "container"
+    expires_at = 4600.0
+
+
+def test_scavenger_host_status_gauges():
+    from decafclaw.metrics import record_fleet_host_status
+
+    record_fleet_host_status(_StubHostStatus())
+    prom_out = format_prometheus_metrics()
+    assert 'scavenger_host_online{arch="arm64",host="portia"} 1.0' in prom_out
+    assert 'scavenger_host_eligible{host="portia"} 1.0' in prom_out
+    # on_ac_power is None (no battery): exposed as NaN, "not applicable".
+    assert 'scavenger_host_on_ac_power{host="portia"} nan' in prom_out
+    assert 'scavenger_host_available_memory_bytes{host="portia"} 8589934592.0' in prom_out
+    assert 'scavenger_host_load_average{host="portia"} 1.25' in prom_out
+
+
+def test_scavenger_host_status_ac_power_and_unparseable_load():
+    from decafclaw.metrics import record_fleet_host_status
+
+    stub = _StubHostStatus()
+    stub.on_ac_power = False
+    stub.load_avg = "not-a-number"
+    record_fleet_host_status(stub)
+    prom_out = format_prometheus_metrics()
+    assert 'scavenger_host_on_ac_power{host="portia"} 0.0' in prom_out
+    # An unparseable load average is skipped, not fatal.
+    assert "scavenger_host_load_average" not in prom_out
+
+
+def test_scavenger_host_status_offline_and_mem_absent():
+    from decafclaw.metrics import record_fleet_host_status
+
+    stub = _StubHostStatus()
+    stub.online = False
+    stub.eligible = False
+    stub.mem_available_gb = None
+    record_fleet_host_status(stub)
+    prom_out = format_prometheus_metrics()
+    assert 'scavenger_host_online{arch="arm64",host="portia"} 0.0' in prom_out
+    assert 'scavenger_host_eligible{host="portia"} 0.0' in prom_out
+    assert "scavenger_host_available_memory_bytes" not in prom_out
+
+
+def test_scavenger_lease_gauges_are_snapshots():
+    from decafclaw.metrics import record_fleet_leases
+
+    record_fleet_leases({"e1": _StubLease()}, now=1000.0)
+    prom_out = format_prometheus_metrics()
+    assert 'scavenger_active_leases{host="portia",kind="container"} 1.0' in prom_out
+    assert 'scavenger_lease_remaining_seconds{env_id="e1",host="portia",kind="container"} 3600.0' in prom_out
+
+    # A later snapshot replaces the state: the destroyed lease is gone, and a
+    # second lease on the same host/kind raises the count instead of adding.
+    lease2 = _StubLease()
+    lease2.env_id = "e2"
+    record_fleet_leases({"e1": _StubLease(), "e2": lease2}, now=1000.0)
+    prom_out = format_prometheus_metrics()
+    assert 'scavenger_active_leases{host="portia",kind="container"} 2.0' in prom_out
+    assert 'scavenger_lease_remaining_seconds{env_id="e2",host="portia",kind="container"} 3600.0' in prom_out
+
+    record_fleet_leases({}, now=1000.0)
+    prom_out = format_prometheus_metrics()
+    assert "scavenger_active_leases" not in prom_out
+    assert "scavenger_lease_remaining_seconds" not in prom_out
+
+
+def test_scavenger_expired_lease_is_not_active():
+    from decafclaw.metrics import record_fleet_leases
+
+    lease = _StubLease()
+    lease.expires_at = 500.0  # already expired at now=1000.0
+    record_fleet_leases({"old": lease}, now=1000.0)
+    prom_out = format_prometheus_metrics()
+    assert "scavenger_active_leases" not in prom_out
+    assert "scavenger_lease_remaining_seconds" not in prom_out
+
+
+def test_scavenger_job_metrics():
+    from decafclaw.metrics import record_fleet_job
+
+    record_fleet_job("portia", "success", 12.5, offloaded_memory_bytes=16 * 1024**3)
+    prom_out = format_prometheus_metrics()
+    assert 'scavenger_jobs_total{host="portia",status="success"} 1.0' in prom_out
+    assert 'scavenger_job_duration_seconds_sum{host="portia"} 12.5' in prom_out
+    assert 'scavenger_job_duration_seconds_count{host="portia"} 1' in prom_out
+    assert 'scavenger_offloaded_memory_bytes{host="portia"} 17179869184.0' in prom_out
+
+    record_fleet_job("portia", "timeout", 1800.0)
+    prom_out = format_prometheus_metrics()
+    assert 'scavenger_jobs_total{host="portia",status="timeout"} 1.0' in prom_out
+    assert 'scavenger_job_duration_seconds_count{host="portia"} 2' in prom_out
+    # No memory figure for this run: no extra counter series.
+    assert prom_out.count('scavenger_offloaded_memory_bytes{host="portia"}') == 1
+
+
+def test_metrics_endpoint_exports_scavenger_fleet_metrics(config):
+    from decafclaw.metrics import record_fleet_host_status, record_fleet_job, record_fleet_leases
+
+    record_fleet_host_status(_StubHostStatus())
+    record_fleet_leases({"e1": _StubLease()}, now=1000.0)
+    record_fleet_job("portia", "failure", 3.0)
+
+    from fastapi.testclient import TestClient
+
+    app = create_app(config, Mock())
+    client = TestClient(app)
+    resp = client.get("/metrics")
+    assert resp.status_code == 200
+    assert 'scavenger_host_online{arch="arm64",host="portia"} 1.0' in resp.text
+    assert 'scavenger_active_leases{host="portia",kind="container"} 1.0' in resp.text
+    assert 'scavenger_jobs_total{host="portia",status="failure"} 1.0' in resp.text
