@@ -402,6 +402,10 @@ WYSIWYG markdown editor for vault pages, accessible from the sidebar:
   (both commit on **Apply** or Enter; Cancel/Escape/outside-click discards).
   A plain `[[text]]` link shows its text as the target, and clearing the
   target stores the plain form.
+- **Standard markdown links**: a click on a `[text](url)` link opens the
+  target in a new tab, in both edit mode — where ProseMirror's contenteditable
+  would otherwise swallow the click — and view mode, so links cannot navigate
+  the SPA away (#2195). The links carry a pointer cursor in the editor.
 - **Frontmatter editing**: a metadata strip above the body shows `summary` and
   tags in view mode; edit mode swaps it for typed controls plus a raw-YAML
   escape hatch. The disclosure control sits at the start of the toolbar row in
