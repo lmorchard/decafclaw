@@ -138,7 +138,7 @@ class CompactionConfig:
     # (``context_window_size > 0``), the effective threshold is
     # ``int(context_window_size * ratio)`` instead of the fixed cap.
     threshold_ratio: float | None = None
-    preserve_turns: int = 5
+    preserve_turns: int = 2
     memory_sweep_enabled: bool = True
     # Threaded structured slice (#302). When enabled, compaction emits
     # a JSON block alongside its prose summary listing decisions, open

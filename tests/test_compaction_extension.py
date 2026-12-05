@@ -134,6 +134,59 @@ class TestPolicy:
             assert await ext.maybe_compact(ctx, [], 1001) is True
             compact.assert_awaited_once()
 
+    async def test_logging_includes_conv_id(self, ctx, caplog):
+        ctx.config.compaction.max_tokens = 1000
+        ctx.conv_id = "test-log-conv-42"
+        ext = CompactionExtension({}, ctx.config)
+        history = [{"role": "user", "content": "hello world"}]
+        with caplog.at_level("INFO"):
+            await ext.maybe_compact(ctx, history, 500)
+        assert "Compaction check: conv_id=test-log-conv-42" in caplog.text
+        assert "prompt_tokens=500" in caplog.text
+        assert "history_tokens=" in caplog.text
+
+    async def test_compaction_runs_at_most_once_per_turn_if_above_threshold(self, ctx):
+        ctx.config.compaction.max_tokens = 1000
+        ext = CompactionExtension({}, ctx.config)
+        with patch("decafclaw.compaction.compact_history", new_callable=AsyncMock, return_value=True) as compact:
+            # First attempt
+            assert await ext.maybe_compact(ctx, [], 2000) is True
+            assert compact.call_count == 1
+            # Still above threshold after first compaction:
+            ctx.tokens.last_compaction_estimate = 1500
+            ctx.tokens.post_compaction_estimate = 1500
+            # Second attempt in the same turn must be skipped
+            assert await ext.maybe_compact(ctx, [], 2000) is False
+            assert compact.call_count == 1
+
+            # If previous estimate dropped below threshold, next attempt is permitted:
+            ctx.tokens.last_compaction_estimate = 800
+            ctx.tokens.post_compaction_estimate = 800
+            ctx.tokens.last_compaction_brought_below_threshold = True
+            assert await ext.maybe_compact(ctx, [], 2000) is True
+            assert compact.call_count == 2
+
+    async def test_compaction_guard_survives_llm_usage_clearing_last_compaction_estimate(self, ctx):
+        """Even when an intervening LLM call records usage and clears last_compaction_estimate
+        to None (#1054 / agent.py:943), the per-turn guard still prevents repeat compaction (#2206)."""
+        ctx.config.compaction.max_tokens = 1000
+        ext = CompactionExtension({}, ctx.config)
+        with patch("decafclaw.compaction.compact_history", new_callable=AsyncMock, return_value=True) as compact:
+            # First attempt
+            assert await ext.maybe_compact(ctx, [], 2000) is True
+            assert compact.call_count == 1
+
+            # Post-compaction estimate is above threshold
+            ctx.tokens.post_compaction_estimate = 1500
+            ctx.tokens.last_compaction_estimate = 1500
+
+            # Intervening LLM call clears last_compaction_estimate to None
+            ctx.tokens.last_compaction_estimate = None
+
+            # Next tool iteration pre-flight check must still skip repeat attempt
+            assert await ext.maybe_compact(ctx, [], 2000) is False
+            assert compact.call_count == 1
+
     async def test_skips_when_prompt_under_threshold(self, ctx):
         ctx.config.compaction.max_tokens = 1000
         ext = CompactionExtension({}, ctx.config)

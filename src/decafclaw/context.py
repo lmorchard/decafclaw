@@ -34,6 +34,12 @@ class TokenUsage:
     # it is a one-shot fallback for turns with no successful call after
     # the compaction, not a standing override.
     last_compaction_estimate: int | None = None
+    # Number of compactions performed during the current turn (#2206).
+    compaction_count_this_turn: int = 0
+    # Post-compaction estimate preserved across LLM usage updates for turn repetition gating (#2206).
+    post_compaction_estimate: int | None = None
+    # Flag indicating whether the most recent compaction in this turn brought tokens below threshold (#2206).
+    last_compaction_brought_below_threshold: bool = False
 
 
 @dataclass

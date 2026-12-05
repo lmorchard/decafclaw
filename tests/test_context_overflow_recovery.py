@@ -5,7 +5,7 @@ import httpx
 import pytest
 
 from decafclaw.agent import TurnRunner, _Final, _is_context_length_exceeded
-from decafclaw.archive import append_message
+from decafclaw.archive import append_message, read_archive
 from decafclaw.compaction import compact_history
 from decafclaw.conversation_manager import ConversationManager, TurnKind
 from decafclaw.events import EventBus
@@ -273,3 +273,164 @@ async def test_e2e_turn_recovers_from_vertex_overflow_error(manager, config, mon
     complete_events = [e for e in events if e.get("type") == "message_complete"]
     assert complete_events
     assert complete_events[-1].get("text") == "Recovered response after compaction"
+
+    # User message must only be archived and delivered once (#2206)
+    arch = read_archive(config, conv_id)
+    user_msgs = [m for m in arch if m.get("role") == "user" and m.get("content") == "turn 2 request"]
+    assert len(user_msgs) == 1
+
+
+@pytest.mark.asyncio
+async def test_over_threshold_turn_compacts_once_and_delivers_user_message_once(manager, config, monkeypatch):
+    """An over-threshold turn spanning tool iterations compacts at most once
+    and delivers/archives the user message exactly once (#2206)."""
+    conv_id = "test-over-threshold-single-delivery"
+    config.reflection.enabled = False
+    manager.config.reflection.enabled = False
+    config.schedules.enabled = False
+    manager.config.schedules.enabled = False
+    config.compaction.memory_sweep_enabled = False
+    manager.config.compaction.memory_sweep_enabled = False
+    config.compaction.preserve_turns = 5
+    manager.config.compaction.preserve_turns = 5
+    config.compaction.max_tokens = 5000
+    manager.config.compaction.max_tokens = 5000
+    monkeypatch.setattr("decafclaw.schedules.run_schedule_task", AsyncMock())
+
+    # Pre-seed history with 2 prior turns
+    append_message(config, conv_id, {"role": "user", "content": "turn 0"})
+    append_message(config, conv_id, {"role": "assistant", "content": "turn 0 reply"})
+    append_message(config, conv_id, {"role": "user", "content": "turn 1"})
+    append_message(config, conv_id, {"role": "assistant", "content": "turn 1 reply"})
+
+    iteration_count = 0
+
+    async def mock_call_llm_with_events(ctx, config, messages, tools, **kwargs):
+        nonlocal iteration_count
+        if ctx.conv_id != conv_id:
+            return {"content": "ok", "role": "assistant"}
+        iteration_count += 1
+        if iteration_count == 1:
+            # Emit tool call that will generate large output exceeding threshold
+            return {
+                "role": "assistant",
+                "content": "",
+                "tool_calls": [{"id": "c1", "type": "function", "function": {"name": "test_tool", "arguments": "{}"}}],
+                "usage": {"prompt_tokens": 6000, "completion_tokens": 30, "cached_tokens": 0},
+            }
+        elif iteration_count == 2:
+            # Another tool call
+            return {
+                "role": "assistant",
+                "content": "",
+                "tool_calls": [{"id": "c2", "type": "function", "function": {"name": "test_tool", "arguments": "{}"}}],
+                "usage": {"prompt_tokens": 8000, "completion_tokens": 30, "cached_tokens": 0},
+            }
+        else:
+            return {
+                "content": "Final answer after iterations",
+                "role": "assistant",
+                "usage": {"prompt_tokens": 9000, "completion_tokens": 30, "cached_tokens": 0},
+            }
+
+    async def mock_execute_tool_calls(ctx, tool_calls, history, messages):
+        # Append large tool output (>5000 tokens)
+        large_content = "y" * 24000
+        for tc in tool_calls:
+            t_msg = {"role": "tool", "tool_call_id": tc["id"], "content": large_content}
+            history.append(t_msg)
+            messages.append(t_msg)
+            append_message(config, conv_id, t_msg)
+        return None, None
+
+    monkeypatch.setattr("decafclaw.agent._call_llm_with_events", mock_call_llm_with_events)
+    monkeypatch.setattr("decafclaw.agent.execute_tool_calls", mock_execute_tool_calls)
+
+    mock_summary = {
+        "content": "Compacted summary of prior turns",
+        "role": "assistant",
+        "tool_calls": None,
+        "usage": None,
+    }
+    with patch("decafclaw.context.call_llm", new_callable=AsyncMock, return_value=mock_summary):
+        events = []
+        manager.subscribe(conv_id, lambda e: events.append(e))
+        fut = await manager.enqueue_turn(
+            conv_id=conv_id,
+            kind=TurnKind.USER,
+            prompt="turn 2 user message",
+            history=[],
+        )
+        await asyncio.wait_for(fut, timeout=10.0)
+
+    # Validate that compaction ran once, user message archived once, final message received
+    arch = read_archive(config, conv_id)
+    compaction_msgs = [m for m in arch if m.get("role") == "compaction"]
+    user_msgs = [m for m in arch if m.get("role") == "user" and m.get("content") == "turn 2 user message"]
+    assert len(compaction_msgs) == 1
+    assert len(user_msgs) == 1
+    complete_events = [e for e in events if e.get("type") == "message_complete"]
+    assert len(complete_events) == 1
+    assert complete_events[0].get("text") == "Final answer after iterations"
+
+
+@pytest.mark.asyncio
+async def test_pre_flight_estimate_reconciles_with_history_tokens_before(ctx, config, caplog):
+    """The pre-flight estimate and history_tokens_before are reconciled for synthetic history,
+    and both prompt_tokens and history_tokens are logged at the compaction check (#2206)."""
+    from decafclaw.compaction import estimate_history_tokens
+    from decafclaw.extensions.compaction import CompactionExtension
+    from decafclaw.tools.tool_registry import estimate_tool_tokens
+
+    history = [
+        {"role": "user", "content": "turn 0 user text with some words"},
+        {
+            "role": "assistant",
+            "content": "turn 0 response",
+            "tool_calls": [
+                {"id": "t1", "type": "function", "function": {"name": "read", "arguments": '{"path": "a"}'}}
+            ],
+        },
+        {"role": "tool", "content": "file contents line 1\nline 2", "tool_call_id": "t1"},
+        {"role": "user", "content": "turn 1 user text"},
+        {"role": "assistant", "content": "turn 1 response"},
+    ]
+
+    user_message = "turn 2 user query text"
+    runner = TurnRunner(
+        ctx=ctx,
+        config=config,
+        history=history,
+        user_message=user_message,
+        archive_text="",
+        attachments=None,
+    )
+    await runner._compose()
+
+    tools = []
+    pre_flight_estimate = runner._estimate_upcoming_request_tokens(tools)
+    history_tokens_before = estimate_history_tokens(runner.history)
+
+    # Non-system, non-transient messages in runner.messages match runner.history
+    non_system_non_transient = [
+        m
+        for m in runner.messages
+        if m.get("role") in ("user", "assistant", "tool")
+        and not (isinstance(m.get("content"), str) and m.get("content", "").startswith("<working_memory>"))
+    ]
+    assert estimate_history_tokens(non_system_non_transient) == history_tokens_before
+
+    # Overhead breakdown: system prompt, tool definitions, user message, and transient working memory
+    system_msgs = [m for m in runner.messages if m.get("role") == "system"]
+    system_tokens = estimate_history_tokens(system_msgs)
+    tool_tokens = estimate_tool_tokens(tools)
+    expected_estimate = history_tokens_before + system_tokens + tool_tokens
+    assert abs(pre_flight_estimate - expected_estimate) <= 50
+
+    # Compaction check logs both prompt_tokens and history_tokens at the same moment
+    ext = CompactionExtension({}, config)
+    with caplog.at_level("INFO"):
+        await ext.maybe_compact(ctx, runner.history, pre_flight_estimate)
+
+    assert f"prompt_tokens={pre_flight_estimate}" in caplog.text
+    assert f"history_tokens={history_tokens_before}" in caplog.text
