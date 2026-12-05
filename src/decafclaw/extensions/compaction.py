@@ -101,30 +101,47 @@ class CompactionExtension(BaseExtension):
         config = getattr(ctx, "config", None) or self.config
         threshold = self.threshold(ctx, config, lowered=lowered)
         conv_id = getattr(ctx, "conv_id", "") or ""
+        history_tokens = compaction.estimate_history_tokens(history) if history else 0
         log.info(
-            "Compaction check: conv_id=%s, prompt_tokens=%s, threshold=%s",
+            "Compaction check: conv_id=%s, prompt_tokens=%s, history_tokens=%s, threshold=%s",
             conv_id or "unknown",
             prompt_tokens,
+            history_tokens,
             threshold,
         )
         if prompt_tokens and prompt_tokens > threshold:
             # Per-turn limit (#2206): compaction cannot run repeatedly per tool-iteration
             # within a single turn unless an earlier run brought the estimate below threshold.
             tokens = getattr(ctx, "tokens", None)
-            if tokens is not None:
-                if tokens.compaction_count_this_turn > 0:
-                    last_est = tokens.last_compaction_estimate
-                    if last_est is not None and last_est >= threshold:
-                        log.info(
-                            "Compaction already ran this turn and did not bring estimate below threshold (%s >= %s); skipping repeat attempt",
-                            last_est,
-                            threshold,
-                        )
-                        return False
+            if tokens is not None and tokens.compaction_count_this_turn > 0:
+                last_est = (
+                    tokens.post_compaction_estimate
+                    if tokens.post_compaction_estimate is not None
+                    else tokens.last_compaction_estimate
+                )
+                if last_est is not None and last_est >= threshold:
+                    log.info(
+                        "Compaction already ran this turn and did not bring estimate below threshold (%s >= %s); skipping repeat attempt",
+                        last_est,
+                        threshold,
+                    )
+                    return False
+                if last_est is None and not tokens.last_compaction_brought_below_threshold:
+                    log.info(
+                        "Compaction already ran this turn and did not bring estimate below threshold; skipping repeat attempt",
+                    )
+                    return False
             log.info("Token budget exceeded (%s > %s), triggering compaction", prompt_tokens, threshold)
             compacted = await self.compact(ctx, history)
             if compacted and tokens is not None:
                 tokens.compaction_count_this_turn += 1
+                post_est = (
+                    tokens.post_compaction_estimate
+                    if tokens.post_compaction_estimate is not None
+                    else tokens.last_compaction_estimate
+                )
+                tokens.post_compaction_estimate = post_est
+                tokens.last_compaction_brought_below_threshold = post_est is not None and post_est < threshold
             return compacted
         return False
 

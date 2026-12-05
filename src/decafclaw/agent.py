@@ -623,6 +623,11 @@ class TurnRunner:
         self.ctx.history = self.history
         self.turn_initial_history_len = len(self.history)
 
+        if hasattr(self.ctx, "tokens") and self.ctx.tokens is not None:
+            self.ctx.tokens.compaction_count_this_turn = 0
+            self.ctx.tokens.post_compaction_estimate = None
+            self.ctx.tokens.last_compaction_brought_below_threshold = False
+
         self.model_override = await _setup_turn_state(self.ctx, self.config, self.history)
 
         try:
@@ -761,7 +766,9 @@ class TurnRunner:
         Does not re-archive the user message or epilogue messages, preventing
         duplicate message delivery and duplicate archive rows (#2206).
         """
+        from .compaction import estimate_history_tokens
         from .context_pipeline import assemble_provider_history
+        from .tools.tool_registry import estimate_tool_tokens
 
         if self.composer is not None:
             all_tools = self.composer.update_iteration_tools(self.ctx, self.messages)
@@ -773,7 +780,18 @@ class TurnRunner:
         llm_history, _ = assemble_provider_history(self.history, self.config, self.ctx, all_tools)
         self.messages = [*system_msgs, *llm_history]
         self.ctx.messages = self.messages
+        # Note: Setting turn_start_index to len(self.history) aligns with the
+        # post-compaction history boundary where previous turns and prior iterations
+        # of this turn up to the compaction point have been compacted into summary (#2206).
         self.turn_start_index = len(self.history)
+
+        if self.composed is not None:
+            self.composed.messages = self.messages
+            self.composed.tools = all_tools
+            self.composed.total_tokens_estimated = estimate_history_tokens(self.messages) + estimate_tool_tokens(
+                all_tools
+            )
+
         return all_tools
 
     def _dispatch_before_llm_call(self, messages: list[dict], tools: list[dict]) -> None:

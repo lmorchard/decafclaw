@@ -199,7 +199,7 @@ Compaction is configured via the `compaction` section in `config.json` or enviro
 {
   "compaction": {
     "max_tokens": 100000,
-    "preserve_turns": 5,
+    "preserve_turns": 2,
     "model": "",
     "url": "",
     "api_key": "",
@@ -211,7 +211,7 @@ Compaction is configured via the `compaction` section in `config.json` or enviro
 | config.json key | Env variable | Default | Description |
 |----------------|----------|---------|-------------|
 | `max_tokens` | `COMPACTION_MAX_TOKENS` | `100000` | Trigger compaction when prompt exceeds this |
-| `preserve_turns` | `COMPACTION_PRESERVE_TURNS` | `5` | Keep this many recent turns intact |
+| `preserve_turns` | `COMPACTION_PRESERVE_TURNS` | `2` | Keep this many recent turns intact |
 | `llm_max_tokens` | `COMPACTION_LLM_MAX_TOKENS` | `0` (use `max_tokens`) | Compaction LLM's context budget |
 
 Compaction uses the `auxiliary_model` configured in `config.json`, falling back to the active conversation model or `default_model` if unset. (The legacy `url`/`model`/`api_key` fields in the compaction config group are deprecated).

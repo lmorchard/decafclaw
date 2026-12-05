@@ -801,6 +801,7 @@ async def compact_history(ctx: "Context", history: list) -> bool:
         # COMPACTION_DONE wire message (via the event below).
         estimated_tokens_after = estimate_history_tokens(history)
         ctx.tokens.last_compaction_estimate = estimated_tokens_after
+        ctx.tokens.post_compaction_estimate = estimated_tokens_after
         if hasattr(ctx, "composer") and ctx.composer is not None:
             ctx.composer.reset_for_compaction()
         return True

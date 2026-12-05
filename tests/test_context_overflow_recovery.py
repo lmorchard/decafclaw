@@ -316,6 +316,7 @@ async def test_over_threshold_turn_compacts_once_and_delivers_user_message_once(
                 "role": "assistant",
                 "content": "",
                 "tool_calls": [{"id": "c1", "type": "function", "function": {"name": "test_tool", "arguments": "{}"}}],
+                "usage": {"prompt_tokens": 6000, "completion_tokens": 30, "cached_tokens": 0},
             }
         elif iteration_count == 2:
             # Another tool call
@@ -323,9 +324,14 @@ async def test_over_threshold_turn_compacts_once_and_delivers_user_message_once(
                 "role": "assistant",
                 "content": "",
                 "tool_calls": [{"id": "c2", "type": "function", "function": {"name": "test_tool", "arguments": "{}"}}],
+                "usage": {"prompt_tokens": 8000, "completion_tokens": 30, "cached_tokens": 0},
             }
         else:
-            return {"content": "Final answer after iterations", "role": "assistant"}
+            return {
+                "content": "Final answer after iterations",
+                "role": "assistant",
+                "usage": {"prompt_tokens": 9000, "completion_tokens": 30, "cached_tokens": 0},
+            }
 
     async def mock_execute_tool_calls(ctx, tool_calls, history, messages):
         # Append large tool output (>5000 tokens)
@@ -368,10 +374,13 @@ async def test_over_threshold_turn_compacts_once_and_delivers_user_message_once(
     assert complete_events[0].get("text") == "Final answer after iterations"
 
 
-def test_pre_flight_estimate_reconciles_with_history_tokens_before(config):
-    """The pre-flight estimate of preserved history matches estimate_history_tokens
-    used by history_tokens_before within exact tolerance (#2206)."""
+@pytest.mark.asyncio
+async def test_pre_flight_estimate_reconciles_with_history_tokens_before(ctx, config, caplog):
+    """The pre-flight estimate and history_tokens_before are reconciled for synthetic history,
+    and both prompt_tokens and history_tokens are logged at the compaction check (#2206)."""
     from decafclaw.compaction import estimate_history_tokens
+    from decafclaw.extensions.compaction import CompactionExtension
+    from decafclaw.tools.tool_registry import estimate_tool_tokens
 
     history = [
         {"role": "user", "content": "turn 0 user text with some words"},
@@ -387,7 +396,41 @@ def test_pre_flight_estimate_reconciles_with_history_tokens_before(config):
         {"role": "assistant", "content": "turn 1 response"},
     ]
 
-    history_tokens_before = estimate_history_tokens(history)
-    # Both pre-flight and compaction_end compute history tokens with estimate_history_tokens
-    pre_flight_history_estimate = estimate_history_tokens(history)
-    assert abs(pre_flight_history_estimate - history_tokens_before) == 0
+    user_message = "turn 2 user query text"
+    runner = TurnRunner(
+        ctx=ctx,
+        config=config,
+        history=history,
+        user_message=user_message,
+        archive_text="",
+        attachments=None,
+    )
+    await runner._compose()
+
+    tools = []
+    pre_flight_estimate = runner._estimate_upcoming_request_tokens(tools)
+    history_tokens_before = estimate_history_tokens(runner.history)
+
+    # Non-system, non-transient messages in runner.messages match runner.history
+    non_system_non_transient = [
+        m
+        for m in runner.messages
+        if m.get("role") in ("user", "assistant", "tool")
+        and not (isinstance(m.get("content"), str) and m.get("content", "").startswith("<working_memory>"))
+    ]
+    assert estimate_history_tokens(non_system_non_transient) == history_tokens_before
+
+    # Overhead breakdown: system prompt, tool definitions, user message, and transient working memory
+    system_msgs = [m for m in runner.messages if m.get("role") == "system"]
+    system_tokens = estimate_history_tokens(system_msgs)
+    tool_tokens = estimate_tool_tokens(tools)
+    expected_estimate = history_tokens_before + system_tokens + tool_tokens
+    assert abs(pre_flight_estimate - expected_estimate) <= 50
+
+    # Compaction check logs both prompt_tokens and history_tokens at the same moment
+    ext = CompactionExtension({}, config)
+    with caplog.at_level("INFO"):
+        await ext.maybe_compact(ctx, runner.history, pre_flight_estimate)
+
+    assert f"prompt_tokens={pre_flight_estimate}" in caplog.text
+    assert f"history_tokens={history_tokens_before}" in caplog.text
