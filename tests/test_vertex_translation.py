@@ -234,6 +234,11 @@ def test_tool_schema_strips_all_unsupported_keywords():
                             "dependentSchemas": {"a": {"required": ["b"]}},
                             "dependencies": {"x": ["y"]},
                         },
+                        "tuple": {
+                            "type": "array",
+                            "prefixItems": [{"type": "integer"}],
+                            "items": False,
+                        },
                     },
                     "required": ["kw"],
                 },
@@ -264,6 +269,12 @@ def test_tool_schema_strips_all_unsupported_keywords():
     deps = params["properties"]["deps"]
     for key in ("dependentRequired", "dependentSchemas", "dependencies"):
         assert key not in deps, f"dep keyword {key!r} should be stripped"
+
+    tuple_param = params["properties"]["tuple"]
+    assert "prefixItems" not in tuple_param, "prefixItems must not survive"
+    assert isinstance(tuple_param["items"], dict), (
+        "items must be a schema object; a bool fails Vertex's Pydantic coercion"
+    )
 
     # Sanity: legitimate constraints survive the scrub.
     assert params["properties"]["kw"]["type"] == "object"
@@ -1214,3 +1225,118 @@ def test_request_body_includes_generation_config():
     )
 
     assert body["generationConfig"] == {"temperature": 0.2}
+
+
+def _homarr_rgb_schema():
+    """The verbatim Homarr v2.15.0 ``smartHome_executeAction`` ``rgb`` parameter.
+
+    Regression fixture for #2214: this exact schema produced
+    ``HTTP 400 ... 'mcp__homarr__smartHome_executeAction' has an invalid
+    parameters schema: Input should be a valid dictionary or object to extract
+    fields from`` and failed every Vertex turn, not just calls to that tool.
+    """
+    return {
+        "type": "array",
+        "prefixItems": [
+            {"type": "integer", "minimum": 0, "maximum": 255},
+            {"type": "integer", "minimum": 0, "maximum": 255},
+            {"type": "integer", "minimum": 0, "maximum": 255},
+        ],
+        "items": False,
+        "minItems": 3,
+        "maxItems": 3,
+    }
+
+
+def test_tool_schema_boolean_items_false_dropped_when_bounded():
+    """``items: false`` with ``maxItems`` must drop the key, not become {}.
+
+    The count bound already carries the constraint, so retaining an empty
+    schema would state less, not more.
+    """
+    from decafclaw.llm.providers.vertex import _clean_schema_preserving
+
+    cleaned, _ = _clean_schema_preserving({"type": "array", "items": False, "maxItems": 3})
+    assert "items" not in cleaned
+    assert cleaned["maxItems"] == 3
+
+
+def test_tool_schema_boolean_items_true_becomes_empty_object():
+    from decafclaw.llm.providers.vertex import _clean_schema_preserving
+
+    cleaned, diags = _clean_schema_preserving({"type": "array", "items": True})
+    assert cleaned["items"] == {}
+    assert any("boolean 'items" in d for d in diags)
+
+
+def test_tool_schema_homarr_rgb_collapses_losslessly():
+    """The reported failure, end to end.
+
+    Three identical prefix entries collapse to one ``items`` schema; the
+    element constraints and the exact-count bounds all survive, so nothing the
+    model could have used is lost.
+    """
+    from decafclaw.llm.providers.vertex import _clean_schema_preserving
+
+    cleaned, diags = _clean_schema_preserving(_homarr_rgb_schema())
+
+    assert "prefixItems" not in cleaned
+    assert isinstance(cleaned["items"], dict), "items must be an object schema for Vertex"
+    assert cleaned["items"] == {"type": "integer", "minimum": 0, "maximum": 255}
+    assert (cleaned["minItems"], cleaned["maxItems"]) == (3, 3)
+    assert any("identical prefixItems" in d for d in diags)
+    assert any("boolean 'items" in d for d in diags)
+
+
+def test_tool_schema_heterogeneous_prefix_items_become_anyof_with_positions():
+    """Differing tuple entries cannot collapse, so positions survive as prose."""
+    from decafclaw.llm.providers.vertex import _clean_schema_preserving
+
+    schema = {
+        "type": "array",
+        "prefixItems": [{"type": "string"}, {"type": "integer"}],
+        "items": False,
+    }
+    cleaned, diags = _clean_schema_preserving(schema)
+
+    assert "prefixItems" not in cleaned
+    assert "anyOf" in cleaned["items"]
+    assert len(cleaned["items"]["anyOf"]) == 2
+    assert "[0]: string" in cleaned["description"]
+    assert "[1]: integer" in cleaned["description"]
+    assert any("differing prefixItems" in d for d in diags)
+
+
+def test_tool_schema_malformed_prefix_items_dropped_and_diagnosed():
+    from decafclaw.llm.providers.vertex import _clean_schema_preserving
+
+    cleaned, diags = _clean_schema_preserving({"type": "array", "prefixItems": [{"type": "string"}, "not-a-schema"]})
+    assert "prefixItems" not in cleaned
+    assert any("malformed prefixItems" in d for d in diags)
+
+
+def test_tool_schema_homarr_rgb_builds_valid_vertex_declaration():
+    """The full path: a Homarr-shaped tool must produce a cleanable declaration."""
+    from decafclaw.llm.providers.vertex import _build_request_body
+
+    tools = [
+        {
+            "type": "function",
+            "function": {
+                "name": "smartHome_executeAction",
+                "description": "Control one Home Assistant entity",
+                "parameters": {
+                    "type": "object",
+                    "properties": {"rgb": _homarr_rgb_schema()},
+                },
+            },
+        }
+    ]
+    body = _build_request_body([], tools=tools)
+    params = body["tools"][0]["functionDeclarations"][0]["parameters"]
+    rgb = params["properties"]["rgb"]
+
+    assert "prefixItems" not in rgb
+    assert isinstance(rgb["items"], dict)
+    # Guard the whole declaration: no bool where a schema object is required.
+    assert "items" not in rgb or isinstance(rgb["items"], dict)
