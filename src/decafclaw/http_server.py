@@ -162,6 +162,22 @@ async def health(request: Request) -> JSONResponse:
     return JSONResponse(data, status_code=200 if data["status"] == "ok" else 503)
 
 
+async def ping(request: Request) -> JSONResponse:
+    """Liveness canary: prove the event loop can serve a request right now.
+
+    Deliberately does no work — no config read, no /proc, no auth lookup, no
+    allocation beyond the response. Its entire cost is event-loop scheduling
+    and queue time, so latency here measures loop availability rather than
+    gather time. `/health` is the readiness probe (real work, 503 on
+    degradation); this is the opposite: cheap enough that any delay is a
+    finding, not a measurement artifact.
+
+    A blocking call on the loop stalls this like everything else, which is
+    exactly what makes it useful — see #2216.
+    """
+    return JSONResponse({"ok": True})
+
+
 async def metrics_endpoint(request: Request) -> Response:
     """Prometheus text format metrics endpoint."""
     from .metrics import format_prometheus_metrics
@@ -800,6 +816,9 @@ def create_app(config, event_bus, app_ctx=None, manager=None) -> FastAPI:
                 503: {"description": "Degraded: one or more health sections failed"},
             },
         ),
+        # Unauthenticated liveness canary beside /health: no work, so latency
+        # measures event-loop availability alone. See the ping() docstring.
+        APIRoute("/ping", ping, methods=["GET"], include_in_schema=False),
         APIRoute("/metrics", metrics_endpoint, methods=["GET"]),
         # One route per method keeps the generated operation IDs stable. A
         # shared route with both methods makes FastAPI emit duplicate IDs and
