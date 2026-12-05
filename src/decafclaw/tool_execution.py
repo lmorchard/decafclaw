@@ -81,6 +81,58 @@ def _check_cancelled(ctx: "Context", history):
     return None
 
 
+async def _run_tool_call_isolated(call_ctx, fn_name: str, fn_args: dict) -> ToolResult:
+    """Run one tool call in an isolated task so cancellations that escape the
+    tool cannot bleed into the batch task or its siblings (#324).
+
+    An anyio-based tool that cancels its own internal cancel scope cancels
+    its host task through anyio's asyncio backend (``task.cancel()``). When
+    that cancellation is delivered outside the scope — e.g. at the next
+    checkpoint after the ``with`` block — it escapes the tool and kills the
+    tool task. Awaiting the task directly would re-raise the cancellation
+    inside the caller, where it could abort sibling tool calls or crash the
+    agent turn. This boundary catches that escape, converts it to an error
+    ``ToolResult``, and logs the failure so the turn and concurrent siblings
+    survive.
+
+    External cancellation — the agent turn's cancel event or a steering
+    interrupt — still propagates, so user-driven interruption keeps working.
+    """
+    tool_task = asyncio.create_task(execute_tool(call_ctx, fn_name, fn_args), name=f"tool-call-{fn_name}")
+    try:
+        return await tool_task
+    except asyncio.CancelledError:
+        current = asyncio.current_task()
+        if current is not None and current.cancelling() > 0:
+            # This task was cancelled externally (turn cancel / steering).
+            # Make sure the tool task does not outlive the caller, then
+            # propagate the cancellation.
+            if not tool_task.done():
+                tool_task.cancel()
+            raise
+        if tool_task.cancelled():
+            # The tool task itself died from cancellation: an anyio cancel
+            # scope inside the tool cancelled its host task and the
+            # cancellation escaped the tool. Contain it here instead of
+            # letting it propagate into execute_tool_calls, where it could
+            # abort sibling calls or crash the turn.
+            log.warning(
+                "Tool '%s' cancelled internally — its anyio cancel scope "
+                "leaked cancellation; isolating it as an error result so the "
+                "turn and sibling calls survive",
+                fn_name,
+            )
+            return ToolResult(
+                text=(
+                    f"[error: {fn_name} cancelled internally — its anyio cancel scope "
+                    f"leaked cancellation; the call was isolated and stopped]"
+                )
+            )
+        # Neither this task nor the tool task explains the cancellation —
+        # propagate rather than mask it.
+        raise
+
+
 @functools.lru_cache(maxsize=128)
 def _media_placeholder_pattern(filename: str) -> _re.Pattern:
     """Build a regex to find the placeholder for a given filename."""
@@ -314,7 +366,10 @@ async def _execute_single_tool_impl(call_ctx, tc, semaphore):
                 "tool_start", tool=fn_name, args=fn_args, tool_call_id=tool_call_id, conv_id=call_ctx.conv_id
             )
             heartbeat_task = asyncio.create_task(_tool_heartbeat(call_ctx, fn_name, tool_call_id, time.monotonic()))
-            result = await execute_tool(call_ctx, fn_name, fn_args)
+            # Isolated boundary (#324): an anyio cancel-scope cancellation
+            # that escapes the tool dies here instead of propagating into the
+            # batch task and aborting sibling calls.
+            result = await _run_tool_call_isolated(call_ctx, fn_name, fn_args)
             log.debug(f"Tool result [{fn_name}]: {result.text[:200]}...")
 
             # Process media per-tool-call (save/upload, replace placeholders)
