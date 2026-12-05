@@ -44,12 +44,23 @@ def utc_stamp() -> str:
     return datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
 
 
-def probe(url: str, timeout: float) -> tuple[bool, str, float]:
+# Probe outcomes.
+#
+# The distinction that matters is not "good reply / bad reply" but *why*: a
+# 404 is a fast reply, so classifying it as a miss inverted the canary's own
+# signal and produced false freeze captures on first deploy (#2234). Only a
+# refusal or a timeout means the process is gone or the loop is blocked.
+OK = "ok"
+HANG = "hang"  # refused or timed out: the freeze path
+MISCONFIGURED = "misconfigured"  # answered, but not 200: wrong URL or stale build
+
+
+def probe(url: str, timeout: float) -> tuple[str, str, float]:
     """One canary request.
 
-    Returns (ok, detail, elapsed). Distinguishes the three outcomes that matter:
-    answered (loop alive), refused (process gone), timed out (loop blocked or
-    process wedged). Collapsing them loses the diagnosis.
+    Returns (outcome, detail, elapsed). Keeps answered/refused/timed-out
+    distinct, and separates a non-200 *reply* from a missing one: the first is
+    a configuration fault, the second is the freeze this exists to catch.
     """
     started = time.monotonic()
     try:
@@ -57,16 +68,17 @@ def probe(url: str, timeout: float) -> tuple[bool, str, float]:
             body = response.read()
             elapsed = time.monotonic() - started
             if response.status == 200 and body.strip():
-                return True, f"HTTP {response.status}", elapsed
-            return False, f"HTTP {response.status}", elapsed
+                return OK, f"HTTP {response.status}", elapsed
+            return MISCONFIGURED, f"HTTP {response.status}", elapsed
     except urllib.error.HTTPError as exc:
-        return False, f"HTTP {exc.code}", time.monotonic() - started
+        # A status was returned promptly; the loop is alive.
+        return MISCONFIGURED, f"HTTP {exc.code}", time.monotonic() - started
     except urllib.error.URLError as exc:
         reason = getattr(exc, "reason", exc)
         kind = "refused" if "refused" in str(reason).lower() else "unreachable"
-        return False, f"{kind}: {reason}", time.monotonic() - started
+        return HANG, f"{kind}: {reason}", time.monotonic() - started
     except (TimeoutError, OSError) as exc:
-        return False, f"timeout after {timeout}s: {exc}", time.monotonic() - started
+        return HANG, f"timeout after {timeout}s: {exc}", time.monotonic() - started
 
 
 def find_main_pid(unit: str) -> int | None:
@@ -173,36 +185,69 @@ def main(argv: list[str]) -> int:
     args = parser.parse_args(argv)
 
     if args.once:
-        ok, detail, elapsed = probe(args.url, args.timeout)
-        print(json.dumps({"ok": ok, "detail": detail, "elapsed_ms": round(elapsed * 1000, 1)}))
-        return 0 if ok else 1
+        outcome, detail, elapsed = probe(args.url, args.timeout)
+        print(
+            json.dumps(
+                {"ok": outcome == OK, "outcome": outcome, "detail": detail, "elapsed_ms": round(elapsed * 1000, 1)}
+            )
+        )
+        return 0 if outcome == OK else 1
 
     consecutive = 0
     first_miss = 0.0
     last_detail = ""
+    # Report a misconfigured canary once, and again only when it changes.
+    # It is a standing condition, not a per-poll event; repeating it every
+    # interval is the noise this replaces (#2234).
+    last_misconfigured: str | None = None
     while True:
-        ok, detail, _elapsed = probe(args.url, args.timeout)
-        if ok:
+        outcome, detail, _elapsed = probe(args.url, args.timeout)
+
+        if outcome == MISCONFIGURED:
+            if detail != last_misconfigured:
+                message = (
+                    f"canary misconfigured: /ping answered {detail} — the endpoint is "
+                    f"missing or served by a build that predates it. Not a freeze; "
+                    f"no evidence captured."
+                )
+                if args.dry_run:
+                    print(f"DRY RUN: {message}", flush=True)
+                else:
+                    notify("DecafClaw canary misconfigured", message)
+                last_misconfigured = detail
+            # Deliberately does not touch the freeze counters: a fast non-200
+            # reply says nothing about loop availability either way.
+            consecutive = 0
+            first_miss = 0.0
+            time.sleep(args.interval)
+            continue
+
+        if outcome == OK:
+            if last_misconfigured is not None:
+                print(f"canary restored ({detail})", flush=True)
+                last_misconfigured = None
             if consecutive >= args.misses:
                 print(f"recovered after {consecutive} miss(es)", flush=True)
             consecutive = 0
             first_miss = 0.0
-        else:
-            if consecutive == 0:
-                first_miss = time.time()
-            consecutive += 1
-            last_detail = detail
-            if consecutive >= args.misses:
-                if args.dry_run:
-                    print(f"DRY RUN: would capture evidence ({last_detail})", flush=True)
-                else:
-                    evidence = capture_evidence(args.unit, first_miss, last_detail)
-                    notify(
-                        "DecafClaw not responding",
-                        f"{consecutive} consecutive /ping misses ({last_detail}). "
-                        f"Evidence: {evidence or 'capture failed'}",
-                    )
-                consecutive = 0  # re-arm; don't spam a persistent wedge
+            time.sleep(args.interval)
+            continue
+
+        # outcome == HANG: the only path that captures evidence.
+        if consecutive == 0:
+            first_miss = time.time()
+        consecutive += 1
+        last_detail = detail
+        if consecutive >= args.misses:
+            if args.dry_run:
+                print(f"DRY RUN: would capture evidence ({last_detail})", flush=True)
+            else:
+                evidence = capture_evidence(args.unit, first_miss, last_detail)
+                notify(
+                    "DecafClaw not responding",
+                    f"{consecutive} consecutive /ping misses ({last_detail}). Evidence: {evidence or 'capture failed'}",
+                )
+            consecutive = 0  # re-arm; don't spam a persistent wedge
         time.sleep(args.interval)
 
 

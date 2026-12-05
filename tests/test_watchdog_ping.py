@@ -11,6 +11,8 @@ from __future__ import annotations
 import importlib.util
 import subprocess
 import sys
+import threading
+from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 
 import pytest
@@ -39,24 +41,81 @@ def test_ping_route_is_unauthenticated_and_cheap():
         assert forbidden not in body, f"ping() must stay free of work, found {forbidden}"
 
 
-def test_watchdog_probe_reports_refused_distinctly():
-    """Connection refused means the process is gone; a timeout means it is
-    wedged. Collapsing them would send the operator to the wrong page."""
+def test_watchdog_probe_reports_refused_as_hang():
+    """Connection refused means the process is gone — a freeze-path outcome."""
     wd = _load_watchdog()
-    ok, detail, _elapsed = wd.probe("http://127.0.0.1:1/ping", timeout=2.0)
-    assert ok is False
+    outcome, detail, _elapsed = wd.probe("http://127.0.0.1:1/ping", timeout=2.0)
+    assert outcome == wd.HANG
     assert "refused" in detail or "unreachable" in detail
 
 
-def test_watchdog_probe_reports_timeout_distinctly():
+def test_watchdog_probe_reports_timeout_as_hang():
     wd = _load_watchdog()
     # Non-routable address: times out rather than refusing.
-    ok, detail, _elapsed = wd.probe("http://10.255.255.1:18880/ping", timeout=0.5)
-    assert ok is False
+    outcome, detail, _elapsed = wd.probe("http://10.255.255.1:18880/ping", timeout=0.5)
+    assert outcome == wd.HANG
     assert "timeout" in detail or "unreachable" in detail
 
 
-def test_watchdog_once_mode_exits_nonzero_when_down(capsys):
+@pytest.fixture
+def status_server():
+    """Factory: start a server answering `status` on any path, return its URL."""
+    servers: list[HTTPServer] = []
+
+    def _serve(status: int) -> str:
+        class Handler(BaseHTTPRequestHandler):
+            def do_GET(self):  # noqa: N802
+                self.send_response(status)
+                self.send_header("content-type", "application/json")
+                self.end_headers()
+                self.wfile.write(b'{"ok":false}')
+
+            def log_message(self, *args):
+                pass
+
+        server = HTTPServer(("127.0.0.1", 0), Handler)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        servers.append(server)
+        return f"http://127.0.0.1:{server.server_port}/ping"
+
+    yield _serve
+    for server in servers:
+        server.shutdown()
+
+
+def test_404_is_misconfigured_not_a_hang(status_server):
+    """#2234: a 404 is a fast reply, so it says nothing about loop availability.
+
+    Treating it as a miss inverted the canary's own signal and wrote four false
+    freeze captures on first deploy.
+    """
+    wd = _load_watchdog()
+    outcome, detail, elapsed = wd.probe(status_server(404), timeout=2.0)
+    assert outcome == wd.MISCONFIGURED
+    assert "404" in detail
+    # The reply was immediate — the loop was demonstrably alive.
+    assert elapsed < 1.0
+
+
+def test_500_is_also_misconfigured_not_a_hang(status_server):
+    """A raised handler is a fast reply too; it does not indicate a blocked loop."""
+    wd = _load_watchdog()
+    outcome, detail, _elapsed = wd.probe(status_server(500), timeout=2.0)
+    assert outcome == wd.MISCONFIGURED
+    assert "500" in detail
+
+
+def test_misconfigured_canary_never_captures_evidence():
+    """Only the HANG path may call capture_evidence — guard the source ordering
+    so a future refactor cannot route a 404 back into the freeze path."""
+    source = WATCHDOG.read_text(encoding="utf-8")
+    mis_idx = source.index("if outcome == MISCONFIGURED:")
+    hang_idx = source.index("# outcome == HANG: the only path that captures evidence.")
+    capture_idx = source.index("evidence = capture_evidence(")
+    assert mis_idx < hang_idx < capture_idx, "capture must sit inside the HANG branch only"
+
+
+def test_watchdog_once_mode_exits_nonzero_when_down():
     result = subprocess.run(
         [sys.executable, str(WATCHDOG), "--once", "--url", "http://127.0.0.1:1/ping"],
         capture_output=True,
