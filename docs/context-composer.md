@@ -228,7 +228,8 @@ model with tools but not the instructions governing them.
   3. Per-conversation ratio override (`compaction_threshold_ratio`) applied to the model window, else global `compaction.threshold_ratio`.
   4. Fixed `compaction.max_tokens` fallback.
 - **Compaction gating (`_maybe_compact`)**:
-  - **Pre-flight check**: Before each LLM call in the iteration loop (`TurnRunner._run_iteration`), the runner estimates upcoming request tokens (messages + active tool declarations). If the estimated request size exceeds the effective threshold, compaction triggers immediately. Re-composition (`_compose`) runs before the LLM call so runaway tool-loop iterations cannot blow past the context window (#2200).
+  - **Pre-flight check**: Before each LLM call in the iteration loop (`TurnRunner._run_iteration`), the runner estimates upcoming request tokens (messages + active tool declarations). If the estimated request size exceeds the effective threshold, compaction triggers immediately. Re-composition (`_recompose_after_compaction`) refreshes provider history and active tools without re-archiving the user message or epilogue contributions (#2206), so runaway tool-loop iterations cannot blow past the context window (#2200).
+  - **Per-turn repetition guard**: Within a single turn, compaction is permitted to run at most once unless an earlier compaction brought the estimated token usage below threshold (#2206).
   - **Turn-exit check**: At turn exit (`_Final`), compaction checks whether the completed turn's actual `prompt_tokens` exceeded the threshold.
   - **Safety net flooring**: When compaction triggers with fewer turns than `compaction.preserve_turns`, the preserved turn count is floored to 1 rather than vetoing compaction, ensuring older turns are compacted when budget is exceeded (#2200).
 - Tool definitions are fixed overhead on every turn — [tool deferral](tool-search.md) keeps this in check

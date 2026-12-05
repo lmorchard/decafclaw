@@ -100,10 +100,32 @@ class CompactionExtension(BaseExtension):
         """Compact when actual prompt usage exceeds the effective threshold."""
         config = getattr(ctx, "config", None) or self.config
         threshold = self.threshold(ctx, config, lowered=lowered)
-        log.info("Compaction check: prompt_tokens=%s, threshold=%s", prompt_tokens, threshold)
+        conv_id = getattr(ctx, "conv_id", "") or ""
+        log.info(
+            "Compaction check: conv_id=%s, prompt_tokens=%s, threshold=%s",
+            conv_id or "unknown",
+            prompt_tokens,
+            threshold,
+        )
         if prompt_tokens and prompt_tokens > threshold:
+            # Per-turn limit (#2206): compaction cannot run repeatedly per tool-iteration
+            # within a single turn unless an earlier run brought the estimate below threshold.
+            tokens = getattr(ctx, "tokens", None)
+            if tokens is not None:
+                if tokens.compaction_count_this_turn > 0:
+                    last_est = tokens.last_compaction_estimate
+                    if last_est is not None and last_est >= threshold:
+                        log.info(
+                            "Compaction already ran this turn and did not bring estimate below threshold (%s >= %s); skipping repeat attempt",
+                            last_est,
+                            threshold,
+                        )
+                        return False
             log.info("Token budget exceeded (%s > %s), triggering compaction", prompt_tokens, threshold)
-            return await self.compact(ctx, history)
+            compacted = await self.compact(ctx, history)
+            if compacted and tokens is not None:
+                tokens.compaction_count_this_turn += 1
+            return compacted
         return False
 
     @staticmethod

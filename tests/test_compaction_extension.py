@@ -134,6 +134,32 @@ class TestPolicy:
             assert await ext.maybe_compact(ctx, [], 1001) is True
             compact.assert_awaited_once()
 
+    async def test_logging_includes_conv_id(self, ctx, caplog):
+        ctx.config.compaction.max_tokens = 1000
+        ctx.conv_id = "test-log-conv-42"
+        ext = CompactionExtension({}, ctx.config)
+        with caplog.at_level("INFO"):
+            await ext.maybe_compact(ctx, [], 500)
+        assert "Compaction check: conv_id=test-log-conv-42" in caplog.text
+
+    async def test_compaction_runs_at_most_once_per_turn_if_above_threshold(self, ctx):
+        ctx.config.compaction.max_tokens = 1000
+        ext = CompactionExtension({}, ctx.config)
+        with patch("decafclaw.compaction.compact_history", new_callable=AsyncMock, return_value=True) as compact:
+            # First attempt
+            assert await ext.maybe_compact(ctx, [], 2000) is True
+            assert compact.call_count == 1
+            # Still above threshold after first compaction:
+            ctx.tokens.last_compaction_estimate = 1500
+            # Second attempt in the same turn must be skipped
+            assert await ext.maybe_compact(ctx, [], 2000) is False
+            assert compact.call_count == 1
+
+            # If previous estimate dropped below threshold, next attempt is permitted:
+            ctx.tokens.last_compaction_estimate = 800
+            assert await ext.maybe_compact(ctx, [], 2000) is True
+            assert compact.call_count == 2
+
     async def test_skips_when_prompt_under_threshold(self, ctx):
         ctx.config.compaction.max_tokens = 1000
         ext = CompactionExtension({}, ctx.config)

@@ -34,6 +34,8 @@ class TokenUsage:
     # it is a one-shot fallback for turns with no successful call after
     # the compaction, not a standing override.
     last_compaction_estimate: int | None = None
+    # Number of compactions performed during the current turn (#2206).
+    compaction_count_this_turn: int = 0
 
 
 @dataclass

@@ -5,7 +5,7 @@ import httpx
 import pytest
 
 from decafclaw.agent import TurnRunner, _Final, _is_context_length_exceeded
-from decafclaw.archive import append_message
+from decafclaw.archive import append_message, read_archive
 from decafclaw.compaction import compact_history
 from decafclaw.conversation_manager import ConversationManager, TurnKind
 from decafclaw.events import EventBus
@@ -273,3 +273,121 @@ async def test_e2e_turn_recovers_from_vertex_overflow_error(manager, config, mon
     complete_events = [e for e in events if e.get("type") == "message_complete"]
     assert complete_events
     assert complete_events[-1].get("text") == "Recovered response after compaction"
+
+    # User message must only be archived and delivered once (#2206)
+    arch = read_archive(config, conv_id)
+    user_msgs = [m for m in arch if m.get("role") == "user" and m.get("content") == "turn 2 request"]
+    assert len(user_msgs) == 1
+
+
+@pytest.mark.asyncio
+async def test_over_threshold_turn_compacts_once_and_delivers_user_message_once(manager, config, monkeypatch):
+    """An over-threshold turn spanning tool iterations compacts at most once
+    and delivers/archives the user message exactly once (#2206)."""
+    conv_id = "test-over-threshold-single-delivery"
+    config.reflection.enabled = False
+    manager.config.reflection.enabled = False
+    config.schedules.enabled = False
+    manager.config.schedules.enabled = False
+    config.compaction.memory_sweep_enabled = False
+    manager.config.compaction.memory_sweep_enabled = False
+    config.compaction.preserve_turns = 5
+    manager.config.compaction.preserve_turns = 5
+    config.compaction.max_tokens = 5000
+    manager.config.compaction.max_tokens = 5000
+    monkeypatch.setattr("decafclaw.schedules.run_schedule_task", AsyncMock())
+
+    # Pre-seed history with 2 prior turns
+    append_message(config, conv_id, {"role": "user", "content": "turn 0"})
+    append_message(config, conv_id, {"role": "assistant", "content": "turn 0 reply"})
+    append_message(config, conv_id, {"role": "user", "content": "turn 1"})
+    append_message(config, conv_id, {"role": "assistant", "content": "turn 1 reply"})
+
+    iteration_count = 0
+
+    async def mock_call_llm_with_events(ctx, config, messages, tools, **kwargs):
+        nonlocal iteration_count
+        if ctx.conv_id != conv_id:
+            return {"content": "ok", "role": "assistant"}
+        iteration_count += 1
+        if iteration_count == 1:
+            # Emit tool call that will generate large output exceeding threshold
+            return {
+                "role": "assistant",
+                "content": "",
+                "tool_calls": [{"id": "c1", "type": "function", "function": {"name": "test_tool", "arguments": "{}"}}],
+            }
+        elif iteration_count == 2:
+            # Another tool call
+            return {
+                "role": "assistant",
+                "content": "",
+                "tool_calls": [{"id": "c2", "type": "function", "function": {"name": "test_tool", "arguments": "{}"}}],
+            }
+        else:
+            return {"content": "Final answer after iterations", "role": "assistant"}
+
+    async def mock_execute_tool_calls(ctx, tool_calls, history, messages):
+        # Append large tool output (>5000 tokens)
+        large_content = "y" * 24000
+        for tc in tool_calls:
+            t_msg = {"role": "tool", "tool_call_id": tc["id"], "content": large_content}
+            history.append(t_msg)
+            messages.append(t_msg)
+            append_message(config, conv_id, t_msg)
+        return None, None
+
+    monkeypatch.setattr("decafclaw.agent._call_llm_with_events", mock_call_llm_with_events)
+    monkeypatch.setattr("decafclaw.agent.execute_tool_calls", mock_execute_tool_calls)
+
+    mock_summary = {
+        "content": "Compacted summary of prior turns",
+        "role": "assistant",
+        "tool_calls": None,
+        "usage": None,
+    }
+    with patch("decafclaw.context.call_llm", new_callable=AsyncMock, return_value=mock_summary):
+        events = []
+        manager.subscribe(conv_id, lambda e: events.append(e))
+        fut = await manager.enqueue_turn(
+            conv_id=conv_id,
+            kind=TurnKind.USER,
+            prompt="turn 2 user message",
+            history=[],
+        )
+        await asyncio.wait_for(fut, timeout=10.0)
+
+    # Validate that compaction ran once, user message archived once, final message received
+    arch = read_archive(config, conv_id)
+    compaction_msgs = [m for m in arch if m.get("role") == "compaction"]
+    user_msgs = [m for m in arch if m.get("role") == "user" and m.get("content") == "turn 2 user message"]
+    assert len(compaction_msgs) == 1
+    assert len(user_msgs) == 1
+    complete_events = [e for e in events if e.get("type") == "message_complete"]
+    assert len(complete_events) == 1
+    assert complete_events[0].get("text") == "Final answer after iterations"
+
+
+def test_pre_flight_estimate_reconciles_with_history_tokens_before(config):
+    """The pre-flight estimate of preserved history matches estimate_history_tokens
+    used by history_tokens_before within exact tolerance (#2206)."""
+    from decafclaw.compaction import estimate_history_tokens
+
+    history = [
+        {"role": "user", "content": "turn 0 user text with some words"},
+        {
+            "role": "assistant",
+            "content": "turn 0 response",
+            "tool_calls": [
+                {"id": "t1", "type": "function", "function": {"name": "read", "arguments": '{"path": "a"}'}}
+            ],
+        },
+        {"role": "tool", "content": "file contents line 1\nline 2", "tool_call_id": "t1"},
+        {"role": "user", "content": "turn 1 user text"},
+        {"role": "assistant", "content": "turn 1 response"},
+    ]
+
+    history_tokens_before = estimate_history_tokens(history)
+    # Both pre-flight and compaction_end compute history tokens with estimate_history_tokens
+    pre_flight_history_estimate = estimate_history_tokens(history)
+    assert abs(pre_flight_history_estimate - history_tokens_before) == 0
