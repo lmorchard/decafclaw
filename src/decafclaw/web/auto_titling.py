@@ -61,8 +61,16 @@ _latest_cadence: dict[str, int] = {}
 # a restart clears the sentinel, which bounds the residual cost.
 _exhausted: set[str] = set()
 
-_SYNTHETIC_SOURCES = {"widget_response", "reflection_retry", "system_update"}
-_SYNTHETIC_PREFIXES = ("[reflection]", "[System Update:")
+_SYNTHETIC_SOURCES = {"widget_response", "reflection_retry", "system_update", "session_note"}
+_SYNTHETIC_PREFIXES = (
+    "[reflection]",
+    "[System Update:",
+    # Session notes (#2213) predate the `source` stamp and may still be
+    # replayed from an older archive; classify those by prefix so a
+    # migrated conversation counts its real turns correctly.
+    "[Message from session ",
+    "[Session message from conversation ",
+)
 
 
 def is_synthetic_user_message(msg: dict) -> bool:

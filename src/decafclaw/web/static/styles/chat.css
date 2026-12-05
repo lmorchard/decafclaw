@@ -252,6 +252,21 @@ chat-message button.branch-btn:focus-visible {
   opacity: 1;
 }
 
+/* Passive session note (#2213): a peer session's message lands in this
+   transcript as a user-role row. The badge names its origin so it is never
+   mistaken for something the user typed. */
+chat-message .session-note-badge {
+  align-self: flex-end;
+  margin: 0 0 0.15rem auto;
+  padding: 0.05rem 0.5rem;
+  font-size: 0.7rem;
+  line-height: 1.6;
+  color: var(--pico-muted-color);
+  background: var(--pico-card-background-color);
+  border: 1px dashed var(--pico-muted-border-color);
+  border-radius: 999px;
+}
+
 @media (hover: none) {
   chat-message button.branch-btn { opacity: 0.55; }
 }

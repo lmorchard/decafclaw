@@ -42,7 +42,10 @@ import { apiCall, apiErrorMessage } from './api.js';
  * @property {boolean} [timed_out]
  * @property {number|null} [timeout_sec]
  * @property {boolean} [failed] user message that could not be sent over the WebSocket (#1416)
- * @property {string} [source]
+ * @property {string} [source] runtime provenance, e.g. 'session_note' (#2213)
+ * @property {string} [source_conv_id] sender conversation for a session note (#2213)
+ * @property {string} [source_title] sender title for a session note (#2213)
+ * @property {boolean} [cross_session] note dispatched outside this session tree (#2213)
  * @property {AttachmentResponse[]} [attachments]
  */
 

@@ -268,6 +268,25 @@ export class MessageStore {
         }
         return true;
 
+      case MESSAGE_TYPES.SESSION_NOTE:
+        // A passive session note landed without a wake turn (#2213). It is
+        // already archived; this frame exists so an open tab shows the peer
+        // message now instead of nothing until a history reload. The row is
+        // stamped `source` so the transcript can tell a note from speech the
+        // user typed, and so turn counting ignores it.
+        if (msg.conv_id === currentConvId) {
+          this.#currentMessages.push({
+            role: 'user',
+            content: msg.content,
+            timestamp: msg.timestamp || new Date().toISOString(),
+            source: 'session_note',
+            source_conv_id: msg.source_conv_id,
+            source_title: msg.source_title,
+            cross_session: msg.cross_session,
+          });
+        }
+        return true;
+
       case MESSAGE_TYPES.USER_MESSAGE:
         // Multi-tab sync: add user message if not already present
         // (the originating tab adds it locally before the event arrives).

@@ -488,6 +488,142 @@ class TestSessionSendNoteMode:
         assert deliver_mock == {}
 
 
+class TestSessionNoteObservableOutcomes:
+    """What the note's *surfaces* observe, not just what was written (#2213).
+
+    The #2177 tests asserted the archive row and the manager cache. Both are
+    delivery-side, so a note could land perfectly and still be invisible to a
+    client, indistinguishable from user speech, and counted as a real turn.
+    These assert those three observable outcomes directly.
+    """
+
+    @pytest.mark.asyncio
+    async def test_note_is_tagged_and_excluded_from_user_turn_count(self, ctx, deliver_mock):
+        """A note must not advance auto-titling's user-turn cadence (#2213)."""
+        from decafclaw.web.auto_titling import count_user_turns
+        from decafclaw.web.conversations import ConversationIndex
+
+        index = ConversationIndex(ctx.config)
+        target = index.create("testuser", title="Cadence Session")
+
+        before = count_user_turns(ctx.config, target.conv_id)
+        await tool_session_send(ctx, target.conv_id, "a peer note", cross_session=True, mode="note")
+        after = count_user_turns(ctx.config, target.conv_id)
+
+        assert after == before, "session note was counted as a real user turn"
+
+    @pytest.mark.asyncio
+    async def test_note_row_carries_provenance_for_rendering(self, ctx, deliver_mock):
+        """The archived row must be distinguishable from user speech (#2213)."""
+        from decafclaw.archive import read_archive
+        from decafclaw.web.conversations import ConversationIndex
+
+        index = ConversationIndex(ctx.config)
+        target = index.create("testuser", title="Provenance Session")
+
+        await tool_session_send(ctx, target.conv_id, "attributed note", cross_session=True, mode="note")
+
+        (row,) = read_archive(ctx.config, target.conv_id)
+        assert row["source"] == "session_note"
+        assert row["source_conv_id"] == "test-conv"
+        assert row["cross_session"] is True
+
+    @pytest.mark.asyncio
+    async def test_note_publishes_live_event_to_target(self, ctx, deliver_mock):
+        """An open client must see the note without a history reload (#2213)."""
+        from decafclaw.web.conversations import ConversationIndex
+
+        index = ConversationIndex(ctx.config)
+        target = index.create("testuser", title="Live Session")
+
+        seen: list[dict] = []
+
+        async def subscriber(event: dict) -> None:
+            seen.append(event)
+
+        ctx.manager.subscribe(target.conv_id, subscriber)
+
+        result = await tool_session_send(ctx, target.conv_id, "live note", cross_session=True, mode="note")
+
+        assert not result.text.startswith("[error:")
+        assert deliver_mock == {}, "note mode must not enqueue a wake turn"
+        (event,) = seen
+        assert event["type"] == "session_note"
+        assert event["conv_id"] == target.conv_id
+        assert "live note" in event["content"]
+        assert event["source_conv_id"] == "test-conv"
+        assert event["cross_session"] is True
+
+    @pytest.mark.asyncio
+    async def test_note_delivery_survives_broken_event_bus(self, ctx, deliver_mock, monkeypatch):
+        """A raising emitter must not turn a durable note into an error (#2213)."""
+        from decafclaw.archive import read_archive
+        from decafclaw.web.conversations import ConversationIndex
+
+        index = ConversationIndex(ctx.config)
+        target = index.create("testuser", title="Boom Session")
+
+        async def boom(conv_id, event):
+            raise RuntimeError("event bus down")
+
+        monkeypatch.setattr(ctx.manager, "emit", boom)
+
+        result = await tool_session_send(ctx, target.conv_id, "still saved", cross_session=True, mode="note")
+
+        assert not result.text.startswith("[error:")
+        rows = read_archive(ctx.config, target.conv_id)
+        assert len(rows) == 1
+        assert "still saved" in rows[0]["content"]
+
+
+class TestSessionNoteProviderHygiene:
+    """Session-note provenance is archive metadata, never provider input (#2213)."""
+
+    def test_strip_archive_metadata_removes_note_provenance(self):
+        from decafclaw.context_pipeline import _strip_archive_metadata
+
+        msg = {
+            "role": "user",
+            "content": "a peer note",
+            "source": "session_note",
+            "source_conv_id": "conv-a",
+            "source_title": "Sender",
+            "cross_session": True,
+        }
+
+        assert _strip_archive_metadata(msg) == {"role": "user", "content": "a peer note"}
+
+    def test_strip_archive_metadata_keeps_user_rows_untouched(self):
+        """A real user row with no archive metadata passes through unchanged."""
+        from decafclaw.context_pipeline import _strip_archive_metadata
+
+        msg = {"role": "user", "content": "typed by a person"}
+
+        assert _strip_archive_metadata(msg) is msg
+
+
+class TestSyntheticClassification:
+    def test_session_note_source_is_synthetic(self):
+        from decafclaw.web.auto_titling import is_synthetic_user_message
+
+        assert is_synthetic_user_message({"role": "user", "content": "x", "source": "session_note"})
+
+    def test_legacy_note_prefix_is_synthetic(self):
+        """Notes archived before the source stamp still must not count (#2213)."""
+        from decafclaw.web.auto_titling import is_synthetic_user_message
+
+        cross = "[Message from session 'Other' (`web-x`) — out-of-band cross-session dispatch.]\n\nhi"
+        same = "[Session message from conversation `web-x` — passive note, no wake turn.]\n\nhi"
+
+        assert is_synthetic_user_message({"role": "user", "content": cross})
+        assert is_synthetic_user_message({"role": "user", "content": same})
+
+    def test_real_user_message_still_counts(self):
+        from decafclaw.web.auto_titling import is_synthetic_user_message
+
+        assert not is_synthetic_user_message({"role": "user", "content": "What did we decide about the queue?"})
+
+
 class TestSessionSendRegistration:
     def test_tool_registered(self):
         from decafclaw.tools import TOOL_DEFINITIONS, TOOLS
