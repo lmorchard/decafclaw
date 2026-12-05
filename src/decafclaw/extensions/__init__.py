@@ -160,6 +160,7 @@ def ensure_builtin_extension_types() -> None:
     from . import recent_journal as _recent_journal
     from . import reflection as _reflection
     from . import scratchpad_notes as _scratchpad_notes
+    from . import standing_models as _standing_models
     from . import vault_guide as _vault_guide
     from . import vault_references as _vault_references
     from . import vault_retrieval as _vault_retrieval
@@ -197,6 +198,7 @@ def ensure_builtin_extension_types() -> None:
     for _name, _cls in (
         ("vault_references", _vault_references.VaultReferencesExtension),
         ("mentions", _mentions.MentionsExtension),
+        ("standing_models", _standing_models.StandingModelsExtension),
         ("vault_guide", _vault_guide.VaultGuideExtension),
         ("recent_journal", _recent_journal.RecentJournalExtension),
         ("preempt_hints", _preempt_hints.PreemptHintsExtension),

@@ -612,6 +612,26 @@ class VaultGuideConfig:
 
 
 @dataclass
+class StandingModelsConfig:
+    """Ambient standing models: pre-compiled ground-truth vault pages (#1817).
+
+    Resolved from the ``memory`` block of ``config.json`` — the same block
+    the deprecated mem0 settings used (see ``MemoryConfig``).
+    ``standing_models`` is a list of vault-relative page paths or glob
+    patterns (e.g. ``agent/pages/standing/*.md``). The L1 abstract of each
+    matched page (a ``> tl;dr:`` blockquote, then a named overview section,
+    then the first paragraph — the same extraction tapered retrieval uses,
+    #1815) is injected as ambient ``HEAD`` context on every interactive
+    turn, within ``standing_models_max_tokens`` total. Independent of
+    vault_retrieval: plain file reads, no embeddings, no search latency.
+    An empty list (the default) disables the feature.
+    """
+
+    standing_models: list[str] = field(default_factory=list)
+    standing_models_max_tokens: int = 400
+
+
+@dataclass
 class RelevanceConfig:
     # Relevance weights are renormalized over their own sum in
     # `score_candidates`, so the 0.65 threshold keeps comparable meaning even
