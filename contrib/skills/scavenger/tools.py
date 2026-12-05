@@ -465,7 +465,13 @@ async def scavenger_env_exec(
 
         return "\n".join(output)
 
-    proc = env_exec(fleet, res, command, timeout_seconds=timeout, extra_env=clean_extra)
+    # env_exec() ends in a blocking subprocess.run() over ssh. Calling it
+    # directly from this coroutine stalls the whole event loop for the entire
+    # remote command — HTTP, heartbeats, and the scheduler all go dark at once,
+    # and SIGTERM cannot be handled (issue #2216). Push it to a worker thread.
+    proc = await asyncio.to_thread(
+        env_exec, fleet, res, command, timeout_seconds=timeout, extra_env=clean_extra
+    )
     output = [
         f"Env: {res.env_id} | Host: {res.host} ({res.kind})",
         f"Exit Code: {proc.returncode}",
@@ -534,7 +540,10 @@ async def scavenger_env_watch(
     ws_path = getattr(cfg, "workspace_path", None) or os.getcwd()
     sentinel_abs = os.path.abspath(os.path.join(str(ws_path), sentinel_rel))
 
-    env_arm_watch(
+    # Arming runs ssh/python bookkeeping inline; keep it off the event loop for
+    # the same reason as env_exec in scavenger_env_exec (issue #2216).
+    await asyncio.to_thread(
+        env_arm_watch,
         fleet=fleet,
         res=res,
         watch_type=watch_type,
