@@ -557,19 +557,32 @@ export class WikiPage extends LitElement {
 
   /** @param {Event} e */
   _handleClick(e) {
-    const link = /** @type {HTMLElement} */ (e.target).closest('a.wiki-link');
-    if (!link) return;
-    const page = link.getAttribute('data-wiki-page');
-    if (!page) return;
+    const target = e.target;
+    if (!(target instanceof Element)) return;
 
-    if (this.standalone) return; // navigate normally via <a> href
+    const link = target.closest('a.wiki-link');
+    if (link) {
+      const page = link.getAttribute('data-wiki-page');
+      if (!page) return;
 
+      if (this.standalone) return; // navigate normally via <a> href
+
+      e.preventDefault();
+      this.dispatchEvent(new CustomEvent('wiki-navigate', {
+        detail: { page },
+        bubbles: true,
+        composed: true,
+      }));
+      return;
+    }
+
+    // Standard markdown links open in a new tab so they cannot navigate the
+    // SPA away on a plain click (#2195). workspace:// links keep app.js's
+    // in-session file routing, so those clicks are left to bubble.
+    const anchor = target.closest('a[href]');
+    if (!anchor || anchor.classList.contains('workspace-link')) return;
     e.preventDefault();
-    this.dispatchEvent(new CustomEvent('wiki-navigate', {
-      detail: { page },
-      bubbles: true,
-      composed: true,
-    }));
+    window.open(/** @type {HTMLAnchorElement} */ (anchor).href, '_blank', 'noopener,noreferrer');
   }
 
   /**

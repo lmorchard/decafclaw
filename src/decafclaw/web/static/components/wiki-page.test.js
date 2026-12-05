@@ -381,6 +381,113 @@ describe('wiki-page vault-changed auto-refresh', () => {
   });
 });
 
+// ── View-mode link handling (#2195) ──────────────────────────────────────
+// In read-only mode, standard markdown links must open in a new tab instead
+// of navigating the SPA away; workspace:// links keep their in-session file
+// routing and [[wiki-links]] keep dispatching wiki-navigate.
+describe('wiki-page view-mode links', () => {
+  /** @type {ReturnType<typeof vi.spyOn>} */
+  let openSpy;
+
+  beforeEach(() => {
+    editors.length = 0;
+    localStorage.clear();
+    localStorage.setItem('wiki-edit-mode', 'false');
+    vi.stubGlobal('fetch', vi.fn(async (/** @type {string} */ url) => {
+      const u = new URL(url, 'http://t');
+      if (u.pathname.startsWith('/api/vault/')) {
+        return jsonResponse({
+          title: 'alpha',
+          body: 'See [the docs](https://example.com/docs), a [file](workspace://notes.txt), or [[Other Page]].',
+          frontmatter: {},
+          frontmatter_raw: '',
+          modified: 1000,
+        });
+      }
+      return jsonResponse({});
+    }));
+    openSpy = vi.spyOn(window, 'open').mockReturnValue(null);
+  });
+
+  afterEach(() => {
+    document.body.innerHTML = '';
+    vi.unstubAllGlobals();
+    openSpy.mockRestore();
+    localStorage.clear();
+  });
+
+  /** @param {string} page vault-relative page path, e.g. `notes/alpha` */
+  async function mountPage(page) {
+    const el = /** @type {any} */ (document.createElement('wiki-page'));
+    document.body.append(el);
+    el.page = page;
+    await vi.waitFor(() => expect(el._loaded).toBe(true));
+    return el;
+  }
+
+  it('opens a standard markdown link in a new tab', async () => {
+    const el = await mountPage('notes/alpha');
+    const anchor = /** @type {HTMLAnchorElement} */ (
+      /** @type {any} */ (el).querySelector('.wiki-page-body a[href^="https://"]')
+    );
+    expect(anchor).not.toBeNull();
+
+    const evt = new MouseEvent('click', { bubbles: true, cancelable: true });
+    anchor.dispatchEvent(evt);
+
+    expect(evt.defaultPrevented).toBe(true);
+    expect(openSpy).toHaveBeenCalledWith('https://example.com/docs', '_blank', 'noopener,noreferrer');
+  });
+
+  it('leaves workspace:// links to the in-session file routing', async () => {
+    const el = await mountPage('notes/alpha');
+    const anchor = /** @type {HTMLAnchorElement} */ (
+      /** @type {any} */ (el).querySelector('.wiki-page-body a.workspace-link')
+    );
+    expect(anchor).not.toBeNull();
+
+    const evt = new MouseEvent('click', { bubbles: true, cancelable: true });
+    // The component must leave this click un-prevented so app.js's
+    // document-level handler can route it. jsdom cannot navigate, so record
+    // the component's decision and then cancel at document level (the last
+    // node in the propagation path) to keep the un-prevented click from
+    // emitting a "navigation not implemented" error.
+    /** @type {boolean | null} */
+    let componentPrevented = null;
+    const suppress = () => {
+      componentPrevented = evt.defaultPrevented;
+      evt.preventDefault();
+    };
+    document.addEventListener('click', suppress);
+    try {
+      anchor.dispatchEvent(evt);
+    } finally {
+      document.removeEventListener('click', suppress);
+    }
+
+    expect(componentPrevented).toBe(false);
+    expect(openSpy).not.toHaveBeenCalled();
+  });
+
+  it('still navigates wiki links in-session', async () => {
+    const el = await mountPage('notes/alpha');
+    /** @type {string[]} */
+    const pages = [];
+    el.addEventListener('wiki-navigate', (e) => pages.push(/** @type {CustomEvent} */ (e).detail.page));
+    const anchor = /** @type {HTMLAnchorElement} */ (
+      /** @type {any} */ (el).querySelector('.wiki-page-body a.wiki-link')
+    );
+    expect(anchor).not.toBeNull();
+
+    const evt = new MouseEvent('click', { bubbles: true, cancelable: true });
+    anchor.dispatchEvent(evt);
+
+    expect(evt.defaultPrevented).toBe(true);
+    expect(pages).toEqual(['Other Page']);
+    expect(openSpy).not.toHaveBeenCalled();
+  });
+});
+
 describe('WikiWriteMutex pure logic extracted from wiki-page', () => {
     it('verifies mutex locking, pending-fields accumulation, and conflict resolution/retry bookkeeping', async () => {
         const apiPut = vi.fn().mockResolvedValue({ ok: true, data: { modified: 2 } });

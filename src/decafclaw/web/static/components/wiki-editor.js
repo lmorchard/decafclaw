@@ -20,6 +20,10 @@
  *   popover (portaled to document.body) with a link that navigates to the
  *   target and editable Target and Display fields; Apply commits both via a
  *   ProseMirror transaction, Cancel/Escape/outside-click discard.
+ *
+ *   A click on a standard markdown link ([text](url)) opens its target in a
+ *   new tab (window.open with noopener/noreferrer); ProseMirror's
+ *   contenteditable would otherwise swallow the click.
  */
 
 import { LitElement, html, nothing, render } from 'lit';
@@ -328,6 +332,22 @@ export class WikiEditor extends LitElement {
         bubbles: true,
         composed: true,
       }));
+    });
+
+    // A click on a standard markdown link opens its target in a new tab
+    // (#2195). ProseMirror's contenteditable swallows anchor activation —
+    // without this interception the link is dead — so preventDefault/
+    // stopPropagation keep the editor self-contained, mirroring the
+    // wiki-link handler above. Wiki links carry no href, so the two
+    // selectors never overlap.
+    root.addEventListener('click', (/** @type {MouseEvent} */ e) => {
+      const link = /** @type {HTMLAnchorElement | null} */ (
+        /** @type {HTMLElement} */ (e.target).closest('a[href]:not(.wiki-link)')
+      );
+      if (!link) return;
+      e.preventDefault();
+      e.stopPropagation();
+      window.open(link.href, '_blank', 'noopener,noreferrer');
     });
 
     this.querySelector('.milkdown-root')?.addEventListener('focusout', async (/** @type {FocusEvent} */ e) => {
