@@ -469,9 +469,7 @@ async def scavenger_env_exec(
     # directly from this coroutine stalls the whole event loop for the entire
     # remote command — HTTP, heartbeats, and the scheduler all go dark at once,
     # and SIGTERM cannot be handled (issue #2216). Push it to a worker thread.
-    proc = await asyncio.to_thread(
-        env_exec, fleet, res, command, timeout_seconds=timeout, extra_env=clean_extra
-    )
+    proc = await asyncio.to_thread(env_exec, fleet, res, command, timeout_seconds=timeout, extra_env=clean_extra)
     output = [
         f"Env: {res.env_id} | Host: {res.host} ({res.kind})",
         f"Exit Code: {proc.returncode}",
