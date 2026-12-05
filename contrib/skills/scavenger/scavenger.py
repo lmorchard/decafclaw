@@ -32,6 +32,40 @@ from typing import IO, Any, Callable, Dict, Iterator, List, Optional, Tuple
 
 log = logging.getLogger(__name__)
 
+# Inside the DecafClaw server process, fold fleet probes, lease changes, and
+# job outcomes into the Prometheus /metrics endpoint (#1752). The engine must
+# also run standalone (#1731), so the import is optional and the fallbacks
+# are no-ops; both paths keep the same signatures.
+try:
+    from decafclaw.metrics import record_fleet_host_status as _record_fleet_host_status
+    from decafclaw.metrics import record_fleet_job as _record_fleet_job
+    from decafclaw.metrics import record_fleet_leases as _record_fleet_leases
+except ImportError:
+
+    def _record_fleet_host_status(status: Any) -> None:
+        """Standalone engine use: no metrics endpoint, recording is a no-op."""
+
+    def _record_fleet_job(
+        host: str,
+        status: str,
+        duration_seconds: float,
+        offloaded_memory_bytes: Optional[float] = None,
+    ) -> None:
+        """Standalone engine use: no metrics endpoint, recording is a no-op."""
+
+    def _record_fleet_leases(leases: Any, now: Optional[float] = None) -> None:
+        """Standalone engine use: no metrics endpoint, recording is a no-op."""
+
+
+def refresh_fleet_lease_metrics() -> None:
+    """Snapshot the current lease cache into the fleet lease gauges (#1752).
+
+    Called after every lease mutation (create, destroy, reap) and by the
+    env-list tool so /metrics reflects leases.json state; a no-op when the
+    engine runs outside the DecafClaw server process.
+    """
+    _record_fleet_leases(load_leases())
+
 
 @dataclass
 class HostConfig:
@@ -353,6 +387,25 @@ def parse_ttl(ttl_str: str) -> int:
     elif unit == "d":
         return val * 86400
     return val
+
+
+#: Docker-style memory-limit suffixes, in bytes (binary, like the engines).
+_MEM_UNIT_FACTORS = {"": 1, "k": 1024, "m": 1024**2, "g": 1024**3, "t": 1024**4, "p": 1024**5}
+
+
+def parse_mem_limit(mem: str) -> Optional[int]:
+    """Parse a container memory limit like '16g', '512m', or '1073741824' into bytes.
+
+    Pure function for the offloaded-memory metrics (#1752); returns None for
+    empty or unparseable values rather than guessing.
+    """
+    if not mem or not isinstance(mem, str):
+        return None
+    m = re.match(r"^\s*(\d+(?:\.\d+)?)\s*([kmgtp]?)i?b?\s*$", mem, re.IGNORECASE)
+    if not m:
+        return None
+    factor = _MEM_UNIT_FACTORS[m.group(2).lower()]
+    return int(float(m.group(1)) * factor)
 
 
 # -----------------------------------------------------------------------------
@@ -704,6 +757,18 @@ def is_ssh_open(host_alias: str) -> bool:
 
 
 def probe_host(host: HostConfig, try_wake: bool = True) -> HostStatus:
+    """Evaluate host reachability, hardware status, and eligibility.
+
+    Records the result into the DecafClaw fleet metrics when running inside
+    the server process, so every probe path (tool call, scheduled tick, host
+    selection, selfcheck) keeps /metrics current (#1752).
+    """
+    status = _probe_host_status(host, try_wake=try_wake)
+    _record_fleet_host_status(status)
+    return status
+
+
+def _probe_host_status(host: HostConfig, try_wake: bool = True) -> HostStatus:
     """Evaluate host reachability, hardware status, and eligibility."""
     status = HostStatus(name=host.name, arch=host.arch, engine=host.engine)
 
@@ -1107,6 +1172,8 @@ def execute_job(
     """
     out = stdout if stdout is not None else sys.stdout
     err = stderr if stderr is not None else sys.stderr
+    started = time.monotonic()
+    mem_bytes = parse_mem_limit(mem_limit)
 
     job_dir = new_job_dir()
     remote_script = job_remote_script(
@@ -1150,19 +1217,30 @@ def execute_job(
 
         try:
             ssh_proc.wait(timeout=timeout_seconds)
-            return ssh_proc.returncode
         except subprocess.TimeoutExpired:
             ssh_proc.kill()
             print(f"❌ Job timed out after {timeout_seconds}s", file=sys.stderr)
+            _record_fleet_job(host.name, "timeout", time.monotonic() - started, mem_bytes)
             return 124
+        _record_fleet_job(
+            host.name, "success" if ssh_proc.returncode == 0 else "failure", time.monotonic() - started, mem_bytes
+        )
+        return ssh_proc.returncode
     else:
         print(f"🚀 Dispatching command to {host.name} ({host.arch}) inside {image}...", file=sys.stderr)
-        res = subprocess.run(
-            ["ssh", "-o", "BatchMode=yes", host.ssh_alias, remote_script],
-            stdout=out,
-            stderr=err,
-            timeout=timeout_seconds,
-            check=False,
+        try:
+            res = subprocess.run(
+                ["ssh", "-o", "BatchMode=yes", host.ssh_alias, remote_script],
+                stdout=out,
+                stderr=err,
+                timeout=timeout_seconds,
+                check=False,
+            )
+        except subprocess.TimeoutExpired:
+            _record_fleet_job(host.name, "timeout", time.monotonic() - started, mem_bytes)
+            raise
+        _record_fleet_job(
+            host.name, "success" if res.returncode == 0 else "failure", time.monotonic() - started, mem_bytes
         )
         return res.returncode
 
@@ -1422,6 +1500,7 @@ def env_create(
         leases[env_id] = res
 
     update_leases(record)
+    refresh_fleet_lease_metrics()
     if env_vars is not None:
         if merge_env:
             merge_env_vars(env_id, env_vars)
@@ -1707,6 +1786,7 @@ def env_destroy(fleet: Dict[str, HostConfig], env_id: str) -> bool:
         leases.pop(env_id, None)
 
     update_leases(drop)
+    refresh_fleet_lease_metrics()
     drop_env_vars(env_id)
     return True
 
@@ -1731,6 +1811,7 @@ def env_reap(fleet: Dict[str, HostConfig]) -> List[str]:
             if ok:
                 reaped.append(env_id)
 
+    refresh_fleet_lease_metrics()
     return reaped
 
 
