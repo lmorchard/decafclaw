@@ -408,9 +408,12 @@ def test_ensure_remote_image_builds_in_a_fresh_temp_context(tmp_path):
         proc.communicate.return_value = (b"", b"")
         return proc
 
-    # image_exists must report missing so the build path is taken.
+    # image_exists must report missing (non-zero) so the build path is taken.
+    def image_missing(*args, **kwargs):
+        return subprocess.CompletedProcess([], 1, "", "")
+
     with (
-        patch.object(sc, "run_ssh", _ok_ssh([])),
+        patch.object(sc, "run_ssh", image_missing),
         patch.object(sc.subprocess, "Popen", side_effect=fake_popen),
     ):
         sc.ensure_remote_image(_host(), "scavenger-recipe-opencode-dev:abc", str(dockerfile))
