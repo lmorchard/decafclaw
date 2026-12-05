@@ -37,6 +37,7 @@ class WSMessageType(StrEnum):
     NOTIFICATION_READ = "notification_read"
     RECOVERY_DECISION = "recovery_decision"
     REFLECTION_RESULT = "reflection_result"
+    SESSION_NOTE = "session_note"
     SHELL_APPROVAL = "shell_approval"
     STICKY_CLEAR = "sticky_clear"
     STICKY_SET = "sticky_set"
@@ -89,6 +90,7 @@ S2C_MESSAGE_TYPES: frozenset[WSMessageType] = frozenset(
         WSMessageType.NOTIFICATION_READ,
         WSMessageType.RECOVERY_DECISION,
         WSMessageType.REFLECTION_RESULT,
+        WSMessageType.SESSION_NOTE,
         WSMessageType.SHELL_APPROVAL,
         WSMessageType.STICKY_CLEAR,
         WSMessageType.STICKY_SET,
@@ -324,6 +326,16 @@ class SrvReflectionResult(TypedDict):
     error: str
 
 
+class SrvSessionNote(TypedDict):
+    type: Literal[WSMessageType.SESSION_NOTE]
+    conv_id: str
+    content: str
+    source_conv_id: str
+    source_title: str
+    cross_session: bool
+    timestamp: str
+
+
 class SrvShellApproval(TypedDict):
     type: Literal[WSMessageType.SHELL_APPROVAL]
     conv_id: str
@@ -508,6 +520,7 @@ ServerMessage = (
     | SrvNotificationRead
     | SrvRecoveryDecision
     | SrvReflectionResult
+    | SrvSessionNote
     | SrvShellApproval
     | SrvStickyClear
     | SrvStickySet

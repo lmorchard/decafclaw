@@ -200,6 +200,16 @@ export interface SrvReflectionResult {
   error: string;
 }
 
+export interface SrvSessionNote {
+  type: "session_note";
+  conv_id: string;
+  content: string;
+  source_conv_id: string;
+  source_title: string;
+  cross_session: boolean;
+  timestamp: string;
+}
+
 export interface SrvShellApproval {
   type: "shell_approval";
   conv_id: string;
@@ -382,6 +392,7 @@ export type ServerMessage =
   | SrvNotificationRead
   | SrvRecoveryDecision
   | SrvReflectionResult
+  | SrvSessionNote
   | SrvShellApproval
   | SrvStickyClear
   | SrvStickySet

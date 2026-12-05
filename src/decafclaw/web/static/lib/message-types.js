@@ -26,6 +26,7 @@ export const MESSAGE_TYPES = Object.freeze({
   NOTIFICATION_READ: 'notification_read',
   RECOVERY_DECISION: 'recovery_decision',
   REFLECTION_RESULT: 'reflection_result',
+  SESSION_NOTE: 'session_note',
   SHELL_APPROVAL: 'shell_approval',
   STICKY_CLEAR: 'sticky_clear',
   STICKY_SET: 'sticky_set',

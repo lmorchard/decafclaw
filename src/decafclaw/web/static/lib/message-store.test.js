@@ -333,6 +333,40 @@ describe('MessageStore', () => {
             expect(store.currentMessages[1].content).toBe('world');
         });
 
+        it('renders a passive SESSION_NOTE as a sourced user row (#2213)', () => {
+            const store = new MessageStore(() => {});
+            store.handleMessage({
+                type: MESSAGE_TYPES.SESSION_NOTE,
+                conv_id: '1',
+                content: 'peer findings',
+                source_conv_id: 'conv-a',
+                source_title: 'Other Session',
+                cross_session: true,
+                timestamp: '2026-12-05T05:51:35+00:00',
+            }, '1');
+
+            expect(store.currentMessages.length).toBe(1);
+            const row = store.currentMessages[0];
+            expect(row.role).toBe('user');
+            expect(row.content).toBe('peer findings');
+            // The source stamp is what keeps the transcript from rendering a
+            // peer's note as speech the user typed (#2213).
+            expect(row.source).toBe('session_note');
+            expect(row.source_conv_id).toBe('conv-a');
+            expect(row.source_title).toBe('Other Session');
+        });
+
+        it('ignores a SESSION_NOTE for another conversation (#2213)', () => {
+            const store = new MessageStore(() => {});
+            store.handleMessage({
+                type: MESSAGE_TYPES.SESSION_NOTE,
+                conv_id: 'other',
+                content: 'not mine',
+            }, '1');
+
+            expect(store.currentMessages.length).toBe(0);
+        });
+
         it('keeps attachments on a live USER_MESSAGE echo (#2149)', () => {
             const attachments = [
                 { filename: 'pic.png', path: 'sessions/1/uploads/pic.png', mime_type: 'image/png' },

@@ -439,13 +439,24 @@ def account_history_tokens(history: list) -> tuple[int, int]:
 
 
 def _strip_archive_metadata(message: dict) -> dict:
-    """Drop archive-only metadata before a provider request (#1574, #1852).
+    """Drop archive-only metadata before a provider request (#1574, #1852, #2213).
 
     ``working_memory`` references ride on archived user rows for restart
-    dedupe. ``suppress_user_message`` records a silent wake for replay. Neither
-    belongs to a provider message, and stricter endpoints reject unknown keys.
+    dedupe. ``suppress_user_message`` records a silent wake for replay.
+    ``session_note`` provenance (``source``/``source_conv_id``/``source_title``/
+    ``cross_session``) marks a runtime-injected peer note for the transcript
+    and the turn counter; none of it belongs to a provider message, and
+    stricter endpoints reject unknown keys.
     """
-    archive_keys = {"working_memory", "suppress_user_message"}
+    archive_keys = {
+        "working_memory",
+        "suppress_user_message",
+        "source_conv_id",
+        "source_title",
+        "cross_session",
+    }
+    if message.get("source") == "session_note":
+        archive_keys.add("source")
     if not archive_keys.intersection(message):
         return message
     return {k: v for k, v in message.items() if k not in archive_keys}

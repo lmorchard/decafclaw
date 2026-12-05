@@ -33,6 +33,10 @@ export class ChatMessage extends LitElement {
     timeoutSec: { type: Number, attribute: false },
     failed: { type: Boolean, attribute: false },
     suppressUserMessage: { type: Boolean, attribute: false },
+    /** Provenance for a runtime-injected peer note (#2213): 'session_note'. */
+    source: { type: String, attribute: false },
+    sourceConvId: { type: String, attribute: false },
+    sourceTitle: { type: String, attribute: false },
   };
 
   createRenderRoot() { return this; }
@@ -76,6 +80,9 @@ export class ChatMessage extends LitElement {
     this.timeoutSec = null;
     this.failed = false;
     this.suppressUserMessage = false;
+    this.source = '';
+    this.sourceConvId = '';
+    this.sourceTitle = '';
   }
 
   connectedCallback() {
@@ -247,6 +254,19 @@ export class ChatMessage extends LitElement {
           .timestamp=${this.timestamp}
         ></assistant-message>
         ${this.#branchButton()}
+      </div>`;
+    }
+
+    if (this.source === 'session_note') {
+      // A peer session's passive note (#2213). Rendered as a user row —
+      // it is a user-role prompt to the model — but labelled with its
+      // origin so nobody mistakes it for something they typed.
+      const from = this.sourceTitle
+        ? `session “${this.sourceTitle}”`
+        : (this.sourceConvId ? `conversation ${this.sourceConvId}` : 'another session');
+      return html`<div class="message-row user-row session-note-row">
+        <div class="session-note-badge">↩ Note from ${from}</div>
+        <user-message .content=${this.content} .timestamp=${this.timestamp} .attachments=${this.attachments} .failed=${this.failed}></user-message>
       </div>`;
     }
 

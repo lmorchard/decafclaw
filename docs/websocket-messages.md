@@ -280,6 +280,19 @@ Output of the post-turn reflection step for a conversation.
 - `raw_response` — string
 - `error` — string
 
+### `session_note`
+
+A passive session note landed in this conversation's transcript without a wake turn (#2213). Emitted only by session_send(mode="note") so a subscribed tab can show the peer message immediately instead of waiting for a history reload; the note is already archived and appears as a session_note-sourced row.
+
+**Fields:**
+
+- `conv_id` — string
+- `content` — string
+- `source_conv_id` — string
+- `source_title` — string
+- `cross_session` — boolean
+- `timestamp` — string
+
 ### `shell_approval`
 
 Narrative about an LLM auto-approval of a shell command.

@@ -42,6 +42,7 @@ from decafclaw.web.message_types import (
     SrvConvSelected,
     SrvError,
     SrvMessageComplete,
+    SrvSessionNote,
     SrvStickyClear,
     SrvStickySet,
     SrvStreamState,
@@ -1152,6 +1153,20 @@ async def _forward_user_message(conv_ctx: _ConvEventContext, event: dict[str, An
     await conv_ctx.ws_send(frame)
 
 
+async def _forward_session_note(conv_ctx: _ConvEventContext, event: dict[str, Any]) -> None:
+    """Mirror a passive session note into the client transcript (#2213)."""
+    frame: SrvSessionNote = {
+        "type": WSMessageType.SESSION_NOTE,
+        "conv_id": _event_conv_id(conv_ctx, event),
+        "content": event.get("content", ""),
+        "source_conv_id": event.get("source_conv_id", ""),
+        "source_title": event.get("source_title", ""),
+        "cross_session": bool(event.get("cross_session", False)),
+        "timestamp": event.get("timestamp", ""),
+    }
+    await conv_ctx.ws_send(frame)
+
+
 async def _forward_chunk(conv_ctx: _ConvEventContext, event: dict[str, Any]) -> None:
     text = event.get("text", "")
     thinking = event.get("thinking", "")
@@ -1453,6 +1468,7 @@ _CONV_EVENT_FORWARDERS: dict[str, ConvEventForwarder] = {
     # "stream_done" needs no forwarder: llm_start or message_complete
     # finalizes the stream buffer.
     "user_message": _forward_user_message,
+    "session_note": _forward_session_note,
     "chunk": _forward_chunk,
     "llm_start": _forward_llm_start,
     "text_before_tools": _forward_text_before_tools,
