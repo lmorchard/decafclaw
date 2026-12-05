@@ -80,49 +80,36 @@ RUN test "$(opencode --version | sed 's/^[^0-9]*//' | cut -d. -f1)" = "2" \
 # why operators were hand-patching opencode.json inside the container. The model
 # ids below are the ones this deployment's llama.cpp server serves; the endpoint
 # that serves them comes from the environment.
-RUN mkdir -p /root/.config/opencode && cat > /root/.config/opencode/opencode.json <<'JSON'
-{
-  "$schema": "https://opencode.ai/config.json",
-  "provider": {
-    "otari": {
-      "npm": "@ai-sdk/openai-compatible",
-      "name": "Otari Homelab Gateway",
-      "options": {
-        "baseURL": "{env:OPENAI_BASE_URL}",
-        "apiKey": "{env:OPENAI_API_KEY}"
-      },
-      "models": {
-        "deepseek-v4.1-flash-1017": {
-          "name": "DeepSeek V4.1 Flash 1017",
-          "id": "deepseek/deepseek-v4.1-flash-1017"
-        },
-        "deepseek-v4-pro": {
-          "name": "DeepSeek V4 Pro",
-          "id": "deepseek/deepseek-v4-pro"
-        }
-      }
-    },
-    "portia-llamacpp": {
-      "npm": "@ai-sdk/openai-compatible",
-      "name": "Portia llama.cpp Local",
-      "options": {
-        "baseURL": "{env:PORTIA_BASE_URL}",
-        "apiKey": "{env:PORTIA_API_KEY}"
-      },
-      "models": {
-        "qwen/qwen4-35b-a3b-256k": {
-          "name": "Qwen4 35B A3B (256k)",
-          "id": "qwen/qwen4-35b-a3b-256k"
-        },
-        "qwen/qwen3.5-35b-a3b": {
-          "name": "Qwen3.5 35B A3B",
-          "id": "qwen/qwen3.5-35b-a3b"
-        }
-      }
-    }
-  }
-}
-JSON
+#
+# Written with printf, not a `cat <<'JSON'` heredoc: podman's builder (buildah
+# 1.33 on the fleet) reads the heredoc body as Dockerfile instructions and fails
+# with `Unknown instruction: "{"`. printf with one quoted line per row is
+# portable across docker and podman.
+RUN mkdir -p /root/.config/opencode && printf '%s\n' \
+  '{' \
+  '  "$schema": "https://opencode.ai/config.json",' \
+  '  "provider": {' \
+  '    "otari": {' \
+  '      "npm": "@ai-sdk/openai-compatible",' \
+  '      "name": "Otari Homelab Gateway",' \
+  '      "options": { "baseURL": "{env:OPENAI_BASE_URL}", "apiKey": "{env:OPENAI_API_KEY}" },' \
+  '      "models": {' \
+  '        "deepseek-v4.1-flash-1017": { "name": "DeepSeek V4.1 Flash 1017", "id": "deepseek/deepseek-v4.1-flash-1017" },' \
+  '        "deepseek-v4-pro": { "name": "DeepSeek V4 Pro", "id": "deepseek/deepseek-v4-pro" }' \
+  '      }' \
+  '    },' \
+  '    "portia-llamacpp": {' \
+  '      "npm": "@ai-sdk/openai-compatible",' \
+  '      "name": "Portia llama.cpp Local",' \
+  '      "options": { "baseURL": "{env:PORTIA_BASE_URL}", "apiKey": "{env:PORTIA_API_KEY}" },' \
+  '      "models": {' \
+  '        "qwen/qwen4-35b-a3b-256k": { "name": "Qwen4 35B A3B (256k)", "id": "qwen/qwen4-35b-a3b-256k" },' \
+  '        "qwen/qwen3.5-35b-a3b": { "name": "Qwen3.5 35B A3B", "id": "qwen/qwen3.5-35b-a3b" }' \
+  '      }' \
+  '    }' \
+  '  }' \
+  '}' \
+  > /root/.config/opencode/opencode.json
 
 # Set up working directory
 WORKDIR /workspace
