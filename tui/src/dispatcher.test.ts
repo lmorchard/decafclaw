@@ -111,6 +111,38 @@ describe("dispatcher", () => {
     expect(s1.transcript).toEqual([{ kind: "user", text: "hi" }]);
   });
 
+  it("session_note surfaces with its origin instead of dropping it (#2213)", () => {
+    const s0 = { ...initialState, conv_id: CONV };
+    const s1 = dispatch(s0, {
+      type: "session_note",
+      conv_id: CONV,
+      content: "peer findings",
+      source_conv_id: "conv-a",
+      source_title: "Other Session",
+      cross_session: true,
+      timestamp: "2026-12-05T05:51:35+00:00",
+    });
+    expect(s1.transcript).toEqual([
+      { kind: "system", text: "[note from Other Session] peer findings" },
+    ]);
+  });
+
+  it("session_note falls back to the sender conversation id (#2213)", () => {
+    const s0 = { ...initialState, conv_id: CONV };
+    const s1 = dispatch(s0, {
+      type: "session_note",
+      conv_id: CONV,
+      content: "untitled peer",
+      source_conv_id: "conv-a",
+      source_title: "",
+      cross_session: true,
+      timestamp: "2026-12-05T05:51:35+00:00",
+    });
+    expect(s1.transcript).toEqual([
+      { kind: "system", text: "[note from conv-a] untitled peer" },
+    ]);
+  });
+
   it("conv_selected stores conv_id", () => {
     const s0 = { ...initialState };
     const s1 = dispatch(s0, {

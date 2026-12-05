@@ -87,6 +87,15 @@ export function dispatch(s: State, m: ServerMessage): State {
     case "user_message":
       return appendTranscript(s, { kind: "user", text: m.text });
 
+    // A peer session's passive note (#2213): a user-role prompt to the model
+    // that the user did not type. Surface it with an origin marker rather
+    // than dropping it, so the TUI transcript stays honest about what
+    // entered the conversation.
+    case "session_note": {
+      const from = m.source_title || m.source_conv_id || "another session";
+      return appendTranscript(s, { kind: "system", text: `[note from ${from}] ${m.content}` });
+    }
+
     case "turn_start":
       return { ...s, turnInFlight: true };
 
