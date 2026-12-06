@@ -325,3 +325,82 @@ describe('wiki-editor SAVE_ENDPOINTS scaling', () => {
     expect(el._status).toBe('saved');
   });
 });
+
+// ── Standard markdown link clicks (#2195) ────────────────────────────────
+// ProseMirror's contenteditable swallows anchor activation, so the editor
+// intercepts clicks on plain links and opens them in a new tab. Without the
+// interception the links were dead: no pointer cursor, no navigation.
+describe('wiki-editor standard markdown link clicks', () => {
+  /** @type {ReturnType<typeof vi.spyOn>} */
+  let openSpy;
+
+  beforeEach(() => {
+    editors.length = 0;
+    vi.stubGlobal('fetch', vi.fn());
+    openSpy = vi.spyOn(window, 'open').mockReturnValue(null);
+  });
+
+  afterEach(() => {
+    document.body.innerHTML = '';
+    vi.unstubAllGlobals();
+    openSpy.mockRestore();
+  });
+
+  /**
+   * Append an anchor to the editor surface, the way Milkdown renders a link
+   * inside the editable.
+   * @param {import('./wiki-editor.js').WikiEditor} el
+   * @param {Record<string, string>} attrs
+   * @returns {HTMLAnchorElement}
+   */
+  function appendAnchor(el, attrs) {
+    const a = document.createElement('a');
+    for (const [key, value] of Object.entries(attrs)) a.setAttribute(key, value);
+    /** @type {HTMLElement} */ (el.querySelector('.milkdown-root')).append(a);
+    return a;
+  }
+
+  it('opens a plain markdown link in a new tab', async () => {
+    const el = await mount({ page: 'Some Page' });
+    const a = appendAnchor(el, { href: 'https://example.com/docs' });
+    a.textContent = 'docs';
+
+    const evt = new MouseEvent('click', { bubbles: true, cancelable: true });
+    a.dispatchEvent(evt);
+
+    expect(evt.defaultPrevented).toBe(true);
+    expect(openSpy).toHaveBeenCalledWith('https://example.com/docs', '_blank', 'noopener,noreferrer');
+  });
+
+  it('stops the click from bubbling to document-level interceptors', async () => {
+    const el = await mount({ page: 'Some Page' });
+    const a = appendAnchor(el, { href: 'https://example.com/docs' });
+    /** @type {number} */
+    let docSawLinkClick = 0;
+    const spy = (/** @type {Event} */ e) => {
+      const t = /** @type {Element | null} */ (e.target);
+      if (t?.closest?.('a[href]')) docSawLinkClick += 1;
+    };
+    document.addEventListener('click', spy);
+    try {
+      a.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
+    } finally {
+      document.removeEventListener('click', spy);
+    }
+    expect(docSawLinkClick).toBe(0);
+    expect(openSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it('leaves wiki-link clicks to the in-session navigation', async () => {
+    const el = await mount({ page: 'Some Page' });
+    const a = appendAnchor(el, { class: 'wiki-link', 'data-wiki-page': 'Other Page' });
+    /** @type {string[]} */
+    const pages = [];
+    el.addEventListener('wiki-navigate', (e) => pages.push(/** @type {CustomEvent} */ (e).detail.page));
+
+    a.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
+
+    expect(pages).toEqual(['Other Page']);
+    expect(openSpy).not.toHaveBeenCalled();
+  });
+});
