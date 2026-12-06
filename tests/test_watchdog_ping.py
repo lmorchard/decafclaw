@@ -128,3 +128,45 @@ def test_watchdog_captures_before_alerting():
     # match `def notify(` or the paren inside the definition line.
     notify_idx = source.rindex("notify(")
     assert capture_idx < notify_idx, "capture_evidence must run before notify"
+
+
+def test_find_pid_resolves_python_child_not_uv_wrapper(monkeypatch):
+    """`uv run` makes systemd's MainPID the uv wrapper, not Python.
+
+    Verified on the live host: `py-spy dump --pid <MainPID>` fails with
+    "Failed to find python version from target process", while the child
+    interpreter dumps fine. Capturing the wrapper would mean a freeze with no
+    stack, so find_main_pid must walk to the interpreter.
+    """
+    wd = _load_watchdog()
+
+    def fake_run(cmd, **kwargs):
+        class R:
+            stdout = "100\n"
+
+        return R()
+
+    monkeypatch.setattr(wd.subprocess, "run", fake_run)
+    # 100 = uv wrapper (not python), 200 = its python child.
+    monkeypatch.setattr(wd, "_is_python", lambda pid: pid == 200)
+    monkeypatch.setattr(wd, "_children", lambda pid: [200] if pid == 100 else [])
+
+    assert wd.find_main_pid("decafclaw.service") == 200
+
+
+def test_find_pid_falls_back_to_mainpid_when_no_python_found(monkeypatch):
+    """No interpreter found: return MainPID and let py-spy report the failure,
+    rather than silently returning None and capturing nothing."""
+    wd = _load_watchdog()
+
+    def fake_run(cmd, **kwargs):
+        class R:
+            stdout = "100\n"
+
+        return R()
+
+    monkeypatch.setattr(wd.subprocess, "run", fake_run)
+    monkeypatch.setattr(wd, "_is_python", lambda pid: False)
+    monkeypatch.setattr(wd, "_children", lambda pid: [])
+
+    assert wd.find_main_pid("decafclaw.service") == 100
