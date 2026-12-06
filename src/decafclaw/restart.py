@@ -163,6 +163,13 @@ class RestartCoordinator:
             busy = self.get_busy_conversations()
             if not busy:
                 log.info("All conversations idle; triggering restart for: %s", self.restart_reason)
+                from . import state
+
+                # Restart-on-idle sets the event without a signal, so this is
+                # the only announcement for that path. Without it the watchdog
+                # would see `ready` then silence — staleness — instead of a
+                # clean `stopping` -> `exiting` transition.
+                state.announce("stopping", reason=f"restart:{self.restart_reason}")
                 self.shutdown_event.set()
                 return
 

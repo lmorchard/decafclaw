@@ -48,6 +48,14 @@ def start_app(extra_provider_hook: Callable[[Any], None] | None = None) -> None:
     """
     _setup_logging()
 
+    # Earliest point in the entry point: this is what `startup_s` measures from,
+    # so it should precede config load and provider init rather than start at
+    # `run_all`. Marking here, not at import, is the deliberate limit described
+    # in docs/specs/state-jsonl.md §12.1.
+    from . import state
+
+    state.mark_process_start()
+
     config = load_config()
 
     # Initialize OpenTelemetry native tracing

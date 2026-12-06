@@ -37,11 +37,18 @@ DEFAULT_URL = "http://127.0.0.1:18880/ping"
 DEFAULT_INTERVAL = 2.0
 DEFAULT_MISSES = 3
 DEFAULT_TIMEOUT = 2.0
-# A restart refuses connections for seconds and is indistinguishable from a
-# freeze by probe outcome alone. Suppress captures this long after the unit
-# entered active. Must exceed the restart window (unit stop + start); 20s
-# comfortably covers the 15s TimeoutStopSec plus startup.
-DEFAULT_STARTUP_GRACE = 20.0
+# Deadlines for claims decafclaw announces about itself. The daemon states
+# which transition it is in; the watchdog holds the expectation for it. These
+# replace the earlier --startup-grace timer, which guessed a duration the
+# daemon knows exactly. See docs/specs/state-jsonl.md.
+#
+# Generous on purpose: a deadline catches a *hung* transition, not an SLO.
+# A missed hang is worse than a loose bound. Both observed populations are
+# recorded by the daemon (startup_s, stop_s), so these tighten with data.
+DEFAULT_STARTUP_DEADLINE = 30.0
+DEFAULT_STOP_DEADLINE = 15.0
+DEFAULT_EXIT_DEADLINE = 5.0
+DEFAULT_STALE_AFTER = 60.0
 # Overridable so tests — and anyone re-running a capture deliberately — do not
 # write into the operator's real evidence directory. The CLI test spawns this
 # script as a subprocess, where monkeypatch cannot reach it; without an env
@@ -51,6 +58,105 @@ EVIDENCE_DIR = os.environ.get(
     "DECAFCLAW_WATCHDOG_EVIDENCE_DIR",
     os.path.expanduser("~/.local/state/decafclaw/watchdog"),
 )
+# The channel decafclaw announces on. Same override the producer honours.
+STATE_FILE = os.environ.get(
+    "DECAFCLAW_STATE_FILE",
+    os.path.expanduser("~/.local/state/decafclaw/state.jsonl"),
+)
+
+
+def read_claim(path: str | None = None) -> dict | None:
+    """The most recent valid claim, or None.
+
+    Reads backwards because the interesting line is the last one, and the file
+    can be up to the 1 MB cap. A torn final line is *expected* — an append can
+    be interrupted — so it is skipped rather than treated as corruption; a
+    claim older than a torn line is still the daemon's last word.
+    """
+    target = path or STATE_FILE
+    try:
+        with open(target, "rb") as handle:
+            handle.seek(0, os.SEEK_END)
+            size = handle.tell()
+            # 8 KB comfortably holds the last few claims without loading the cap.
+            block = min(size, 8192)
+            handle.seek(size - block)
+            tail = handle.read().decode("utf-8", errors="replace")
+    except OSError:
+        return None
+
+    for line in reversed(tail.splitlines()):
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            claim = json.loads(line)
+        except json.JSONDecodeError:
+            continue  # torn or partial line; try the one before it
+        if isinstance(claim, dict) and "state" in claim:
+            return claim
+    return None
+
+
+# Watchdog verdicts. A claim becomes a check, not a description.
+QUIET = "quiet"  # expectation satisfied; nothing to report
+SQUAWK = "squawk"  # a transition violated its deadline
+CAPTURE = "capture"  # unknown or wedged; record evidence
+
+
+def judge(
+    claim: dict | None,
+    *,
+    now: float,
+    probe_outcome: str,
+    startup_deadline: float,
+    stop_deadline: float,
+    exit_deadline: float,
+    stale_after: float,
+) -> tuple[str, str]:
+    """Decide what the daemon's announced state implies. Pure.
+
+    Keeping this a function of values rather than of live system state is what
+    makes every branch testable without driving the poll loop — the loop itself
+    was untestable, which is how a hang got into the suite once already.
+    """
+    if claim is None:
+        # No claim at all. Fail safe: capture rather than assume health.
+        return CAPTURE, "no state claim"
+
+    state = claim.get("state")
+    t = claim.get("t")
+    age = (now - t) if isinstance(t, (int, float)) else None
+
+    if state == "starting":
+        if age is not None and age > startup_deadline:
+            return SQUAWK, f"startup exceeded {startup_deadline:g}s (still starting after {age:.1f}s)"
+        return QUIET, f"starting ({age:.1f}s)" if age is not None else "starting"
+
+    if state == "ready":
+        if probe_outcome == OK:
+            if age is not None and age > stale_after:
+                # Answering, but the daemon stopped announcing. Itself a finding.
+                return SQUAWK, f"ready claim stale for {age:.1f}s (>{stale_after:g}s)"
+            return QUIET, "ready"
+        return CAPTURE, f"ready but probe says {probe_outcome}"
+
+    if state == "stopping":
+        if age is not None and age > stop_deadline:
+            return SQUAWK, f"drain exceeded {stop_deadline:g}s (still stopping after {age:.1f}s)"
+        return QUIET, "stopping"
+
+    if state == "exiting":
+        if age is not None and age > exit_deadline:
+            return SQUAWK, (
+                f"process will not die: {age:.1f}s past drain (>{exit_deadline:g}s); stop_s={claim.get('stop_s')}"
+            )
+        return QUIET, f"exiting (stop_s={claim.get('stop_s')})"
+
+    if state == "exited":
+        return QUIET, "exited"
+
+    return CAPTURE, f"unknown state {state!r}"
 
 
 def utc_stamp() -> str:
@@ -158,10 +264,9 @@ def find_main_pid(unit: str) -> int | None:
 def unit_uptime(unit: str) -> float | None:
     """Seconds since the unit last entered `active`, or None if unknown.
 
-    Uses ActiveEnterTimestampMonotonic, not the wall-clock property: monotonic
-    is unaffected by NTP steps or suspend. A unit that just restarted is the
-    one case where "refused / timed out" is expected rather than alarming —
-    stopping it genuinely refuses connections for a few seconds.
+    Retained for `--once` diagnostics. The grace mechanism it once served is
+    gone: a restart is now a stated `starting`/`stopping` claim rather than a
+    duration to guess, so nothing in the poll loop consults this.
     """
     try:
         out = subprocess.run(
@@ -177,21 +282,6 @@ def unit_uptime(unit: str) -> float | None:
     if entered_us <= 0:
         return None  # never entered active, or not a timestamp
     return max(0.0, time.clock_gettime(time.CLOCK_MONOTONIC) - entered_us / 1_000_000)
-
-
-def suppress_as_restart(uptime: float | None, grace: float) -> bool:
-    """True when a HANG outcome should be ignored because the unit just started.
-
-    Answers the real question — "did this process just start?" — rather than
-    approximating it with a longer timeout, which would delay detection of a
-    genuine freeze by exactly the same margin.
-
-    Unknown uptime (systemd unqueryable) is NOT suppressed: a missed capture is
-    worse than an extra alert, since the capture is the scarce artifact.
-    """
-    if grace <= 0 or uptime is None:
-        return False
-    return uptime < grace
 
 
 def capture_evidence(unit: str, first_miss: float, detail: str, pid_override: int | None = None) -> str:
@@ -277,7 +367,12 @@ def notify(title: str, body: str) -> None:
     print(f"ALERT: {title} — {body}", file=sys.stderr)
 
 
-def main(argv: list[str]) -> int:
+def build_parser() -> argparse.ArgumentParser:
+    """The argument parser, separate from main() so tests can inspect it.
+
+    A test that must parse arguments to prove a flag is gone should not have to
+    drive the poll loop to do it.
+    """
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--url", default=os.environ.get("DECAFCLAW_PING_URL", DEFAULT_URL))
     parser.add_argument("--unit", default="decafclaw.service")
@@ -286,12 +381,11 @@ def main(argv: list[str]) -> int:
         "--misses", type=int, default=DEFAULT_MISSES, help="consecutive misses before declaring a freeze"
     )
     parser.add_argument("--timeout", type=float, default=DEFAULT_TIMEOUT)
-    parser.add_argument(
-        "--startup-grace",
-        type=float,
-        default=DEFAULT_STARTUP_GRACE,
-        help="seconds after the target unit entered active to ignore misses (restart, not freeze)",
-    )
+    parser.add_argument("--startup-deadline", type=float, default=DEFAULT_STARTUP_DEADLINE)
+    parser.add_argument("--stop-deadline", type=float, default=DEFAULT_STOP_DEADLINE)
+    parser.add_argument("--exit-deadline", type=float, default=DEFAULT_EXIT_DEADLINE)
+    parser.add_argument("--stale-after", type=float, default=DEFAULT_STALE_AFTER)
+    parser.add_argument("--state-file", default=STATE_FILE, help="the channel decafclaw announces on")
     parser.add_argument("--once", action="store_true", help="single probe, report, exit (for testing)")
     parser.add_argument(
         "--capture-pid",
@@ -300,6 +394,11 @@ def main(argv: list[str]) -> int:
         help="force one capture against this PID and exit (proves the capture path works)",
     )
     parser.add_argument("--dry-run", action="store_true", help="never capture or alert; report what would happen")
+    return parser
+
+
+def main(argv: list[str]) -> int:
+    parser = build_parser()
     args = parser.parse_args(argv)
 
     if args.capture_pid is not None:
@@ -372,32 +471,46 @@ def main(argv: list[str]) -> int:
             time.sleep(args.interval)
             continue
 
-        # outcome == HANG: the only path that captures evidence.
-        #
-        # Unless the unit just (re)started. A restart refuses connections for
-        # seconds, which is indistinguishable from a freeze by probe outcome
-        # alone; every /update otherwise wrote a capture and fired an alert.
-        within_grace = False
-        if args.startup_grace > 0:
-            uptime = unit_uptime(args.unit)
-            if suppress_as_restart(uptime, args.startup_grace):
-                within_grace = True
-                if consecutive == 0:  # report once per restart, not per poll
-                    print(
-                        f"miss during startup grace ({uptime:.1f}s uptime < {args.startup_grace:g}s) — "
-                        f"treating as restart, not freeze",
-                        flush=True,
-                    )
-        if within_grace:
+        # outcome == HANG. What it means depends on what the daemon says it is
+        # doing: a `starting` daemon is expected to refuse connections, a
+        # `stopping` one is expected to go away. The claim decides, not a
+        # guessed duration — that is the whole point of the channel.
+        claim = read_claim(args.state_file)
+        verdict, reason = judge(
+            claim,
+            now=time.time(),
+            probe_outcome=outcome,
+            startup_deadline=args.startup_deadline,
+            stop_deadline=args.stop_deadline,
+            exit_deadline=args.exit_deadline,
+            stale_after=args.stale_after,
+        )
+
+        if verdict == QUIET:
+            if consecutive > 0:
+                print(f"miss during {reason} — expected, not a freeze", flush=True)
             consecutive = 0
             first_miss = 0.0
             time.sleep(args.interval)
             continue
 
+        if verdict == SQUAWK:
+            if consecutive == 0:  # report once per transition, not per poll
+                message = f"{reason} ({detail})"
+                if args.dry_run:
+                    print(f"DRY RUN: would squawk: {message}", flush=True)
+                else:
+                    notify("DecafClaw transition hung", message)
+            consecutive = 0
+            first_miss = 0.0
+            time.sleep(args.interval)
+            continue
+
+        # verdict == CAPTURE: the only path that writes evidence.
         if consecutive == 0:
             first_miss = time.time()
         consecutive += 1
-        last_detail = detail
+        last_detail = f"{detail} — {reason}"
         if consecutive >= args.misses:
             if args.dry_run:
                 print(f"DRY RUN: would capture evidence ({last_detail})", flush=True)
