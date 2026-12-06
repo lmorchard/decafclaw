@@ -221,7 +221,7 @@ def capture_evidence(unit: str, first_miss: float, detail: str, pid_override: in
                 check=False,
             )
             chunks += ["", "--- py-spy dump ---", dump.stdout or dump.stderr]
-        except subprocess.SubprocessError as exc:
+        except (subprocess.SubprocessError, OSError) as exc:
             chunks += ["", f"--- py-spy failed: {exc} ---"]
     elif pid:
         chunks += [
@@ -242,7 +242,9 @@ def capture_evidence(unit: str, first_miss: float, detail: str, pid_override: in
         )
         chunks += ["", f"--- journal since {since} (last 400 lines) ---"]
         chunks += (journal.stdout or journal.stderr).splitlines()[-400:]
-    except subprocess.SubprocessError as exc:
+    except (subprocess.SubprocessError, OSError) as exc:
+        # OSError too: journalctl absent means FileNotFoundError, and a capture
+        # that raises while recording a failure loses everything it gathered.
         chunks += ["", f"--- journal capture failed: {exc} ---"]
 
     try:
