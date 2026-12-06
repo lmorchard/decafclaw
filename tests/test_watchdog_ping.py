@@ -9,8 +9,12 @@ evidence before alerting.
 from __future__ import annotations
 
 import importlib.util
+import json
+import os
+import shutil
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -223,3 +227,124 @@ def test_restart_grace_suppresses_capture_and_real_freeze_still_captures():
     assert wd.suppress_as_restart(None, grace=20.0) is False
     # Grace disabled by configuration.
     assert wd.suppress_as_restart(1.0, grace=0.0) is False
+
+
+@pytest.fixture
+def blocked_python():
+    """A live Python process genuinely BLOCKED in a syscall — a real wedge.
+
+    Not an idle sleeper. An idle process dumps as `(idle)` with a bare
+    `<module>` frame, which is what a healthy daemon looks like too; a fixture
+    like that passes a "there are frames" assertion while proving nothing.
+    This blocks in subprocess.run, the same shape as #2216.
+    """
+    proc = subprocess.Popen(
+        [sys.executable, "-c", "import subprocess; subprocess.run(['sleep', '300'])"],
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    try:
+        time.sleep(0.8)  # let it reach the blocking call
+        yield proc.pid
+    finally:
+        proc.kill()
+        proc.wait(timeout=10)
+
+
+@pytest.fixture
+def fake_pyspy(tmp_path, monkeypatch):
+    """Put a fake `py-spy` on PATH that emits a known blocking stack.
+
+    The capture logic must be verifiable anywhere, including CI where py-spy is
+    not installed — otherwise these tests only prove "py-spy is present on this
+    particular host", which is not what they are for. The fixture pins what the
+    code does with a py-spy: which PID it is handed, and how the output is
+    embedded. Real py-spy integration is proven separately by
+    test_capture_evidence_names_the_blocking_frame.
+    """
+    binder = tmp_path / "bin"
+    binder.mkdir()
+    see_pid = tmp_path / "pid-seen.txt"
+    script = binder / "py-spy"
+    script.write_text(
+        "#!/bin/sh\n"
+        f'echo "$3" > {see_pid}\n'  # argv: dump --pid <pid>
+        'echo "Process $3: /usr/bin/python"\n'
+        'echo "Thread $3 (idle): \\"MainThread\\""\n'
+        'echo "    Popen._try_wait (subprocess.py:2024)"\n'
+        'echo "    Popen.wait (subprocess.py:1280)"\n'
+        'echo "    run (subprocess.py:556)"\n'
+    )
+    script.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{binder}:{os.environ.get('PATH', '')}")
+    return see_pid
+
+
+@pytest.mark.skipif(
+    shutil.which("py-spy") is None,
+    reason="py-spy not installed on this host; integration proof needs it",
+)
+def test_capture_evidence_names_the_blocking_frame(blocked_python, tmp_path, monkeypatch):
+    """Integration proof: a real py-spy dump of a real blocked process.
+
+    This is the end-to-end evidence that the artifact is useful — it yields the
+    frame *doing* the blocking, not merely some frames. Skipped where py-spy is
+    absent (CI); the logic is covered without it by the fake_pyspy tests below.
+    """
+    wd = _load_watchdog()
+    monkeypatch.setattr(wd, "EVIDENCE_DIR", str(tmp_path))
+
+    path = wd.capture_evidence("test.service", wd.time.time(), "forced", pid_override=blocked_python)
+    assert path, "capture produced no file"
+    body = Path(path).read_text(encoding="utf-8")
+
+    assert "NOT INSTALLED" not in body, "py-spy was not found — the PATH bug is back"
+    assert "Thread " in body, "no thread header in the capture"
+    assert "Popen" in body or "wait" in body, f"capture does not name the blocking frame:\n{body}"
+    assert "MainPID: " in body
+
+
+def test_capture_embeds_pyspy_output_and_passes_the_pid(tmp_path, monkeypatch, fake_pyspy):
+    """Host-independent: exercises the real code path with a stubbed py-spy.
+
+    Asserts the two things the capture must get right — it hands py-spy the PID
+    it was given, and it embeds the dump verbatim in the evidence file.
+    """
+    wd = _load_watchdog()
+    monkeypatch.setattr(wd, "EVIDENCE_DIR", str(tmp_path))
+
+    pid = 4242
+    path = wd.capture_evidence("test.service", wd.time.time(), "forced", pid_override=pid)
+    body = Path(path).read_text(encoding="utf-8")
+
+    assert fake_pyspy.read_text().strip() == str(pid), "wrong PID handed to py-spy"
+    assert "NOT INSTALLED" not in body
+    assert "Popen._try_wait" in body, "py-spy output was not embedded"
+    assert f"MainPID: {pid}" in body
+
+
+def test_capture_reports_missing_pyspy_explicitly(tmp_path, monkeypatch):
+    """Absent py-spy must say so in the artifact, not silently omit the stack —
+    that exact silence is what made ten live captures worthless."""
+    wd = _load_watchdog()
+    monkeypatch.setattr(wd, "EVIDENCE_DIR", str(tmp_path))
+    monkeypatch.setenv("PATH", str(tmp_path / "empty-bin"))
+
+    path = wd.capture_evidence("test.service", wd.time.time(), "forced", pid_override=1)
+    body = Path(path).read_text(encoding="utf-8")
+    assert "NOT INSTALLED" in body
+
+
+def test_forced_capture_cli_reports_stack_presence(tmp_path, monkeypatch, fake_pyspy):
+    """--capture-pid is the on-demand prover; its exit code must be meaningful."""
+    result = subprocess.run(
+        [sys.executable, str(WATCHDOG), "--capture-pid", "4242"],
+        capture_output=True,
+        text=True,
+        timeout=90,
+        cwd=str(REPO_ROOT),
+        env={**os.environ, "PATH": os.environ["PATH"]},
+    )
+    payload = json.loads(result.stdout.strip().splitlines()[-1])
+    assert payload["contains_stack"] is True, f"CLI capture lacked a stack: {payload}"
+    assert result.returncode == 0

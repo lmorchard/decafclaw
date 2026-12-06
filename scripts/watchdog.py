@@ -186,8 +186,14 @@ def suppress_as_restart(uptime: float | None, grace: float) -> bool:
     return uptime < grace
 
 
-def capture_evidence(unit: str, first_miss: float, detail: str) -> str:
-    """Record what we can while the daemon is still wedged. Never raises."""
+def capture_evidence(unit: str, first_miss: float, detail: str, pid_override: int | None = None) -> str:
+    """Record what we can while the target is still wedged. Never raises.
+
+    `pid_override` exists so the capture path can be exercised against a known
+    hung process on demand (see --capture-pid). Every live capture before this
+    was written was a restart artifact that contained no stack: the artifact had
+    never once been proven good, because nothing could force the path to run.
+    """
     os.makedirs(EVIDENCE_DIR, exist_ok=True)
     path = os.path.join(EVIDENCE_DIR, f"freeze-{utc_stamp()}.txt")
     chunks: list[str] = [
@@ -198,7 +204,7 @@ def capture_evidence(unit: str, first_miss: float, detail: str) -> str:
         "",
     ]
 
-    pid = find_main_pid(unit)
+    pid = pid_override if pid_override is not None else find_main_pid(unit)
     chunks.append(f"MainPID: {pid}")
 
     # py-spy dumps a running Python's stack WITHOUT stopping it. This is the
@@ -215,7 +221,7 @@ def capture_evidence(unit: str, first_miss: float, detail: str) -> str:
                 check=False,
             )
             chunks += ["", "--- py-spy dump ---", dump.stdout or dump.stderr]
-        except subprocess.SubprocessError as exc:
+        except (subprocess.SubprocessError, OSError) as exc:
             chunks += ["", f"--- py-spy failed: {exc} ---"]
     elif pid:
         chunks += [
@@ -236,7 +242,9 @@ def capture_evidence(unit: str, first_miss: float, detail: str) -> str:
         )
         chunks += ["", f"--- journal since {since} (last 400 lines) ---"]
         chunks += (journal.stdout or journal.stderr).splitlines()[-400:]
-    except subprocess.SubprocessError as exc:
+    except (subprocess.SubprocessError, OSError) as exc:
+        # OSError too: journalctl absent means FileNotFoundError, and a capture
+        # that raises while recording a failure loses everything it gathered.
         chunks += ["", f"--- journal capture failed: {exc} ---"]
 
     try:
@@ -277,8 +285,35 @@ def main(argv: list[str]) -> int:
         help="seconds after the target unit entered active to ignore misses (restart, not freeze)",
     )
     parser.add_argument("--once", action="store_true", help="single probe, report, exit (for testing)")
+    parser.add_argument(
+        "--capture-pid",
+        type=int,
+        default=None,
+        help="force one capture against this PID and exit (proves the capture path works)",
+    )
     parser.add_argument("--dry-run", action="store_true", help="never capture or alert; report what would happen")
     args = parser.parse_args(argv)
+
+    if args.capture_pid is not None:
+        # Force the evidence path on demand. Without this the path only runs
+        # during a real freeze, which is why the artifact went unproven through
+        # four separate bugs (missing PATH, wrong PID, and others).
+        path = capture_evidence(
+            args.unit,
+            time.time(),
+            f"FORCED CAPTURE via --capture-pid {args.capture_pid}",
+            pid_override=args.capture_pid,
+        )
+        has_stack = False
+        if path:
+            try:
+                with open(path, encoding="utf-8") as handle:
+                    body = handle.read()
+                has_stack = "Thread " in body or 'File "' in body
+            except OSError:
+                pass
+        print(json.dumps({"evidence": path, "contains_stack": has_stack}))
+        return 0 if (path and has_stack) else 1
 
     if args.once:
         outcome, detail, elapsed = probe(args.url, args.timeout)
