@@ -2422,3 +2422,362 @@ async def test_status_archive_fallback_survives_unreadable_archive(ctx, monkeypa
 
     status = await tool_shell_background_status(ctx, "unknown00000")
     assert "not found" in status.text
+
+
+# ---------------------------------------------------------------------------
+# #2199: follow_files — follow worker log files from shell_background_start
+# ---------------------------------------------------------------------------
+
+
+def test_split_follow_pattern_variants():
+    """The pattern splitter separates the literal directory from the glob (#2199)."""
+    assert tools._split_follow_pattern("tmp/run/session-*.log") == ("tmp/run", "session-*.log")
+    # A literal path is its own glob; the directory is the workspace root.
+    assert tools._split_follow_pattern("worker.log") == (".", "worker.log")
+    assert tools._split_follow_pattern("*.log") == (".", "*.log")
+    # Glob characters in a directory component stay part of the glob.
+    assert tools._split_follow_pattern("tmp/*/worker.log") == ("tmp", "*/worker.log")
+    with pytest.raises(ValueError, match="empty"):
+        tools._split_follow_pattern("   ")
+
+
+def test_resolve_follow_base_enforces_containment(tmp_path):
+    """Follow directories follow the cwd containment rule; escapes fail loudly (#2199)."""
+    workspace = (tmp_path / "ws").resolve()
+    workspace.mkdir()
+    # A missing directory is fine — worker logs are created after launch.
+    assert tools._resolve_follow_base(workspace, "tmp/run") == workspace / "tmp" / "run"
+    with pytest.raises(ValueError, match="outside the workspace"):
+        tools._resolve_follow_base(workspace, "../secrets")
+    with pytest.raises(ValueError, match="outside the workspace"):
+        tools._resolve_follow_base(workspace, "/etc")
+
+
+def test_start_schema_advertises_follow_files():
+    """The model can only follow files if the schema exposes follow_files (#2199)."""
+    defs = {d["function"]["name"]: d for d in tools.TOOL_DEFINITIONS}
+    params = defs["shell_background_start"]["function"]["parameters"]["properties"]
+    assert params["follow_files"]["type"] == "array"
+    assert params["follow_files"]["items"]["type"] == "string"
+
+
+@pytest.mark.asyncio
+async def test_follow_files_reject_escape_at_start(ctx, monkeypatch):
+    """Paths outside the workspace are rejected at start, before a process (#2199)."""
+    ctx.config.workspace_path.mkdir(parents=True, exist_ok=True)
+    monkeypatch.setattr("decafclaw.tools.shell_tools.check_shell_approval", _yes_approval)
+
+    from decafclaw.skills.background.tools import _get_job_manager, tool_shell_background_start
+
+    mgr = _get_job_manager(ctx)
+    before = len(mgr.list_jobs())
+
+    for entry in ("../escape.log", "/etc/passwd", "../logs/*.log", "../../etc/passwd"):
+        result = await tool_shell_background_start(ctx, command="true", follow_files=[entry])
+        assert result.data["status"] == "error", entry
+        assert "outside the workspace" in result.text, entry
+        assert "job_id" not in result.data, entry
+
+    # Empty entries are a caller mistake, not a silent no-op.
+    result = await tool_shell_background_start(ctx, command="true", follow_files=["   "])
+    assert result.data["status"] == "error"
+    assert "non-empty" in result.text
+
+    assert len(mgr.list_jobs()) == before
+
+
+@pytest.mark.asyncio
+async def test_follow_files_reject_symlink_escape(ctx, monkeypatch):
+    """A symlinked directory pointing outside the workspace is not followed (#2199)."""
+    workspace = ctx.config.workspace_path
+    workspace.mkdir(parents=True, exist_ok=True)
+    outside = workspace.parent / "outside-dir"
+    outside.mkdir(parents=True, exist_ok=True)
+    (outside / "worker.log").write_text("secret line\n")
+    monkeypatch.setattr("decafclaw.tools.shell_tools.check_shell_approval", _yes_approval)
+
+    from decafclaw.skills.background.tools import (
+        _get_job_manager,
+        tool_shell_background_start,
+        tool_shell_background_status,
+    )
+
+    # Escape already in place at start: rejected before any process starts.
+    (workspace / "link").symlink_to(outside)
+    result = await tool_shell_background_start(ctx, command="true", follow_files=["link/worker.log"])
+    assert result.data["status"] == "error"
+    assert "outside the workspace" in result.text
+
+    # Symlink appearing after start: the re-resolution at status time fails
+    # closed (logged, skipped) instead of following the escape.
+    (workspace / "link").unlink()
+    result = await tool_shell_background_start(ctx, command="sleep 30", follow_files=["link/worker.log"])
+    job_id = result.data["job_id"]
+    (workspace / "link").symlink_to(outside)
+    status = await tool_shell_background_status(ctx, job_id, cursor="auto")
+    assert status.data["follow"] == []
+    assert "secret line" not in status.text
+
+    await _get_job_manager(ctx).cleanup_all()
+
+
+@pytest.mark.asyncio
+async def test_follow_files_glob_matches_file_created_after_start(ctx, monkeypatch):
+    """A glob that matched nothing at start still follows a late-created file (#2199)."""
+    workspace = ctx.config.workspace_path
+    workspace.mkdir(parents=True, exist_ok=True)
+    monkeypatch.setattr("decafclaw.tools.shell_tools.check_shell_approval", _yes_approval)
+
+    from decafclaw.skills.background.tools import (
+        _get_job_manager,
+        tool_shell_background_start,
+        tool_shell_background_status,
+    )
+
+    result = await tool_shell_background_start(ctx, command="sleep 30", follow_files=["logs/worker-*.log"])
+    job_id = result.data["job_id"]
+    assert result.data["follow_files"] == ["logs/worker-*.log"]
+
+    # The worker creates its log after the parent launched.
+    logs = workspace / "logs"
+    logs.mkdir()
+    (logs / "worker-1.log").write_text("step one\nstep two\n")
+
+    status = await tool_shell_background_status(ctx, job_id, cursor="auto")
+    assert "step one" in status.text
+    assert "step two" in status.text
+    assert status.data["follow"][0]["path"] == "logs/worker-1.log"
+    assert status.data["follow"][0]["marker"] == "new"
+    assert status.data["follow"][0]["cursor"] == 2
+
+    await _get_job_manager(ctx).cleanup_all()
+
+
+@pytest.mark.asyncio
+async def test_follow_files_cursor_deltas_are_non_overlapping(ctx, monkeypatch):
+    """Repeat cursor polls return only each file's new lines (#2199)."""
+    workspace = ctx.config.workspace_path
+    workspace.mkdir(parents=True, exist_ok=True)
+    monkeypatch.setattr("decafclaw.tools.shell_tools.check_shell_approval", _yes_approval)
+    log_file = workspace / "session.log"
+    log_file.write_text("line-1\nline-2\nline-3\n")
+
+    from decafclaw.skills.background.tools import (
+        _get_job_manager,
+        tool_shell_background_start,
+        tool_shell_background_status,
+    )
+
+    result = await tool_shell_background_start(ctx, command="sleep 30", follow_files=["session.log"])
+    job_id = result.data["job_id"]
+
+    status = await tool_shell_background_status(ctx, job_id, cursor="auto")
+    assert "line-1" in status.text
+    assert "line-3" in status.text
+    assert status.data["follow"][0]["cursor"] == 3
+
+    # A repeat poll with no new content returns nothing new.
+    status = await tool_shell_background_status(ctx, job_id, cursor="auto")
+    assert status.data["follow"][0]["content"] == ""
+    assert "line-1" not in status.text
+
+    # Growth between polls arrives as a delta only.
+    with log_file.open("a") as fh:
+        fh.write("line-4\n")
+    status = await tool_shell_background_status(ctx, job_id, cursor="auto")
+    assert "line-4" in status.text
+    assert "line-1" not in status.text
+    assert status.data["follow"][0]["cursor"] == 4
+
+    await _get_job_manager(ctx).cleanup_all()
+
+
+@pytest.mark.asyncio
+async def test_follow_files_silent_job_still_yields_trail(ctx, monkeypatch):
+    """A job with no stdout of its own still yields a readable trail (#2199)."""
+    workspace = ctx.config.workspace_path
+    workspace.mkdir(parents=True, exist_ok=True)
+    monkeypatch.setattr("decafclaw.tools.shell_tools.check_shell_approval", _yes_approval)
+
+    from decafclaw.skills.background.tools import (
+        _get_job_manager,
+        tool_shell_background_start,
+        tool_shell_background_status,
+    )
+
+    # The orchestrator prints nothing of its own; the file carries the trail.
+    result = await tool_shell_background_start(ctx, command="sleep 30", follow_files=["quiet.log"])
+    job_id = result.data["job_id"]
+
+    (workspace / "quiet.log").write_text("progress a\nprogress b\n")
+    status = await tool_shell_background_status(ctx, job_id, cursor="auto")
+    assert status.data["stdout"] == ""
+    assert "progress a" in status.text
+    assert "progress b" in status.text
+
+    await _get_job_manager(ctx).cleanup_all()
+
+
+@pytest.mark.asyncio
+async def test_follow_files_gap_when_growth_exceeds_cap(ctx, monkeypatch):
+    """A file that grows past the per-read cap reports a gap (#2199)."""
+    workspace = ctx.config.workspace_path
+    workspace.mkdir(parents=True, exist_ok=True)
+    monkeypatch.setattr("decafclaw.tools.shell_tools.check_shell_approval", _yes_approval)
+    log_file = workspace / "busy.log"
+    log_file.write_text("\n".join(f"line-{i}" for i in range(600)) + "\n")
+
+    from decafclaw.skills.background.tools import (
+        _get_job_manager,
+        tool_shell_background_start,
+        tool_shell_background_status,
+    )
+
+    result = await tool_shell_background_start(ctx, command="sleep 30", follow_files=["busy.log"])
+    status = await tool_shell_background_status(ctx, result.data["job_id"], cursor="auto")
+
+    entry = status.data["follow"][0]
+    assert entry["gap_lines"] == 600 - tools._FOLLOW_MAX_LINES
+    assert entry["lines_shown"] == tools._FOLLOW_MAX_LINES
+    assert entry["cursor"] == 600
+    assert "line-599" in status.text
+    assert "gap" in status.text
+
+    await _get_job_manager(ctx).cleanup_all()
+
+
+@pytest.mark.asyncio
+async def test_follow_files_truncation_resets_cursor(ctx, monkeypatch):
+    """A file that shrinks is reported (rotated) and restarts from 0 (#2199)."""
+    workspace = ctx.config.workspace_path
+    workspace.mkdir(parents=True, exist_ok=True)
+    monkeypatch.setattr("decafclaw.tools.shell_tools.check_shell_approval", _yes_approval)
+    log_file = workspace / "rotate.log"
+    log_file.write_text("a\nb\nc\nd\ne\n")
+
+    from decafclaw.skills.background.tools import (
+        _get_job_manager,
+        tool_shell_background_start,
+        tool_shell_background_status,
+    )
+
+    result = await tool_shell_background_start(ctx, command="sleep 30", follow_files=["rotate.log"])
+    job_id = result.data["job_id"]
+
+    status = await tool_shell_background_status(ctx, job_id, cursor="auto")
+    assert status.data["follow"][0]["cursor"] == 5
+
+    # Truncation/rotation: the file shrinks under the cursor.
+    log_file.write_text("x\ny\n")
+    status = await tool_shell_background_status(ctx, job_id, cursor="auto")
+    entry = status.data["follow"][0]
+    assert entry["marker"] == "rotated"
+    assert entry["cursor"] == 0
+    assert entry["content"] == ""
+    assert "rotated" in status.text
+
+    # The next read restarts from 0: the whole new file arrives…
+    with log_file.open("a") as fh:
+        fh.write("z\n")
+    status = await tool_shell_background_status(ctx, job_id, cursor="auto")
+    assert status.data["follow"][0]["content"] == "x\ny\nz"
+
+    # …and later reads stay non-overlapping.
+    with log_file.open("a") as fh:
+        fh.write("w\n")
+    status = await tool_shell_background_status(ctx, job_id, cursor="auto")
+    assert status.data["follow"][0]["content"] == "w"
+
+    await _get_job_manager(ctx).cleanup_all()
+
+
+@pytest.mark.asyncio
+async def test_follow_files_cap_enforced(ctx, monkeypatch):
+    """At most _MAX_FOLLOW_FILES files are followed, in sorted order (#2199)."""
+    workspace = ctx.config.workspace_path
+    workspace.mkdir(parents=True, exist_ok=True)
+    monkeypatch.setattr("decafclaw.tools.shell_tools.check_shell_approval", _yes_approval)
+    many = workspace / "many"
+    many.mkdir()
+    for i in range(8):
+        (many / f"w{i}.log").write_text(f"content-{i}\n")
+
+    from decafclaw.skills.background.tools import (
+        _get_job_manager,
+        tool_shell_background_start,
+        tool_shell_background_status,
+    )
+
+    result = await tool_shell_background_start(ctx, command="sleep 30", follow_files=["many/*.log"])
+    status = await tool_shell_background_status(ctx, result.data["job_id"], cursor="auto")
+
+    follows = status.data["follow"]
+    assert len(follows) == tools._MAX_FOLLOW_FILES
+    assert sorted(f["path"] for f in follows) == [f"many/w{i}.log" for i in range(5)]
+    assert "content-0" in status.text
+    assert "content-7" not in status.text
+
+    await _get_job_manager(ctx).cleanup_all()
+
+
+@pytest.mark.asyncio
+async def test_follow_files_default_read_peeks_tail_without_consuming(ctx, monkeypatch):
+    """A default read peeks the file tail and leaves the cursor untouched (#2199)."""
+    workspace = ctx.config.workspace_path
+    workspace.mkdir(parents=True, exist_ok=True)
+    monkeypatch.setattr("decafclaw.tools.shell_tools.check_shell_approval", _yes_approval)
+    log_file = workspace / "peek.log"
+    log_file.write_text("\n".join(f"row-{i}" for i in range(25)) + "\n")
+
+    from decafclaw.skills.background.tools import (
+        _get_job_manager,
+        tool_shell_background_start,
+        tool_shell_background_status,
+    )
+
+    result = await tool_shell_background_start(ctx, command="sleep 30", follow_files=["peek.log"])
+    job_id = result.data["job_id"]
+
+    status = await tool_shell_background_status(ctx, job_id)
+    entry = status.data["follow"][0]
+    assert entry["cursor"] == 0  # the peek consumed nothing
+    assert entry["content"].count("\n") == tools._DEFAULT_RUNNING_TAIL_LINES - 1
+    assert "row-24" in status.text
+    assert "row-0\n" not in status.text
+
+    # The later cursor read still delivers everything, marked new.
+    status = await tool_shell_background_status(ctx, job_id, cursor="auto")
+    entry = status.data["follow"][0]
+    assert entry["marker"] == "new"
+    assert entry["content"].count("\n") == 24
+    assert entry["cursor"] == 25
+
+    await _get_job_manager(ctx).cleanup_all()
+
+
+@pytest.mark.asyncio
+async def test_from_start_rereads_followed_file(ctx, monkeypatch):
+    """from_start re-reads a followed file and leaves its cursor untouched (#2199)."""
+    workspace = ctx.config.workspace_path
+    workspace.mkdir(parents=True, exist_ok=True)
+    monkeypatch.setattr("decafclaw.tools.shell_tools.check_shell_approval", _yes_approval)
+    log_file = workspace / "again.log"
+    log_file.write_text("line-1\nline-2\nline-3\n")
+
+    from decafclaw.skills.background.tools import (
+        _get_job_manager,
+        tool_shell_background_start,
+        tool_shell_background_status,
+    )
+
+    result = await tool_shell_background_start(ctx, command="sleep 30", follow_files=["again.log"])
+    job_id = result.data["job_id"]
+
+    status = await tool_shell_background_status(ctx, job_id, cursor="auto")
+    assert status.data["follow"][0]["cursor"] == 3
+
+    status = await tool_shell_background_status(ctx, job_id, from_start=True)
+    assert status.data["follow"][0]["content"] == "line-1\nline-2\nline-3"
+    assert status.data["follow"][0]["cursor"] == 3
+
+    await _get_job_manager(ctx).cleanup_all()

@@ -209,6 +209,51 @@ The in-memory deques (`_OUTPUT_BUFFER_SIZE = 500`) remain the authoritative
 source for richer data via a live `shell_background_status` call during the
 job's lifetime.
 
+## `follow_files` parameter ([#2199](https://github.com/lmorchard/decafclaw/issues/2199))
+
+Orchestrator jobs (`run_queue.py`, test drivers, build wrappers) often delegate
+to inner workers that write their own detailed logs (`tmp/run/session-*.log`),
+while the orchestrator's own stdout is just a status line per phase. Passing
+those paths to `shell_background_start` makes status follow them:
+
+```python
+await tool_shell_background_start(
+    ctx,
+    command="python run_queue.py",
+    follow_files=["tmp/run/session-*.log"],  # workspace-relative, glob allowed
+)
+```
+
+Design bounds:
+
+- **Start-time validation.** Every path resolves inside the workspace using the
+  same rule `_resolve_shell_cwd` enforces for `cwd` (relative → workspace-
+  relative; absolute must stay inside; symlinked escapes are rejected). An
+  escape fails before approval and before any process starts — validation is
+  never pushed into the polling path.
+- **Globs may match zero files at start.** A worker log usually does not exist
+  when the parent launches, so a spec that matched nothing is re-resolved on
+  every status read (bounded staleness: a late-created file appears on the next
+  poll). At most `_MAX_FOLLOW_FILES` (5) files are followed, keeping reads
+  bounded.
+- **Separate cursors per file.** `BackgroundJob.follow_files` maps each
+  resolved path to a `FollowedFileState` (pattern, path, line cursor,
+  delivered flag). `status(cursor="auto")` returns only that file's new lines —
+  the same server-owned-cursor contract stdout has. Growth past
+  `_FOLLOW_MAX_LINES` (500) per read reports a gap instead of silently
+  dropping lines; a shrink (truncation/rotation) reports `(rotated)` and
+  restarts the cursor at 0 rather than reporting a permanent gap. A default
+  read peeks the recent tail (20 lines while running) without consuming.
+- **The follow set survives a silent job.** An orchestrator that prints one
+  line and then runs for 20 minutes still yields a readable progress trail
+  through its workers' logs.
+- **Read-only lifecycle.** Files are stat + tail-on-read: opened fresh per
+  poll, never written or deleted, no handle held open between reads, so a
+  completed job leaves nothing dangling.
+
+This is not a replacement for `progress_parser` — followed-file content is raw
+and does not feed the parser. The two compose.
+
 ## Status reads after a job is reaped ([#2114](https://github.com/lmorchard/decafclaw/issues/2114))
 
 `shell_background_status` has to keep working after a job leaves memory, or a

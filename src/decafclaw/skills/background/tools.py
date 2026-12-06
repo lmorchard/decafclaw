@@ -12,6 +12,8 @@ from collections import deque
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from enum import StrEnum
+from glob import glob
+from pathlib import Path
 from typing import TYPE_CHECKING, Any, Awaitable, Callable
 from uuid import uuid4
 
@@ -47,6 +49,12 @@ _FINISHED_JOB_RETENTION_SEC = 3600  # 1 hour
 # Hard cap on retained finished jobs, so a flood of short jobs cannot grow the
 # manager without bound. The oldest finished jobs are collected first.
 _MAX_FINISHED_JOBS = 100
+# follow_files (#2199): cap on the number of followed files, so one poll never
+# reads an unbounded set; and the per-read delivery cap for a single followed
+# file, mirroring the stdout buffer so growth past it reports a gap instead of
+# being silently dropped.
+_MAX_FOLLOW_FILES = 5
+_FOLLOW_MAX_LINES = 500
 
 
 def _format_lifetime(seconds: float) -> str:
@@ -74,6 +82,24 @@ class JobStatus(StrEnum):
 
 
 @dataclass
+class FollowedFileState:
+    """Per-file follow state for a job's ``follow_files`` set (#2199).
+
+    One entry per resolved file, keyed by absolute path on the job's
+    ``follow_files`` dict. ``cursor`` counts the file's lines consumed by
+    ``status(cursor="auto")`` reads, so repeat polls return only what is new
+    for that file — the same server-owned-cursor contract stdout has.
+    ``delivered`` marks that the file's first content has reached a cursor
+    read, which is what the ``(new)`` marker in status text reports.
+    """
+
+    pattern: str  # the follow_files spec that matched this file
+    path: str  # resolved absolute path, inside the workspace
+    cursor: int = 0
+    delivered: bool = False
+
+
+@dataclass
 class BackgroundJob:
     """A background process tracked by the job manager."""
 
@@ -97,6 +123,13 @@ class BackgroundJob:
     # never carries position state; it lives with the per-conversation job.
     cursor_stdout: int = 0
     cursor_stderr: int = 0
+    # follow_files (#2199): worker log files this job follows. The patterns are
+    # validated at start time (workspace containment, same rule as cwd); the
+    # resolved files are tracked here with per-file cursors so status
+    # cursor reads report each file's new lines without overlap. Files are
+    # only read — never written, deleted, or held open between reads.
+    follow_patterns: list[str] = field(default_factory=list)
+    follow_files: dict[str, FollowedFileState] = field(default_factory=dict)
     # Set exactly once when the job leaves RUNNING, so a blocking status read
     # wakes on completion instead of polling.
     done_event: asyncio.Event = field(default_factory=asyncio.Event)
@@ -687,6 +720,166 @@ def _window_notes(
     return notes
 
 
+# -- follow_files: worker log following (#2199) --------------------------------
+
+_GLOB_MAGIC = re.compile(r"[*?\[\]]")
+
+
+def _split_follow_pattern(pattern: str) -> tuple[str, str]:
+    """Split a ``follow_files`` entry into ``(directory, file-glob)`` parts.
+
+    ``'tmp/run/session-*.log'`` → ``('tmp/run', 'session-*.log')``. The first
+    path component containing glob characters starts the glob; everything
+    before it is the literal directory. A pattern with no glob characters is
+    its own literal path (which need not exist yet — worker logs are usually
+    created after the job launches). Raises ``ValueError`` on an empty entry.
+    """
+    pattern = pattern.strip()
+    parts = [p for p in Path(pattern).parts if p not in ("", ".")]
+    if not parts:
+        raise ValueError(f"follow_files entry is empty: {pattern!r}")
+    dir_parts: list[str] = []
+    glob_parts: list[str] = []
+    in_glob = False
+    for part in parts:
+        if not in_glob and _GLOB_MAGIC.search(part):
+            in_glob = True
+        (glob_parts if in_glob else dir_parts).append(part)
+    if not in_glob:
+        return str(Path(pattern).parent), Path(pattern).name
+    directory = os.path.join(*dir_parts) if dir_parts else "."
+    return directory, os.path.join(*glob_parts)
+
+
+def _resolve_follow_base(workspace: Path, directory: str) -> Path:
+    """Resolve a follow pattern's directory under the workspace containment rule.
+
+    Same rule ``_resolve_shell_cwd`` enforces for ``cwd``: relative paths are
+    workspace-relative, absolute paths must stay inside the workspace. The
+    directory need not exist (a worker log is created after launch); escapes —
+    including symlinked directories pointing outside — are rejected. Raises
+    ``ValueError`` with a user-facing message on an escape.
+    """
+    candidate = Path(directory)
+    target = (candidate if candidate.is_absolute() else workspace / candidate).resolve()
+    if not target.is_relative_to(workspace):
+        raise ValueError(f"follow_files path is outside the workspace: {directory}")
+    return target
+
+
+def _follow_matches(workspace: Path, pattern: str) -> list[str]:
+    """Resolve one ``follow_files`` pattern to workspace-contained absolute paths.
+
+    Raises ``ValueError`` when the pattern's literal prefix escapes the
+    workspace (the start-time containment check). A pattern that matches
+    nothing is not an error — it is re-resolved on each status read so a
+    late-created file is still followed. Matches through symlinks that leave
+    the workspace are filtered out rather than followed.
+    """
+    directory, file_glob = _split_follow_pattern(pattern)
+    base = _resolve_follow_base(workspace, directory)
+    matches = []
+    for candidate in sorted(glob(str(base / file_glob))):
+        resolved = Path(candidate).resolve()
+        if resolved.is_relative_to(workspace):
+            matches.append(str(resolved))
+    return matches
+
+
+def _refresh_follow_set(job: BackgroundJob, workspace: Path) -> None:
+    """Track files for ``follow_patterns`` that have matched nothing yet (#2199).
+
+    Called at start (initial resolution) and on every status read: a glob that
+    matched nothing at start is re-resolved each time, so a worker log created
+    after launch is still followed. The follow set is capped at
+    ``_MAX_FOLLOW_FILES`` to keep reads bounded. Fail-open on a pattern that
+    stops resolving: it is logged and skipped, never fatal to the poll.
+    """
+    have = {state.pattern for state in job.follow_files.values()}
+    for pattern in job.follow_patterns:
+        if pattern in have:
+            continue
+        try:
+            matches = _follow_matches(workspace, pattern)
+        except ValueError as exc:
+            log.warning("follow pattern %r no longer resolves: %s", pattern, exc)
+            continue
+        for path in matches:
+            if len(job.follow_files) >= _MAX_FOLLOW_FILES:
+                log.info("follow cap (%d) reached; ignoring further matches for %r", _MAX_FOLLOW_FILES, pattern)
+                break
+            resolved = str(Path(path).resolve())
+            if resolved in job.follow_files:
+                continue
+            job.follow_files[resolved] = FollowedFileState(pattern=pattern, path=resolved)
+
+
+def _display_path(workspace: Path, path: str) -> str:
+    """Workspace-relative form of a followed file's path, for display."""
+    try:
+        return str(Path(path).relative_to(workspace))
+    except ValueError:
+        return path
+
+
+def _poll_followed_file(
+    state: FollowedFileState,
+    *,
+    cursor_mode: bool,
+    from_start: bool,
+    running: bool,
+) -> tuple[list[str], str | None, int, int | None]:
+    """Read one followed file for a status poll (#2199).
+
+    Files are stat + tail-on-read: opened fresh on every poll, no handle held
+    open between reads, so a completed job leaves nothing dangling. Returns
+    ``(lines, marker, gap_lines, total_lines)``:
+
+    - ``cursor_mode``: return only the lines since this file's cursor and
+      advance it. Growth past ``_FOLLOW_MAX_LINES`` reports a gap instead of
+      being silently dropped. A shrink (truncation/rotation) reports
+      ``marker="rotated"`` and restarts the cursor at 0 — the new content
+      arrives on the next read, never as a permanent gap.
+    - ``from_start``: the whole current content, cursor untouched.
+    - otherwise (peek): a running job shows the recent tail, a finished job
+      everything (capped). The cursor is untouched — peeks do not consume.
+
+    ``total_lines`` is None when the file could not be read (unreadable or
+    deleted between polls); that poll simply shows nothing for the file.
+    """
+    try:
+        with open(state.path, "r", encoding="utf-8", errors="replace") as fh:
+            lines = fh.read().splitlines()
+    except OSError as exc:
+        log.debug("follow file %s unreadable: %s", state.path, exc)
+        return [], None, 0, None
+
+    total = len(lines)
+    if cursor_mode:
+        if total < state.cursor:
+            # Truncated or rotated: restart from 0 instead of reporting a
+            # permanent gap; the new file's content is delivered next read.
+            state.cursor = 0
+            return [], "rotated", 0, total
+        if total <= state.cursor:
+            return [], None, 0, total
+        delta = lines[state.cursor :]
+        state.cursor = total
+        gap = max(0, len(delta) - _FOLLOW_MAX_LINES)
+        if gap:
+            delta = delta[-_FOLLOW_MAX_LINES:]
+        marker = None
+        if not state.delivered:
+            state.delivered = True
+            marker = "new"
+        return delta, marker, gap, total
+    if from_start:
+        return lines[-_FOLLOW_MAX_LINES:], None, 0, total
+    if running:
+        return lines[-_DEFAULT_RUNNING_TAIL_LINES:], None, 0, total
+    return lines[-_FOLLOW_MAX_LINES:], None, 0, total
+
+
 def build_background_event_record(
     *,
     job_id: str,
@@ -1106,6 +1299,9 @@ def _status_from_archive_record(rec: dict) -> ToolResult:
             "remaining_ms": None,
             "wait_timed_out": False,
             "source": "archive",
+            # Archive-served statuses have no live follow set (#2199); the key
+            # stays present so the status data shape is stable.
+            "follow": [],
             "cursor": {
                 "stdout": 0,
                 "stderr": 0,
@@ -1125,8 +1321,14 @@ async def tool_shell_background_start(
     purpose: str = "",
     cwd: str = "",
     max_lifetime_sec: float | None = None,
+    follow_files: list[str] | None = None,
 ) -> ToolResult:
-    """Start a background process. Returns immediately with a job ID."""
+    """Start a background process. Returns immediately with a job ID.
+
+    ``follow_files`` names worker log files (paths or globs, workspace-relative)
+    that ``shell_background_status`` should follow alongside the job's own
+    stdout/stderr, each with its own server-owned cursor (#2199).
+    """
     log.info(f"[tool:shell_background_start] command={command[:80]}")
     preset = parse_progress_preset(progress_parser)
 
@@ -1139,6 +1341,36 @@ async def tool_shell_background_start(
     except ValueError as exc:
         log.info(f"[tool:shell_background_start] rejected cwd {cwd!r}: {exc}")
         return ToolResult(text=f"[error: {exc}]", data={"status": "error"})
+
+    # follow_files paths are validated at start time with the same containment
+    # rule as cwd: an escape fails before approval and before any process
+    # starts (#2199). A glob may match nothing yet — those specs are
+    # re-resolved on each status read so late-created worker logs are still
+    # followed.
+    follow_specs: list[str] = []
+    if follow_files is not None:
+        if isinstance(follow_files, str):
+            follow_files = [follow_files]
+        if not isinstance(follow_files, (list, tuple)):
+            return ToolResult(
+                text="[error: follow_files must be a list of paths or globs]",
+                data={"status": "error"},
+            )
+        workspace = ctx.config.workspace_path.resolve()
+        for entry in follow_files:
+            if not isinstance(entry, str) or not entry.strip():
+                return ToolResult(
+                    text="[error: follow_files entries must be non-empty paths or globs]",
+                    data={"status": "error"},
+                )
+            entry = entry.strip()
+            try:
+                directory, _ = _split_follow_pattern(entry)
+                _resolve_follow_base(workspace, directory)
+            except ValueError as exc:
+                log.info(f"[tool:shell_background_start] rejected follow_files entry {entry!r}: {exc}")
+                return ToolResult(text=f"[error: {exc}]", data={"status": "error"})
+            follow_specs.append(entry)
 
     result = await check_shell_approval(
         ctx,
@@ -1208,15 +1440,22 @@ async def tool_shell_background_start(
             data={"status": "error"},
         )
 
+    if follow_specs:
+        job.follow_patterns = follow_specs
+        _refresh_follow_set(job, ctx.config.workspace_path.resolve())
+
+    text = (
+        f"Background process started.\n"
+        f"- **Job ID:** `{job.job_id}`\n"
+        f"- **PID:** {job.pid}\n"
+        f"- **Command:** `{command}`\n"
+        f"- **CWD:** `{workdir}`\n"
+        f"- **Max lifetime:** {_format_lifetime(job.max_lifetime)}"
+    )
+    if follow_specs:
+        text += f"\n- **Follow files:** {', '.join(f'`{p}`' for p in follow_specs)}"
     return ToolResult(
-        text=(
-            f"Background process started.\n"
-            f"- **Job ID:** `{job.job_id}`\n"
-            f"- **PID:** {job.pid}\n"
-            f"- **Command:** `{command}`\n"
-            f"- **CWD:** `{workdir}`\n"
-            f"- **Max lifetime:** {_format_lifetime(job.max_lifetime)}"
-        ),
+        text=text,
         data={
             "job_id": job.job_id,
             "status": JobStatus.RUNNING,
@@ -1225,6 +1464,7 @@ async def tool_shell_background_start(
             "max_lifetime_sec": None if math.isinf(job.max_lifetime) else job.max_lifetime,
             "pid": job.pid,
             **({"pin_sticky": True, "progress_parser": preset} if pin_sticky else {}),
+            **({"follow_files": follow_specs} if follow_specs else {}),
         },
     )
 
@@ -1245,6 +1485,11 @@ async def tool_shell_background_status(
     caller never carries position state. ``from_start=true`` re-reads the whole
     buffer and leaves the cursor untouched. ``tail_lines`` trims a running-job
     read (default 20); a finished job always returns everything unread.
+
+    Jobs started with ``follow_files`` also report each followed file here
+    (#2199): cursor reads return that file's new lines with its own
+    server-owned cursor, a default read peeks its recent tail, and a file that
+    shrank between reads is reported ``(rotated)`` instead of gapping.
     """
     log.info(
         f"[tool:shell_background_status] job_id={job_id} wait={wait} "
@@ -1338,6 +1583,49 @@ async def tool_shell_background_status(
         job.cursor_stdout = next_stdout
         job.cursor_stderr = next_stderr
 
+    # Followed worker log files (#2199): resolved at start, read fresh on this
+    # poll. A glob that matched nothing yet is re-resolved here, so a file
+    # created after launch is still followed.
+    follow_sections: list[str] = []
+    follow_entries: list[dict] = []
+    follow_notes: list[str] = []
+    if job.follow_patterns:
+        workspace = ctx.config.workspace_path.resolve()
+        _refresh_follow_set(job, workspace)
+        for state in list(job.follow_files.values()):
+            lines, marker, gap, total = _poll_followed_file(
+                state,
+                cursor_mode=cursor_mode,
+                from_start=from_start,
+                running=running,
+            )
+            rel = _display_path(workspace, state.path)
+            if lines or marker:
+                header = f"--- follow: {rel}" + (f" ({marker})" if marker else "") + " ---"
+                follow_sections.append(header + ("\n" + "\n".join(lines) if lines else ""))
+            if gap:
+                follow_notes.append(
+                    f"follow '{rel}': cursor gap: {gap} line(s) grew past the "
+                    f"{_FOLLOW_MAX_LINES}-line per-read cap and were not shown."
+                )
+            if marker == "rotated":
+                follow_notes.append(
+                    f"follow '{rel}': file shrank since the last read — treated as "
+                    "rotated; the next read restarts from the beginning."
+                )
+            follow_entries.append(
+                {
+                    "path": rel,
+                    "pattern": state.pattern,
+                    "cursor": state.cursor,
+                    "total_lines": total,
+                    "marker": marker,
+                    "gap_lines": gap,
+                    "lines_shown": len(lines),
+                    "content": "\n".join(lines),
+                }
+            )
+
     stdout = "\n".join(stdout_lines)
     stderr = "\n".join(stderr_lines)
 
@@ -1372,8 +1660,11 @@ async def tool_shell_background_status(
         cursor_mode=cursor_mode,
         tail_applied=effective_tail is not None,
     )
+    if follow_sections:
+        text += "\n\n" + "\n\n".join(follow_sections)
     if wait_timed_out:
         notes.insert(0, f"Wait timed out after {wait:.1f}s; the job is still running.")
+    notes.extend(follow_notes)
     if notes:
         text += "\n\n" + "\n".join(f"- {note}" for note in notes)
 
@@ -1389,6 +1680,7 @@ async def tool_shell_background_status(
             "elapsed_ms": elapsed_ms,
             "remaining_ms": remaining_ms,
             "wait_timed_out": wait_timed_out,
+            "follow": follow_entries,
             "cursor": {
                 "stdout": job.cursor_stdout,
                 "stderr": job.cursor_stderr,
@@ -1519,7 +1811,9 @@ TOOL_DEFINITIONS = [
                 "partial stdout/stderr captured before termination. Always fill `purpose` with what you are "
                 "trying to accomplish; the security and auto-approval evaluators use it, and the "
                 "user sees it on the confirmation prompt. If a command is denied with feedback, "
-                "read it carefully and run the safer alternative."
+                "read it carefully and run the safer alternative. When the job delegates to worker "
+                "subprocesses that write their own logs, pass follow_files so shell_background_status "
+                "reports those files too, each with its own cursor."
             ),
             "parameters": {
                 "type": "object",
@@ -1588,6 +1882,23 @@ TOOL_DEFINITIONS = [
                             "or 'none' (raw line counting). Optional; default 'auto'."
                         ),
                     },
+                    "follow_files": {
+                        "type": "array",
+                        "items": {"type": "string"},
+                        "description": (
+                            "Log files written by this job or by worker subprocesses it "
+                            "delegates to (e.g. 'tmp/run/session-*.log'), as "
+                            "workspace-relative paths or globs. Every path must resolve "
+                            "inside the workspace; escapes are rejected before the process "
+                            "starts. Files are resolved at start and followed for the job's "
+                            "lifetime: shell_background_status reports each file's new "
+                            "lines with its own server-owned cursor, so cursor='auto' "
+                            "polls never overlap, and a glob that matches nothing yet is "
+                            "re-resolved on each read so late-created files are still "
+                            "followed. At most 5 files are followed; files are only read, "
+                            "never written or deleted. Optional."
+                        ),
+                    },
                 },
                 "required": ["command"],
             },
@@ -1611,7 +1922,8 @@ TOOL_DEFINITIONS = [
                 "cursor read in this conversation: the cursor is server-owned, the completion "
                 "read returns everything unread, and a gap is reported instead of silently "
                 "dropping lines. from_start=true re-reads the whole buffer and leaves the "
-                "cursor untouched."
+                "cursor untouched. Jobs started with follow_files also report each followed "
+                "file's new lines here, with per-file cursors (#2199)."
             ),
             "parameters": {
                 "type": "object",

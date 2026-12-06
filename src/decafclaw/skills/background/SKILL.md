@@ -38,6 +38,24 @@ Two habits to avoid: issuing `wait` as a "give it a moment" gesture, and re-wait
 - Prefer a progress file the job appends to over a pipe you cannot see into.
 - For jobs worth watching live, `start` with `pin_sticky=true` and a `progress_parser` preset (`step`, `percent`, `pytest`, `auto`).
 
+## Following worker log files (`follow_files`)
+
+A common orchestrator shape: `run_queue.py`, a test driver, or a build wrapper delegates the real work to inner workers that write their own detailed logs (`tmp/run/session-*.log`, `worker-3.log`), while the orchestrator's own stdout is just a status line per phase. The interesting material — the model's reasoning, the slow step's output, why a worker is stuck — lives in files the job merely names. Do not `tail` those paths by hand; pass them to `start` and let status follow them:
+
+```
+shell_background_start(
+    command="python run_queue.py",
+    follow_files=["tmp/run/session-*.log"],   # workspace-relative, glob allowed
+)
+```
+
+- **Start-time, not status-time.** The orchestrator knows its log paths at launch and usually cannot derive them at each poll (run-specific names like `session-<uuid>.log`). So the paths are validated and resolved at start, then followed for the life of the job. Every path must resolve inside the workspace (same rule as `cwd`); escapes are rejected before the process starts.
+- **Late files are fine.** A worker log usually does not exist yet at launch. A glob that matches nothing is re-resolved on each status read, so a file created after start is still followed. At most 5 files are followed.
+- **Per-file cursors.** `status(cursor="auto")` returns each followed file's new lines with its own server-owned cursor, so repeat polls never overlap — the same contract stdout has. A default read peeks the recent tail and consumes nothing; pick one mode per job. A file that grew past the 500-line per-read cap reports a gap; a file that shrank is reported `(rotated)` and re-read from the beginning.
+- **Read-only.** Files are only read — never written or deleted, and no handle is held open between reads, so a completed job leaves nothing dangling.
+
+This is the main value for a silent orchestrator: a job that prints one line and then runs for 20 minutes still yields a readable progress trail through its workers' logs. Followed-file content is raw; it does not feed `progress_parser`.
+
 ## A block is not an absence
 
 When a long job fetches from the network, a rate-limit or block can masquerade as a legitimate empty result. Before reporting "not found," "no data," or "zero results," confirm the request actually succeeded. Recording a `429` as "nothing there" produces a measurement that looks clean and is wrong.
@@ -46,7 +64,7 @@ Corollary: **investigation costs the same politeness budget as production.** Rep
 
 ## Workflow
 
-1. `shell_background_start(command, purpose=..., cwd=?, max_lifetime_sec=?)` returns a `job_id` immediately. Runs under shell approval, same rules as `shell`.
+1. `shell_background_start(command, purpose=..., cwd=?, max_lifetime_sec=?, follow_files=?)` returns a `job_id` immediately. Runs under shell approval, same rules as `shell`. Pass `follow_files` when the job's workers write their own logs (see above).
 2. `shell_background_status(job_id, ...)` reports status and output:
    - `wait=N` blocks up to N seconds and returns as soon as the job exits.
    - While running, the default is the last 20 lines (`tail_lines=N` overrides). A finished job returns all buffered output.
