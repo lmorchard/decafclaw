@@ -37,6 +37,11 @@ DEFAULT_URL = "http://127.0.0.1:18880/ping"
 DEFAULT_INTERVAL = 2.0
 DEFAULT_MISSES = 3
 DEFAULT_TIMEOUT = 2.0
+# A restart refuses connections for seconds and is indistinguishable from a
+# freeze by probe outcome alone. Suppress captures this long after the unit
+# entered active. Must exceed the restart window (unit stop + start); 20s
+# comfortably covers the 15s TimeoutStopSec plus startup.
+DEFAULT_STARTUP_GRACE = 20.0
 EVIDENCE_DIR = os.path.expanduser("~/.local/state/decafclaw/watchdog")
 
 
@@ -142,6 +147,45 @@ def find_main_pid(unit: str) -> int | None:
     return pid  # no interpreter found; let py-spy report the failure
 
 
+def unit_uptime(unit: str) -> float | None:
+    """Seconds since the unit last entered `active`, or None if unknown.
+
+    Uses ActiveEnterTimestampMonotonic, not the wall-clock property: monotonic
+    is unaffected by NTP steps or suspend. A unit that just restarted is the
+    one case where "refused / timed out" is expected rather than alarming —
+    stopping it genuinely refuses connections for a few seconds.
+    """
+    try:
+        out = subprocess.run(
+            ["systemctl", "--user", "show", unit, "-p", "ActiveEnterTimestampMonotonic", "--value"],
+            capture_output=True,
+            text=True,
+            timeout=5,
+            check=False,
+        ).stdout.strip()
+        entered_us = int(out)
+    except (subprocess.SubprocessError, ValueError):
+        return None
+    if entered_us <= 0:
+        return None  # never entered active, or not a timestamp
+    return max(0.0, time.clock_gettime(time.CLOCK_MONOTONIC) - entered_us / 1_000_000)
+
+
+def suppress_as_restart(uptime: float | None, grace: float) -> bool:
+    """True when a HANG outcome should be ignored because the unit just started.
+
+    Answers the real question — "did this process just start?" — rather than
+    approximating it with a longer timeout, which would delay detection of a
+    genuine freeze by exactly the same margin.
+
+    Unknown uptime (systemd unqueryable) is NOT suppressed: a missed capture is
+    worse than an extra alert, since the capture is the scarce artifact.
+    """
+    if grace <= 0 or uptime is None:
+        return False
+    return uptime < grace
+
+
 def capture_evidence(unit: str, first_miss: float, detail: str) -> str:
     """Record what we can while the daemon is still wedged. Never raises."""
     os.makedirs(EVIDENCE_DIR, exist_ok=True)
@@ -226,6 +270,12 @@ def main(argv: list[str]) -> int:
         "--misses", type=int, default=DEFAULT_MISSES, help="consecutive misses before declaring a freeze"
     )
     parser.add_argument("--timeout", type=float, default=DEFAULT_TIMEOUT)
+    parser.add_argument(
+        "--startup-grace",
+        type=float,
+        default=DEFAULT_STARTUP_GRACE,
+        help="seconds after the target unit entered active to ignore misses (restart, not freeze)",
+    )
     parser.add_argument("--once", action="store_true", help="single probe, report, exit (for testing)")
     parser.add_argument("--dry-run", action="store_true", help="never capture or alert; report what would happen")
     args = parser.parse_args(argv)
@@ -280,6 +330,27 @@ def main(argv: list[str]) -> int:
             continue
 
         # outcome == HANG: the only path that captures evidence.
+        #
+        # Unless the unit just (re)started. A restart refuses connections for
+        # seconds, which is indistinguishable from a freeze by probe outcome
+        # alone; every /update otherwise wrote a capture and fired an alert.
+        within_grace = False
+        if args.startup_grace > 0:
+            uptime = unit_uptime(args.unit)
+            if suppress_as_restart(uptime, args.startup_grace):
+                within_grace = True
+                if consecutive == 0:  # report once per restart, not per poll
+                    print(
+                        f"miss during startup grace ({uptime:.1f}s uptime < {args.startup_grace:g}s) — "
+                        f"treating as restart, not freeze",
+                        flush=True,
+                    )
+        if within_grace:
+            consecutive = 0
+            first_miss = 0.0
+            time.sleep(args.interval)
+            continue
+
         if consecutive == 0:
             first_miss = time.time()
         consecutive += 1

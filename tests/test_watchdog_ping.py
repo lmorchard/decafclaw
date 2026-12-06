@@ -170,3 +170,56 @@ def test_find_pid_falls_back_to_mainpid_when_no_python_found(monkeypatch):
     monkeypatch.setattr(wd, "_children", lambda pid: [])
 
     assert wd.find_main_pid("decafclaw.service") == 100
+
+
+def test_unit_uptime_parses_monotonic_timestamp(monkeypatch):
+    """Uptime comes from ActiveEnterTimestampMonotonic, not the wall clock, so
+    an NTP step or suspend cannot make a fresh restart look long-lived."""
+    wd = _load_watchdog()
+    now = wd.time.clock_gettime(wd.time.CLOCK_MONOTONIC)
+    entered_us = int((now - 5.0) * 1_000_000)  # entered active 5s ago
+
+    def fake_run(cmd, **kwargs):
+        class R:
+            stdout = f"{entered_us}\n"
+
+        return R()
+
+    monkeypatch.setattr(wd.subprocess, "run", fake_run)
+    assert wd.unit_uptime("decafclaw.service") == pytest.approx(5.0, abs=0.01)
+
+
+def test_unit_uptime_returns_none_when_never_active(monkeypatch):
+    """0 means never entered active; report unknown rather than a bogus uptime
+    that would either suppress a real freeze or fire on a stopped unit."""
+    wd = _load_watchdog()
+
+    def fake_run(cmd, **kwargs):
+        class R:
+            stdout = "0\n"
+
+        return R()
+
+    monkeypatch.setattr(wd.subprocess, "run", fake_run)
+    assert wd.unit_uptime("decafclaw.service") is None
+
+
+def test_restart_grace_suppresses_capture_and_real_freeze_still_captures():
+    """A restart produces refused/timeout for seconds, which by probe outcome
+    alone is indistinguishable from a freeze — every /update wrote a capture
+    and fired an alert. The suppression decision must be pure so it can be
+    tested without driving the poll loop.
+    """
+    wd = _load_watchdog()
+
+    # Fresh restart (3s after entering active): suppress.
+    assert wd.suppress_as_restart(3.0, grace=20.0) is True
+    # Long-lived (10min): a non-answering process is genuinely wedged.
+    assert wd.suppress_as_restart(600.0, grace=20.0) is False
+    # Just past the boundary.
+    assert wd.suppress_as_restart(20.0, grace=20.0) is False
+    # Unknown uptime must NOT suppress: better to capture a possible freeze
+    # than to silently drop it because systemd could not be queried.
+    assert wd.suppress_as_restart(None, grace=20.0) is False
+    # Grace disabled by configuration.
+    assert wd.suppress_as_restart(1.0, grace=0.0) is False
