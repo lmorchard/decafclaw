@@ -18,6 +18,12 @@ import { deriveModifiedFiles } from '../lib/modified-files.js';
  * The panel portals to a body-level `.modified-files-panel-mount` div for the
  * same reason the inspector and subagent panel do: the transformed mobile
  * sidebar would otherwise clip a fixed-position panel.
+ *
+ * When the control-strip trigger is in view, the panel anchors near it
+ * (#2202): the trigger's viewport rect is published as `--mfp-*` CSS
+ * variables, the same popover-style proximity anchoring `<picker-popup>`
+ * uses. Without a trigger in view the panel keeps its default bottom-right
+ * placement.
  */
 export class ModifiedFilesPanel extends LitElement {
   static properties = {
@@ -39,6 +45,10 @@ export class ModifiedFilesPanel extends LitElement {
     this._panelMount = null;
     /** @type {((e: MouseEvent) => void)|null} */
     this._onDocClick = null;
+    /** @type {(() => void)|null} */
+    this._onViewportChange = null;
+    /** Inline `--mfp-*` variables anchoring the panel near the trigger (#2202). */
+    this._anchorStyle = '';
   }
 
   connectedCallback() {
@@ -64,6 +74,16 @@ export class ModifiedFilesPanel extends LitElement {
   updated(changed) {
     if (changed.has('open')) {
       if (this.open) {
+        // Anchor near the trigger button before the first paint (#2202), then
+        // follow it across viewport changes while the panel is open — the
+        // same resize/scroll tracking `<picker-popup>` does.
+        this.#positionPanel();
+        this._onViewportChange = () => {
+          this.#positionPanel();
+          this.requestUpdate();
+        };
+        window.addEventListener('resize', this._onViewportChange);
+        window.addEventListener('scroll', this._onViewportChange, true);
         // Defer so the click that opened the panel does not immediately close
         // it (same reason as the context inspector and subagent panel).
         requestAnimationFrame(() => {
@@ -79,6 +99,7 @@ export class ModifiedFilesPanel extends LitElement {
         });
       } else {
         this.#cleanupListeners();
+        this._anchorStyle = '';
       }
     }
     // The panel lives outside the component's render root, so every update
@@ -94,6 +115,46 @@ export class ModifiedFilesPanel extends LitElement {
     if (this._onDocClick) {
       document.removeEventListener('click', this._onDocClick, true);
       this._onDocClick = null;
+    }
+    if (this._onViewportChange) {
+      window.removeEventListener('resize', this._onViewportChange);
+      window.removeEventListener('scroll', this._onViewportChange, true);
+      this._onViewportChange = null;
+    }
+  }
+
+  /**
+   * Popover-style proximity anchoring (#2202), mirroring `<picker-popup>`:
+   * read the control-strip trigger's viewport rect and publish the position
+   * as `--mfp-*` variables the panel's fixed layout consumes, so the panel
+   * opens beside the button that summoned it instead of a detached corner.
+   * The control strip hugs the viewport bottom, so the panel flips above the
+   * trigger when the space below is too small for a usable list. With no
+   * trigger in view, the panel keeps its default bottom-right placement.
+   */
+  #positionPanel() {
+    const trigger = document.querySelector('.modified-files-open-btn');
+    if (!trigger) {
+      this._anchorStyle = '';
+      return;
+    }
+    const rect = trigger.getBoundingClientRect();
+    const viewportWidth = window.innerWidth || 1024;
+    const viewportHeight = window.innerHeight || 768;
+    const width = Math.min(600, viewportWidth - 16);
+    const left = Math.min(Math.max(8, rect.left), Math.max(8, viewportWidth - width - 8));
+    const spaceBelow = viewportHeight - rect.bottom - 8;
+    const spaceAbove = rect.top - 8;
+    if (spaceBelow < 200 && spaceAbove > spaceBelow) {
+      const bottom = viewportHeight - rect.top + 4;
+      const maxHeight = Math.max(160, Math.min(460, spaceAbove));
+      this._anchorStyle = `--mfp-left:${left}px;--mfp-right:auto;--mfp-top:auto;`
+        + `--mfp-bottom:${bottom}px;--mfp-width:${width}px;--mfp-max:${maxHeight}px;`;
+    } else {
+      const top = rect.bottom + 4;
+      const maxHeight = Math.max(160, Math.min(460, spaceBelow));
+      this._anchorStyle = `--mfp-left:${left}px;--mfp-right:auto;--mfp-top:${top}px;`
+        + `--mfp-bottom:auto;--mfp-width:${width}px;--mfp-max:${maxHeight}px;`;
     }
   }
 
@@ -143,6 +204,7 @@ export class ModifiedFilesPanel extends LitElement {
 
     return html`
       <div class="modified-files-panel" role="dialog" aria-modal="true" aria-label="Files modified in this session"
+           style=${this._anchorStyle}
            @click=${(e) => e.stopPropagation()}>
         <div class="modified-files-panel-header dc-overlay-header">
           <h3>Files modified</h3>

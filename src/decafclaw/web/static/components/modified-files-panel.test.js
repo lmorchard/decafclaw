@@ -51,6 +51,24 @@ describe('modified-files-panel (#2112)', () => {
     return document.querySelector(`.modified-files-panel-mount ${selector}`);
   }
 
+  /**
+   * Places a control-strip-style trigger button in the document with a
+   * fixed viewport rect, so anchoring tests can control what the panel
+   * measures. @param {Partial<DOMRect>} rect
+   * @returns {HTMLElement}
+   */
+  function stubTriggerRect(rect) {
+    const trigger = document.createElement('button');
+    trigger.className = 'modified-files-open-btn';
+    vi.spyOn(trigger, 'getBoundingClientRect').mockReturnValue(/** @type {DOMRect} */ ({
+      left: 0, top: 0, right: 0, bottom: 0, width: 0, height: 0, x: 0, y: 0,
+      toJSON: () => ({}),
+      ...rect,
+    }));
+    document.body.append(trigger);
+    return trigger;
+  }
+
   it('renders the panel into a body-level mount', async () => {
     await mount();
     const mountDiv = /** @type {HTMLElement} */ (document.querySelector('.modified-files-panel-mount'));
@@ -61,6 +79,61 @@ describe('modified-files-panel (#2112)', () => {
   it('renders nothing while closed', async () => {
     await mount({ open: false });
     expect(panel()).toBeNull();
+  });
+
+  it('renders the title and close button in one header row', async () => {
+    await mount();
+    const header = panel('.modified-files-panel-header');
+    expect(header).toBeTruthy();
+    const title = /** @type {HTMLElement} */ (header?.querySelector('h3'));
+    const close = /** @type {HTMLElement} */ (header?.querySelector('.modified-files-panel-close'));
+    expect(title?.textContent?.trim()).toBe('Files modified');
+    // The flex row (#2202) keeps title and close button as siblings of one
+    // header container, not stacked blocks.
+    expect(title?.parentElement).toBe(header);
+    expect(close?.parentElement).toBe(header);
+  });
+
+  it('anchors the panel above a trigger near the viewport bottom', async () => {
+    // The control strip hugs the viewport bottom: a 44px trigger at
+    // (700, 620) in jsdom's 1024x768 viewport leaves ~96px below, too
+    // little for the list, so the panel flips above the trigger the way
+    // <picker-popup> anchors its own panel (#2202).
+    stubTriggerRect({ left: 700, top: 620, right: 744, bottom: 664, width: 44, height: 44 });
+    await mount();
+    const style = /** @type {HTMLElement} */ (panel())?.style;
+    expect(style?.getPropertyValue('--mfp-left')).toBe('416px');
+    expect(style?.getPropertyValue('--mfp-top')).toBe('auto');
+    expect(style?.getPropertyValue('--mfp-bottom')).toBe('152px');
+    expect(style?.getPropertyValue('--mfp-width')).toBe('600px');
+    expect(style?.getPropertyValue('--mfp-max')).toBe('460px');
+  });
+
+  it('anchors the panel below a trigger with room underneath', async () => {
+    stubTriggerRect({ left: 100, top: 100, right: 144, bottom: 144, width: 44, height: 44 });
+    await mount();
+    const style = /** @type {HTMLElement} */ (panel())?.style;
+    expect(style?.getPropertyValue('--mfp-left')).toBe('100px');
+    expect(style?.getPropertyValue('--mfp-top')).toBe('148px');
+    expect(style?.getPropertyValue('--mfp-bottom')).toBe('auto');
+  });
+
+  it('keeps the default placement when no trigger is in view', async () => {
+    await mount();
+    const style = /** @type {HTMLElement} */ (panel())?.style;
+    expect(style?.getPropertyValue('--mfp-left')).toBe('');
+  });
+
+  it('re-anchors when the viewport changes while open', async () => {
+    const trigger = stubTriggerRect({ left: 100, top: 100, right: 144, bottom: 144, width: 44, height: 44 });
+    await mount();
+    expect(panel()?.style?.getPropertyValue('--mfp-top')).toBe('148px');
+    vi.spyOn(trigger, 'getBoundingClientRect').mockReturnValue(
+      /** @type {DOMRect} */ ({ left: 700, top: 620, right: 744, bottom: 664, width: 44, height: 44, x: 700, y: 620, toJSON: () => ({}) }),
+    );
+    window.dispatchEvent(new Event('resize'));
+    await el.updateComplete;
+    expect(panel()?.style?.getPropertyValue('--mfp-bottom')).toBe('152px');
   });
 
   it('renders one row per unique file with action and last-touch time', async () => {

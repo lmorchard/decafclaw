@@ -654,6 +654,15 @@ panel closes. The panel portals to a body-level
 `.modified-files-panel-mount` div for the same transformed-sidebar reason as
 the inspector and subagent panel, and closes on conversation change.
 
+The panel anchors near its trigger (#2202): while the control strip's pen
+button is in view, the component reads the button's viewport rect and
+publishes it as `--mfp-*` CSS variables — the same popover-style proximity
+anchoring `<picker-popup>` uses — flipping above the trigger when the space
+below is too small for a usable list and re-anchoring on viewport changes.
+With no trigger in view (the mobile conversation-actions menu hides the
+strip), the panel keeps its default bottom-right placement, and mobile
+widths still present it as a bottom sheet.
+
 ### Copy conversation
 
 The conversation copy buttons live inside the context inspector raw pane, not
