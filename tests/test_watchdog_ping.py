@@ -9,8 +9,10 @@ evidence before alerting.
 from __future__ import annotations
 
 import importlib.util
+import json
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -223,3 +225,62 @@ def test_restart_grace_suppresses_capture_and_real_freeze_still_captures():
     assert wd.suppress_as_restart(None, grace=20.0) is False
     # Grace disabled by configuration.
     assert wd.suppress_as_restart(1.0, grace=0.0) is False
+
+
+@pytest.fixture
+def blocked_python():
+    """A live Python process genuinely BLOCKED in a syscall — a real wedge.
+
+    Not an idle sleeper. An idle process dumps as `(idle)` with a bare
+    `<module>` frame, which is what a healthy daemon looks like too; a fixture
+    like that passes a "there are frames" assertion while proving nothing.
+    This blocks in subprocess.run, the same shape as #2216.
+    """
+    proc = subprocess.Popen(
+        [sys.executable, "-c", "import subprocess; subprocess.run(['sleep', '300'])"],
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    try:
+        time.sleep(0.8)  # let it reach the blocking call
+        yield proc.pid
+    finally:
+        proc.kill()
+        proc.wait(timeout=10)
+
+
+def test_capture_evidence_names_the_blocking_frame(blocked_python, tmp_path, monkeypatch):
+    """The deliverable is the evidence file, and it must name the blocking call.
+
+    Ten live captures were restart artifacts with no stack at all. An earlier
+    version of this test used an idle sleeper and asserted merely that frames
+    existed — which an idle process satisfies, proving nothing. What matters is
+    that a genuinely blocked process shows the frame that is blocking it, the
+    way #2216 needed.
+    """
+    wd = _load_watchdog()
+    monkeypatch.setattr(wd, "EVIDENCE_DIR", str(tmp_path))
+
+    path = wd.capture_evidence("test.service", wd.time.time(), "forced", pid_override=blocked_python)
+    assert path, "capture produced no file"
+    body = Path(path).read_text(encoding="utf-8")
+
+    assert "NOT INSTALLED" not in body, "py-spy was not found — the PATH bug is back"
+    assert "Thread " in body, "no thread header in the capture"
+    # The blocking frame, by name. This is what a 3am reader needs.
+    assert "Popen" in body or "wait" in body, f"capture does not name the blocking frame:\n{body}"
+    assert "MainPID: " in body
+
+
+def test_forced_capture_cli_exits_zero_when_stack_captured(blocked_python):
+    """--capture-pid is the on-demand prover; its exit code must be meaningful."""
+    result = subprocess.run(
+        [sys.executable, str(WATCHDOG), "--capture-pid", str(blocked_python)],
+        capture_output=True,
+        text=True,
+        timeout=90,
+        cwd=str(REPO_ROOT),
+    )
+    payload = json.loads(result.stdout.strip().splitlines()[-1])
+    assert payload["contains_stack"] is True, f"CLI capture lacked a stack: {payload}"
+    assert result.returncode == 0
