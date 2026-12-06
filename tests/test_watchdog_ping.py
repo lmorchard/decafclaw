@@ -39,24 +39,76 @@ def test_ping_route_is_unauthenticated_and_cheap():
         assert forbidden not in body, f"ping() must stay free of work, found {forbidden}"
 
 
-def test_watchdog_probe_reports_refused_distinctly():
-    """Connection refused means the process is gone; a timeout means it is
-    wedged. Collapsing them would send the operator to the wrong page."""
+def test_watchdog_probe_reports_refused_as_hang():
+    """Connection refused means the process is gone — a freeze-path outcome."""
     wd = _load_watchdog()
-    ok, detail, _elapsed = wd.probe("http://127.0.0.1:1/ping", timeout=2.0)
-    assert ok is False
+    outcome, detail, _elapsed = wd.probe("http://127.0.0.1:1/ping", timeout=2.0)
+    assert outcome == wd.HANG
     assert "refused" in detail or "unreachable" in detail
 
 
-def test_watchdog_probe_reports_timeout_distinctly():
+def test_watchdog_probe_reports_timeout_as_hang():
     wd = _load_watchdog()
     # Non-routable address: times out rather than refusing.
-    ok, detail, _elapsed = wd.probe("http://10.255.255.1:18880/ping", timeout=0.5)
-    assert ok is False
+    outcome, detail, _elapsed = wd.probe("http://10.255.255.1:18880/ping", timeout=0.5)
+    assert outcome == wd.HANG
     assert "timeout" in detail or "unreachable" in detail
 
 
-def test_watchdog_once_mode_exits_nonzero_when_down(capsys):
+@pytest.fixture
+def status_error(monkeypatch):
+    """Make urlopen raise HTTPError with a given status.
+
+    Stub, not a real socket: an earlier version started a live HTTPServer in a
+    thread, which passed locally in 3.6s but correlated with two CI runs whose
+    Test step never completed. probe() is a pure classification over urlopen's
+    outcomes, so stubbing the boundary tests the logic directly and cannot hang
+    a runner, leak a bound port, or interfere with xdist workers.
+    """
+
+    def _raise(status: int):
+        wd = _load_watchdog()
+
+        def fake_urlopen(url, timeout=None):
+            raise wd.urllib.error.HTTPError(url, status, "err", {}, None)
+
+        monkeypatch.setattr(wd.urllib.request, "urlopen", fake_urlopen)
+        return wd
+
+    return _raise
+
+
+def test_404_is_misconfigured_not_a_hang(status_error):
+    """#2234: a 404 is a fast reply, so it says nothing about loop availability.
+
+    Treating it as a miss inverted the canary's own signal and wrote four false
+    freeze captures on first deploy.
+    """
+    wd = status_error(404)
+    outcome, detail, _elapsed = wd.probe("http://x/ping", timeout=2.0)
+    assert outcome == wd.MISCONFIGURED
+    assert "404" in detail
+
+
+def test_500_is_also_misconfigured_not_a_hang(status_error):
+    """A raised handler is a fast reply too; it does not indicate a blocked loop."""
+    wd = status_error(500)
+    outcome, detail, _elapsed = wd.probe("http://x/ping", timeout=2.0)
+    assert outcome == wd.MISCONFIGURED
+    assert "500" in detail
+
+
+def test_misconfigured_canary_never_captures_evidence():
+    """Only the HANG path may call capture_evidence — guard the source ordering
+    so a future refactor cannot route a 404 back into the freeze path."""
+    source = WATCHDOG.read_text(encoding="utf-8")
+    mis_idx = source.index("if outcome == MISCONFIGURED:")
+    hang_idx = source.index("# outcome == HANG: the only path that captures evidence.")
+    capture_idx = source.index("evidence = capture_evidence(")
+    assert mis_idx < hang_idx < capture_idx, "capture must sit inside the HANG branch only"
+
+
+def test_watchdog_once_mode_exits_nonzero_when_down():
     result = subprocess.run(
         [sys.executable, str(WATCHDOG), "--once", "--url", "http://127.0.0.1:1/ping"],
         capture_output=True,
