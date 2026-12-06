@@ -235,7 +235,7 @@ The provider abstraction lives in `src/decafclaw/llm/`:
 - `providers/openai_compat.py` — OpenAI-compat provider (httpx + SSE)
 - `providers/openai.py` — Direct OpenAI (thin subclass of openai-compat)
 - `providers/openai_responses.py` — OpenAI Responses wire adapter and stateless output-item replay
-- `providers/vertex.py` — Native Gemini REST API with ADC/service account auth
+- `providers/vertex.py` — Native Gemini REST API with ADC/service account auth; tool schemas go out as `parametersJsonSchema` (see below)
 
 All providers normalize responses to the same internal format (`content`, `tool_calls`, `role`, `usage`). Tool definitions are sent in each provider's native format — OpenAI envelope for openai-compat/openai, `FunctionDeclaration` for Vertex/Gemini.
 
@@ -243,15 +243,25 @@ All providers normalize responses to the same internal format (`content`, `tool_
 
 Tool parameter schemas are canonical JSON-Schema in the registry. Each provider derives its own wire copy; none mutate the canonical object (pinned in `tests/test_openai_compat_schema_passthrough.py`).
 
-**Vertex is the only adapter that transforms schemas.** Vertex's tool-parameter schema is a restricted subset of OpenAPI 3, and MCP-provided schemas (e.g. Playwright) frequently use full JSON-Schema features that the API rejects with HTTP 400 `Unknown name "X"`. The adapter strips a denylist of unsupported keys (`$ref`, `$defs`/`definitions`, `propertyNames`, `patternProperties`, `dependencies`, `dependentRequired`/`dependentSchemas`, `if`/`then`/`else`, …) and, on top of that:
+**Vertex emits `parametersJsonSchema`, not `parameters`.** Vertex's `FunctionDeclaration` declares both fields:
 
-- **Preserves scalar semantics as prose.** Stripped constraints that can be expressed in words (`multipleOf`, `propertyNames.pattern`, required-form dependencies) are rendered as description text on the node that carried them, so a multi-property schema keeps each constraint bound to its property.
-- **Resolves local `$ref`s** (`#/$defs/…`) so a referenced shape reaches the wire; sibling keys of a `$ref` are preserved on top of the resolved content. A reference that cannot be inlined is reported in diagnostics and annotated in the description rather than silently dropped — unresolvable targets as "this parameter is unconstrained", recursive ones as "recursive reference; nested structure not inlined" (the outer shape still reaches the wire; only the recursive level is cut).
-- **Rewrites `type` lists.** Vertex's `type` is a single enum, so `"type": ["string", "null"]` fails with `Proto field is not repeating, cannot start list`. `"null"` becomes `nullable: true`; a single remaining type stays as `type`; several become `anyOf` branches, with type-specific keys (`items`, `properties`, `required`, …) moved onto their branch.
+- `parameters` — a 25-field OpenAPI-3.0-ish protobuf (`GoogleCloudAiplatformV1Schema`). It rejects any keyword outside that set with HTTP 400 `Unknown name "X"`. Adapting schemas to it required a **denylist**, which was patched at least three times (#424 `$schema`, then `const`/`exclusiveMinimum`/`not`) and was permanently one MCP server behind.
+- `parametersJsonSchema` — typed `any`, "in JSON Schema format". Accepts the full spec, including `const`, `oneOf`/`allOf`, `exclusiveMinimum`, `not`, `$schema`, boolean `items`, list-valued `type`, and `prefixItems`.
 
-- **Reports structural constructs** (`patternProperties`, `dependentSchemas`, `if`/`then`/`else`) in diagnostics, since their meaning cannot be rendered as prose.
+Since #2254 the provider uses `parametersJsonSchema` and the denylist is gone. Normalization now does only what is required by Vertex's *dialect*, never by keyword:
 
-Diagnostics are logged once per tool name at warning level (then debug), so a schema that needs adaptation is visible without spamming every request.
+1. **Relocates definition blocks.** `$defs`/`definitions` become a root `defs` map, and `$ref` becomes `ref: "#/defs/Name"`. Nested definition blocks are hoisted and renamed if a name would collide, because `defs` is only legal at the root.
+2. **Cuts required-field reference cycles.** Vertex accepts a ref loop only when it can terminate: through an optional property, a nullable branch, or a potentially-empty array. A loop through a required property, an `additionalProperties` map, or a `minItems`-forced array fails the entire request. Only those unsafe loops are cut, and the looping edge becomes an inert stub (`recursive; nested structure elided`) so the outer shape still reaches the model.
+3. **Drops refs Vertex cannot resolve.** A non-local or dangling `$ref` is reported in diagnostics and removed, keeping any sibling keys (`description`) so the parameter stays present but unconstrained.
+
+Diagnostics are logged once per tool name at warning level (then debug), so a schema that needed structural repair is visible without spamming every request.
+
+**The local guard is load-bearing, not optional.** Because `parametersJsonSchema` is typed `any`, Google validates nothing about our schemas — a malformed declaration fails only at request time, or silently produces a model calling tools with wrong arguments. `tests/test_vertex_schema_contract.py` therefore validates every emitted declaration against Google's own published contract, read from a committed slice of the discovery document (`tests/data/vertex_discovery_v1.json`, 10 KB, no network needed in CI). Refresh it with `uv run python scripts/refresh_vertex_discovery_doc.py`.
+
+That guard has two non-obvious requirements, both of which make a naive version fail open:
+
+- **`additionalProperties: false` on every symbol.** JSON Schema ignores unknown keywords; protobuf rejects them. Without closing the symbol definitions the guard accepts every invalid declaration.
+- **Discovery documents are not valid JSON Schema.** `type: "any"` is a Google pseudo-type, `$ref` holds a bare type name rather than a pointer, and enums are proto names (`OBJECT`) where the wire takes lowercase (`object`).
 
 **OpenAI-family adapters pass through.** `openai-compat` sends the tools list as-is; `openai-responses` deep-copies each function entry (adding only the `strict` flag). Neither strips or rewrites parameter schemas.
 
