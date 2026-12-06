@@ -81,7 +81,34 @@ def probe(url: str, timeout: float) -> tuple[str, str, float]:
         return HANG, f"timeout after {timeout}s: {exc}", time.monotonic() - started
 
 
+def _children(pid: int) -> list[int]:
+    """Direct children of pid, from /proc. Missing or unreadable is empty."""
+    kids: list[int] = []
+    try:
+        for task in os.listdir(f"/proc/{pid}/task"):
+            with open(f"/proc/{pid}/task/{task}/children", encoding="ascii") as handle:
+                kids.extend(int(tok) for tok in handle.read().split())
+    except (OSError, ValueError):
+        pass
+    return kids
+
+
+def _is_python(pid: int) -> bool:
+    try:
+        return "python" in os.readlink(f"/proc/{pid}/exe").lower()
+    except OSError:
+        return False
+
+
 def find_main_pid(unit: str) -> int | None:
+    """The Python PID to hand to py-spy.
+
+    MainPID is not necessarily Python: `decafclaw.service` runs
+    `uv run --extra memory decafclaw`, so systemd's MainPID is the *uv* wrapper
+    and the interpreter is its child. py-spy dump against the wrapper fails with
+    "Failed to find python version from target process" — verified on the live
+    host — so resolving the child is what makes stack capture work at all.
+    """
     try:
         out = subprocess.run(
             ["systemctl", "--user", "show", unit, "-p", "MainPID", "--value"],
@@ -91,9 +118,28 @@ def find_main_pid(unit: str) -> int | None:
             check=False,
         ).stdout.strip()
         pid = int(out)
-        return pid if pid > 0 else None
     except (subprocess.SubprocessError, ValueError):
         return None
+    if pid <= 0:
+        return None
+    if _is_python(pid):
+        return pid
+    # Walk down a few levels; uv may interpose a shim before the interpreter.
+    frontier, seen = [pid], {pid}
+    for _depth in range(4):
+        nxt: list[int] = []
+        for candidate in frontier:
+            for kid in _children(candidate):
+                if kid in seen:
+                    continue
+                seen.add(kid)
+                if _is_python(kid):
+                    return kid
+                nxt.append(kid)
+        if not nxt:
+            break
+        frontier = nxt
+    return pid  # no interpreter found; let py-spy report the failure
 
 
 def capture_evidence(unit: str, first_miss: float, detail: str) -> str:
