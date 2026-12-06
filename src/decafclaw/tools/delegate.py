@@ -65,6 +65,8 @@ _VAULT_WRITE_TOOLS = frozenset(
         "vault_recompute_importance",
         "vault_delete_plan",
         "vault_apply_link_plan",
+        # Stamps `last_validated` frontmatter on sampled pages (#377).
+        "vault_drift_check",
     }
 )
 

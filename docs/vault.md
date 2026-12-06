@@ -96,13 +96,16 @@ what gets embedded, not to any file on disk — it only takes effect for
 pages re-embedded after the change. Run `make reindex` to pick it up for
 existing pages.
 
-Skill-authored conventions (preserved by the parser but not interpreted by core code):
+Skill-authored conventions (some now interpreted by core code — see below):
 
 | Field | Where | Shape |
 |-------|-------|-------|
-| `sources` | `linkding-ingest`, `mastodon-ingest` outputs | YAML list of `{url, date, added_by}` objects |
+| `sources` | `linkding-ingest`, `mastodon-ingest` outputs; `dream`/`ingest`/manual `vault_write` provenance | YAML list of loose refs (`journal:YYYY-MM-DD`, `conv:<id>`, `vault:[[Page]]`, plain URLs) or `{url, date, added_by}` objects |
+| `last_validated` | garden's `vault_drift_check` | ISO-8601 UTC timestamp of the last drift-check sample |
 
-The `sources:` list records each source that contributed to a page, with the originating URL, date (`YYYY-MM-DD`), and skill name. Each ingest pass appends an entry rather than overwriting earlier ones, so the list accumulates page provenance over time. The body `## Sources` section mirrors it for human readability. Planned use: revalidation tooling (an addition to `garden` or its own scheduled task) that refetches each URL, compares to current page content, and flags staleness.
+The `sources:` list records each source that contributed to a page, with the originating URL, date (`YYYY-MM-DD`), and skill name. Each ingest pass appends an entry rather than overwriting earlier ones, so the list accumulates page provenance over time. The body `## Sources` section mirrors it for human readability.
+
+Core code treats `sources` as an append-only provenance log: `merge_frontmatter` unions new refs into the existing list (first-seen order, no duplicates) whether or not the merge overwrites, and `get_frontmatter_field` normalizes a bare string or single mapping into a one-element list while preserving element shape (mapping refs are not stringified). Garden's `vault_drift_check` samples pages stale-first by `last_validated`, resolves `journal:`/`vault:`/`conv:` refs to local documents and reports URLs as remote, stamps `last_validated` on each sampled page, and lists refs that no longer resolve. The garden agent then compares each sampled page against its resolved sources for contradictions or material omissions — not completeness — and reports drift to the inbox via `send_notification` rather than rewriting pages.
 
 New skills producing structured page metadata are welcome to add their own conventions; document them here when they stabilize.
 
@@ -423,7 +426,7 @@ The agent follows these principles (practiced during [gardening sweeps](dream-co
 - **Search before create** — always search for existing pages before making new ones
 - **Revise and rewrite** — restructure pages as understanding evolves, don't just append
 - **Link liberally** — `[[Page Name]]` connects knowledge
-- **Include sources** — `## Sources` section at the bottom of each page
+- **Include sources** — `## Sources` section at the bottom of each page, mirrored in the `sources:` frontmatter list (additive provenance refs garden's drift-check pass reads)
 - **Entity pages** — dedicated pages for people, projects, recurring topics
 - **Merge related content** — consolidate scattered info into one page
 - **Split when large** — break big pages into sub-pages with a summary parent

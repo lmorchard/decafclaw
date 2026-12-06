@@ -304,8 +304,16 @@ async def tool_vault_write(
     content: str,
     frontmatter: dict | None = None,
     break_links: bool = False,
+    sources: list[str] | None = None,
 ) -> str | ToolResult:
-    """Create or overwrite a vault page."""
+    """Create or overwrite a vault page.
+
+    ``sources`` records provenance refs (#377) — journal dates, conversation
+    ids, source URLs — in the page's frontmatter. The list is additive:
+    refs merge into any ``sources:`` block the content already carries, and
+    garden's drift-check pass reads them later. Omitted (or empty) means no
+    provenance, byte-identical to a write without the argument.
+    """
     log.info(f"[tool:vault_write] page={page}")
     page = sanitize_vault_page_name(page)
     path = _safe_write_path(ctx.config, page)
@@ -316,8 +324,13 @@ async def tool_vault_write(
     if len(content) > MAX_VAULT_WRITE_CHARS:
         return _oversized_error(page, len(content))
 
-    if frontmatter:
-        content = _fold_frontmatter(content, frontmatter)
+    fold_fields = dict(frontmatter) if frontmatter else {}
+    if sources:
+        # merge_frontmatter treats `sources` as append-only, so folding here
+        # unions these refs with any block already inline in `content`.
+        fold_fields["sources"] = list(sources)
+    if fold_fields:
+        content = _fold_frontmatter(content, fold_fields)
 
     resolved_links: list[tuple[str, str]] = []
     if not break_links:
@@ -1853,7 +1866,11 @@ TOOL_DEFINITIONS = [
             "workspace_write for those. ALWAYS vault_read first if "
             "updating an existing page to preserve content you want to keep. "
             "Use [[Page Name]] syntax to link to other pages. Include a "
-            "## Sources section. Pass `frontmatter` to create a page with "
+            "## Sources section. Pass `sources` to record provenance refs "
+            "(journal dates, conversation ids, source URLs) in the page's "
+            "frontmatter — the list appends to any refs the page already "
+            "lists, and garden's drift-check pass reads them later. Pass "
+            "`frontmatter` to create a page with "
             "metadata (summary, tags, keywords) in the same call. Every "
             "[[link]] must resolve to an existing page: the write is refused "
             "when a link matches no page (with near-miss suggestions), and a "
@@ -1876,7 +1893,16 @@ TOOL_DEFINITIONS = [
                 "Optional frontmatter fields to set on the page in the same "
                 'call, e.g. {"summary": "...", "tags": ["a", "b"], '
                 '"keywords": ["x"]}. These override matching fields in the '
-                "content's own frontmatter block; a block is created if absent."
+                "content's own frontmatter block; a block is created if absent. "
+                "`sources` is the exception: it appends (see the `sources` "
+                "parameter)."
+            ),
+            "sources": (
+                "Optional provenance refs for the page — journal dates "
+                "('journal:YYYY-MM-DD'), conversation ids ('conv:<id>'), "
+                "vault pages ('vault:[[Page]]'), or source URLs. Appended to "
+                "any sources the page already lists, never replacing them. "
+                "Leave empty when the page has no external provenance."
             ),
             "break_links": (
                 "Write even when a [[link]] resolves to no page. Default false "
