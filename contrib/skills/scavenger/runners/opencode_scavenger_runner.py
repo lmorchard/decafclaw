@@ -29,6 +29,8 @@ FORWARDED_ENV_KEYS = (
     "ANTHROPIC_BASE_URL",
     "OPENAI_API_KEY",
     "OPENAI_BASE_URL",
+    "PORTIA_BASE_URL",
+    "PORTIA_API_KEY",
     "GEMINI_API_KEY",
     "OPENCODE_MODEL",
 )
@@ -176,6 +178,14 @@ def collect_env_vars(
                     from_config.append("ANTHROPIC_API_KEY")
                     if anthropic_cfg.get("url") and "ANTHROPIC_BASE_URL" not in env_vars:
                         env_vars["ANTHROPIC_BASE_URL"] = str(anthropic_cfg["url"])
+            if "PORTIA_API_KEY" not in env_vars:
+                portia_cfg = providers.get("portia-llamacpp", {})
+                portia_key = portia_cfg.get("api_key")
+                if portia_key:
+                    env_vars["PORTIA_API_KEY"] = portia_key
+                    from_config.append("PORTIA_API_KEY")
+                    if portia_cfg.get("url") and "PORTIA_BASE_URL" not in env_vars:
+                        env_vars["PORTIA_BASE_URL"] = str(portia_cfg["url"])
             if from_config:
                 permission_clause = _config_permission_warning(cfg_file)
                 suffix = f"; {permission_clause}" if permission_clause else ""

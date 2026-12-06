@@ -267,6 +267,7 @@ def build_tool_list(ctx: "Context", *, all_defs: list | None = None) -> tuple[li
         fetched,
         skill_tool_names,
         model_name=ctx.active_model,
+        tripped_names=ctx.tools.tripped_tools,
     )
 
     # Apply allowed_tools / disallowed_tools filters
@@ -317,7 +318,9 @@ def build_tool_list(ctx: "Context", *, all_defs: list | None = None) -> tuple[li
     # context cannot call.
     if search_permitted:
         core_names = {td.get("function", {}).get("name", "") for td in TOOL_DEFINITIONS}
-        deferred_text = build_deferred_list_text(deferred, core_names=core_names)
+        deferred_text = build_deferred_list_text(
+            deferred, core_names=core_names, degraded_names=ctx.tools.tripped_tools
+        )
     else:
         deferred_text = None
     guidance_text = build_tool_guidance_text(active, trusted_guidelines)

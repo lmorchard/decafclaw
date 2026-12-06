@@ -72,6 +72,20 @@ and refetches a fresh page, so the count drops to zero and grows again;
 the count-unchanged case above is the empty pagination batch, not the
 reconnect refetch.
 
+**Scroll re-pin on visibility regain (#2175).** Mobile browsers move the
+transcript's scroll offset while the page is hidden — screen lock/unlock,
+tab restoration, and viewport recalculation on resume can leave a view
+that was following the bottom stranded above the newest messages (the
+"scrolls backward when losing & regaining focus" report). `chat-view.js`
+snapshots the follow intent on `visibilitychange` → `hidden` (was the
+scroll-to-bottom button hidden?) and, when the page becomes visible
+again, re-pins a follower to the bottom via the deferred rAF
+re-application in `#scrollToBottom`, so the browser's own resume-time
+scroll adjustments cannot leave the view adrift. A user who had
+deliberately scrolled up (button visible) keeps their position. The
+listener is removed in `disconnectedCallback`, so detached views are
+never scrolled on their behalf.
+
 **Outbound queue (#1416).** `WebSocketClient.send()` never drops: while the
 socket is not open it buffers the frame (`pendingCount` tracks the queue) and
 flushes the buffer in order on `open`, ahead of reconnect housekeeping. A frame
@@ -402,6 +416,10 @@ WYSIWYG markdown editor for vault pages, accessible from the sidebar:
   (both commit on **Apply** or Enter; Cancel/Escape/outside-click discards).
   A plain `[[text]]` link shows its text as the target, and clearing the
   target stores the plain form.
+- **Standard markdown links**: a click on a `[text](url)` link opens the
+  target in a new tab, in both edit mode — where ProseMirror's contenteditable
+  would otherwise swallow the click — and view mode, so links cannot navigate
+  the SPA away (#2195). The links carry a pointer cursor in the editor.
 - **Frontmatter editing**: a metadata strip above the body shows `summary` and
   tags in view mode; edit mode swaps it for typed controls plus a raw-YAML
   escape hatch. The disclosure control sits at the start of the toolbar row in

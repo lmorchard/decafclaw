@@ -117,7 +117,7 @@ slots, so fixed and dynamic content keep their documented positions.
 
 ## Reference and journal extensions (default on)
 
-Four small extensions own the remaining per-turn fixed-cost injections, so
+Five small extensions own the remaining per-turn fixed-cost injections, so
 `ContextComposer` only orchestrates slots and provider assembly (#1491):
 
 - `vault_references.py` — explicit `@[[Page]]` references and the currently
@@ -130,12 +130,18 @@ Four small extensions own the remaining per-turn fixed-cost injections, so
   default) as an authoritative `system` message. `HEAD`, not archived, source
   `vault_guide`. Read fresh each turn; traversal and absolute paths are
   refused.
+- `standing_models.py` — the L1 abstracts of designated standing model
+  pages (`memory.standing_models`, #1817) as an authoritative `system`
+  message: ambient ground truth with no retrieval latency. `HEAD`, not
+  archived, source `standing_models`. Read fresh each turn; entries must
+  be vault-relative (traversal and absolute paths refused), and the
+  combined block is capped at `memory.standing_models_max_tokens`.
 - `recent_journal.py` — recently written journal entries on a small fixed
   budget with the same delta-cursor contract as scratchpad notes.
   `WORKING_MEMORY`, not archived, source `recent_journal` (clock seam at
   `extensions.recent_journal._now`).
 
-All four skip heartbeat / scheduled / child-agent turns and fail open.
+All five skip heartbeat / scheduled / child-agent turns and fail open.
 
 The `[Context: ...]` status line stays a core pipeline stage: its content
 depends on the final token accounting of every source in the turn, including
@@ -280,7 +286,7 @@ Registry helpers: `register_extension_type(name, factory, *, default_enabled=Fal
 
 `default_enabled=True` marks a core type that `load_config` seeds when `config.json` defines no entry for it. The flag lives in the `ExtensionTypeMeta` record (`get_extension_type_meta`) and is replaced along with the factory on re-registration, so a test or embedder that swaps a type also chooses its default.
 
-Built-in modules register themselves at import time. `ensure_builtin_extension_types()` imports the built-in modules (`compaction`, `diagnostics_and_telemetry`, `mentions`, `preempt_hints`, `recent_journal`, `reflection`, `scratchpad_notes`, `vault_guide`, `vault_references`, `vault_retrieval`, `improvement_scout`, `mem0`) lazily so `BaseExtension` is already defined (avoids an import cycle), registers any missing name, and is idempotent. Both `load_config` (for seeding) and `init_extensions` call it.
+Built-in modules register themselves at import time. `ensure_builtin_extension_types()` imports the built-in modules (`compaction`, `diagnostics_and_telemetry`, `mentions`, `preempt_hints`, `recent_journal`, `reflection`, `scratchpad_notes`, `standing_models`, `vault_guide`, `vault_references`, `vault_retrieval`, `improvement_scout`, `mem0`) lazily so `BaseExtension` is already defined (avoids an import cycle), registers any missing name, and is idempotent. Both `load_config` (for seeding) and `init_extensions` call it.
 
 ## Loading
 

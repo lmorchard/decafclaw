@@ -69,53 +69,47 @@ RUN test "$(opencode --version | sed 's/^[^0-9]*//' | cut -d. -f1)" = "2" \
 # Provider configuration for the homelab model gateway. The API key is resolved
 # from OPENAI_API_KEY at runtime, so no credential is baked into the image.
 # Supply the key through scavenger_env_create(env_vars={...}) or --env.
-RUN mkdir -p /root/.config/opencode && cat > /root/.config/opencode/opencode.json <<'JSON'
-{
-  "$schema": "https://opencode.ai/config.json",
-  "provider": {
-    "otari": {
-      "npm": "@ai-sdk/openai-compatible",
-      "name": "Otari Homelab Gateway",
-      "options": {
-        "baseURL": "{env:OPENAI_BASE_URL}",
-        "apiKey": "{env:OPENAI_API_KEY}"
-      },
-      "models": {
-        "deepseek-v4.1-flash-1017": {
-          "name": "DeepSeek V4.1 Flash 1017",
-          "id": "deepseek/deepseek-v4.1-flash-1017"
-        },
-        "deepseek-v4-pro": {
-          "name": "DeepSeek V4 Pro",
-          "id": "deepseek/deepseek-v4-pro"
-        }
-      }
-    },
-    "portia-ollama": {
-      "npm": "@ai-sdk/openai-compatible",
-      "name": "Portia Ollama Local",
-      "options": {
-        "baseURL": "http://100.119.43.100:11434/v1",
-        "apiKey": "ollama"
-      },
-      "models": {
-        "qwen3.8-27b": {
-          "name": "Qwen 3.8 27B MLX",
-          "id": "qwen3.8:27b-mlx"
-        },
-        "flint-40b": {
-          "name": "Flint 40B Reviewer",
-          "id": "flint:40b-a2b-qat-int4"
-        },
-        "inkling-2-mini-64k": {
-          "name": "Thinking Machines Inkling 2 Mini (64k)",
-          "id": "inkling-2-mini-64k-ctx:latest"
-        }
-      }
-    }
-  }
-}
-JSON
+#
+# Both provider blocks are connection-configurable by environment, so a worker
+# reaches whichever endpoint its deployment runs without patching this file or
+# the container. The `otari` block reads OPENAI_BASE_URL; the `portia-llamacpp`
+# block reads PORTIA_BASE_URL and PORTIA_API_KEY. A provider name is deployment
+# state (ghflow #317/#319): the baked default once named `portia-ollama` at an
+# Ollama port with Ollama-style ids, while the host actually serves llama.cpp on
+# :1235 with owner-namespaced ids — a stale default no run could use, which is
+# why operators were hand-patching opencode.json inside the container. The model
+# ids below are the ones this deployment's llama.cpp server serves; the endpoint
+# that serves them comes from the environment.
+#
+# Written with printf, not a `cat <<'JSON'` heredoc: podman's builder (buildah
+# 1.33 on the fleet) reads the heredoc body as Dockerfile instructions and fails
+# with `Unknown instruction: "{"`. printf with one quoted line per row is
+# portable across docker and podman.
+RUN mkdir -p /root/.config/opencode && printf '%s\n' \
+  '{' \
+  '  "$schema": "https://opencode.ai/config.json",' \
+  '  "provider": {' \
+  '    "otari": {' \
+  '      "npm": "@ai-sdk/openai-compatible",' \
+  '      "name": "Otari Homelab Gateway",' \
+  '      "options": { "baseURL": "{env:OPENAI_BASE_URL}", "apiKey": "{env:OPENAI_API_KEY}" },' \
+  '      "models": {' \
+  '        "deepseek-v4.1-flash-1017": { "name": "DeepSeek V4.1 Flash 1017", "id": "deepseek/deepseek-v4.1-flash-1017" },' \
+  '        "deepseek-v4-pro": { "name": "DeepSeek V4 Pro", "id": "deepseek/deepseek-v4-pro" }' \
+  '      }' \
+  '    },' \
+  '    "portia-llamacpp": {' \
+  '      "npm": "@ai-sdk/openai-compatible",' \
+  '      "name": "Portia llama.cpp Local",' \
+  '      "options": { "baseURL": "{env:PORTIA_BASE_URL}", "apiKey": "{env:PORTIA_API_KEY}" },' \
+  '      "models": {' \
+  '        "qwen/qwen4-35b-a3b-256k": { "name": "Qwen4 35B A3B (256k)", "id": "qwen/qwen4-35b-a3b-256k" },' \
+  '        "qwen/qwen3.5-35b-a3b": { "name": "Qwen3.5 35B A3B", "id": "qwen/qwen3.5-35b-a3b" }' \
+  '      }' \
+  '    }' \
+  '  }' \
+  '}' \
+  > /root/.config/opencode/opencode.json
 
 # Set up working directory
 WORKDIR /workspace

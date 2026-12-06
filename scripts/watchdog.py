@@ -1,0 +1,418 @@
+#!/usr/bin/env python3
+"""Watchdog for a wedged DecafClaw daemon.
+
+Polls the unauthenticated `/ping` canary and, after consecutive misses, records
+evidence *before* alerting. `/ping` does no work, so a slow reply means the
+event loop is blocked rather than busy — which is what #2216 looked like for
+hours before we could name it.
+
+Why a separate process: the thing being watched cannot witness its own freeze.
+A watchdog running inside the daemon would stall alongside it. This script
+imports nothing from decafclaw and only needs the stdlib.
+
+Ordering matters. Evidence is written before any notification is attempted: a
+wedged daemon may be SIGKILLed by TimeoutStopSec while a notification is still
+in flight, and that is when the captured state matters most.
+
+Run via: decafclaw-watchdog.service (see deploy/), or manually:
+    python scripts/watchdog.py --once-for-test
+
+Exit codes: 0 healthy, 1 freeze detected (after capturing), 2 usage error.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import shutil
+import subprocess
+import sys
+import time
+import urllib.error
+import urllib.request
+from datetime import datetime, timezone
+
+DEFAULT_URL = "http://127.0.0.1:18880/ping"
+DEFAULT_INTERVAL = 2.0
+DEFAULT_MISSES = 3
+DEFAULT_TIMEOUT = 2.0
+# A restart refuses connections for seconds and is indistinguishable from a
+# freeze by probe outcome alone. Suppress captures this long after the unit
+# entered active. Must exceed the restart window (unit stop + start); 20s
+# comfortably covers the 15s TimeoutStopSec plus startup.
+DEFAULT_STARTUP_GRACE = 20.0
+# Overridable so tests — and anyone re-running a capture deliberately — do not
+# write into the operator's real evidence directory. The CLI test spawns this
+# script as a subprocess, where monkeypatch cannot reach it; without an env
+# override the suite writes production state (observed: three junk captures
+# from a single test run, on top of two from an earlier ad-hoc run).
+EVIDENCE_DIR = os.environ.get(
+    "DECAFCLAW_WATCHDOG_EVIDENCE_DIR",
+    os.path.expanduser("~/.local/state/decafclaw/watchdog"),
+)
+
+
+def utc_stamp() -> str:
+    return datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+
+
+# Probe outcomes.
+#
+# The distinction that matters is not "good reply / bad reply" but *why*: a
+# 404 is a fast reply, so classifying it as a miss inverted the canary's own
+# signal and produced false freeze captures on first deploy (#2234). Only a
+# refusal or a timeout means the process is gone or the loop is blocked.
+OK = "ok"
+HANG = "hang"  # refused or timed out: the freeze path
+MISCONFIGURED = "misconfigured"  # answered, but not 200: wrong URL or stale build
+
+
+def probe(url: str, timeout: float) -> tuple[str, str, float]:
+    """One canary request.
+
+    Returns (outcome, detail, elapsed). Keeps answered/refused/timed-out
+    distinct, and separates a non-200 *reply* from a missing one: the first is
+    a configuration fault, the second is the freeze this exists to catch.
+    """
+    started = time.monotonic()
+    try:
+        with urllib.request.urlopen(url, timeout=timeout) as response:
+            body = response.read()
+            elapsed = time.monotonic() - started
+            if response.status == 200 and body.strip():
+                return OK, f"HTTP {response.status}", elapsed
+            return MISCONFIGURED, f"HTTP {response.status}", elapsed
+    except urllib.error.HTTPError as exc:
+        # A status was returned promptly; the loop is alive.
+        return MISCONFIGURED, f"HTTP {exc.code}", time.monotonic() - started
+    except urllib.error.URLError as exc:
+        reason = getattr(exc, "reason", exc)
+        kind = "refused" if "refused" in str(reason).lower() else "unreachable"
+        return HANG, f"{kind}: {reason}", time.monotonic() - started
+    except (TimeoutError, OSError) as exc:
+        return HANG, f"timeout after {timeout}s: {exc}", time.monotonic() - started
+
+
+def _children(pid: int) -> list[int]:
+    """Direct children of pid, from /proc. Missing or unreadable is empty."""
+    kids: list[int] = []
+    try:
+        for task in os.listdir(f"/proc/{pid}/task"):
+            with open(f"/proc/{pid}/task/{task}/children", encoding="ascii") as handle:
+                kids.extend(int(tok) for tok in handle.read().split())
+    except (OSError, ValueError):
+        pass
+    return kids
+
+
+def _is_python(pid: int) -> bool:
+    try:
+        return "python" in os.readlink(f"/proc/{pid}/exe").lower()
+    except OSError:
+        return False
+
+
+def find_main_pid(unit: str) -> int | None:
+    """The Python PID to hand to py-spy.
+
+    MainPID is not necessarily Python: `decafclaw.service` runs
+    `uv run --extra memory decafclaw`, so systemd's MainPID is the *uv* wrapper
+    and the interpreter is its child. py-spy dump against the wrapper fails with
+    "Failed to find python version from target process" — verified on the live
+    host — so resolving the child is what makes stack capture work at all.
+    """
+    try:
+        out = subprocess.run(
+            ["systemctl", "--user", "show", unit, "-p", "MainPID", "--value"],
+            capture_output=True,
+            text=True,
+            timeout=5,
+            check=False,
+        ).stdout.strip()
+        pid = int(out)
+    except (subprocess.SubprocessError, ValueError):
+        return None
+    if pid <= 0:
+        return None
+    if _is_python(pid):
+        return pid
+    # Walk down a few levels; uv may interpose a shim before the interpreter.
+    frontier, seen = [pid], {pid}
+    for _depth in range(4):
+        nxt: list[int] = []
+        for candidate in frontier:
+            for kid in _children(candidate):
+                if kid in seen:
+                    continue
+                seen.add(kid)
+                if _is_python(kid):
+                    return kid
+                nxt.append(kid)
+        if not nxt:
+            break
+        frontier = nxt
+    return pid  # no interpreter found; let py-spy report the failure
+
+
+def unit_uptime(unit: str) -> float | None:
+    """Seconds since the unit last entered `active`, or None if unknown.
+
+    Uses ActiveEnterTimestampMonotonic, not the wall-clock property: monotonic
+    is unaffected by NTP steps or suspend. A unit that just restarted is the
+    one case where "refused / timed out" is expected rather than alarming —
+    stopping it genuinely refuses connections for a few seconds.
+    """
+    try:
+        out = subprocess.run(
+            ["systemctl", "--user", "show", unit, "-p", "ActiveEnterTimestampMonotonic", "--value"],
+            capture_output=True,
+            text=True,
+            timeout=5,
+            check=False,
+        ).stdout.strip()
+        entered_us = int(out)
+    except (subprocess.SubprocessError, ValueError):
+        return None
+    if entered_us <= 0:
+        return None  # never entered active, or not a timestamp
+    return max(0.0, time.clock_gettime(time.CLOCK_MONOTONIC) - entered_us / 1_000_000)
+
+
+def suppress_as_restart(uptime: float | None, grace: float) -> bool:
+    """True when a HANG outcome should be ignored because the unit just started.
+
+    Answers the real question — "did this process just start?" — rather than
+    approximating it with a longer timeout, which would delay detection of a
+    genuine freeze by exactly the same margin.
+
+    Unknown uptime (systemd unqueryable) is NOT suppressed: a missed capture is
+    worse than an extra alert, since the capture is the scarce artifact.
+    """
+    if grace <= 0 or uptime is None:
+        return False
+    return uptime < grace
+
+
+def capture_evidence(unit: str, first_miss: float, detail: str, pid_override: int | None = None) -> str:
+    """Record what we can while the target is still wedged. Never raises.
+
+    `pid_override` exists so the capture path can be exercised against a known
+    hung process on demand (see --capture-pid). Every live capture before this
+    was written was a restart artifact that contained no stack: the artifact had
+    never once been proven good, because nothing could force the path to run.
+    """
+    os.makedirs(EVIDENCE_DIR, exist_ok=True)
+    path = os.path.join(EVIDENCE_DIR, f"freeze-{utc_stamp()}.txt")
+    chunks: list[str] = [
+        "DecafClaw freeze evidence",
+        f"unit: {unit}",
+        f"first miss: {datetime.fromtimestamp(first_miss, timezone.utc).isoformat()}",
+        f"last probe: {detail}",
+        "",
+    ]
+
+    pid = pid_override if pid_override is not None else find_main_pid(unit)
+    chunks.append(f"MainPID: {pid}")
+
+    # py-spy dumps a running Python's stack WITHOUT stopping it. This is the
+    # piece that names the blocking call outright instead of making you infer
+    # it from log timing gaps, as #2216 required.
+    pyspy = shutil.which("py-spy")
+    if pid and pyspy:
+        try:
+            dump = subprocess.run(
+                [pyspy, "dump", "--pid", str(pid)],
+                capture_output=True,
+                text=True,
+                timeout=20,
+                check=False,
+            )
+            chunks += ["", "--- py-spy dump ---", dump.stdout or dump.stderr]
+        except (subprocess.SubprocessError, OSError) as exc:
+            chunks += ["", f"--- py-spy failed: {exc} ---"]
+    elif pid:
+        chunks += [
+            "",
+            "--- py-spy NOT INSTALLED: no stack capture available ---",
+            "Install py-spy to capture the blocking frame automatically.",
+        ]
+
+    # Journal window: from shortly before the first miss to now.
+    try:
+        since = datetime.fromtimestamp(first_miss - 10, timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
+        journal = subprocess.run(
+            ["journalctl", "--user", "-u", unit, "--since", since, "--no-pager", "-o", "short-precise"],
+            capture_output=True,
+            text=True,
+            timeout=25,
+            check=False,
+        )
+        chunks += ["", f"--- journal since {since} (last 400 lines) ---"]
+        chunks += (journal.stdout or journal.stderr).splitlines()[-400:]
+    except (subprocess.SubprocessError, OSError) as exc:
+        # OSError too: journalctl absent means FileNotFoundError, and a capture
+        # that raises while recording a failure loses everything it gathered.
+        chunks += ["", f"--- journal capture failed: {exc} ---"]
+
+    try:
+        with open(path, "w", encoding="utf-8") as handle:
+            handle.write("\n".join(chunks) + "\n")
+    except OSError:
+        return ""
+    return path
+
+
+def notify(title: str, body: str) -> None:
+    """Best-effort operator alert. Never raises; evidence already exists."""
+    try:
+        subprocess.run(
+            ["notify-send", title, body],
+            capture_output=True,
+            timeout=5,
+            check=False,
+        )
+    except (subprocess.SubprocessError, FileNotFoundError):
+        pass
+    print(f"ALERT: {title} — {body}", file=sys.stderr)
+
+
+def main(argv: list[str]) -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--url", default=os.environ.get("DECAFCLAW_PING_URL", DEFAULT_URL))
+    parser.add_argument("--unit", default="decafclaw.service")
+    parser.add_argument("--interval", type=float, default=DEFAULT_INTERVAL)
+    parser.add_argument(
+        "--misses", type=int, default=DEFAULT_MISSES, help="consecutive misses before declaring a freeze"
+    )
+    parser.add_argument("--timeout", type=float, default=DEFAULT_TIMEOUT)
+    parser.add_argument(
+        "--startup-grace",
+        type=float,
+        default=DEFAULT_STARTUP_GRACE,
+        help="seconds after the target unit entered active to ignore misses (restart, not freeze)",
+    )
+    parser.add_argument("--once", action="store_true", help="single probe, report, exit (for testing)")
+    parser.add_argument(
+        "--capture-pid",
+        type=int,
+        default=None,
+        help="force one capture against this PID and exit (proves the capture path works)",
+    )
+    parser.add_argument("--dry-run", action="store_true", help="never capture or alert; report what would happen")
+    args = parser.parse_args(argv)
+
+    if args.capture_pid is not None:
+        # Force the evidence path on demand. Without this the path only runs
+        # during a real freeze, which is why the artifact went unproven through
+        # four separate bugs (missing PATH, wrong PID, and others).
+        path = capture_evidence(
+            args.unit,
+            time.time(),
+            f"FORCED CAPTURE via --capture-pid {args.capture_pid}",
+            pid_override=args.capture_pid,
+        )
+        has_stack = False
+        if path:
+            try:
+                with open(path, encoding="utf-8") as handle:
+                    body = handle.read()
+                has_stack = "Thread " in body or 'File "' in body
+            except OSError:
+                pass
+        print(json.dumps({"evidence": path, "contains_stack": has_stack}))
+        return 0 if (path and has_stack) else 1
+
+    if args.once:
+        outcome, detail, elapsed = probe(args.url, args.timeout)
+        print(
+            json.dumps(
+                {"ok": outcome == OK, "outcome": outcome, "detail": detail, "elapsed_ms": round(elapsed * 1000, 1)}
+            )
+        )
+        return 0 if outcome == OK else 1
+
+    consecutive = 0
+    first_miss = 0.0
+    last_detail = ""
+    # Report a misconfigured canary once, and again only when it changes.
+    # It is a standing condition, not a per-poll event; repeating it every
+    # interval is the noise this replaces (#2234).
+    last_misconfigured: str | None = None
+    while True:
+        outcome, detail, _elapsed = probe(args.url, args.timeout)
+
+        if outcome == MISCONFIGURED:
+            if detail != last_misconfigured:
+                message = (
+                    f"canary misconfigured: /ping answered {detail} — the endpoint is "
+                    f"missing or served by a build that predates it. Not a freeze; "
+                    f"no evidence captured."
+                )
+                if args.dry_run:
+                    print(f"DRY RUN: {message}", flush=True)
+                else:
+                    notify("DecafClaw canary misconfigured", message)
+                last_misconfigured = detail
+            # Deliberately does not touch the freeze counters: a fast non-200
+            # reply says nothing about loop availability either way.
+            consecutive = 0
+            first_miss = 0.0
+            time.sleep(args.interval)
+            continue
+
+        if outcome == OK:
+            if last_misconfigured is not None:
+                print(f"canary restored ({detail})", flush=True)
+                last_misconfigured = None
+            if consecutive >= args.misses:
+                print(f"recovered after {consecutive} miss(es)", flush=True)
+            consecutive = 0
+            first_miss = 0.0
+            time.sleep(args.interval)
+            continue
+
+        # outcome == HANG: the only path that captures evidence.
+        #
+        # Unless the unit just (re)started. A restart refuses connections for
+        # seconds, which is indistinguishable from a freeze by probe outcome
+        # alone; every /update otherwise wrote a capture and fired an alert.
+        within_grace = False
+        if args.startup_grace > 0:
+            uptime = unit_uptime(args.unit)
+            if suppress_as_restart(uptime, args.startup_grace):
+                within_grace = True
+                if consecutive == 0:  # report once per restart, not per poll
+                    print(
+                        f"miss during startup grace ({uptime:.1f}s uptime < {args.startup_grace:g}s) — "
+                        f"treating as restart, not freeze",
+                        flush=True,
+                    )
+        if within_grace:
+            consecutive = 0
+            first_miss = 0.0
+            time.sleep(args.interval)
+            continue
+
+        if consecutive == 0:
+            first_miss = time.time()
+        consecutive += 1
+        last_detail = detail
+        if consecutive >= args.misses:
+            if args.dry_run:
+                print(f"DRY RUN: would capture evidence ({last_detail})", flush=True)
+            else:
+                evidence = capture_evidence(args.unit, first_miss, last_detail)
+                notify(
+                    "DecafClaw not responding",
+                    f"{consecutive} consecutive /ping misses ({last_detail}). Evidence: {evidence or 'capture failed'}",
+                )
+            consecutive = 0  # re-arm; don't spam a persistent wedge
+        time.sleep(args.interval)
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main(sys.argv[1:]))
+    except KeyboardInterrupt:
+        sys.exit(0)

@@ -21,6 +21,7 @@ from typing import TYPE_CHECKING
 
 from .archive import append_message
 from .conversation_paths import conversation_dir
+from .json_repair import JSONRepairError, repair_json
 from .media import EndTurnConfirm, ToolResult, WidgetInputPause, derive_tool_status, media_render_kind
 from .telemetry import get_tracer
 from .tool_outputs import COMPLETE, capture, handle_note
@@ -349,11 +350,22 @@ async def _execute_single_tool_impl(call_ctx, tc, semaphore):
     """
     tool_call_id = tc["id"]
     fn_name = tc["function"]["name"]
+    # Parse arguments: valid JSON passes through json.loads unchanged.
+    # Malformed arguments get one deterministic syntax-only repair pass
+    # (#146); if repair also fails, the tool is NOT executed — the model
+    # receives an error ToolResult describing the problem so it can retry,
+    # instead of the old silent fallthrough to empty arguments.
+    arg_error: str | None = None
     try:
         fn_args = json.loads(tc["function"]["arguments"])
     except json.JSONDecodeError as e:
-        log.error(f"Malformed tool call arguments for {fn_name}: {e}")
-        fn_args = {}
+        try:
+            fn_args = repair_json(tc["function"]["arguments"])
+            log.debug(f"Repaired malformed JSON arguments for {fn_name} ({e})")
+        except JSONRepairError:
+            log.error(f"Malformed tool call arguments for {fn_name}: {e}")
+            arg_error = str(e)
+            fn_args = {}
 
     log.info(f"Tool call: {fn_name}({fn_args})")
 
@@ -365,19 +377,22 @@ async def _execute_single_tool_impl(call_ctx, tc, semaphore):
             await call_ctx.publish(
                 "tool_start", tool=fn_name, args=fn_args, tool_call_id=tool_call_id, conv_id=call_ctx.conv_id
             )
-            heartbeat_task = asyncio.create_task(_tool_heartbeat(call_ctx, fn_name, tool_call_id, time.monotonic()))
-            # Isolated boundary (#324): an anyio cancel-scope cancellation
-            # that escapes the tool dies here instead of propagating into the
-            # batch task and aborting sibling calls.
-            result = await _run_tool_call_isolated(call_ctx, fn_name, fn_args)
-            log.debug(f"Tool result [{fn_name}]: {result.text[:200]}...")
+            if arg_error is not None:
+                result = ToolResult(text=f"[error: malformed JSON arguments for tool {fn_name}: {arg_error}]")
+            else:
+                heartbeat_task = asyncio.create_task(_tool_heartbeat(call_ctx, fn_name, tool_call_id, time.monotonic()))
+                # Isolated boundary (#324): an anyio cancel-scope cancellation
+                # that escapes the tool dies here instead of propagating into the
+                # batch task and aborting sibling calls.
+                result = await _run_tool_call_isolated(call_ctx, fn_name, fn_args)
+                log.debug(f"Tool result [{fn_name}]: {result.text[:200]}...")
 
-            # Process media per-tool-call (save/upload, replace placeholders)
-            file_ids = await process_tool_media(call_ctx, result)
-            if file_ids:
-                await call_ctx.publish(
-                    "tool_media_uploaded", tool=fn_name, file_ids=file_ids, tool_call_id=tool_call_id
-                )
+                # Process media per-tool-call (save/upload, replace placeholders)
+                file_ids = await process_tool_media(call_ctx, result)
+                if file_ids:
+                    await call_ctx.publish(
+                        "tool_media_uploaded", tool=fn_name, file_ids=file_ids, tool_call_id=tool_call_id
+                    )
         except asyncio.CancelledError:
             result = ToolResult(text=f"[cancelled: {fn_name}]")
         except Exception as e:

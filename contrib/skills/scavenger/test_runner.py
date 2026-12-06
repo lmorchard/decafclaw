@@ -103,6 +103,10 @@ def test_collect_env_vars_reads_decafclaw_config(monkeypatch, tmp_path):
                         "api_key": "cfg-anthropic-key",
                         "url": "https://api.anthropic.com",
                     },
+                    "portia-llamacpp": {
+                        "api_key": "cfg-portia-key",
+                        "url": "http://100.119.43.100:1235/v1",
+                    },
                 }
             }
         ),
@@ -116,6 +120,8 @@ def test_collect_env_vars_reads_decafclaw_config(monkeypatch, tmp_path):
     assert env["OPENAI_BASE_URL"] == "https://us.api.openai.com/v1"
     assert env["ANTHROPIC_API_KEY"] == "cfg-anthropic-key"
     assert env["ANTHROPIC_BASE_URL"] == "https://api.anthropic.com"
+    assert env["PORTIA_API_KEY"] == "cfg-portia-key"
+    assert env["PORTIA_BASE_URL"] == "http://100.119.43.100:1235/v1"
     assert env["GH_TOKEN"] == "cfg-gh-token"
 
 

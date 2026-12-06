@@ -67,7 +67,7 @@ Decide what pages to touch:
 
 For each planned update (all paths must start with `agent/pages/` — if you catch yourself about to write elsewhere, stop and reconsider):
 
-- `vault_read` the existing page, then revise and `vault_write` the updated content. Keep the existing path (still under `agent/pages/`).
+- `vault_read` the existing page, then revise and `vault_write` the updated content. Keep the existing path (still under `agent/pages/`). Pass `sources=[<the new source URL or file path>]` so this ingest's provenance accumulates on the page.
 - For the new primary page, `vault_write(page=agent/pages/<subfolder>/<name>, content=...)` with:
   - YAML frontmatter:
     ```yaml
@@ -76,6 +76,7 @@ For each planned update (all paths must start with `agent/pages/` — if you cat
     summary: <one-line summary of the page>
     ---
     ```
+  - `sources=[<the source URL or file path>]` — pass the source you fetched as a provenance ref so garden can drift-check this page against it later. The list is additive: a later ingest of another source into the same page appends, it never replaces. Keep the prose `## Sources` section too — it mirrors the frontmatter for human readers.
   - Body that synthesizes the source in your own words. Add `[[wiki-links]]` to related pages you touched in this ingest.
   - `## Sources` section at the bottom with the URL or file path and the current date (use `current_time`).
   - **Never put a URL inside `[[...]]`.** Wiki-links resolve vault page names; a URL there can never resolve and pollutes the broken-link audit. Write sources as plain text or `[label](url)` — e.g. `- [post](https://example.com) (2026-04-10)`, never `[[https://example.com]]`.
