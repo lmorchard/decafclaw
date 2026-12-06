@@ -740,3 +740,42 @@ def test_homarr_rgb_schema_survives_intact():
     emitted = body["tools"][0]["functionDeclarations"][0]["parametersJsonSchema"]["properties"]["rgb"]
 
     assert emitted == schema, "tuple constraints must not be rewritten (#2254)"
+
+
+# -- Inline documents in user messages (#2255) --------------------------------
+#
+# resolve_attachments emits a canonical `file_data` part for documents. Each
+# provider maps it to its own wire form; a PDF must not be silently dropped.
+
+
+def test_user_message_with_pdf_attachment():
+    from decafclaw.llm.providers.vertex import _content_to_parts
+
+    content = [
+        {"type": "text", "text": "summarize this"},
+        {
+            "type": "file_data",
+            "file_data": {
+                "mime_type": "application/pdf",
+                "data": "data:application/pdf;base64,JVBERi0xLjQK",
+                "filename": "report.pdf",
+            },
+        },
+    ]
+    parts = _content_to_parts(content)
+
+    assert parts[0] == {"text": "summarize this"}
+    # Vertex carries documents as inlineData, same field as images.
+    assert parts[1] == {"inlineData": {"mimeType": "application/pdf", "data": "JVBERi0xLjQK"}}
+
+
+def test_file_data_without_a_data_uri_is_skipped():
+    from decafclaw.llm.providers.vertex import _content_to_parts
+
+    content = [
+        {
+            "type": "file_data",
+            "file_data": {"mime_type": "application/pdf", "data": "not-a-data-uri"},
+        }
+    ]
+    assert _content_to_parts(content) == []
