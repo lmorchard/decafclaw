@@ -6,6 +6,7 @@ import asyncio
 import dataclasses
 import importlib
 import json
+import logging
 import os
 import subprocess
 import sys
@@ -14,6 +15,9 @@ import uuid
 from typing import Any, Dict, List, Optional, Tuple
 
 from decafclaw import canvas
+from decafclaw.metrics import record_fleet_job
+
+log = logging.getLogger(__name__)
 
 _skill_dir = os.path.dirname(os.path.abspath(__file__))
 _repo_root = os.path.abspath(os.path.join(_skill_dir, "..", "..", ".."))
@@ -46,8 +50,10 @@ try:
         merge_env_vars,
         new_job_dir,
         parse_env_assignments,
+        parse_mem_limit,
         probe_host,
         reconcile_leases,
+        refresh_fleet_lease_metrics,
         remote_argv,
         resolve_recipes_dir,
         run_ssh,
@@ -80,8 +86,10 @@ except ImportError:
         merge_env_vars,
         new_job_dir,
         parse_env_assignments,
+        parse_mem_limit,
         probe_host,
         reconcile_leases,
+        refresh_fleet_lease_metrics,
         remote_argv,
         resolve_recipes_dir,
         run_ssh,
@@ -179,7 +187,15 @@ def scavenger_wake(ctx: Any, host: str) -> str:
     if not cfg.wol_mac:
         return f"Error: Host '{host}' has no wol_mac configured"
 
-    return wake_host(cfg)["message"]
+    result = wake_host(cfg)
+    if result.get("awake"):
+        # A wake is a state change worth exporting: probe the host so the
+        # fleet gauges reflect it just like any other probe (#1752). Fail-open.
+        try:
+            probe_host(cfg, try_wake=False)
+        except Exception as exc:
+            log.debug("scavenger wake probe failed for %s: %s", host, exc)
+    return result["message"]
 
 
 def scavenger_run(
@@ -219,51 +235,67 @@ def scavenger_run(
         real_repo = None
 
     job_dir = new_job_dir()
-    if real_repo:
-        bundle_proc = subprocess.Popen(
-            ["git", "-C", real_repo, "bundle", "create", "-", "HEAD"],
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-        )
-        ssh_wrapper = job_remote_script(
-            target_host,
-            command,
-            job_dir,
-            image=image,
-            mem_limit=mem,
-            cpus=cpus,
-            network=network,
-            repo_bundle=True,
-        )
-        ssh_proc = subprocess.run(
-            ["ssh", "-o", "BatchMode=yes", target_host.ssh_alias, ssh_wrapper],
-            stdin=bundle_proc.stdout,
-            capture_output=True,
-            text=True,
-            timeout=1800,
-            check=False,
-        )
-        if bundle_proc.stdout:
+    started = time.monotonic()
+    bundle_proc: Optional[subprocess.Popen[bytes]] = None
+    try:
+        if real_repo:
+            bundle_proc = subprocess.Popen(
+                ["git", "-C", real_repo, "bundle", "create", "-", "HEAD"],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+            )
+            ssh_wrapper = job_remote_script(
+                target_host,
+                command,
+                job_dir,
+                image=image,
+                mem_limit=mem,
+                cpus=cpus,
+                network=network,
+                repo_bundle=True,
+            )
+            ssh_proc = subprocess.run(
+                ["ssh", "-o", "BatchMode=yes", target_host.ssh_alias, ssh_wrapper],
+                stdin=bundle_proc.stdout,
+                capture_output=True,
+                text=True,
+                timeout=1800,
+                check=False,
+            )
+            if bundle_proc.stdout:
+                bundle_proc.stdout.close()
+            res = ssh_proc
+        else:
+            remote_script = job_remote_script(
+                target_host,
+                command,
+                job_dir,
+                image=image,
+                mem_limit=mem,
+                cpus=cpus,
+                network=network,
+                repo_bundle=False,
+            )
+            res = subprocess.run(
+                ["ssh", "-o", "BatchMode=yes", target_host.ssh_alias, remote_script],
+                capture_output=True,
+                text=True,
+                timeout=1800,
+                check=False,
+            )
+    except subprocess.TimeoutExpired:
+        record_fleet_job(target_host.name, "timeout", time.monotonic() - started, parse_mem_limit(mem))
+        return f"Error: Job timed out after 1800s on {target_host.name}"
+    finally:
+        if bundle_proc is not None and bundle_proc.stdout:
             bundle_proc.stdout.close()
-        res = ssh_proc
-    else:
-        remote_script = job_remote_script(
-            target_host,
-            command,
-            job_dir,
-            image=image,
-            mem_limit=mem,
-            cpus=cpus,
-            network=network,
-            repo_bundle=False,
-        )
-        res = subprocess.run(
-            ["ssh", "-o", "BatchMode=yes", target_host.ssh_alias, remote_script],
-            capture_output=True,
-            text=True,
-            timeout=1800,
-            check=False,
-        )
+
+    record_fleet_job(
+        target_host.name,
+        "success" if res.returncode == 0 else "failure",
+        time.monotonic() - started,
+        parse_mem_limit(mem),
+    )
 
     output = [
         f"Host: {target_host.name} ({target_host.arch}) | Engine: {target_host.engine} | Image: {image}",
@@ -719,6 +751,9 @@ def scavenger_env_list(ctx: Any) -> str:
     """List all active environment reservations across the fleet, as reported by each host."""
     fleet = load_fleet_config()
     leases, unlisted, dropped = reconcile_leases(fleet)
+    # Listing rebuilds the lease cache from the hosts; keep the fleet lease
+    # gauges in step with leases.json state (#1752).
+    refresh_fleet_lease_metrics()
     now = time.time()
     if not leases:
         parts = ["No active environment reservations."]

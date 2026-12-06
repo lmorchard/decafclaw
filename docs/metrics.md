@@ -46,6 +46,39 @@ alone — that is empty unless the conversation pinned a named model config, so
 every default-model call would land under `model=""`, which Prometheus cannot
 distinguish from the label being absent.
 
+## Scavenger fleet metrics (#1752)
+
+The scavenger fleet (`contrib/skills/scavenger`) borrows compute from idle LAN
+machines that deliberately run no daemons — installing node_exporter or
+cAdvisor on them would cause scrape timeouts every time a laptop lid closes.
+DecafClaw runs 24/7 as the controller, so it records fleet state itself and
+Prometheus scrapes this endpoint instead. Target boxen stay 100% daemonless.
+
+The scavenger code calls the `record_fleet_*` helpers in `metrics.py` at the
+moment state changes; they fold into the same in-memory exposition state as
+the loop metrics above. Inside the server process the scavenger engine imports
+them for real; run standalone, the same import is optional and the fallbacks
+are no-ops, so the CLI works with or without DecafClaw installed.
+
+| Metric | Type | Labels | Recorded when |
+|---|---|---|---|
+| `scavenger_host_online` | gauge | `host`, `arch` | every `probe_host()` call (tool probe, scheduled tick, host selection, selfcheck, post-wake probe) |
+| `scavenger_host_eligible` | gauge | `host` | same |
+| `scavenger_host_on_ac_power` | gauge | `host` | same; `nan` when power source is not applicable |
+| `scavenger_host_available_memory_bytes` | gauge | `host` | same, when the probe reported memory |
+| `scavenger_host_load_average` | gauge | `host` | same, when the probe reported a 1-minute load average |
+| `scavenger_active_leases` | gauge | `host`, `kind` | lease mutations: env create, destroy, reap, and env list (snapshot of `leases.json`) |
+| `scavenger_lease_remaining_seconds` | gauge | `env_id`, `host`, `kind` | same; seconds until TTL expiration |
+| `scavenger_jobs_total` | counter | `host`, `status` (`success`/`failure`/`timeout`) | every ephemeral job run (`scavenger_run` tool, engine `execute_job`) |
+| `scavenger_job_duration_seconds` | histogram | `host` | same |
+| `scavenger_offloaded_memory_bytes` | counter | `host` | same; the job's container memory limit — memory moved off the controller |
+
+Lease gauges are snapshots, not accumulations: each record replaces the
+previous state, so a destroyed or reaped lease disappears from the
+exposition rather than lingering at its last value. Host gauges hold the
+latest probe per host; a host that stops answering is never updated again,
+and Prometheus alerts on staleness/absence.
+
 ## Scraping
 
 ```
