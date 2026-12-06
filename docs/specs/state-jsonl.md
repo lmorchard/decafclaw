@@ -1,136 +1,196 @@
 # Spec: `state.jsonl` — decafclaw announces state, the watchdog verifies it
 
-**Status:** proposal, for review before implementation
+**Status:** proposal, ready for implementation
 **Owners:** decafclaw (producer) · decafclaw watchdog (consumer)
-**Supersedes:** the `--startup-grace` heuristic and, eventually, restart detection by probe outcome
-**Refs:** #2216, #2234, #2239
+**Supersedes:** `--startup-grace`, and restart detection by probe outcome
+**Refs:** #2216, #2234, #2239, #2240
 
 ---
 
-## 1. The problem this solves
+## 1. The problem
 
-The watchdog currently *infers* decafclaw's state from side effects. Every bug so far came from that inference:
+The watchdog infers decafclaw's state from side effects. Every bug to date came from that inference:
 
-| Inference | What went wrong |
+| Inference | Failure |
 |---|---|
 | A miss means a freeze | A restart also refuses connections — 10 false captures |
 | 404 means unhealthy | The endpoint simply wasn't there yet |
-| MainPID is the Python | `uv` wraps it; the dump failed |
-| Restart means uptime < 20s | A guess at a duration the daemon knows exactly |
+| `MainPID` is the Python | `uv` wraps it; the dump failed |
+| Restart means uptime < 20s | A guessed duration the daemon knows exactly |
+| Tests write wherever `EVIDENCE_DIR` points | Suite wrote into production evidence |
 
-The daemon knows all of it. The watchdog is reconstructing knowledge that already exists on the other side of the fence, and reconstructing it badly.
+The daemon knows its own state. The watchdog reconstructs that knowledge and reconstructs it badly.
 
 ## 2. The principle
 
 **decafclaw publishes claims about its own state. The watchdog holds expectations for each claim and verifies them.**
 
-They are loosely coupled: the daemon does not know the watchdog exists, the watchdog does not parse the daemon's internals. The file is the entire interface. Anything can read it — the watchdog today, a dashboard later, a human with `tail`.
+Loosely coupled. The daemon does not know the watchdog exists. The watchdog does not parse decafclaw's internals. The file is the entire interface — readable by the watchdog, a dashboard, or `tail`.
 
 The daemon asserts; the watchdog checks. Neither addresses the other.
 
-## 3. The channel
+## 3. Channel
 
 `~/.local/state/decafclaw/state.jsonl` — append-only, one JSON object per line.
 
-**Why JSONL over a rewritten single-state file:**
-- A truncate-and-rewrite can be interrupted, leaving malformed JSON indistinguishable from absent. An append either lands whole or leaves a *detectably* torn last line.
-- History is free, and history is what the first ten captures lacked — each was a snapshot with no context.
-- It matches the project's existing idiom (`audit.jsonl`, `improvement_inbox.jsonl`, per-conversation `inbox.jsonl`).
+**JSONL over a rewritten single-state file:**
+- A truncate-and-rewrite interrupted mid-write leaves malformed JSON *indistinguishable from absent*. An append either lands whole or leaves a detectably torn last line.
+- History is free — and history is what the first ten captures lacked, each a snapshot with no context. It lets us answer "startup took 45s" vs "startup never announced ready."
+- It matches the project's idiom: `audit.jsonl`, `improvement_inbox.jsonl`, per-conversation `inbox.jsonl`.
 
-**Why not `sd_notify`:** it couples decafclaw to systemd, and the daemon should not know who is listening. It also does not survive a crash and is invisible to non-systemd watchers.
+**Not `sd_notify`:** couples decafclaw to systemd. The daemon should not know who listens. Also does not survive a crash.
 
-**Why not log-tailing:** it makes journal prose into a wire protocol. Any future log-line edit would silently change watchdog behaviour.
+**Not log-tailing:** makes journal prose a wire protocol. Any future log-line edit would silently change watchdog behaviour.
 
-**Rotation:** 1 MB cap. When exceeded, rename to `state.jsonl.1` (replacing any prior) and start fresh. Not infinite; large enough that the cap will not be the reason a diagnosis fails. The value is arbitrary by admission — we cannot predict what will prove useful, so we choose "probably everything."
+**Rotation:** cap at **1 MB**. On exceed, rename to `state.jsonl.1` (replacing any prior), start fresh. Arbitrary by admission — we cannot predict what proves useful, so we choose "probably everything, but bounded."
+
+**Path override:** `DECAFCLAW_STATE_FILE`, mirroring `DECAFCLAW_WATCHDOG_EVIDENCE_DIR` from #2240. Tests must never write production state — that mistake already occurred twice.
 
 ## 4. Claims
 
-Four states. Each carries a monotonic clock reading so a reader never trusts wall-clock arithmetic.
+Five states. Each carries a wall-clock timestamp for journal correlation and a PID for stale-claim detection.
 
 ```jsonc
 {"state":"starting","t":1796505183.201,"pid":814271}
 {"state":"ready","t":1796505185.317,"pid":814271,"startup_s":2.116}
 {"state":"stopping","t":1796510000.004,"pid":814271,"reason":"SIGTERM"}
-{"state":"exited","t":1796510001.882,"pid":814271}
+{"state":"exiting","t":1796510001.882,"pid":814271,"stop_s":1.878}
+{"state":"exited","t":1796510002.013,"pid":814271}
 ```
 
 | Field | Meaning |
 |---|---|
-| `state` | `starting` \| `ready` \| `stopping` \| `exited` |
-| `t` | `time.time()` at emission — wall clock, for correlation with journal |
-| `pid` | The daemon's own PID. Lets a reader detect a stale claim from a previous process. |
-| `startup_s` | On `ready` only: seconds from process start to ready. **This is the source of the startup deadline.** |
-| `reason` | On `stopping` only: why (e.g. `SIGTERM`). |
+| `state` | `starting` \| `ready` \| `stopping` \| `exiting` \| `exited` |
+| `t` | `time.time()` at emission — wall clock, for correlating with the journal |
+| `pid` | The daemon's own PID; lets a reader spot a claim from a previous process |
+| `startup_s` | `ready` only: seconds from process start to ready. **Source of the startup deadline.** |
+| `reason` | `stopping` only: e.g. `SIGTERM` |
+| `stop_s` | `exiting` only: seconds from `stopping` to teardown complete. **Answers "how long did draining take?"** |
 
-Written at boundaries that already exist — no new lifecycle machinery:
+### Boundaries
 
-| Boundary | Existing log line | Claim |
+All five sites already exist in `runner.py:run_all()`. No new lifecycle machinery.
+
+| Claim | Site | Line |
 |---|---|---|
-| Process begins | `runner.py:276` | `starting` |
-| Transports up / fully ready | `runner.py:403` | `ready` |
-| Shutdown signal received | `runner.py:204` | `stopping` |
-| Teardown complete | `runner.py:478` | `exited` |
+| `starting` | First statement of `run_all`, before subsystem deps are imported | ~186 |
+| `ready` | Immediately after `transports ready` | 403 |
+| `stopping` | Inside `_signal_handler`, before `shutdown_event.set()` | 203–205 |
+| `exiting` | After `log_lingering_work()`, before `Shutdown complete` | ~475 |
+| `exited` | After asyncio teardown; via the existing `on_shutdown_complete` hook | ~478 |
+
+`t` is captured at emission. `starting` is emitted as early as possible so the deadline covers as much pre-ready work as it can; see §12.1 for what it does not cover.
 
 ## 5. Expectations
 
-The watchdog holds one expectation per state. A claim becomes a *check*, not a description.
+A claim becomes a *check*, not a description.
 
 | Claim | Watchdog expects | On violation |
 |---|---|---|
 | `starting` | reach `ready` within `startup_deadline` | **squawk**: startup exceeded Ns |
 | `ready` | `/ping` answers ~immediately | miss → **freeze**, capture |
-| `stopping` | process becomes **absent** within `stop_deadline` | **squawk**: shutdown hung |
-| `exited` | process gone | (terminal; nothing to check) |
-| no file / unreadable / stale | unknown | **capture** (fail safe) |
+| `stopping` | reach `exiting` within `stop_deadline` | **squawk**: drain hung |
+| `exiting` | process becomes **absent** within `exit_deadline` | **squawk**: process will not die |
+| `exited` | process gone | terminal; nothing to check |
+| no file / unreadable / torn / stale | unknown | **capture** (fail safe) |
 
-**`stopping` is the subtle one.** The claim is "I am going away," so the correct end state is *the process gone* — not a further claim. A daemon that announces `stopping` and keeps serving past the deadline is the stuck-handler case that silently blocks an upgrade. The watchdog checks for **absence**, not for a `stopped` claim.
+**`stopping` is the subtle one.** The claim is "I am going away," so the correct end state is *the process gone* — not a further claim. Splitting the stop into two checked transitions (§13) separates two faults that previously looked identical: a drain that hangs, and a process that drains but never dies.
 
-**Fail-safe rule, unchanged and load-bearing:** absent file, unreadable file, unparseable last line, or unknown state → **capture**. A missed capture is worse than an extra alert because the capture is the scarce artifact.
+**Fail-safe rule, load-bearing:** absent file, unreadable file, unparseable last line, or unknown state → **capture**. A missed capture is worse than an extra alert; the capture is the scarce artifact.
 
-**Staleness:** a `ready` claim older than `stale_after` (default 60s) with no newer line means the daemon stopped appending — itself a finding. A live daemon has no reason to go quiet.
+**Staleness:** a claim older than `stale_after` with no newer line means the daemon stopped appending — itself a finding. A live daemon has no reason to go quiet.
 
 ## 6. Deadlines
 
-**Configurable, with defaults derived from observed restarts rather than invented.**
+**Configurable, defaults derived from observed restarts.**
 
-The daemon records `startup_s` on every `ready`, so the distribution is available from the state log itself — no guessing, and it improves as the log accumulates.
+`ready` records `startup_s` and `exiting` records `stop_s`, so both distributions accumulate in the state log itself. The defaults improve with data rather than staying guesses.
 
-- `startup_deadline` — default from observed `startup_s`; proposal: **p99 × 3**, floor 30s
-- `stop_deadline` — bounded by the unit's `TimeoutStopSec=15`; proposal: **20s**
-- `stale_after` — **60s**
+| Knob | Default | Basis |
+|---|---|---|
+| `startup_deadline` | `max(30s, p99(startup_s) × 3)` | observed; floor for cold-start import cost |
+| `stop_deadline` | `max(15s, p99(stop_s) × 2)` | observed; the unit's `TimeoutStopSec` is the hard ceiling |
+| `exit_deadline` | `5s` | post-drain teardown is a fixed, short path |
+| `stale_after` | `60s` | heartbeat-scale; a live daemon appends more often |
 
-The deadline is deliberately generous relative to typical values: it exists to catch a *hung* startup, not to run a tight service-level objective. A missed hang is worse than a loose bound.
+Deliberately generous: a deadline exists to catch a *hung* transition, not to enforce a tight SLO. A missed hang is worse than a loose bound.
 
-*(Draft defaults need a real measurement pass — see §9.)*
+**Open:** neither the `startup_s` nor the `stop_s` population exists yet — both start accumulating when this ships. Until there is data, use the floors above. A 14-day `journalctl` scan OOM-killed this VM; any measurement pass must use a narrow window or the fleet.
 
 ## 7. What the watchdog stops doing
 
-- **`--startup-grace` is deleted.** It guessed a duration. `starting` states the condition instead.
-- **Restart detection by probe outcome is deleted.** A restart is now `starting` or `stopping`, stated, not inferred from refused connections.
-- **`--misses` stays.** It still answers "how many consecutive misses before declaring a wedge" — a question the daemon genuinely cannot answer about itself.
+- **`--startup-grace` deleted.** It guessed a duration; `starting` states the condition.
+- **Restart detection by probe outcome deleted.** A restart is `starting` or `stopping`, stated.
+- **`--misses` stays.** It answers "how many consecutive misses before declaring a wedge" — a question the daemon genuinely cannot answer about itself.
 
-## 8. Testing — the part that was missing
+## 8. Producer mechanism
 
-Every prior bug lived in a path a healthy daemon never exercises. This design is tested by **forcing each state**, not by waiting for one to occur:
+**A small module, `src/decafclaw/state.py`, called directly at the five boundaries.** Not an extension.
 
-1. Write each claim sequence to a temp log; assert the watchdog's verdict for each (startup on time, startup late → squawk, ready+responsive → quiet, ready+silent → capture, stopping+gone → quiet, stopping+present → squawk).
-2. Assert the torn-last-line case degrades to capture, not crash.
-3. Assert a stale `ready` claim is treated as a finding.
-4. Assert `--startup-grace` is gone and no code path guesses a restart from timing.
-5. Keep the capture proofs from #2239 — a forced capture must name the blocking frame.
+Rationale: fewer moving parts, no dependency on the extension system being loaded, and the `starting` claim must be emitted alongside subsystem init — an extension subscribing to lifecycle events would fire too late for the claim that most needs to be early.
 
-## 9. Open questions
+Interface:
 
-1. **Name and location** — `~/.local/state/decafclaw/state.jsonl` matches the existing state dir. Confirm.
-2. **Producer mechanism** — a small module the runner calls at the four boundaries, or an extension that subscribes to lifecycle events? Prefer the module: fewer moving parts, no dependency on the extension system being up.
-3. **Deadline defaults** — needs a measurement pass. My journal scan over 14 days OOM-killed this VM; it needs to run over a narrower window or on the fleet. **Not a blocker for the spec, a blocker for filling in numbers.**
-4. **`starting` claim timing** — emit as the very first thing after interpreter start, so the deadline covers interpreter+import time too. Confirm.
+```python
+def announce(state: str, **fields) -> None:
+    """Append one claim. Never raises: a state file must not break the daemon."""
+```
 
-## 10. Migration
+Fail-open, like the telemetry subscribers: a full disk or unwritable path logs and continues. The daemon outranks its own instrumentation.
 
-The state channel and the current probe logic can coexist during the change. The watchdog should:
+Rotation lives in the same module, checked on write.
 
-1. Read `state.jsonl` when present; fall back to probe-inference when absent (fail safe to capture).
-2. Delete `--startup-grace` only after the channel is confirmed live in production.
+## 9. Watchdog consumption
 
-That keeps the watchdog useful throughout, rather than trading one unverified path for another.
+Read on the existing 2 s tick. **Poll, don't watch:**
+
+- `inotifywait` is not installed and systemd path units are unused here — a new dependency with a silent-failure mode in a tool whose problem has been silent failure.
+- The watchdog already ticks every 2 s; reading a small file costs nothing extra.
+- Watching for *changes* is the wrong trigger anyway: the watchdog cares whether the current claim is being honoured, which is a question asked on a timer.
+
+Reading the last valid line is the current state. A torn final line means no fresh claim → fail safe.
+
+## 10. Testing
+
+Every prior bug lived in a path a healthy daemon never exercises. This design is tested by **forcing each state**, not waiting for one:
+
+1. Each claim sequence → expected verdict (startup on time; startup late → squawk; ready+responsive → quiet; ready+silent → capture; stopping→exiting → quiet; stopping with no exiting → squawk; exiting with no process death → squawk).
+2. Torn last line → capture, not crash.
+3. Stale claim → treated as a finding.
+4. Absent file → capture.
+5. `--startup-grace` is gone; no code path infers a restart from timing.
+6. Producer honours `DECAFCLAW_STATE_FILE`; tests assert they write to scratch, not production.
+7. `stop_s` is reported on `exiting`, and a stop with no `exiting` is distinguishable from one that reached `exiting` but never died.
+8. Capture proofs from #2239 retained: a forced capture names the blocking frame.
+
+## 11. Migration
+
+The channel and the current probe logic coexist during the change:
+
+1. Watchdog reads `state.jsonl` when present; falls back to probe-inference when absent (fail safe).
+2. `--startup-grace` is deleted only after the channel is confirmed live in production.
+
+Keeps the watchdog useful throughout, rather than trading one unverified path for another.
+
+## 12. Resolved questions
+
+1. **`starting` claim and import order — accepted as-is.** The claim lands after the importing module resolves, so it does not bound import time. Not worth a bootstrap write in `__init__.py`: imports are a fixed cost and the deadline's job is catching a *hung* startup, not measuring a cold one. The 30 s floor covers the import phase.
+2. **`exited` vs process death — a distinct `exiting` claim is adopted.** See §13.
+3. **Multiple daemons — deferred.** In practice there is only ever one instance. `pid` stays in every claim so a future reader can still detect a claim from a previous process after a restart, which is the case that actually occurs.
+
+## 13. `exiting`: reporting stop duration
+
+Staleness alone can detect a hung stop but cannot *report* how long a stop took. A fourth claim closes that gap, and it costs one line at a boundary that already exists.
+
+The two stop-side claims bracket different things:
+
+| Claim | Site | Brackets |
+|---|---|---|
+| `stopping` | `_signal_handler`, before `shutdown_event.set()` (`runner.py:204`) | signal received |
+| `exiting` | after `log_lingering_work()`, before `Shutdown complete` (~475) | teardown finished |
+
+`exited` is then written from `on_shutdown_complete` — after asyncio teardown, immediately before the process leaves.
+
+So a reader gets `stop_s = t(exiting) − t(stopping)`: **how long the daemon took to drain.** That is the number the stuck-handler incident lacked — the upgrade that never restarted told us nothing about where the time went or whether it was close to the budget.
+
+This keeps §5's absence rule intact. `stopping` still ends with the process *gone*; `exiting` is a waypoint, not the terminal condition. A daemon that announces `stopping` and never reaches `exiting` is the hang, and it is now distinguishable from one that reached `exiting` and then failed to die — two different faults that previously looked identical.
