@@ -1,5 +1,7 @@
 import asyncio
 import dataclasses
+import inspect
+import time
 from unittest.mock import Mock
 
 import pytest
@@ -133,6 +135,165 @@ async def test_llm_end_prefers_explicit_model_override(stub_llm, tmp_path, strea
 
     llm_end = await _publish_llm_end(config, stub_llm, model_name="opus-5")
     assert llm_end["model"] == "opus-5"
+
+
+# -- LLM throughput metrics (#2189) --------------------------------------------
+
+
+class _FakeClock:
+    """Monotonic clock the test advances by hand — no fixed sleeps."""
+
+    def __init__(self) -> None:
+        self.now = 1000.0
+
+    def monotonic(self) -> float:
+        return self.now
+
+
+@pytest.mark.asyncio
+async def test_llm_throughput_metrics_recorded():
+    subscriber = make_metrics_subscriber()
+    await subscriber(
+        {
+            "type": "llm_end",
+            "model": "gpt-4o",
+            "duration_ms": 2000.0,
+            "ttft_ms": 500.0,
+            "completion_tps": 66.7,
+        }
+    )
+
+    prom_out = format_prometheus_metrics()
+    assert 'llm_time_to_first_token_ms_sum{model="gpt-4o"} 500.0' in prom_out
+    assert 'llm_time_to_first_token_ms_count{model="gpt-4o"} 1' in prom_out
+    assert 'llm_completion_tok_per_sec_sum{model="gpt-4o"} 66.7' in prom_out
+    assert 'llm_completion_tok_per_sec_count{model="gpt-4o"} 1' in prom_out
+
+
+@pytest.mark.asyncio
+async def test_llm_throughput_metrics_absent_without_payload_fields():
+    """Events without throughput fields (non-streaming with no usage, or a
+    canceled call) keep emitting only the latency/count metrics."""
+    subscriber = make_metrics_subscriber()
+    await subscriber({"type": "llm_end", "model": "gpt-4o", "duration_ms": 120.5})
+
+    prom_out = format_prometheus_metrics()
+    assert "llm_time_to_first_token_ms" not in prom_out
+    assert "llm_completion_tok_per_sec" not in prom_out
+
+
+@pytest.mark.asyncio
+async def test_llm_end_carries_ttft_and_completion_tps_streaming(stub_llm, tmp_path, monkeypatch):
+    """Streaming: ttft_ms brackets the first text chunk, and completion_tps
+    divides completion tokens by the decode window (duration minus TTFT) so
+    prefill cost lands in TTFT instead of dragging the rate down. The base
+    chunk callback still receives every chunk."""
+    from decafclaw import agent
+
+    config = _config_with_streaming(tmp_path, True)
+    clock = _FakeClock()
+    monkeypatch.setattr(time, "monotonic", clock.monotonic)
+
+    received: list[tuple] = []
+
+    async def base_on_chunk(chunk_type, data):
+        received.append((chunk_type, data))
+
+    async def fake_streaming(config=None, messages=None, tools=None, *, on_chunk=None, **kwargs):
+        clock.now += 0.5
+        result = on_chunk("text", "hello")
+        if inspect.isawaitable(result):
+            await result
+        clock.now += 1.5
+        return {
+            "content": "hello",
+            "tool_calls": None,
+            "role": "assistant",
+            "usage": {"prompt_tokens": 10, "completion_tokens": 100},
+        }
+
+    # Replaces the stub_llm canned response: this test drives chunk timing.
+    monkeypatch.setattr("decafclaw.llm.call_llm_streaming", fake_streaming)
+
+    bus = EventBus()
+    seen: list[dict] = []
+    bus.subscribe(lambda event: seen.append(event))
+
+    ctx = Context(config=config, event_bus=bus)
+    ctx.on_stream_chunk = base_on_chunk
+    await agent._call_llm_with_events(ctx, config, [], [])
+
+    assert received == [("text", "hello")], "the wrapped chunk callback dropped or duplicated a chunk"
+    llm_end = next(e for e in seen if e.get("type") == "llm_end")
+    assert llm_end["ttft_ms"] == pytest.approx(500.0)
+    # Decode window = 2000ms - 500ms = 1500ms → 100 tokens / 1.5s.
+    assert llm_end["completion_tps"] == pytest.approx(100 / 1.5)
+
+
+@pytest.mark.asyncio
+async def test_llm_end_streaming_without_chunks_falls_back_to_full_duration(stub_llm, tmp_path, monkeypatch):
+    """A streaming call that never showed a content chunk has no TTFT; its
+    tok/s falls back to the full call duration."""
+    from decafclaw import agent
+
+    config = _config_with_streaming(tmp_path, True)
+    clock = _FakeClock()
+    monkeypatch.setattr(time, "monotonic", clock.monotonic)
+
+    async def fake_streaming(config=None, messages=None, tools=None, *, on_chunk=None, **kwargs):
+        clock.now += 1.0
+        return {
+            "content": "hi",
+            "tool_calls": None,
+            "role": "assistant",
+            "usage": {"prompt_tokens": 5, "completion_tokens": 25},
+        }
+
+    monkeypatch.setattr("decafclaw.llm.call_llm_streaming", fake_streaming)
+
+    bus = EventBus()
+    seen: list[dict] = []
+    bus.subscribe(lambda event: seen.append(event))
+
+    ctx = Context(config=config, event_bus=bus)
+    await agent._call_llm_with_events(ctx, config, [], [])
+
+    llm_end = next(e for e in seen if e.get("type") == "llm_end")
+    assert llm_end["ttft_ms"] is None
+    assert llm_end["completion_tps"] == pytest.approx(25.0)  # 25 tokens / 1.0s
+
+
+@pytest.mark.asyncio
+async def test_llm_end_completion_tps_non_streaming_uses_full_duration(stub_llm, tmp_path, monkeypatch):
+    """Non-streaming calls still yield a tok/s figure over the full call
+    duration, and carry no TTFT."""
+    from decafclaw import agent
+
+    config = _config_with_streaming(tmp_path, False)
+    clock = _FakeClock()
+    monkeypatch.setattr(time, "monotonic", clock.monotonic)
+
+    async def fake_call(config=None, messages=None, tools=None, **kwargs):
+        clock.now += 2.0
+        return {
+            "content": "hi",
+            "tool_calls": None,
+            "role": "assistant",
+            "usage": {"prompt_tokens": 5, "completion_tokens": 50},
+        }
+
+    monkeypatch.setattr("decafclaw.agent.call_llm", fake_call)
+
+    bus = EventBus()
+    seen: list[dict] = []
+    bus.subscribe(lambda event: seen.append(event))
+
+    ctx = Context(config=config, event_bus=bus)
+    await agent._call_llm_with_events(ctx, config, [], [])
+
+    llm_end = next(e for e in seen if e.get("type") == "llm_end")
+    assert llm_end["ttft_ms"] is None
+    assert llm_end["completion_tps"] == pytest.approx(25.0)  # 50 tokens / 2.0s
 
 
 @pytest.mark.asyncio
