@@ -11,8 +11,6 @@ from __future__ import annotations
 import importlib.util
 import subprocess
 import sys
-import threading
-from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 
 import pytest
@@ -58,49 +56,44 @@ def test_watchdog_probe_reports_timeout_as_hang():
 
 
 @pytest.fixture
-def status_server():
-    """Factory: start a server answering `status` on any path, return its URL."""
-    servers: list[HTTPServer] = []
+def status_error(monkeypatch):
+    """Make urlopen raise HTTPError with a given status.
 
-    def _serve(status: int) -> str:
-        class Handler(BaseHTTPRequestHandler):
-            def do_GET(self):  # noqa: N802
-                self.send_response(status)
-                self.send_header("content-type", "application/json")
-                self.end_headers()
-                self.wfile.write(b'{"ok":false}')
+    Stub, not a real socket: an earlier version started a live HTTPServer in a
+    thread, which passed locally in 3.6s but correlated with two CI runs whose
+    Test step never completed. probe() is a pure classification over urlopen's
+    outcomes, so stubbing the boundary tests the logic directly and cannot hang
+    a runner, leak a bound port, or interfere with xdist workers.
+    """
 
-            def log_message(self, *args):
-                pass
+    def _raise(status: int):
+        wd = _load_watchdog()
 
-        server = HTTPServer(("127.0.0.1", 0), Handler)
-        threading.Thread(target=server.serve_forever, daemon=True).start()
-        servers.append(server)
-        return f"http://127.0.0.1:{server.server_port}/ping"
+        def fake_urlopen(url, timeout=None):
+            raise wd.urllib.error.HTTPError(url, status, "err", {}, None)
 
-    yield _serve
-    for server in servers:
-        server.shutdown()
+        monkeypatch.setattr(wd.urllib.request, "urlopen", fake_urlopen)
+        return wd
+
+    return _raise
 
 
-def test_404_is_misconfigured_not_a_hang(status_server):
+def test_404_is_misconfigured_not_a_hang(status_error):
     """#2234: a 404 is a fast reply, so it says nothing about loop availability.
 
     Treating it as a miss inverted the canary's own signal and wrote four false
     freeze captures on first deploy.
     """
-    wd = _load_watchdog()
-    outcome, detail, elapsed = wd.probe(status_server(404), timeout=2.0)
+    wd = status_error(404)
+    outcome, detail, _elapsed = wd.probe("http://x/ping", timeout=2.0)
     assert outcome == wd.MISCONFIGURED
     assert "404" in detail
-    # The reply was immediate — the loop was demonstrably alive.
-    assert elapsed < 1.0
 
 
-def test_500_is_also_misconfigured_not_a_hang(status_server):
+def test_500_is_also_misconfigured_not_a_hang(status_error):
     """A raised handler is a fast reply too; it does not indicate a blocked loop."""
-    wd = _load_watchdog()
-    outcome, detail, _elapsed = wd.probe(status_server(500), timeout=2.0)
+    wd = status_error(500)
+    outcome, detail, _elapsed = wd.probe("http://x/ping", timeout=2.0)
     assert outcome == wd.MISCONFIGURED
     assert "500" in detail
 
