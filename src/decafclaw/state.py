@@ -15,6 +15,7 @@ file must never be the reason a turn fails.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import os
@@ -118,3 +119,36 @@ def announce_exiting(stopping_at: float | None = None) -> float | None:
         stop_s = round(time.time() - stopping_at, 3)
     announce("exiting", stop_s=stop_s)
     return stop_s
+
+
+#: Interval for the `alive` claim. The spec (§5) originally said "a live daemon
+#: has no reason to go quiet" — which was only true if something appends
+#: periodically, and nothing did. A daemon between lifecycle boundaries is
+#: silent *by design*, so staleness then fired on every daemon older than the
+#: threshold. This heartbeat is what makes "quiet" mean "stopped". Observed
+#: live: `ready` was announced once and the file held two lines, so a 60s
+#: stale_after squawked on a perfectly healthy process.
+DEFAULT_HEARTBEAT_SECONDS = 30.0
+
+
+async def run_heartbeat(interval: float = DEFAULT_HEARTBEAT_SECONDS, stop: asyncio.Event | None = None) -> None:
+    """Append an `alive` claim every `interval` until stopped.
+
+    Owned here rather than borrowed from the task heartbeat: that subsystem's
+    schedule is the agent's business, and coupling the state channel to it would
+    make the watchdog's signal depend on whether a heartbeat cycle is enabled.
+
+    `stop` is required in practice — with None the loop runs forever, which is
+    only ever correct if the caller is about to cancel it. The parameter stays
+    optional for callers that manage cancellation themselves, but every real
+    caller passes the shutdown event.
+    """
+    while not (stop is not None and stop.is_set()):
+        announce("alive")
+        if stop is None:
+            await asyncio.sleep(interval)
+            continue
+        try:
+            await asyncio.wait_for(stop.wait(), timeout=interval)
+        except (TimeoutError, asyncio.TimeoutError):
+            continue

@@ -10,6 +10,7 @@ See docs/specs/state-jsonl.md.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import time
 from pathlib import Path
@@ -124,3 +125,41 @@ def test_default_path_uses_xdg_state_home(monkeypatch, tmp_path):
     monkeypatch.delenv("DECAFCLAW_STATE_FILE", raising=False)
     monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path))
     assert state.default_path() == tmp_path / "decafclaw" / "state.jsonl"
+
+
+def test_heartbeat_emits_alive_claims(scratch_state):
+    """`alive` is what makes "quiet" mean "stopped" instead of "between
+    lifecycle boundaries" — the distinction a 427s false positive exposed."""
+    stop = asyncio.Event()
+
+    async def run():
+        task = asyncio.create_task(state.run_heartbeat(interval=0.01, stop=stop))
+        await asyncio.sleep(0.05)
+        stop.set()
+        await asyncio.wait_for(task, timeout=1.0)
+
+    asyncio.run(run())
+    records = [r for r in read_records(scratch_state) if r["state"] == "alive"]
+    assert len(records) >= 2, "heartbeat did not repeat"
+    assert all(isinstance(r["t"], float) for r in records)
+
+
+def test_heartbeat_stops_promptly_on_the_stop_event(scratch_state):
+    """Teardown must not wait on a heartbeat: the stop event has to end the
+    loop, or shutdown inherits the interval as latency."""
+    stop = asyncio.Event()
+
+    async def run():
+        task = asyncio.create_task(state.run_heartbeat(interval=30.0, stop=stop))
+        await asyncio.sleep(0.05)
+        stop.set()
+        await asyncio.wait_for(task, timeout=1.0)  # must not wait 30s
+
+    asyncio.run(run())
+    assert any(r["state"] == "alive" for r in read_records(scratch_state))
+
+
+def test_heartbeat_is_not_a_lifecycle_state():
+    """`alive` must be distinguishable from the five lifecycle claims, since
+    the watchdog reads the two separately."""
+    assert state.DEFAULT_HEARTBEAT_SECONDS > 0

@@ -267,13 +267,76 @@ def test_ready_with_silent_probe_captures():
     assert "ready but probe" in reason
 
 
-def test_ready_but_stale_claims_squawk():
-    """Answering, but the daemon stopped announcing — itself a finding."""
+def test_long_ready_claim_is_quiet_when_the_heartbeat_is_fresh():
+    """The live false positive this fix exists for.
+
+    `ready` is announced once and never again, so on the deployed daemon the
+    claim's own age reached 427s while the process was perfectly healthy. Age
+    of the *lifecycle* claim says how long the phase has lasted, not whether
+    the daemon is alive; only the heartbeat answers that.
+    """
     wd = _load_watchdog()
-    claim = {"state": "ready", "t": 1000.0 - 120.0}
-    verdict, reason = _judge(wd, claim, probe_outcome=wd.OK)
+    claim = {"state": "ready", "t": 1000.0 - 427.0}  # ready for over 7 minutes
+    verdict, reason = _judge(wd, claim, probe_outcome=wd.OK, heartbeat_age=2.0)
+    assert verdict == wd.QUIET, f"long-running ready daemon squawked: {reason}"
+
+
+def test_ready_with_a_stale_heartbeat_squawks():
+    """Silence from a daemon that is still answering: it stopped announcing,
+    which is the condition staleness was meant to detect all along."""
+    wd = _load_watchdog()
+    claim = {"state": "ready", "t": 1000.0 - 5.0}
+    verdict, reason = _judge(wd, claim, probe_outcome=wd.OK, heartbeat_age=120.0)
     assert verdict == wd.SQUAWK
-    assert "stale" in reason
+    assert "no heartbeat" in reason
+
+
+def test_ready_without_any_heartbeat_does_not_squawk():
+    """A daemon too old to emit `alive` returns None. Treat that as "cannot
+    say", not "stale" — otherwise a version skew reads as a wedge."""
+    wd = _load_watchdog()
+    claim = {"state": "ready", "t": 1000.0 - 300.0}
+    verdict, _reason = _judge(wd, claim, probe_outcome=wd.OK, heartbeat_age=None)
+    assert verdict == wd.QUIET
+
+
+def test_heartbeat_boundary():
+    """Exactly at the threshold is fine; past it is not."""
+    wd = _load_watchdog()
+    claim = {"state": "ready", "t": 1000.0}
+    at_limit, _ = _judge(wd, claim, probe_outcome=wd.OK, heartbeat_age=60.0)
+    past_limit, _ = _judge(wd, claim, probe_outcome=wd.OK, heartbeat_age=60.1)
+    assert at_limit == wd.QUIET
+    assert past_limit == wd.SQUAWK
+
+
+def test_read_heartbeat_age_finds_the_latest_alive(state_log):
+    wd = _load_watchdog()
+    state_log.write_text(
+        '{"state":"ready","t":1000.0}\n{"state":"alive","t":1000.0}\n{"state":"alive","t":1010.0}\n',
+        encoding="utf-8",
+    )
+    age = wd.read_heartbeat_age(str(state_log), now=1012.0)
+    assert age == pytest.approx(2.0, abs=0.01)
+
+
+def test_read_heartbeat_age_none_without_alive_claims(state_log):
+    """A pre-heartbeat build writes only lifecycle claims."""
+    wd = _load_watchdog()
+    state_log.write_text('{"state":"ready","t":1000.0}\n', encoding="utf-8")
+    assert wd.read_heartbeat_age(str(state_log), now=1005.0) is None
+
+
+def test_read_heartbeat_age_ignores_a_trailing_lifecycle_claim(state_log):
+    """`alive` then `stopping`: the heartbeat is still the latest aliveness
+    signal, so the read must look back past the newer lifecycle line."""
+    wd = _load_watchdog()
+    state_log.write_text(
+        '{"state":"alive","t":1000.0}\n{"state":"stopping","t":1001.0}\n',
+        encoding="utf-8",
+    )
+    age = wd.read_heartbeat_age(str(state_log), now=1004.0)
+    assert age == pytest.approx(4.0, abs=0.01)
 
 
 def test_stopping_squawks_when_drain_exceeds_deadline():
@@ -510,3 +573,57 @@ def test_cli_capture_honours_evidence_dir_override(tmp_path):
     )
     payload = json.loads(result.stdout.strip().splitlines()[-1])
     assert Path(payload["evidence"]).parent == scratch, "override ignored — writing production state"
+
+
+def test_read_claim_skips_heartbeats(state_log):
+    """The bug that replaying the live file caught, which unit tests missed.
+
+    Once the heartbeat was emitting, `read_claim` returned the `alive` line —
+    the last one — so `judge` saw an unknown state and returned CAPTURE on
+    every healthy daemon. Heartbeats are a different question from lifecycle
+    state and must not be read as one.
+    """
+    wd = _load_watchdog()
+    now = time.time()
+    state_log.write_text(
+        json.dumps({"state": "ready", "t": now - 427.0}) + "\n" + json.dumps({"state": "alive", "t": now - 2.0}) + "\n",
+        encoding="utf-8",
+    )
+    claim = wd.read_claim(str(state_log))
+    assert claim is not None and claim["state"] == "ready", "heartbeat leaked into the lifecycle claim"
+
+
+def test_mixed_file_end_to_end_is_quiet_then_squawks_when_silent(state_log):
+    """The full live scenario: a long-`ready` daemon with a fresh heartbeat is
+    healthy, and the same daemon going quiet is a finding."""
+    wd = _load_watchdog()
+    now = time.time()
+    state_log.write_text(
+        json.dumps({"state": "ready", "t": now - 427.0}) + "\n" + json.dumps({"state": "alive", "t": now - 2.0}) + "\n",
+        encoding="utf-8",
+    )
+    claim = wd.read_claim(str(state_log))
+
+    healthy, _ = wd.judge(
+        claim,
+        now=now,
+        probe_outcome=wd.OK,
+        startup_deadline=30.0,
+        stop_deadline=15.0,
+        exit_deadline=5.0,
+        stale_after=60.0,
+        heartbeat_age=wd.read_heartbeat_age(str(state_log), now=now),
+    )
+    assert healthy == wd.QUIET
+
+    silent, reason = wd.judge(
+        claim,
+        now=now,
+        probe_outcome=wd.OK,
+        startup_deadline=30.0,
+        stop_deadline=15.0,
+        exit_deadline=5.0,
+        stale_after=60.0,
+        heartbeat_age=200.0,
+    )
+    assert silent == wd.SQUAWK and "no heartbeat" in reason

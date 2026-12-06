@@ -65,13 +65,24 @@ STATE_FILE = os.environ.get(
 )
 
 
+#: Claims that describe what the daemon is *doing*. `alive` is deliberately not
+#: one: it is a liveness signal that keeps arriving, and treating it as the
+#: current state made `judge` see an unknown state and capture on every healthy
+#: daemon. Found by replaying the live file rather than by the unit tests, which
+#: had not yet mixed the two claim kinds in one file.
+LIFECYCLE_STATES = frozenset({"starting", "ready", "stopping", "exiting", "exited"})
+
+
 def read_claim(path: str | None = None) -> dict | None:
-    """The most recent valid claim, or None.
+    """The most recent lifecycle claim, or None.
 
     Reads backwards because the interesting line is the last one, and the file
     can be up to the 1 MB cap. A torn final line is *expected* — an append can
     be interrupted — so it is skipped rather than treated as corruption; a
     claim older than a torn line is still the daemon's last word.
+
+    Heartbeats are skipped: they say the daemon is alive, not what it is doing,
+    and the two are read separately (`read_heartbeat_age`).
     """
     target = path or STATE_FILE
     try:
@@ -93,7 +104,7 @@ def read_claim(path: str | None = None) -> dict | None:
             claim = json.loads(line)
         except json.JSONDecodeError:
             continue  # torn or partial line; try the one before it
-        if isinstance(claim, dict) and "state" in claim:
+        if isinstance(claim, dict) and claim.get("state") in LIFECYCLE_STATES:
             return claim
     return None
 
@@ -113,12 +124,22 @@ def judge(
     stop_deadline: float,
     exit_deadline: float,
     stale_after: float,
+    heartbeat_age: float | None = None,
 ) -> tuple[str, str]:
     """Decide what the daemon's announced state implies. Pure.
 
     Keeping this a function of values rather than of live system state is what
     makes every branch testable without driving the poll loop — the loop itself
     was untestable, which is how a hang got into the suite once already.
+
+    `heartbeat_age` is seconds since the last `alive` claim, separate from the
+    current lifecycle claim's age. They are different questions: the lifecycle
+    claim says *what* the daemon is doing and is expected to sit unchanged for
+    as long as that phase lasts; the heartbeat says whether it is still alive
+    and is expected to keep arriving. Conflating them made staleness fire on
+    any healthy daemon older than the threshold, because `ready` is announced
+    once and never again — observed live at 427s on a perfectly healthy
+    process.
     """
     if claim is None:
         # No claim at all. Fail safe: capture rather than assume health.
@@ -134,12 +155,13 @@ def judge(
         return QUIET, f"starting ({age:.1f}s)" if age is not None else "starting"
 
     if state == "ready":
-        if probe_outcome == OK:
-            if age is not None and age > stale_after:
-                # Answering, but the daemon stopped announcing. Itself a finding.
-                return SQUAWK, f"ready claim stale for {age:.1f}s (>{stale_after:g}s)"
-            return QUIET, "ready"
-        return CAPTURE, f"ready but probe says {probe_outcome}"
+        if probe_outcome != OK:
+            return CAPTURE, f"ready but probe says {probe_outcome}"
+        # Answering, so the loop is alive — but is the daemon still announcing?
+        # Only the heartbeat can say; the lifecycle claim's age cannot.
+        if heartbeat_age is not None and heartbeat_age > stale_after:
+            return SQUAWK, f"no heartbeat for {heartbeat_age:.1f}s (>{stale_after:g}s); process may be wedged"
+        return QUIET, "ready"
 
     if state == "stopping":
         if age is not None and age > stop_deadline:
@@ -157,6 +179,44 @@ def judge(
         return QUIET, "exited"
 
     return CAPTURE, f"unknown state {state!r}"
+
+
+def read_heartbeat_age(path: str | None = None, now: float | None = None) -> float | None:
+    """Seconds since the most recent `alive` claim, or None if there is none.
+
+    Scans the tail rather than tracking positions: the file is capped, the
+    heartbeat is near the end, and a stateless read is what lets the watchdog
+    restart without carrying state. A daemon that has never heartbeated (older
+    build) returns None, which `judge` treats as "cannot say" rather than
+    "stale" — fail safe in the direction of not crying wolf on a version skew.
+    """
+    target = path or STATE_FILE
+    try:
+        with open(target, "rb") as handle:
+            handle.seek(0, os.SEEK_END)
+            size = handle.tell()
+            block = min(size, 65536)
+            handle.seek(size - block)
+            tail = handle.read().decode("utf-8", errors="replace")
+    except OSError:
+        return None
+
+    current = now if now is not None else time.time()
+    for line in reversed(tail.splitlines()):
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            record = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if isinstance(record, dict) and record.get("state") == "alive":
+            t = record.get("t")
+            if isinstance(t, (int, float)):
+                return current - t
+            return None
+        # A lifecycle claim after the last alive is fine; keep looking back.
+    return None
 
 
 def utc_stamp() -> str:
@@ -484,6 +544,7 @@ def main(argv: list[str]) -> int:
             stop_deadline=args.stop_deadline,
             exit_deadline=args.exit_deadline,
             stale_after=args.stale_after,
+            heartbeat_age=read_heartbeat_age(args.state_file),
         )
 
         if verdict == QUIET:
