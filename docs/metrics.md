@@ -20,14 +20,28 @@ at turn settle.
 |---|---|---|---|
 | `llm_calls_total` | counter | `model` | `llm_end` event |
 | `llm_call_latency_ms` | histogram | `model` | `llm_end` event |
+| `llm_time_to_first_token_ms` | histogram | `model` | `llm_end` event (`ttft_ms`, streaming calls only) |
+| `llm_completion_tok_per_sec` | histogram | `model` | `llm_end` event (`completion_tps`, when usage reports tokens) |
 | `llm_tokens_total` | counter | `model`, `kind` (`prompt`/`cached`/`completion`) | `DiagnosticsAndTelemetryExtension` at `ON_TURN_SETTLE` |
 | `tool_calls_total` | counter | `tool`, `outcome` | `tool_end` event |
 | `tool_duration_ms` | histogram | `tool`, `outcome` | `tool_end` event |
 | `errors_total` | counter | `component`, `name` | `tool_end` event (on error) |
 | `loop_breaker_trips_total` | counter | `action` | `loop_breaker` event |
 
-The first two and the tool/loop-breaker metrics come from the event
-subscriber. `llm_tokens_total` comes from
+The LLM metrics come from the event subscriber. `llm_time_to_first_token_ms`
+and `llm_completion_tok_per_sec` (#2189) are computed in `_call_llm_with_events`
+and ride along on the `llm_end` event: TTFT brackets the first content chunk of
+a streaming call relative to call start, capturing prefill cost — the more
+honest local-vs-cloud figure for big prompts. Completion tok/s divides
+completion tokens by the decode window (`duration_ms - ttft_ms`) for streaming
+calls, falling back to the full call duration for non-streaming calls (and
+streaming calls that never showed a content chunk), so a non-streaming call
+still yields a rate. Both fields are optional on the event: no usage tokens or
+a canceled call simply produce no series. The `model` label accumulates across
+conversations, so history builds up per model for as long as the process lives
+(and on the scrape side, beyond it).
+
+`llm_tokens_total` comes from
 [`DiagnosticsAndTelemetryExtension`](extensions.md#diagnostics-and-telemetry-default-on):
 it records the turn's final `ctx.tokens` totals once at turn settle (so a
 multi-call turn is counted once), and only when `telemetry.metrics_enabled` is

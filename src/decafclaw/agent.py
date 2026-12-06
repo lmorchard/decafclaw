@@ -380,6 +380,30 @@ async def _handle_end_turn_confirm(ctx: "Context", action: EndTurnConfirm) -> bo
     return result.get("approved", False)
 
 
+def _completion_tokens_per_second(response: dict, duration_ms: float, ttft_ms: float | None) -> float | None:
+    """Decode-phase completion rate for one LLM call (#2189).
+
+    Streaming calls divide completion tokens by the decode window
+    (``duration_ms - ttft_ms``) so prefill cost lands in ``ttft_ms`` instead of
+    dragging the rate down; non-streaming calls (and streaming calls that
+    never showed a content chunk) fall back to the full call duration. Returns
+    None when there is no meaningful rate: no usage tokens reported, or no
+    positive time window to divide by.
+    """
+    usage = response.get("usage") or {}
+    completion_tokens = usage.get("completion_tokens")
+    if not completion_tokens:
+        return None
+    window_ms = duration_ms
+    if ttft_ms is not None:
+        decode_ms = duration_ms - ttft_ms
+        if decode_ms > 0:
+            window_ms = decode_ms
+    if window_ms <= 0:
+        return None
+    return completion_tokens / (window_ms / 1000.0)
+
+
 async def _call_llm_with_events(
     ctx: "Context", config, messages, tools, model_name=None, llm_url=None, llm_model=None, llm_api_key=None
 ) -> dict:
@@ -405,10 +429,24 @@ async def _call_llm_with_events(
     start_time = time.monotonic()
     from .config import resolve_streaming
 
+    # Time-to-first-token (#2189): bracket the first content chunk of a
+    # streaming call. The wrapper is always passed (even when the transport
+    # set no chunk callback) so TTFT is recorded for callbacks-less streams
+    # too; delivery behavior is unchanged — the base callback, if any, still
+    # receives every chunk, awaitable or not.
+    first_chunk_at: float | None = None
     if resolve_streaming(config, ctx.active_model):
         from .llm import call_llm_streaming
 
-        on_chunk = ctx.on_stream_chunk
+        base_on_chunk = ctx.on_stream_chunk
+
+        def on_chunk(chunk_type, data):
+            nonlocal first_chunk_at
+            if first_chunk_at is None and chunk_type == "text":
+                first_chunk_at = time.monotonic()
+            if base_on_chunk is not None:
+                return base_on_chunk(chunk_type, data)
+
         cancel_event = ctx.cancelled
         response = await call_llm_streaming(
             config, messages, tools=tools, on_chunk=on_chunk, cancel_event=cancel_event, **llm_kwargs
@@ -445,6 +483,7 @@ async def _call_llm_with_events(
         else:
             response = await call_llm(config, messages, tools=tools, **llm_kwargs)
     duration_ms = (time.monotonic() - start_time) * 1000
+    ttft_ms = (first_chunk_at - start_time) * 1000 if first_chunk_at is not None else None
     await ctx.publish(
         "llm_end",
         iteration=iteration,
@@ -452,6 +491,8 @@ async def _call_llm_with_events(
         has_tool_calls=bool(response.get("tool_calls")),
         duration_ms=duration_ms,
         model=model_name or ctx.active_model or effective_default_model(config),
+        ttft_ms=ttft_ms,
+        completion_tps=_completion_tokens_per_second(response, duration_ms, ttft_ms),
     )
     return response
 
