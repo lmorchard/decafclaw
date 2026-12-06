@@ -1,0 +1,48 @@
+#!/bin/sh
+# Refuse to commit from the main clone.
+#
+# AGENTS.md §Workflow: "All work happens in a worktree ... Concurrent sessions
+# make shared checkouts unsafe." That rule exists and was violated anyway —
+# evidenced three times (#2218 vertex commits rode into a push; #2242 edits
+# landed on another session's branch; #2245 working directly on a branch in
+# the shared clone), plus a fourth instance in the 2026-11-26 journal
+# ("wrote changes into the stale workspace clone instead of the live repo").
+#
+# The failure is silent at the moment it happens: committing in the main clone
+# looks identical to committing correctly until another session's commit
+# appears in your branch, or the daemon restarts mid-edit. Prose did not
+# prevent it; this fires at the moment of the mistake instead.
+#
+# Detection: in the main clone, --git-dir and --git-common-dir resolve to the
+# same path. In a linked worktree they differ (the worktree has its own
+# .git file pointing at the common dir).
+#
+# The deploy runner is unaffected: it only runs `merge --ff-only` and
+# `reset --hard` in the main clone, never `commit`, and pre-commit does not
+# fire for either.
+#
+# Override when a main-clone commit is genuinely required:
+#     git commit --no-verify
+
+git_dir=$(git rev-parse --git-dir 2>/dev/null) || exit 0
+common_dir=$(git rev-parse --git-common-dir 2>/dev/null) || exit 0
+
+if [ "$git_dir" = "$common_dir" ]; then
+    cat >&2 <<'EOF'
+Refusing to commit in the main clone.
+
+All work happens in a worktree (AGENTS.md §Workflow). Concurrent sessions
+sharing this checkout will mix their commits into your branch — that has
+happened three times.
+
+    git worktree add .claude/worktrees/<branch> -b <branch> origin/main
+    cd .claude/worktrees/<branch>
+
+Override only if a main-clone commit is genuinely required:
+
+    git commit --no-verify
+EOF
+    exit 1
+fi
+
+exit 0
