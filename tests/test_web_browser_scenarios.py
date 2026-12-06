@@ -1391,6 +1391,38 @@ def test_browser_vault_standalone_page(built_static, chromium, config):
         ] == [(f"/api/vault/{VAULT_PAGE_NAME}", [], True)]
 
 
+def test_browser_vault_standalone_page_shell_allows_scroll(built_static, chromium, config):
+    """#2208: the standalone vault page must scroll with its content.
+
+    ``styles/variables.css`` locks the body to the viewport for the SPA chat
+    layout (``height: var(--vh, 100vh); overflow: hidden``). The standalone
+    ``/vault/{page}`` shell loads that stylesheet, so its inline body rule
+    must override the lock — otherwise a long page clips instead of scrolling.
+    """
+    seed_vault_page(config)
+    with browser_scenario(built_static, chromium, config) as scenario:
+        page = scenario.page
+        open_vault_page(scenario)
+        result = page.evaluate(
+            """() => {
+            // Grow the document past the viewport the way a long page would.
+            const spacer = document.createElement('div');
+            spacer.style.height = (window.innerHeight * 2) + 'px';
+            document.body.append(spacer);
+            const style = getComputedStyle(document.body);
+            return {
+                overflowY: style.overflowY,
+                bodyHeight: document.body.getBoundingClientRect().height,
+                innerHeight: window.innerHeight,
+            };
+        }"""
+        )
+        # The SPA lock keeps the body at viewport height with overflow
+        # hidden, clipping everything past the fold.
+        assert result["overflowY"] != "hidden", result
+        assert result["bodyHeight"] > result["innerHeight"], result
+
+
 def test_browser_vault_page_auto_refresh(built_static, chromium, config):
     vault_page_path = seed_vault_page(config)
     with browser_scenario(built_static, chromium, config) as scenario:
