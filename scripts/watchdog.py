@@ -42,7 +42,15 @@ DEFAULT_TIMEOUT = 2.0
 # entered active. Must exceed the restart window (unit stop + start); 20s
 # comfortably covers the 15s TimeoutStopSec plus startup.
 DEFAULT_STARTUP_GRACE = 20.0
-EVIDENCE_DIR = os.path.expanduser("~/.local/state/decafclaw/watchdog")
+# Overridable so tests — and anyone re-running a capture deliberately — do not
+# write into the operator's real evidence directory. The CLI test spawns this
+# script as a subprocess, where monkeypatch cannot reach it; without an env
+# override the suite writes production state (observed: three junk captures
+# from a single test run, on top of two from an earlier ad-hoc run).
+EVIDENCE_DIR = os.environ.get(
+    "DECAFCLAW_WATCHDOG_EVIDENCE_DIR",
+    os.path.expanduser("~/.local/state/decafclaw/watchdog"),
+)
 
 
 def utc_stamp() -> str:

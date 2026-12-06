@@ -337,14 +337,47 @@ def test_capture_reports_missing_pyspy_explicitly(tmp_path, monkeypatch):
 
 def test_forced_capture_cli_reports_stack_presence(tmp_path, monkeypatch, fake_pyspy):
     """--capture-pid is the on-demand prover; its exit code must be meaningful."""
+    scratch = tmp_path / "evidence"
     result = subprocess.run(
         [sys.executable, str(WATCHDOG), "--capture-pid", "4242"],
         capture_output=True,
         text=True,
         timeout=90,
         cwd=str(REPO_ROOT),
-        env={**os.environ, "PATH": os.environ["PATH"]},
+        env={
+            **os.environ,
+            "PATH": os.environ["PATH"],
+            # The subprocess cannot see monkeypatch; without this the test
+            # writes into the operator's real evidence directory.
+            "DECAFCLAW_WATCHDOG_EVIDENCE_DIR": str(scratch),
+        },
     )
     payload = json.loads(result.stdout.strip().splitlines()[-1])
     assert payload["contains_stack"] is True, f"CLI capture lacked a stack: {payload}"
     assert result.returncode == 0
+    # It wrote to scratch, not production.
+    assert Path(payload["evidence"]).parent == scratch
+
+
+def test_cli_capture_honours_evidence_dir_override(tmp_path):
+    """Guard against tests writing production state.
+
+    Two instances drove this: an ad-hoc --capture-pid run, then the CLI test
+    above, both writing into ~/.local/state/decafclaw/watchdog. Assert the
+    override is respected so the mistake cannot return silently.
+    """
+    scratch = tmp_path / "evidence"
+    result = subprocess.run(
+        [sys.executable, str(WATCHDOG), "--capture-pid", "4242"],
+        capture_output=True,
+        text=True,
+        timeout=90,
+        cwd=str(REPO_ROOT),
+        env={
+            **os.environ,
+            "PATH": "/nonexistent",  # no py-spy; the file is still written
+            "DECAFCLAW_WATCHDOG_EVIDENCE_DIR": str(scratch),
+        },
+    )
+    payload = json.loads(result.stdout.strip().splitlines()[-1])
+    assert Path(payload["evidence"]).parent == scratch, "override ignored — writing production state"
