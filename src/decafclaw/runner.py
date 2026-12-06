@@ -180,10 +180,15 @@ async def run_all(app_ctx, *, on_shutdown_complete: Callable[[], None] | None = 
     ``Shutdown complete`` is logged, while asyncio is about to tear down the
     loop. ``start_app`` uses it to arm the process-exit watchdog (#1799).
     """
+    from . import state
     from .heartbeat import parse_interval, run_heartbeat_timer
     from .mcp_client import init_mcp, shutdown_mcp
 
     config = app_ctx.config
+
+    # Announce before anything else starts, so an observer knows a startup is
+    # underway rather than inferring one from a refused connection.
+    state.announce("starting")
 
     # Graceful shutdown support
     shutdown_event = asyncio.Event()
@@ -202,6 +207,9 @@ async def run_all(app_ctx, *, on_shutdown_complete: Callable[[], None] | None = 
 
     def _signal_handler():
         log.info("Shutdown signal received, finishing in-flight turns...")
+        # Announced before the event is set: the drain has not begun yet, so
+        # this instant is the true start of the stop for stop_s purposes.
+        state.announce("stopping", reason="signal")
         shutdown_event.set()
 
     loop = asyncio.get_event_loop()
@@ -401,6 +409,7 @@ async def run_all(app_ctx, *, on_shutdown_complete: Callable[[], None] | None = 
         await manager.startup_scan_restart_wakes()
 
         log.info("Startup phase: transports ready in %.3fs", time.monotonic() - startup_started)
+        state.announce_ready()
 
         # Wait for shutdown
         await shutdown_event.wait()
@@ -475,7 +484,13 @@ async def run_all(app_ctx, *, on_shutdown_complete: Callable[[], None] | None = 
 
         await shutdown_mcp()
         log_lingering_work()
+        state.announce_exiting(stopping_at=state.stopping_at())
         log.info("Shutdown complete")
+        # The terminal claim, after teardown and immediately before the process
+        # leaves. A reader that sees `exiting` but never `exited` has found a
+        # process that drained but would not die — a distinct fault from a drain
+        # that never finished.
+        state.announce("exited")
         if on_shutdown_complete is not None:
             try:
                 on_shutdown_complete()
