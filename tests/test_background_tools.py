@@ -2422,3 +2422,250 @@ async def test_status_archive_fallback_survives_unreadable_archive(ctx, monkeypa
 
     status = await tool_shell_background_status(ctx, "unknown00000")
     assert "not found" in status.text
+
+
+# ---------------------------------------------------------------------------
+# #2198 — surface parsed progress in shell_background_status results
+# ---------------------------------------------------------------------------
+
+
+def test_derive_parsed_progress_step_fields():
+    """The read-time derivation maps parser state onto the progress dict
+    shape from the issue: preset/phase/current/total/percent/last_line."""
+    from collections import deque
+
+    job = SimpleNamespace(
+        progress_parser=ProgressParserPreset.STEP,
+        stdout_buffer=deque(["[1/4] Step one", "[2/4] Step two", "[3/4] Final step"]),
+        stderr_buffer=deque(),
+    )
+    progress = tools._derive_parsed_progress(job)
+    assert progress is not None
+    assert progress["preset"] == ProgressParserPreset.STEP
+    assert progress["phase"] == "Final step"
+    assert progress["current"] == 3
+    assert progress["total"] == 4
+    assert progress["percent"] == 75
+    assert progress["last_line"] == "[3/4] Final step"
+
+
+def test_derive_parsed_progress_null_cases():
+    """preset 'none' and marker-free output derive to None, not a
+    half-filled object (#2198). The raw line-count fallback is not a
+    parsed marker."""
+    from collections import deque
+
+    none_job = SimpleNamespace(
+        progress_parser=ProgressParserPreset.NONE,
+        stdout_buffer=deque(["[3/10] labeled steps"]),
+        stderr_buffer=deque(),
+    )
+    assert tools._derive_parsed_progress(none_job) is None
+
+    plain_job = SimpleNamespace(
+        progress_parser=ProgressParserPreset.AUTO,
+        stdout_buffer=deque(["hello", "world"]),
+        stderr_buffer=deque(),
+    )
+    assert tools._derive_parsed_progress(plain_job) is None
+
+
+def test_derive_parsed_progress_percent_and_pytest_units():
+    """percent markers report the percentage itself; pytest markers report
+    executed/collected with a computed percent (#2198)."""
+    from collections import deque
+
+    pct_job = SimpleNamespace(
+        progress_parser=ProgressParserPreset.PERCENT,
+        stdout_buffer=deque(["downloading 45%"]),
+        stderr_buffer=deque(),
+    )
+    progress = tools._derive_parsed_progress(pct_job)
+    assert progress is not None
+    assert progress["current"] == 45
+    assert progress["total"] == 100
+    assert progress["percent"] == 45
+
+    pytest_job = SimpleNamespace(
+        progress_parser=ProgressParserPreset.PYTEST,
+        stdout_buffer=deque(["collected 10 items", "tests/test_a.py::test_1 PASSED [ 50%]"]),
+        stderr_buffer=deque(),
+    )
+    progress = tools._derive_parsed_progress(pytest_job)
+    assert progress is not None
+    assert progress["current"] == 5
+    assert progress["total"] == 10
+    assert progress["percent"] == 50
+    assert progress["phase"] == "tests/test_a.py::test_1"
+
+
+def test_format_status_text_renders_progress_above_stdout():
+    """The summary line renders above the stdout tail so an agent's read is
+    scannable without parsing raw output (#2198)."""
+    text = tools.format_status_text(
+        job_id="abc",
+        status=JobStatus.RUNNING,
+        command="monitor.sh",
+        pid=1,
+        elapsed_ms=1000,
+        remaining_ms=None,
+        exit_code=None,
+        stdout="[3/10] raw tail",
+        stderr="",
+        progress={
+            "preset": "step",
+            "phase": "review-changes",
+            "current": 3,
+            "total": 10,
+            "percent": 30,
+            "last_line": "[3/10] review-changes",
+        },
+    )
+    assert "progress: phase=review-changes 3/10 (30%)" in text
+    assert text.index("progress:") < text.index("**stdout:**")
+
+
+async def _start_job_and_await_exit(ctx, monkeypatch, command, **kwargs):
+    """Start a job through the tool and await its reader task, so the status
+    assertions below never race the subprocess output. Returns the job."""
+    from decafclaw.skills.background.tools import _get_job_manager, tool_shell_background_start
+
+    ctx.config.workspace_path.mkdir(parents=True, exist_ok=True)
+    monkeypatch.setattr("decafclaw.tools.shell_tools.check_shell_approval", _yes_approval)
+    result = await tool_shell_background_start(ctx, command=command, **kwargs)
+    assert result.data.get("job_id"), result.text
+    mgr = _get_job_manager(ctx)
+    job = mgr.get(result.data["job_id"])
+    assert job is not None
+    assert job.reader_task is not None
+    await job.reader_task
+    return job
+
+
+@pytest.mark.asyncio
+async def test_status_progress_step_preset(ctx, monkeypatch):
+    """step-shaped output yields structured progress in status.data and a
+    summary line in the text — with no pin_sticky involved (#2198)."""
+    from decafclaw.skills.background.tools import _get_job_manager, tool_shell_background_status
+
+    job = await _start_job_and_await_exit(
+        ctx,
+        monkeypatch,
+        "echo '[1/4] Step one'; echo '[2/4] Step two'; echo '[3/4] Final step'",
+        progress_parser="step",
+    )
+    status = await tool_shell_background_status(ctx, job.job_id)
+    progress = status.data["progress"]
+    assert progress is not None
+    assert progress["preset"] == "step"
+    assert progress["phase"] == "Final step"
+    assert progress["current"] == 3
+    assert progress["total"] == 4
+    assert progress["percent"] == 75
+    assert progress["last_line"] == "[3/4] Final step"
+    assert "progress: phase=Final step 3/4 (75%)" in status.text
+
+    await _get_job_manager(ctx).cleanup_all()
+
+
+@pytest.mark.asyncio
+async def test_status_progress_percent_preset(ctx, monkeypatch):
+    """percent-shaped output reports the percentage in data and text."""
+    from decafclaw.skills.background.tools import _get_job_manager, tool_shell_background_status
+
+    job = await _start_job_and_await_exit(
+        ctx,
+        monkeypatch,
+        "echo 'downloading 60%'; echo 'downloading 75%'",
+        progress_parser="percent",
+    )
+    status = await tool_shell_background_status(ctx, job.job_id)
+    progress = status.data["progress"]
+    assert progress is not None
+    assert progress["preset"] == "percent"
+    assert progress["current"] == 75
+    assert progress["total"] == 100
+    assert progress["percent"] == 75
+    assert "progress: phase=downloading 75/100 (75%)" in status.text
+
+    await _get_job_manager(ctx).cleanup_all()
+
+
+@pytest.mark.asyncio
+async def test_status_progress_pytest_preset(ctx, monkeypatch):
+    """pytest-shaped output tracks executed/collected and the current test."""
+    from decafclaw.skills.background.tools import _get_job_manager, tool_shell_background_status
+
+    job = await _start_job_and_await_exit(
+        ctx,
+        monkeypatch,
+        "echo 'collected 8 items'; "
+        "echo 'tests/test_a.py::test_1 PASSED [ 50%]'; "
+        "echo 'tests/test_a.py::test_2 PASSED [100%]'",
+        progress_parser="pytest",
+    )
+    status = await tool_shell_background_status(ctx, job.job_id)
+    progress = status.data["progress"]
+    assert progress is not None
+    assert progress["preset"] == "pytest"
+    assert progress["phase"] == "tests/test_a.py::test_2"
+    assert progress["current"] == 8
+    assert progress["total"] == 8
+    assert progress["percent"] == 100
+    assert "progress: phase=tests/test_a.py::test_2 8/8 (100%)" in status.text
+
+    await _get_job_manager(ctx).cleanup_all()
+
+
+@pytest.mark.asyncio
+async def test_status_progress_auto_preset_detects_markers(ctx, monkeypatch):
+    """The default 'auto' preset surfaces detected step markers too."""
+    from decafclaw.skills.background.tools import _get_job_manager, tool_shell_background_status
+
+    job = await _start_job_and_await_exit(
+        ctx,
+        monkeypatch,
+        "echo '[1/2] Preparing'; echo '[2/2] Done'",
+    )
+    status = await tool_shell_background_status(ctx, job.job_id)
+    progress = status.data["progress"]
+    assert progress is not None
+    assert progress["preset"] == "auto"
+    assert progress["current"] == 2
+    assert progress["total"] == 2
+    assert progress["percent"] == 100
+    assert "progress:" in status.text
+
+    await _get_job_manager(ctx).cleanup_all()
+
+
+@pytest.mark.asyncio
+async def test_status_progress_null_without_markers(ctx, monkeypatch):
+    """A job that emits no recognized markers returns progress: null, and no
+    summary line (#2198)."""
+    from decafclaw.skills.background.tools import _get_job_manager, tool_shell_background_status
+
+    job = await _start_job_and_await_exit(ctx, monkeypatch, "echo hello; echo world")
+    status = await tool_shell_background_status(ctx, job.job_id)
+    assert status.data["progress"] is None
+    assert "progress:" not in status.text
+
+    await _get_job_manager(ctx).cleanup_all()
+
+
+@pytest.mark.asyncio
+async def test_status_progress_none_preset_is_null(ctx, monkeypatch):
+    """preset 'none' never parses markers, even step-shaped output (#2198)."""
+    from decafclaw.skills.background.tools import _get_job_manager, tool_shell_background_status
+
+    job = await _start_job_and_await_exit(
+        ctx,
+        monkeypatch,
+        "echo '[1/3] Step one'; echo '[2/3] Step two'; echo '[3/3] Step three'",
+        progress_parser="none",
+    )
+    status = await tool_shell_background_status(ctx, job.job_id)
+    assert status.data["progress"] is None
+    assert "progress:" not in status.text
+
+    await _get_job_manager(ctx).cleanup_all()
