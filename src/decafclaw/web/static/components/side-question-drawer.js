@@ -335,6 +335,7 @@ export class SideQuestionDrawer extends LitElement {
           ${this._thread.length > 0 ? html`
             <button
               type="button"
+              class="drawer-clear-btn"
               ?disabled=${this._generating}
               @click=${() => this.clearThread()}
               title="Clear thread"

@@ -219,7 +219,7 @@ describe('SideQuestionDrawer (#1141)', () => {
     drawer._generating = true;
     await drawer.updateComplete;
 
-    const clearBtn = drawer.querySelector('.drawer-header-actions button');
+    const clearBtn = drawer.querySelector('.drawer-clear-btn');
     expect(clearBtn?.disabled).toBe(true);
   });
 

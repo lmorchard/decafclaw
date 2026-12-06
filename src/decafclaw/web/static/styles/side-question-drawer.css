@@ -60,6 +60,18 @@ side-question-drawer .drawer-feedback {
   margin-right: 0.4rem;
 }
 
+/* Compact header action button so its height matches the badge and
+   feedback text (#2204). Tag-qualified to beat Pico's button rules;
+   margin: 0 removes Pico's default 1rem bottom margin that threw the
+   flex-centered header out of alignment. */
+side-question-drawer button.drawer-clear-btn {
+  font-size: 0.75rem;
+  padding: 0.2rem 0.4rem;
+  height: auto;
+  line-height: 1;
+  margin: 0;
+}
+
 side-question-drawer .drawer-body {
   flex: 1;
   overflow-y: auto;
