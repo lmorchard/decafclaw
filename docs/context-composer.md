@@ -41,8 +41,9 @@ deferred-tool catalog is wrapped in `build_deferred_list_text`).
 | `<custom_context>` | `CUSTOM.md` | Only when the file exists in the agent dir and has non-empty content (agent-maintained via `update_system_prompt`, #24) |
 | `<skill_catalog>` | `build_catalog_text` output (compact single-line `- **name**: summary` listing of Active + Available skills, #1051) | Only when at least one skill was discovered |
 | `<loaded_skills>` | Bodies of always-loaded bundled skills, one nested `<skill name="…">` block per body | Only when at least one bundled always-loaded skill exists |
-| `<deferred_tools>` | `build_deferred_list_text` output (compact single-line `- name — summary` listing in separate system message, #1051) | Only when at least one deferred tool entry is emitted |
+| `<deferred_tools>` | `build_deferred_list_text` output (compact single-line `- name — summary` listing in separate system message, #1051; degraded tools gain a `[degraded: repeated errors]` suffix, #326) | Only when at least one deferred tool entry is emitted |
 | `<tool_guidance>` | `build_tool_guidance_text` output (separate system message) | Only when at least one active tool defines `prompt_guidelines` |
+| `<tool_degradation>` | `build_degradation_guidance_text` output (separate system message naming tripped tools and instructing fallback use or user notification, #326) | Only when at least one tool's circuit breaker has tripped (`ctx.tools.tripped_tools`, #325) |
 
 Empty sections emit nothing — no dangling `<tag></tag>` wrappers.
 
@@ -594,6 +595,43 @@ Oversized guides are truncated (head kept) at `vault_guide.max_tokens` (default 
 | `vault_guide.max_tokens` | int | `2000` | Token cap; oversized guides are truncated at the head |
 
 Config dataclass: `VaultGuideConfig` in `config_types.py`. Settable in `data/{agent_id}/config.json` under the `vault_guide` key, or via the `VAULT_GUIDE_` env prefix (`VAULT_GUIDE_ENABLED`, `VAULT_GUIDE_PATH`, `VAULT_GUIDE_MAX_TOKENS`), following the standard resolution order (defaults → config.json → env).
+
+## Ambient standing models (#1817)
+
+Settled domain facts — fleet topology (which service runs on which VM), core conventions, operator preferences — should be ambient on turn 1 of any interactive conversation, not something the agent has to retrieve. `StandingModelsExtension` injects the compact L1 abstracts of designated vault pages as a `HEAD` `<standing_models>` system message, immediately after the main system prompt and before history.
+
+### Purpose
+
+Prospective vector retrieval is the wrong tool for standing mental models: similarity gating can miss a fact the user's message happens not to echo, and reactive `vault_search` burns latency and tool calls every turn. Standing models are pre-compiled ground truth: the pages named by `memory.standing_models` (a list of vault-relative page paths or glob patterns, e.g. `agent/pages/standing/*.md`) are read directly at compose time — no embeddings, no search latency, works even when `vault_retrieval` is disabled.
+
+### What gets injected
+
+Each matched page contributes its L1 abstract, extracted with the same routine tapered retrieval uses (#1815): a `> tl;dr:` blockquote first, then a named overview section (`## Standing Model` / `## Operating Consensus` / `## Overview` / `## Summary`), then the first non-heading paragraph. The abstract is an L1 routing card, not a manual: dense key-value facts plus explicit `[[wiki-links]]` to deeper L2 pages. The full body stays one `vault_read` away, and the injected banner says so. Pages without an extractable abstract are skipped.
+
+### Role, trust, and cache posture
+
+Like the vault guide, the block is a **system** message (the user's own curated ground truth; the goal is reliable enforcement), and like the vault guide it is `HEAD` — not archived, replayed at the same offset every turn so the provider prefix cache sees an unchanged prefix (#1117). Pages are read fresh each turn, so a `dream` update or user edit reaches the next turn; the cost is one provider cache miss on the turn after the change (the same trade-off the vault guide makes). Entries that are absolute or escape the vault root (`..`) are refused with a warning, and resolved matches must stay inside the vault root.
+
+### Token ceiling
+
+The combined block is capped at `memory.standing_models_max_tokens` (default 400, roughly 300 words across all standing pages combined). Over-budget blocks are truncated at the head with a logged warning and a `[standing models truncated …]` marker; the cap is a guardrail against pointing the config at oversized pages, not a routine operating point — author standing pages so their abstracts fit. A budget of `0` or less disables injection.
+
+### Skip conditions
+
+Skipped for HEARTBEAT, SCHEDULED, and CHILD_AGENT modes — the same rule as the vault guide. Only interactive turns inject standing models. An empty `memory.standing_models` list (the default) injects nothing: the feature is opt-in per deployment.
+
+### Boundary with `USER.md` / `CUSTOM.md`
+
+`USER.md` / `CUSTOM.md` carry identity and hard guardrails (admin-maintained). `agent/pages/standing/` carries mutable world/fleet state that `dream` consolidates. Keep a fact in one place: standing pages should link to guardrail facts rather than duplicate them, so the two never drift. The `dream` skill maintains standing pages during consolidation, including a `last_verified` frontmatter stamp and a 30-day re-verification rule — see [skills.md](skills.md).
+
+### Configuration
+
+| Key | Type | Default | Description |
+|-----|------|---------|-------------|
+| `memory.standing_models` | list[str] | `[]` | Vault-relative page paths or glob patterns whose L1 abstracts are injected |
+| `memory.standing_models_max_tokens` | int | `400` | Total token ceiling for the injected block |
+
+Config dataclass: `StandingModelsConfig` in `config_types.py`, resolved from the `memory` block of `data/{agent_id}/config.json` (the same block the deprecated mem0 settings used; the two parsers ignore each other's keys), or via the `MEMORY_` env prefix (`MEMORY_STANDING_MODELS`, `MEMORY_STANDING_MODELS_MAX_TOKENS`), following the standard resolution order (defaults → config.json → env).
 
 ## Recent journal surfacing
 

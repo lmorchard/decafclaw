@@ -1,0 +1,20 @@
+[Unit]
+Description=DecafClaw freeze watchdog (polls /ping, captures evidence on hang)
+After=decafclaw.service
+# Deliberately NOT PartOf/Wants decafclaw.service: this must outlive a restart
+# and must not be stopped along with the daemon it is watching.
+
+[Service]
+Type=simple
+# Separate process by design — the watched daemon cannot witness its own freeze.
+WorkingDirectory=%h/decafclaw
+ExecStart=%h/.local/bin/uv run python scripts/watchdog.py
+Restart=always
+RestartSec=5
+# A watchdog that crash-loops is silent; bound it so a broken watchdog is
+# visible in `systemctl --user status` instead of flapping forever.
+StartLimitBurst=5
+StartLimitIntervalSec=300
+
+[Install]
+WantedBy=default.target

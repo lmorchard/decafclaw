@@ -355,6 +355,13 @@ file-editor,
   margin-top: 0.25rem;
 }
 
+/* Standard markdown links are clickable inside the editable surface: a
+   plain click opens the target in a new tab (see wiki-editor.js), so the
+   pointer cursor signals they are interactive (#2195). */
+.milkdown-root a {
+  cursor: pointer;
+}
+
 .milkdown-root a.wiki-link {
   color: var(--pico-primary);
   text-decoration: underline;

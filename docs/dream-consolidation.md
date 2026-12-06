@@ -24,6 +24,8 @@ Runs through four phases:
 
 Always ends with a short narrative summary — what was consolidated and any new pages created. When the cycle was quiet, the summary is prefixed with `HEARTBEAT_OK` so the scheduler's log-line stays tidy; the narrative still reaches the newsletter via the archive. Scheduled runs are logged only, not posted to any channel.
 
+Dream also maintains **standing model pages** — vault pages designated as ambient ground truth via `memory.standing_models` (conventionally `agent/pages/standing/`), whose L1 abstracts are injected into every interactive conversation without retrieval (#1817). Findings that update settled world state (fleet topology, conventions, operator preferences) go into the standing page; each page's `> tl;dr:` abstract is kept dense (key-value facts plus `[[wiki-links]]` to deeper L2 pages) to fit a ~400-token total budget, verified pages get a `last_verified` frontmatter stamp, and pages unverified for more than 30 days are re-checked against evidence. See [Ambient standing models](context-composer.md#ambient-standing-models).
+
 #### Dream Skill Tools
 
 - **`dream_recent_runs(days=7)`** — returns scheduled dream runs from the last N days (default 7), including `started_at`, `final_message`, and `vault_pages_touched`. Uses shared activity collection over `schedule-dream-*` conversation archives without separate storage to prune.
@@ -38,6 +40,7 @@ Focuses on structural quality:
 - Update stale summaries
 - Split oversized pages into sub-pages
 - Review orphan pages (no backlinks)
+- Drift-check sampled pages against their `sources:` frontmatter (stale-first by `last_validated`; contradictions or material omissions are reported to the inbox, never auto-rewritten)
 
 ## Skill Schedule Frontmatter
 

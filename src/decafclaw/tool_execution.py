@@ -22,6 +22,7 @@ from typing import TYPE_CHECKING
 from .archive import append_message
 from .circuit_breaker import get_breaker
 from .conversation_paths import conversation_dir
+from .json_repair import JSONRepairError, repair_json
 from .media import EndTurnConfirm, ToolResult, ToolStatus, WidgetInputPause, derive_tool_status, media_render_kind
 from .telemetry import get_tracer
 from .tool_outputs import COMPLETE, capture, handle_note
@@ -298,11 +299,22 @@ async def _execute_single_tool_impl(call_ctx, tc, semaphore):
     """
     tool_call_id = tc["id"]
     fn_name = tc["function"]["name"]
+    # Parse arguments: valid JSON passes through json.loads unchanged.
+    # Malformed arguments get one deterministic syntax-only repair pass
+    # (#146); if repair also fails, the tool is NOT executed — the model
+    # receives an error ToolResult describing the problem so it can retry,
+    # instead of the old silent fallthrough to empty arguments.
+    arg_error: str | None = None
     try:
         fn_args = json.loads(tc["function"]["arguments"])
     except json.JSONDecodeError as e:
-        log.error(f"Malformed tool call arguments for {fn_name}: {e}")
-        fn_args = {}
+        try:
+            fn_args = repair_json(tc["function"]["arguments"])
+            log.debug(f"Repaired malformed JSON arguments for {fn_name} ({e})")
+        except JSONRepairError:
+            log.error(f"Malformed tool call arguments for {fn_name}: {e}")
+            arg_error = str(e)
+            fn_args = {}
 
     log.info(f"Tool call: {fn_name}({fn_args})")
 
@@ -320,7 +332,9 @@ async def _execute_single_tool_impl(call_ctx, tc, semaphore):
             await call_ctx.publish(
                 "tool_start", tool=fn_name, args=fn_args, tool_call_id=tool_call_id, conv_id=call_ctx.conv_id
             )
-            if breaker.is_open(fn_name, budget):
+            if arg_error is not None:
+                result = ToolResult(text=f"[error: malformed JSON arguments for tool {fn_name}: {arg_error}]")
+            elif breaker.is_open(fn_name, budget):
                 # Breaker open: fail fast without executing the tool function.
                 # The fast-fail is not an execution, so it leaves the count
                 # untouched (the breaker is already open).

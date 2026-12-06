@@ -15,8 +15,10 @@ Fail-open: a metrics error must never break a turn.
 """
 
 import logging
+import time
 from collections import defaultdict
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Mapping
+from typing import Optional, Protocol
 
 from decafclaw.tool_telemetry import infer_outcome
 
@@ -64,6 +66,122 @@ def record_metric(
         _prom_counts[f"{metric_name}_count"][label_str] += 1
     elif metric_type == "gauge":
         _prom_counters[metric_name][label_str] = value
+
+
+# ---------------------------------------------------------------------------
+# Scavenger fleet metrics (#1752)
+#
+# The scavenger fleet (contrib/skills/scavenger) borrows compute from LAN
+# machines that deliberately run no daemons, so node_exporter/Cadvisors on the
+# target boxen would scrape-timeout every time a laptop lid closes. The
+# controller records what its own probes and job runs observe, and Prometheus
+# scrapes this endpoint instead. The helpers below are duck-typed (Protocols)
+# so core does not import the contrib skill; they stay allocation-only like
+# record_metric so they are safe on the event loop.
+# ---------------------------------------------------------------------------
+
+
+class _FleetHostStatus(Protocol):
+    """Structural view of a scavenger ``HostStatus`` (one probe result)."""
+
+    name: str
+    arch: str
+    online: bool
+    eligible: bool
+    on_ac_power: Optional[bool]
+    mem_available_gb: Optional[float]
+    load_avg: str
+
+
+class _FleetLease(Protocol):
+    """Structural view of a scavenger ``EnvReservation`` (one lease record)."""
+
+    env_id: str
+    host: str
+    kind: str
+    expires_at: float
+
+
+def _reset_gauge(metric_name: str) -> None:
+    """Drop every series of a gauge so the next record is a full snapshot."""
+    _prom_counters.pop(metric_name, None)
+
+
+def record_fleet_host_status(status: _FleetHostStatus) -> None:
+    """Fold one scavenger host probe result into the fleet-health gauges.
+
+    Gauges hold the *latest* probe per host: a host that stops answering is
+    simply never updated again, and Prometheus alerts on staleness/absence.
+    """
+    host = str(status.name)
+    record_metric(
+        "scavenger_host_online", {"host": host, "arch": str(status.arch)}, 1.0 if status.online else 0.0, "gauge"
+    )
+    record_metric("scavenger_host_eligible", {"host": host}, 1.0 if status.eligible else 0.0, "gauge")
+    # NaN, not absent: "not applicable" (e.g. a desktop with no battery) is a
+    # fact worth exposing, and it keeps the label set stable across hosts.
+    ac_value = float("nan") if status.on_ac_power is None else (1.0 if status.on_ac_power else 0.0)
+    record_metric("scavenger_host_on_ac_power", {"host": host}, ac_value, "gauge")
+    if status.mem_available_gb is not None:
+        record_metric(
+            "scavenger_host_available_memory_bytes",
+            {"host": host},
+            status.mem_available_gb * 1024**3,
+            "gauge",
+        )
+    if status.load_avg:
+        try:
+            record_metric("scavenger_host_load_average", {"host": host}, float(status.load_avg), "gauge")
+        except ValueError:
+            pass
+
+
+def record_fleet_leases(leases: Mapping[str, _FleetLease], now: Optional[float] = None) -> None:
+    """Replace the active-lease gauges with a full snapshot of ``leases``.
+
+    Lease gauges are snapshots, not accumulations: a destroyed or reaped lease
+    must disappear from the exposition, so every call resets both lease
+    metrics before folding the current cache. Expired-but-not-yet-reaped
+    leases are not active and are skipped.
+    """
+    _reset_gauge("scavenger_active_leases")
+    _reset_gauge("scavenger_lease_remaining_seconds")
+    if now is None:
+        now = time.time()
+    counts: dict[str, float] = defaultdict(float)
+    for res in leases.values():
+        remaining = float(res.expires_at) - now
+        if remaining <= 0:
+            continue
+        counts[_format_labels({"host": str(res.host), "kind": str(res.kind)})] += 1.0
+        record_metric(
+            "scavenger_lease_remaining_seconds",
+            {"env_id": str(res.env_id), "host": str(res.host), "kind": str(res.kind)},
+            remaining,
+            "gauge",
+        )
+    for label_str, count in counts.items():
+        _prom_counters["scavenger_active_leases"][label_str] = count
+
+
+def record_fleet_job(
+    host: str,
+    status: str,
+    duration_seconds: float,
+    offloaded_memory_bytes: Optional[float] = None,
+) -> None:
+    """Fold one ephemeral scavenger job outcome into the execution metrics.
+
+    ``status`` is ``success``, ``failure``, or ``timeout``. The duration
+    histogram has no buckets (see docs/metrics.md), so only an average is
+    derivable. ``offloaded_memory_bytes`` is the container memory limit of the
+    job — the memory this run moved off the controller VM.
+    """
+    host = str(host)
+    record_metric("scavenger_jobs_total", {"host": host, "status": str(status)}, 1, "counter")
+    record_metric("scavenger_job_duration_seconds", {"host": host}, float(duration_seconds), "histogram")
+    if offloaded_memory_bytes is not None:
+        record_metric("scavenger_offloaded_memory_bytes", {"host": host}, float(offloaded_memory_bytes), "counter")
 
 
 def make_metrics_subscriber() -> Callable[[dict], Awaitable[None]]:

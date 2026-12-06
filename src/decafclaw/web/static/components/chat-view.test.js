@@ -385,6 +385,113 @@ describe('chat-view load-more scroll anchoring (#2175)', () => {
   });
 });
 
+describe('chat-view scroll restoration on visibility regain (#2175)', () => {
+  /** Shadow jsdom's always-'visible' visibilityState and fire the event. */
+  function setVisibility(state) {
+    Object.defineProperty(document, 'visibilityState', { value: state, configurable: true });
+    document.dispatchEvent(new Event('visibilitychange'));
+  }
+
+  function nextFrame() {
+    return new Promise((resolve) => requestAnimationFrame(resolve));
+  }
+
+  /**
+   * Mount a chat-view whose transcript is `scrollHeight` tall inside a
+   * `clientHeight` viewport. Geometry is writable so a test can mutate it
+   * between store changes.
+   */
+  async function mountWithGeometry(scrollHeight) {
+    const store = Object.assign(new EventTarget(), {
+      currentConvId: 'conv-1',
+      currentMessages: [
+        { role: 'user', content: 'm1', timestamp: 't1' },
+        { role: 'assistant', content: 'm2', timestamp: 't2' },
+      ],
+      streamingText: '',
+      streamingThinking: '',
+      streamingProvenance: {},
+      isBusy: false,
+      toolStatus: null,
+      pendingConfirms: [],
+      hasMore: false,
+      historyLoadCount: 0,
+      loadMoreHistory() {},
+    });
+    const el = /** @type {any} */ (document.createElement('chat-view'));
+    el.store = store;
+    document.body.appendChild(el);
+    await el.updateComplete;
+    Object.defineProperty(el, 'clientHeight', { value: 500, configurable: true });
+    Object.defineProperty(el, 'scrollHeight', { value: scrollHeight, configurable: true, writable: true });
+    // Let the initial conversation-switch scroll's deferred rAF re-application
+    // land before the test starts mutating geometry/scrollTop.
+    await nextFrame();
+    return { store, el };
+  }
+
+  afterEach(() => {
+    // Drop the visibilityState shadow so later tests see jsdom's default.
+    delete document.visibilityState;
+    document.body.innerHTML = '';
+  });
+
+  it('re-pins a bottom follower when the page regains visibility (#2175)', async () => {
+    const { el } = await mountWithGeometry(1000);
+    // User is following from the bottom of the transcript.
+    el.scrollTop = 500;
+    el._showScrollBtn = false;
+    await nextFrame();
+
+    // The page goes hidden (screen lock / app switch on mobile)…
+    setVisibility('hidden');
+    // …while hidden the browser moves the scroll offset (scroll restoration,
+    // viewport recalculation, or its own scroll anchoring fighting the app's
+    // follow logic) and fires a scroll event for the move.
+    el.scrollTop = 300;
+    el.dispatchEvent(new Event('scroll'));
+    expect(el._showScrollBtn).toBe(true);
+
+    // Focus regained: the view must return to the bottom it was pinned to.
+    setVisibility('visible');
+    await nextFrame();
+
+    expect(el.scrollTop).toBe(1000);
+    expect(el._showScrollBtn).toBe(false);
+  });
+
+  it('does not force a deliberate scroll-up onto the bottom (#2175)', async () => {
+    const { el } = await mountWithGeometry(1000);
+    // User deliberately scrolled up to read older messages.
+    el.scrollTop = 200;
+    el._showScrollBtn = true;
+    await nextFrame();
+
+    setVisibility('hidden');
+    setVisibility('visible');
+    await nextFrame();
+
+    expect(el.scrollTop).toBe(200);
+    expect(el._showScrollBtn).toBe(true);
+  });
+
+  it('stops restoring scroll after the view disconnects (#2175)', async () => {
+    const { el } = await mountWithGeometry(1000);
+    el.scrollTop = 500;
+    el._showScrollBtn = false;
+    await nextFrame();
+
+    el.remove();
+    setVisibility('hidden');
+    el.scrollTop = 300;
+    setVisibility('visible');
+    await nextFrame();
+
+    // No listener leak: the detached view is not scrolled on its behalf.
+    expect(el.scrollTop).toBe(300);
+  });
+});
+
 describe('chat-view context provenance preference (#1563)', () => {
   afterEach(() => {
     document.body.innerHTML = '';

@@ -243,6 +243,17 @@ Controls auto-retrieval injection at turn start. See [context-composer.md#memory
 
 `hybrid_enabled` (default true) runs an FTS5 bm25 lexical branch alongside the dense vector branch and fuses both with reciprocal rank fusion (#1816). See [semantic search](semantic-search.md#hybrid-retrieval-fts5-dense).
 
+### `memory`
+
+Ambient standing models (#1817). Settled domain facts — fleet topology, core conventions, operator preferences — that should be ambient on turn 1 of any interactive conversation without retrieval. The `memory` block is also home to the deprecated mem0 settings (see [extensions](#extensions)); the two features share the block but not the keys, and each parser ignores the other's fields.
+
+| Field | Type | Default | Env Var |
+|-------|------|---------|---------|
+| `standing_models` | list[str] | `[]` | `MEMORY_STANDING_MODELS` |
+| `standing_models_max_tokens` | int | `400` | `MEMORY_STANDING_MODELS_MAX_TOKENS` |
+
+`standing_models` accepts vault-relative page paths or glob patterns (e.g. `agent/pages/standing/homelab-fleet.md`, `agent/pages/standing/*.md`). At prompt composition, `StandingModelsExtension` extracts each matched page's L1 abstract (a `> tl;dr:` blockquote, then a named overview section, then the first paragraph — the same extraction tapered retrieval uses, #1815) and mounts the combined block as a `HEAD` `<standing_models>` system message: no embeddings, no search latency, skipped for heartbeat / scheduled / child-agent turns, fail-open when pages are missing. The abstract is an L1 routing card, not a manual — dense key-value facts plus `[[wiki-links]]` to deeper L2 pages, full bodies one `vault_read` away. `standing_models_max_tokens` is the total ceiling for the block; over-budget blocks are truncated at the head with a marker. An empty list (the default) disables the feature. See [context-composer.md#ambient-standing-models](context-composer.md#ambient-standing-models) for the full design, including the `dream` maintenance contract and the `USER.md` / `CUSTOM.md` boundary.
+
 ### `embedding`
 
 Semantic search embedding settings. Empty `url`/`api_key` fall back to `llm` group via `config.embedding.resolved(config)`. `provider = "fastembed"` selects the built-in in-process ONNX provider (local, zero-egress); its vector dimension is derived from fastembed's model metadata, and any other provider uses `dimensions`.
@@ -706,9 +717,9 @@ Runtime middleware extensions (see [extensions.md](extensions.md) for the protoc
 
 Options get **no automatic environment-variable overrides** — the extension interprets its own keys. A missing `enabled` means enabled; unknown keys inside an entry are ignored with a warning; a non-object entry or `options` value is warned about and skipped rather than crashing startup.
 
-**Default entries.** Core extensions registered with `default_enabled=True` (today `compaction`, `diagnostics_and_telemetry`, `mentions`, `preempt_hints`, `recent_journal`, `reflection`, `scratchpad_notes`, `vault_guide`, `vault_references`, and `vault_retrieval`) need no `config.json` entry: `load_config` seeds one with `enabled: true` and empty options, and `config show extensions` lists it. Add the entry with `"enabled": false` to disable it. See [extensions.md](extensions.md#default-enabled-extensions-and-options-precedence).
+**Default entries.** Core extensions registered with `default_enabled=True` (today `compaction`, `diagnostics_and_telemetry`, `mentions`, `preempt_hints`, `recent_journal`, `reflection`, `scratchpad_notes`, `standing_models`, `vault_guide`, `vault_references`, and `vault_retrieval`) need no `config.json` entry: `load_config` seeds one with `enabled: true` and empty options, and `config show extensions` lists it. Add the entry with `"enabled": false` to disable it. See [extensions.md](extensions.md#default-enabled-extensions-and-options-precedence).
 
-**Legacy `memory` block.** An old top-level `memory` block with `provider: "mem0"` is migrated in memory to `extensions.mem0` (same options; `MEMORY_*` env precedence still applies while parsing) with a deprecation warning. Because the legacy block is parsed through the normal env-precedence loader even when the file has no `memory` key, a setup enabled only by `MEMORY_PROVIDER=mem0` (plus any `MEMORY_*` option overrides) still produces `extensions.mem0`. The file is not rewritten. If `extensions.mem0` also exists, `extensions` wins and the legacy block is ignored. Other or unset providers do not create an extension.
+**Legacy `memory` block.** An old top-level `memory` block with `provider: "mem0"` is migrated in memory to `extensions.mem0` (same options; `MEMORY_*` env precedence still applies while parsing) with a deprecation warning. Because the legacy block is parsed through the normal env-precedence loader even when the file has no `memory` key, a setup enabled only by `MEMORY_PROVIDER=mem0` (plus any `MEMORY_*` option overrides) still produces `extensions.mem0`. The file is not rewritten. If `extensions.mem0` also exists and the block carries mem0-specific keys (`provider`, `top_k`, …), `extensions` wins and the legacy block is ignored — a block carrying only `standing_models` (#1817) is not legacy and is left alone. Other or unset providers do not create an extension.
 
 **Secrets.** `extensions.*.options.api_key` is redacted from admin reads of `config.json` and masked by `config show` unless `--reveal`. Other extensions with differently named secret options must declare them through [`secret_policy.redact_paths`](#secrets-and-secret-references-1032) (see [extensions.md](extensions.md#secret-options)).
 

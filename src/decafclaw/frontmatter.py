@@ -7,6 +7,7 @@ at the start of a markdown file. Pure utility functions, no codebase dependencie
 from __future__ import annotations
 
 import datetime
+import json
 import logging
 import math
 import re
@@ -147,6 +148,7 @@ def get_frontmatter_field(metadata: dict, field: str, default=None):
 
     - ``importance``: clamped to [0, 1] float.
     - ``keywords``, ``tags``: ensured to be list of strings.
+    - ``sources``: ensured to be a list, element shape preserved (#377).
     - ``summary``: ensured to be a string.
     """
     value = metadata.get(field, default)
@@ -166,10 +168,53 @@ def get_frontmatter_field(metadata: dict, field: str, default=None):
             return [value]
         return default if default is not None else []
 
+    if field == "sources":
+        # Provenance refs (#377): always a list, but unlike keywords/tags the
+        # element shape is preserved as written — loose string refs
+        # ("journal:2026-04-12", URLs) and {url, date, added_by} mappings both
+        # occur in vault pages. A bare string or a single mapping is wrapped
+        # into a one-element list; anything else falls back to the default.
+        if isinstance(value, list):
+            return list(value)
+        if isinstance(value, (str, dict)):
+            return [value]
+        return default if default is not None else []
+
     if field == "summary":
         return str(value)
 
     return value
+
+
+def _as_ref_list(value) -> list:
+    """Normalize a frontmatter value into a list of source refs."""
+    if isinstance(value, list):
+        return list(value)
+    if value is None or value == "":
+        return []
+    return [value]
+
+
+def _ref_key(ref):
+    """Hashable identity for a source ref: scalars as-is, containers by JSON
+    shape (mappings/lists are unhashable, and ``repr`` ordering is not
+    guaranteed stable across dict builds)."""
+    if isinstance(ref, (dict, list)):
+        return ("json", json.dumps(ref, sort_keys=True, default=str))
+    return ref
+
+
+def _union_refs(existing: list, new: list) -> list:
+    """Concatenate ref lists in first-seen order, dropping repeats."""
+    combined: list = []
+    seen: set = set()
+    for ref in [*existing, *new]:
+        key = _ref_key(ref)
+        if key in seen:
+            continue
+        seen.add(key)
+        combined.append(ref)
+    return combined
 
 
 def merge_frontmatter(existing: dict, fields: dict, overwrite: bool) -> dict:
@@ -179,12 +224,18 @@ def merge_frontmatter(existing: dict, fields: dict, overwrite: bool) -> dict:
     backfill CLI, garden importance tuning, the vault REST API) can reuse the
     merge logic without a running agent context. Coercion goes through
     `get_frontmatter_field` (importance clamped to [0, 1]; tags/keywords to
-    list[str]; summary to str) so the merged result and the parser agree on
-    shape.
+    list[str]; sources to list; summary to str) so the merged result and the
+    parser agree on shape.
 
     When `overwrite` is False, only fields that are absent or empty in
     `existing` are filled. When True, every field in `fields` is set,
     replacing any existing value.
+
+    The one exception is `sources` (#377): a provenance log is append-only,
+    so merging unions the new refs into the existing ones — first-seen
+    order, no duplicates — whether `overwrite` is True or False. Replacing a
+    page's source list would silently lose the history the drift-check pass
+    depends on.
 
     Note there is no deletion path: a ``None`` value coerces to ``None`` and
     is *set*, producing ``field: null`` rather than removing the key. Callers
@@ -193,6 +244,9 @@ def merge_frontmatter(existing: dict, fields: dict, overwrite: bool) -> dict:
     merged = dict(existing)
     for field, raw_value in fields.items():
         coerced = get_frontmatter_field({field: raw_value}, field)
+        if field == "sources":
+            merged[field] = _union_refs(_as_ref_list(merged.get(field)), _as_ref_list(coerced))
+            continue
         if not overwrite and merged.get(field) not in (None, "", []):
             continue
         merged[field] = coerced

@@ -32,6 +32,40 @@ from typing import IO, Any, Callable, Dict, Iterator, List, Optional, Tuple
 
 log = logging.getLogger(__name__)
 
+# Inside the DecafClaw server process, fold fleet probes, lease changes, and
+# job outcomes into the Prometheus /metrics endpoint (#1752). The engine must
+# also run standalone (#1731), so the import is optional and the fallbacks
+# are no-ops; both paths keep the same signatures.
+try:
+    from decafclaw.metrics import record_fleet_host_status as _record_fleet_host_status
+    from decafclaw.metrics import record_fleet_job as _record_fleet_job
+    from decafclaw.metrics import record_fleet_leases as _record_fleet_leases
+except ImportError:
+
+    def _record_fleet_host_status(status: Any) -> None:
+        """Standalone engine use: no metrics endpoint, recording is a no-op."""
+
+    def _record_fleet_job(
+        host: str,
+        status: str,
+        duration_seconds: float,
+        offloaded_memory_bytes: Optional[float] = None,
+    ) -> None:
+        """Standalone engine use: no metrics endpoint, recording is a no-op."""
+
+    def _record_fleet_leases(leases: Any, now: Optional[float] = None) -> None:
+        """Standalone engine use: no metrics endpoint, recording is a no-op."""
+
+
+def refresh_fleet_lease_metrics() -> None:
+    """Snapshot the current lease cache into the fleet lease gauges (#1752).
+
+    Called after every lease mutation (create, destroy, reap) and by the
+    env-list tool so /metrics reflects leases.json state; a no-op when the
+    engine runs outside the DecafClaw server process.
+    """
+    _record_fleet_leases(load_leases())
+
 
 @dataclass
 class HostConfig:
@@ -133,6 +167,17 @@ def load_fleet_config(config_path: Optional[str] = None) -> Dict[str, HostConfig
 
 DEFAULT_RECIPES_DIR = "dockerfiles"
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
+
+# Build context passed to ``<engine> build`` for recipe images. The Dockerfile
+# arrives on stdin (``-f -``) and no recipe uses COPY or ADD, so the context is
+# never read — but the legacy builder still walks it and aborts on an entry it
+# cannot stat. This is a literal shell command substitution, expanded by the
+# remote shell at run time into a fresh empty directory (see
+# ``image_build_args`` and ``ensure_remote_image``). It replaced a hardcoded
+# ``/tmp``, which on macOS is ``/private/tmp`` — a shared directory whose
+# foreign-owned entries (root ``__KMP_REGISTERED_LIB_*``, etc.) aborted every
+# build. shlex.quote leaves ``$(...)`` intact so it survives ``remote_argv``.
+EMPTY_BUILD_CONTEXT = "$(mktemp -d)"
 
 # Environment variables for reserved environments live here rather than in the
 # lease cache: reconcile_leases() rebuilds that cache from host labels, so
@@ -353,6 +398,25 @@ def parse_ttl(ttl_str: str) -> int:
     elif unit == "d":
         return val * 86400
     return val
+
+
+#: Docker-style memory-limit suffixes, in bytes (binary, like the engines).
+_MEM_UNIT_FACTORS = {"": 1, "k": 1024, "m": 1024**2, "g": 1024**3, "t": 1024**4, "p": 1024**5}
+
+
+def parse_mem_limit(mem: str) -> Optional[int]:
+    """Parse a container memory limit like '16g', '512m', or '1073741824' into bytes.
+
+    Pure function for the offloaded-memory metrics (#1752); returns None for
+    empty or unparseable values rather than guessing.
+    """
+    if not mem or not isinstance(mem, str):
+        return None
+    m = re.match(r"^\s*(\d+(?:\.\d+)?)\s*([kmgtp]?)i?b?\s*$", mem, re.IGNORECASE)
+    if not m:
+        return None
+    factor = _MEM_UNIT_FACTORS[m.group(2).lower()]
+    return int(float(m.group(1)) * factor)
 
 
 # -----------------------------------------------------------------------------
@@ -704,6 +768,18 @@ def is_ssh_open(host_alias: str) -> bool:
 
 
 def probe_host(host: HostConfig, try_wake: bool = True) -> HostStatus:
+    """Evaluate host reachability, hardware status, and eligibility.
+
+    Records the result into the DecafClaw fleet metrics when running inside
+    the server process, so every probe path (tool call, scheduled tick, host
+    selection, selfcheck) keeps /metrics current (#1752).
+    """
+    status = _probe_host_status(host, try_wake=try_wake)
+    _record_fleet_host_status(status)
+    return status
+
+
+def _probe_host_status(host: HostConfig, try_wake: bool = True) -> HostStatus:
     """Evaluate host reachability, hardware status, and eligibility."""
     status = HostStatus(name=host.name, arch=host.arch, engine=host.engine)
 
@@ -1029,9 +1105,28 @@ def image_exists_args(host: HostConfig, tag: str) -> List[str]:
     return [host.engine, "image", "inspect", tag]
 
 
-def image_build_args(host: HostConfig, tag: str) -> List[str]:
-    """Build argv that builds an image from a Dockerfile on stdin."""
-    return [host.engine, "build", "-t", tag, "-f", "-", "/tmp"]
+def image_build_args(host: HostConfig, tag: str, build_context: str = EMPTY_BUILD_CONTEXT) -> List[str]:
+    """Build argv that builds an image from a Dockerfile on stdin.
+
+    The Dockerfile arrives on stdin (``-f -``), so the leading build context is
+    never read: every scavenger recipe is self-contained and none uses COPY or
+    ADD (see ``dockerfiles/``). It must still name *some* directory, because the
+    legacy builder walks the context before building and aborts on an entry it
+    cannot stat. The context defaults to the literal, escaped shell token
+    ``$(mktemp -d)``: the remote shell creates a fresh, empty, user-owned
+    directory at run time (see :func:`ensure_remote_image`), so the walk sees
+    nothing to fail on.
+
+    ``/tmp`` used to be that directory. On macOS the canonical temp path is
+    ``/private/tmp``, a shared world-writable directory that accumulates
+    foreign-owned files this user cannot stat (root ``__KMP_REGISTERED_LIB_*``,
+    a co-worker's ``claude-501``). A single unreadable entry aborts the whole
+    build with "no permission to read from ...", which is why Darwin hosts
+    could not build while Linux/podman hosts could.
+
+    ``build_context`` is an override for tests that pin the literal argument.
+    """
+    return [host.engine, "build", "-t", tag, "-f", "-", build_context]
 
 
 def list_containers_args(host: HostConfig) -> List[str]:
@@ -1107,6 +1202,8 @@ def execute_job(
     """
     out = stdout if stdout is not None else sys.stdout
     err = stderr if stderr is not None else sys.stderr
+    started = time.monotonic()
+    mem_bytes = parse_mem_limit(mem_limit)
 
     job_dir = new_job_dir()
     remote_script = job_remote_script(
@@ -1150,19 +1247,30 @@ def execute_job(
 
         try:
             ssh_proc.wait(timeout=timeout_seconds)
-            return ssh_proc.returncode
         except subprocess.TimeoutExpired:
             ssh_proc.kill()
             print(f"❌ Job timed out after {timeout_seconds}s", file=sys.stderr)
+            _record_fleet_job(host.name, "timeout", time.monotonic() - started, mem_bytes)
             return 124
+        _record_fleet_job(
+            host.name, "success" if ssh_proc.returncode == 0 else "failure", time.monotonic() - started, mem_bytes
+        )
+        return ssh_proc.returncode
     else:
         print(f"🚀 Dispatching command to {host.name} ({host.arch}) inside {image}...", file=sys.stderr)
-        res = subprocess.run(
-            ["ssh", "-o", "BatchMode=yes", host.ssh_alias, remote_script],
-            stdout=out,
-            stderr=err,
-            timeout=timeout_seconds,
-            check=False,
+        try:
+            res = subprocess.run(
+                ["ssh", "-o", "BatchMode=yes", host.ssh_alias, remote_script],
+                stdout=out,
+                stderr=err,
+                timeout=timeout_seconds,
+                check=False,
+            )
+        except subprocess.TimeoutExpired:
+            _record_fleet_job(host.name, "timeout", time.monotonic() - started, mem_bytes)
+            raise
+        _record_fleet_job(
+            host.name, "success" if res.returncode == 0 else "failure", time.monotonic() - started, mem_bytes
         )
         return res.returncode
 
@@ -1232,7 +1340,18 @@ def ensure_remote_image(host: HostConfig, tag: str, dockerfile_path: str) -> Non
     with open(dockerfile_path, "rb") as f:
         dockerfile_bytes = f.read()
 
-    build_cmd = remote_argv(image_build_args(host, tag))
+    # Build in an empty directory under an explicit user-owned temp root rather
+    # than the engine's default context. On macOS the default -- a shared
+    # /private/tmp holding foreign-owned files the scavenger user cannot stat --
+    # aborts the legacy builder before the Dockerfile is even read. The
+    # directory is removed on the way out whether the build succeeds or fails.
+    tmp_root = "$HOME/.cache/scavenger/tmp"
+    build_cmd = (
+        f"mkdir -p {tmp_root} && "
+        f"BUILD_CTX=$(mktemp -d {tmp_root}/ctx.XXXXXX) && "
+        f"trap 'rm -rf $BUILD_CTX' EXIT && "
+        f"{remote_argv(image_build_args(host, tag))} $BUILD_CTX"
+    )
     ssh_proc = subprocess.Popen(
         ["ssh", "-o", "BatchMode=yes", host.ssh_alias, build_cmd],
         stdin=subprocess.PIPE,
@@ -1422,6 +1541,7 @@ def env_create(
         leases[env_id] = res
 
     update_leases(record)
+    refresh_fleet_lease_metrics()
     if env_vars is not None:
         if merge_env:
             merge_env_vars(env_id, env_vars)
@@ -1707,6 +1827,7 @@ def env_destroy(fleet: Dict[str, HostConfig], env_id: str) -> bool:
         leases.pop(env_id, None)
 
     update_leases(drop)
+    refresh_fleet_lease_metrics()
     drop_env_vars(env_id)
     return True
 
@@ -1731,6 +1852,7 @@ def env_reap(fleet: Dict[str, HostConfig]) -> List[str]:
             if ok:
                 reaped.append(env_id)
 
+    refresh_fleet_lease_metrics()
     return reaped
 
 
