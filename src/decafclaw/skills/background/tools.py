@@ -826,6 +826,68 @@ def build_background_event_record(
     }
 
 
+def _derive_parsed_progress(job: BackgroundJob) -> dict | None:
+    """Replay the job's buffered output through its parser preset at read time (#2198).
+
+    The sticky widget consumes the live parser instance; the status result
+    re-derives from the buffers instead, so parsed progress is available even
+    when ``pin_sticky`` is false and the job object stays untouched. A fresh
+    parser per read is cheap: each buffer is capped at 500 lines.
+
+    Returns ``None`` when the preset is ``none`` or no buffered line matches a
+    structured marker — the raw line-count fallback (``unit == "lines"``) is
+    not a parsed marker. Fields are best-effort and individually optional.
+    """
+    preset = job.progress_parser
+    if preset == ProgressParserPreset.NONE:
+        return None
+    parser = get_progress_parser(preset)
+    for line in job.stdout_buffer:
+        parser.feed_line(line)
+    for line in job.stderr_buffer:
+        parser.feed_line(line, stream="stderr")
+    update = parser.get_progress()
+    if update.unit == "lines":
+        return None
+    current, total = update.current, update.total
+    percent: int | float | None = None
+    if update.unit == "%" and isinstance(current, (int, float)):
+        percent = current  # already a percentage of 100
+    elif total and isinstance(current, (int, float)):
+        percent = round(current / total * 100)
+    return {
+        "preset": preset,
+        "phase": update.label or None,
+        "current": current,
+        "total": total,
+        "percent": percent,
+        "last_line": parser.last_line or None,
+    }
+
+
+def _format_progress_line(progress: dict) -> str:
+    """Render a parsed-progress dict as one scannable summary line (#2198).
+
+    Shape follows the issue's convention: ``progress: phase=<label> 3/10 (30%)``.
+    Each piece is optional; whatever the parser found is what shows.
+    """
+    parts: list[str] = []
+    if progress.get("phase"):
+        parts.append(f"phase={progress['phase']}")
+    current = progress.get("current")
+    total = progress.get("total")
+    if current is not None and total:
+        parts.append(f"{current}/{total}")
+    elif current is not None:
+        parts.append(str(current))
+    percent = progress.get("percent")
+    if percent is not None:
+        parts.append(f"({percent}%)")
+    if not parts:
+        return "progress: detected"
+    return "progress: " + " ".join(parts)
+
+
 def format_status_text(
     *,
     job_id: str,
@@ -840,6 +902,7 @@ def format_status_text(
     kill_note: str | None = None,
     captured_output: bool = False,
     source_note: str | None = None,
+    progress: dict | None = None,
 ) -> str:
     """Render a background-job status as markdown text.
 
@@ -853,6 +916,8 @@ def format_status_text(
     so the "none captured before termination" fallback must not fire.
     ``source_note`` adds a line explaining a non-live view (e.g. served from
     the conversation archive once the in-memory job is gone, #2114).
+    ``progress`` is a parsed-progress dict from ``_derive_parsed_progress``;
+    when present, one summary line renders above the output tails (#2198).
     """
     parts = [f"**Job `{job_id}`** — {status}"]
     parts.append(f"- **Command:** `{command}`")
@@ -872,6 +937,10 @@ def format_status_text(
             parts.append(f"- **Likely cause:** {note}")
     if source_note:
         parts.append(f"- **Source:** {source_note}")
+    if progress:
+        # One scannable summary above the tails, so an agent's read answers
+        # "how far along is it" without eyeballing raw output (#2198).
+        parts.append(_format_progress_line(progress))
     if stdout:
         parts.append(f"**stdout:**\n```\n{stdout}\n```")
     if stderr:
@@ -1207,6 +1276,9 @@ def _status_from_archive_record(rec: dict) -> ToolResult:
             "elapsed_ms": elapsed_ms,
             "remaining_ms": None,
             "wait_timed_out": False,
+            # The archive record does not persist parsed progress, but the
+            # field keeps the status-result shape uniform for consumers (#2198).
+            "progress": None,
             "source": "archive",
             "cursor": {
                 "stdout": 0,
@@ -1481,6 +1553,11 @@ async def tool_shell_background_status(
     stdout = "\n".join(stdout_lines)
     stderr = "\n".join(stderr_lines)
 
+    # Parsed progress for the result payload and the summary line (#2198).
+    # Derived at read time from the buffers, so it works with or without
+    # pin_sticky and never mutates the job.
+    progress = _derive_parsed_progress(job)
+
     text = format_status_text(
         job_id=job_id,
         status=job.status,
@@ -1492,6 +1569,7 @@ async def tool_shell_background_status(
         stdout=stdout,
         stderr=stderr,
         captured_output=bool(job.stdout_total_lines or job.stderr_total_lines),
+        progress=progress,
     )
     notes = _window_notes(
         "stdout",
@@ -1535,6 +1613,7 @@ async def tool_shell_background_status(
         "elapsed_ms": elapsed_ms,
         "remaining_ms": remaining_ms,
         "wait_timed_out": wait_timed_out,
+        "progress": progress,
         "cursor": {
             "stdout": job.cursor_stdout,
             "stderr": job.cursor_stderr,
