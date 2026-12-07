@@ -1367,9 +1367,7 @@ def ensure_remote_image(host: HostConfig, tag: str, dockerfile_path: str) -> Non
         f"mkdir -p {tmp_root} && "
         f"BUILD_CTX=$(mktemp -d {tmp_root}/ctx.XXXXXX) && "
         f"trap 'rm -rf $BUILD_CTX' EXIT && "
-        f"{remote_argv(image_build_args(host, tag, BUILD_CONTEXT_TOKEN))}".replace(
-            BUILD_CONTEXT_TOKEN, "$BUILD_CTX"
-        )
+        f"{remote_argv(image_build_args(host, tag, BUILD_CONTEXT_TOKEN))}".replace(BUILD_CONTEXT_TOKEN, "$BUILD_CTX")
     )
     ssh_proc = subprocess.Popen(
         ["ssh", "-o", "BatchMode=yes", host.ssh_alias, build_cmd],
