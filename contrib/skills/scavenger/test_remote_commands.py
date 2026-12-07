@@ -70,7 +70,7 @@ def test_container_run_args_carries_limits_labels_and_volume():
     assert "--memory=3g" in argv
     assert "--cpus=2" in argv
     assert "--network=none" in argv
-    assert "--pids-limit=4096" in argv
+    assert "--pids-limit=16384" in argv
     assert ["--device", "/dev/dri"] == _pair(argv, "--device")
     assert ["--label", "scavenger.env_id=e1"] == _pair(argv, "--label")
     assert ["-v", "scavenger-vol-e1:/workspace:Z"] == _pair(argv, "-v")
@@ -438,7 +438,7 @@ def test_ensure_remote_image_builds_in_a_fresh_temp_context(tmp_path):
     assert argv[-1] == "$BUILD_CTX", f"build context must be the last argument: {argv}"
     engine_build = [i for i, tok in enumerate(argv) if tok == "build"]
     assert engine_build, f"no engine `build` subcommand in {argv}"
-    after_build = argv[engine_build[-1] + 1:]
+    after_build = argv[engine_build[-1] + 1 :]
     contexts = [tok for tok in after_build if tok == "$BUILD_CTX"]
     assert len(contexts) == 1, f"expected exactly one build context, got {argv}"
 

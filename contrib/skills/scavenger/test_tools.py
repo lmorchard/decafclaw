@@ -754,7 +754,7 @@ def test_container_limit_flags_rejects_unknown_network():
 
 def test_container_limit_flags_pids_default():
     flags = container_limit_flags(_host())
-    assert "--pids-limit=4096" in flags
+    assert "--pids-limit=16384" in flags
 
 
 def test_container_limit_flags_pids_custom():
@@ -809,7 +809,7 @@ def test_load_fleet_config_limits_defaults(tmp_path):
     cfg_file = tmp_path / "fleet.json"
     cfg_file.write_text(json.dumps({"hosts": [{"name": "h1", "ssh_alias": "scavenger-h1"}]}))
     h = load_fleet_config(str(cfg_file))["h1"]
-    assert h.pids_limit == 4096
+    assert h.pids_limit == 16384
     assert h.log_max_size == "10m"
 
 
@@ -820,7 +820,7 @@ def test_execute_job_network_none_in_remote_script():
         execute_job(host, command="true", network="none")
     script = mock_run.call_args[0][0][-1]
     assert "--network=none" in script
-    assert "--pids-limit=4096" in script
+    assert "--pids-limit=16384" in script
 
 
 def test_execute_job_default_network_in_remote_script():
@@ -841,7 +841,7 @@ def test_env_create_container_limit_flags_in_script(mock_fleet, cache):
         env_create(fleet=mock_fleet, env_id="limit-env", host_name="desktop-linux", network="none")
     create_script = next(command for _, command in ssh.commands if "run -d" in command)
     assert "--network=none" in create_script
-    assert "--pids-limit=4096" in create_script
+    assert "--pids-limit=16384" in create_script
     assert create_script.count("scavenger.env_id=limit-env") == 2
 
 

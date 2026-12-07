@@ -70,7 +70,7 @@ Reserves a warm, isolated environment across turns:
 - **`network`**: Container network mode, `"none"` or `"default"` (default: `"default"`). Use `"none"` when the environment needs no downloads — it blocks all container network access, including the LAN.
 - **`ttl`**: Automatic expiry time (e.g. `"2h"`, `"30m"`). Expired environments are reaped automatically before the new reservation is made, so stale containers and native slots do not linger.
 
-**Container security limits.** Every container is created with a process-table cap (`--pids-limit`, default `4096`) and a bounded json-file log size (default `10m` × 3 files) so a fork bomb or runaway build cannot exhaust the host. Both are configurable per host in `fleet.json` under `limits` (`pids_limit`, `log_max_size`, `log_max_file`).
+**Container security limits.** Every container is created with a process-table cap (`--pids-limit`, default `16384`) and a bounded json-file log size (default `10m` × 3 files) so a fork bomb or runaway build cannot exhaust the host. Both are configurable per host in `fleet.json` under `limits` (`pids_limit`, `log_max_size`, `log_max_file`).
 
 ### `scavenger_env_exec(env_id, command, timeout=1800, bg=False, wake_on="")`
 Executes a command inside the warm environment with sub-second launch latency.
@@ -203,7 +203,7 @@ The CLI (`python3 scavenger.py env-create …`) applies the same resolution. Pre
 ### Gotchas worth knowing up front
 
 - **Verify `make check` is green on clean `main` inside the image before launching a burndown.** A worker refuses `build finish` when the gate fails, so a red base costs the whole run in wasted turns. Run the gate once, by hand, on an unmodified clone.
-- **Do not bisect a flaky gate by re-running it in the container.** Each `make check` forks hundreds of git subprocesses and the image's `post-checkout` hook forks more; the container's `--pids-limit` (default 4096) fills with `[git] <defunct>` and every git call then fails with `Cannot fork`, which reads exactly like a test failure. Check `/sys/fs/cgroup/pids.current` before blaming the tests.
+- **Do not bisect a flaky gate by re-running it in the container.** Each `make check` forks hundreds of git subprocesses and the image's `post-checkout` hook forks more; the container's `--pids-limit` (default 16384) fills with `[git] <defunct>` and every git call then fails with `Cannot fork`, which reads exactly like a test failure. Check `/sys/fs/cgroup/pids.current` before blaming the tests.
 - **The gate must not depend on ambient credentials.** A burndown session always has `GH_TOKEN` and `OPENAI_API_KEY`; a test that asserts their absence (or presence) passes locally and fails in the container. Scrub or stub the variable inside the test.
 - **Credentials go in `env_vars`, never in the volume.** A shell script that re-exports from a file in `/workspace` defeats the point: the volume outlives the run and holds secrets on the target disk. `env_vars` is stored on the *controller* in a 0600 file and passed to each exec.
 - **`bg=True` needs a wake condition.** Without `wake_on="exit"` (or `env_watch`), the turn ends and nothing notices the run finished.

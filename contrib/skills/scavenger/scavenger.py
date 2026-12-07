@@ -85,7 +85,7 @@ class HostConfig:
     priority: int = 100  # Lower number = higher priority
     default_memory: str = "16g"
     default_cpus: int = 8
-    pids_limit: int = 4096  # --pids-limit for every container; -1 disables the cap
+    pids_limit: int = 16384  # --pids-limit for every container; -1 disables the cap
     log_max_size: str = "10m"  # --log-opt max-size (docker/podman json-file driver)
     log_max_file: int = 3  # --log-opt max-file (docker/podman json-file driver)
     tags: List[str] = field(default_factory=list)
@@ -153,7 +153,7 @@ def load_fleet_config(config_path: Optional[str] = None) -> Dict[str, HostConfig
             priority=h.get("priority", 100),
             default_memory=limits.get("default_memory", "16g"),
             default_cpus=limits.get("default_cpus", 8),
-            pids_limit=limits.get("pids_limit", 4096),
+            pids_limit=limits.get("pids_limit", 16384),
             log_max_size=limits.get("log_max_size", "10m"),
             log_max_file=limits.get("log_max_file", 3),
             tags=h.get("tags", []),
