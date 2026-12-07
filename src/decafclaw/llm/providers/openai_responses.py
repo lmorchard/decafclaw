@@ -122,6 +122,16 @@ class OpenAIResponsesProvider(OpenAIProvider):
                                     "detail": image.get("detail", "auto"),
                                 }
                             )
+                        elif part["type"] == "file_data":
+                            # Responses carries a document as an input_file.
+                            file_data = part["file_data"]
+                            parts.append(
+                                {
+                                    "type": "input_file",
+                                    "filename": file_data.get("filename", "document"),
+                                    "file_data": file_data["data"],
+                                }
+                            )
                         else:
                             raise ValueError(f"Unsupported Responses input content: {part['type']}")
                     content = parts

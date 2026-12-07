@@ -1006,6 +1006,16 @@ def _content_to_parts(content) -> list[dict]:
                 )
             else:
                 log.warning("Unsupported image_url format (not a data URI), skipping")
+        elif item_type == "file_data":
+            file_data = item.get("file_data", {})
+            data_url = file_data.get("data", "")
+            mime_type = file_data.get("mime_type", "application/octet-stream")
+            # Vertex carries any non-image payload (PDF included) as inlineData.
+            if data_url.startswith("data:") and ";base64," in data_url:
+                _, payload = data_url.split(";base64,", 1)
+                parts.append({"inlineData": {"mimeType": mime_type, "data": payload}})
+            else:
+                log.warning("Unsupported file_data payload (not a data URI), skipping")
     return parts
 
 
