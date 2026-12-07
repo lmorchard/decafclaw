@@ -516,9 +516,7 @@ def test_cli_capture_honours_evidence_dir_override(tmp_path):
 
 
 def _load_notify_failure():
-    spec = importlib.util.spec_from_file_location(
-        "notify_failure", REPO_ROOT / "scripts" / "notify_failure.py"
-    )
+    spec = importlib.util.spec_from_file_location("notify_failure", REPO_ROOT / "scripts" / "notify_failure.py")
     module = importlib.util.module_from_spec(spec)
     assert spec.loader is not None
     spec.loader.exec_module(module)
@@ -552,9 +550,7 @@ def test_publish_posts_json_to_server_root(monkeypatch):
 
     monkeypatch.setattr(nf.urllib.request, "urlopen", fake_urlopen)
     assert nf.publish(CHANNEL, "t", "m", priority=4, tags=["x"]) is True
-    assert seen["url"] == "https://ntfy.example.com/", (
-        f"must publish to server root, got {seen['url']}"
-    )
+    assert seen["url"] == "https://ntfy.example.com/", f"must publish to server root, got {seen['url']}"
     assert seen["data"]["topic"] == "test-topic"
     assert seen["data"]["title"] == "t"
     assert seen["data"]["message"] == "m"
