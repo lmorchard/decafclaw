@@ -58,9 +58,7 @@ _SCHEMA_KEYS = frozenset(
 )
 
 # Keys whose value is a map of name -> subschema.
-_SCHEMA_MAP_KEYS = frozenset(
-    {"properties", "patternProperties", "defs", "$defs", "dependentSchemas"}
-)
+_SCHEMA_MAP_KEYS = frozenset({"properties", "patternProperties", "defs", "$defs", "dependentSchemas"})
 
 # Keys whose value is a list of subschemas. ``prefixItems`` is included so its
 # entries are canonicalized before the tuple check inspects them.
@@ -103,8 +101,7 @@ def _collapse_uniform_tuple(node: dict, path: str, diags: list[str]) -> dict:
 
     if any(_dumps(entry) != _dumps(first) for entry in entries[1:]):
         diags.append(
-            f"{where}: non-uniform prefixItems ({count} distinct positions); "
-            "no lossless collapse exists, left as-is"
+            f"{where}: non-uniform prefixItems ({count} distinct positions); no lossless collapse exists, left as-is"
         )
         return node
 
@@ -114,8 +111,7 @@ def _collapse_uniform_tuple(node: dict, path: str, diags: list[str]) -> dict:
         # With no `items` constraint the tuple permits trailing values, so
         # `items: A` would reject arrays the original accepted.
         diags.append(
-            f"{where}: uniform {count}-tuple has no `items`; collapsing would "
-            "reject trailing values, left as-is"
+            f"{where}: uniform {count}-tuple has no `items`; collapsing would reject trailing values, left as-is"
         )
         return node
 
@@ -136,10 +132,7 @@ def _collapse_uniform_tuple(node: dict, path: str, diags: list[str]) -> dict:
     elif _dumps(items) != _dumps(first):
         # `items` constrains trailing values differently from the tuple
         # positions, so replacing it with the entry would change the accept set.
-        diags.append(
-            f"{where}: uniform {count}-tuple has an `items` schema that differs "
-            "from its entries; left as-is"
-        )
+        diags.append(f"{where}: uniform {count}-tuple has an `items` schema that differs from its entries; left as-is")
         return node
 
     del out["prefixItems"]

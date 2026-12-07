@@ -42,7 +42,13 @@ def _accepts(schema: dict, instance) -> bool:
 
 # --- the central claim: the transform does not change meaning ---------------
 
-RGB = {"prefixItems": [{"type": "integer", "minimum": 0, "maximum": 255}] * 3, "items": False, "minItems": 3, "maxItems": 3, "type": "array"}
+RGB = {
+    "prefixItems": [{"type": "integer", "minimum": 0, "maximum": 255}] * 3,
+    "items": False,
+    "minItems": 3,
+    "maxItems": 3,
+    "type": "array",
+}
 
 RGB_INSTANCES = [
     [],  # too short
