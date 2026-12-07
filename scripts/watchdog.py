@@ -32,6 +32,14 @@ import time
 import urllib.error
 import urllib.request
 from datetime import datetime, timezone
+from pathlib import Path
+
+# Sibling stdlib-only script; scripts/ is added to sys.path below so this
+# import works regardless of how the watchdog is invoked. Reusing it keeps
+# the ntfy publish logic and its credential source in one place — the same
+# config.json channel the agent and the systemd failure notifier use.
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import notify_failure  # noqa: E402
 
 DEFAULT_URL = "http://127.0.0.1:18880/ping"
 DEFAULT_INTERVAL = 2.0
@@ -354,7 +362,26 @@ def capture_evidence(unit: str, first_miss: float, detail: str, pid_override: in
 
 
 def notify(title: str, body: str) -> None:
-    """Best-effort operator alert. Never raises; evidence already exists."""
+    """Best-effort operator alert. Never raises; evidence already exists.
+
+    Three layers, cheapest first. The journal line is the durable record the
+    evidence file path rides in. The ntfy publish is what reaches the operator
+    when a hang happens while nobody is tailing logs — it reuses the agent's
+    own notifications.channels.ntfy config (the server Grafana alerts hit),
+    so there is no second credential to rotate. notify-send stays best-effort
+    for a desktop session that might exist someday. Every layer fails open:
+    a notifier that raises turns one failure into two.
+    """
+    print(f"ALERT: {title} — {body}", file=sys.stderr)
+    try:
+        notify_failure.publish(
+            notify_failure._load_ntfy_config(notify_failure.DEFAULT_CONFIG),
+            title,
+            body,
+            tags=["rotating_light"],
+        )
+    except (OSError, ValueError, KeyError, SystemExit) as exc:
+        print(f"ntfy alert skipped: {exc}", file=sys.stderr)
     try:
         subprocess.run(
             ["notify-send", title, body],
@@ -364,7 +391,6 @@ def notify(title: str, body: str) -> None:
         )
     except (subprocess.SubprocessError, FileNotFoundError):
         pass
-    print(f"ALERT: {title} — {body}", file=sys.stderr)
 
 
 def build_parser() -> argparse.ArgumentParser:
