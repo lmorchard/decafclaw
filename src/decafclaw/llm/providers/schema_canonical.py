@@ -175,7 +175,7 @@ def canonicalize_schema(schema: dict) -> tuple[dict, list[str]]:
     therefore left alone.
     """
     if not isinstance(schema, dict):
-        return schema, []
+        raise TypeError(f"schema must be a dict, got {type(schema).__name__}")
     diags: list[str] = []
     return _walk(schema, "", diags), diags
 
@@ -206,17 +206,21 @@ def canonicalize_tools(tools: list[dict] | None) -> list[dict] | None:
     out: list[dict] = []
 
     for tool in tools:
-        fn = tool.get("function") if isinstance(tool, dict) else None
-        params = fn.get("parameters") if isinstance(fn, dict) else None
+        if not isinstance(tool, dict):
+            out.append(tool)
+            continue
 
+        fn = tool.get("function")
+        if not isinstance(fn, dict):
+            out.append(tool)
+            continue
+
+        params = fn.get("parameters")
         if not isinstance(params, dict):
             out.append(tool)
             continue
 
         canon, diags = canonicalize_schema(params)
-        if canon == params and not diags:
-            out.append(tool)
-            continue
 
         if diags:
             _report(str(fn.get("name") or "?"), diags)

@@ -169,6 +169,71 @@ def _diagnoses(schema):
     return diags
 
 
+# Each entry is (name, schema, an instance whose verdict FLIPS under a naive
+# unconditional collapse). The instance is chosen so that collapsing would
+# change the accept/reject verdict — that is what makes these tests fail if a
+# guard is removed, rather than merely re-asserting the schema came back
+# unchanged. The direction of the flip is not asserted: a guard can be needed
+# because the naive form narrows the contract (rejects something it should
+# accept) or because it widens it (accepts something it should reject).
+NON_COLLAPSIBLE = [
+    (
+        "non-uniform",
+        {
+            "prefixItems": [{"type": "integer"}, {"type": "string"}],
+            "items": False,
+            "minItems": 2,
+            "maxItems": 2,
+        },
+        [1, "a"],  # naive items:{type:integer} rejects the string
+    ),
+    (
+        "no items",
+        {"prefixItems": [{"type": "integer"}] * 2, "minItems": 2},
+        [1, 2, "trailing"],  # naive items:{type:integer} rejects the trailing value
+    ),
+    (
+        "differing items",
+        {
+            "prefixItems": [{"type": "integer"}] * 2,
+            "items": {"type": "string"},
+            "minItems": 2,
+        },
+        [1, 2, "ok"],  # accepted originally; naive items:{type:integer} rejects it
+    ),
+    (
+        "inconsistent bounds",
+        {"prefixItems": [{"type": "string"}] * 2, "items": False, "maxItems": 5},
+        ["a", "b", "c"],  # rejected originally (items:false caps at 2); naive accepts it
+    ),
+]
+
+
+@pytest.mark.parametrize("name,schema,accepted", NON_COLLAPSIBLE, ids=[c[0] for c in NON_COLLAPSIBLE])
+def test_non_collapsible_cases_are_left_alone(name, schema, accepted):
+    """A tuple with no lossless collapse is reported and sent unchanged."""
+    canonical, diags = canonicalize_schema(schema)
+
+    assert canonical == schema, f"{name} must not be rewritten"
+    assert diags, f"{name} must produce a diagnostic"
+
+
+@pytest.mark.parametrize("name,schema,instance", NON_COLLAPSIBLE, ids=[c[0] for c in NON_COLLAPSIBLE])
+def test_non_collapsible_cases_would_change_meaning_if_collapsed(name, schema, instance):
+    """Prove each guarded case genuinely needs the guard.
+
+    Asserts that the naive transform the guard prevents classifies this
+    instance differently from the original. Without this test, a transformer
+    that collapsed unconditionally would still satisfy every shape assertion.
+    """
+    naive = {k: v for k, v in schema.items() if k != "prefixItems"}
+    naive["items"] = schema["prefixItems"][0]
+
+    assert _accepts(schema, instance) != _accepts(naive, instance), (
+        f"{name}: fixture instance does not discriminate — the guard may be untested"
+    )
+
+
 def test_non_uniform_tuple_is_reported_not_mangled():
     """Mixed positions have no lossless collapse: report, leave intact."""
     schema = {

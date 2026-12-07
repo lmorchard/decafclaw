@@ -180,9 +180,10 @@ class OpenAIResponsesProvider(OpenAIProvider):
         if top_p is not None:
             body["top_p"] = top_p
         if tools:
+            wire_tools = canonicalize_tools(tools) or []
             body["tools"] = [
                 {"type": "function", **deepcopy(tool["function"]), "strict": tool["function"].get("strict", False)}
-                for tool in canonicalize_tools(tools)
+                for tool in wire_tools
             ]
         if streaming:
             body["stream"] = True
