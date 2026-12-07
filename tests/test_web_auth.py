@@ -192,6 +192,7 @@ UNAUTHENTICATED_ROUTES = [
     ("PATCH", "/api/conversations/conv1"),
     ("POST", "/api/conversations/conv1/side-question"),
     ("POST", "/api/conversations/conv1/side-question/cancel"),
+    ("POST", "/api/conversations/conv1/side-question/spawn"),
     ("GET", "/api/conversations/conv1/context"),
     ("GET", "/api/conversations/conv1/context/raw"),
     ("GET", "/api/conversations/conv1/export?format=jsonl"),

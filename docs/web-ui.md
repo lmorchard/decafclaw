@@ -213,6 +213,7 @@ During an active or long-running turn, users can ask out-of-band explanation que
 - **Snapshot context**: The model answers using a snapshot of the current conversation history up to the active iteration (including partial streamed text), but with all tools stripped and an isolated system prompt instructing explanation-only responses without tool invocations.
 - **Independent lifecycle**: Side questions do not touch the conversation's busy flag or turn queue. Cancelling a side question does not affect the main agent turn, and cancelling the main turn does not cancel an in-flight side question.
 - **Send to main conversation**: Clicking "Send to main conversation" on an explanation bubble copies the text into the main chat composer without auto-submitting.
+- **Start new conversation**: Clicking "Start new conversation" on an explanation bubble promotes that exchange into a fresh top-level conversation (#2196). `POST /api/conversations/{conv_id}/side-question/spawn` seeds the new conversation with just the side exchange — the question as a user message, the answer as an assistant message — plus a system note citing the parent conversation (`conv://<parent_id>`). Parent history is not copied; cross-conversation read tools cover any further context needs. The new conversation inherits the parent's folder and is selected immediately.
 - **Ephemeral**: Side questions and their follow-up history are session-only and never written to `archive.jsonl` or compaction history.
 
 ### Conversations

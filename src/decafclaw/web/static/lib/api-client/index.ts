@@ -51,6 +51,7 @@ export type { ConversationListingResponse } from './models/ConversationListingRe
 export type { ConversationPatchResponse } from './models/ConversationPatchResponse';
 export type { ConversationSearchMatch } from './models/ConversationSearchMatch';
 export type { ConversationSearchResponse } from './models/ConversationSearchResponse';
+export type { ConversationSpawnResponse } from './models/ConversationSpawnResponse';
 export { FileCompletion } from './models/FileCompletion';
 export type { HostDiskGauge } from './models/HostDiskGauge';
 export type { HostLoadGauge } from './models/HostLoadGauge';

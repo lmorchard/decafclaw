@@ -509,3 +509,127 @@ async def test_side_question_http_endpoint_cancel(client, http_config, manager):
     # Cancel for nonexistent conversation returns 404
     resp_nonexistent = await client.post("/api/conversations/nonexistent/side-question/cancel")
     assert resp_nonexistent.status_code == 404
+
+
+# -- Spawn a conversation from a side exchange (#2196) -------------------------
+
+
+@pytest.mark.asyncio
+async def test_spawn_side_question_seeds_exchange_with_provenance(client, http_config):
+    from decafclaw.web.conversation_spawn import side_question_provenance_note
+
+    index = ConversationIndex(http_config)
+    conv = index.create("testuser", title="Parent Conversation")
+    append_message(http_config, conv.conv_id, {"role": "user", "content": "parent question"})
+    append_message(http_config, conv.conv_id, {"role": "assistant", "content": "parent answer"})
+
+    resp = await client.post(
+        f"/api/conversations/{conv.conv_id}/side-question/spawn",
+        json={"question": "What does this mean?", "answer": "It means this."},
+    )
+    assert resp.status_code == 201
+    body = resp.json()
+    new_id = body["conv_id"]
+    assert new_id and new_id != conv.conv_id
+
+    # The new conversation is seeded with exactly the side exchange plus the
+    # provenance note citing the parent (issue #2196, option 1).
+    archive = read_archive(http_config, new_id)
+    assert [m["role"] for m in archive] == ["system", "user", "assistant"]
+    assert archive[0]["content"] == side_question_provenance_note(conv.conv_id)
+    assert f"conv://{conv.conv_id}" in archive[0]["content"]
+    assert archive[1]["content"] == "What does this mean?"
+    assert archive[2]["content"] == "It means this."
+
+    # The parent conversation is untouched (spawning is not a fork).
+    assert len(read_archive(http_config, conv.conv_id)) == 2
+
+
+@pytest.mark.asyncio
+async def test_spawn_side_question_answer_optional(client, http_config):
+    index = ConversationIndex(http_config)
+    conv = index.create("testuser", title="Parent")
+
+    resp = await client.post(
+        f"/api/conversations/{conv.conv_id}/side-question/spawn",
+        json={"question": "Only a question so far"},
+    )
+    assert resp.status_code == 201
+    archive = read_archive(http_config, resp.json()["conv_id"])
+    assert [m["role"] for m in archive] == ["system", "user"]
+    assert archive[1]["content"] == "Only a question so far"
+
+
+@pytest.mark.asyncio
+async def test_spawn_side_question_title_defaults_to_question(client, http_config):
+    index = ConversationIndex(http_config)
+    conv = index.create("testuser", title="Parent")
+
+    resp = await client.post(
+        f"/api/conversations/{conv.conv_id}/side-question/spawn",
+        json={"question": "  What   does\nthis mean?  ", "answer": "Sure."},
+    )
+    assert resp.status_code == 201
+    meta = ConversationIndex(http_config).get(resp.json()["conv_id"])
+    assert meta is not None
+    # Whitespace collapsed, like the websocket transport's first-message titling.
+    assert meta.title == "What does this mean?"
+
+
+@pytest.mark.asyncio
+async def test_spawn_side_question_inherits_parent_folder(client, http_config):
+    from decafclaw.web.conversation_folders import ConversationFolderIndex
+
+    index = ConversationIndex(http_config)
+    conv = index.create("testuser", title="Parent")
+    folder_index = ConversationFolderIndex(http_config, "testuser")
+    ok, _err = await folder_index.create_folder("Spawned Work")
+    assert ok
+    ok, _err = await folder_index.set_folder(conv.conv_id, "Spawned Work")
+    assert ok
+
+    resp = await client.post(
+        f"/api/conversations/{conv.conv_id}/side-question/spawn",
+        json={"question": "Seed me next to the parent", "answer": "Done."},
+    )
+    assert resp.status_code == 201
+    assert resp.json().get("folder") == "Spawned Work"
+    assert await folder_index.get_folder(resp.json()["conv_id"]) == "Spawned Work"
+
+
+@pytest.mark.asyncio
+async def test_spawn_side_question_auth_and_validation(client, http_config):
+    # Unknown or unreadable parent conversation
+    resp = await client.post(
+        "/api/conversations/nonexistent/side-question/spawn",
+        json={"question": "hello"},
+    )
+    assert resp.status_code == 404
+
+    index = ConversationIndex(http_config)
+    conv = index.create("testuser", title="Test")
+
+    # Missing question
+    resp = await client.post(f"/api/conversations/{conv.conv_id}/side-question/spawn", json={})
+    assert resp.status_code == 400
+
+    # Blank question
+    resp = await client.post(
+        f"/api/conversations/{conv.conv_id}/side-question/spawn",
+        json={"question": "   "},
+    )
+    assert resp.status_code == 400
+
+    # Non-dict json body
+    resp = await client.post(
+        f"/api/conversations/{conv.conv_id}/side-question/spawn",
+        json=["not", "a", "dict"],
+    )
+    assert resp.status_code == 400
+
+    # Wrong field types
+    resp = await client.post(
+        f"/api/conversations/{conv.conv_id}/side-question/spawn",
+        json={"question": 42},
+    )
+    assert resp.status_code == 400
