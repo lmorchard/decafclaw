@@ -491,6 +491,46 @@ async def test_skill_catalog_change_rescans(ctx, monkeypatch, tmp_path):
         await _cancel(task)
 
 
+async def test_trusted_workspace_skills_change_rescans(ctx, monkeypatch, tmp_path):
+    """Editing the promotion allowlist re-runs discovery, because promotion
+    is snapshotted onto SkillInfo.promoted at discovery time (#2099) — without
+    the re-scan a removed name would stay promoted until restart."""
+    _align_config(ctx, monkeypatch, tmp_path)
+    calls: list = []
+
+    def _fake_rescan(config) -> list:
+        calls.append(config)
+        return []
+
+    monkeypatch.setattr("decafclaw.tools.skill_tools.rediscover_skills", _fake_rescan)
+
+    task, shutdown_event = await _run_watcher(ctx)
+    events: list[dict] = []
+    sub_id = ctx.event_bus.subscribe(events.append)
+
+    try:
+        await _settle()
+
+        _write_config(tmp_path, {"trusted_workspace_skills": ["people-scout"]})
+        await _wait_for(lambda: ctx.config.trusted_workspace_skills == ["people-scout"])
+
+        assert not shutdown_event.is_set()
+        assert calls == [ctx.config]
+        assert events[-1]["requires_restart"] is False
+        assert "trusted_workspace_skills" in events[-1]["keys"]
+
+        # Revoking is the same mutation path: deleting the line re-runs
+        # discovery so the promotion is dropped, not just the config value.
+        calls.clear()
+        _write_config(tmp_path, {})
+        await _wait_for(lambda: ctx.config.trusted_workspace_skills == [])
+
+        assert calls == [ctx.config]
+    finally:
+        ctx.event_bus.unsubscribe(sub_id)
+        await _cancel(task)
+
+
 async def test_model_configs_reload_reapplies_model_catalog(ctx, monkeypatch, tmp_path):
     """A model_configs hot-reload replaces config.model_configs wholesale,
     which strands every catalog-materialized discovered model (the picker
