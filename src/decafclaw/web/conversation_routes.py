@@ -362,7 +362,10 @@ async def list_sessions(request: Request, username: str, folder: str = "") -> Se
     index = ConversationIndex(config)
     folder_index = ConversationFolderIndex(config, username)
     convs = index.list_for_user(username)
-    convs = convs + discover_child_convs(config, index, username)
+    # Off the loop (#2251): the discovery walk stats every archive file on
+    # disk — running it inline stalled the whole server (the /ping canary
+    # went deaf) while the sidebar loaded.
+    convs = convs + await asyncio.to_thread(discover_child_convs, config, index, username)
     assignments = await folder_index.get_all_assignments()
     pinned_ids = await folder_index.list_pinned()
     manager = getattr(request.app.state, "manager", None)
@@ -425,11 +428,10 @@ async def list_session_conversations(
     if root is None or root.user_id != username:
         return JSONResponse({"error": "not found"}, status_code=404)
     manager = getattr(request.app.state, "manager", None)
-    members = [root] + [
-        c
-        for c in discover_child_convs(config, index, username)
-        if c.conv_id != root_id and parent_conv_id_of(c.conv_id) == root_id
-    ]
+    # Off the loop (#2251): same archive-layer walk as ``list_sessions`` —
+    # inline it would stall the event loop for the duration of the scan.
+    children = await asyncio.to_thread(discover_child_convs, config, index, username)
+    members = [root] + [c for c in children if c.conv_id != root_id and parent_conv_id_of(c.conv_id) == root_id]
     sessions = group_conversations_into_sessions(members, manager)
     conversations = sessions[0]["conversations"] if sessions else []
     return SessionConversationsResponse.model_validate({"session_id": root_id, "conversations": conversations})

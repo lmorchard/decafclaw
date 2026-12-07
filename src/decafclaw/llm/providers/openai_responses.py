@@ -19,6 +19,7 @@ from ..types import (
     StreamCallback,
 )
 from .openai import OpenAIProvider
+from .schema_canonical import canonicalize_tools
 
 
 def _visible_output(output: list[dict]) -> tuple[str | None, str | None, list[dict] | None]:
@@ -179,9 +180,10 @@ class OpenAIResponsesProvider(OpenAIProvider):
         if top_p is not None:
             body["top_p"] = top_p
         if tools:
+            wire_tools = canonicalize_tools(tools) or []
             body["tools"] = [
                 {"type": "function", **deepcopy(tool["function"]), "strict": tool["function"].get("strict", False)}
-                for tool in tools
+                for tool in wire_tools
             ]
         if streaming:
             body["stream"] = True
