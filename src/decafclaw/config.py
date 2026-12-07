@@ -538,6 +538,17 @@ class Config:
     # into the system prompt without editing its SKILL.md. Workspace
     # skills are ignored — they cannot self-elevate via either path.
     skills_always_loaded: list[str] = field(default_factory=list)
+    # Promotion allowlist (#2099): workspace skill names (matched against
+    # frontmatter `name`, not directory paths) the user trusts to run on
+    # scheduled (unattended) turns. A listed workspace skill may be
+    # pre-activated from a schedule's `required-skills` and have its body
+    # injected into `<loaded_skills>`, while the file stays in
+    # `workspace/skills/` so the frictionless edit loop is preserved.
+    # Deliberately narrow: placement-based trust is unchanged everywhere
+    # else — interactive activation still confirms, `tools.py` is still
+    # not imported before activation, and `always-loaded`/`auto-approve`
+    # stay stripped for workspace placement. Revoke by removing a name.
+    trusted_workspace_skills: list[str] = field(default_factory=list)
     vault_retrieval: VaultRetrievalConfig = field(default_factory=VaultRetrievalConfig)
     relevance: RelevanceConfig = field(default_factory=RelevanceConfig)
     importance: ImportanceConfig = field(default_factory=ImportanceConfig)
@@ -953,6 +964,12 @@ def load_config() -> Config:
     skills_always_loaded = _resolve_top_level_scalar(file_data, "skills_always_loaded", ("SKILLS_ALWAYS_LOADED",), [])
     if skills_always_loaded is None:
         skills_always_loaded = []
+
+    trusted_workspace_skills = _resolve_top_level_scalar(
+        file_data, "trusted_workspace_skills", ("TRUSTED_WORKSPACE_SKILLS",), []
+    )
+    if trusted_workspace_skills is None:
+        trusted_workspace_skills = []
 
     # Tool-output bounds (#922). max_tool_output_bytes existed but was never
     # wired into load_config — it could not be overridden; wire all three now.

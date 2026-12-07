@@ -23,6 +23,7 @@ from .skills import (
     _resolve_extra_skill_paths,
     _split_frontmatter,
     grants_capability,
+    grants_schedule_capability,
     substitute_skill_placeholders,
 )
 
@@ -774,7 +775,10 @@ def _render_required_skill_bodies(config, skill_names: list[str]) -> str:
     X skill instructions to completion" — and the same turn installs real
     pre-approvals, unattended. Letting an agent-authored body in would tell
     the agent to follow its own instructions under a trusted schedule's
-    permissions (#740).
+    permissions (#740). The single exception is `grants_schedule_capability`
+    (#2099): a workspace skill the user explicitly promoted through
+    `config.trusted_workspace_skills` is a human trust decision, so its body
+    may be injected like any trusted-tier skill's.
     """
     if not skill_names:
         return ""
@@ -785,13 +789,14 @@ def _render_required_skill_bodies(config, skill_names: list[str]) -> str:
         if info is None:
             log.warning(f"Schedule references unknown required-skill {name!r}; skipping body injection")
             continue
-        if not grants_capability(info):
+        if not grants_schedule_capability(info):
             # Logged, not silent: the agent gets a thin trigger referring to
             # instructions that aren't there, and that needs to be diagnosable.
             log.warning(
                 "Skipping body injection for %s-tier required-skill %r — "
                 "workspace skills are agent-writable and <loaded_skills> is "
-                "presented as instructions in force",
+                "presented as instructions in force (list the name in "
+                "config.trusted_workspace_skills to promote it)",
                 info.trust_tier,
                 name,
             )
@@ -873,7 +878,7 @@ async def run_schedule_task(config, event_bus, manager, task: ScheduleTask, conv
 
             for skill_name in required_skills:
                 skill_info = skill_map.get(skill_name)
-                if skill_info and skill_info.trust_tier == "workspace":
+                if skill_info and not grants_schedule_capability(skill_info):
                     # Activation imports and execs the skill's tools.py, so
                     # `required-skills` is a code-execution grant (#731).
                     # `workspace/skills/` is agent-writable AND the
@@ -882,11 +887,16 @@ async def run_schedule_task(config, event_bus, manager, task: ScheduleTask, conv
                     # makes this reachable from a *trusted* schedule too.
                     # activate_skill already refuses workspace tier on an
                     # unattended turn (#649); this is the same rule for the
-                    # path that never went through it.
+                    # path that never went through it. The one exception is
+                    # an explicit name-based promotion via
+                    # config.trusted_workspace_skills (#2099): the user
+                    # listed this frontmatter name as trusted to run
+                    # unattended, so `grants_schedule_capability` admits it.
                     log.warning(
                         "Skipping workspace-tier skill '%s' required by task "
                         "'%s': workspace skills are not activated on "
-                        "scheduled turns",
+                        "scheduled turns (list the name in "
+                        "config.trusted_workspace_skills to promote it)",
                         skill_name,
                         task.name,
                     )
