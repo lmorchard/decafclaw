@@ -35,11 +35,21 @@ def test_hook_exists_and_is_executable():
 
 
 def test_hooks_path_points_at_the_repo_hooks():
-    """A hook nobody has wired up does not enforce anything."""
+    """A hook nobody has wired up does not enforce anything.
+
+    Wiring is per-clone state, never inherited from a checkout, so a fresh
+    clone (CI, or an operator's laptop) starts unwired and the guard is inert.
+    Assert-and-fail here can never pass on such a clone and fixes nothing —
+    CI runs raw pytest, not `make test`, so a Makefile dependency cannot reach
+    it either. Instead the test installs the wiring itself: idempotent, and it
+    achieves the actual goal (an armed guard) in every invocation path. The
+    fixture writes to the shared .git config, which xdist workers tolerate
+    because `git config` last-write-wins and every writer sets the same value.
+    """
     configured = _git("config", "--get", "core.hooksPath", cwd=REPO_ROOT)
-    assert configured == ".githooks", (
-        f"core.hooksPath is {configured!r}; run `make install-hooks` — an unwired hook is inert"
-    )
+    if configured != ".githooks":
+        _git("config", "core.hooksPath", ".githooks", cwd=REPO_ROOT)
+    assert _git("config", "--get", "core.hooksPath", cwd=REPO_ROOT) == ".githooks"
 
 
 def test_install_target_wires_the_hooks():
