@@ -14,7 +14,7 @@ Use this skill when you need to run something without blocking the conversation 
 The failure mode here is not a missing tool, it is **waiting without having decided what you are waiting for.** Before any pause, name the condition:
 
 - **"until it exits"** → `shell_background_status(job_id, wait=seconds)`, which returns the moment it finishes
-- **"until I see line X"** → `status(cursor="auto")` between checks, looking for X in the new lines
+- **"until I see line X"** → `shell_background_status(job_id, wait_until="X", wait=ceiling)`, which returns the moment a newly appended line matches X — name the milestone instead of polling `wait` in a loop
 - **"until the file changes"** → `watch_file`
 - **"for a while, then look"** → this is the reflex. If you cannot name the condition, check `status` once instead of blocking.
 
@@ -49,6 +49,7 @@ Corollary: **investigation costs the same politeness budget as production.** Rep
 1. `shell_background_start(command, purpose=..., cwd=?, max_lifetime_sec=?)` returns a `job_id` immediately. Runs under shell approval, same rules as `shell`.
 2. `shell_background_status(job_id, ...)` reports status and output:
    - `wait=N` blocks up to N seconds and returns as soon as the job exits.
+   - `wait_until="regex"` with `wait=N` blocks until a line appended after the call starts matches (or N seconds elapse, whichever first) and returns the matching line — the milestone wait, not a poll loop. Only new lines are scanned, so pre-existing milestone text never matches; the job keeps running and the completion wake still fires.
    - While running, the default is the last 20 lines (`tail_lines=N` overrides). A finished job returns all buffered output.
    - `cursor="auto"` returns only lines since this conversation's previous cursor read. The server owns the position, so it survives compaction and new turns. The completion read returns everything unread; later reads say the cursor is caught up. A gap (lines older than the 500-line buffer) is reported explicitly.
    - `from_start=true` re-reads the whole buffer and leaves the cursor untouched.

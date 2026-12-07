@@ -257,6 +257,7 @@ export class MessageStore {
             provenance: msg.provenance || { ...this.#streamingProvenance },
             timestamp: new Date().toISOString(),
             usage: msg.usage || null,
+            last_call: msg.last_call || null,
           };
           if (thinking) complete.thinking = thinking;
           for (const row of this.#splitThinking(complete)) {

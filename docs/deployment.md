@@ -143,6 +143,52 @@ runner halts before stopping the service:
 - **Throttling**: The alert is posted once per candidate SHA in `state.json`'s `manual_notified`.
 - **Overriding**: Run `./scripts/deploy.sh` or `deploy_runner.py --ack-manual` to proceed with deployment once manual steps are completed.
 
+**Deployment hooks.** Changes that need recurring, automatable deployment steps
+declare them per-repo in a JSON manifest passed with `--hooks-manifest`; the
+runner executes them itself between the documented steps. There is deliberately
+no tier or classification field: with no observed `Deploy-Action` trailers yet,
+any rule deciding which changes are "truly breaking" would be speculation
+(#1984).
+
+```json
+{
+  "pre_start": [
+    {"name": "vault-migration", "when": "pre-start",
+     "command": "uv run scripts/migrate_vault_root.py --from ... --to ... --apply"}
+  ],
+  "post_start": [
+    {"name": "reindex", "when": "post-start", "command": "make reindex"}
+  ]
+}
+```
+
+Idempotent migration scripts such as `scripts/migrate_vault_root.py` and
+`scripts/migrate_to_vault.py` are the canonical pre-start hooks; `make
+reindex`-style warm-up is the canonical post-start hook. Each entry declares
+`when` and must sit in the slot matching that declaration; a `post-start` hook
+listed under `pre_start` (or any other manifest error: unreadable file,
+unknown top-level key, missing `command`) is rejected with exit `1` before any
+deploy step runs, rather than executing in the wrong slot. Hooks run in
+declared order within each slot, and the first non-zero exit stops the rest:
+
+- **Pre-start** hooks run between `uv sync` and `systemctl --user start`
+  (migrations, schema changes). A failure aborts the deploy and takes the
+  existing rollback path to `last_good` (exit `3`): a failed migration is the
+  failure mode the runner already handles, triggered one step earlier.
+- **Post-start** hooks run after `/health` verification succeeds, before
+  `last_good` updates (reindex, cache warm, smoke tests). A failure there must
+  not roll back — the service is already healthy and serving, so rolling back
+  would convert a partial success into an outage. The runner records the
+  failure (high-priority notification), leaves `last_good` unset for that
+  attempt, and exits `0`.
+- Every hook inherits the command watchdog, so a hook wedged in a `hard` NFS
+  mount is abandoned with exit `124` like any other child command instead of
+  holding the deploy lock.
+- **Idempotency is the hook author's contract, documented, not enforced.** The
+  runner re-runs pre-start hooks on the next attempt after a rollback, so a
+  hook that is not idempotent corrupts state on retry; the runner cannot prove
+  idempotency.
+
 `~/.local/state/decafclaw-deploy/state.json` holds `last_good` (the rollback
 target), `quarantined` (SHA → reason), `last_attempt` (SHA + consecutive
 failures), `first_seen` (when a busy candidate was first skipped), and
@@ -180,10 +226,13 @@ field and MCP set/count come from the deploy-grade `/health` payload
 the SHA mismatch. Both timeout paths are separate code paths: no answer
 *before* the deploy refuses to deploy; no answer *after* the deploy rolls back.
 
-**Exit codes.** `0` success or already at the candidate; `1` configuration
-error; `2` refused before stopping the service (guard, health, backup); `3`
+**Exit codes.** `0` success or already at the candidate — including a deploy
+whose post-start hook failed, which is reported, not rolled back; `1`
+configuration error (including an unreadable or mis-slotted hook manifest);
+`2` refused before stopping the service (guard, health, backup); `3`
 deployed and rolled back; `4` deploy and rollback both failed (a human is
-needed); `5` blocked by another run's lock, a quarantined SHA, or required manual action.
+needed); `5` blocked by another run's lock, a quarantined SHA, or required
+manual action.
 
 ### Bounding a child command
 

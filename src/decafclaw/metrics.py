@@ -198,6 +198,15 @@ def make_metrics_subscriber() -> Callable[[dict], Awaitable[None]]:
                 duration_ms = event.get("duration_ms") or 0.0
                 record_metric("llm_call_latency_ms", {"model": model}, duration_ms, "histogram")
                 record_metric("llm_calls_total", {"model": model}, 1, "counter")
+                # Throughput metrics (#2189). Both are optional on the event:
+                # TTFT only exists for streaming calls that showed a content
+                # chunk, and tok/s only when usage reported completion tokens.
+                ttft_ms = event.get("ttft_ms")
+                if ttft_ms is not None:
+                    record_metric("llm_time_to_first_token_ms", {"model": model}, float(ttft_ms), "histogram")
+                completion_tps = event.get("completion_tps")
+                if completion_tps is not None:
+                    record_metric("llm_completion_tok_per_sec", {"model": model}, float(completion_tps), "histogram")
 
             elif event_type == "tool_end":
                 tool = event.get("tool") or ""

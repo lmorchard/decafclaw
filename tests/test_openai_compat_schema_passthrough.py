@@ -1,12 +1,17 @@
-"""Provider schema pass-through: non-Vertex adapters must not mutate canonical tool schemas (#1147).
+"""Provider schema pass-through: non-Vertex adapters must not silently rewrite canonical tool schemas (#1147).
 
-The Vertex adapter is the only provider that adapts (strips) tool parameter
-schemas. The OpenAI-compatible and OpenAI Responses adapters pass the schema
-through, so this file pins two properties for each:
+The Vertex adapter is the only provider that adapts to a *remote dialect*
+(``$defs`` relocation, ref-cycle cuts). The OpenAI-compatible and OpenAI
+Responses adapters instead apply the lossless canonicalization in
+``schema_canonical`` and pass everything else through, so this file pins two
+properties for each:
 
-- The wire request carries the parameter schema unchanged (no silent strip or
-  rewrite — a pass-through adapter that starts mutating would change what the
-  model sees with no review trail).
+- The wire request carries the parameter schema unchanged for every construct
+  that is already universally expressible — a false rewrite would change what
+  the model sees with no review trail. (The one intentional rewrite, uniform
+  ``prefixItems`` → ``items``, is covered in ``tests/test_schema_canonical.py``;
+  ``SCHEMA`` below deliberately contains no tuple so this file stays a
+  strict no-op check.)
 - The canonical registry object is never mutated in place: the adapter must
   derive its wire copy, so one provider's adaptation can't leak into another
   provider's input or the registry contract.

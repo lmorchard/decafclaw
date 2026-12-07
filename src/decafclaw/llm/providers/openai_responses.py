@@ -19,6 +19,7 @@ from ..types import (
     StreamCallback,
 )
 from .openai import OpenAIProvider
+from .schema_canonical import canonicalize_tools
 
 
 def _visible_output(output: list[dict]) -> tuple[str | None, str | None, list[dict] | None]:
@@ -122,6 +123,16 @@ class OpenAIResponsesProvider(OpenAIProvider):
                                     "detail": image.get("detail", "auto"),
                                 }
                             )
+                        elif part["type"] == "file_data":
+                            # Responses carries a document as an input_file.
+                            file_data = part["file_data"]
+                            parts.append(
+                                {
+                                    "type": "input_file",
+                                    "filename": file_data.get("filename", "document"),
+                                    "file_data": file_data["data"],
+                                }
+                            )
                         else:
                             raise ValueError(f"Unsupported Responses input content: {part['type']}")
                     content = parts
@@ -169,9 +180,10 @@ class OpenAIResponsesProvider(OpenAIProvider):
         if top_p is not None:
             body["top_p"] = top_p
         if tools:
+            wire_tools = canonicalize_tools(tools) or []
             body["tools"] = [
                 {"type": "function", **deepcopy(tool["function"]), "strict": tool["function"].get("strict", False)}
-                for tool in tools
+                for tool in wire_tools
             ]
         if streaming:
             body["stream"] = True

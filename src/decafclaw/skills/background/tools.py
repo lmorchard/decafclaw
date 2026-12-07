@@ -9,6 +9,7 @@ import re
 import sys
 import time
 from collections import deque
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from enum import StrEnum
@@ -100,6 +101,12 @@ class BackgroundJob:
     # Set exactly once when the job leaves RUNNING, so a blocking status read
     # wakes on completion instead of polling.
     done_event: asyncio.Event = field(default_factory=asyncio.Event)
+    # Set on every captured stdout/stderr line (#2197), so a milestone waiter
+    # (shell_background_status(wait_until=...)) wakes per line instead of
+    # polling the buffer. Producers set; waiters clear before scanning — the
+    # line is already buffered and counted when the hook runs, so a waiter
+    # that wakes always scans the appended line, never a missing one.
+    output_event: asyncio.Event = field(default_factory=asyncio.Event)
     reader_task: asyncio.Task | None = None
     exit_code: int | None = None
     status: JobStatus = JobStatus.RUNNING
@@ -524,6 +531,10 @@ def _stream_hooks(
                 job.stdout_total_lines += 1
             else:
                 job.stderr_total_lines += 1
+            # Wake milestone waiters (#2197). The line is already in the
+            # buffer and counted by the time this hook runs, so a waiter
+            # that wakes scans the appended line, never a missing one.
+            job.output_event.set()
             if sticky is not None:
                 await sticky(line)
 
@@ -545,6 +556,10 @@ async def _finalize_job(job: BackgroundJob) -> None:
     # Unblock any shell_background_status(wait=...) caller before the slower
     # archive/notification/wake sequence.
     job.done_event.set()
+    # Wake milestone waiters too (#2197): the job's final lines are the last
+    # chance for a wait_until match, and a parked waiter must not sleep out
+    # its full timeout for a job that has already exited.
+    job.output_event.set()
 
     # Deterministically release the subprocess transport now that the process
     # has exited, while the event loop is still alive. asyncio otherwise only
@@ -650,6 +665,93 @@ def _output_window(
     if gap:
         return buffered, total, gap, False
     return buffered[cursor - available_start :], total, 0, False
+
+
+def _find_milestone(lines: Iterable[str], pattern: re.Pattern[str]) -> str | None:
+    """Return the first line matching ``pattern``, or None.
+
+    Pure scan over the lines it is given; the caller decides which lines
+    count. The milestone wait hands it only the lines appended after the
+    wait began (#2197), so milestone text already sitting in the buffer —
+    e.g. a job that re-prints its own command line — can never match.
+    """
+    for line in lines:
+        if pattern.search(line):
+            return line
+    return None
+
+
+def _scan_milestone(
+    job: BackgroundJob,
+    baseline_stdout: int,
+    baseline_stderr: int,
+    pattern: re.Pattern[str],
+) -> str | None:
+    """First line appended since the wait's baselines that matches ``pattern``.
+
+    Anchors at the job's absolute line counts captured when the wait began,
+    reusing the same window arithmetic as the status read: lines before the
+    baseline are stale by definition and stay out of the scan (#2197).
+    """
+    stdout_lines, _, _, _ = _output_window(
+        job.stdout_buffer,
+        job.stdout_total_lines,
+        cursor=baseline_stdout,
+        from_start=False,
+        tail_lines=None,
+    )
+    hit = _find_milestone(stdout_lines, pattern)
+    if hit is not None:
+        return hit
+    stderr_lines, _, _, _ = _output_window(
+        job.stderr_buffer,
+        job.stderr_total_lines,
+        cursor=baseline_stderr,
+        from_start=False,
+        tail_lines=None,
+    )
+    return _find_milestone(stderr_lines, pattern)
+
+
+async def _wait_for_milestone(job: BackgroundJob, pattern: re.Pattern[str], timeout: float) -> str | None:
+    """Block until a line appended after now matches ``pattern`` or ``timeout``
+    expires. Returns the matched line, or None when the timeout elapsed (or the
+    job exited) without a match.
+
+    Registers as a blocking waiter so a concurrent exit is observed through
+    the same #1961 bookkeeping as ``wait=``. ``result_consumed`` is
+    deliberately left alone: a milestone hit is not a completion — the job is
+    still running and may yet fail, and swallowing that wake is the silent
+    failure the wake mechanism exists to prevent (#2197). The caller decides
+    consumption once the wait returns and the job's real state is known.
+    """
+    baseline_stdout = job.stdout_total_lines
+    baseline_stderr = job.stderr_total_lines
+    deadline = time.monotonic() + timeout
+    job.blocking_waiters += 1
+    try:
+        while True:
+            if job.done_event.is_set():
+                # The job exited under us: its final lines are the last scan.
+                return _scan_milestone(job, baseline_stdout, baseline_stderr, pattern)
+            hit = _scan_milestone(job, baseline_stdout, baseline_stderr, pattern)
+            if hit is not None:
+                return hit
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return None
+            # Clear before waiting: the producer sets the event only after
+            # the line is buffered and counted, so a set landing after this
+            # clear wakes the wait below, and no yield point sits between
+            # the scan above and the clear, so a line can never be appended
+            # in between unnoticed.
+            job.output_event.clear()
+            try:
+                await asyncio.wait_for(job.output_event.wait(), timeout=remaining)
+            except asyncio.TimeoutError:
+                pass  # loop re-scans, then exits on the deadline
+    finally:
+        job.blocking_waiters -= 1
 
 
 def _window_notes(
@@ -1308,10 +1410,15 @@ async def tool_shell_background_status(
     cursor: str = "",
     from_start: bool = False,
     tail_lines: int | None = None,
+    wait_until: str = "",
 ) -> ToolResult:
     """Check a background job, optionally blocking and/or reading incrementally.
 
     ``wait`` blocks up to that many seconds until the job leaves RUNNING.
+    ``wait_until`` blocks until a line appended after this call starts
+    matches the regex, or ``wait`` seconds elapse (whichever first); it
+    requires ``wait`` as a ceiling so a milestone wait cannot hang a turn,
+    and the result carries the matched line so the caller knows why it woke.
     ``cursor="auto"`` returns only stdout/stderr lines since this
     conversation's previous cursor read; the cursor lives on the job, so the
     caller never carries position state. ``from_start=true`` re-reads the whole
@@ -1320,7 +1427,7 @@ async def tool_shell_background_status(
     """
     log.info(
         f"[tool:shell_background_status] job_id={job_id} wait={wait} "
-        f"cursor={cursor!r} from_start={from_start} tail_lines={tail_lines}"
+        f"cursor={cursor!r} from_start={from_start} tail_lines={tail_lines} wait_until={wait_until!r}"
     )
     if wait < 0:
         return ToolResult(text="[error: wait must be >= 0]", data={"status": "error"})
@@ -1336,6 +1443,23 @@ async def tool_shell_background_status(
         )
     if tail_lines is not None and tail_lines < 0:
         return ToolResult(text="[error: tail_lines must be >= 0]", data={"status": "error"})
+
+    milestone_pattern: re.Pattern[str] | None = None
+    if wait_until:
+        # An unbounded regex wait in a turn is a hang waiting to happen: the
+        # caller must supply the ceiling, and the pattern must compile (#2197).
+        if wait <= 0:
+            return ToolResult(
+                text="[error: wait_until requires wait > 0 as a timeout ceiling]",
+                data={"status": "error"},
+            )
+        try:
+            milestone_pattern = re.compile(wait_until)
+        except re.error as exc:
+            return ToolResult(
+                text=f"[error: wait_until is not a valid regex: {exc}]",
+                data={"status": "error"},
+            )
 
     manager = _get_job_manager(ctx)
     await manager.cleanup_expired()
@@ -1357,24 +1481,40 @@ async def tool_shell_background_status(
         )
 
     wait_timed_out = False
+    milestone_line: str | None = None
     if wait > 0 and job.status == JobStatus.RUNNING:
-        # Register as a blocking reader BEFORE awaiting, so _finalize_job in the
-        # reader task can see that somebody is parked here for the output and
-        # skip the wake regardless of coroutine scheduling order (#1961).
-        job.blocking_waiters += 1
-        try:
-            await asyncio.wait_for(job.done_event.wait(), timeout=wait)
-            # The wait observed the job leave RUNNING and this call is returning
-            # its output, so the completion wake would only re-announce what the
-            # caller already has.
-            job.result_consumed = True
-        except asyncio.TimeoutError:
-            # Completion may have landed as the timeout fired; report the
-            # actual state rather than a stale timeout. A timed-out wait
-            # consumed nothing, so no suppression.
-            wait_timed_out = job.status == JobStatus.RUNNING
-        finally:
-            job.blocking_waiters -= 1
+        if milestone_pattern is not None:
+            milestone_line = await _wait_for_milestone(job, milestone_pattern, wait)
+            if job.status != JobStatus.RUNNING:
+                # The job exited during the wait and this call is returning
+                # its output, so the completion wake would only re-announce
+                # what the caller already has (#1961). A milestone hit while
+                # the job runs deliberately does NOT land here — that would
+                # swallow the wake for a job that later fails (#2197).
+                job.result_consumed = True
+            elif milestone_line is None:
+                # Timed out with no milestone line and the job is still
+                # running: nothing was consumed, so the completion wake
+                # survives for whenever the job actually exits.
+                wait_timed_out = True
+        else:
+            # Register as a blocking reader BEFORE awaiting, so _finalize_job in the
+            # reader task can see that somebody is parked here for the output and
+            # skip the wake regardless of coroutine scheduling order (#1961).
+            job.blocking_waiters += 1
+            try:
+                await asyncio.wait_for(job.done_event.wait(), timeout=wait)
+                # The wait observed the job leave RUNNING and this call is returning
+                # its output, so the completion wake would only re-announce what the
+                # caller already has.
+                job.result_consumed = True
+            except asyncio.TimeoutError:
+                # Completion may have landed as the timeout fired; report the
+                # actual state rather than a stale timeout. A timed-out wait
+                # consumed nothing, so no suppression.
+                wait_timed_out = job.status == JobStatus.RUNNING
+            finally:
+                job.blocking_waiters -= 1
 
     now = time.monotonic()
     elapsed_ms = int((now - job.started_at) * 1000)
@@ -1450,32 +1590,43 @@ async def tool_shell_background_status(
         cursor_mode=cursor_mode,
         tail_applied=effective_tail is not None,
     )
-    if wait_timed_out:
-        notes.insert(0, f"Wait timed out after {wait:.1f}s; the job is still running.")
+    if milestone_line is not None:
+        notes.insert(0, f"wait_until matched: {milestone_line}")
+    elif wait_timed_out:
+        if wait_until:
+            notes.insert(
+                0,
+                f"wait_until timed out after {wait:.1f}s; no line matched /{wait_until}/ and the job is still running.",
+            )
+        else:
+            notes.insert(0, f"Wait timed out after {wait:.1f}s; the job is still running.")
     if notes:
         text += "\n\n" + "\n".join(f"- {note}" for note in notes)
 
-    return ToolResult(
-        text=text,
-        data={
-            "status": job.status,
-            "exit_code": job.exit_code,
-            "stdout": stdout,
-            "stderr": stderr,
-            "pid": job.pid,
-            "command": job.command,
-            "elapsed_ms": elapsed_ms,
-            "remaining_ms": remaining_ms,
-            "wait_timed_out": wait_timed_out,
-            "progress": progress,
-            "cursor": {
-                "stdout": job.cursor_stdout,
-                "stderr": job.cursor_stderr,
-                "stdout_total": job.stdout_total_lines,
-                "stderr_total": job.stderr_total_lines,
-            },
+    data = {
+        "status": job.status,
+        "exit_code": job.exit_code,
+        "stdout": stdout,
+        "stderr": stderr,
+        "pid": job.pid,
+        "command": job.command,
+        "elapsed_ms": elapsed_ms,
+        "remaining_ms": remaining_ms,
+        "wait_timed_out": wait_timed_out,
+        "progress": progress,
+        "cursor": {
+            "stdout": job.cursor_stdout,
+            "stderr": job.cursor_stderr,
+            "stdout_total": job.stdout_total_lines,
+            "stderr_total": job.stderr_total_lines,
         },
-    )
+    }
+    if wait_until:
+        # Identify why the wait woke: the pattern and the matching line, so
+        # the caller never has to re-scan the output to find out (#2197).
+        data["wait_until"] = wait_until
+        data["matched_line"] = milestone_line
+    return ToolResult(text=text, data=data)
 
 
 async def tool_shell_background_stop(ctx: "Context", job_id: str) -> ToolResult:
@@ -1686,7 +1837,9 @@ TOOL_DEFINITIONS = [
                 "While the job runs, the default is its last 20 lines (tail_lines overrides); "
                 "a finished job returns its full buffered output. "
                 "Use wait to block until the job finishes or the timeout expires instead of "
-                "guessing sleeps. Use cursor='auto' for only the output since the previous "
+                "guessing sleeps. Use wait_until=regex (with wait=N as a ceiling) to block "
+                "until a newly appended output line matches a milestone, instead of polling "
+                "in a wait loop. Use cursor='auto' for only the output since the previous "
                 "cursor read in this conversation: the cursor is server-owned, the completion "
                 "read returns everything unread, and a gap is reported instead of silently "
                 "dropping lines. from_start=true re-reads the whole buffer and leaves the "
@@ -1704,7 +1857,21 @@ TOOL_DEFINITIONS = [
                         "description": (
                             "Seconds to block waiting for the job to leave running. "
                             "Returns immediately when it finishes. Optional; default 0 "
-                            "(do not block). Negative values are rejected."
+                            "(do not block). Negative values are rejected. Required "
+                            "(> 0) with wait_until, as that wait's timeout ceiling."
+                        ),
+                    },
+                    "wait_until": {
+                        "type": "string",
+                        "description": (
+                            "Regex milestone to wait for: blocks until a line appended "
+                            "after this call starts matches it, or wait seconds elapse "
+                            "(whichever first). Only lines appended after the call "
+                            "starts are scanned, so milestone text already in the "
+                            "buffer never matches. On a match the result carries "
+                            "matched_line and wait_until, and the job keeps running — "
+                            "the completion wake still fires. Requires wait > 0; an "
+                            "invalid regex is rejected."
                         ),
                     },
                     "cursor": {

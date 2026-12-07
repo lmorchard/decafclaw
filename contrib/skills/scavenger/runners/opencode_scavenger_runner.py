@@ -23,7 +23,10 @@ DEFAULT_ENV_ID = "ghflow-worker"
 ADAPTER_TARGET_VERSION = "2.4.2"
 
 # Provider credentials collect_env_vars forwards from the environment when the
-# scavenger env_vars store does not supply them.
+# scavenger env_vars store does not supply them. GHFLOW_NOTES_DIR and
+# GHFLOW_SESSION_DIR carry the session's artifact directory from run_queue: the
+# ghflow CLI refuses an agent input file outside that tree, so they must reach
+# the container process.
 FORWARDED_ENV_KEYS = (
     "ANTHROPIC_API_KEY",
     "ANTHROPIC_BASE_URL",
@@ -33,6 +36,8 @@ FORWARDED_ENV_KEYS = (
     "PORTIA_API_KEY",
     "GEMINI_API_KEY",
     "OPENCODE_MODEL",
+    "GHFLOW_NOTES_DIR",
+    "GHFLOW_SESSION_DIR",
 )
 
 
@@ -218,11 +223,26 @@ def build_exec_command(
     args: List[str],
     env_vars: Dict[str, str],
 ) -> List[str]:
-    """Build container exec command line with direct environment arguments."""
+    """Build container exec command line with direct environment arguments.
+
+    When the session supplies ``GHFLOW_SESSION_DIR``, that directory is created
+    inside the container and used as ``TMPDIR``, so every temp file the worker
+    writes lands in the session's own tree instead of the shared ``/tmp``. The
+    directory is created here because the controller cannot touch the
+    container's filesystem directly.
+    """
     cmd: List[str] = [engine, "exec", "-i"]
+    session_dir = env_vars.get("GHFLOW_SESSION_DIR")
+    if session_dir:
+        env_vars = dict(env_vars, TMPDIR=session_dir)
     for k, v in env_vars.items():
         cmd.extend(["-e", f"{k}={v}"])
-    cmd.extend([container_name, "opencode", *args])
+    opencode = " ".join(shlex.quote(a) for a in ["opencode", *args])
+    if session_dir:
+        script = f"mkdir -p {shlex.quote(session_dir)} && exec {opencode}"
+        cmd.extend([container_name, "sh", "-c", script])
+    else:
+        cmd.extend([container_name, "opencode", *args])
     return cmd
 
 

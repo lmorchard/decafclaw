@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import weakref
 from typing import Any, Awaitable, Callable
 
 import httpx
@@ -184,15 +185,55 @@ def build_confirmation_payload(config: Any, event: dict) -> dict:
     return payload
 
 
+class _SharedClient:
+    """One lazily-built :class:`httpx.AsyncClient`, reused across deliveries.
+
+    Building an ``httpx.AsyncClient`` runs ``ssl.create_default_context()``
+    synchronously (httpx constructs its ``SSLConfig`` in ``__init__``); doing
+    that on the loop for *every* delivery stalled it (#2251). The client is
+    now created at most once per event loop, off-loop via
+    :func:`asyncio.to_thread`, and guarded by an :class:`asyncio.Lock` so
+    concurrent first deliveries cannot race past the cache.
+    """
+
+    def __init__(self) -> None:
+        self._lock = asyncio.Lock()
+        self._client: httpx.AsyncClient | None = None
+
+    async def get(self) -> httpx.AsyncClient:
+        async with self._lock:
+            if self._client is None:
+                # Off-loop: construction parses the CA bundle and builds the
+                # SSL context synchronously.
+                self._client = await asyncio.to_thread(httpx.AsyncClient, timeout=REQUEST_TIMEOUT_SEC)
+            return self._client
+
+
+# Keyed by the running loop: a fresh loop (tests, restarts) gets a fresh
+# client, and a dead loop's entry is collected with the loop itself.
+_clients: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, _SharedClient] = weakref.WeakKeyDictionary()
+
+
+async def _shared_client() -> httpx.AsyncClient:
+    """Return the event loop's shared ntfy client, building it off-loop if needed."""
+    loop = asyncio.get_running_loop()
+    state = _clients.get(loop)
+    if state is None:
+        # No await between get and set, so this is atomic on the loop.
+        state = _SharedClient()
+        _clients[loop] = state
+    return await state.get()
+
+
 async def _deliver(cfg: Any, payload: dict) -> None:
     """POST one payload to ntfy. Failures log and are otherwise swallowed."""
     url = _publish_url(cfg)
     if not url:
         return
     try:
-        async with httpx.AsyncClient(timeout=REQUEST_TIMEOUT_SEC) as client:
-            response = await client.post(url, json=payload, headers=_headers(cfg))
-            response.raise_for_status()
+        client = await _shared_client()
+        response = await client.post(url, json=payload, headers=_headers(cfg))
+        response.raise_for_status()
     except Exception as exc:
         log.warning(
             "NTFY delivery failed (topic=%s title=%s): %s",

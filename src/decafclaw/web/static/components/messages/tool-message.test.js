@@ -1,3 +1,7 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
 import { it, expect, vi } from 'vitest';
 import './tool-message.js';
 
@@ -312,8 +316,13 @@ it('offers Dissect on a failed tool call and forwards its id', async () => {
     document.body.append(el);
     await el.updateComplete;
 
-    const btn = el.querySelector('.dissect-btn');
+    // #2205: the button lives in the result header beside the badge and
+    // stays a real <button> so its click behavior (and keyboard access)
+    // survive the restyle.
+    const header = el.querySelector('.tool-result-header');
+    const btn = header?.querySelector('button.dissect-btn');
     expect(btn).not.toBeNull();
+    expect(btn.getAttribute('type')).toBe('button');
     btn.click();
     expect(dissectConversation).toHaveBeenCalledWith('call-1');
     el.remove();
@@ -328,4 +337,42 @@ it('hides Dissect on successful tool calls', async () => {
     await el.updateComplete;
     expect(el.querySelector('.dissect-btn')).toBeNull();
     el.remove();
+});
+
+// #2205: the Dissect button sat in the error/timeout header wearing Pico's
+// full-size button defaults (1rem font, 0.75rem/1rem padding), towering over
+// the badge beside it. It must render at badge proportions. Load the real
+// stylesheet so the computed sizes come from chat.css.
+it('styles Dissect at badge proportions in the header (#2205)', async () => {
+    const stylesDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../styles');
+    const styleEl = document.createElement('style');
+    styleEl.textContent = fs.readFileSync(path.join(stylesDir, 'chat.css'), 'utf8');
+    document.head.append(styleEl);
+
+    const wrapper = document.createElement('chat-message');
+    const el = document.createElement('tool-message');
+    el.tool = 'shell';
+    el.toolCallId = 'call-1';
+    el.content = '[error: command failed]';
+    el.isError = true;
+    wrapper.append(el);
+    document.body.append(wrapper);
+    try {
+        await el.updateComplete;
+
+        const btn = wrapper.querySelector('.tool-result-header button.dissect-btn');
+        expect(btn).not.toBeNull();
+        const style = getComputedStyle(btn);
+        expect(style.fontSize).toBe('0.7rem');
+        expect(style.lineHeight).toBe('1.2');
+        expect(style.paddingTop).toBe('0.1rem');
+        expect(style.paddingRight).toBe('0.4rem');
+        expect(style.paddingBottom).toBe('0.1rem');
+        expect(style.paddingLeft).toBe('0.4rem');
+        expect(style.marginTop).toBe('0px');
+        expect(style.borderRadius).toBe('4px');
+    } finally {
+        wrapper.remove();
+        styleEl.remove();
+    }
 });

@@ -24,7 +24,11 @@
   }
   </script>
   <style>
-    body { margin: 0; padding: 0; }
+    /* Override the SPA chat layout's viewport lock: styles/variables.css
+       pins body to the viewport (height: var(--vh, 100vh); overflow:
+       hidden) so the app owns scrolling. This standalone page must scroll
+       like a document instead (#2208). */
+    body { margin: 0; padding: 0; height: auto; min-height: 100vh; overflow-y: auto; }
     .wiki-standalone {
       max-width: 800px;
       margin: 0 auto;
