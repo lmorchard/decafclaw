@@ -510,3 +510,134 @@ def test_cli_capture_honours_evidence_dir_override(tmp_path):
     )
     payload = json.loads(result.stdout.strip().splitlines()[-1])
     assert Path(payload["evidence"]).parent == scratch, "override ignored — writing production state"
+
+
+# --- ntfy alert delivery (#watchdog-ntfy) ---------------------------------
+
+
+def _load_notify_failure():
+    spec = importlib.util.spec_from_file_location(
+        "notify_failure", REPO_ROOT / "scripts" / "notify_failure.py"
+    )
+    module = importlib.util.module_from_spec(spec)
+    assert spec.loader is not None
+    spec.loader.exec_module(module)
+    return module
+
+
+CHANNEL = {
+    "enabled": True,
+    "server_url": "https://ntfy.example.com",
+    "topic": "test-topic",
+    "access_token": "tk_test",
+}
+
+
+def test_publish_posts_json_to_server_root(monkeypatch):
+    """ntfy's JSON API wants the server root, not {server}/{topic} — posting
+    JSON to the topic path renders the body as a literal string blob with no
+    title or priority. This gotcha bit the systemd notifier once already."""
+    nf = _load_notify_failure()
+    seen = {}
+
+    def fake_urlopen(request, timeout=None):
+        seen["url"] = request.full_url
+        seen["data"] = json.loads(request.data.decode("utf-8"))
+        seen["auth"] = request.headers.get("Authorization")
+        seen["content_type"] = request.headers.get("Content-type")
+
+        import io
+
+        return io.BytesIO(b"{}")
+
+    monkeypatch.setattr(nf.urllib.request, "urlopen", fake_urlopen)
+    assert nf.publish(CHANNEL, "t", "m", priority=4, tags=["x"]) is True
+    assert seen["url"] == "https://ntfy.example.com/", (
+        f"must publish to server root, got {seen['url']}"
+    )
+    assert seen["data"]["topic"] == "test-topic"
+    assert seen["data"]["title"] == "t"
+    assert seen["data"]["message"] == "m"
+    assert seen["data"]["priority"] == 4
+    assert seen["data"]["tags"] == ["x"]
+    assert seen["auth"] == "Bearer tk_test"
+
+
+def test_publish_fails_open_on_http_error(monkeypatch, capsys):
+    """A rejected publish never raises; the caller's evidence already exists."""
+    nf = _load_notify_failure()
+
+    def fake_urlopen(request, timeout=None):
+        raise nf.urllib.error.HTTPError("u", 403, "forbidden", {}, None)
+
+    monkeypatch.setattr(nf.urllib.request, "urlopen", fake_urlopen)
+    assert nf.publish(CHANNEL, "t", "m") is False
+
+
+def test_publish_fails_open_when_unreachable(monkeypatch):
+    nf = _load_notify_failure()
+
+    def fake_urlopen(request, timeout=None):
+        raise OSError("connection refused")
+
+    monkeypatch.setattr(nf.urllib.request, "urlopen", fake_urlopen)
+    assert nf.publish(CHANNEL, "t", "m") is False
+
+
+def test_publish_raises_on_malformed_channel():
+    """A missing key is a wiring bug, not a delivery failure — silence would
+    leave the operator believing an alert went out when it never could."""
+    nf = _load_notify_failure()
+    with pytest.raises(KeyError):
+        nf.publish({"server_url": "https://x", "topic": "t"}, "t", "m")
+
+
+def test_watchdog_notify_publishes_ntfy_and_keeps_journal(monkeypatch, capsys):
+    """The full alert path: journal line (evidence path rides in it), then an
+    ntfy publish through the shared channel config, then notify-send."""
+    wd = _load_watchdog()
+    nf = _load_notify_failure()
+    seen = {}
+
+    def fake_load(config_path):
+        seen["config_path"] = config_path
+        return dict(CHANNEL)
+
+    def fake_publish(channel, title, message, **kwargs):
+        seen["title"] = title
+        seen["message"] = message
+        seen["tags"] = kwargs.get("tags")
+        return True
+
+    monkeypatch.setattr(nf, "_load_ntfy_config", fake_load)
+    monkeypatch.setattr(nf, "publish", fake_publish)
+    monkeypatch.setattr(subprocess, "run", lambda *a, **k: None)
+    monkeypatch.setattr(wd, "notify_failure", nf)
+
+    wd.notify("DecafClaw not responding", "3 misses. Evidence: /tmp/e.txt")
+
+    assert seen["config_path"] == nf.DEFAULT_CONFIG
+    assert seen["title"] == "DecafClaw not responding"
+    assert "Evidence: /tmp/e.txt" in seen["message"]
+    assert seen["tags"] == ["rotating_light"]
+    err = capsys.readouterr().err
+    assert "ALERT: DecafClaw not responding" in err, "journal line must survive"
+
+
+def test_watchdog_notify_fails_open_without_ntfy_config(monkeypatch, capsys, tmp_path):
+    """No ntfy config (or unreachable server) must degrade to journal-only —
+    one failure must never become two."""
+    wd = _load_watchdog()
+    nf = _load_notify_failure()
+
+    def boom(config_path):
+        raise SystemExit("ntfy channel is not enabled; nothing to publish to")
+
+    monkeypatch.setattr(nf, "_load_ntfy_config", boom)
+    monkeypatch.setattr(subprocess, "run", lambda *a, **k: None)
+    monkeypatch.setattr(wd, "notify_failure", nf)
+
+    wd.notify("DecafClaw not responding", "3 misses")
+    err = capsys.readouterr().err
+    assert "ALERT: DecafClaw not responding" in err, "journal-only alert must still fire"
+    assert "ntfy alert skipped" in err
