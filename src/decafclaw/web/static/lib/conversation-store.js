@@ -761,6 +761,37 @@ export class ConversationStore extends EventTarget {
     return conv;
   }
 
+  /**
+   * Spawn a new top-level conversation seeded with one side-question
+   * exchange (#2196): the question, the answer, and a provenance note
+   * citing the parent conversation. Nothing is copied from the parent —
+   * cross-conversation read tools cover further context needs. Selects the
+   * new conversation, like create/fork/dissect.
+   * @param {{parentConvId: string, question: string, answer?: string}} options
+   * @returns {Promise<ConversationMeta|null>}
+   */
+  async spawnFromSideQuestion({ parentConvId, question, answer = '' }) {
+    if (!parentConvId || !question) return null;
+    const result = await apiCall(() => DefaultService.handleSpawnSideQuestionApiConversationsIdSideQuestionSpawnPost(
+      parentConvId,
+      { question, answer },
+    ));
+    if (!result.ok) {
+      if (!(result.error instanceof ApiError)) console.error('Failed to spawn conversation:', result.error);
+      showToast(`Could not start new conversation: ${apiErrorMessage(result.error)}`);
+      return null;
+    }
+    const conv = result.data;
+    if (!conv) {
+      console.error('Failed to spawn conversation:', new Error('response body missing'));
+      return null;
+    }
+    this.#conversations.unshift(conv);
+    this.selectConversation(conv.conv_id);
+    await this.listSessions(conv.folder ?? this.#currentFolder);
+    return conv;
+  }
+
   /** @param {string} convId @param {string} title */
   async renameConversation(convId, title) {
     const result = await apiCall(() => DefaultService.renameConversationApiConversationsIdPatch(convId, { title }));
