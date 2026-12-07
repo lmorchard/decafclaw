@@ -18,6 +18,7 @@ to the commit/PR. deploy_runner.py will refuse automated rollouts until acknowle
 ### Added
 - External deploy runner guard refusing auto-updates when commits carry `Deploy-Action: manual` (#1860 follow-up).
 - CLI flag `--ack-manual` on `deploy_runner.py` allowing manual overrides.
+- CLI flag `--hooks-manifest` on `deploy_runner.py`: declared pre-start/post-start deployment hooks run between `uv sync`/start and after `/health` verification, with slot validation, rollback on pre-start failure, and record-not-rollback on post-start failure (#1984).
 
 ---
 

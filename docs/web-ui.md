@@ -630,30 +630,38 @@ indicator instead of claiming "No subagents".
 
 ### Files modified panel
 
-A shortcut to the files a session touched (#2112). A pen button in the
-`chat-controls` conversation action cluster (or the **Files modified (n)**
-item in the mobile conversation-actions menu, since the strip is hidden at
-mobile width) dispatches `toggle-modified-files-panel`. The sidebar-owned
-`conversation-controls` listens and renders `<modified-files-panel>`: one
-row per unique workspace path with the last touch's action and clock time.
-A touch today shows the clock time; an earlier one gains its short date.
+A shortcut to the resources a session touched (#2112, expanded in #2203). A
+pen button in the `chat-controls` conversation action cluster (or the **Files
+modified (n)** item in the mobile conversation-actions menu, since the strip
+is hidden at mobile width) dispatches `toggle-modified-files-panel`. The
+sidebar-owned `conversation-controls` listens and renders
+`<modified-files-panel>`: one row per unique resource with the last touch's
+action and clock time, grouped under **Workspace Files** and **Vault Pages**
+section headers. A touch today shows the clock time; an earlier one gains its
+short date.
 
 The list is client-side and needs no new server state. Completed
-file-writing tool rows already carry a validated workspace link
-(`workspace_write`, `workspace_edit`, `workspace_append`,
-`workspace_insert`, `workspace_replace_lines`), and the panel derives the
-rows from the active conversation transcript. A first `workspace_write`
-touch reports `created`; every other touch, including a rewrite or an
-append/edit/insert, reports `modified`. Duplicate paths collapse to their
-last touch, and paths sort newest first. Read-only tools and vault pages do
-not enter the list. Delete is not a source, so a deleted file is never
-listed as a target.
+resource-writing tool rows already carry a validated in-session link
+(`ToolResult.links`, #1829) — workspace paths for `workspace_write`,
+`workspace_edit`, `workspace_append`, `workspace_insert`, and
+`workspace_replace_lines`; vault pages for `vault_write`, `vault_edit`, and
+`vault_append` — and the panel derives the rows from the active conversation
+transcript. A first write touch reports `created`; every other touch,
+including a rewrite or an append/edit/insert, reports `modified`. Duplicates
+within a kind collapse to their last touch, and rows sort newest first.
+Read-only tools do not enter the list. Delete is not a source, so a deleted
+file is never listed as a target.
 
-Clicking a row dispatches `file-open` with the path — the same event the
-files sidebar sends — so `app.js` opens the workspace file editor and the
-panel closes. The panel portals to a body-level
-`.modified-files-panel-mount` div for the same transformed-sidebar reason as
-the inspector and subagent panel, and closes on conversation change.
+Each row's path is a link carrying the same classes and data attributes
+conversation links use (`workspace-link`/`wiki-link`), and row clicks route
+through the shared `handleConversationLinkClick` (#2203): a plain click
+dispatches `file-open` or `wiki-open` — the events the files/vault sidebars
+send — so `app.js` opens the workspace file editor or the in-session wiki
+viewer, and the panel closes. A modified click keeps the browser's new-tab
+behavior on the link's href, like conversation links. The panel portals to a
+body-level `.modified-files-panel-mount` div for the same
+transformed-sidebar reason as the inspector and subagent panel, and closes on
+conversation change.
 
 The panel anchors near its trigger (#2202): while the control strip's pen
 button is in view, the component reads the button's viewport rect and
@@ -848,7 +856,7 @@ Lit web components in `src/decafclaw/web/static/`:
 | `conversation-list` | `components/conversation-list.js` | Conversation hierarchy: folders, one parent row per session group, status badges, search, create actions (#1406) |
 | `conversation-controls` | `components/conversation-controls.js` | Context inspector, subagent panel, and files-modified panel owned by the sidebar; `chat-controls`' meter summons the inspector via `toggle-context-inspector` (#1407), its indicator and files button summon the panels via `toggle-subagent-panel` (#2033) and `toggle-modified-files-panel` (#2112) |
 | `subagent-panel` | `components/subagent-panel.js` | Subagent detail popover: status, title, spawn time, duration; a row click opens that child (#2033) |
-| `modified-files-panel` | `components/modified-files-panel.js` | Session file popover: one row per workspace path with created/modified and last-touch time; a row click opens the file editor (#2112) |
+| `modified-files-panel` | `components/modified-files-panel.js` | Session resources popover: one row per workspace path or vault page, grouped under Workspace Files / Vault Pages sections with created/modified and last-touch time; row clicks route through `handleConversationLinkClick` into the in-session editor/wiki (#2112, #2203) |
 | `wiki-editor` | `components/wiki-editor.js` | WYSIWYG markdown page editor (see [host contract](#the-wiki-editor-host-contract)) |
 | `wiki-page` | `components/wiki-page.js` | Page viewer/renderer |
 | `wiki-metadata` | `components/wiki-metadata.js` | Frontmatter panel content: view-mode summary + tags, edit-mode typed controls and raw YAML editor. The disclosure toggle is owned by `wiki-page` and rendered in the toolbar. |

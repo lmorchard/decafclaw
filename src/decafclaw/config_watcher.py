@@ -58,7 +58,7 @@ UNSAFE_TOP_LEVEL_KEYS = frozenset(RESTART_REQUIRED_CONFIG_KEYS | {MCP_SERVERS_KE
 # Safe sections whose change only takes effect after an explicit re-scan of
 # the skill catalog (discovery snapshots the scan roots and always-loaded
 # list into runtime state); the watcher re-runs it via rediscover_skills.
-SKILL_CATALOG_KEYS = frozenset({"extra_skill_paths", "skills_always_loaded"})
+SKILL_CATALOG_KEYS = frozenset({"extra_skill_paths", "skills_always_loaded", "trusted_workspace_skills"})
 
 
 def agent_data_dir() -> Path:

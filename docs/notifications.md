@@ -220,10 +220,13 @@ unattended (`TaskMode`-derived, the same partition `request_confirmation`
 uses). Heartbeat, schedule, background-job, and other detached producers
 leave it `false`, so their records are immediate by definition.
 
-Defaults: ntfy is `deferred` (it is the interrupting channel); Mattermost DM
-and email are `immediate` (they are often the primary interface, and
-deferring a DM can make the bot feel unresponsive). All three accept
-`delivery` and `escalate_after_sec`.
+Defaults: all three interrupting channels (ntfy, Mattermost DM, email)
+are `deferred` — an attended record never buzzes a channel the operator
+is already looking at (#1664, #1665). All three accept `delivery` and
+`escalate_after_sec`. Set `delivery: "immediate"` on a channel to
+restore send-at-publish — the right choice when that channel is the
+operator's primary interface (a Mattermost DM used as the main UI, for
+example) rather than an escalation channel.
 
 ### Acknowledgement cancels
 

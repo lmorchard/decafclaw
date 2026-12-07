@@ -36,7 +36,7 @@ from decafclaw.subprocess_limits import describe_kill, resource_cap_prefix
 from decafclaw.tool_outputs import CAPPED, COMPLETE, format_handle, record_artifact
 
 from ..media import ToolResult
-from .confirmation import request_confirmation
+from .confirmation import publish_approval_event, request_confirmation
 
 if TYPE_CHECKING:
     from decafclaw.context import Context
@@ -438,22 +438,6 @@ def _activity_fields(activity: Activity | None) -> dict:
     }
 
 
-async def _publish_approval_event(ctx: "Context", event_type: str, **fields) -> None:
-    """Publish a telemetry event; measurement must never change a decision.
-
-    The EventBus never propagates subscriber exceptions, but a test double or a
-    context without a real bus can still raise here. Approval behavior is more
-    important than the counter, so this is fail-open.
-    """
-    conv_id = getattr(ctx, "conv_id", "")
-    if not isinstance(conv_id, str):
-        conv_id = ""
-    try:
-        await ctx.publish(event_type, conv_id=conv_id, **fields)
-    except Exception as exc:
-        log.debug("approval telemetry publish failed (%s): %s", event_type, exc)
-
-
 async def _record_approval(
     ctx: "Context",
     *,
@@ -462,17 +446,26 @@ async def _record_approval(
     decision: str,
     tier: str,
     reason: str = "",
+    rule: str = "",
+    tool_name: str = "shell",
     activity: Activity | None = None,
 ) -> None:
-    """Publish one approval decision for the audit log (#1641 Phase 0)."""
-    await _publish_approval_event(
+    """Publish one approval decision for the audit log (#1641 Phase 0).
+
+    The shared publisher in ``confirmation.py`` attaches ``conv_id`` and the
+    per-invocation ``call_id`` (#2209), so a machine verdict joins deterministically
+    to the human's answer on the same tool call.
+    """
+    await publish_approval_event(
         ctx,
         "approval_decision",
+        tool=tool_name,
         command=_single_line(command),
         cwd=_single_line(cwd or ""),
         decision=decision,
         tier=tier,
         reason=_single_line(reason),
+        rule=_single_line(rule),
         **_activity_fields(activity),
     )
     if tier == "human":
@@ -545,26 +538,31 @@ async def _request_confirmation_timed(
     activity: Activity | None,
     **kwargs,
 ) -> dict:
-    """Ask the human, and record the prompt latency and verdict (#1641 Phase 0)."""
-    started = time.monotonic()
-    result = await request_confirmation(ctx, command=command, **kwargs)
-    latency_ms = int((time.monotonic() - started) * 1000)
-    approved = bool(result.get("approved"))
-    await _publish_approval_event(
+    """Ask the human through the shared path, then record the shell verdict.
+
+    The human verdict telemetry (``approval_human`` with ``call_id``, latency,
+    and the prompt tier) is published by :func:`request_confirmation` itself
+    (#2209), so every gated tool emits it exactly once. The tier/activity ride
+    along as extra event fields so the shared record carries them; this wrapper
+    only adds the shell scope-rulebook ledger entry.
+    """
+    tool_name = kwargs.pop("tool_name", "shell")
+    result = await request_confirmation(
         ctx,
-        "approval_human",
-        command=_single_line(command),
-        approved=approved,
-        latency_ms=latency_ms,
+        tool_name=tool_name,
+        command=command,
         tier=tier,
-        **_activity_fields(activity),
+        activity=activity.domain if activity else "",
+        activity_established=activity.established if activity else None,
+        **kwargs,
     )
     await _record_approval(
         ctx,
         command=command,
         cwd=cwd,
-        decision="allow" if approved else "deny",
+        decision="allow" if result.get("approved") else "deny",
         tier="human",
+        tool_name=tool_name,
         activity=activity,
     )
     return result
@@ -975,6 +973,7 @@ async def _approve_by_security_monitor(
         decision="block",
         tier="tier1_block",
         reason=tier1.reason,
+        tool_name=tool_name,
         activity=activity,
     )
     return {
@@ -1008,7 +1007,13 @@ async def _approve_by_patterns(
     if _command_matches_pattern(command, ctx.tools.preapproved_shell_patterns):
         log.info(f"[{tool_name}] pre-approved by scoped pattern: {command}")
         await _record_approval(
-            ctx, command=command, cwd=cwd, decision="allow", tier="scoped_pattern", activity=activity
+            ctx,
+            command=command,
+            cwd=cwd,
+            decision="allow",
+            tier="scoped_pattern",
+            tool_name=tool_name,
+            activity=activity,
         )
         return {"approved": True, "decision": "allow", "tier": "scoped_pattern"}
 
@@ -1016,13 +1021,21 @@ async def _approve_by_patterns(
     if _command_matches_pattern(command, patterns):
         log.info(f"[{tool_name}] auto-approved by pattern: {command}")
         await _record_approval(
-            ctx, command=command, cwd=cwd, decision="allow", tier="persisted_pattern", activity=activity
+            ctx,
+            command=command,
+            cwd=cwd,
+            decision="allow",
+            tier="persisted_pattern",
+            tool_name=tool_name,
+            activity=activity,
         )
         return {"approved": True, "decision": "allow", "tier": "persisted_pattern"}
 
     if read_only_enabled and is_read_only_command(command, cwd=shell_cwd, workspace=ctx.config.workspace_path):
         log.info(f"[{tool_name}] auto-approved as read-only: {command}")
-        await _record_approval(ctx, command=command, cwd=cwd, decision="allow", tier="read_only", activity=activity)
+        await _record_approval(
+            ctx, command=command, cwd=cwd, decision="allow", tier="read_only", tool_name=tool_name, activity=activity
+        )
         return {"approved": True, "decision": "allow", "tier": "read_only"}
 
     return None
@@ -1063,6 +1076,7 @@ async def _tier2_llm(
             decision="block",
             tier="security_monitor",
             reason=decision.reason,
+            tool_name=tool_name,
             activity=activity,
         )
         return {
@@ -1086,6 +1100,7 @@ async def _tier2_llm(
             decision="redirect",
             tier="venv_redirect",
             reason=f"virtualenv binary: {venv_path}",
+            tool_name=tool_name,
             activity=activity,
         )
         return {
@@ -1104,6 +1119,7 @@ async def _tier2_llm(
             decision="deny",
             tier="security_monitor_unattended",
             reason=decision.reason,
+            tool_name=tool_name,
             activity=activity,
         )
         denial: dict = {
@@ -1128,6 +1144,7 @@ async def _tier2_llm(
         decision="prompt",
         tier="security_monitor_ask",
         reason=decision.reason,
+        tool_name=tool_name,
         activity=activity,
     )
     action_data = dict(cwd_action.get("action_data", {}))
@@ -1180,7 +1197,13 @@ async def _blanket_preapproval(
     if "shell" in ctx.tools.preapproved or tool_name in ctx.tools.preapproved:
         log.info(f"[{tool_name}] pre-approved by command: {command}")
         await _record_approval(
-            ctx, command=command, cwd=cwd, decision="allow", tier="blanket_preapproval", activity=activity
+            ctx,
+            command=command,
+            cwd=cwd,
+            decision="allow",
+            tier="blanket_preapproval",
+            tool_name=tool_name,
+            activity=activity,
         )
         return {"approved": True, "decision": "allow", "tier": "blanket_preapproval"}
     return None
@@ -1217,6 +1240,7 @@ async def _direction_decision(
             decision="prompt",
             tier="activity_new",
             reason=reason,
+            tool_name=tool_name,
             activity=activity,
         )
         prompt_message = f"Shell command: `{command}`{cwd_note}\nActivity: {reason}"
@@ -1262,6 +1286,7 @@ async def _direction_decision(
             decision="defer",
             tier="activity_new_unattended",
             reason=activity.reason(),
+            tool_name=tool_name,
             activity=activity,
         )
     return None
@@ -1290,7 +1315,9 @@ async def _aux_llm_attempt(
 
     if _command_matches_pattern(command, ctx.tools.llm_approved_shell_patterns):
         log.info(f"[{tool_name}] auto-approved by session aux-LLM memory: {command}")
-        await _record_approval(ctx, command=command, cwd=cwd, decision="allow", tier="aux_memory", activity=activity)
+        await _record_approval(
+            ctx, command=command, cwd=cwd, decision="allow", tier="aux_memory", tool_name=tool_name, activity=activity
+        )
         return _AuxOutcome(decision={"approved": True, "decision": "allow", "tier": "aux_memory"})
 
     decline_reason = ""
@@ -1354,7 +1381,15 @@ async def _aux_llm_attempt(
                 tool_label="shell auto-approval: ALLOWED",
                 extra_lines=extra_lines,
             )
-            await _record_approval(ctx, command=command, cwd=cwd, decision="allow", tier="aux_allow", activity=activity)
+            await _record_approval(
+                ctx,
+                command=command,
+                cwd=cwd,
+                decision="allow",
+                tier="aux_allow",
+                tool_name=tool_name,
+                activity=activity,
+            )
 
             allowed: dict = {"approved": True, "decision": "allow", "tier": "aux_allow"}
             if advisory:
@@ -1372,6 +1407,7 @@ async def _aux_llm_attempt(
             decision="decline",
             tier="aux_decline",
             reason=decline_reason or risk_category,
+            tool_name=tool_name,
             activity=activity,
         )
 
@@ -1424,7 +1460,13 @@ async def _final_confirmation(
     if decline_feedback and _claim_shell_redirect(ctx, command=command, cwd=cwd, purpose=purpose):
         log.info(f"[{tool_name}] redirecting agent after aux-judge decline: {command}")
         await _record_approval(
-            ctx, command=command, cwd=cwd, decision="redirect", tier="aux_redirect", activity=activity
+            ctx,
+            command=command,
+            cwd=cwd,
+            decision="redirect",
+            tier="aux_redirect",
+            tool_name=tool_name,
+            activity=activity,
         )
         return {
             "approved": False,
@@ -1440,7 +1482,9 @@ async def _final_confirmation(
         # timeout and then be synthesized into this same denial. Deny now, and
         # say why rather than letting it look like a user decision.
         log.warning(f"[{tool_name}] denied on unattended turn (task_mode={ctx.task_mode.value}): {command}")
-        await _record_approval(ctx, command=command, cwd=cwd, decision="deny", tier="unattended", activity=activity)
+        await _record_approval(
+            ctx, command=command, cwd=cwd, decision="deny", tier="unattended", tool_name=tool_name, activity=activity
+        )
         denial: dict = {
             "approved": False,
             "decision": "deny",
@@ -1459,7 +1503,13 @@ async def _final_confirmation(
     if decline_reason:
         prompt_message += f"\nReason: {decline_reason}"
     await _record_approval(
-        ctx, command=command, cwd=cwd, decision="prompt", tier="aux_decline_prompt", activity=activity
+        ctx,
+        command=command,
+        cwd=cwd,
+        decision="prompt",
+        tier="aux_decline_prompt",
+        tool_name=tool_name,
+        activity=activity,
     )
     action_data = dict(cwd_action.get("action_data", {}))
     action_data.update(
@@ -1554,7 +1604,7 @@ async def check_shell_approval(
             would_decide = "defer"
         else:
             would_decide = "prompt"
-        await _publish_approval_event(
+        await publish_approval_event(
             ctx,
             "direction_shadow",
             command=_single_line(command),

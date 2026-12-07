@@ -359,7 +359,7 @@ the already-running bot client. See
 | `enabled` | bool | `false` | `NOTIFICATIONS_CHANNELS_MATTERMOST_DM_ENABLED` |
 | `recipient_username` | str | `""` | `NOTIFICATIONS_CHANNELS_MATTERMOST_DM_RECIPIENT_USERNAME` |
 | `min_priority` | str | `high` | `NOTIFICATIONS_CHANNELS_MATTERMOST_DM_MIN_PRIORITY` |
-| `delivery` | str | `immediate` | `NOTIFICATIONS_CHANNELS_MATTERMOST_DM_DELIVERY` |
+| `delivery` | str | `deferred` | `NOTIFICATIONS_CHANNELS_MATTERMOST_DM_DELIVERY` |
 | `escalate_after_sec` | float | `60.0` | `NOTIFICATIONS_CHANNELS_MATTERMOST_DM_ESCALATE_AFTER_SEC` |
 
 The adapter is only wired at startup when `enabled` is `true`,
@@ -368,6 +368,12 @@ running (`mattermost.url` + `mattermost.token` set). Any missing piece →
 the adapter isn't subscribed at all; no errors at `notify()` time.
 `min_priority` accepts `low` / `normal` / `high`; records below the
 threshold are dropped silently.
+
+The DM defers by default (#1665): it waits `escalate_after_sec` and is
+dropped if the record is acknowledged (marked read) first. Set
+`delivery: "immediate"` to restore send-at-publish — the right choice
+when the DM is the operator's primary interface rather than an
+escalation channel.
 
 #### `notifications.channels.email`
 
@@ -380,7 +386,7 @@ list via the shared SMTP core. See
 | `enabled` | bool | `false` | `NOTIFICATIONS_CHANNELS_EMAIL_ENABLED` |
 | `recipient_addresses` | list[str] | `[]` | `NOTIFICATIONS_CHANNELS_EMAIL_RECIPIENT_ADDRESSES` |
 | `min_priority` | str | `high` | `NOTIFICATIONS_CHANNELS_EMAIL_MIN_PRIORITY` |
-| `delivery` | str | `immediate` | `NOTIFICATIONS_CHANNELS_EMAIL_DELIVERY` |
+| `delivery` | str | `deferred` | `NOTIFICATIONS_CHANNELS_EMAIL_DELIVERY` |
 | `escalate_after_sec` | float | `60.0` | `NOTIFICATIONS_CHANNELS_EMAIL_ESCALATE_AFTER_SEC` |
 
 Startup guard is 4-way: channel `enabled` **and** non-empty
@@ -389,6 +395,10 @@ Startup guard is 4-way: channel `enabled` **and** non-empty
 `recipient_addresses` IS the trust boundary — the channel does NOT
 consult `email.allowed_recipients` (that applies only to the
 `send_email` agent tool).
+
+Email defers by default (#1665), matching ntfy push: the channel waits
+`escalate_after_sec` and is dropped if the record is acknowledged first.
+Set `delivery: "immediate"` to restore send-at-publish.
 
 #### `notifications.channels.ntfy`
 
@@ -790,8 +800,12 @@ While the server process is running, the agent watches `data/{agent_id}/config.j
   - `providers`: the LLM provider registry is rebuilt (`init_providers`), and
     the failed model-info negative cache resets with it, so a model whose
     context-window lookup previously failed is retried after the reload (#1304).
-  - `extra_skill_paths` / `skills_always_loaded`: the skill catalog is
-    re-scanned and the system prompt rebuilt (`rediscover_skills`).
+  - `extra_skill_paths` / `skills_always_loaded` / `trusted_workspace_skills`:
+    the skill catalog is re-scanned and the system prompt rebuilt
+    (`rediscover_skills`). For `trusted_workspace_skills` the re-scan matters
+    twice: promotion is snapshotted onto each `SkillInfo` at discovery, so
+    removing a name must re-run it or the promotion would outlive the config
+    edit (#2099).
   - `heartbeat.interval`: re-read by the heartbeat timer each poll.
 - **Applied in place, best-effort**: a few safe sections are consumed only
   at startup, so the updated value waits for the next restart — e.g.
