@@ -1,0 +1,1214 @@
+{
+  "mcp__homarr__smartHome_executeAction": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "properties": {
+      "action": {
+        "enum": [
+          "toggle",
+          "turnOn",
+          "turnOff",
+          "setBrightness",
+          "setColorTemp",
+          "setRgbColor",
+          "setEffect",
+          "setTemperature",
+          "setTemperatureRange",
+          "setHvacMode",
+          "setPresetMode",
+          "setFanMode",
+          "setHumidity",
+          "setMode",
+          "setPosition",
+          "setTiltPosition",
+          "open",
+          "close",
+          "stop",
+          "lock",
+          "unlock",
+          "openLatch",
+          "mediaPlayPause",
+          "mediaPlay",
+          "mediaPause",
+          "mediaNext",
+          "mediaPrevious",
+          "setVolume",
+          "setMuted",
+          "selectSource",
+          "trigger",
+          "selectOption",
+          "setValue",
+          "setFanPercentage",
+          "setOscillating",
+          "increment",
+          "decrement",
+          "vacuumStart",
+          "vacuumPause",
+          "vacuumReturn",
+          "vacuumLocate",
+          "alarmArm",
+          "alarmDisarm",
+          "install",
+          "timerStart",
+          "timerPause",
+          "timerCancel"
+        ],
+        "type": "string"
+      },
+      "alarmMode": {
+        "enum": [
+          "away",
+          "home",
+          "night",
+          "vacation",
+          "custom_bypass"
+        ],
+        "type": "string"
+      },
+      "enabled": {
+        "type": "boolean"
+      },
+      "entityId": {
+        "maxLength": 255,
+        "pattern": "^[a-z0-9_]+\\.[a-z0-9_]+$",
+        "type": "string"
+      },
+      "high": {
+        "type": "number"
+      },
+      "integrationId": {
+        "type": "string"
+      },
+      "low": {
+        "type": "number"
+      },
+      "option": {
+        "maxLength": 255,
+        "type": "string"
+      },
+      "rgb": {
+        "items": false,
+        "maxItems": 3,
+        "minItems": 3,
+        "prefixItems": [
+          {
+            "maximum": 255,
+            "minimum": 0,
+            "type": "integer"
+          },
+          {
+            "maximum": 255,
+            "minimum": 0,
+            "type": "integer"
+          },
+          {
+            "maximum": 255,
+            "minimum": 0,
+            "type": "integer"
+          }
+        ],
+        "type": "array"
+      },
+      "value": {
+        "type": "number"
+      }
+    },
+    "required": [
+      "integrationId",
+      "entityId",
+      "action"
+    ],
+    "type": "object"
+  },
+  "mcp__homarr__theme_update": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "additionalProperties": false,
+    "properties": {
+      "changes": {
+        "items": {
+          "additionalProperties": false,
+          "properties": {
+            "path": {
+              "description": "A control path returned by theme_getControls. Use null to reset this override.",
+              "enum": [
+                "customCss",
+                "theme.defaultRadius",
+                "theme.scale",
+                "theme.spacing.xs",
+                "theme.radius.xs",
+                "theme.breakpoints.xs",
+                "theme.fontSizes.xs",
+                "theme.lineHeights.xs",
+                "theme.shadows.xs",
+                "theme.spacing.sm",
+                "theme.radius.sm",
+                "theme.breakpoints.sm",
+                "theme.fontSizes.sm",
+                "theme.lineHeights.sm",
+                "theme.shadows.sm",
+                "theme.spacing.md",
+                "theme.radius.md",
+                "theme.breakpoints.md",
+                "theme.fontSizes.md",
+                "theme.lineHeights.md",
+                "theme.shadows.md",
+                "theme.spacing.lg",
+                "theme.radius.lg",
+                "theme.breakpoints.lg",
+                "theme.fontSizes.lg",
+                "theme.lineHeights.lg",
+                "theme.shadows.lg",
+                "theme.spacing.xl",
+                "theme.radius.xl",
+                "theme.breakpoints.xl",
+                "theme.fontSizes.xl",
+                "theme.lineHeights.xl",
+                "theme.shadows.xl",
+                "theme.fontFamily",
+                "theme.headings.fontFamily",
+                "theme.fontFamilyMonospace",
+                "theme.headings.fontWeight",
+                "theme.fontSmoothing",
+                "theme.headings.sizes.h1.fontSize",
+                "theme.headings.sizes.h1.fontWeight",
+                "theme.headings.sizes.h1.lineHeight",
+                "theme.headings.sizes.h2.fontSize",
+                "theme.headings.sizes.h2.fontWeight",
+                "theme.headings.sizes.h2.lineHeight",
+                "theme.headings.sizes.h3.fontSize",
+                "theme.headings.sizes.h3.fontWeight",
+                "theme.headings.sizes.h3.lineHeight",
+                "theme.headings.sizes.h4.fontSize",
+                "theme.headings.sizes.h4.fontWeight",
+                "theme.headings.sizes.h4.lineHeight",
+                "theme.headings.sizes.h5.fontSize",
+                "theme.headings.sizes.h5.fontWeight",
+                "theme.headings.sizes.h5.lineHeight",
+                "theme.headings.sizes.h6.fontSize",
+                "theme.headings.sizes.h6.fontWeight",
+                "theme.headings.sizes.h6.lineHeight",
+                "light.body",
+                "light.surface",
+                "light.hover",
+                "light.border",
+                "light.text",
+                "light.dimmed",
+                "light.primary",
+                "light.secondary",
+                "dark.body",
+                "dark.surface",
+                "dark.hover",
+                "dark.border",
+                "dark.text",
+                "dark.dimmed",
+                "dark.primary",
+                "dark.secondary",
+                "theme.autoContrast",
+                "theme.luminanceThreshold",
+                "theme.primaryShade.light",
+                "theme.primaryShade.dark",
+                "theme.components.Button.defaultProps.radius",
+                "theme.components.Button.styles.root.borderWidth",
+                "theme.components.Button.styles.root.backgroundColor",
+                "theme.components.Button.styles.root.color",
+                "theme.components.Button.styles.root.borderColor",
+                "theme.components.Button.defaultProps.size",
+                "theme.components.Button.defaultProps.variant",
+                "theme.components.Button.vars.root.--button-hover",
+                "theme.components.Button.vars.root.--button-hover-color",
+                "theme.components.ActionIcon.defaultProps.radius",
+                "theme.components.ActionIcon.styles.root.borderWidth",
+                "theme.components.ActionIcon.styles.root.backgroundColor",
+                "theme.components.ActionIcon.styles.root.color",
+                "theme.components.ActionIcon.styles.root.borderColor",
+                "theme.components.ActionIcon.defaultProps.size",
+                "theme.components.ActionIcon.defaultProps.variant",
+                "theme.components.ActionIcon.vars.root.--ai-hover",
+                "theme.components.ActionIcon.vars.root.--ai-hover-color",
+                "theme.components.Input.defaultProps.radius",
+                "theme.components.Input.styles.input.borderWidth",
+                "theme.components.Input.styles.input.backgroundColor",
+                "theme.components.Input.styles.input.color",
+                "theme.components.Input.styles.input.borderColor",
+                "theme.components.Input.defaultProps.size",
+                "theme.components.Input.defaultProps.variant",
+                "theme.components.Card.defaultProps.radius",
+                "theme.components.Card.styles.root.borderWidth",
+                "theme.components.Card.styles.root.backgroundColor",
+                "theme.components.Card.styles.root.color",
+                "theme.components.Card.styles.root.borderColor",
+                "theme.components.Card.defaultProps.shadow",
+                "theme.components.Card.defaultProps.withBorder",
+                "theme.components.Card.styles.root.padding",
+                "theme.components.Paper.defaultProps.radius",
+                "theme.components.Paper.styles.root.borderWidth",
+                "theme.components.Paper.styles.root.backgroundColor",
+                "theme.components.Paper.styles.root.color",
+                "theme.components.Paper.styles.root.borderColor",
+                "theme.components.Paper.defaultProps.shadow",
+                "theme.components.Paper.defaultProps.withBorder",
+                "theme.components.Paper.styles.root.padding",
+                "theme.components.Badge.defaultProps.radius",
+                "theme.components.Badge.styles.root.borderWidth",
+                "theme.components.Badge.styles.root.backgroundColor",
+                "theme.components.Badge.styles.root.color",
+                "theme.components.Badge.styles.root.borderColor",
+                "theme.components.Badge.defaultProps.size",
+                "theme.components.Badge.defaultProps.variant",
+                "theme.components.Menu.defaultProps.radius",
+                "theme.components.Menu.styles.dropdown.borderWidth",
+                "theme.components.Menu.styles.dropdown.backgroundColor",
+                "theme.components.Menu.styles.dropdown.color",
+                "theme.components.Menu.styles.dropdown.borderColor",
+                "theme.components.Menu.defaultProps.shadow",
+                "theme.components.Popover.defaultProps.radius",
+                "theme.components.Popover.styles.dropdown.borderWidth",
+                "theme.components.Popover.styles.dropdown.backgroundColor",
+                "theme.components.Popover.styles.dropdown.color",
+                "theme.components.Popover.styles.dropdown.borderColor",
+                "theme.components.Popover.defaultProps.shadow",
+                "theme.components.Tooltip.defaultProps.radius",
+                "theme.components.Tooltip.styles.tooltip.borderWidth",
+                "theme.components.Tooltip.styles.tooltip.backgroundColor",
+                "theme.components.Tooltip.styles.tooltip.color",
+                "theme.components.Tooltip.styles.tooltip.borderColor",
+                "theme.components.Tooltip.styles.tooltip.boxShadow",
+                "theme.components.Tabs.defaultProps.radius",
+                "theme.components.Tabs.styles.tab.borderWidth",
+                "theme.components.Tabs.styles.tab.backgroundColor",
+                "theme.components.Tabs.styles.tab.color",
+                "theme.components.Tabs.styles.tab.borderColor",
+                "theme.components.Tabs.defaultProps.variant",
+                "theme.components.Accordion.defaultProps.radius",
+                "theme.components.Accordion.styles.item.borderWidth",
+                "theme.components.Accordion.styles.item.backgroundColor",
+                "theme.components.Accordion.styles.item.color",
+                "theme.components.Accordion.styles.item.borderColor",
+                "theme.components.Accordion.defaultProps.variant",
+                "theme.components.Notification.defaultProps.radius",
+                "theme.components.Notification.styles.root.borderWidth",
+                "theme.components.Notification.styles.root.backgroundColor",
+                "theme.components.Notification.styles.root.color",
+                "theme.components.Notification.styles.root.borderColor",
+                "theme.components.Notification.styles.root.boxShadow",
+                "theme.components.Modal.defaultProps.overlayProps.blur",
+                "theme.components.Modal.defaultProps.overlayProps.backgroundOpacity",
+                "theme.components.Modal.defaultProps.overlayProps.color",
+                "theme.components.Modal.defaultProps.radius",
+                "theme.components.Modal.defaultProps.shadow",
+                "theme.components.Modal.defaultProps.padding",
+                "theme.components.Modal.defaultProps.transitionProps.duration",
+                "theme.components.Modal.styles.content.backgroundColor",
+                "theme.components.Modal.styles.header.backgroundColor",
+                "theme.components.Drawer.defaultProps.overlayProps.blur",
+                "theme.components.Drawer.defaultProps.overlayProps.backgroundOpacity",
+                "theme.components.Drawer.defaultProps.overlayProps.color",
+                "theme.components.Drawer.defaultProps.radius",
+                "theme.components.Drawer.defaultProps.shadow",
+                "theme.components.Drawer.defaultProps.padding",
+                "theme.components.Drawer.defaultProps.transitionProps.duration",
+                "theme.components.Drawer.styles.content.backgroundColor",
+                "theme.components.Drawer.styles.header.backgroundColor",
+                "theme.respectReducedMotion",
+                "theme.focusRing",
+                "theme.cursorType"
+              ],
+              "type": "string"
+            },
+            "value": {
+              "anyOf": [
+                {
+                  "maxLength": 16384,
+                  "type": "string"
+                },
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "boolean"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "required": [
+            "path",
+            "value"
+          ],
+          "type": "object"
+        },
+        "maxItems": 256,
+        "minItems": 1,
+        "type": "array"
+      },
+      "customTheme": {
+        "anyOf": [
+          {
+            "additionalProperties": false,
+            "properties": {
+              "customCss": {
+                "type": "string"
+              },
+              "dark": {
+                "additionalProperties": false,
+                "properties": {
+                  "body": {
+                    "pattern": "^#[\\da-f]{6}$",
+                    "type": "string"
+                  },
+                  "border": {
+                    "pattern": "^#[\\da-f]{6}$",
+                    "type": "string"
+                  },
+                  "dimmed": {
+                    "pattern": "^#[\\da-f]{6}$",
+                    "type": "string"
+                  },
+                  "hover": {
+                    "pattern": "^#[\\da-f]{6}$",
+                    "type": "string"
+                  },
+                  "primary": {
+                    "pattern": "^#[\\da-f]{6}$",
+                    "type": "string"
+                  },
+                  "secondary": {
+                    "pattern": "^#[\\da-f]{6}$",
+                    "type": "string"
+                  },
+                  "surface": {
+                    "pattern": "^#[\\da-f]{6}$",
+                    "type": "string"
+                  },
+                  "text": {
+                    "pattern": "^#[\\da-f]{6}$",
+                    "type": "string"
+                  }
+                },
+                "type": "object"
+              },
+              "light": {
+                "additionalProperties": false,
+                "properties": {
+                  "body": {
+                    "pattern": "^#[\\da-f]{6}$",
+                    "type": "string"
+                  },
+                  "border": {
+                    "pattern": "^#[\\da-f]{6}$",
+                    "type": "string"
+                  },
+                  "dimmed": {
+                    "pattern": "^#[\\da-f]{6}$",
+                    "type": "string"
+                  },
+                  "hover": {
+                    "pattern": "^#[\\da-f]{6}$",
+                    "type": "string"
+                  },
+                  "primary": {
+                    "pattern": "^#[\\da-f]{6}$",
+                    "type": "string"
+                  },
+                  "secondary": {
+                    "pattern": "^#[\\da-f]{6}$",
+                    "type": "string"
+                  },
+                  "surface": {
+                    "pattern": "^#[\\da-f]{6}$",
+                    "type": "string"
+                  },
+                  "text": {
+                    "pattern": "^#[\\da-f]{6}$",
+                    "type": "string"
+                  }
+                },
+                "type": "object"
+              },
+              "preset": {
+                "enum": [
+                  "default",
+                  "absolutely",
+                  "ayu",
+                  "cappuccin",
+                  "dracula",
+                  "everforest",
+                  "github",
+                  "gruvbox",
+                  "linear",
+                  "lobster",
+                  "material",
+                  "matrix",
+                  "monokai",
+                  "night-owl",
+                  "nord",
+                  "notion",
+                  "og",
+                  "one",
+                  "oscurange",
+                  "raycast",
+                  "rose-pine",
+                  "sentry",
+                  "shadcn",
+                  "solarized",
+                  "temple",
+                  "tokyo-night",
+                  "vercel",
+                  "vscode-plus",
+                  "xcode"
+                ],
+                "type": "string"
+              },
+              "theme": {
+                "additionalProperties": false,
+                "properties": {
+                  "activeClassName": {
+                    "maxLength": 160,
+                    "pattern": "^[\\w -]*$",
+                    "type": "string"
+                  },
+                  "autoContrast": {
+                    "type": "boolean"
+                  },
+                  "black": {
+                    "type": "string"
+                  },
+                  "breakpoints": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "lg": {
+                        "pattern": "^\\d{1,3}(?:\\.\\d{1,3})?em$",
+                        "type": "string"
+                      },
+                      "md": {
+                        "pattern": "^\\d{1,3}(?:\\.\\d{1,3})?em$",
+                        "type": "string"
+                      },
+                      "sm": {
+                        "pattern": "^\\d{1,3}(?:\\.\\d{1,3})?em$",
+                        "type": "string"
+                      },
+                      "xl": {
+                        "pattern": "^\\d{1,3}(?:\\.\\d{1,3})?em$",
+                        "type": "string"
+                      },
+                      "xs": {
+                        "pattern": "^\\d{1,3}(?:\\.\\d{1,3})?em$",
+                        "type": "string"
+                      }
+                    },
+                    "type": "object"
+                  },
+                  "colors": {
+                    "additionalProperties": {
+                      "items": {
+                        "type": "string"
+                      },
+                      "minItems": 10,
+                      "prefixItems": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "string"
+                        }
+                      ],
+                      "type": "array"
+                    },
+                    "propertyNames": {
+                      "pattern": "^[A-Za-z][A-Za-z\\d-]{0,47}$",
+                      "type": "string"
+                    },
+                    "type": "object"
+                  },
+                  "components": {
+                    "additionalProperties": {
+                      "additionalProperties": false,
+                      "properties": {
+                        "classNames": {
+                          "additionalProperties": {
+                            "maxLength": 160,
+                            "pattern": "^[\\w -]*$",
+                            "type": "string"
+                          },
+                          "propertyNames": {
+                            "pattern": "^[A-Za-z][A-Za-z\\d-]{0,47}$",
+                            "type": "string"
+                          },
+                          "type": "object"
+                        },
+                        "defaultProps": {
+                          "additionalProperties": false,
+                          "properties": {
+                            "autoContrast": {
+                              "type": "boolean"
+                            },
+                            "backgroundOpacity": {
+                              "maximum": 1,
+                              "minimum": 0,
+                              "type": "number"
+                            },
+                            "blur": {
+                              "maximum": 40,
+                              "minimum": 0,
+                              "type": "number"
+                            },
+                            "color": {
+                              "type": "string"
+                            },
+                            "overlayProps": {
+                              "additionalProperties": false,
+                              "properties": {
+                                "backgroundOpacity": {
+                                  "maximum": 1,
+                                  "minimum": 0,
+                                  "type": "number"
+                                },
+                                "blur": {
+                                  "maximum": 40,
+                                  "minimum": 0,
+                                  "type": "number"
+                                },
+                                "color": {
+                                  "type": "string"
+                                }
+                              },
+                              "type": "object"
+                            },
+                            "padding": {
+                              "anyOf": [
+                                {
+                                  "type": "string"
+                                },
+                                {
+                                  "maximum": 256,
+                                  "minimum": 0,
+                                  "type": "number"
+                                }
+                              ]
+                            },
+                            "radius": {
+                              "anyOf": [
+                                {
+                                  "type": "string"
+                                },
+                                {
+                                  "maximum": 256,
+                                  "minimum": 0,
+                                  "type": "number"
+                                }
+                              ]
+                            },
+                            "shadow": {
+                              "type": "string"
+                            },
+                            "size": {
+                              "anyOf": [
+                                {
+                                  "type": "string"
+                                },
+                                {
+                                  "maximum": 256,
+                                  "minimum": 0,
+                                  "type": "number"
+                                }
+                              ]
+                            },
+                            "transitionProps": {
+                              "additionalProperties": false,
+                              "properties": {
+                                "duration": {
+                                  "maximum": 1500,
+                                  "minimum": 0,
+                                  "type": "number"
+                                },
+                                "transition": {
+                                  "enum": [
+                                    "fade",
+                                    "pop",
+                                    "scale",
+                                    "fade-up",
+                                    "fade-down",
+                                    "slide-up",
+                                    "slide-down",
+                                    "slide-left",
+                                    "slide-right"
+                                  ],
+                                  "type": "string"
+                                }
+                              },
+                              "type": "object"
+                            },
+                            "variant": {
+                              "pattern": "^[A-Za-z][A-Za-z\\d-]{0,47}$",
+                              "type": "string"
+                            },
+                            "withBorder": {
+                              "type": "boolean"
+                            }
+                          },
+                          "type": "object"
+                        },
+                        "styles": {
+                          "additionalProperties": {
+                            "additionalProperties": false,
+                            "properties": {
+                              "backdropFilter": {
+                                "type": "string"
+                              },
+                              "background": {
+                                "type": "string"
+                              },
+                              "backgroundColor": {
+                                "type": "string"
+                              },
+                              "backgroundImage": {
+                                "type": "string"
+                              },
+                              "border": {
+                                "type": "string"
+                              },
+                              "borderColor": {
+                                "type": "string"
+                              },
+                              "borderRadius": {
+                                "type": [
+                                  "string",
+                                  "number"
+                                ]
+                              },
+                              "borderStyle": {
+                                "type": "string"
+                              },
+                              "borderWidth": {
+                                "type": [
+                                  "string",
+                                  "number"
+                                ]
+                              },
+                              "boxShadow": {
+                                "type": "string"
+                              },
+                              "color": {
+                                "type": "string"
+                              },
+                              "fontFamily": {
+                                "type": "string"
+                              },
+                              "fontSize": {
+                                "type": [
+                                  "string",
+                                  "number"
+                                ]
+                              },
+                              "fontStyle": {
+                                "type": "string"
+                              },
+                              "fontWeight": {
+                                "type": [
+                                  "string",
+                                  "number"
+                                ]
+                              },
+                              "gap": {
+                                "type": [
+                                  "string",
+                                  "number"
+                                ]
+                              },
+                              "letterSpacing": {
+                                "type": [
+                                  "string",
+                                  "number"
+                                ]
+                              },
+                              "lineHeight": {
+                                "type": [
+                                  "string",
+                                  "number"
+                                ]
+                              },
+                              "margin": {
+                                "type": [
+                                  "string",
+                                  "number"
+                                ]
+                              },
+                              "opacity": {
+                                "maximum": 1,
+                                "minimum": 0,
+                                "type": "number"
+                              },
+                              "padding": {
+                                "type": [
+                                  "string",
+                                  "number"
+                                ]
+                              },
+                              "paddingBlock": {
+                                "type": [
+                                  "string",
+                                  "number"
+                                ]
+                              },
+                              "paddingInline": {
+                                "type": [
+                                  "string",
+                                  "number"
+                                ]
+                              },
+                              "textDecoration": {
+                                "type": "string"
+                              },
+                              "textTransform": {
+                                "enum": [
+                                  "none",
+                                  "uppercase",
+                                  "lowercase",
+                                  "capitalize"
+                                ],
+                                "type": "string"
+                              }
+                            },
+                            "type": "object"
+                          },
+                          "propertyNames": {
+                            "pattern": "^[A-Za-z][A-Za-z\\d-]{0,47}$",
+                            "type": "string"
+                          },
+                          "type": "object"
+                        },
+                        "vars": {
+                          "additionalProperties": {
+                            "additionalProperties": {
+                              "type": [
+                                "string",
+                                "number"
+                              ]
+                            },
+                            "propertyNames": {
+                              "pattern": "^--[a-z][a-z\\d-]{0,63}$",
+                              "type": "string"
+                            },
+                            "type": "object"
+                          },
+                          "propertyNames": {
+                            "pattern": "^[A-Za-z][A-Za-z\\d-]{0,47}$",
+                            "type": "string"
+                          },
+                          "type": "object"
+                        }
+                      },
+                      "type": "object"
+                    },
+                    "propertyNames": {
+                      "pattern": "^[A-Za-z][A-Za-z\\d-]{0,47}$",
+                      "type": "string"
+                    },
+                    "type": "object"
+                  },
+                  "cursorType": {
+                    "enum": [
+                      "default",
+                      "pointer"
+                    ],
+                    "type": "string"
+                  },
+                  "defaultGradient": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "deg": {
+                        "maximum": 360,
+                        "minimum": -360,
+                        "type": "number"
+                      },
+                      "from": {
+                        "type": "string"
+                      },
+                      "to": {
+                        "type": "string"
+                      }
+                    },
+                    "type": "object"
+                  },
+                  "defaultRadius": {
+                    "anyOf": [
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "maximum": 256,
+                        "minimum": 0,
+                        "type": "number"
+                      }
+                    ]
+                  },
+                  "focusClassName": {
+                    "maxLength": 160,
+                    "pattern": "^[\\w -]*$",
+                    "type": "string"
+                  },
+                  "focusRing": {
+                    "enum": [
+                      "auto",
+                      "always",
+                      "never"
+                    ],
+                    "type": "string"
+                  },
+                  "fontFamily": {
+                    "type": "string"
+                  },
+                  "fontFamilyMonospace": {
+                    "type": "string"
+                  },
+                  "fontSizes": {
+                    "additionalProperties": {
+                      "type": "string"
+                    },
+                    "propertyNames": {
+                      "pattern": "^[A-Za-z][A-Za-z\\d-]{0,47}$",
+                      "type": "string"
+                    },
+                    "type": "object"
+                  },
+                  "fontSmoothing": {
+                    "type": "boolean"
+                  },
+                  "fontWeights": {
+                    "additionalProperties": {
+                      "type": "string"
+                    },
+                    "propertyNames": {
+                      "pattern": "^[A-Za-z][A-Za-z\\d-]{0,47}$",
+                      "type": "string"
+                    },
+                    "type": "object"
+                  },
+                  "headings": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "fontFamily": {
+                        "type": "string"
+                      },
+                      "fontWeight": {
+                        "type": "string"
+                      },
+                      "sizes": {
+                        "additionalProperties": false,
+                        "properties": {
+                          "h1": {
+                            "additionalProperties": false,
+                            "properties": {
+                              "fontSize": {
+                                "type": "string"
+                              },
+                              "fontWeight": {
+                                "type": "string"
+                              },
+                              "lineHeight": {
+                                "type": "string"
+                              }
+                            },
+                            "type": "object"
+                          },
+                          "h2": {
+                            "additionalProperties": false,
+                            "properties": {
+                              "fontSize": {
+                                "type": "string"
+                              },
+                              "fontWeight": {
+                                "type": "string"
+                              },
+                              "lineHeight": {
+                                "type": "string"
+                              }
+                            },
+                            "type": "object"
+                          },
+                          "h3": {
+                            "additionalProperties": false,
+                            "properties": {
+                              "fontSize": {
+                                "type": "string"
+                              },
+                              "fontWeight": {
+                                "type": "string"
+                              },
+                              "lineHeight": {
+                                "type": "string"
+                              }
+                            },
+                            "type": "object"
+                          },
+                          "h4": {
+                            "additionalProperties": false,
+                            "properties": {
+                              "fontSize": {
+                                "type": "string"
+                              },
+                              "fontWeight": {
+                                "type": "string"
+                              },
+                              "lineHeight": {
+                                "type": "string"
+                              }
+                            },
+                            "type": "object"
+                          },
+                          "h5": {
+                            "additionalProperties": false,
+                            "properties": {
+                              "fontSize": {
+                                "type": "string"
+                              },
+                              "fontWeight": {
+                                "type": "string"
+                              },
+                              "lineHeight": {
+                                "type": "string"
+                              }
+                            },
+                            "type": "object"
+                          },
+                          "h6": {
+                            "additionalProperties": false,
+                            "properties": {
+                              "fontSize": {
+                                "type": "string"
+                              },
+                              "fontWeight": {
+                                "type": "string"
+                              },
+                              "lineHeight": {
+                                "type": "string"
+                              }
+                            },
+                            "type": "object"
+                          }
+                        },
+                        "type": "object"
+                      },
+                      "textWrap": {
+                        "enum": [
+                          "wrap",
+                          "nowrap",
+                          "balance",
+                          "pretty",
+                          "stable"
+                        ],
+                        "type": "string"
+                      }
+                    },
+                    "type": "object"
+                  },
+                  "lineHeights": {
+                    "additionalProperties": {
+                      "type": "string"
+                    },
+                    "propertyNames": {
+                      "pattern": "^[A-Za-z][A-Za-z\\d-]{0,47}$",
+                      "type": "string"
+                    },
+                    "type": "object"
+                  },
+                  "luminanceThreshold": {
+                    "maximum": 1,
+                    "minimum": 0,
+                    "type": "number"
+                  },
+                  "other": {
+                    "additionalProperties": {
+                      "type": [
+                        "string",
+                        "number",
+                        "boolean",
+                        "null"
+                      ]
+                    },
+                    "propertyNames": {
+                      "pattern": "^[A-Za-z][A-Za-z\\d-]{0,47}$",
+                      "type": "string"
+                    },
+                    "type": "object"
+                  },
+                  "primaryColor": {
+                    "pattern": "^[A-Za-z][A-Za-z\\d-]{0,47}$",
+                    "type": "string"
+                  },
+                  "primaryShade": {
+                    "anyOf": [
+                      {
+                        "enum": [
+                          0,
+                          1,
+                          2,
+                          3,
+                          4,
+                          5,
+                          6,
+                          7,
+                          8,
+                          9
+                        ],
+                        "type": "number"
+                      },
+                      {
+                        "additionalProperties": false,
+                        "properties": {
+                          "dark": {
+                            "enum": [
+                              0,
+                              1,
+                              2,
+                              3,
+                              4,
+                              5,
+                              6,
+                              7,
+                              8,
+                              9
+                            ],
+                            "type": "number"
+                          },
+                          "light": {
+                            "enum": [
+                              0,
+                              1,
+                              2,
+                              3,
+                              4,
+                              5,
+                              6,
+                              7,
+                              8,
+                              9
+                            ],
+                            "type": "number"
+                          }
+                        },
+                        "type": "object"
+                      }
+                    ]
+                  },
+                  "radius": {
+                    "additionalProperties": {
+                      "type": "string"
+                    },
+                    "propertyNames": {
+                      "pattern": "^[A-Za-z][A-Za-z\\d-]{0,47}$",
+                      "type": "string"
+                    },
+                    "type": "object"
+                  },
+                  "respectReducedMotion": {
+                    "type": "boolean"
+                  },
+                  "scale": {
+                    "maximum": 3,
+                    "minimum": 0.5,
+                    "type": "number"
+                  },
+                  "shadows": {
+                    "additionalProperties": {
+                      "type": "string"
+                    },
+                    "propertyNames": {
+                      "pattern": "^[A-Za-z][A-Za-z\\d-]{0,47}$",
+                      "type": "string"
+                    },
+                    "type": "object"
+                  },
+                  "spacing": {
+                    "additionalProperties": {
+                      "type": "string"
+                    },
+                    "propertyNames": {
+                      "pattern": "^[A-Za-z][A-Za-z\\d-]{0,47}$",
+                      "type": "string"
+                    },
+                    "type": "object"
+                  },
+                  "white": {
+                    "type": "string"
+                  }
+                },
+                "type": "object"
+              }
+            },
+            "required": [
+              "preset",
+              "theme"
+            ],
+            "type": "object"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "themeId": {
+        "enum": [
+          "default",
+          "absolutely",
+          "ayu",
+          "cappuccin",
+          "dracula",
+          "everforest",
+          "github",
+          "gruvbox",
+          "linear",
+          "lobster",
+          "material",
+          "matrix",
+          "monokai",
+          "night-owl",
+          "nord",
+          "notion",
+          "og",
+          "one",
+          "oscurange",
+          "raycast",
+          "rose-pine",
+          "sentry",
+          "shadcn",
+          "solarized",
+          "temple",
+          "tokyo-night",
+          "vercel",
+          "vscode-plus",
+          "xcode",
+          "custom"
+        ],
+        "type": "string"
+      }
+    },
+    "type": "object"
+  }
+}

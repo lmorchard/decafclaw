@@ -263,7 +263,23 @@ That guard has two non-obvious requirements, both of which make a naive version 
 - **`additionalProperties: false` on every symbol.** JSON Schema ignores unknown keywords; protobuf rejects them. Without closing the symbol definitions the guard accepts every invalid declaration.
 - **Discovery documents are not valid JSON Schema.** `type: "any"` is a Google pseudo-type, `$ref` holds a bare type name rather than a pointer, and enums are proto names (`OBJECT`) where the wire takes lowercase (`object`).
 
-**OpenAI-family adapters pass through.** `openai-compat` sends the tools list as-is; `openai-responses` deep-copies each function entry (adding only the `strict` flag). Neither strips or rewrites parameter schemas.
+**OpenAI-family adapters canonicalize, then pass through.** All three derive a wire copy through `schema_canonical.canonicalize_tools()`: `openai-compat` (streaming and non-streaming) and `openai-responses` (which additionally deep-copies each function entry and adds the `strict` flag). The canonicalizer performs only re-encodings that are true for every backend, so the copy it returns is semantically identical on all of them:
+
+- **Uniform tuple → `items`.** `prefixItems: [A, A, A]` with matching bounds becomes `items: A` plus those bounds. This is required because Gemini does not implement tuple validation, and a Gemini-fronting gateway (Otari fronting `vertex/google/*`) rejects the whole request with `Input should be a valid dictionary or object to extract fields from` (#2261). The rewrite is conditional and lossless — see below.
+- **Anything else is left alone.** A tuple that cannot be collapsed without changing meaning is reported as a diagnostic and sent unchanged, because silently narrowing a tool's contract is worse than a visible failure.
+
+**The lossless conditions, stated precisely.** A uniform tuple collapses only when every `prefixItems` entry is structurally identical *and* either (a) `items` is absent-but-derived from `items: false` with `maxItems` equal to the tuple length, or (b) `items` is already that same schema. Cases that must not collapse, and do not:
+
+| Shape | Why it cannot collapse |
+|---|---|
+| Non-uniform entries | `items` permits any value at every index; the tuple forces a different type per position |
+| No `items` key | Absent `items` allows trailing values; `items: A` rejects them |
+| `items` differs from the entries | The trailing constraint is not the per-position constraint |
+| `items: false` with `maxItems != len(prefixItems)` | Self-contradictory bounds; no single `items` + bound reproduces it |
+
+Only the first row is genuinely inexpressible without a backend-specific decision; it does not occur in the current tool surface. `tests/test_schema_canonical.py` proves the equivalence by enumerating candidate instances and asserting the original and canonical schemas classify each identically using the `jsonschema` reference implementation — the claim is checked, not asserted in prose.
+
+**No code path picks a schema shape from a model id.** An earlier proposal was to key normalization off the `vertex:` prefix. That infers a remote backend's capability from an arbitrary string, and a gateway's routing is not client-visible. The unconditional canonicalization above needs no such guess; `tests/test_schema_canonical.py` pins that the canonicalizer takes no model argument.
 
 **Validation boundary.** Description text is guidance, not enforcement: tool dispatch (`execute_tool`) does not validate arguments against the schema. Enforcement lives in each tool's own body, and the only dispatch-level failure mode is Python signature binding — a missing or misspelled parameter surfaces as an `Expected parameters: …` error. Pinned in `tests/test_dispatch_validation_boundary.py`.
 
