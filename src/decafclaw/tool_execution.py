@@ -20,9 +20,10 @@ import time
 from typing import TYPE_CHECKING
 
 from .archive import append_message
+from .circuit_breaker import get_breaker
 from .conversation_paths import conversation_dir
 from .json_repair import JSONRepairError, repair_json
-from .media import EndTurnConfirm, ToolResult, WidgetInputPause, derive_tool_status, media_render_kind
+from .media import EndTurnConfirm, ToolResult, ToolStatus, WidgetInputPause, derive_tool_status, media_render_kind
 from .telemetry import get_tracer
 from .tool_outputs import COMPLETE, capture, handle_note
 from .tools import TOOL_DEFINITIONS, execute_tool
@@ -373,14 +374,29 @@ async def _execute_single_tool_impl(call_ctx, tc, semaphore):
     async with semaphore:
         started = time.perf_counter()
         heartbeat_task: asyncio.Task | None = None
+        # Per-tool circuit breaker (#325). The budget is read fresh from config
+        # on every call; the failure counts live in the in-memory registry keyed
+        # by conversation (they survive across turns, not process restarts).
+        budget = call_ctx.config.agent.tool_error_budget
+        breaker = get_breaker(call_ctx.key())
+        attempted = False
         try:
             await call_ctx.publish(
                 "tool_start", tool=fn_name, args=fn_args, tool_call_id=tool_call_id, conv_id=call_ctx.conv_id
             )
             if arg_error is not None:
                 result = ToolResult(text=f"[error: malformed JSON arguments for tool {fn_name}: {arg_error}]")
+            elif breaker.is_open(fn_name, budget):
+                # Breaker open: fail fast without executing the tool function.
+                # The fast-fail is not an execution, so it leaves the count
+                # untouched (the breaker is already open).
+                result = ToolResult(
+                    text=f"[error: Tool {fn_name} is temporarily unavailable due to repeated failures.]"
+                )
+                log.info("Circuit breaker open for tool %s (conv %s); failing fast", fn_name, call_ctx.conv_id)
             else:
                 heartbeat_task = asyncio.create_task(_tool_heartbeat(call_ctx, fn_name, tool_call_id, time.monotonic()))
+                attempted = True
                 # Isolated boundary (#324): an anyio cancel-scope cancellation
                 # that escapes the tool dies here instead of propagating into the
                 # batch task and aborting sibling calls.
@@ -408,6 +424,14 @@ async def _execute_single_tool_impl(call_ctx, tc, semaphore):
                 except Exception as exc:
                     # Progress is best-effort; never fail the tool result for it.
                     log.debug("Tool progress heartbeat failed: %s", exc)
+            # Circuit breaker accounting (#325): only calls that actually ran
+            # the tool move the count. Cancellation is neither a success nor a
+            # failure, so it also leaves the count alone.
+            if attempted and budget > 0:
+                if result.status is ToolStatus.ERROR:
+                    breaker.record_failure(fn_name)
+                elif result.status is ToolStatus.SUCCESS:
+                    breaker.record_success(fn_name)
             widget_payload = resolve_widget(fn_name, result, tool_call_id)
             try:
                 input_bytes = len(json.dumps(fn_args, default=str).encode("utf-8"))

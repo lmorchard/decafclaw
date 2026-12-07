@@ -1,0 +1,88 @@
+"""Per-tool circuit breaker — a consecutive-failure error budget for tool calls.
+
+A tool that fails ``AgentConfig.tool_error_budget`` consecutive times within a
+conversation has its circuit "opened": further calls to that tool during the
+conversation fail fast with a ``ToolResult`` error instead of executing, so an
+agent retry loop against a broken tool stops wasting tokens, network capacity,
+and user time. A successful call resets that tool's consecutive failure count
+to zero.
+
+This is distinct from the two other breakers that sound similar:
+
+- ``conversation_manager``'s turn-rate breaker (``_circuit_breaker_*``,
+  configured via ``mattermost.circuit_breaker_*``) rate-limits *user turns*
+  per conversation.
+- ``loop_breaker.LoopBreaker`` detects identical-argument thrash within a
+  single turn.
+
+State is per-conversation and in-memory only (keyed by ``Context.key()``): it
+survives across turns of a conversation but is never persisted to disk and is
+lost on process restart.
+
+See https://github.com/lmorchard/decafclaw/issues/325.
+"""
+
+from __future__ import annotations
+
+import dataclasses
+
+
+@dataclasses.dataclass
+class ToolCircuitBreaker:
+    """Consecutive-failure counts per tool for one conversation.
+
+    The breaker is "open" for a tool once its consecutive failure count
+    reaches ``budget`` (see :meth:`is_open`). ``budget <= 0`` disables the
+    breaker: every check reports closed. An executed call that errors
+    increments the count; one that succeeds resets it to zero. A fast-fail
+    while open is not an execution, so it leaves the count untouched.
+    """
+
+    _counts: dict[str, int] = dataclasses.field(default_factory=dict)
+
+    def is_open(self, name: str, budget: int) -> bool:
+        """True when ``name`` has failed ``budget`` or more times consecutively.
+
+        ``budget <= 0`` disables the breaker (always closed).
+        """
+        if budget <= 0:
+            return False
+        return self._counts.get(name, 0) >= budget
+
+    def count(self, name: str) -> int:
+        """Current consecutive failure count for ``name`` (0 if never seen)."""
+        return self._counts.get(name, 0)
+
+    def record_failure(self, name: str) -> None:
+        """Increment ``name``'s consecutive failure count after an errored call."""
+        self._counts[name] = self._counts.get(name, 0) + 1
+
+    def record_success(self, name: str) -> None:
+        """Reset ``name``'s consecutive failure count to zero."""
+        self._counts[name] = 0
+
+    def reset(self, name: str) -> None:
+        """Forget ``name``'s count entirely."""
+        self._counts.pop(name, None)
+
+
+# In-memory registry of per-conversation breakers, keyed by conversation key
+# (``Context.key()``). Survives across turns of a conversation; lost on
+# process restart (never persisted to disk). The lifecycle mirrors
+# ``ConversationManager._conversations``, which also holds per-conversation
+# state in memory for the life of the process.
+_BREAKERS: dict[str, ToolCircuitBreaker] = {}
+
+
+def get_breaker(conv_key: str) -> ToolCircuitBreaker:
+    """Return the circuit breaker for ``conv_key``, creating it on first use."""
+    breaker = _BREAKERS.get(conv_key)
+    if breaker is None:
+        breaker = ToolCircuitBreaker()
+        _BREAKERS[conv_key] = breaker
+    return breaker
+
+
+def clear_breakers() -> None:
+    """Drop all breaker state. Used by tests to isolate cases."""
+    _BREAKERS.clear()
