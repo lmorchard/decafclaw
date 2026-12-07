@@ -212,6 +212,13 @@ class Context:
         self.skills = SkillState()
         self.composer = ComposerState()
 
+        # The turn's last LLM call performance (#2253): {ttft_ms,
+        # completion_tps, model} from the most recent llm_end. Recorded by
+        # _call_llm_with_events so the turn's final archived assistant row
+        # can persist it for the web client's reload path. Provider-safe
+        # replay drops it again (_strip_archive_metadata).
+        self.last_llm_call: dict[str, Any] | None = None
+
         # Scoped reminders (#1127). `reminder_state` holds the budget
         # bookkeeping; `reminder_hits` is the per-turn inbox the dispatch gate
         # writes and the agent loop drains into ephemeral messages. Both live

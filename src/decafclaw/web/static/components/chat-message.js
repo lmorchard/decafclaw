@@ -22,6 +22,8 @@ export class ChatMessage extends LitElement {
     toolCallId: { type: String, attribute: false },
     statusHistory: { type: Array, attribute: false },
     usage: { type: Object, attribute: false },
+    /** Last LLM call performance for the turn: {ttft_ms, completion_tps, model} (#2253). */
+    lastCall: { type: Object, attribute: false },
     timestamp: { type: String },
     attachments: { type: Array, attribute: false },
     record: { type: Object, attribute: false },
@@ -64,6 +66,8 @@ export class ChatMessage extends LitElement {
     this.statusHistory = null;
     /** @type {object|null} */
     this.usage = null;
+    /** @type {object|null} */
+    this.lastCall = null;
     this.timestamp = '';
     /** @type {Array|null} */
     this.attachments = null;
@@ -251,6 +255,7 @@ export class ChatMessage extends LitElement {
           .provenance=${this.provenance}
           .streaming=${this.streaming}
           .usage=${this.usage}
+          .lastCall=${this.lastCall}
           .timestamp=${this.timestamp}
         ></assistant-message>
         ${this.#branchButton()}

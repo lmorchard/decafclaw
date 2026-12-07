@@ -103,6 +103,83 @@ class TestFlushStreamBuffer:
         assert sent[0]["thinking"] == "only thinking"
 
 
+class TestLastCallPerformance:
+    """#2253 — the turn's last llm_end payload rides the final frame."""
+
+    @pytest.mark.asyncio
+    async def test_llm_end_payload_rides_the_message_complete_frame(self):
+        sent = []
+        ctx = _make_ctx(sent)
+
+        await ws_mod._dispatch_conv_event(
+            ctx,
+            {"type": "llm_end", "conv_id": "conv-1", "ttft_ms": 320.0, "completion_tps": 45.0, "model": "m"},
+        )
+        assert sent == [], "llm_end has no frame of its own"
+
+        await ws_mod._dispatch_conv_event(ctx, {"type": "message_complete", "conv_id": "conv-1", "text": "hi"})
+
+        assert sent[-1]["type"] == WSMessageType.MESSAGE_COMPLETE
+        assert sent[-1]["last_call"] == {"ttft_ms": 320.0, "completion_tps": 45.0, "model": "m"}
+
+    @pytest.mark.asyncio
+    async def test_the_last_llm_end_of_the_turn_wins(self):
+        sent = []
+        ctx = _make_ctx(sent)
+
+        await ws_mod._dispatch_conv_event(
+            ctx, {"type": "llm_end", "conv_id": "conv-1", "ttft_ms": 100.0, "completion_tps": 10.0, "model": "early"}
+        )
+        await ws_mod._dispatch_conv_event(
+            ctx, {"type": "llm_end", "conv_id": "conv-1", "ttft_ms": 320.0, "completion_tps": 45.0, "model": "late"}
+        )
+        await ws_mod._dispatch_conv_event(ctx, {"type": "message_complete", "conv_id": "conv-1", "text": "hi"})
+
+        assert sent[-1]["last_call"] == {"ttft_ms": 320.0, "completion_tps": 45.0, "model": "late"}
+
+    @pytest.mark.asyncio
+    async def test_turn_start_resets_the_tracker(self):
+        sent = []
+        ctx = _make_ctx(sent)
+
+        await ws_mod._dispatch_conv_event(
+            ctx, {"type": "llm_end", "conv_id": "conv-1", "ttft_ms": 100.0, "completion_tps": 10.0, "model": "m"}
+        )
+        await ws_mod._dispatch_conv_event(ctx, {"type": "turn_start", "conv_id": "conv-1"})
+        await ws_mod._dispatch_conv_event(ctx, {"type": "message_complete", "conv_id": "conv-1", "text": "hi"})
+
+        assert "last_call" not in sent[-1], "a new turn must not inherit the prior turn's numbers"
+
+    @pytest.mark.asyncio
+    async def test_event_supplied_last_call_is_not_overwritten(self):
+        sent = []
+        ctx = _make_ctx(sent)
+
+        await ws_mod._dispatch_conv_event(
+            ctx, {"type": "llm_end", "conv_id": "conv-1", "ttft_ms": 100.0, "completion_tps": 10.0, "model": "m"}
+        )
+        await ws_mod._dispatch_conv_event(
+            ctx,
+            {
+                "type": "message_complete",
+                "conv_id": "conv-1",
+                "text": "hi",
+                "last_call": {"ttft_ms": 1.0, "completion_tps": 2.0, "model": "explicit"},
+            },
+        )
+
+        assert sent[-1]["last_call"] == {"ttft_ms": 1.0, "completion_tps": 2.0, "model": "explicit"}
+
+    @pytest.mark.asyncio
+    async def test_message_complete_without_llm_end_has_no_last_call(self):
+        sent = []
+        ctx = _make_ctx(sent)
+
+        await ws_mod._dispatch_conv_event(ctx, {"type": "message_complete", "conv_id": "conv-1", "text": "hi"})
+
+        assert "last_call" not in sent[-1]
+
+
 class TestConvEventDispatch:
     @pytest.mark.asyncio
     async def test_unknown_event_type_is_ignored(self):
