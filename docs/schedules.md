@@ -38,7 +38,7 @@ Report key themes and anything that needs attention.
 | `shell_patterns` | list | no (derived) | — | **Derived only** — extracted from `shell(...)` entries in `allowed-tools` on parse. Not settable as a literal frontmatter key (writing `shell_patterns:` lands in `unknown_keys` and is ignored). Appears as an independently-editable chip list in the UI under the Permissions group, and is round-tripped back to `allowed-tools` as `shell(...)` entries on save. Pre-approves matching commands, but only at admin or bundled tier — see [Permissions are tier-dependent](#permissions-are-tier-dependent). |
 | `email-recipients` | list | no | — | Pre-approved email addresses for `send_email` that bypass confirmation for this task only, but only at admin or bundled tier — see [Permissions are tier-dependent](#permissions-are-tier-dependent). See [email.md](email.md#scheduled-task-integration). Exact addresses or `@domain.com` suffix patterns. |
 | `pre_script` | string | no | — | Python script run **before** the turn; its stdout is injected into the prompt. Relative to `data/{agent_id}/` (trusted schedules only, with the agent-writable `workspace/` subdirectory explicitly excluded). Not run at all outside admin or bundled tier — see [Permissions are tier-dependent](#permissions-are-tier-dependent). See [Pre-agent scripts](#pre-agent-scripts). |
-| `required-skills` | list | no | — | Skills to pre-activate before running the task. Workspace-tier skills are never activated this way, at any schedule tier — see [Permissions are tier-dependent](#permissions-are-tier-dependent). |
+| `required-skills` | list | no | — | Skills to pre-activate before running the task. Workspace-tier skills are never activated this way, at any schedule tier — except names the user promoted via `config.trusted_workspace_skills` (#2099) — see [Permissions are tier-dependent](#permissions-are-tier-dependent). |
 
 ### Unrecognized keys
 
@@ -266,7 +266,7 @@ required-skills:
   - health
 ```
 
-Activation skips the interactive confirmation `activate_skill` would ask for — but **only for admin, bundled and extra tier skills**. A workspace-tier skill (`workspace/skills/`, agent-writable) named in `required-skills` is *not* activated, and a warning is logged naming the skill and the task. Activating a skill imports and execs its `tools.py`, so `required-skills` grants code execution; `workspace/skills/` is also the highest-precedence scan entry, so an agent-authored skill shadows a bundled one of the same name and the gate has to hold even when the schedule itself is admin or bundled. Same rule `activate_skill` already applies to workspace skills on unattended turns (see #649, #731). The `SKILL.md` body of each listed **capability-tier** skill is rendered as a `<loaded_skills><skill name="…">…</skill></loaded_skills>` block prepended to the task prompt, so a thin trigger body (e.g. *"Time for the scheduled Mastodon ingestion. Follow the mastodon-ingest skill instructions to completion."*) has the skill's instructions inline rather than relying on the LLM to ask for them. A workspace-tier skill's body is skipped here too, with a warning logged — it is neither activated nor injected (#740), so a thin trigger naming one will find no instructions to follow. `$SKILL_DIR` is substituted to the skill's absolute location, matching `activate_skill`, and is likewise never resolved to a workspace-tier skill's directory (#739).
+Activation skips the interactive confirmation `activate_skill` would ask for — but **only for admin, bundled and extra tier skills**. A workspace-tier skill (`workspace/skills/`, agent-writable) named in `required-skills` is *not* activated, and a warning is logged naming the skill and the task. Activating a skill imports and execs its `tools.py`, so `required-skills` grants code execution; `workspace/skills/` is also the highest-precedence scan entry, so an agent-authored skill shadows a bundled one of the same name and the gate has to hold even when the schedule itself is admin or bundled. Same rule `activate_skill` already applies to workspace skills on unattended turns (see #649, #731). The one exception is the **promotion allowlist** (#2099): a workspace skill whose frontmatter `name` appears in `config.trusted_workspace_skills` is an explicit human decision that it may run unattended, so it is pre-activated and body-injected like a trusted-tier skill while its file stays in `workspace/skills/` (frictionless edit loop preserved; revoke by deleting the name). The skill-side gate is `skills.grants_schedule_capability` — trusted placement OR promotion; see [skills.md](skills.md#configtrusted_workspace_skills). The `SKILL.md` body of each listed **capability-tier** skill is rendered as a `<loaded_skills><skill name="…">…</skill></loaded_skills>` block prepended to the task prompt, so a thin trigger body (e.g. *"Time for the scheduled Mastodon ingestion. Follow the mastodon-ingest skill instructions to completion."*) has the skill's instructions inline rather than relying on the LLM to ask for them. A workspace-tier skill's body is skipped here too, with a warning logged — it is neither activated nor injected (#740), so a thin trigger naming one will find no instructions to follow. `$SKILL_DIR` is substituted to the skill's absolute location, matching `activate_skill`, and is likewise never resolved to a workspace-tier skill's directory (#739) — promotion does not change that.
 
 ### Allow-list escape hatch
 
@@ -306,18 +306,22 @@ and nothing is injected — the tier message only appears when the feature
 is on.)
 
 Two things are gated on the **skill's** tier rather than the schedule's, so
-they are not covered by the "admin and bundled" rule above. Both use
-`skills.grants_capability`, whose capability tiers are `admin` / `bundled` /
-`extra` — see [skills.md](skills.md#what-workspace-tier-cannot-do).
+they are not covered by the "admin and bundled" rule above. Both consult
+`skills.grants_schedule_capability`: trusted placement (`admin` / `bundled` /
+`extra`, i.e. `skills.grants_capability`) plus the name-based promotion
+allowlist `config.trusted_workspace_skills` (#2099) — see
+[skills.md](skills.md#configtrusted_workspace_skills).
 
 - **`required-skills` activation.** A workspace-tier skill is never
-  pre-activated by a schedule, not even an admin or bundled one — see
-  [Pre-activated skills](#pre-activated-skills).
+  pre-activated by a schedule, not even an admin or bundled one — unless
+  the user listed its frontmatter name in `config.trusted_workspace_skills`,
+  which is the deliberate human act that replaces the move-to-`admin/skills/`
+  workaround. See [Pre-activated skills](#pre-activated-skills).
 - **`required-skills` body injection.** A workspace-tier skill's `SKILL.md`
   body is not rendered into the turn's `<loaded_skills>` block either, and the
   skip is logged. `<loaded_skills>` is not the catalog: it is the full body
   presented as instructions in force, on a turn that installs real
-  pre-approvals (#740).
+  pre-approvals (#740). Promoted names are injected, like trusted tiers.
 
 ### `$SKILL_DIR` resolution refuses workspace tier
 
@@ -335,7 +339,9 @@ declaring `shell_patterns: ["$SKILL_DIR/fetch.sh*"]` would install
 `<workspace>/skills/<name>/fetch.sh*` as a **pre-approved** pattern on an
 unattended turn, with no confirmation and no allow-pattern check (#739). A
 workspace-tier candidate is skipped with a warning and resolution continues
-to the next name, exactly as an unresolvable one does.
+to the next name, exactly as an unresolvable one does. Promotion (#2099) does
+not change this: the workspace stays agent-writable no matter who trusts the
+skill, so pre-approval must never point into it.
 
 The check does not depend on the schedule's own tier. The resolved value
 feeds both the `shell(...)` pattern and the prompt body's `$SKILL_DIR`
