@@ -422,13 +422,25 @@ def test_ensure_remote_image_builds_in_a_fresh_temp_context(tmp_path):
     remote_cmd = build_commands[-1][-1]
     argv = shlex_split(remote_cmd)
 
-    # The engine build argv uses the shell-expanded context token, never /tmp.
-    assert "$(mktemp -d)" in remote_cmd, remote_cmd
+    # The build context is a shell-expanded token created on the remote host,
+    # never a shared directory like /tmp.
     assert "/tmp" not in argv, f"/tmp leaked into build argv: {argv}"
 
-    # A temp directory under the user's own cache is created and cleaned up.
-    assert "mktemp -d" in remote_cmd
-    assert "trap" in remote_cmd and "rm -rf" in remote_cmd
+    # A temp directory under the user's own cache is created, exported as
+    # BUILD_CTX, and cleaned up by a trap.
+    assert "BUILD_CTX=$(mktemp -d" in remote_cmd, remote_cmd
+    assert "trap" in remote_cmd and "rm -rf $BUILD_CTX" in remote_cmd, remote_cmd
+
+    # The engine build argv must end with exactly one build-context argument,
+    # and that argument must be the exported variable. Passing a second
+    # context made `podman build` fail with "accepts at most 1 arg(s),
+    # received 2", which silently left an edited Dockerfile unbuilt.
+    assert argv[-1] == "$BUILD_CTX", f"build context must be the last argument: {argv}"
+    engine_build = [i for i, tok in enumerate(argv) if tok == "build"]
+    assert engine_build, f"no engine `build` subcommand in {argv}"
+    after_build = argv[engine_build[-1] + 1:]
+    contexts = [tok for tok in after_build if tok == "$BUILD_CTX"]
+    assert len(contexts) == 1, f"expected exactly one build context, got {argv}"
 
 
 def test_ensure_remote_image_skips_the_build_when_present(tmp_path):
