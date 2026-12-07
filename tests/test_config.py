@@ -36,6 +36,7 @@ def _isolate_env(monkeypatch):
                 "TABSTACK_",
                 "CLAUDE_CODE_",
                 "SKILLS_",
+                "TRUSTED_WORKSPACE_SKILLS",
                 "MEMORY_SEARCH",
                 "SYSTEM_PROMPT",
                 "NOTIFICATIONS_",
@@ -1393,6 +1394,25 @@ class TestTopLevelScalarEnvAliases:
         monkeypatch.setenv("SKILLS_ALWAYS_LOADED", "alpha,beta")
         cfg = load_config()
         assert cfg.skills_always_loaded == ["alpha", "beta"]
+
+    def test_trusted_workspace_skills_resolves_json_and_env(self, tmp_path, monkeypatch):
+        agent_dir = tmp_path / "decafclaw"
+        agent_dir.mkdir()
+        (agent_dir / "config.json").write_text(json.dumps({"trusted_workspace_skills": ["from-json"]}))
+        monkeypatch.setenv("DATA_HOME", str(tmp_path))
+        cfg = load_config()
+        assert cfg.trusted_workspace_skills == ["from-json"]
+
+        monkeypatch.setenv("TRUSTED_WORKSPACE_SKILLS", "alpha,beta")
+        cfg = load_config()
+        assert cfg.trusted_workspace_skills == ["alpha", "beta"]
+
+    def test_trusted_workspace_skills_defaults_empty(self, tmp_path, monkeypatch):
+        agent_dir = tmp_path / "decafclaw"
+        agent_dir.mkdir()
+        monkeypatch.setenv("DATA_HOME", str(tmp_path))
+        cfg = load_config()
+        assert cfg.trusted_workspace_skills == []
 
     def test_max_tool_output_bytes_env_alias(self, tmp_path, monkeypatch):
         agent_dir = tmp_path / "decafclaw"
