@@ -324,12 +324,15 @@ Direction is per conversation; the operator's preferences are per **scope**. Two
 - **Condense.** `shell_guidance(action="condense_scope_rules")` asks the active conversation model to merge the global rulebook into fewer scope-keyed rules and returns a draft for the same `admin_write`. Past 30 rules, `shell_guidance(action="list")` recommends it. The model call is not on the approval path; nothing condenses a rule mid-approval.
 - **Review.** `shell_guidance(action="list")` shows the rulebook, promotion candidates, and the condense recommendation — "the shapes the system learned", not 500 conversation paragraphs.
 
-**Telemetry.** Every decision publishes `approval_decision` (`command`, `cwd`, `decision`, `tier`, `reason`, `activity`, `activity_established`, `conv_id`); every human prompt publishes `approval_human` (`command`, `approved`, `latency_ms`, `tier`, …). The audit-log subscriber writes both to `audit.jsonl` when `audit_log.enabled`. Summarize them with:
+**Telemetry.** Every decision publishes `approval_decision` (`call_id`, `tool`, `command`, `cwd`, `decision`, `tier`, `reason`, `rule`, `activity`, `activity_established`, `conv_id`); every human prompt publishes `approval_human` (`call_id`, `tool`, `command`, `approved`, `latency_ms`, `tier`, …). Publication is centralized in `tools/confirmation.py`: `request_confirmation()` emits the human verdict itself, so **every** gated tool — shell, `send_email`, `admin_*`, skill activation, HTTP requests, vault grants — records a verdict, not just shell. The `call_id` is the per-invocation tool-call id, the deterministic join key between a machine verdict and the human's answer on the same call. The audit-log subscriber writes both to `audit.jsonl` when `audit_log.enabled`. Summarize them with:
 
 ```sh
 decafclaw approvals report              # last 7 days, text
 decafclaw approvals report --days 30 --json
+decafclaw approvals calibration         # machine verdict vs. human answer, joined by call_id
 ```
+
+**Calibration (#2209).** `decafclaw approvals calibration` joins `approval_decision` and `approval_human` records by `call_id` and reports, per `(tool, tier, rule)`: proposal volume, the machine stance breakdown (allow / deny / prompt), the human verdict breakdown, the disagreement rate — the false-positive signal, e.g. "the judge declined and the human approved anyway" — and the median human latency. Human prompts that never joined a machine verdict are counted separately (`unjoined_human_prompts`) so coverage stays visible. This is the dataset for tuning by hand: find tools that are always approved (auto-approve candidates) and heuristic rules that are false-positive machines.
 
 **Shadow mode (#1661).** `shell.direction_shadow_mode` (default `false`) derives activity for every command and publishes a `direction_shadow` audit event with `would_decide` (`prompt` for a new activity, `defer` on an unattended turn, `pass` for an established activity) and the activity fields. The real pipeline runs unchanged, so a week of shadow data can be compared against actual prompts and verdicts before the tier is trusted.
 

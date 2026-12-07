@@ -8,12 +8,47 @@ legacy event-bus pattern.
 
 import asyncio
 import logging
+import time
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
     from decafclaw.context import Context
 
 log = logging.getLogger(__name__)
+
+# Telemetry keys that ride along on ``extra_event_fields`` and land on the
+# ``approval_human`` audit record (#2209). Callers that know the approval
+# tier/activity pass them here so every gated tool's human verdict carries
+# the same joinable shape shell always had.
+_TELEMETRY_KEYS = ("tier", "reason", "purpose", "activity", "activity_established")
+
+
+def _approval_call_id(ctx: "Context") -> str:
+    """The per-invocation tool-call id: the join key for calibration (#2209)."""
+    tools = getattr(ctx, "tools", None)
+    call_id = getattr(tools, "current_call_id", "") or ""
+    return call_id if isinstance(call_id, str) else ""
+
+
+async def publish_approval_event(ctx: "Context", event_type: str, **fields) -> None:
+    """Publish an approval telemetry event; measurement never changes a decision.
+
+    The shared publisher for every gated tool (#2209): shell tier logic records
+    machine verdicts through it, and :func:`request_confirmation` records the
+    human verdict itself, so email/admin/skill/vault gates emit the same
+    joinable records shell always had. The EventBus never propagates subscriber
+    exceptions, but a test double or a context without a real bus can still
+    raise here, so this is fail-open.
+    """
+    conv_id = getattr(ctx, "conv_id", "")
+    if not isinstance(conv_id, str):
+        conv_id = ""
+    kwargs = {"conv_id": conv_id, "call_id": _approval_call_id(ctx), **fields}
+    try:
+        await ctx.publish(event_type, **kwargs)
+    except Exception as exc:
+        log.debug("approval telemetry publish failed (%s): %s", event_type, exc)
+
 
 # Maps tool_name to ConfirmationAction for the manager bridge.
 # Imported lazily to avoid circular imports at module level.
@@ -131,6 +166,32 @@ async def _request_via_event_bus(ctx: "Context", tool_name, command, message, ti
     return result
 
 
+async def _publish_human_verdict(
+    ctx: "Context",
+    tool_name: str,
+    command: str,
+    result: dict,
+    latency_ms: int,
+    extra_event_fields: dict,
+) -> None:
+    """Record the human's verdict on the shared approval path (#2209).
+
+    Every gated tool routes its human prompt through :func:`request_confirmation`,
+    so the verdict lands in the audit log exactly once per prompt, carrying the
+    ``call_id`` join key and the tool that asked.
+    """
+    fields: dict = {
+        "tool": tool_name,
+        "command": command,
+        "approved": bool(result.get("approved")),
+        "latency_ms": latency_ms,
+    }
+    for key in _TELEMETRY_KEYS:
+        if key in extra_event_fields:
+            fields[key] = extra_event_fields[key]
+    await publish_approval_event(ctx, "approval_human", **fields)
+
+
 async def request_confirmation(
     ctx: "Context",
     tool_name: str,
@@ -177,20 +238,29 @@ async def request_confirmation(
     event = getattr(ctx, "confirmation_active", None)
     if event is not None:
         event.set()
+    started = time.monotonic()
     try:
         # Route through manager
         if ctx.request_confirmation is not None:
-            return await _request_via_manager(ctx, tool_name, command, message, timeout, **extra_event_fields)
-
-        # Fallback for contexts not managed by ConversationManager
-        # (heartbeat, scheduled tasks). These should auto-approve via
-        # preapproved checks above, so hitting this path is unexpected.
-        log.warning(
-            "No ConversationManager for confirmation request (tool=%s, user=%s) — using legacy event bus",
-            tool_name,
-            getattr(ctx, "user_id", "?"),
-        )
-        return await _request_via_event_bus(ctx, tool_name, command, message, timeout, **extra_event_fields)
+            result = await _request_via_manager(ctx, tool_name, command, message, timeout, **extra_event_fields)
+        else:
+            # Fallback for contexts not managed by ConversationManager
+            # (heartbeat, scheduled tasks). These should auto-approve via
+            # preapproved checks above, so hitting this path is unexpected.
+            log.warning(
+                "No ConversationManager for confirmation request (tool=%s, user=%s) — using legacy event bus",
+                tool_name,
+                getattr(ctx, "user_id", "?"),
+            )
+            result = await _request_via_event_bus(ctx, tool_name, command, message, timeout, **extra_event_fields)
     finally:
         if event is not None:
             event.clear()
+
+    # The human actually answered (or the prompt timed out): record the verdict
+    # for calibration (#2209). Pre-approval and unattended returns above never
+    # reach here, so only real prompts are counted.
+    await _publish_human_verdict(
+        ctx, tool_name, command, result, int((time.monotonic() - started) * 1000), extra_event_fields
+    )
+    return result

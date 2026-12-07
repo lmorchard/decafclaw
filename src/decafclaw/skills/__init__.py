@@ -81,6 +81,15 @@ class SkillInfo:
     # constructor that forgets to set the tier loses capability rather than
     # silently gaining it.
     trust_tier: str = "workspace"
+    # Name-based promotion allowlist (#2099): True when this skill was
+    # discovered at the workspace tier but its frontmatter `name` appears in
+    # `config.trusted_workspace_skills`, an explicit user decision that THIS
+    # skill may run on scheduled (unattended) turns. Consulted only by
+    # `grants_schedule_capability`; placement-based trust (`grants_capability`)
+    # is unchanged, so interactive activation, pre-activation imports, and
+    # always-loaded/auto-approve stripping all keep their workspace-tier
+    # semantics. Set by `discover_skills`, never by a consumer.
+    promoted: bool = False
 
     def __post_init__(self):
         if self.has_native_tools and self.tools_location is None:
@@ -465,6 +474,28 @@ def grants_capability(info: SkillInfo) -> bool:
     return info.trust_tier in SKILL_CAPABILITY_TIERS
 
 
+def grants_schedule_capability(info: SkillInfo) -> bool:
+    """True when `info` may run on a scheduled (unattended) turn.
+
+    Trusted placement (`grants_capability`) OR an explicit name-based
+    promotion: `config.trusted_workspace_skills` lists frontmatter names
+    the user trusts to run unattended even though they live in the
+    agent-writable `workspace/skills/` (#2099). Promotion is deliberately
+    narrow — it covers exactly the two schedule gates (pre-activating a
+    schedule's `required-skills` and injecting bodies into
+    `<loaded_skills>`) and changes nothing else: interactive activation
+    still confirms, `tools.py` is still not imported before activation,
+    and `always-loaded`/`auto-approve` stay stripped at workspace tier.
+
+    A typo in the allowlist cannot grant trust to an unexpected skill:
+    promotion applies only to skills discovered at the workspace scan
+    entry, keyed on their frontmatter `name` (which validation requires),
+    so an entry that matches nothing simply promotes nothing — and
+    `discover_skills` logs a warning for entries that match nothing.
+    """
+    return grants_capability(info) or info.promoted
+
+
 def tools_grant_capability(info: SkillInfo) -> bool:
     """True when info's native tools originate from a trusted tier.
 
@@ -617,6 +648,7 @@ def discover_skills(config, rejections: list | None = None) -> list[SkillInfo]:
 
     seen_skills: dict[str, SkillInfo] = {}
     skills: list[SkillInfo] = []
+    promoted_names: set[str] = set()
 
     for entry_idx, (tier, base_path) in enumerate(scan_entries):
         for skill_dir in _iter_skill_dirs(base_path):
@@ -669,6 +701,24 @@ def discover_skills(config, rejections: list | None = None) -> list[SkillInfo]:
                     )
                 else:
                     info.always_loaded = True
+
+            # Promotion allowlist (#2099): a workspace skill whose
+            # frontmatter name is listed in config.trusted_workspace_skills
+            # may run on scheduled (unattended) turns. Applied AFTER the
+            # strips above, so auto-approve/always-loaded stay stripped for
+            # workspace placement — promotion must not sneak those in.
+            # Keyed on the frontmatter name (validation requires it) and
+            # only at the workspace scan entry, so moving a directory
+            # cannot silently re-trust a different skill, and a typo'd
+            # entry promotes nothing (warned about after the scan).
+            if tier == "workspace" and info.name in (config.trusted_workspace_skills or []):
+                info.promoted = True
+                log.info(
+                    "Promoting workspace skill '%s' at %s — trusted to run on "
+                    "scheduled turns per config.trusted_workspace_skills",
+                    info.name,
+                    skill_dir,
+                )
 
             # Name collision: first-found wins (higher precedence)
             if info.name in seen_skills:
@@ -729,6 +779,24 @@ def discover_skills(config, rejections: list | None = None) -> list[SkillInfo]:
 
             seen_skills[info.name] = info
             skills.append(info)
+            if info.promoted:
+                promoted_names.add(info.name)
+
+    # A listed name that promoted nothing is almost always a typo — and a
+    # silent one otherwise: the schedule just keeps denying the skill with
+    # no hint that the allowlist was the intended escape hatch. Warn once
+    # per discovery pass. Entries that match a trusted-tier skill (which
+    # needs no promotion) are not warned about.
+    discovered_names = {s.name for s in skills}
+    for entry in config.trusted_workspace_skills or []:
+        if entry in promoted_names or entry in discovered_names:
+            continue
+        log.warning(
+            "config.trusted_workspace_skills entry '%s' matched no discovered "
+            "workspace skill — check for a typo (promotion applies only to "
+            "workspace skills whose frontmatter name matches exactly)",
+            entry,
+        )
 
     log.info(f"Discovered {len(skills)} skills: {[s.name for s in skills]}")
     return skills

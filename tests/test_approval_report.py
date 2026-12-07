@@ -8,6 +8,8 @@ import pytest
 
 from decafclaw.approval_report import (
     audit_file_paths,
+    calibrate,
+    format_calibration,
     format_text,
     load_records,
     summarize,
@@ -51,13 +53,15 @@ def _decision(tier: str, decision: str = "allow", *, days_ago: float = 0, **extr
     return record
 
 
-def _human(approved: bool, *, days_ago: float = 0) -> dict:
-    return {
+def _human(approved: bool, *, days_ago: float = 0, **extra) -> dict:
+    record = {
         "event": "approval_human",
         "timestamp": (datetime.now(timezone.utc) - timedelta(days=days_ago)).isoformat(),
         "approved": approved,
         "latency_ms": 1200,
     }
+    record.update(extra)
+    return record
 
 
 async def test_audit_log_records_approval_events(tmp_path):
@@ -169,3 +173,171 @@ async def test_format_text_reports_rates():
     assert "human prompts:  2" in text
     assert "50.0%" in text
     assert "aux_allow" in text
+
+
+# -- Calibration: joining machine verdicts to human verdicts (#2209) ---------
+
+
+def _joined_pair(
+    call_id: str,
+    *,
+    tool: str = "shell",
+    tier: str = "aux_decline_prompt",
+    rule: str = "",
+    decision: str = "decline",
+    approved: bool = True,
+    latency_ms: int = 1000,
+    days_ago: float = 0,
+) -> list[dict]:
+    """One tool call that carries both a machine decision and a human answer."""
+    stamp = (datetime.now(timezone.utc) - timedelta(days=days_ago)).isoformat()
+    return [
+        {
+            "event": "approval_decision",
+            "timestamp": stamp,
+            "call_id": call_id,
+            "tool": tool,
+            "tier": tier,
+            "decision": decision,
+            "rule": rule,
+        },
+        {
+            "event": "approval_human",
+            "timestamp": stamp,
+            "call_id": call_id,
+            "tool": tool,
+            "tier": tier,
+            "approved": approved,
+            "latency_ms": latency_ms,
+        },
+    ]
+
+
+async def test_audit_log_records_call_id_and_tool_for_join(tmp_path):
+    bus = EventBus()
+    bus.subscribe(make_audit_log_subscriber(_config(tmp_path)))
+
+    await bus.publish(
+        {
+            "type": "approval_decision",
+            "conv_id": "conv-1",
+            "call_id": "call-1",
+            "tool": "send_email",
+            "command": "email to a@b.c",
+            "decision": "prompt",
+            "tier": "human_prompt",
+            "reason": "not on the allowlist",
+        }
+    )
+    await bus.publish(
+        {
+            "type": "approval_human",
+            "conv_id": "conv-1",
+            # Context.publish stamps tool_call_id automatically; the audit
+            # record must accept it as the join key when call_id is absent.
+            "tool_call_id": "call-1",
+            "tool": "send_email",
+            "command": "email to a@b.c",
+            "approved": True,
+            "latency_ms": 900,
+        }
+    )
+
+    records = [json.loads(line) for line in (tmp_path / "audit.jsonl").read_text().splitlines()]
+    decision, human = records
+    assert decision["call_id"] == "call-1"
+    assert decision["tool"] == "send_email"
+    assert human["call_id"] == "call-1"
+    assert human["tool"] == "send_email"
+
+
+async def test_calibration_joins_machine_and_human_by_call_id():
+    records = _joined_pair("call-1", decision="decline", approved=True, latency_ms=1000, rule="irreversible")
+    summary = calibrate(records, days=7)
+
+    assert summary["human_prompts"] == 1
+    assert summary["joined_pairs"] == 1
+    assert summary["unjoined_human_prompts"] == 0
+    assert summary["disagreements"] == 1
+
+    group = summary["groups"][0]
+    assert group["tool"] == "shell"
+    assert group["tier"] == "aux_decline_prompt"
+    assert group["rule"] == "irreversible"
+    assert group["proposals"] == 1
+    assert group["machine_deny"] == 1
+    assert group["human_approved"] == 1
+    assert group["disagreement_rate"] == pytest.approx(1.0)
+    assert group["median_latency_ms"] == 1000
+
+
+async def test_calibration_counts_agreement_without_disagreement():
+    records = [
+        *_joined_pair("call-1", decision="decline", approved=False),
+        *_joined_pair("call-2", decision="prompt", approved=True),
+    ]
+    summary = calibrate(records, days=7)
+
+    assert summary["joined_pairs"] == 2
+    assert summary["disagreements"] == 0
+    groups = {(g["tool"], g["tier"]): g for g in summary["groups"]}
+    assert groups[("shell", "aux_decline_prompt")]["machine_deny"] == 1
+    assert groups[("shell", "aux_decline_prompt")]["disagreement_rate"] == 0.0
+
+
+async def test_calibration_flags_human_overruling_a_machine_allow():
+    records = _joined_pair("call-1", decision="allow", approved=False, latency_ms=500)
+    summary = calibrate(records, days=7)
+    assert summary["disagreements"] == 1
+    assert summary["groups"][0]["human_denied"] == 1
+
+
+async def test_calibration_groups_per_tool_tier_rule_with_median_latency():
+    records = [
+        *_joined_pair("call-1", rule="irreversible", latency_ms=100),
+        *_joined_pair("call-2", rule="irreversible", latency_ms=300),
+        *_joined_pair("call-3", rule="irreversible", latency_ms=500),
+        *_joined_pair("call-4", tool="send_email", tier="", rule="", decision="prompt", approved=True, latency_ms=700),
+    ]
+    summary = calibrate(records, days=7)
+
+    assert summary["human_prompts"] == 4
+    assert summary["joined_pairs"] == 4
+    assert summary["groups"][0]["tool"] == "shell"  # most proposals first
+    shell_group = next(g for g in summary["groups"] if g["tool"] == "shell")
+    assert shell_group["proposals"] == 3
+    assert shell_group["median_latency_ms"] == 300
+    email_group = next(g for g in summary["groups"] if g["tool"] == "send_email")
+    assert email_group["machine_prompt"] == 1
+    assert email_group["disagreement_rate"] == 0.0
+
+
+async def test_calibration_counts_unjoined_human_prompts():
+    records = [
+        # A decision and a human answer that share no call_id cannot join.
+        _decision("aux_decline", decision="decline"),
+        _human(True),
+        # A human answer keyed to a call the machine never decided on.
+        _human(True, call_id="call-orphan"),
+    ]
+    summary = calibrate(records, days=7)
+    assert summary["joined_pairs"] == 0
+    assert summary["unjoined_human_prompts"] == 2
+    assert summary["groups"] == []
+
+
+async def test_calibration_windows_out_old_records():
+    records = _joined_pair("call-1", days_ago=10)
+    summary = calibrate(records, days=7)
+    assert summary["joined_pairs"] == 0
+    assert summary["human_prompts"] == 0
+
+
+async def test_format_calibration_reports_join_coverage_and_groups():
+    records = _joined_pair("call-1", rule="risk: irreversible", latency_ms=1234)
+    text = format_calibration(calibrate(records, days=7), [Path("/tmp/audit.jsonl")])
+    assert "joined pairs:   1" in text
+    assert "unjoined:       0" in text
+    assert "irreversible" in text
+    assert "1234ms" in text
+    assert "100.0%" in text
