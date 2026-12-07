@@ -635,3 +635,333 @@ def test_backup_watchdog_refuses_instead_of_stopping_the_service(tmp_path):
 
     commands = _commands(world)
     assert not any("systemctl --user stop" in command for command in commands)
+
+
+# -- Deployment hooks (#1984) ------------------------------------------------
+
+
+def write_manifest(tmp_path, data):
+    path = tmp_path / "hooks.json"
+    path.write_text(json.dumps(data), encoding="utf-8")
+    return path
+
+
+# -- load_hooks validation ---------------------------------------------------
+
+
+def test_load_hooks_rejects_a_missing_file(tmp_path):
+    with pytest.raises(dr.HookManifestError, match="not found"):
+        dr.load_hooks(tmp_path / "nope.json")
+
+
+def test_load_hooks_rejects_a_non_object(tmp_path):
+    path = tmp_path / "hooks.json"
+    path.write_text("[]", encoding="utf-8")
+    with pytest.raises(dr.HookManifestError, match="not a JSON object"):
+        dr.load_hooks(path)
+
+
+def test_load_hooks_rejects_unknown_top_level_key(tmp_path):
+    path = write_manifest(tmp_path, {"hooks": [{"when": "pre-start", "command": "x"}]})
+    with pytest.raises(dr.HookManifestError, match="unknown top-level key"):
+        dr.load_hooks(path)
+
+
+def test_load_hooks_requires_a_command(tmp_path):
+    path = write_manifest(tmp_path, {"pre_start": [{"when": "pre-start"}]})
+    with pytest.raises(dr.HookManifestError, match="declares no command"):
+        dr.load_hooks(path)
+
+
+def test_load_hooks_requires_a_declared_when(tmp_path):
+    path = write_manifest(tmp_path, {"pre_start": [{"command": "x"}]})
+    with pytest.raises(dr.HookManifestError, match="declares no 'when' slot"):
+        dr.load_hooks(path)
+
+
+def test_load_hooks_rejects_a_wrong_slot_declaration(tmp_path):
+    """A post-start hook listed under pre_start is rejected, not relocated."""
+    path = write_manifest(
+        tmp_path,
+        {"pre_start": [{"when": "post-start", "command": "reindex"}]},
+    )
+    with pytest.raises(dr.HookManifestError, match="must sit in the slot matching its declared kind"):
+        dr.load_hooks(path)
+
+
+def test_load_hooks_preserves_order_and_defaults_name(tmp_path):
+    path = write_manifest(
+        tmp_path,
+        {
+            "pre_start": [
+                {"when": "pre-start", "command": "first"},
+                {"name": "second", "when": "pre-start", "command": "second"},
+            ],
+            "post_start": [{"name": "warm", "when": "post-start", "command": "warm-cache"}],
+        },
+    )
+    pre_start, post_start = dr.load_hooks(path)
+    # name defaults to the command when not declared.
+    assert [hook.name for hook in pre_start] == ["first", "second"]
+    assert [hook.command for hook in pre_start] == ["first", "second"]
+    assert [hook.name for hook in post_start] == ["warm"]
+
+
+# -- Pre-start hooks ---------------------------------------------------------
+
+
+def test_pre_start_hook_success_updates_last_good(tmp_path):
+    world = FakeWorld(
+        health_script=[
+            _health(commit=HEAD),
+            _health(commit=CANDIDATE),
+        ]
+    )
+    manifest = write_manifest(
+        tmp_path,
+        {"pre_start": [{"name": "migrate", "when": "pre-start", "command": "uv run scripts/migrate_vault_root.py"}]},
+    )
+    runner = make_runner(tmp_path, world, hooks_manifest=manifest)
+
+    assert runner.run() == dr.EXIT_OK
+
+    state = dr.DeployState.load(tmp_path / "state.json")
+    assert state.last_good == CANDIDATE
+    commands = _commands(world)
+    # The hook ran between `uv sync` and the service start.
+    assert "uv run scripts/migrate_vault_root.py" in commands
+    assert commands.index("uv run scripts/migrate_vault_root.py") < commands.index(
+        "systemctl --user start --no-block decafclaw"
+    )
+
+
+def test_pre_start_hook_failure_rolls_back_and_does_not_start(tmp_path):
+    world = FakeWorld(
+        health_script=[
+            _health(commit=HEAD),  # pre-deploy
+            _health(commit=HEAD),  # rollback verify
+        ],
+        fail_prefixes=[["migrate.sh"]],
+    )
+    manifest = write_manifest(
+        tmp_path,
+        {"pre_start": [{"name": "migrate", "when": "pre-start", "command": "migrate.sh"}]},
+    )
+    runner = make_runner(tmp_path, world, hooks_manifest=manifest)
+
+    assert runner.run() == dr.EXIT_ROLLED_BACK
+
+    commands = _commands(world)
+    assert "migrate.sh" in commands
+    # The candidate was never started; only the rollback restarts the service.
+    assert commands.count("systemctl --user start --no-block decafclaw") == 1
+    assert f"git reset --hard {HEAD}" in commands
+    state = dr.DeployState.load(tmp_path / "state.json")
+    assert state.last_good != CANDIDATE
+    assert world.notifications[-1]["priority"] == "high"
+
+
+def test_pre_start_hooks_run_in_declared_order(tmp_path):
+    world = FakeWorld(
+        health_script=[
+            _health(commit=HEAD),
+            _health(commit=CANDIDATE),
+        ]
+    )
+    manifest = write_manifest(
+        tmp_path,
+        {
+            "pre_start": [
+                {"name": "one", "when": "pre-start", "command": "hook-one"},
+                {"name": "two", "when": "pre-start", "command": "hook-two"},
+            ]
+        },
+    )
+    runner = make_runner(tmp_path, world, hooks_manifest=manifest)
+
+    assert runner.run() == dr.EXIT_OK
+
+    commands = _commands(world)
+    assert commands.index("hook-one") < commands.index("hook-two")
+
+
+def test_first_failing_hook_stops_the_rest(tmp_path):
+    world = FakeWorld(
+        health_script=[
+            _health(commit=HEAD),
+            _health(commit=HEAD),  # rollback verify
+        ],
+        fail_prefixes=[["hook-one"]],
+    )
+    manifest = write_manifest(
+        tmp_path,
+        {
+            "pre_start": [
+                {"name": "one", "when": "pre-start", "command": "hook-one"},
+                {"name": "two", "when": "pre-start", "command": "hook-two"},
+            ]
+        },
+    )
+    runner = make_runner(tmp_path, world, hooks_manifest=manifest)
+
+    assert runner.run() == dr.EXIT_ROLLED_BACK
+
+    commands = _commands(world)
+    assert "hook-one" in commands
+    assert "hook-two" not in commands
+
+
+# -- Post-start hooks --------------------------------------------------------
+
+
+def test_post_start_hook_failure_does_not_roll_back(tmp_path):
+    """The service is already healthy, so a post-start failure must not rollback."""
+    world = FakeWorld(
+        health_script=[
+            _health(commit=HEAD),
+            _health(commit=CANDIDATE),
+        ],
+        fail_prefixes=[["reindex.sh"]],
+    )
+    manifest = write_manifest(
+        tmp_path,
+        {"post_start": [{"name": "reindex", "when": "post-start", "command": "reindex.sh"}]},
+    )
+    runner = make_runner(tmp_path, world, hooks_manifest=manifest)
+
+    assert runner.run() == dr.EXIT_OK
+
+    commands = _commands(world)
+    # The service was started and left running; no rollback happened.
+    assert "systemctl --user start --no-block decafclaw" in commands
+    assert "reindex.sh" in commands
+    assert not any("git reset --hard" in command for command in commands)
+    state = dr.DeployState.load(tmp_path / "state.json")
+    # last_good is not updated for this attempt.
+    assert state.last_good == ""
+    assert state.last_attempt is not None
+    # The failure is reported.
+    assert world.notifications[-1]["priority"] == "high"
+    assert "post-start hook" in world.notifications[-1]["title"]
+
+
+def test_post_start_hook_success_updates_last_good(tmp_path):
+    world = FakeWorld(
+        health_script=[
+            _health(commit=HEAD),
+            _health(commit=CANDIDATE),
+        ]
+    )
+    manifest = write_manifest(
+        tmp_path,
+        {"post_start": [{"name": "reindex", "when": "post-start", "command": "reindex.sh"}]},
+    )
+    runner = make_runner(tmp_path, world, hooks_manifest=manifest)
+
+    assert runner.run() == dr.EXIT_OK
+
+    state = dr.DeployState.load(tmp_path / "state.json")
+    assert state.last_good == CANDIDATE
+    commands = _commands(world)
+    # The post-start hook ran after the service was started and verified.
+    assert commands.index("reindex.sh") > commands.index("systemctl --user start --no-block decafclaw")
+
+
+# -- Manifest rejection before any deploy step -------------------------------
+
+
+def test_wrong_slot_hook_is_rejected_before_any_deploy_step(tmp_path):
+    world = FakeWorld(health_script=[_health(commit=HEAD)])
+    manifest = write_manifest(
+        tmp_path,
+        {"pre_start": [{"name": "smoke", "when": "post-start", "command": "smoke.sh"}]},
+    )
+    runner = make_runner(tmp_path, world, hooks_manifest=manifest)
+
+    assert runner.run() == dr.EXIT_USAGE
+
+    # Nothing ran: no fetch, no stop, no start, no hook.
+    assert world.calls == []
+    assert not any("systemctl --user stop" in command for command in _commands(world))
+
+
+# -- No hooks declared: behaviour unchanged ----------------------------------
+
+
+def test_empty_hook_manifest_changes_nothing(tmp_path):
+    world = FakeWorld(
+        health_script=[
+            _health(commit=HEAD),
+            _health(commit=CANDIDATE),
+        ]
+    )
+    manifest = write_manifest(tmp_path, {"pre_start": [], "post_start": []})
+    runner = make_runner(tmp_path, world, hooks_manifest=manifest)
+
+    assert runner.run() == dr.EXIT_OK
+
+    state = dr.DeployState.load(tmp_path / "state.json")
+    assert state.last_good == CANDIDATE
+    commands = _commands(world)
+    assert "systemctl --user stop decafclaw" in commands
+    assert f"git merge --ff-only {CANDIDATE}" in commands
+    assert "uv sync" in commands
+    assert "systemctl --user start --no-block decafclaw" in commands
+    assert world.notifications[-1]["title"] == "Deploy succeeded"
+
+
+# -- Watchdog applies to hooks ------------------------------------------------
+
+
+def test_hook_outliving_watchdog_is_abandoned_with_124(monkeypatch, tmp_path):
+    """A hook wedged past the watchdog is abandoned, not waited on.
+
+    The hook must run through the same watchdog path as every other child
+    command, so a process stuck in a hard NFS mount is abandoned with 124
+    instead of holding the deploy lock forever.
+    """
+    monkeypatch.setenv("DECAFCLAW_DEPLOY_COMMAND_TIMEOUT", "1")
+
+    script = tmp_path / "wedged.py"
+    script.write_text(
+        "import signal, time\n"
+        "signal.signal(signal.SIGTERM, lambda *a: None)\n"
+        "print('started', flush=True)\n"
+        "time.sleep(120)\n"
+    )
+
+    class WatchdogHookWorld(FakeWorld):
+        def run(self, cmd, cwd=None):
+            # The hook command runs through the real watchdog path.
+            if any("wedged.py" in str(part) for part in cmd):
+                return dr._run_command(cmd)
+            return super().run(cmd, cwd)
+
+    world = WatchdogHookWorld(
+        health_script=[
+            _health(commit=HEAD),  # pre-deploy
+            _health(commit=HEAD),  # rollback verify
+        ]
+    )
+    manifest = write_manifest(
+        tmp_path,
+        {"pre_start": [{"name": "wedged", "when": "pre-start", "command": f"{sys.executable} {script} wedge-marker"}]},
+    )
+    runner = make_runner(tmp_path, world, hooks_manifest=manifest)
+
+    started = time.monotonic()
+    result = runner.run()
+    elapsed = time.monotonic() - started
+
+    # The wedged hook was abandoned (124) and treated as a failure, so the
+    # deploy rolled back instead of blocking on the child.
+    assert result == dr.EXIT_ROLLED_BACK
+    assert elapsed < 30, f"the wedged hook blocked the deploy (took {elapsed:.1f}s)"
+    assert "(exit 124)" in world.notifications[-1]["body"]
+    assert "watchdog" in world.notifications[-1]["body"]
+
+
+def test_cli_exposes_hooks_manifest():
+    args = dr._parse_args(["--hooks-manifest", "/etc/decafclaw/hooks.json"])
+    assert args.hooks_manifest == "/etc/decafclaw/hooks.json"
+    assert dr._parse_args([]).hooks_manifest is None
