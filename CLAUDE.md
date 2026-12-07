@@ -108,6 +108,7 @@ Read [skills](docs/skills.md) and [schedules](docs/schedules.md).
 - Skill permissions live outside the writable workspace at `data/{agent_id}/skill_permissions.json`.
 - **Every capability-granting read of `discovered_skills` must call `skills.grants_capability(info)`.** Workspace skills are agent-writable and highest-precedence. Record each reader's tier decision in `tests/test_discovered_skills_consumers.py`.
 - Do not write your own `!= "workspace"` check or reuse `schedules._PREAPPROVAL_TIERS`: schedule preapproval excludes `extra`, while general capability grants include trusted contrib skills. They are different trust partitions.
+- Scheduled-turn skill gates use `skills.grants_schedule_capability(info)` — placement trust OR the name-based promotion allowlist `config.trusted_workspace_skills` (#2099). Promotion covers only schedule activation + `<loaded_skills>` injection; interactive confirmation, pre-activation imports, `$SKILL_DIR` anchoring, and `always-loaded`/`auto-approve` stripping are unchanged. Adding it to another consumer is a trust decision, not a convenience.
 - Dynamic tools export `get_tools(ctx) -> (dict, list)`.
 
 ## Configuration, data, and permissions

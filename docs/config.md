@@ -800,8 +800,12 @@ While the server process is running, the agent watches `data/{agent_id}/config.j
   - `providers`: the LLM provider registry is rebuilt (`init_providers`), and
     the failed model-info negative cache resets with it, so a model whose
     context-window lookup previously failed is retried after the reload (#1304).
-  - `extra_skill_paths` / `skills_always_loaded`: the skill catalog is
-    re-scanned and the system prompt rebuilt (`rediscover_skills`).
+  - `extra_skill_paths` / `skills_always_loaded` / `trusted_workspace_skills`:
+    the skill catalog is re-scanned and the system prompt rebuilt
+    (`rediscover_skills`). For `trusted_workspace_skills` the re-scan matters
+    twice: promotion is snapshotted onto each `SkillInfo` at discovery, so
+    removing a name must re-run it or the promotion would outlive the config
+    edit (#2099).
   - `heartbeat.interval`: re-read by the heartbeat timer each poll.
 - **Applied in place, best-effort**: a few safe sections are consumed only
   at startup, so the updated value waits for the next restart — e.g.
