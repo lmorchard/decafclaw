@@ -266,6 +266,33 @@ def test_build_exec_command_escapes_and_passes_flags():
     assert cmd[-6:] == ["opencode", "run", "hello world", "--auto", "--format", "json"]
 
 
+def test_build_exec_command_creates_and_uses_the_session_dir():
+    """A session dir becomes TMPDIR and is created inside the container (#320).
+
+    The mkdir must run in the container, not the controller, so the command is
+    wrapped in `sh -c`; TMPDIR then points at the session tree instead of the
+    shared /tmp.
+    """
+    env_vars = {"GHFLOW_SESSION_DIR": "/workspace/.ghflow-sessions/runner-x/session-review-changes-1"}
+    args = ["run", "--auto", "--format", "json"]
+    cmd = runner.build_exec_command("podman", "scavenger-env-test", args, env_vars)
+
+    assert "TMPDIR=/workspace/.ghflow-sessions/runner-x/session-review-changes-1" in cmd
+    # The tail is a sh -c that mkdirs the session dir and execs opencode in it.
+    assert cmd[-3] == "sh"
+    assert cmd[-2] == "-c"
+    script = cmd[-1]
+    assert script.startswith("mkdir -p /workspace/.ghflow-sessions/runner-x/session-review-changes-1")
+    assert "exec opencode run --auto --format json" in script
+
+
+def test_build_exec_command_without_a_session_dir_stays_plain():
+    """No session dir means no sh wrapper; the invocation is unchanged."""
+    cmd = runner.build_exec_command("podman", "c", ["run", "hi"], {"K": "v"})
+    assert cmd[-3:] == ["opencode", "run", "hi"]
+    assert "sh" not in cmd
+
+
 def test_run_remote_opencode_missing_lease(tmp_path):
     leases_file = tmp_path / "leases.json"
     leases_file.write_text("{}", encoding="utf-8")

@@ -185,472 +185,9 @@ def test_tool_definitions_translation():
     assert len(decls) == 1
     assert decls[0]["name"] == "search"
     assert decls[0]["description"] == "Search things"
-    assert decls[0]["parameters"]["type"] == "object"
-
-
-def test_tool_schema_strips_all_unsupported_keywords():
-    """Every keyword in ``_VERTEX_UNSUPPORTED_KEYS`` must be stripped from
-    tool parameter schemas before the request goes out — otherwise Vertex
-    returns HTTP 400 ``Unknown name "X"`` and the agent turn dies.
-
-    This test was written in response to a real failure: a Playwright
-    MCP tool's input schema used ``propertyNames``. Coverage spans every
-    member of ``_VERTEX_UNSUPPORTED_KEYS`` so a regression that re-adds
-    one to the kept set (or that drops one from the strip list) gets
-    caught locally instead of in production.
-    """
-    from decafclaw.llm.providers.vertex import _VERTEX_UNSUPPORTED_KEYS
-
-    tools = [
-        {
-            "type": "function",
-            "function": {
-                "name": "exhaustive_unsupported_keys",
-                "description": "Exercises every key in _VERTEX_UNSUPPORTED_KEYS",
-                "parameters": {
-                    "type": "object",
-                    # Schema-metadata family.
-                    "$schema": "http://json-schema.org/draft-07/schema#",
-                    "$id": "https://example.com/schemas/foo",
-                    "$defs": {"Foo": {"type": "string"}},
-                    "definitions": {"Bar": {"type": "string"}},
-                    "$ref": "#/$defs/Foo",
-                    "properties": {
-                        "kw": {
-                            "type": "object",
-                            "propertyNames": {"pattern": "^[a-z]+$"},
-                            "patternProperties": {"^x_": {"type": "string"}},
-                        },
-                        "n": {"type": "number", "multipleOf": 5},
-                        "branches": {
-                            "type": "object",
-                            "if": {"required": ["a"]},
-                            "then": {"properties": {"b": {"type": "string"}}},
-                            "else": {"properties": {"c": {"type": "string"}}},
-                        },
-                        "deps": {
-                            "type": "object",
-                            "dependentRequired": {"a": ["b"]},
-                            "dependentSchemas": {"a": {"required": ["b"]}},
-                            "dependencies": {"x": ["y"]},
-                        },
-                        "tuple": {
-                            "type": "array",
-                            "prefixItems": [{"type": "integer"}],
-                            "items": False,
-                        },
-                    },
-                    "required": ["kw"],
-                },
-            },
-        }
-    ]
-    body = _build_request_body([], tools=tools)
-    decls = body["tools"][0]["functionDeclarations"]
-    params = decls[0]["parameters"]
-
-    # Top-level metadata family — none should survive at the root.
-    for key in ("$schema", "$id", "$defs", "definitions", "$ref"):
-        assert key not in params, f"top-level {key!r} should be stripped"
-
-    # Stripped from nested object schemas.
-    kw = params["properties"]["kw"]
-    assert "propertyNames" not in kw
-    assert "patternProperties" not in kw
-
-    n = params["properties"]["n"]
-    assert "multipleOf" not in n
-    assert n["type"] == "number"  # legitimate keys preserved
-
-    branches = params["properties"]["branches"]
-    for key in ("if", "then", "else"):
-        assert key not in branches, f"branch keyword {key!r} should be stripped"
-
-    deps = params["properties"]["deps"]
-    for key in ("dependentRequired", "dependentSchemas", "dependencies"):
-        assert key not in deps, f"dep keyword {key!r} should be stripped"
-
-    tuple_param = params["properties"]["tuple"]
-    assert "prefixItems" not in tuple_param, "prefixItems must not survive"
-    assert isinstance(tuple_param["items"], dict), (
-        "items must be a schema object; a bool fails Vertex's Pydantic coercion"
-    )
-
-    # Sanity: legitimate constraints survive the scrub.
-    assert params["properties"]["kw"]["type"] == "object"
-    assert params["required"] == ["kw"]
-
-    # Defense-in-depth: if a new key is added to the denylist later, this
-    # test should remind the maintainer to add coverage for it. We assert
-    # the test schema mentions every current denylist key somewhere.
-    schema_str = json.dumps(tools[0]["function"]["parameters"])
-    for key in _VERTEX_UNSUPPORTED_KEYS:
-        assert key in schema_str, (
-            f"_VERTEX_UNSUPPORTED_KEYS contains {key!r} but the test "
-            f"schema does not exercise it — extend the schema and add an "
-            f"assertion so the strip is verified end-to-end."
-        )
-
-
-def test_tool_schema_preserves_stripped_multiple_of_as_description():
-    """A stripped ``multipleOf`` semantic constraint must survive as readable description text.
-
-    The wire schema strips JSON-Schema keys Vertex/Gemini cannot process, but a
-    numeric bound expressed as ``multipleOf`` carries meaning that must not be
-    dropped silently from the model-facing declaration (#1147). The canonical
-    schema keeps the bound; the wire schema renders it as description text on
-    the node where the constraint was found.
-    """
-    tools = [
-        {
-            "type": "function",
-            "function": {
-                "name": "bounded_number",
-                "description": "A number with a bound",
-                "parameters": {
-                    "type": "object",
-                    "properties": {"value": {"type": "number", "multipleOf": 5}},
-                    "required": ["value"],
-                },
-            },
-        }
-    ]
-    canonical = json.loads(json.dumps(tools[0]["function"]["parameters"]))
-    body = _build_request_body([], tools=tools)
-    decls = body["tools"][0]["functionDeclarations"]
-    params = decls[0]["parameters"]
-
-    # The unsupported key is stripped from the wire schema.
-    assert "multipleOf" not in params["properties"]["value"]
-    assert params["properties"]["value"]["type"] == "number"
-
-    # The stripped semantic constraint is preserved as readable description text
-    # on the property that carried it — not hoisted to the object level.
-    assert "must be a multiple of 5" in (params["properties"]["value"].get("description") or "")
-    assert "multiple of 5" not in (params.get("description") or "")
-
-    # The canonical schema is not mutated by the cleaning pass.
-    assert canonical["properties"]["value"]["multipleOf"] == 5
-
-
-def test_tool_schema_multi_property_constraints_attach_to_their_properties():
-    """Each constraint stays bound to the property that carried it (#1147).
-
-    A multi-property schema with two different ``multipleOf`` bounds must not
-    produce an ambiguous object-level description ("must be a multiple of 5;
-    must be a multiple of 3") — the model could not tell which bound applies to
-    which property. Each note attaches to its own node instead.
-    """
-    from decafclaw.llm.providers.vertex import _clean_schema_preserving
-
-    schema = {
-        "type": "object",
-        "properties": {
-            "a": {"type": "number", "multipleOf": 5},
-            "b": {"type": "number", "multipleOf": 3, "description": "the b value"},
-        },
-    }
-    cleaned, diags = _clean_schema_preserving(schema)
-
-    assert "must be a multiple of 5" in (cleaned["properties"]["a"].get("description") or "")
-    assert "must be a multiple of 3" in (cleaned["properties"]["b"].get("description") or "")
-    # Pre-existing description text is preserved, not replaced.
-    assert cleaned["properties"]["b"]["description"].startswith("the b value")
-    # Nothing was hoisted to the object level.
-    assert "description" not in cleaned or "multiple of" not in (cleaned.get("description") or "")
-    assert diags == []
-
-
-def test_tool_schema_nested_constraint_preserved_per_node():
-    """Constraints inside nested object schemas attach to the nested node."""
-    from decafclaw.llm.providers.vertex import _clean_schema_preserving
-
-    schema = {
-        "type": "object",
-        "properties": {
-            "filter": {
-                "type": "object",
-                "properties": {"step": {"type": "number", "multipleOf": 0.5}},
-            },
-        },
-    }
-    cleaned, diags = _clean_schema_preserving(schema)
-
-    nested = cleaned["properties"]["filter"]
-    assert "multipleOf" not in nested["properties"]["step"]
-    assert "must be a multiple of 0.5" in (nested["properties"]["step"].get("description") or "")
-    assert "multiple of" not in (nested.get("description") or "")
-    assert diags == []
-
-
-def test_tool_schema_property_names_resembling_keywords_survive():
-    """Property *names* that look like schema keywords are not stripped (#1147).
-
-    The denylist strips keys of a schema node, never the names inside its
-    ``properties`` dict — a property literally called ``enum`` or ``type`` must
-    survive the wire schema.
-    """
-    tools = [
-        {
-            "type": "function",
-            "function": {
-                "name": "keyword_named_props",
-                "description": "Properties named like schema keywords",
-                "parameters": {
-                    "type": "object",
-                    "properties": {
-                        "enum": {"type": "string"},
-                        "type": {"type": "number", "multipleOf": 2},
-                    },
-                },
-            },
-        }
-    ]
-    body = _build_request_body([], tools=tools)
-    params = body["tools"][0]["functionDeclarations"][0]["parameters"]
-
-    assert "enum" in params["properties"]
-    assert "type" in params["properties"]
-    # The constraint on the property named 'type' still renders.
-    assert "must be a multiple of 2" in (params["properties"]["type"].get("description") or "")
-
-
-def test_tool_schema_resolves_local_ref():
-    """A local ``$ref`` is resolved so the referenced shape reaches the wire (#1147).
-
-    Stripping both ``$ref`` and ``$defs`` would silently broaden a referenced
-    parameter into an unconstrained object; resolution prevents that.
-    """
-    from decafclaw.llm.providers.vertex import _clean_schema_preserving
-
-    schema = {
-        "type": "object",
-        "$defs": {"Name": {"type": "string", "minLength": 1}},
-        "properties": {
-            "name": {"$ref": "#/$defs/Name"},
-        },
-    }
-    cleaned, diags = _clean_schema_preserving(schema)
-
-    assert "$ref" not in cleaned["properties"]["name"]
-    assert cleaned["properties"]["name"]["type"] == "string"
-    assert cleaned["properties"]["name"]["minLength"] == 1
-    # The $defs block itself is metadata Vertex does not process.
-    assert "$defs" not in cleaned
-    assert diags == []
-
-
-def test_tool_schema_unresolvable_ref_diagnosed_and_annotated():
-    """An unresolvable ``$ref`` is reported and annotated, never silent (#1147)."""
-    from decafclaw.llm.providers.vertex import _clean_schema_preserving
-
-    schema = {
-        "type": "object",
-        "properties": {
-            "target": {"$ref": "https://example.com/schemas/target.json"},
-        },
-    }
-    cleaned, diags = _clean_schema_preserving(schema)
-
-    assert "$ref" not in cleaned["properties"]["target"]
-    # The model is told the parameter lost its shape.
-    assert "unconstrained" in (cleaned["properties"]["target"].get("description") or "")
-    assert any("unresolvable $ref" in d for d in diags)
-
-
-def test_tool_schema_circular_ref_diagnosed_without_hanging():
-    """A circular ``$ref`` chain is diagnosed, not followed forever (#1147)."""
-    from decafclaw.llm.providers.vertex import _clean_schema_preserving
-
-    schema = {
-        "type": "object",
-        "$defs": {
-            "A": {"$ref": "#/$defs/B"},
-            "B": {"type": "object", "$ref": "#/$defs/A"},
-        },
-        "properties": {"node": {"$ref": "#/$defs/A"}},
-    }
-    cleaned, diags = _clean_schema_preserving(schema)
-
-    assert any("circular $ref" in d for d in diags)
-    # The node is annotated rather than silently dropped, and the annotation
-    # says what happened: a recursive shape is not an unconstrained parameter.
-    desc = cleaned["properties"]["node"].get("description") or ""
-    assert "recursive reference" in desc
-    assert "nested structure not inlined" in desc
-    assert "unconstrained" not in desc
-
-
-def test_tool_schema_recursive_ref_keeps_outer_shape_and_says_so():
-    """A self-recursive ``$ref`` drops only the nested level, and the dropped
-    level is described as recursive — not as an unconstrained parameter (#1147).
-
-    Recursive shapes (a JSON tree argument is the common MCP case) are a
-    real construct, not a broken reference: the outer object still reaches the
-    wire, and the model is told the recursion was cut rather than that
-    anything goes.
-    """
-    from decafclaw.llm.providers.vertex import _clean_schema_preserving
-
-    schema = {
-        "type": "object",
-        "$defs": {
-            "Tree": {
-                "type": "object",
-                "properties": {
-                    "label": {"type": "string"},
-                    "kids": {"type": "array", "items": {"$ref": "#/$defs/Tree"}},
-                },
-            },
-        },
-        "properties": {"root": {"$ref": "#/$defs/Tree"}},
-    }
-    cleaned, diags = _clean_schema_preserving(schema)
-
-    root = cleaned["properties"]["root"]
-    # Outer shape reaches the wire; only the recursive level is cut.
-    assert root["type"] == "object"
-    assert root["properties"]["label"] == {"type": "string"}
-    note = root["properties"]["kids"]["items"].get("description") or ""
-    assert "recursive reference" in note
-    assert "unconstrained" not in note
-    assert any("circular $ref" in d for d in diags)
-
-
-def test_tool_schema_structural_constructs_diagnosed():
-    """Stripped structural constructs are reported in diagnostics (#1147)."""
-    from decafclaw.llm.providers.vertex import _clean_schema_preserving
-
-    schema = {
-        "type": "object",
-        "properties": {
-            "kw": {"type": "object", "patternProperties": {"^x_": {"type": "string"}}},
-            "branches": {
-                "type": "object",
-                "if": {"required": ["a"]},
-                "then": {"properties": {"b": {"type": "string"}}},
-            },
-        },
-    }
-    cleaned, diags = _clean_schema_preserving(schema)
-
-    assert "patternProperties" not in cleaned["properties"]["kw"]
-    assert "if" not in cleaned["properties"]["branches"]
-    joined = "\n".join(diags)
-    assert "patternProperties" in joined
-    assert "'if'" in joined and "'then'" in joined
-
-
-def test_tool_schema_nullable_type_list_becomes_nullable_and_maps_pass_through():
-    """Vertex rejects list-valued ``type`` ("Proto field is not repeating").
-
-    ``["string", "null"]`` becomes ``type: string`` + ``nullable: true``; maps
-    are legitimate OpenAPI and survive unchanged.
-    """
-    from decafclaw.llm.providers.vertex import _clean_schema_preserving
-
-    schema = {
-        "type": "object",
-        "properties": {
-            "label": {"type": ["string", "null"], "description": "optional label"},
-            "tags": {"type": "object", "additionalProperties": {"type": "string"}},
-        },
-    }
-    cleaned, diags = _clean_schema_preserving(schema)
-
-    assert cleaned["properties"]["label"] == {
-        "type": "string",
-        "nullable": True,
-        "description": "optional label",
-    }
-    assert cleaned["properties"]["tags"]["additionalProperties"] == {"type": "string"}
-    assert diags == []
-    # The canonical schema is not mutated.
-    assert schema["properties"]["label"]["type"] == ["string", "null"]
-
-
-def test_tool_schema_multi_type_list_becomes_any_of():
-    """``["string", "array"]`` becomes an ``anyOf`` with type-specific keys on their branch."""
-    from decafclaw.llm.providers.vertex import _clean_schema_preserving
-
-    schema = {
-        "type": "object",
-        "properties": {
-            "kind": {
-                "type": ["string", "array", "null"],
-                "description": "one kind or many",
-                "items": {"type": "string", "$schema": "x"},
-            },
-        },
-    }
-    cleaned, diags = _clean_schema_preserving(schema)
-
-    kind = cleaned["properties"]["kind"]
-    assert "type" not in kind
-    assert "items" not in kind
-    assert kind["description"] == "one kind or many"
-    assert kind["nullable"] is True
-    assert kind["anyOf"] == [
-        {"type": "string"},
-        {"type": "array", "items": {"type": "string"}},
-    ]
-    assert diags == []
-
-
-def test_no_list_valued_type_reaches_request_body():
-    """End to end: no ``type`` list survives into functionDeclarations."""
-    tools = [
-        {
-            "type": "function",
-            "function": {
-                "name": "find_records",
-                "description": "Find records",
-                "parameters": {
-                    "type": "object",
-                    "properties": {
-                        "type": {"type": ["string", "array"], "items": {"type": "string"}},
-                        "collection": {"type": ["string", "null"]},
-                    },
-                },
-            },
-        }
-    ]
-    body = _build_request_body([{"role": "user", "content": "hi"}], tools)
-
-    def walk(node):
-        if isinstance(node, dict):
-            assert not isinstance(node.get("type"), list), node
-            for v in node.values():
-                walk(v)
-        elif isinstance(node, list):
-            for v in node:
-                walk(v)
-
-    walk(body["tools"])
-
-
-def test_tool_schema_dependency_rendered_and_diagnosed():
-    """Required-form dependencies render as prose; schema-form ones are diagnosed."""
-    from decafclaw.llm.providers.vertex import _clean_schema_preserving
-
-    schema = {
-        "type": "object",
-        "properties": {
-            "req": {"type": "object", "dependentRequired": {"url": ["method"]}},
-            "sch": {
-                "type": "object",
-                "dependencies": {"url": ["method"], "headers": {"type": "object"}},
-            },
-        },
-    }
-    cleaned, diags = _clean_schema_preserving(schema)
-
-    # Required-form: rendered on the node, key stripped.
-    assert "dependentRequired" not in cleaned["properties"]["req"]
-    assert "if 'url' is present, method is required" in (cleaned["properties"]["req"].get("description") or "")
-    # Schema-form entry: diagnosed, not rendered.
-    assert "dependencies" not in cleaned["properties"]["sch"]
-    assert any("schema-form dependency" in d for d in diags)
+    # parametersJsonSchema, not the narrow `parameters` proto (#2254).
+    assert "parameters" not in decls[0]
+    assert decls[0]["parametersJsonSchema"]["type"] == "object"
 
 
 def test_vertex_adaptation_does_not_mutate_canonical_schema():
@@ -684,69 +221,6 @@ def test_vertex_adaptation_does_not_mutate_canonical_schema():
     canonical = json.loads(json.dumps(tools[0]["function"]["parameters"]))
     _build_request_body([], tools=tools)
     assert tools[0]["function"]["parameters"] == canonical
-
-
-def test_tool_schema_scrubs_unsupported_keys_inside_combinator_branches():
-    """``oneOf`` / ``anyOf`` / ``allOf`` branches contain full subschemas;
-    unsupported keywords inside them must also be scrubbed, since Vertex
-    walks the tree and rejects on the first match. Specific guarantee for
-    the combinator-recursion path added alongside the strip list.
-    """
-    tools = [
-        {
-            "type": "function",
-            "function": {
-                "name": "combinator_branches",
-                "description": "Tool whose schema buries unsupported keys in combinator branches",
-                "parameters": {
-                    "type": "object",
-                    "properties": {
-                        "value": {
-                            "oneOf": [
-                                # Branch A: propertyNames inside oneOf
-                                {
-                                    "type": "object",
-                                    "propertyNames": {"pattern": "^a_"},
-                                },
-                                # Branch B: anyOf nested inside oneOf, with
-                                # patternProperties at one more level down.
-                                {
-                                    "anyOf": [
-                                        {"type": "string"},
-                                        {
-                                            "type": "object",
-                                            "patternProperties": {"^b_": {"type": "string"}},
-                                        },
-                                    ],
-                                },
-                                # Branch C: allOf carrying $defs (metadata key)
-                                {
-                                    "allOf": [
-                                        {"$defs": {"Z": {"type": "string"}}, "type": "object"},
-                                    ],
-                                },
-                            ],
-                        },
-                    },
-                },
-            },
-        }
-    ]
-    body = _build_request_body([], tools=tools)
-    one_of = body["tools"][0]["functionDeclarations"][0]["parameters"]["properties"]["value"]["oneOf"]
-
-    # Branch A — propertyNames stripped, but type preserved.
-    assert "propertyNames" not in one_of[0]
-    assert one_of[0]["type"] == "object"
-
-    # Branch B — patternProperties stripped two levels deep.
-    nested_object = one_of[1]["anyOf"][1]
-    assert "patternProperties" not in nested_object
-    assert nested_object["type"] == "object"
-
-    # Branch C — $defs stripped from inside the allOf entry.
-    assert "$defs" not in one_of[2]["allOf"][0]
-    assert one_of[2]["allOf"][0]["type"] == "object"
 
 
 def test_multiple_system_messages_concatenated():
@@ -1227,15 +701,19 @@ def test_request_body_includes_generation_config():
     assert body["generationConfig"] == {"temperature": 0.2}
 
 
-def _homarr_rgb_schema():
+def test_homarr_rgb_schema_survives_intact():
     """The verbatim Homarr v2.15.0 ``smartHome_executeAction`` ``rgb`` parameter.
 
-    Regression fixture for #2214: this exact schema produced
-    ``HTTP 400 ... 'mcp__homarr__smartHome_executeAction' has an invalid
-    parameters schema: Input should be a valid dictionary or object to extract
-    fields from`` and failed every Vertex turn, not just calls to that tool.
+    Regression fixture for #2214: this exact schema once failed every Vertex
+    turn with ``has an invalid parameters schema: Input should be a valid
+    dictionary...`` because the tuple form had to be rewritten for the narrow
+    ``parameters`` proto.
+
+    Under ``parametersJsonSchema`` (#2254) Vertex takes the full spec, so the
+    tuple form must reach the wire unchanged — ``prefixItems`` and boolean
+    ``items`` included. Rewriting it now would be a lossy no-op.
     """
-    return {
+    schema = {
         "type": "array",
         "prefixItems": [
             {"type": "integer", "minimum": 0, "maximum": 255},
@@ -1246,97 +724,58 @@ def _homarr_rgb_schema():
         "minItems": 3,
         "maxItems": 3,
     }
-
-
-def test_tool_schema_boolean_items_false_dropped_when_bounded():
-    """``items: false`` with ``maxItems`` must drop the key, not become {}.
-
-    The count bound already carries the constraint, so retaining an empty
-    schema would state less, not more.
-    """
-    from decafclaw.llm.providers.vertex import _clean_schema_preserving
-
-    cleaned, _ = _clean_schema_preserving({"type": "array", "items": False, "maxItems": 3})
-    assert "items" not in cleaned
-    assert cleaned["maxItems"] == 3
-
-
-def test_tool_schema_boolean_items_true_becomes_empty_object():
-    from decafclaw.llm.providers.vertex import _clean_schema_preserving
-
-    cleaned, diags = _clean_schema_preserving({"type": "array", "items": True})
-    assert cleaned["items"] == {}
-    assert any("boolean 'items" in d for d in diags)
-
-
-def test_tool_schema_homarr_rgb_collapses_losslessly():
-    """The reported failure, end to end.
-
-    Three identical prefix entries collapse to one ``items`` schema; the
-    element constraints and the exact-count bounds all survive, so nothing the
-    model could have used is lost.
-    """
-    from decafclaw.llm.providers.vertex import _clean_schema_preserving
-
-    cleaned, diags = _clean_schema_preserving(_homarr_rgb_schema())
-
-    assert "prefixItems" not in cleaned
-    assert isinstance(cleaned["items"], dict), "items must be an object schema for Vertex"
-    assert cleaned["items"] == {"type": "integer", "minimum": 0, "maximum": 255}
-    assert (cleaned["minItems"], cleaned["maxItems"]) == (3, 3)
-    assert any("identical prefixItems" in d for d in diags)
-    assert any("boolean 'items" in d for d in diags)
-
-
-def test_tool_schema_heterogeneous_prefix_items_become_anyof_with_positions():
-    """Differing tuple entries cannot collapse, so positions survive as prose."""
-    from decafclaw.llm.providers.vertex import _clean_schema_preserving
-
-    schema = {
-        "type": "array",
-        "prefixItems": [{"type": "string"}, {"type": "integer"}],
-        "items": False,
-    }
-    cleaned, diags = _clean_schema_preserving(schema)
-
-    assert "prefixItems" not in cleaned
-    assert "anyOf" in cleaned["items"]
-    assert len(cleaned["items"]["anyOf"]) == 2
-    assert "[0]: string" in cleaned["description"]
-    assert "[1]: integer" in cleaned["description"]
-    assert any("differing prefixItems" in d for d in diags)
-
-
-def test_tool_schema_malformed_prefix_items_dropped_and_diagnosed():
-    from decafclaw.llm.providers.vertex import _clean_schema_preserving
-
-    cleaned, diags = _clean_schema_preserving({"type": "array", "prefixItems": [{"type": "string"}, "not-a-schema"]})
-    assert "prefixItems" not in cleaned
-    assert any("malformed prefixItems" in d for d in diags)
-
-
-def test_tool_schema_homarr_rgb_builds_valid_vertex_declaration():
-    """The full path: a Homarr-shaped tool must produce a cleanable declaration."""
-    from decafclaw.llm.providers.vertex import _build_request_body
-
-    tools = [
-        {
-            "type": "function",
-            "function": {
-                "name": "smartHome_executeAction",
-                "description": "Control one Home Assistant entity",
-                "parameters": {
-                    "type": "object",
-                    "properties": {"rgb": _homarr_rgb_schema()},
+    body = _build_request_body(
+        [],
+        tools=[
+            {
+                "type": "function",
+                "function": {
+                    "name": "smartHome_executeAction",
+                    "description": "Control one Home Assistant entity",
+                    "parameters": {"type": "object", "properties": {"rgb": schema}},
                 },
+            }
+        ],
+    )
+    emitted = body["tools"][0]["functionDeclarations"][0]["parametersJsonSchema"]["properties"]["rgb"]
+
+    assert emitted == schema, "tuple constraints must not be rewritten (#2254)"
+
+
+# -- Inline documents in user messages (#2255) --------------------------------
+#
+# resolve_attachments emits a canonical `file_data` part for documents. Each
+# provider maps it to its own wire form; a PDF must not be silently dropped.
+
+
+def test_user_message_with_pdf_attachment():
+    from decafclaw.llm.providers.vertex import _content_to_parts
+
+    content = [
+        {"type": "text", "text": "summarize this"},
+        {
+            "type": "file_data",
+            "file_data": {
+                "mime_type": "application/pdf",
+                "data": "data:application/pdf;base64,JVBERi0xLjQK",
+                "filename": "report.pdf",
             },
+        },
+    ]
+    parts = _content_to_parts(content)
+
+    assert parts[0] == {"text": "summarize this"}
+    # Vertex carries documents as inlineData, same field as images.
+    assert parts[1] == {"inlineData": {"mimeType": "application/pdf", "data": "JVBERi0xLjQK"}}
+
+
+def test_file_data_without_a_data_uri_is_skipped():
+    from decafclaw.llm.providers.vertex import _content_to_parts
+
+    content = [
+        {
+            "type": "file_data",
+            "file_data": {"mime_type": "application/pdf", "data": "not-a-data-uri"},
         }
     ]
-    body = _build_request_body([], tools=tools)
-    params = body["tools"][0]["functionDeclarations"][0]["parameters"]
-    rgb = params["properties"]["rgb"]
-
-    assert "prefixItems" not in rgb
-    assert isinstance(rgb["items"], dict)
-    # Guard the whole declaration: no bool where a schema object is required.
-    assert "items" not in rgb or isinstance(rgb["items"], dict)
+    assert _content_to_parts(content) == []

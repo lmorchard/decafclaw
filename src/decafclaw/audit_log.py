@@ -109,11 +109,17 @@ class AuditLogSubscriber:
                     {
                         "event": "approval_decision",
                         "conv_id": event.get("conv_id", ""),
+                        # Per-invocation join key (#2209): the publisher prefers an
+                        # explicit call_id; fall back to the tool_call_id that
+                        # Context.publish attaches automatically.
+                        "call_id": _bounded(event.get("call_id") or event.get("tool_call_id") or ""),
+                        "tool": _bounded(event.get("tool", "")),
                         "command": _bounded(event.get("command", "")),
                         "cwd": _bounded(event.get("cwd", "")),
                         "decision": event.get("decision", ""),
                         "tier": event.get("tier", ""),
                         "reason": _bounded(event.get("reason", "")),
+                        "rule": _bounded(event.get("rule", "")),
                         "activity": event.get("activity", ""),
                         "activity_established": event.get("activity_established"),
                     }
@@ -123,10 +129,13 @@ class AuditLogSubscriber:
                     {
                         "event": "approval_human",
                         "conv_id": event.get("conv_id", ""),
+                        "call_id": _bounded(event.get("call_id") or event.get("tool_call_id") or ""),
+                        "tool": _bounded(event.get("tool", "")),
                         "command": _bounded(event.get("command", "")),
                         "approved": event.get("approved", False),
                         "latency_ms": event.get("latency_ms", 0),
                         "tier": event.get("tier", ""),
+                        "rule": _bounded(event.get("rule", "")),
                         "activity": event.get("activity", ""),
                         "activity_established": event.get("activity_established"),
                     }

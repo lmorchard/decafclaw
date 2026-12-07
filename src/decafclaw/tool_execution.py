@@ -20,9 +20,10 @@ import time
 from typing import TYPE_CHECKING
 
 from .archive import append_message
+from .circuit_breaker import get_breaker
 from .conversation_paths import conversation_dir
 from .json_repair import JSONRepairError, repair_json
-from .media import EndTurnConfirm, ToolResult, WidgetInputPause, derive_tool_status, media_render_kind
+from .media import EndTurnConfirm, ToolResult, ToolStatus, WidgetInputPause, derive_tool_status, media_render_kind
 from .telemetry import get_tracer
 from .tool_outputs import COMPLETE, capture, handle_note
 from .tools import TOOL_DEFINITIONS, execute_tool
@@ -80,6 +81,58 @@ def _check_cancelled(ctx: "Context", history):
         _archive(ctx, final_msg)
         return ToolResult(text=msg)
     return None
+
+
+async def _run_tool_call_isolated(call_ctx, fn_name: str, fn_args: dict) -> ToolResult:
+    """Run one tool call in an isolated task so cancellations that escape the
+    tool cannot bleed into the batch task or its siblings (#324).
+
+    An anyio-based tool that cancels its own internal cancel scope cancels
+    its host task through anyio's asyncio backend (``task.cancel()``). When
+    that cancellation is delivered outside the scope — e.g. at the next
+    checkpoint after the ``with`` block — it escapes the tool and kills the
+    tool task. Awaiting the task directly would re-raise the cancellation
+    inside the caller, where it could abort sibling tool calls or crash the
+    agent turn. This boundary catches that escape, converts it to an error
+    ``ToolResult``, and logs the failure so the turn and concurrent siblings
+    survive.
+
+    External cancellation — the agent turn's cancel event or a steering
+    interrupt — still propagates, so user-driven interruption keeps working.
+    """
+    tool_task = asyncio.create_task(execute_tool(call_ctx, fn_name, fn_args), name=f"tool-call-{fn_name}")
+    try:
+        return await tool_task
+    except asyncio.CancelledError:
+        current = asyncio.current_task()
+        if current is not None and current.cancelling() > 0:
+            # This task was cancelled externally (turn cancel / steering).
+            # Make sure the tool task does not outlive the caller, then
+            # propagate the cancellation.
+            if not tool_task.done():
+                tool_task.cancel()
+            raise
+        if tool_task.cancelled():
+            # The tool task itself died from cancellation: an anyio cancel
+            # scope inside the tool cancelled its host task and the
+            # cancellation escaped the tool. Contain it here instead of
+            # letting it propagate into execute_tool_calls, where it could
+            # abort sibling calls or crash the turn.
+            log.warning(
+                "Tool '%s' cancelled internally — its anyio cancel scope "
+                "leaked cancellation; isolating it as an error result so the "
+                "turn and sibling calls survive",
+                fn_name,
+            )
+            return ToolResult(
+                text=(
+                    f"[error: {fn_name} cancelled internally — its anyio cancel scope "
+                    f"leaked cancellation; the call was isolated and stopped]"
+                )
+            )
+        # Neither this task nor the tool task explains the cancellation —
+        # propagate rather than mask it.
+        raise
 
 
 @functools.lru_cache(maxsize=128)
@@ -321,15 +374,33 @@ async def _execute_single_tool_impl(call_ctx, tc, semaphore):
     async with semaphore:
         started = time.perf_counter()
         heartbeat_task: asyncio.Task | None = None
+        # Per-tool circuit breaker (#325). The budget is read fresh from config
+        # on every call; the failure counts live in the in-memory registry keyed
+        # by conversation (they survive across turns, not process restarts).
+        budget = call_ctx.config.agent.tool_error_budget
+        breaker = get_breaker(call_ctx.key())
+        attempted = False
         try:
             await call_ctx.publish(
                 "tool_start", tool=fn_name, args=fn_args, tool_call_id=tool_call_id, conv_id=call_ctx.conv_id
             )
             if arg_error is not None:
                 result = ToolResult(text=f"[error: malformed JSON arguments for tool {fn_name}: {arg_error}]")
+            elif breaker.is_open(fn_name, budget):
+                # Breaker open: fail fast without executing the tool function.
+                # The fast-fail is not an execution, so it leaves the count
+                # untouched (the breaker is already open).
+                result = ToolResult(
+                    text=f"[error: Tool {fn_name} is temporarily unavailable due to repeated failures.]"
+                )
+                log.info("Circuit breaker open for tool %s (conv %s); failing fast", fn_name, call_ctx.conv_id)
             else:
                 heartbeat_task = asyncio.create_task(_tool_heartbeat(call_ctx, fn_name, tool_call_id, time.monotonic()))
-                result = await execute_tool(call_ctx, fn_name, fn_args)
+                attempted = True
+                # Isolated boundary (#324): an anyio cancel-scope cancellation
+                # that escapes the tool dies here instead of propagating into the
+                # batch task and aborting sibling calls.
+                result = await _run_tool_call_isolated(call_ctx, fn_name, fn_args)
                 log.debug(f"Tool result [{fn_name}]: {result.text[:200]}...")
 
                 # Process media per-tool-call (save/upload, replace placeholders)
@@ -353,6 +424,14 @@ async def _execute_single_tool_impl(call_ctx, tc, semaphore):
                 except Exception as exc:
                     # Progress is best-effort; never fail the tool result for it.
                     log.debug("Tool progress heartbeat failed: %s", exc)
+            # Circuit breaker accounting (#325): only calls that actually ran
+            # the tool move the count. Cancellation is neither a success nor a
+            # failure, so it also leaves the count alone.
+            if attempted and budget > 0:
+                if result.status is ToolStatus.ERROR:
+                    breaker.record_failure(fn_name)
+                elif result.status is ToolStatus.SUCCESS:
+                    breaker.record_success(fn_name)
             widget_payload = resolve_widget(fn_name, result, tool_call_id)
             try:
                 input_bytes = len(json.dumps(fn_args, default=str).encode("utf-8"))

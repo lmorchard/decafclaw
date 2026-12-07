@@ -10,6 +10,24 @@ from decafclaw.context import Context
 from decafclaw.events import EventBus
 
 
+@pytest.fixture(autouse=True)
+def _reset_tool_circuit_breakers():
+    """Isolate the per-tool circuit breaker registry (issue #325) between tests.
+
+    ``decafclaw.circuit_breaker`` keeps failure counts in a module-level,
+    conversation-keyed registry so they survive across turns of a live
+    conversation. Tests share the ``ctx`` fixture's conversation key, so
+    without this reset a failing/timing-out tool in one test could accumulate
+    counts and trip the breaker inside an unrelated test. No-op for tests that
+    never execute a tool.
+    """
+    from decafclaw.circuit_breaker import clear_breakers
+
+    clear_breakers()
+    yield
+    clear_breakers()
+
+
 @pytest.fixture
 def tmp_data(tmp_path):
     """Provides a temporary data directory."""
@@ -65,6 +83,7 @@ def ctx(config):
 def mock_embed_text(monkeypatch, config):
     """Globally mock embed_text to prevent real network calls and return a dummy vector."""
     from unittest.mock import AsyncMock
+
     dimensions = getattr(getattr(config, "embedding", None), "dimensions", 768)
     dummy_vec = [0.0] * dimensions
     mock_embed = AsyncMock(return_value=dummy_vec)
@@ -72,4 +91,3 @@ def mock_embed_text(monkeypatch, config):
     monkeypatch.setattr("decafclaw.llm.embed_text", mock_embed)
     monkeypatch.setattr("decafclaw.memory_context.embed_text", mock_embed)
     return mock_embed
-

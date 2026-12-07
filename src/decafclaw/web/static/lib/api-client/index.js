@@ -994,6 +994,35 @@ var DefaultService = class {
     });
   }
   /**
+   * Handle Spawn Side Question
+   * Spawn a new top-level conversation seeded with one side exchange (#2196).
+   *
+   * Body: ``{"question": "...", "answer": "..."}``. The new conversation's
+   * archive receives a provenance system note citing the parent
+   * (``conv://<id>``), the question, and — when non-empty — the answer.
+   * Parent history is not copied; cross-conversation read tools cover any
+   * further context needs. The spawn inherits the parent's folder, like a
+   * fork.
+   * @param id
+   * @param requestBody
+   * @returns ConversationSpawnResponse Successful Response
+   * @throws ApiError
+   */
+  static handleSpawnSideQuestionApiConversationsIdSideQuestionSpawnPost(id, requestBody) {
+    return request2(OpenAPI, {
+      method: "POST",
+      url: "/api/conversations/{id}/side-question/spawn",
+      path: {
+        "id": id
+      },
+      body: requestBody,
+      mediaType: "application/json",
+      errors: {
+        422: `Validation Error`
+      }
+    });
+  }
+  /**
    * Get Context Diagnostics
    * Return context composer diagnostics for a conversation.
    * @param id

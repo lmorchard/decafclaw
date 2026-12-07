@@ -50,4 +50,66 @@ describe('assistant-message', () => {
     await row.updateComplete;
     expect(row.querySelector('.turn-provenance')).toBeNull();
   });
+
+  it('renders last-call TTFT and tok/s in the footer on settled turns (#2253)', async () => {
+    const msg = await mount({
+      content: 'Final answer.',
+      usage: { prompt_tokens: 1234, completion_tokens: 56 },
+      lastCall: { ttft_ms: 320.4, completion_tps: 45.27, model: 'gemini-flash' },
+    });
+    const info = msg.querySelector('.usage-info');
+    expect(info).toBeTruthy();
+    expect(info.textContent).toContain('1,234 in / 56 out');
+    expect(info.textContent).toContain('320 ms ttft');
+    expect(info.textContent).toContain('45.3 tok/s');
+    expect(info.querySelector('.llm-perf')).toBeTruthy();
+  });
+
+  it('renders — for TTFT on non-streaming calls and keeps tok/s (#2253)', async () => {
+    const msg = await mount({
+      content: 'Answer',
+      usage: { prompt_tokens: 10, completion_tokens: 25 },
+      lastCall: { ttft_ms: null, completion_tps: 25.0, model: 'm' },
+    });
+    const info = msg.querySelector('.usage-info');
+    expect(info.textContent).toContain('— ms ttft');
+    expect(info.textContent).toContain('25.0 tok/s');
+  });
+
+  it('renders — for both values when the call reported neither (#2253)', async () => {
+    const msg = await mount({
+      content: 'Answer',
+      usage: { prompt_tokens: 10, completion_tokens: 0 },
+      lastCall: { ttft_ms: null, completion_tps: null, model: '' },
+    });
+    const info = msg.querySelector('.usage-info');
+    expect(info.textContent).toContain('— ms ttft');
+    expect(info.textContent).toContain('— tok/s');
+  });
+
+  it('treats a zero TTFT as a real measurement, not a missing one (#2253)', async () => {
+    const msg = await mount({
+      content: 'Answer',
+      usage: { prompt_tokens: 1, completion_tokens: 2 },
+      lastCall: { ttft_ms: 0, completion_tps: null, model: 'm' },
+    });
+    const info = msg.querySelector('.usage-info');
+    expect(info.textContent).toContain('0 ms ttft');
+    expect(info.textContent).toContain('— tok/s');
+  });
+
+  it('shows no performance segment without last_call (#2253)', async () => {
+    const msg = await mount({ content: 'Answer', usage: { prompt_tokens: 1, completion_tokens: 2 } });
+    expect(msg.querySelector('.llm-perf')).toBeNull();
+    expect(msg.querySelector('.usage-info').textContent).toContain('1 in / 2 out');
+  });
+
+  it('shows the performance footer even when usage is absent (#2253)', async () => {
+    const msg = await mount({ content: 'Answer', lastCall: { ttft_ms: 120, completion_tps: 30.5, model: 'm' } });
+    const info = msg.querySelector('.usage-info');
+    expect(info).toBeTruthy();
+    expect(info.textContent).toContain('120 ms ttft');
+    expect(info.textContent).toContain('30.5 tok/s');
+    expect(info.textContent).not.toContain('in /');
+  });
 });

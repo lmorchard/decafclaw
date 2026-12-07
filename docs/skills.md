@@ -34,9 +34,9 @@ The tier is not only about the activation prompt. `bundled` / `admin` / `extra` 
 | Activation without confirmation | The agent may have authored the skill (#649) |
 | Activation on an unattended turn | Nobody can answer the prompt, so it is denied outright rather than left hanging (#649) |
 | `always-loaded` / `auto-approve` | A skill must not elevate itself; stripped at discovery |
-| Activation via a schedule's `required-skills` | Activation execs `tools.py` (#731) |
-| Body injection into a scheduled turn's `<loaded_skills>` | That block is instructions in force on a turn that installs real pre-approvals (#740) |
-| Anchoring `$SKILL_DIR` for a schedule | A trusted schedule's `shell_patterns` would pre-approve an agent-written script (#739) |
+| Activation via a schedule's `required-skills` | Activation execs `tools.py` (#731) — unless the name is in `config.trusted_workspace_skills` (see below, #2099) |
+| Body injection into a scheduled turn's `<loaded_skills>` | That block is instructions in force on a turn that installs real pre-approvals (#740) — same promotion exception as above |
+| Anchoring `$SKILL_DIR` for a schedule | A trusted schedule's `shell_patterns` would pre-approve an agent-written script (#739); promotion does not lift this |
 | Pre-approving tools / shell patterns as a `!command` | The agent could pre-approve its own shell commands (#737) |
 | Activation as a `!command`'s `requires_skills` dependency | Typing `!name` approves that skill, not a dependency list the agent controls (#737) |
 | Having `tools.py` imported before activation | Importing execs module-level code, front-running the confirmation (#744) |
@@ -111,6 +111,27 @@ Top-level config field (also `SKILLS_ALWAYS_LOADED` env, comma-separated): a lis
 ```
 
 A skill is always-loaded if EITHER its frontmatter declares `always-loaded: true` OR its name appears in `skills_always_loaded`, AND its trust tier is non-workspace. Workspace skills are denied via either path.
+
+### `config.trusted_workspace_skills`
+
+Top-level config field (also `TRUSTED_WORKSPACE_SKILLS` env, comma-separated): a list of skill **names** the user promotes from the workspace tier so they can run on scheduled (unattended) turns (#2099):
+
+```json
+{
+  "trusted_workspace_skills": ["people-scout", "people-scout-briefing"]
+}
+```
+
+A workspace skill whose frontmatter `name` appears in the list is marked `promoted` at discovery. The two gates that decide scheduled-turn execution — a schedule's `required-skills` pre-activation and the `<loaded_skills>` body injection — consult `skills.grants_schedule_capability(info)`, which is `grants_capability(info)` (placement trust) OR `info.promoted`. The skill file stays at `workspace/skills/<name>/`, so the frictionless `workspace_*` edit loop is preserved; revoke by deleting the name (config hot-reload re-runs discovery).
+
+The promotion is deliberately narrow — it covers scheduled turns only, and everything else about workspace tier is unchanged:
+
+- Interactive activation still confirms, including the model's own `activate_skill` call on an unattended turn (#649). The supported unattended path is a schedule naming the skill in `required-skills`.
+- `tools.py` is still not imported before activation (#744) — promotion does not front-run the import to discovery time.
+- `always-loaded` / `auto-approve` stay stripped at workspace placement; promotion does not honor either.
+- `$SKILL_DIR` still cannot be anchored by a workspace-tier directory (#739), promoted or not — the workspace stays agent-writable, so pre-approved shell patterns must never point into it.
+
+Keying on the frontmatter `name` (which validation requires) rather than the directory path means moving a directory cannot silently re-trust a different skill, and a typo'd entry promotes nothing — `discover_skills` logs a warning for entries that match no discovered workspace skill. The trust decision itself remains the user's: a promoted skill's body and tools run under a trusted schedule's permissions, so promote names you would otherwise move to `admin/skills/` — the same review step, expressed as one config line.
 
 ### Native Python tools (tools.py)
 

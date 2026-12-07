@@ -124,6 +124,16 @@ thinking row when a turn has thinking, otherwise the assistant row. The wire
 format is unchanged: `message_complete.thinking` and archived
 `assistant.thinking` still carry the text.
 
+**Last-call LLM performance in the footer (#2253).** The assistant message
+footer appends the turn's last LLM call performance —
+`· <ttft> ms ttft · <tok/s> tok/s` — after the turn token counts. The live
+`message_complete` frame carries `last_call: { ttft_ms, completion_tps, model }`
+(threaded from the turn's last `llm_end` event), and the same payload is
+persisted on the archived assistant row, so a conversation reload keeps the
+performance footer. Non-streaming calls have no first-chunk bracket, so their
+TTFT renders as `—`; a call that reported no completion tokens renders `—` for
+tok/s. See [metrics](metrics.md) for how the two figures are computed.
+
 **Silent wake rows (#1852).** A wake turn that ends with
 `BACKGROUND_WAKE_OK` is hidden live, but its archived assistant row carries
 `suppress_user_message: true` and a sentinel-stripped body. History reload
@@ -213,6 +223,7 @@ During an active or long-running turn, users can ask out-of-band explanation que
 - **Snapshot context**: The model answers using a snapshot of the current conversation history up to the active iteration (including partial streamed text), but with all tools stripped and an isolated system prompt instructing explanation-only responses without tool invocations.
 - **Independent lifecycle**: Side questions do not touch the conversation's busy flag or turn queue. Cancelling a side question does not affect the main agent turn, and cancelling the main turn does not cancel an in-flight side question.
 - **Send to main conversation**: Clicking "Send to main conversation" on an explanation bubble copies the text into the main chat composer without auto-submitting.
+- **Start new conversation**: Clicking "Start new conversation" on an explanation bubble promotes that exchange into a fresh top-level conversation (#2196). `POST /api/conversations/{conv_id}/side-question/spawn` seeds the new conversation with just the side exchange — the question as a user message, the answer as an assistant message — plus a system note citing the parent conversation (`conv://<parent_id>`). Parent history is not copied; cross-conversation read tools cover any further context needs. The new conversation inherits the parent's folder and is selected immediately.
 - **Ephemeral**: Side questions and their follow-up history are session-only and never written to `archive.jsonl` or compaction history.
 
 ### Conversations
@@ -629,30 +640,47 @@ indicator instead of claiming "No subagents".
 
 ### Files modified panel
 
-A shortcut to the files a session touched (#2112). A pen button in the
-`chat-controls` conversation action cluster (or the **Files modified (n)**
-item in the mobile conversation-actions menu, since the strip is hidden at
-mobile width) dispatches `toggle-modified-files-panel`. The sidebar-owned
-`conversation-controls` listens and renders `<modified-files-panel>`: one
-row per unique workspace path with the last touch's action and clock time.
-A touch today shows the clock time; an earlier one gains its short date.
+A shortcut to the resources a session touched (#2112, expanded in #2203). A
+pen button in the `chat-controls` conversation action cluster (or the **Files
+modified (n)** item in the mobile conversation-actions menu, since the strip
+is hidden at mobile width) dispatches `toggle-modified-files-panel`. The
+sidebar-owned `conversation-controls` listens and renders
+`<modified-files-panel>`: one row per unique resource with the last touch's
+action and clock time, grouped under **Workspace Files** and **Vault Pages**
+section headers. A touch today shows the clock time; an earlier one gains its
+short date.
 
 The list is client-side and needs no new server state. Completed
-file-writing tool rows already carry a validated workspace link
-(`workspace_write`, `workspace_edit`, `workspace_append`,
-`workspace_insert`, `workspace_replace_lines`), and the panel derives the
-rows from the active conversation transcript. A first `workspace_write`
-touch reports `created`; every other touch, including a rewrite or an
-append/edit/insert, reports `modified`. Duplicate paths collapse to their
-last touch, and paths sort newest first. Read-only tools and vault pages do
-not enter the list. Delete is not a source, so a deleted file is never
-listed as a target.
+resource-writing tool rows already carry a validated in-session link
+(`ToolResult.links`, #1829) — workspace paths for `workspace_write`,
+`workspace_edit`, `workspace_append`, `workspace_insert`, and
+`workspace_replace_lines`; vault pages for `vault_write`, `vault_edit`, and
+`vault_append` — and the panel derives the rows from the active conversation
+transcript. A first write touch reports `created`; every other touch,
+including a rewrite or an append/edit/insert, reports `modified`. Duplicates
+within a kind collapse to their last touch, and rows sort newest first.
+Read-only tools do not enter the list. Delete is not a source, so a deleted
+file is never listed as a target.
 
-Clicking a row dispatches `file-open` with the path — the same event the
-files sidebar sends — so `app.js` opens the workspace file editor and the
-panel closes. The panel portals to a body-level
-`.modified-files-panel-mount` div for the same transformed-sidebar reason as
-the inspector and subagent panel, and closes on conversation change.
+Each row's path is a link carrying the same classes and data attributes
+conversation links use (`workspace-link`/`wiki-link`), and row clicks route
+through the shared `handleConversationLinkClick` (#2203): a plain click
+dispatches `file-open` or `wiki-open` — the events the files/vault sidebars
+send — so `app.js` opens the workspace file editor or the in-session wiki
+viewer, and the panel closes. A modified click keeps the browser's new-tab
+behavior on the link's href, like conversation links. The panel portals to a
+body-level `.modified-files-panel-mount` div for the same
+transformed-sidebar reason as the inspector and subagent panel, and closes on
+conversation change.
+
+The panel anchors near its trigger (#2202): while the control strip's pen
+button is in view, the component reads the button's viewport rect and
+publishes it as `--mfp-*` CSS variables — the same popover-style proximity
+anchoring `<picker-popup>` uses — flipping above the trigger when the space
+below is too small for a usable list and re-anchoring on viewport changes.
+With no trigger in view (the mobile conversation-actions menu hides the
+strip), the panel keeps its default bottom-right placement, and mobile
+widths still present it as a bottom sheet.
 
 ### Copy conversation
 
@@ -838,7 +866,7 @@ Lit web components in `src/decafclaw/web/static/`:
 | `conversation-list` | `components/conversation-list.js` | Conversation hierarchy: folders, one parent row per session group, status badges, search, create actions (#1406) |
 | `conversation-controls` | `components/conversation-controls.js` | Context inspector, subagent panel, and files-modified panel owned by the sidebar; `chat-controls`' meter summons the inspector via `toggle-context-inspector` (#1407), its indicator and files button summon the panels via `toggle-subagent-panel` (#2033) and `toggle-modified-files-panel` (#2112) |
 | `subagent-panel` | `components/subagent-panel.js` | Subagent detail popover: status, title, spawn time, duration; a row click opens that child (#2033) |
-| `modified-files-panel` | `components/modified-files-panel.js` | Session file popover: one row per workspace path with created/modified and last-touch time; a row click opens the file editor (#2112) |
+| `modified-files-panel` | `components/modified-files-panel.js` | Session resources popover: one row per workspace path or vault page, grouped under Workspace Files / Vault Pages sections with created/modified and last-touch time; row clicks route through `handleConversationLinkClick` into the in-session editor/wiki (#2112, #2203) |
 | `wiki-editor` | `components/wiki-editor.js` | WYSIWYG markdown page editor (see [host contract](#the-wiki-editor-host-contract)) |
 | `wiki-page` | `components/wiki-page.js` | Page viewer/renderer |
 | `wiki-metadata` | `components/wiki-metadata.js` | Frontmatter panel content: view-mode summary + tags, edit-mode typed controls and raw YAML editor. The disclosure toggle is owned by `wiki-page` and rendered in the toolbar. |

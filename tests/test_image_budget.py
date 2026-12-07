@@ -386,7 +386,7 @@ def test_ac4_missing_file_shift_falls_back_to_uniform_notice():
     assert len(texts) == 1
     # Uniform fallback — must not name either file (naming "gone.png" would be
     # wrong: that part was never sent; the mapping cannot be trusted).
-    assert texts[0] == "[image omitted: provider image limit]"
+    assert texts[0] == "[image omitted: provider payload limit]"
 
 
 def test_ac4_report_fields_populated():

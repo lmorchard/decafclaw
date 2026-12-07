@@ -54,3 +54,73 @@ def test_missing_file_gets_placeholder(config):
     assert placeholder["type"] == "text"
     assert "attachment missing" in placeholder["text"]
     assert "gone.png" in placeholder["text"]
+
+
+# -- Inline documents (#2255) --------------------------------------------------
+#
+# Before #2255 every non-image attachment became the text placeholder
+# "[file: name (mime)]" — a PDF attached and the model never saw it. Gemini reads
+# PDFs directly via inlineData (verified: a one-page PDF round-tripped through
+# the model returned its printed text), so documents now travel as a `file_data`
+# part and each provider maps it to its own representation.
+
+PDF_BYTES = (
+    b"%PDF-1.4\n1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj\n"
+    b"2 0 obj<</Type/Pages/Kids[3 0 R]/Count 1>>endobj\n"
+    b"3 0 obj<</Type/Page/Parent 2 0 R/MediaBox[0 0 200 200]"
+    b"/Contents 4 0 R/Resources<</Font<</F1 5 0 R>>>>>>endobj\n"
+    b"4 0 obj<</Length 44>>stream\nBT /F1 18 Tf 20 100 Td (HELLO-VERTEX) Tj ET\nendstream endobj\n"
+    b"5 0 obj<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>endobj\n"
+    b"trailer<</Root 1 0 R>>\n%%EOF\n"
+)
+
+
+def test_pdf_attachment_becomes_file_data(config):
+    """A PDF is inlined as a document, not reduced to a text placeholder."""
+    att = save_attachment(config, "test-conv", "report.pdf", PDF_BYTES, "application/pdf")
+
+    msg = {"role": "user", "content": "summarize", "attachments": [att]}
+    result = resolve_attachments(config, msg)
+
+    assert result["content"][0] == {"type": "text", "text": "summarize"}
+    doc = result["content"][1]
+    assert doc["type"] == "file_data", "PDF must not degrade to a text placeholder"
+    assert doc["file_data"]["mime_type"] == "application/pdf"
+    assert doc["file_data"]["data"].startswith("data:application/pdf;base64,")
+    assert doc["file_data"]["filename"]
+
+
+@pytest.mark.parametrize(
+    "mime",
+    [
+        "audio/mpeg",
+        "video/mp4",
+        "text/csv",
+        "application/zip",
+        "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+    ],
+)
+def test_other_modalities_still_get_a_placeholder(config, mime):
+    """Only formats we have verified stay inline; everything else is a notice.
+
+    Sending undeclared bytes for an unverified modality risks a rejected
+    request, so the conservative default is preserved.
+    """
+    att = save_attachment(config, "test-conv", "thing.bin", b"\x00\x01\x02", mime)
+
+    msg = {"role": "user", "content": "see this", "attachments": [att]}
+    result = resolve_attachments(config, msg)
+
+    part = result["content"][1]
+    assert part["type"] == "text"
+    assert "[file:" in part["text"]
+    assert mime in part["text"]
+
+
+def test_inline_document_types_is_narrow():
+    """Guard the allowlist: extending it should be a deliberate act with evidence."""
+    from decafclaw.attachments import INLINE_DOCUMENT_MIME_TYPES
+
+    assert "application/pdf" in INLINE_DOCUMENT_MIME_TYPES
+    # Nothing unverified sneaks in by accident.
+    assert not any(m.startswith(("audio/", "video/")) for m in INLINE_DOCUMENT_MIME_TYPES)

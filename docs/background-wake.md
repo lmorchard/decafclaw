@@ -309,10 +309,12 @@ conversational turns, no LLM tokens, and no archive writes during streaming:
 
 ### `progress_parser` presets
 
-When `pin_sticky=True`, the reader task applies a deterministic log output
-parser (`src/decafclaw/skills/background/parsers.py`; preset names are the
-`ProgressParserPreset` enum in that module) to convert streaming output lines
-into structured `progress_tracker` snapshots:
+A deterministic log output parser
+(`src/decafclaw/skills/background/parsers.py`; preset names are the
+`ProgressParserPreset` enum in that module) converts output lines into
+structured progress. With `pin_sticky=True`, the reader task applies it to
+streaming output for `progress_tracker` snapshots; `shell_background_status`
+re-derives the same snapshots on demand from the job's buffers (see below):
 
 - **`auto`** (default): detects output format in order (`pytest` → `step` → `percent`),
   falling back cleanly to line count and raw output on unrecognized output.
@@ -325,6 +327,37 @@ into structured `progress_tracker` snapshots:
 
 All parsers strip ANSI escape codes, cap regex line lengths to prevent ReDoS,
 and fail open to raw line counting if an output line is malformed or shifts format.
+
+### Parsed progress in status results ([#2198](https://github.com/lmorchard/decafclaw/issues/2198))
+
+The same presets feed the status read path. `shell_background_status` replays
+the job's buffered stdout/stderr through a fresh parser for the job's preset
+at read time and adds a `progress` field to the result `data` dict:
+
+```json
+"progress": {
+  "preset": "step",
+  "phase": "review-changes",
+  "current": 3,
+  "total": 10,
+  "percent": 30,
+  "last_line": "Monitor: phase=step step=review-changes [3/10]"
+}
+```
+
+Fields are best-effort and individually optional. `progress` is `null` when
+the preset is `none` or no buffered line matches a structured marker — the
+raw line-count fallback is not a parsed marker. The text form gains one
+summary line above the output tails:
+
+```
+progress: phase=review-changes 3/10 (30%)
+```
+
+Derivation works with or without `pin_sticky`: the sticky widget and the
+status read are independent consumers of the same preset, and the read-time
+scan never mutates the job object. The archive fallback for reaped jobs
+reports `progress: null` (archive records do not persist parser state).
 
 All sticky mirroring is fail-open: a sticky failure never affects job
 monitoring, the archive record, the inbox notification, or the wake turn.

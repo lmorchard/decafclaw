@@ -246,12 +246,13 @@ async def test_approval_decisions_and_human_prompts_are_audited(ctx):
 
     _seed_activity(ctx)
     ctx.config.shell.aux_approval_enabled = False
-    with patch(
-        "decafclaw.tools.shell_tools.request_confirmation",
-        new_callable=AsyncMock,
-        return_value={"approved": False},
-    ):
-        await check_shell_approval(ctx, "touch marker.txt")
+    # The human verdict is published by the shared confirmation path itself
+    # (#2209), so drive that path through a manager stub rather than patching
+    # the shell-side call.
+    from decafclaw.confirmations import ConfirmationResponse
+
+    ctx.request_confirmation = AsyncMock(return_value=ConfirmationResponse(confirmation_id="c1", approved=False))
+    await check_shell_approval(ctx, "touch marker.txt")
 
     human = next(event for event in events if event["type"] == "approval_human")
     assert human["approved"] is False
@@ -259,6 +260,8 @@ async def test_approval_decisions_and_human_prompts_are_audited(ctx):
     assert human["tier"] == "aux_decline_prompt"
     assert human["activity"] == "unknown"
     assert human["activity_established"] is True
+    assert human["tool"] == "shell"
+    assert "call_id" in human
 
 
 @pytest.mark.asyncio
@@ -268,19 +271,17 @@ async def test_human_approval_latency_is_measured(ctx):
     events: list[dict] = []
     ctx.event_bus.subscribe(events.append)
 
-    async def slow_confirm(*args, **kwargs):
-        await asyncio.sleep(0.02)
-        return {"approved": True}
+    from decafclaw.confirmations import ConfirmationResponse
 
+    async def slow_confirm(request):
+        await asyncio.sleep(0.02)
+        return ConfirmationResponse(confirmation_id="c1", approved=True)
+
+    ctx.request_confirmation = slow_confirm
     with patch(
         "decafclaw.tools.shell_tools._execute_command", new_callable=AsyncMock, return_value=ToolResult(text="ok")
     ):
-        with patch(
-            "decafclaw.tools.shell_tools.request_confirmation",
-            new_callable=AsyncMock,
-            side_effect=slow_confirm,
-        ):
-            await check_shell_approval(ctx, "touch marker.txt")
+        await check_shell_approval(ctx, "touch marker.txt")
 
     human = next(event for event in events if event["type"] == "approval_human")
     assert human["approved"] is True

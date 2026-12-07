@@ -324,12 +324,15 @@ Direction is per conversation; the operator's preferences are per **scope**. Two
 - **Condense.** `shell_guidance(action="condense_scope_rules")` asks the active conversation model to merge the global rulebook into fewer scope-keyed rules and returns a draft for the same `admin_write`. Past 30 rules, `shell_guidance(action="list")` recommends it. The model call is not on the approval path; nothing condenses a rule mid-approval.
 - **Review.** `shell_guidance(action="list")` shows the rulebook, promotion candidates, and the condense recommendation — "the shapes the system learned", not 500 conversation paragraphs.
 
-**Telemetry.** Every decision publishes `approval_decision` (`command`, `cwd`, `decision`, `tier`, `reason`, `activity`, `activity_established`, `conv_id`); every human prompt publishes `approval_human` (`command`, `approved`, `latency_ms`, `tier`, …). The audit-log subscriber writes both to `audit.jsonl` when `audit_log.enabled`. Summarize them with:
+**Telemetry.** Every decision publishes `approval_decision` (`call_id`, `tool`, `command`, `cwd`, `decision`, `tier`, `reason`, `rule`, `activity`, `activity_established`, `conv_id`); every human prompt publishes `approval_human` (`call_id`, `tool`, `command`, `approved`, `latency_ms`, `tier`, …). Publication is centralized in `tools/confirmation.py`: `request_confirmation()` emits the human verdict itself, so **every** gated tool — shell, `send_email`, `admin_*`, skill activation, HTTP requests, vault grants — records a verdict, not just shell. The `call_id` is the per-invocation tool-call id, the deterministic join key between a machine verdict and the human's answer on the same call. The audit-log subscriber writes both to `audit.jsonl` when `audit_log.enabled`. Summarize them with:
 
 ```sh
 decafclaw approvals report              # last 7 days, text
 decafclaw approvals report --days 30 --json
+decafclaw approvals calibration         # machine verdict vs. human answer, joined by call_id
 ```
+
+**Calibration (#2209).** `decafclaw approvals calibration` joins `approval_decision` and `approval_human` records by `call_id` and reports, per `(tool, tier, rule)`: proposal volume, the machine stance breakdown (allow / deny / prompt), the human verdict breakdown, the disagreement rate — the false-positive signal, e.g. "the judge declined and the human approved anyway" — and the median human latency. Human prompts that never joined a machine verdict are counted separately (`unjoined_human_prompts`) so coverage stays visible. This is the dataset for tuning by hand: find tools that are always approved (auto-approve candidates) and heuristic rules that are false-positive machines.
 
 **Shadow mode (#1661).** `shell.direction_shadow_mode` (default `false`) derives activity for every command and publishes a `direction_shadow` audit event with `would_decide` (`prompt` for a new activity, `defer` on an unattended turn, `pass` for an established activity) and the activity fields. The real pipeline runs unchanged, so a week of shadow data can be compared against actual prompts and verdicts before the tier is trusted.
 
@@ -377,7 +380,7 @@ Three distinct knobs, deliberately separate: the **wait budget** (how long to wa
 
 When a job expires or is stopped, its partial stdout/stderr stay available: `shell_background_status` returns the buffered lines (or says "none captured before termination"), the completion record in the archive keeps the configured tails, and an unattended job's inbox notification reports how many lines were captured. For a long validation run, start it with `shell_background_start` (not through a foreground `| tail` pipeline, which buffers until EOF and loses output when killed), then read the status or the completion record.
 
-`shell_background_status` also takes `wait=N` (block until the job exits or the timeout expires), `cursor="auto"` (only output since this conversation's previous cursor read), `from_start=true` (re-read the whole buffer without advancing the cursor), and `tail_lines=N` (trim a running-job poll; default 20). The cursor is owned by the job, not the caller, so it survives compaction and new turns. A finished job returns everything unread; a cursor that fell behind the 500-line buffer reports the gap instead of returning a quietly incomplete delta (#1846).
+`shell_background_status` also takes `wait=N` (block until the job exits or the timeout expires), `wait_until=regex` with `wait=N` (block until a line appended after the call starts matches the milestone — or the ceiling expires — and return the matching line; only new lines are scanned, and a milestone hit does not consume the completion wake), `cursor="auto"` (only output since this conversation's previous cursor read), `from_start=true` (re-read the whole buffer without advancing the cursor), and `tail_lines=N` (trim a running-job poll; default 20). The cursor is owned by the job, not the caller, so it survives compaction and new turns. A finished job returns everything unread; a cursor that fell behind the 500-line buffer reports the gap instead of returning a quietly incomplete delta (#1846).
 
 `shell_background_start` also takes `follow_files=[...]` — worker log paths or globs (e.g. `tmp/run/session-*.log`) that status should follow alongside the job's own output (#2199). Paths are validated at start against the workspace containment rule (same as `cwd`); escapes are rejected before the process starts. Each followed file keeps its own server-owned cursor, so `cursor="auto"` polls never overlap; a glob that matches nothing yet is re-resolved on each read so late-created files are still followed (at most 5 files), a shrink is reported `(rotated)`, and growth past the 500-line per-read cap reports a gap. Files are only read, never written or deleted. See [Background Job Agent Wake](background-wake.md#follow_files-parameter-2199).
 
@@ -538,6 +541,27 @@ every `TOOL_HEARTBEAT_INTERVAL_SEC` (15s) carrying the elapsed time. A tool
 that publishes its own `tool_status` suppresses the heartbeat for the next
 interval; `Context.publish` records the timestamp on the per-call
 `ToolState.last_status_at`.
+
+### Per-tool circuit breaker (#325)
+
+A tool that fails `agent.tool_error_budget` (default 3, env
+`TOOL_ERROR_BUDGET`) **consecutive** times within a conversation has its
+circuit opened: further calls to that tool during the conversation return
+`[error: Tool <name> is temporarily unavailable due to repeated failures.]`
+immediately, without executing the tool function, so an agent retry loop
+against a broken tool stops burning tokens and time. A successful call
+resets that tool's consecutive failure count to zero; an open breaker is
+only cleared by a success (or a process restart).
+
+Implementation lives in `circuit_breaker.py`: `ToolCircuitBreaker` holds
+per-tool failure counts, and a module-level registry keyed by
+`Context.key()` keeps one breaker per conversation. State is in-memory and
+survives across turns of a conversation, but is never persisted to disk.
+`tool_error_budget <= 0` disables the breaker. The fast-fail result is a
+real execution-layer error (`is_error`/`ToolStatus.ERROR`), so transports
+render it like any other tool failure. This is distinct from the per-turn
+[loop breaker](loop-breaker.md) (identical-argument thrash within one turn)
+and the Mattermost turn-rate breaker (`mattermost.circuit_breaker_*`).
 
 ## MCP (`skills/mcp/tools.py`)
 

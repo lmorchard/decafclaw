@@ -67,10 +67,28 @@ def _is_image_part(part) -> bool:
     return isinstance(part, dict) and part.get("type") == "image_url"
 
 
-def _image_part_bytes(part: dict) -> int:
-    """Serialized byte size of an image part (base64 is ASCII, so chars == bytes)."""
+def _is_inline_part(part) -> bool:
+    """True for any part whose bytes ride in the request body.
+
+    Images and inline documents both consume the serialized payload, so the
+    byte/count budget must see both. Before #2255 only images did, which meant
+    a large PDF would have bypassed the cap entirely.
+    """
+    return isinstance(part, dict) and part.get("type") in ("image_url", "file_data")
+
+
+def _inline_part_bytes(part: dict) -> int:
+    """Serialized byte size of an inline payload (base64 is ASCII: chars == bytes)."""
+    if part.get("type") == "file_data":
+        data = part.get("file_data", {}).get("data", "")
+        return len(data) if isinstance(data, str) else 0
     url = part.get("image_url", {}).get("url", "")
     return len(url) if isinstance(url, str) else 0
+
+
+def _image_part_bytes(part: dict) -> int:
+    """Retained name for the image-only path; delegates to the inline sizer."""
+    return _inline_part_bytes(part)
 
 
 def _user_image_messages(llm_history: list[dict]):
@@ -88,7 +106,7 @@ def _user_image_messages(llm_history: list[dict]):
         content = m.get("content")
         if not isinstance(content, list):
             continue
-        part_indices = [j for j, p in enumerate(content) if _is_image_part(p)]
+        part_indices = [j for j, p in enumerate(content) if _is_inline_part(p)]
         if part_indices:
             yield i, part_indices
 
@@ -123,33 +141,64 @@ def _resolve(config, model_name: str):
     return provider_type, limits.max_images, limits.max_request_bytes, supports_vision
 
 
-def _omission_notice(
-    originals: list[dict] | None, msg_index: int, image_ordinal: int = 0, image_part_count: int | None = None
-) -> str:
-    """Omission-notice text for an evicted image.
+def _attachment_kind(mime: str) -> str:
+    """Part type an attachment resolves to: ``image_url`` or ``file_data``."""
+    return "image_url" if mime.startswith("image/") else "file_data"
 
-    Attributes the pre-resolve attachment filename to this part: the k-th image
-    part in a message maps to the k-th ``image/*`` attachment (the order
+
+def _attachment_is_inline(mime: str) -> bool:
+    """True when `resolve_attachments` inlines this MIME type.
+
+    Kept in step with `decafclaw.attachments.INLINE_DOCUMENT_MIME_TYPES`; an
+    attachment that resolves to a text placeholder must not be counted here, or
+    the ordinal-to-filename mapping would shift.
+    """
+    if mime.startswith("image/"):
+        return True
+    from decafclaw.attachments import INLINE_DOCUMENT_MIME_TYPES
+
+    return mime in INLINE_DOCUMENT_MIME_TYPES
+
+
+def _omission_notice(
+    originals: list[dict] | None,
+    msg_index: int,
+    image_ordinal: int = 0,
+    image_part_count: int | None = None,
+    kind: str = "image",
+) -> str:
+    """Omission-notice text for an evicted inline payload.
+
+    Attributes the pre-resolve attachment filename to this part: the k-th inline
+    part in a message maps to the k-th inlinable attachment (the order
     :func:`decafclaw.attachments.resolve_attachments` inlines them). A uniform
     fallback is used when no filename can be attributed (no ``originals``, an
     unattributable ordinal, or a missing-file shift). The filename lets the
     model — and a user — target a reread of exactly what was dropped.
 
-    ``image_part_count`` is the number of image parts actually present in the
-    resolved message. The k-th part maps to the k-th ``image/*`` attachment only
-    when every image attachment inlined: a file missing from the workspace
-    yields a text placeholder, not an image part, which shifts the mapping. A
-    count mismatch means naming a file would misattribute, so fall back to the
-    uniform notice.
+    ``image_part_count`` is the number of inline parts actually present in the
+    resolved message. The k-th part maps to the k-th inlinable attachment only
+    when every such attachment inlined: a file missing from the workspace yields
+    a text placeholder, not an inline part, which shifts the mapping. A count
+    mismatch means naming a file would misattribute, so fall back to the uniform
+    notice.
+
+    ``kind`` distinguishes an image from an inline document in the fallback text
+    (#2255) — "image omitted" would be wrong for a PDF.
     """
+    noun = "document" if kind == "file_data" else "image"
     if originals is not None and 0 <= msg_index < len(originals):
         atts = originals[msg_index].get("attachments") or []
-        image_names = [a.get("filename") for a in atts if (a.get("mime_type") or "").startswith("image/")]
-        if image_part_count is not None and len(image_names) != image_part_count:
-            return "[image omitted: provider image limit]"
-        if 0 <= image_ordinal < len(image_names) and image_names[image_ordinal]:
-            return f"[image omitted: provider image limit ({image_names[image_ordinal]})]"
-    return "[image omitted: provider image limit]"
+        names = [
+            a.get("filename")
+            for a in atts
+            if _attachment_is_inline(a.get("mime_type") or "") and _attachment_kind(a.get("mime_type") or "") == kind
+        ]
+        if image_part_count is not None and len(names) != image_part_count:
+            return f"[{noun} omitted: provider payload limit]"
+        if 0 <= image_ordinal < len(names) and names[image_ordinal]:
+            return f"[{noun} omitted: provider payload limit ({names[image_ordinal]})]"
+    return f"[{noun} omitted: provider payload limit]"
 
 
 def _other_serialized_bytes(llm_history: list[dict], tools: list[dict] | None) -> int:
@@ -167,7 +216,7 @@ def _other_serialized_bytes(llm_history: list[dict], tools: list[dict] | None) -
         content = m.get("content") if isinstance(m, dict) else None
         if isinstance(content, list):
             m2 = dict(m)
-            m2["content"] = [p for p in content if not _is_image_part(p)]
+            m2["content"] = [p for p in content if not _is_inline_part(p)]
             stripped.append(m2)
         else:
             stripped.append(m)
@@ -272,7 +321,7 @@ def apply_image_budget(
             if pi in dropped:
                 continue
             included += 1
-            inline_bytes += _image_part_bytes(llm_history[mi]["content"][pi])
+            inline_bytes += _inline_part_bytes(llm_history[mi]["content"][pi])
 
     report = ImageBudgetReport(
         provider_type=provider_type,
@@ -326,13 +375,19 @@ def _apply_evictions(
         # count guards filename attribution against missing-file shifts (see
         # _omission_notice).
         ordinal = 0
-        image_part_count = sum(1 for p in content if _is_image_part(p))
+        kind = "image_url"
+        image_part_count = sum(1 for p in content if _is_inline_part(p) and p.get("type") == kind)
         new_content = []
         for j, p in enumerate(content):
-            if _is_image_part(p):
+            if _is_inline_part(p):
                 if j in part_set:
                     new_content.append(
-                        {"type": "text", "text": _omission_notice(originals, i, ordinal, image_part_count)}
+                        {
+                            "type": "text",
+                            "text": _omission_notice(
+                                originals, i, ordinal, image_part_count, p.get("type", "image_url")
+                            ),
+                        }
                     )
                 else:
                     new_content.append(p)

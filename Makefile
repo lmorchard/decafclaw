@@ -54,10 +54,21 @@ typecheck:
 # See docs/dependency-install-policy.md.
 install:
 	uv sync
+	$(MAKE) install-hooks
 	cd src/decafclaw/web/static && \
 	  allow=$$(grep -vE '^[[:space:]]*(#|$)' .npm-script-allowlist 2>/dev/null | tr '\n' ' ') && \
 	  npm install --ignore-scripts && \
 	  if [ -n "$$allow" ]; then npm rebuild $$allow; fi
+
+# Point git at the repo's hooks so `.githooks/pre-commit` (main-clone guard,
+# #2246) is active. Run once per clone; `make install` does it too.
+#
+# `core.hooksPath` lives in the shared `.git/config`, so this applies to linked
+# worktrees as well — which is what we want: the guard must be active in both
+# places, refusing in the main clone and allowing in a worktree.
+install-hooks:
+	git config core.hooksPath .githooks
+	@echo "git hooks installed (core.hooksPath=.githooks)"
 
 # Install JS dependencies in static/ for a *check*. Uses `npm ci`, which installs
 # strictly from the lockfile and cannot write it — `npm install` can and does.

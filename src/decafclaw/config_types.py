@@ -453,6 +453,13 @@ class AgentConfig:
     # `<= 0` disables the wrapper globally. Per-tool overrides live on
     # TOOL_DEFINITIONS entries via the `timeout` key.
     tool_timeout_sec: int = 180
+    # Per-tool circuit breaker error budget (#325). After this many
+    # consecutive failed calls to the same tool within a conversation,
+    # further calls to that tool fail fast instead of executing, until a
+    # successful call resets the tool's consecutive failure count to zero.
+    # `<= 0` disables the breaker. State is in-memory per conversation (not
+    # persisted across restarts); see circuit_breaker.py.
+    tool_error_budget: int = 3
     # Wall-clock timeout for user confirmation prompts. `<= 0` or `None`
     # disables the timeout so the agent waits indefinitely.
     confirmation_timeout_sec: int | None = None
@@ -856,9 +863,9 @@ class EmailChannelConfig:
     # Deferred delivery (#1664): "immediate" sends as soon as the record is
     # published. "deferred" waits escalate_after_sec and drops delivery when
     # the record is acknowledged first. Only attended, non-high records can
-    # defer; email stays immediate by default because it is often the
-    # primary interface rather than an escalation channel.
-    delivery: str = "immediate"  # "immediate" | "deferred"
+    # defer. Email defers by default, matching ntfy push (#1665); set
+    # `delivery: "immediate"` to restore send-at-publish.
+    delivery: str = "deferred"  # "immediate" | "deferred"
     escalate_after_sec: float = 60.0
 
 
@@ -873,9 +880,10 @@ class MattermostDMChannelConfig:
     enabled: bool = False
     recipient_username: str = ""
     min_priority: str = "high"  # "low" | "normal" | "high"
-    # Deferred delivery (#1664): see EmailChannelConfig. A Mattermost DM may
-    # be the primary interface, so it stays immediate by default.
-    delivery: str = "immediate"  # "immediate" | "deferred"
+    # Deferred delivery (#1664): see EmailChannelConfig. A Mattermost DM
+    # defers by default too (#1665); set `delivery: "immediate"` when you
+    # use the DM as the primary interface and want send-at-publish.
+    delivery: str = "deferred"  # "immediate" | "deferred"
     escalate_after_sec: float = 60.0
 
 
