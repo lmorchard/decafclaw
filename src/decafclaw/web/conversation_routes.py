@@ -847,6 +847,65 @@ async def handle_cancel_side_question(request: Request, username: str, id: str) 
     return JSONResponse({"ok": True})
 
 
+class SideQuestionSpawnRequest(BaseModel):
+    question: str
+    answer: str = ""
+
+
+class ConversationSpawnResponse(TypedDict):
+    conv_id: str
+    title: str
+    created_at: str
+    updated_at: str
+    folder: NotRequired[str]
+
+
+@_authenticated
+async def handle_spawn_side_question(request: Request, username: str, id: str) -> JSONResponse:
+    """Spawn a new top-level conversation seeded with one side exchange (#2196).
+
+    Body: ``{"question": "...", "answer": "..."}``. The new conversation's
+    archive receives a provenance system note citing the parent
+    (``conv://<id>``), the question, and — when non-empty — the answer.
+    Parent history is not copied; cross-conversation read tools cover any
+    further context needs. The spawn inherits the parent's folder, like a
+    fork.
+    """
+    config = request.app.state.config
+    from . import conversation_spawn
+    from .conversation_folders import ConversationFolderIndex
+    from .conversations import ConversationIndex, can_read_conversation
+
+    index = ConversationIndex(config)
+    if not can_read_conversation(config, index, id, username):
+        return JSONResponse({"error": "not found"}, status_code=404)
+    try:
+        body = await request.json()
+    except Exception:
+        return JSONResponse({"error": "invalid json"}, status_code=400)
+    if not isinstance(body, dict):
+        return JSONResponse({"error": "invalid json body"}, status_code=400)
+    try:
+        req_data = SideQuestionSpawnRequest(**body)
+    except Exception as exc:
+        return JSONResponse({"error": f"invalid request payload: {exc}"}, status_code=400)
+    question = req_data.question.strip()
+    if not question:
+        return JSONResponse({"error": "question is required"}, status_code=400)
+
+    conv = conversation_spawn.spawn_side_question_conversation(
+        config, index, username, id, question=question, answer=req_data.answer.strip()
+    )
+    folder_index = ConversationFolderIndex(config, username)
+    source_folder = await folder_index.get_folder(id)
+    if source_folder and await folder_index.folder_exists(source_folder):
+        await folder_index.set_folder(conv.conv_id, source_folder)
+    result = conv.to_dict()
+    if source_folder:
+        result["folder"] = source_folder
+    return JSONResponse(result, status_code=201)
+
+
 class ContextMatch(BaseModel):
     name: str
     score: float
@@ -1235,6 +1294,21 @@ conversation_router.add_api_route(
     handle_cancel_side_question,
     methods=["POST"],
     response_model=SideQuestionCancelResponse,
+)
+conversation_router.add_api_route(
+    "/api/conversations/{id}/side-question/spawn",
+    handle_spawn_side_question,
+    methods=["POST"],
+    status_code=201,
+    response_model=ConversationSpawnResponse,
+    openapi_extra={
+        "requestBody": {
+            "required": True,
+            "content": {
+                "application/json": {"schema": SideQuestionSpawnRequest.model_json_schema()},
+            },
+        }
+    },
 )
 conversation_router.add_api_route(
     "/api/conversations/{id}/context",

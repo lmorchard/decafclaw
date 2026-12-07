@@ -21,8 +21,12 @@ Deploy steps::
     9  stop                         systemctl --user stop
     10 pull                         git merge --ff-only <sha>
     11 sync                         uv sync
+       pre-start hooks              declared hooks run here, in order; the
+                                    first non-zero exit aborts to rollback
     12 start                        systemctl --user start --no-block
     13 verify                       commit, status, MCP set and tool count
+       post-start hooks             declared hooks run here, in order; the
+                                    first non-zero exit is recorded, not rolled back
     14 success                      last_good = sha
        failure                      rollback, quarantine after N attempts
 
@@ -30,6 +34,19 @@ The timeout asymmetry is deliberate and expressed as separate code paths:
 no answer *before* a deploy refuses to deploy; no answer *after* a deploy
 rolls back. Inverting them produces either a rollback loop or a silently
 dead service.
+
+Hooks (``--hooks-manifest``, #1984) are per-repo declared commands in two
+slots. Each entry declares ``when`` (``pre-start`` or ``post-start``) and must
+sit in the slot matching that declaration; a mismatch is rejected before any
+deploy step runs. Pre-start hooks (migrations, schema changes) run between
+``uv sync`` and start, so a failure takes the existing rollback path to
+``last_good``. Post-start hooks (reindex, cache warm, smoke tests) run after
+``/health`` verification succeeds and before ``last_good`` updates; a failure
+there must not roll back -- the service is already healthy and serving, so
+rolling back would convert a partial success into an outage. It is recorded and
+reported instead. Idempotency is the hook author's contract: a rolled-back
+deploy re-runs pre-start hooks on the next attempt, so the runner documents
+it rather than tries to prove it.
 
 Exit codes::
 
@@ -107,6 +124,86 @@ class VerifyResult:
     ok: bool
     reason: str = ""
     health: dict | None = None
+
+
+# -- Hooks -------------------------------------------------------------------
+
+
+@dataclass
+class DeployHook:
+    """A single command declared in a deploy hook manifest.
+
+    ``when`` is the hook's explicit identity. ``pre-start`` hooks must run
+    after ``uv sync`` and before ``systemctl start`` (migrations, schema
+    changes); ``post-start`` hooks run after ``/health`` verification succeeds
+    (reindex, cache warm, smoke tests). The manifest slot an entry sits in
+    must match ``when``; a mismatch is rejected at load time, not silently
+    relocated. Idempotency is the hook author's contract: a rolled-back deploy
+    re-runs pre-start hooks on the next attempt.
+    """
+
+    name: str
+    when: str
+    command: str
+
+
+HOOK_SLOTS = {"pre-start": "pre_start", "post-start": "post_start"}
+
+
+class HookManifestError(Exception):
+    """The deploy hook manifest exists but cannot be trusted."""
+
+
+def load_hooks(path: Path) -> tuple[list[DeployHook], list[DeployHook]]:
+    """Load and validate a hook manifest, returning ``(pre_start, post_start)``.
+
+    Each slot lists hooks in execution order. Every entry declares ``when``
+    and must sit in the slot matching that declaration: a ``post-start`` hook
+    listed under ``pre_start`` is rejected here, before any deploy step runs,
+    rather than silently executing in the wrong slot. An unreadable or
+    mis-slotted manifest is a configuration error, so the run refuses instead
+    of deploying with hooks quietly skipped.
+    """
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError as exc:
+        raise HookManifestError(f"hook manifest not found: {path}") from exc
+    except (OSError, ValueError) as exc:
+        raise HookManifestError(f"cannot read hook manifest {path}: {exc}") from exc
+    if not isinstance(raw, dict):
+        raise HookManifestError(f"hook manifest {path} is not a JSON object")
+    unknown = sorted(set(raw) - set(HOOK_SLOTS.values()))
+    if unknown:
+        raise HookManifestError(
+            f"hook manifest {path} has unknown top-level key(s): {', '.join(unknown)}; "
+            f"expected only {', '.join(sorted(HOOK_SLOTS.values()))}"
+        )
+
+    def parse(slot: str, when: str) -> list[DeployHook]:
+        entries = raw.get(slot) or []
+        if not isinstance(entries, list):
+            raise HookManifestError(f"hook manifest {path} {slot!r} is not a list")
+        hooks: list[DeployHook] = []
+        for index, entry in enumerate(entries):
+            where = f"{path} {slot}[{index}]"
+            if not isinstance(entry, dict):
+                raise HookManifestError(f"hook manifest {where} is not an object")
+            command = str(entry.get("command") or "").strip()
+            if not command:
+                raise HookManifestError(f"hook manifest {where} declares no command")
+            declared = entry.get("when")
+            if not isinstance(declared, str) or not declared.strip():
+                raise HookManifestError(f"hook manifest {where} ({command!r}) declares no 'when' slot")
+            if declared != when:
+                raise HookManifestError(
+                    f"hook manifest {where} ({command!r}) declares when={declared!r}, not {when!r}; "
+                    "a hook must sit in the slot matching its declared kind"
+                )
+            name = str(entry.get("name") or "").strip() or command
+            hooks.append(DeployHook(name=name, when=when, command=command))
+        return hooks
+
+    return parse(HOOK_SLOTS["pre-start"], "pre-start"), parse(HOOK_SLOTS["post-start"], "post-start")
 
 
 # -- State -------------------------------------------------------------------
@@ -190,6 +287,7 @@ class RunnerConfig:
     health_url: str = "http://127.0.0.1:18880/health"
     backup_cmd: list[str] | None = None
     notify_file: Path | None = None
+    hooks_manifest: Path | None = None
     max_attempts: int = DEFAULT_MAX_ATTEMPTS
     idle_timeout: float = 300.0
     verify_timeout: float = 90.0
@@ -567,7 +665,26 @@ class DeployRunner:
             return False, f"backup failed (exit {result.returncode}): {detail}"
         return True, ""
 
-    def deploy_code(self, candidate: str) -> tuple[bool, str]:
+    def _run_hooks(self, hooks: list[DeployHook], *, slot: str) -> tuple[bool, str]:
+        """Run declared hooks in order; the first non-zero exit stops the rest.
+
+        Hooks go through ``self._run``, so they inherit the command watchdog:
+        a hook wedged past the timeout is abandoned with
+        ``COMMAND_TIMEOUT_EXIT`` like any other child command instead of
+        holding the deploy lock.
+        """
+        for hook in hooks:
+            cmd = shlex.split(hook.command)
+            if not cmd:
+                return False, f"{slot} hook {hook.name!r} has an empty command"
+            self._say(f"Running {slot} hook {hook.name!r}: {hook.command}")
+            result = self._run(cmd, self.config.repo_dir)
+            if result.returncode != 0:
+                detail = (result.stderr or result.stdout).strip()
+                return False, f"{slot} hook {hook.name!r} failed (exit {result.returncode}): {detail or 'no output'}"
+        return True, ""
+
+    def deploy_code(self, candidate: str, pre_start: list[DeployHook] | None = None) -> tuple[bool, str]:
         stop = self._systemctl("stop")
         if stop.returncode != 0:
             return False, f"systemctl stop failed: {stop.stderr.strip()}"
@@ -577,6 +694,12 @@ class DeployRunner:
         sync = self._uv_sync()
         if sync.returncode != 0:
             return False, f"uv sync failed: {(sync.stderr or sync.stdout).strip()}"
+        hooks_ok, hook_reason = self._run_hooks(pre_start or [], slot="pre-start")
+        if not hooks_ok:
+            # The service is stopped and the new code is pulled but not started.
+            # The caller's rollback path restores last_good, so a failed hook is
+            # the existing failure mode triggered one step earlier, not a new one.
+            return False, hook_reason
         start = self._systemctl("start", "--no-block")
         if start.returncode != 0:
             return False, f"systemctl start failed: {start.stderr.strip()}"
@@ -603,16 +726,26 @@ class DeployRunner:
     # -- orchestration ------------------------------------------------------
 
     def run(self) -> int:
+        # Validate the hook manifest before touching anything: a mis-slotted or
+        # unreadable manifest must refuse the run, not deploy with hooks quietly
+        # skipped or run in the wrong slot.
+        try:
+            pre_start, post_start = (
+                load_hooks(self.config.hooks_manifest) if self.config.hooks_manifest is not None else ([], [])
+            )
+        except HookManifestError as exc:
+            self._say(str(exc))
+            return EXIT_USAGE
         lock = self.acquire_lock()
         if lock is None:
             self._say("Another deploy runner holds the lock; refusing.")
             return EXIT_BLOCKED
         try:
-            return self._run_unlocked()
+            return self._run_unlocked(pre_start, post_start)
         finally:
             lock.close()
 
-    def _run_unlocked(self) -> int:
+    def _run_unlocked(self, pre_start: list[DeployHook], post_start: list[DeployHook]) -> int:
         config = self.config
         try:
             state = DeployState.load(config.state_file)
@@ -674,17 +807,34 @@ class DeployRunner:
         state.save(config.state_file)
         self._say(f"Deploying {candidate[:12]} (attempt {attempts})")
 
-        deployed, reason = self.deploy_code(candidate)
+        deployed, reason = self.deploy_code(candidate, pre_start)
         if deployed:
             verified = self.verify(candidate, baseline, require_commit=True)
             if verified.ok:
-                state.last_good = candidate
-                state.last_attempt = None
-                state.save(config.state_file)
-                self._say(f"Deploy succeeded: {candidate[:12]} is serving.")
+                hooks_ok, hook_reason = self._run_hooks(post_start, slot="post-start")
+                if hooks_ok:
+                    state.last_good = candidate
+                    state.last_attempt = None
+                    state.save(config.state_file)
+                    self._say(f"Deploy succeeded: {candidate[:12]} is serving.")
+                    self._notify_outcome(
+                        title="Deploy succeeded",
+                        body=f"{candidate[:12]} is serving after {attempts} attempt(s).",
+                    )
+                    return EXIT_OK
+                # A post-start hook failed after the service became healthy.
+                # Rolling back would convert a partial success into an outage,
+                # so record the failure instead: last_good stays unset for this
+                # attempt and the next run sees an attempt that did not fully
+                # complete.
+                self._say(f"Deploy serving {candidate[:12]}, but post-start hook failed: {hook_reason}")
                 self._notify_outcome(
-                    title="Deploy succeeded",
-                    body=f"{candidate[:12]} is serving after {attempts} attempt(s).",
+                    title=f"Deploy succeeded with post-start hook failure ({candidate[:12]})",
+                    body=(
+                        f"{hook_reason}\n"
+                        f"The service is serving {candidate[:12]}; last_good was not updated for this attempt."
+                    ),
+                    priority="high",
                 )
                 return EXIT_OK
             reason = verified.reason
@@ -788,6 +938,11 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--health-url", default="http://127.0.0.1:18880/health")
     parser.add_argument("--backup-cmd", default=None, help="command run before stopping; abort if it fails")
     parser.add_argument("--notify-file", default=None, help="notification inbox JSONL to append deploy records")
+    parser.add_argument(
+        "--hooks-manifest",
+        default=None,
+        help="JSON manifest declaring pre_start/post_start deploy hooks (default: none)",
+    )
     parser.add_argument("--max-attempts", type=int, default=DEFAULT_MAX_ATTEMPTS)
     parser.add_argument("--idle-timeout", type=float, default=300.0)
     parser.add_argument("--verify-timeout", type=float, default=90.0)
@@ -836,6 +991,7 @@ def main(argv: list[str] | None = None) -> int:
         health_url=args.health_url,
         backup_cmd=shlex.split(args.backup_cmd) if args.backup_cmd else None,
         notify_file=Path(args.notify_file).expanduser() if args.notify_file else None,
+        hooks_manifest=Path(args.hooks_manifest).expanduser() if args.hooks_manifest else None,
         max_attempts=args.max_attempts,
         idle_timeout=args.idle_timeout,
         verify_timeout=args.verify_timeout,

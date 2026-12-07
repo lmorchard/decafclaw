@@ -58,13 +58,19 @@ REVIEWED_CONSUMERS: dict[tuple[str, str], str] = {
     # -- gates: these consult grants_capability --------------------------------
     ("schedules.py", "_resolve_skill_dir"): "GATE (#739): grants_capability filter; a workspace candidate falls "
     "through to the next name and then to task.path.parent, so an "
-    "agent-writable dir can never anchor a pre-approved shell pattern.",
+    "agent-writable dir can never anchor a pre-approved shell pattern. "
+    "Promoted workspace skills (#2099) do NOT anchor it either — the "
+    "workspace stays agent-writable, so pre-approval must not point into "
+    "it.",
     (
         "schedules.py",
         "_render_required_skill_bodies",
-    ): "GATE (#740): grants_capability skip. <loaded_skills> is the full body "
-    "presented as instructions in force on a turn that installs real "
-    "pre-approvals; mirrors prompts/__init__.py.",
+    ): "GATE (#740): grants_schedule_capability skip. <loaded_skills> is the "
+    "full body presented as instructions in force on a turn that installs "
+    "real pre-approvals; mirrors prompts/__init__.py. The schedule "
+    "predicate additionally admits skills the user promoted by name via "
+    "config.trusted_workspace_skills (#2099) — a human trust decision, "
+    "not agent self-elevation.",
     ("commands.py", "execute_command"): "GATE (#737): grants_capability gates BOTH the pre-approval install "
     "and requires_skills activation. Restriction still applies at every "
     "tier; the command's own activation stays ungated because the human "
@@ -75,8 +81,12 @@ REVIEWED_CONSUMERS: dict[tuple[str, str], str] = {
     "grants_capability before importing any tools.py (#744). This is the "
     "shared startup call site (decafclaw.main and the ephemeral test server "
     "both run it, #957); the decision lands in the callee.",
-    ("schedules.py", "setup_schedule_ctx"): "GATE (#731 vector 5): skips trust_tier == 'workspace' before "
-    "activate_skill_internal, which execs the skill's tools.py.",
+    ("schedules.py", "setup_schedule_ctx"): "GATE (#731 vector 5): skips skills that fail "
+    "grants_schedule_capability before activate_skill_internal, which execs "
+    "the skill's tools.py. The predicate is placement trust plus the "
+    "name-based promotion allowlist config.trusted_workspace_skills (#2099)"
+    " — an explicit user decision that a named workspace skill may run "
+    "unattended; everything else about workspace tier is unchanged.",
     (
         "skills/__init__.py",
         "activate_always_loaded",

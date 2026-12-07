@@ -24,6 +24,7 @@ export class SideQuestionDrawer extends LitElement {
     _streamingText: { state: true },
     _error: { state: true },
     _statusFeedback: { state: true },
+    _spawning: { state: true },
   };
 
   createRenderRoot() {
@@ -40,12 +41,20 @@ export class SideQuestionDrawer extends LitElement {
     this._streamingText = '';
     this._error = '';
     this._statusFeedback = '';
+    this._spawning = false;
     /** @type {AbortController|null} */
     this._abortController = null;
     /** @type {Map<string, Array<{role: 'user'|'assistant', content: string}>>} */
     this._threadsByConv = new Map();
     this._currentRequestId = 0;
     this._activeGeneratingConvId = '';
+    /**
+     * ConversationStore wired by app.js (setupSideQuestion); used to spawn a
+     * new conversation from a side exchange (#2196). Not a reactive property:
+     * it is a service reference, like the stores on the other components.
+     * @type {any}
+     */
+    this.store = null;
   }
 
   connectedCallback() {
@@ -287,6 +296,70 @@ export class SideQuestionDrawer extends LitElement {
     }, 2000);
   }
 
+  /**
+   * Start a new top-level conversation seeded with this side exchange
+   * (#2196): the question paired with the given answer, plus a provenance
+   * note citing the parent conversation. The store (wired by app.js)
+   * creates and selects the new conversation; nothing is copied from the
+   * parent beyond the exchange itself.
+   * @param {string} answer the assistant answer to seed
+   * @param {number} messageIndex index of that answer in the side thread
+   */
+  async startNewConversation(answer, messageIndex) {
+    if (this._spawning) return;
+    const question = this.#questionBefore(messageIndex);
+    if (!question) {
+      this._error = 'No question to seed the new conversation.';
+      return;
+    }
+    const parentConvId = this.convId || this.#resolveActiveConvId();
+    if (!parentConvId) {
+      this._error = 'No active conversation selected.';
+      return;
+    }
+    if (typeof this.store?.spawnFromSideQuestion !== 'function') {
+      this._error = 'Conversation store is unavailable.';
+      return;
+    }
+    this._spawning = true;
+    this._error = '';
+    this._statusFeedback = 'Starting new conversation…';
+    let conv = null;
+    try {
+      conv = await this.store.spawnFromSideQuestion({ parentConvId, question, answer: answer || '' });
+    } catch (err) {
+      // The store toasts API failures and returns null; a thrown error is
+      // unexpected, so log it and fall through to the failure feedback.
+      console.error('Failed to spawn conversation:', err);
+      conv = null;
+    } finally {
+      this._spawning = false;
+    }
+    if (conv) {
+      this._statusFeedback = 'New conversation started!';
+      setTimeout(() => {
+        this._statusFeedback = '';
+      }, 2000);
+    } else {
+      // The store already toasts the failure reason.
+      this._statusFeedback = '';
+    }
+  }
+
+  /**
+   * The most recent non-empty user question before `messageIndex` — the
+   * question the assistant message at that index answered.
+   * @param {number} messageIndex
+   * @returns {string}
+   */
+  #questionBefore(messageIndex) {
+    for (let i = Math.min(messageIndex, this._thread.length) - 1; i >= 0; i--) {
+      const msg = this._thread[i];
+      if (msg.role === 'user' && (msg.content || '').trim()) return msg.content.trim();
+    }
+    return '';
+  }
+
   #resolveActiveConvId() {
     const chatView = /** @type {any} */ (document.querySelector('chat-view'));
     if (chatView?._convId) return chatView._convId;
@@ -359,7 +432,7 @@ export class SideQuestionDrawer extends LitElement {
           </div>
         ` : nothing}
 
-        ${this._thread.map(msg => html`
+        ${this._thread.map((msg, msgIndex) => html`
           ${msg.role === 'user' ? html`
             <div class="side-user-msg">${msg.content}</div>
           ` : html`
@@ -373,6 +446,14 @@ export class SideQuestionDrawer extends LitElement {
                   title="Copy to main chat composer"
                   aria-label="Send to main conversation"
                 >&#x21B3; Send to main conversation</button>
+                <button
+                  type="button"
+                  class="spawn-conversation-btn outline"
+                  ?disabled=${this._spawning}
+                  @click=${() => this.startNewConversation(msg.content, msgIndex)}
+                  title="Start a new conversation seeded with this exchange"
+                  aria-label="Start new conversation from this side exchange"
+                >&#x2197; Start new conversation</button>
               </div>
             </div>
           `}

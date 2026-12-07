@@ -265,4 +265,147 @@ describe('SideQuestionDrawer (#1141)', () => {
     expect(cancelCalledWith).toBe('conv-test-1');
     expect(drawer.convId).toBe('conv-test-2');
   });
+
+  // -- Spawn a new conversation from a side exchange (#2196) -------------------
+
+  /** @returns {any} the store mock wired onto the drawer */
+  function wireStoreMock() {
+    const store = { spawnFromSideQuestion: vi.fn().mockResolvedValue({ conv_id: 'conv-spawned' }) };
+    drawer.store = store;
+    return store;
+  }
+
+  it('renders Start new conversation next to Send to main on assistant answers', async () => {
+    drawer.openDrawer();
+    drawer._thread = [
+      { role: 'user', content: 'What is this?' },
+      { role: 'assistant', content: 'This is a test explanation.' },
+    ];
+    await drawer.updateComplete;
+
+    const sendBtn = drawer.querySelector('.send-to-main-btn');
+    const spawnBtn = drawer.querySelector('.spawn-conversation-btn');
+    expect(sendBtn).not.toBeNull();
+    expect(spawnBtn).not.toBeNull();
+    expect(spawnBtn?.textContent).toContain('Start new conversation');
+    // User messages carry no action buttons.
+    expect(drawer.querySelectorAll('.side-user-msg .spawn-conversation-btn')).toHaveLength(0);
+  });
+
+  it('spawn button seeds the new conversation with the paired question and answer', async () => {
+    const store = wireStoreMock();
+    drawer.openDrawer();
+    drawer._thread = [
+      { role: 'user', content: 'What is this?' },
+      { role: 'assistant', content: 'This is a test explanation.' },
+    ];
+    await drawer.updateComplete;
+
+    drawer.querySelector('.spawn-conversation-btn').click();
+    await vi.waitFor(() => expect(store.spawnFromSideQuestion).toHaveBeenCalledTimes(1));
+
+    expect(store.spawnFromSideQuestion).toHaveBeenCalledWith({
+      parentConvId: 'conv-test-1',
+      question: 'What is this?',
+      answer: 'This is a test explanation.',
+    });
+    await drawer.updateComplete;
+    expect(drawer._statusFeedback).toBe('New conversation started!');
+  });
+
+  it('pairs each assistant answer with the question immediately before it', async () => {
+    const store = wireStoreMock();
+    drawer.openDrawer();
+    drawer._thread = [
+      { role: 'user', content: 'First question' },
+      { role: 'assistant', content: 'First answer' },
+      { role: 'user', content: 'Second question' },
+      { role: 'assistant', content: 'Second answer' },
+    ];
+    await drawer.updateComplete;
+
+    const spawnButtons = drawer.querySelectorAll('.spawn-conversation-btn');
+    expect(spawnButtons).toHaveLength(2);
+
+    // Spawn from the second answer seeds the second exchange only.
+    await drawer.startNewConversation('Second answer', 3);
+    expect(store.spawnFromSideQuestion).toHaveBeenCalledWith({
+      parentConvId: 'conv-test-1',
+      question: 'Second question',
+      answer: 'Second answer',
+    });
+  });
+
+  it('spawn reports an error when no store is wired or no question precedes', async () => {
+    drawer.openDrawer();
+    drawer._thread = [
+      { role: 'user', content: 'Q1' },
+      { role: 'assistant', content: 'A1' },
+    ];
+    await drawer.updateComplete;
+
+    // No store wired: the action fails loudly instead of doing nothing.
+    await drawer.startNewConversation('A1', 1);
+    expect(drawer._error).toContain('store');
+
+    // Store wired but the answer has no preceding question.
+    const store = wireStoreMock();
+    drawer._error = '';
+    drawer._thread = [{ role: 'assistant', content: 'Orphan answer' }];
+    await drawer.updateComplete;
+    await drawer.startNewConversation('Orphan answer', 0);
+    expect(store.spawnFromSideQuestion).not.toHaveBeenCalled();
+    expect(drawer._error).toContain('question');
+  });
+
+  it('spawn keeps the button disabled while a spawn is in flight', async () => {
+    let resolveSpawn = /** @type {(value: any) => void} */ (() => {});
+    const store = {
+      spawnFromSideQuestion: vi.fn().mockImplementation(
+        () =>
+          new Promise((resolve) => {
+            resolveSpawn = resolve;
+          })
+      ),
+    };
+    drawer.store = store;
+    drawer.openDrawer();
+    drawer._thread = [
+      { role: 'user', content: 'Q1' },
+      { role: 'assistant', content: 'A1' },
+    ];
+    await drawer.updateComplete;
+
+    const spawnPromise = drawer.startNewConversation('A1', 1);
+    await drawer.updateComplete;
+    expect(drawer.querySelector('.spawn-conversation-btn')?.disabled).toBe(true);
+
+    resolveSpawn({ conv_id: 'conv-spawned' });
+    await spawnPromise;
+    await drawer.updateComplete;
+    expect(drawer.querySelector('.spawn-conversation-btn')?.disabled).toBe(false);
+  });
+
+  it('spawn clears feedback after the success window', async () => {
+    vi.useFakeTimers();
+    try {
+      wireStoreMock();
+      drawer.openDrawer();
+      drawer._thread = [
+        { role: 'user', content: 'Q1' },
+        { role: 'assistant', content: 'A1' },
+      ];
+      await drawer.updateComplete;
+
+      await drawer.startNewConversation('A1', 1);
+      await drawer.updateComplete;
+      expect(drawer._statusFeedback).toBe('New conversation started!');
+
+      vi.advanceTimersByTime(2500);
+      await drawer.updateComplete;
+      expect(drawer._statusFeedback).toBe('');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

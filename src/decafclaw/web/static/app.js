@@ -828,6 +828,9 @@ if (canvasResizeHandle) {
 function setupSideQuestion() {
   const drawer = /** @type {any} */ (document.querySelector('side-question-drawer'));
   if (drawer) {
+    // The drawer spawns new conversations through the store (#2196), the
+    // same service reference the other components receive.
+    drawer.store = store;
     drawer.convId = store.currentConvId || '';
     store.addEventListener('change', () => {
       drawer.convId = store.currentConvId || '';

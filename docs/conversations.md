@@ -102,6 +102,8 @@ Side questions (#1141) allow users to ask out-of-band explanation questions agai
 
 Side questions execute via `ConversationManager.run_side_question()`. They run with an isolated `Context` (with tools stripped, reflection disabled, and vault retrieval skipped), read-only access to the conversation messages up to the current turn, and independent cancellation. They do not acquire the per-conversation lock or modify `state.busy`, and are never written to `archive.jsonl` or compaction history.
 
+A side exchange can be promoted into a regular conversation (#2196): `POST /api/conversations/{conv_id}/side-question/spawn` creates a new top-level conversation seeded with just that exchange — the question as a user message, the answer as an assistant message — preceded by a system note citing the parent conversation (`conv://<parent_id>`). Unlike a fork (#1581), nothing is copied from the parent; cross-conversation read tools exist for pulling in more parent context. The spawn inherits the parent's folder and is selected in the web UI immediately (`spawn_side_question_conversation` in `web/conversation_spawn.py`).
+
 ## Turn lifecycle
 
 `ConversationManager` emits `turn_complete` **exactly once** for every dispatched turn — the settle point. It is emitted from the turn runner's `finally` block, after the state is persisted and the busy flag is reset, and before any queued follow-up messages are dispatched. The `reason` field names the outcome:
