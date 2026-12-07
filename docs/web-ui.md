@@ -124,6 +124,16 @@ thinking row when a turn has thinking, otherwise the assistant row. The wire
 format is unchanged: `message_complete.thinking` and archived
 `assistant.thinking` still carry the text.
 
+**Last-call LLM performance in the footer (#2253).** The assistant message
+footer appends the turn's last LLM call performance —
+`· <ttft> ms ttft · <tok/s> tok/s` — after the turn token counts. The live
+`message_complete` frame carries `last_call: { ttft_ms, completion_tps, model }`
+(threaded from the turn's last `llm_end` event), and the same payload is
+persisted on the archived assistant row, so a conversation reload keeps the
+performance footer. Non-streaming calls have no first-chunk bracket, so their
+TTFT renders as `—`; a call that reported no completion tokens renders `—` for
+tok/s. See [metrics](metrics.md) for how the two figures are computed.
+
 **Silent wake rows (#1852).** A wake turn that ends with
 `BACKGROUND_WAKE_OK` is hidden live, but its archived assistant row carries
 `suppress_user_message: true` and a sentinel-stripped body. History reload

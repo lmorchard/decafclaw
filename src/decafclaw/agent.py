@@ -112,6 +112,12 @@ def _archive(ctx: "Context", msg) -> None:
     """Archive a message, logging errors but never raising."""
     if ctx.skip_archive:
         return
+    # #2253 — persist the turn's last-call performance on every archived
+    # assistant row so the web client's footer survives a reload. The copy
+    # keeps the key out of the in-memory history (provider-safe for this
+    # turn); replayed rows drop it again via _strip_archive_metadata.
+    if msg.get("role") == "assistant" and ctx.last_llm_call is not None:
+        msg = {**msg, "last_call": ctx.last_llm_call}
     wrote = False
     try:
         append_message(ctx.config, ctx.key(), msg)
@@ -484,15 +490,26 @@ async def _call_llm_with_events(
             response = await call_llm(config, messages, tools=tools, **llm_kwargs)
     duration_ms = (time.monotonic() - start_time) * 1000
     ttft_ms = (first_chunk_at - start_time) * 1000 if first_chunk_at is not None else None
+    completion_tps = _completion_tokens_per_second(response, duration_ms, ttft_ms)
+    model = model_name or ctx.active_model or effective_default_model(config)
+    # #2253 — remember this call's performance so the turn's final
+    # assistant row persists it for the web client's reload path. The
+    # last call of the turn wins; the websocket forwarder reads the same
+    # shape off the llm_end event for the live footer.
+    ctx.last_llm_call = {
+        "ttft_ms": ttft_ms,
+        "completion_tps": completion_tps,
+        "model": model,
+    }
     await ctx.publish(
         "llm_end",
         iteration=iteration,
         content=response.get("content"),
         has_tool_calls=bool(response.get("tool_calls")),
         duration_ms=duration_ms,
-        model=model_name or ctx.active_model or effective_default_model(config),
+        model=model,
         ttft_ms=ttft_ms,
-        completion_tps=_completion_tokens_per_second(response, duration_ms, ttft_ms),
+        completion_tps=completion_tps,
     )
     return response
 

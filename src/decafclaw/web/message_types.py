@@ -280,6 +280,7 @@ class SrvMessageComplete(TypedDict):
     context_usage: NotRequired[int]
     context_limit: NotRequired[int]
     provenance: NotRequired[dict[str, object]]
+    last_call: NotRequired[dict[str, object]]
 
 
 class SrvModelChanged(TypedDict):

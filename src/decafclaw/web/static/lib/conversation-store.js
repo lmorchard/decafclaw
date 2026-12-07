@@ -33,6 +33,7 @@ import { apiCall, apiErrorMessage } from './api.js';
  * @property {boolean} [_merged]
  * @property {Array<{text: string, timestamp: string}>} [statusHistory]
  * @property {{prompt_tokens: number, completion_tokens: number, total_tokens: number}|null} [usage]
+ * @property {{ttft_ms: number|null, completion_tps: number|null, model: string}|null} [last_call] last LLM call performance for the turn (#2253)
  * @property {object} [record]
  * @property {object} [data]
  * @property {{widget_type: string, target: string, data: object}|null} [widget]
