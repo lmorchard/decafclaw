@@ -16,6 +16,7 @@ from decafclaw.events import EventBus
 from decafclaw.notification_channels import ntfy as ntfy_mod
 from decafclaw.notification_channels import should_defer
 from decafclaw.notification_channels.email import make_email_adapter
+from decafclaw.notification_channels.mattermost_dm import make_mattermost_dm_adapter
 from decafclaw.notification_channels.ntfy import make_ntfy_adapter
 from decafclaw.notification_escalation import EscalationScheduler, pending_path
 
@@ -44,6 +45,29 @@ def _enable_ntfy(config, *, escalate=60.0, confirmation_escalate=60.0, delivery=
     cfg.confirmation_escalate_after_sec = confirmation_escalate
     cfg.notify_on_confirmation = True
     return config
+
+
+def _enable_mm_dm(config, *, escalate=60.0, delivery="deferred"):
+    cfg = config.notifications.channels.mattermost_dm
+    cfg.enabled = True
+    cfg.recipient_username = "les"
+    cfg.min_priority = "low"
+    cfg.delivery = delivery
+    cfg.escalate_after_sec = escalate
+    return cfg
+
+
+def _enable_email(config, *, escalate=60.0, delivery="deferred"):
+    config.email.enabled = True
+    config.email.smtp_host = "smtp.example.com"
+    config.email.sender_address = "bot@example.com"
+    cfg = config.notifications.channels.email
+    cfg.enabled = True
+    cfg.recipient_addresses = ["ops@example.com"]
+    cfg.min_priority = "low"
+    cfg.delivery = delivery
+    cfg.escalate_after_sec = escalate
+    return cfg
 
 
 @pytest.fixture(autouse=True)
@@ -271,6 +295,124 @@ async def test_email_deferred_channel_waits_for_escalation(config, monkeypatch):
         assert [e.key for e in scheduler.pending()] == [record.id]
         await asyncio.wait_for(fired.wait(), timeout=2)
         assert sent and sent[0]["to"] == ["ops@example.com"]
+    finally:
+        await scheduler.stop()
+
+
+@pytest.mark.asyncio
+async def test_mattermost_dm_deferred_channel_waits_for_escalation(config):
+    """DM defers by default too (#1665): arm first, deliver only if unread."""
+    _enable_mm_dm(config, escalate=0.01)
+    fired = asyncio.Event()
+    sent: list[tuple[str, str]] = []
+
+    async def fake_post(recipient, body):
+        sent.append((recipient, body))
+        fired.set()
+
+    mm_client = AsyncMock()
+    mm_client.post_direct_message.side_effect = fake_post
+
+    # Deferred delivery re-reads the durable inbox record at fire time, so
+    # the record must exist there (the real notify() path writes it).
+    record = await notifs.notify(config, category="agent", title="live", priority="normal", attended=True)
+
+    scheduler = _scheduler(config)
+    handler = make_mattermost_dm_adapter(config, mm_client, scheduler=scheduler)
+    try:
+        await handler({"type": "notification_created", "record": record.to_dict()})
+        assert sent == []
+        assert [e.key for e in scheduler.pending()] == [record.id]
+        await asyncio.wait_for(fired.wait(), timeout=2)
+        assert sent and sent[0][0] == "les" and "live" in sent[0][1]
+    finally:
+        await scheduler.stop()
+
+
+@pytest.mark.asyncio
+async def test_mattermost_dm_deferred_fire_drops_read_record(config):
+    """A record read before the escalation fires never reaches the DM."""
+    _enable_mm_dm(config)  # escalate=60 so the timer can't beat the read
+    mm_client = AsyncMock()
+    scheduler = _scheduler(config)
+    handler = make_mattermost_dm_adapter(config, mm_client, scheduler=scheduler)
+    try:
+        record = await notifs.notify(config, category="agent", title="attended", priority="normal", attended=True)
+        await handler({"type": "notification_created", "record": record.to_dict()})
+        assert [e.key for e in scheduler.pending()] == [record.id]
+
+        await notifs.mark_read(config, record.id)
+        # Simulate the armed timer running anyway (e.g. restart race): the
+        # adapter re-checks read state at fire time and drops the DM.
+        await scheduler._deliverers["mattermost_dm"]({"record_id": record.id})
+        mm_client.post_direct_message.assert_not_awaited()
+    finally:
+        await scheduler.stop()
+
+
+@pytest.mark.asyncio
+async def test_mattermost_dm_immediate_channel_sends_at_publish(config):
+    """`delivery: "immediate"` restores the pre-#1665 send-at-publish."""
+    _enable_mm_dm(config, delivery="immediate")
+    mm_client = AsyncMock()
+    scheduler = _scheduler(config)
+    handler = make_mattermost_dm_adapter(config, mm_client, scheduler=scheduler)
+    try:
+        await handler({"type": "notification_created", "record": _rec(priority="normal", attended=True).to_dict()})
+        await asyncio.sleep(0)
+        await asyncio.sleep(0)
+        mm_client.post_direct_message.assert_awaited_once()
+        assert scheduler.pending() == []
+    finally:
+        await scheduler.stop()
+
+
+@pytest.mark.asyncio
+async def test_email_deferred_fire_drops_read_record(config, monkeypatch):
+    """A record read before the escalation fires never reaches the inbox email."""
+    _enable_email(config)  # escalate=60 so the timer can't beat the read
+    sent: list[dict] = []
+
+    async def fake_send(_config, to, subject, body):
+        sent.append({"to": to, "subject": subject, "body": body})
+
+    monkeypatch.setattr("decafclaw.mail.send_mail", fake_send)
+
+    scheduler = _scheduler(config)
+    handler = make_email_adapter(config, scheduler=scheduler)
+    try:
+        record = await notifs.notify(config, category="agent", title="attended", priority="normal", attended=True)
+        await handler({"type": "notification_created", "record": record.to_dict()})
+        assert [e.key for e in scheduler.pending()] == [record.id]
+
+        await notifs.mark_read(config, record.id)
+        # Simulate the armed timer running anyway (e.g. restart race): the
+        # adapter re-checks read state at fire time and drops the email.
+        await scheduler._deliverers["email"]({"record_id": record.id})
+        assert sent == []
+    finally:
+        await scheduler.stop()
+
+
+@pytest.mark.asyncio
+async def test_email_immediate_channel_sends_at_publish(config, monkeypatch):
+    """`delivery: "immediate"` restores the pre-#1665 send-at-publish."""
+    _enable_email(config, delivery="immediate")
+    sent: list[dict] = []
+
+    async def fake_send(_config, to, subject, body):
+        sent.append({"to": to, "subject": subject, "body": body})
+
+    monkeypatch.setattr("decafclaw.mail.send_mail", fake_send)
+
+    scheduler = _scheduler(config)
+    handler = make_email_adapter(config, scheduler=scheduler)
+    try:
+        await handler({"type": "notification_created", "record": _rec(priority="normal", attended=True).to_dict()})
+        await asyncio.sleep(0)
+        await asyncio.sleep(0)
+        assert len(sent) == 1 and sent[0]["to"] == ["ops@example.com"]
+        assert scheduler.pending() == []
     finally:
         await scheduler.stop()
 
