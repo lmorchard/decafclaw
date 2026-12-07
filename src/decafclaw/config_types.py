@@ -453,6 +453,13 @@ class AgentConfig:
     # `<= 0` disables the wrapper globally. Per-tool overrides live on
     # TOOL_DEFINITIONS entries via the `timeout` key.
     tool_timeout_sec: int = 180
+    # Per-tool circuit breaker error budget (#325). After this many
+    # consecutive failed calls to the same tool within a conversation,
+    # further calls to that tool fail fast instead of executing, until a
+    # successful call resets the tool's consecutive failure count to zero.
+    # `<= 0` disables the breaker. State is in-memory per conversation (not
+    # persisted across restarts); see circuit_breaker.py.
+    tool_error_budget: int = 3
     # Wall-clock timeout for user confirmation prompts. `<= 0` or `None`
     # disables the timeout so the agent waits indefinitely.
     confirmation_timeout_sec: int | None = None
