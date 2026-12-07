@@ -161,7 +161,9 @@ Arrangement (A) is the one that needs the bookends from ghflow#293/#297. Arrange
 - An `opencode-dev` container recipe, already cached on the target host.
 - A model id the container's `opencode.json` knows about; the bundled recipe ships one that resolves its API key from `OPENAI_API_KEY` at runtime.
 - A ghflow identity, in the container, **before the first run** (see below).
-- A **full-history** checkout of the target repo. A `--depth 1` clone breaks `ghflow worktree ensure`: `git merge origin/main` aborts with "refusing to merge unrelated histories", `git fetch` fails on a missing `origin/<branch>`, and worktree creation dies (#2113). The `opencode-dev` image installs a system-wide `post-checkout` hook (`core.hooksPath`) that runs `git fetch --unshallow`, so a shallow clone made from that image deepens itself; the image also sets `user.name`/`user.email` at the system level so commits do not fail on identity detection. Only a checkout made **outside** such a container is still at risk, so clone without `--depth` there.
+- A **full-history** checkout of the target repo. A `--depth 1` clone breaks `ghflow worktree ensure`: `git merge origin/main` aborts with "refusing to merge unrelated histories", `git fetch` fails on a missing `origin/<branch>`, and worktree creation dies (#2113). The `opencode-dev` image seeds a `post-checkout` hook into git's **template directory** (`/usr/share/git-core/templates/hooks`) that runs `git fetch --unshallow`, so every clone made from that image deepens itself; the image also sets `user.name`/`user.email` and `init.defaultBranch=main` at the system level so commits do not fail on identity detection and throwaway repos branch as `main`. Only a checkout made **outside** such a container is still at risk, so clone without `--depth` there.
+
+  The hook goes in the template directory rather than a system `core.hooksPath` on purpose: a global `core.hooksPath` *replaces* `.git/hooks` for every repository, so a repo's own pre-commit hook silently stops running — which breaks ghflow's `test_hook_adds_trailer_and_keeps_repository_hooks` and any project that ships its own hooks.
 
 ### Seed the ghflow identity
 
@@ -194,10 +196,15 @@ scavenger_env_sync("ghflow-1940", direction="down", local_path="tmp/run-1940")  
 scavenger_env_destroy("ghflow-1940")
 ```
 
-`--recipes-dir` matters: recipes resolve from the flag, then `fleet.json`, then `./dockerfiles`, then the **installed** skill directory. A workspace checkout is never searched implicitly, so an edited Dockerfile silently does not build. Confirm the image tag digest changed before trusting the edit.
+`--recipes-dir` matters: recipes resolve from the flag, then `fleet.json`, then `./dockerfiles`, then the **installed** skill directory. A workspace checkout is never searched implicitly, so an edited Dockerfile silently does not build — the create succeeds, reusing the previously cached image digest. **Confirm the tag digest changed** before trusting the edit; an unchanged digest means your Dockerfile was never read.
+
+The CLI (`python3 scavenger.py env-create …`) applies the same resolution. Prefer it when you have just edited `scavenger.py` itself: the running daemon holds the module in memory, so a tool call keeps using the code loaded at import time while the CLI reads the file fresh.
 
 ### Gotchas worth knowing up front
 
+- **Verify `make check` is green on clean `main` inside the image before launching a burndown.** A worker refuses `build finish` when the gate fails, so a red base costs the whole run in wasted turns. Run the gate once, by hand, on an unmodified clone.
+- **Do not bisect a flaky gate by re-running it in the container.** Each `make check` forks hundreds of git subprocesses and the image's `post-checkout` hook forks more; the container's `--pids-limit` (default 4096) fills with `[git] <defunct>` and every git call then fails with `Cannot fork`, which reads exactly like a test failure. Check `/sys/fs/cgroup/pids.current` before blaming the tests.
+- **The gate must not depend on ambient credentials.** A burndown session always has `GH_TOKEN` and `OPENAI_API_KEY`; a test that asserts their absence (or presence) passes locally and fails in the container. Scrub or stub the variable inside the test.
 - **Credentials go in `env_vars`, never in the volume.** A shell script that re-exports from a file in `/workspace` defeats the point: the volume outlives the run and holds secrets on the target disk. `env_vars` is stored on the *controller* in a 0600 file and passed to each exec.
 - **`bg=True` needs a wake condition.** Without `wake_on="exit"` (or `env_watch`), the turn ends and nothing notices the run finished.
 - **Scope the run.** Use `--issue N` (ghflow ≥ #266) for a single issue. `--exclude` denylists go stale.
@@ -221,6 +228,7 @@ scavenger_env_destroy("ghflow-1940")
 | `fatal: unable to auto-detect email address` on commit | git has no committer identity. The `opencode-dev` image sets one at the system level; outside it, run `git config user.name` / `git config user.email` (#2113). |
 | Image pull at create time | Recipe not cached on that host yet; the first create builds it. |
 | Run exits 0 but no PR appears | Agent produced no commits, or `build complete` failed at publish. Read the session log before assuming success. |
+| Stopping the runner leaves an `opencode run` alive | Fixed in ghflow: workers now start in their own session and are reaped as a group on SIGTERM/SIGINT. On an older ghflow, kill the worker tree by hand (`pkill -f 'opencode run'`) — `kill <runner pid>` reaches only the runner. |
 | Wake never fires | `env_exec` without `wake_on`; re-arm with `env_watch`. |
 
 ---

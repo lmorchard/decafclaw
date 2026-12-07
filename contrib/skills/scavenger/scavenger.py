@@ -179,6 +179,13 @@ SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 # build. shlex.quote leaves ``$(...)`` intact so it survives ``remote_argv``.
 EMPTY_BUILD_CONTEXT = "$(mktemp -d)"
 
+# Placeholder for the caller-supplied build context. ``image_build_args`` runs
+# the context through ``shlex.join`` (via ``remote_argv``), which would
+# single-quote a ``$VAR`` into a literal so it never expands on the remote
+# shell. ``ensure_remote_image`` builds with this token and replaces it after
+# quoting, so the shell variable expands where the directory actually exists.
+BUILD_CONTEXT_TOKEN = "SCAVENGER_BUILD_CONTEXT_SENTINEL"
+
 # Environment variables for reserved environments live here rather than in the
 # lease cache: reconcile_leases() rebuilds that cache from host labels, so
 # anything stored there would be wiped on the next sweep. The file is mode 0600
@@ -1345,12 +1352,24 @@ def ensure_remote_image(host: HostConfig, tag: str, dockerfile_path: str) -> Non
     # /private/tmp holding foreign-owned files the scavenger user cannot stat --
     # aborts the legacy builder before the Dockerfile is even read. The
     # directory is removed on the way out whether the build succeeds or fails.
+    # ``image_build_args`` already ends with a build-context argument (default
+    # is the literal shell token ``$(mktemp -d)``). Appending a second
+    # ``$BUILD_CTX`` here made ``podman build`` receive two contexts and abort
+    # with ``accepts at most 1 arg(s), received 2`` -- so no recipe could build
+    # on any host lacking a cached image.
+    #
+    # Pass the freshly made directory as *the* context argument. It must reach
+    # the remote shell as ``$(...)`` so it expands *there* (the path is on the
+    # remote host, not here), so it is not a pre-made variable: ``shlex.join``
+    # in ``remote_argv`` would single-quote ``$BUILD_CTX`` into a literal.
     tmp_root = "$HOME/.cache/scavenger/tmp"
     build_cmd = (
         f"mkdir -p {tmp_root} && "
         f"BUILD_CTX=$(mktemp -d {tmp_root}/ctx.XXXXXX) && "
         f"trap 'rm -rf $BUILD_CTX' EXIT && "
-        f"{remote_argv(image_build_args(host, tag))} $BUILD_CTX"
+        f"{remote_argv(image_build_args(host, tag, BUILD_CONTEXT_TOKEN))}".replace(
+            BUILD_CONTEXT_TOKEN, "$BUILD_CTX"
+        )
     )
     ssh_proc = subprocess.Popen(
         ["ssh", "-o", "BatchMode=yes", host.ssh_alias, build_cmd],
