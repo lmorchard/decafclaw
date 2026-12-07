@@ -126,6 +126,106 @@ class TestConfirmationResponseArchive:
         assert msg["role"] == "confirmation_response"
 
 
+# -- Human-verdict telemetry (#2209) ------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_shared_path_publishes_joinable_human_verdict(ctx):
+    """Every gated tool routes through here, so the human verdict must land
+    on the event stream with the tool name and the per-invocation call_id —
+    the join key calibration uses."""
+    from unittest.mock import AsyncMock
+
+    from decafclaw.confirmations import ConfirmationResponse
+
+    events: list[dict] = []
+    ctx.event_bus.subscribe(events.append)
+    ctx.tools.current_call_id = "call-42"
+    ctx.request_confirmation = AsyncMock(return_value=ConfirmationResponse(confirmation_id="c1", approved=True))
+
+    result = await request_confirmation(
+        ctx,
+        tool_name="send_email",
+        command="email to les@example.com",
+        message="Send this email?",
+    )
+
+    assert result["approved"] is True
+    human = next(event for event in events if event.get("type") == "approval_human")
+    assert human["tool"] == "send_email"
+    assert human["call_id"] == "call-42"
+    assert human["approved"] is True
+    assert isinstance(human["latency_ms"], int)
+    assert human["command"] == "email to les@example.com"
+
+
+@pytest.mark.asyncio
+async def test_shared_path_carries_telemetry_extra_fields(ctx):
+    """Tier/activity passed by the caller ride along on the human verdict so
+    shell prompts keep their shape in the audit log."""
+    from unittest.mock import AsyncMock
+
+    from decafclaw.confirmations import ConfirmationResponse
+
+    events: list[dict] = []
+    ctx.event_bus.subscribe(events.append)
+    ctx.request_confirmation = AsyncMock(return_value=ConfirmationResponse(confirmation_id="c1", approved=False))
+
+    await request_confirmation(
+        ctx,
+        tool_name="shell",
+        command="rm -rf build",
+        message="Remove build?",
+        tier="aux_decline_prompt",
+        activity="decafclaw",
+        activity_established=False,
+    )
+
+    human = next(event for event in events if event.get("type") == "approval_human")
+    assert human["approved"] is False
+    assert human["tier"] == "aux_decline_prompt"
+    assert human["activity"] == "decafclaw"
+    assert human["activity_established"] is False
+
+
+@pytest.mark.asyncio
+async def test_preapproved_confirmation_publishes_no_human_verdict(ctx):
+    """A prompt that never happened must not count as a human verdict."""
+    events: list[dict] = []
+    ctx.event_bus.subscribe(events.append)
+    ctx.tools.preapproved.add("send_email")
+
+    result = await request_confirmation(
+        ctx,
+        tool_name="send_email",
+        command="email to les@example.com",
+        message="Send this email?",
+    )
+
+    assert result["approved"] is True
+    assert not any(event.get("type") == "approval_human" for event in events)
+
+
+@pytest.mark.asyncio
+async def test_unattended_denial_publishes_no_human_verdict(ctx):
+    """Nobody answered, so there is no verdict to record."""
+    from decafclaw.context import TaskMode
+
+    events: list[dict] = []
+    ctx.event_bus.subscribe(events.append)
+    ctx.task_mode = TaskMode.HEARTBEAT
+
+    result = await request_confirmation(
+        ctx,
+        tool_name="send_email",
+        command="email to les@example.com",
+        message="Send this email?",
+    )
+
+    assert result["approved"] is False
+    assert not any(event.get("type") == "approval_human" for event in events)
+
+
 # -- Helper tests --------------------------------------------------------------
 
 
