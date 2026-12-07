@@ -24,6 +24,7 @@ from ..types import (
     ModelInfo,
     StreamCallback,
 )
+from .schema_canonical import canonicalize_tools
 
 log = logging.getLogger(__name__)
 
@@ -348,7 +349,7 @@ class OpenAICompatProvider:
         if sampler:
             body.update(sampler)
         if tools:
-            body["tools"] = tools
+            body["tools"] = canonicalize_tools(tools)
 
         log.debug("LLM request: model=%s, messages=%d, tools=%d", model, len(messages), len(tools) if tools else 0)
 
@@ -423,7 +424,7 @@ class OpenAICompatProvider:
         if sampler:
             body.update(sampler)
         if tools:
-            body["tools"] = tools
+            body["tools"] = canonicalize_tools(tools)
 
         log.debug(
             "LLM streaming request: model=%s, messages=%d, tools=%d", model, len(messages), len(tools) if tools else 0
