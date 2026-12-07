@@ -154,6 +154,7 @@ export interface SrvMessageComplete {
   context_usage?: number;
   context_limit?: number;
   provenance?: Record<string, unknown>;
+  last_call?: Record<string, unknown>;
 }
 
 export interface SrvModelChanged {

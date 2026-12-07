@@ -33,6 +33,7 @@ import { apiCall, apiErrorMessage } from './api.js';
  * @property {boolean} [_merged]
  * @property {Array<{text: string, timestamp: string}>} [statusHistory]
  * @property {{prompt_tokens: number, completion_tokens: number, total_tokens: number}|null} [usage]
+ * @property {{ttft_ms: number|null, completion_tps: number|null, model: string}|null} [last_call] last LLM call performance for the turn (#2253)
  * @property {object} [record]
  * @property {object} [data]
  * @property {{widget_type: string, target: string, data: object}|null} [widget]
@@ -755,6 +756,37 @@ export class ConversationStore extends EventTarget {
     }
     const conv = result.data;
     if (!conv) return null;
+    this.#conversations.unshift(conv);
+    this.selectConversation(conv.conv_id);
+    await this.listSessions(conv.folder ?? this.#currentFolder);
+    return conv;
+  }
+
+  /**
+   * Spawn a new top-level conversation seeded with one side-question
+   * exchange (#2196): the question, the answer, and a provenance note
+   * citing the parent conversation. Nothing is copied from the parent —
+   * cross-conversation read tools cover further context needs. Selects the
+   * new conversation, like create/fork/dissect.
+   * @param {{parentConvId: string, question: string, answer?: string}} options
+   * @returns {Promise<ConversationMeta|null>}
+   */
+  async spawnFromSideQuestion({ parentConvId, question, answer = '' }) {
+    if (!parentConvId || !question) return null;
+    const result = await apiCall(() => DefaultService.handleSpawnSideQuestionApiConversationsIdSideQuestionSpawnPost(
+      parentConvId,
+      { question, answer },
+    ));
+    if (!result.ok) {
+      if (!(result.error instanceof ApiError)) console.error('Failed to spawn conversation:', result.error);
+      showToast(`Could not start new conversation: ${apiErrorMessage(result.error)}`);
+      return null;
+    }
+    const conv = result.data;
+    if (!conv) {
+      console.error('Failed to spawn conversation:', new Error('response body missing'));
+      return null;
+    }
     this.#conversations.unshift(conv);
     this.selectConversation(conv.conv_id);
     await this.listSessions(conv.folder ?? this.#currentFolder);

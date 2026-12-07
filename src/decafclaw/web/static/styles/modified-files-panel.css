@@ -1,30 +1,41 @@
 /* Files-modified panel (#2112) — light DOM styles, scoped to the body-level
    `.modified-files-panel-mount` portal (see modified-files-panel.js). Shares
-   the floating-card frame with the context inspector and subagent panel. */
+   the floating-card frame with the context inspector and subagent panel.
+   Position and size come from `--mfp-*` variables so the component can anchor
+   the panel near its trigger button (#2202); the fallbacks below keep the
+   default bottom-right placement when no anchor is published. */
 
 .modified-files-panel-mount .modified-files-panel {
   position: fixed;
   z-index: 1000;
-  bottom: 7.25rem;
-  right: 1.5rem;
-  width: min(600px, calc(100vw - 3rem));
-  max-height: 460px;
+  left: var(--mfp-left, auto);
+  right: var(--mfp-right, 1.5rem);
+  top: var(--mfp-top, auto);
+  bottom: var(--mfp-bottom, 7.25rem);
+  width: var(--mfp-width, min(600px, calc(100vw - 3rem)));
+  max-height: var(--mfp-max, 460px);
   display: flex;
   flex-direction: column;
   background: var(--pico-card-background-color, #fff);
   border: 1px solid var(--pico-muted-border-color, #ddd);
   border-radius: 8px;
   box-shadow: 0 8px 32px rgba(0, 0, 0, 0.22);
-  padding: 0;
+  padding: 0.75rem;
   font-size: 0.8rem;
   color: var(--pico-color, #333);
   box-sizing: border-box;
   overflow: hidden;
 }
 
+/* Title and close button share one flex row (#2202). The shared
+   `.dc-overlay-header` primitive only goes flex on mobile screens, so the
+   panel declares the row itself to keep the header aligned at every width. */
 .modified-files-panel-mount .modified-files-panel-header {
+  display: flex;
+  align-items: center;
   justify-content: space-between;
-  margin: 0;
+  gap: 0.5rem;
+  margin: 0 0 0.5rem;
   flex-shrink: 0;
 }
 
@@ -34,19 +45,15 @@
   white-space: nowrap;
 }
 
-.modified-files-panel-mount .modified-files-table {
-  width: 100%;
-  border-collapse: collapse;
-  margin: 0;
-  display: block;
+.modified-files-panel-mount .modified-files-panel-body {
   overflow-y: auto;
   min-height: 0;
 }
 
-.modified-files-panel-mount .modified-files-table thead,
-.modified-files-panel-mount .modified-files-table tbody {
-  display: table;
+.modified-files-panel-mount .modified-files-table {
   width: 100%;
+  border-collapse: collapse;
+  margin: 0;
   table-layout: fixed;
 }
 
@@ -70,9 +77,24 @@
   white-space: nowrap;
 }
 
-.modified-files-panel-mount .modified-files-table th:first-child,
-.modified-files-panel-mount .modified-files-table td:first-child {
+/* Fixed layout takes column widths from the first row, so the path column
+   width lives on the header cells; the data-cell width keeps alignment if a
+   browser ever falls back to auto layout. */
+.modified-files-panel-mount .modified-files-table thead th:first-child,
+.modified-files-panel-mount .modified-files-table td.modified-files-path {
   width: 58%;
+}
+
+/* Section headers ("Workspace Files", "Vault Pages") are full-width rows
+   inside the single table, so the resource kind reads as a group label
+   without a second scroll context (#2203). */
+.modified-files-panel-mount .modified-files-table td.modified-files-section {
+  font-weight: 600;
+  color: var(--pico-muted-color);
+  text-transform: uppercase;
+  font-size: 0.65rem;
+  letter-spacing: 0.02em;
+  background: var(--pico-code-background-color, rgba(127, 127, 127, 0.08));
 }
 
 .modified-files-panel-mount .modified-files-row {
@@ -84,13 +106,11 @@
   background: var(--pico-code-background-color, rgba(127, 127, 127, 0.12));
 }
 
-.modified-files-panel-mount button.modified-files-path-btn {
+/* The row path is a real link (workspace-link / wiki-link) so the shared
+   conversation-link router recognizes it; Pico's default anchor styling is
+   replaced with the panel's compact link look. */
+.modified-files-panel-mount a.modified-files-path-link {
   display: inline;
-  background: none;
-  border: none;
-  padding: 0;
-  margin: 0;
-  font: inherit;
   color: var(--pico-primary);
   text-align: left;
   cursor: pointer;
@@ -98,9 +118,11 @@
   text-overflow: ellipsis;
   white-space: nowrap;
   max-width: 100%;
+  text-decoration: none;
 }
 
-.modified-files-panel-mount button.modified-files-path-btn:hover {
+.modified-files-panel-mount a.modified-files-path-link:hover,
+.modified-files-panel-mount a.modified-files-path-link:focus-visible {
   text-decoration: underline;
 }
 
@@ -121,6 +143,7 @@
   .modified-files-panel-mount .modified-files-panel {
     left: 0.75rem;
     right: 0.75rem;
+    top: auto;
     bottom: 0.75rem;
     width: auto;
     max-height: 70vh;
@@ -132,8 +155,8 @@
     font-size: 0.72rem;
   }
 
-  .modified-files-panel-mount .modified-files-table th:first-child,
-  .modified-files-panel-mount .modified-files-table td:first-child {
+  .modified-files-panel-mount .modified-files-table thead th:first-child,
+  .modified-files-panel-mount .modified-files-table td.modified-files-path {
     width: 50%;
   }
 }

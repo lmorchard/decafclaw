@@ -38,6 +38,7 @@ These docs are as much for me as they are for agents working on this project. Th
 
 - [Tools Reference](tools.md) — All built-in tools, grouped by module, with one-line descriptions
 - [Skills System](skills.md) — Agent Skills standard, portable skill packages, native Python + shell-based tools
+- [Toolsmith — Reusable Helper Scripts](toolsmith.md) — Third-time-automate catalog of standalone CLI helpers: header schema, authoring standards, delegation workflow, audit/migration guide
 - [Extensions](extensions.md) — Runtime middleware: lifecycle-hook extensions, generic `extensions` config, type registry, mem0 reference
 - [Procedural Toil Audit](toil-audit.md) — Three Strikes scan of conversation archives for repeated defensive shell, read-after-write, and discovery ceremony
 - [MCP Server Support](mcp-servers.md) — Connect external MCP servers as tool providers (stdio + HTTP)

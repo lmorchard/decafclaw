@@ -14,6 +14,17 @@ from decafclaw.conversation_paths import conversation_dir, remap_legacy_rel_path
 
 log = logging.getLogger(__name__)
 
+# MIME types we inline as a document part rather than reducing to a text
+# placeholder. Verified readable by Gemini via `inlineData`: a one-page PDF
+# round-tripped through the model returned its printed text verbatim (#2255).
+# Deliberately narrow — extend only with evidence the model reads the format,
+# and keep this aligned with what each provider can actually represent.
+INLINE_DOCUMENT_MIME_TYPES = frozenset(
+    {
+        "application/pdf",
+    }
+)
+
 
 def uploads_dir(config, conv_id: str) -> Path:
     """Return the uploads directory for a conversation (does not create it).
@@ -140,7 +151,7 @@ def resolve_attachments(config, message: dict) -> dict:
 
         mime = att.get("mime_type", "application/octet-stream")
         # TODO(#137): MIME type is client-supplied — validate with magic bytes
-        # server-side to prevent non-images from being base64-embedded
+        # server-side to avoid embedding content the model shouldn't receive.
         if mime.startswith("image/"):
             content_parts.append(
                 {
@@ -148,9 +159,26 @@ def resolve_attachments(config, message: dict) -> dict:
                     "image_url": {"url": f"data:{mime};base64,{b64_data}"},
                 }
             )
+        elif mime in INLINE_DOCUMENT_MIME_TYPES:
+            # Documents the model can read directly. `file_data` is the
+            # canonical part for a non-image inline payload: Vertex maps it to
+            # `inlineData`, OpenAI-family providers to a `file` part. Providers
+            # that cannot represent it degrade to text rather than sending an
+            # unrecognised part type.
+            content_parts.append(
+                {
+                    "type": "file_data",
+                    "file_data": {
+                        "mime_type": mime,
+                        "data": f"data:{mime};base64,{b64_data}",
+                        "filename": att.get("filename", "document"),
+                    },
+                }
+            )
         else:
-            # Non-image: represent as a textual placeholder only
-            # (binary data is not sent to the LLM)
+            # Everything else is represented as a textual placeholder: we have
+            # no verified passthrough format for these modalities, and sending
+            # undeclared bytes risks a rejected request.
             content_parts.append(
                 {
                     "type": "text",

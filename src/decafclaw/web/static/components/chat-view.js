@@ -265,6 +265,7 @@ export class ChatView extends LitElement {
           .toolCallId=${m.tool_call_id || ''}
           .statusHistory=${m.statusHistory || null}
           .usage=${m.usage || null}
+          .lastCall=${m.last_call || null}
           .timestamp=${m.timestamp || ''}
           .attachments=${m.attachments || null}
           .source=${m.source || ''}

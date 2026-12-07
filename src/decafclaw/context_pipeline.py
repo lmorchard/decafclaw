@@ -443,14 +443,16 @@ def _strip_archive_metadata(message: dict) -> dict:
 
     ``working_memory`` references ride on archived user rows for restart
     dedupe. ``suppress_user_message`` records a silent wake for replay.
-    ``session_note`` provenance (``source``/``source_conv_id``/``source_title``/
-    ``cross_session``) marks a runtime-injected peer note for the transcript
-    and the turn counter; none of it belongs to a provider message, and
-    stricter endpoints reject unknown keys.
+    ``last_call`` records the turn's LLM performance for the web footer
+    (#2253). ``session_note`` provenance (``source``/``source_conv_id``/
+    ``source_title``/``cross_session``) marks a runtime-injected peer note for
+    the transcript and the turn counter; none of it belongs to a provider
+    message, and stricter endpoints reject unknown keys.
     """
     archive_keys = {
         "working_memory",
         "suppress_user_message",
+        "last_call",
         "source_conv_id",
         "source_title",
         "cross_session",

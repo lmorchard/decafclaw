@@ -103,13 +103,14 @@ def test_500_is_also_misconfigured_not_a_hang(status_error):
 
 
 def test_misconfigured_canary_never_captures_evidence():
-    """Only the HANG path may call capture_evidence — guard the source ordering
-    so a future refactor cannot route a 404 back into the freeze path."""
+    """Only the CAPTURE verdict may call capture_evidence — guard the source
+    ordering so a refactor cannot route a 404 back into the freeze path."""
     source = WATCHDOG.read_text(encoding="utf-8")
     mis_idx = source.index("if outcome == MISCONFIGURED:")
-    hang_idx = source.index("# outcome == HANG: the only path that captures evidence.")
     capture_idx = source.index("evidence = capture_evidence(")
-    assert mis_idx < hang_idx < capture_idx, "capture must sit inside the HANG branch only"
+    assert mis_idx < capture_idx, "capture must not sit in the misconfigured branch"
+    # The judge's CAPTURE verdict is the only writer of evidence in the loop.
+    assert "verdict == CAPTURE" in source
 
 
 def test_watchdog_once_mode_exits_nonzero_when_down():
@@ -208,25 +209,153 @@ def test_unit_uptime_returns_none_when_never_active(monkeypatch):
     assert wd.unit_uptime("decafclaw.service") is None
 
 
-def test_restart_grace_suppresses_capture_and_real_freeze_still_captures():
-    """A restart produces refused/timeout for seconds, which by probe outcome
-    alone is indistinguishable from a freeze — every /update wrote a capture
-    and fired an alert. The suppression decision must be pure so it can be
-    tested without driving the poll loop.
+# -- claim-driven expectations -------------------------------------------------
+#
+# Replaces the old --startup-grace tests. The grace timer guessed a duration
+# the daemon knows exactly; these assert the watchdog's reading of a *stated*
+# claim. judge() is pure, so every branch is exercised without the poll loop.
+
+
+def _judge(wd, claim, *, probe_outcome=None, now=1000.0, **kw):
+    args = dict(
+        startup_deadline=30.0,
+        stop_deadline=15.0,
+        exit_deadline=5.0,
+        stale_after=60.0,
+    )
+    args.update(kw)
+    return wd.judge(claim, now=now, probe_outcome=probe_outcome or wd.HANG, **args)
+
+
+def test_missing_claim_fails_safe_to_capture():
+    """No file, unreadable, or unparseable: capture rather than assume health.
+    A missed capture is worse than an extra alert."""
+    wd = _load_watchdog()
+    assert _judge(wd, None)[0] == wd.CAPTURE
+
+
+def test_unknown_state_captures():
+    wd = _load_watchdog()
+    assert _judge(wd, {"state": "baffling", "t": 1000.0})[0] == wd.CAPTURE
+
+
+def test_starting_tolerates_refusal_then_squawks_past_deadline():
+    """A starting daemon is *expected* to refuse connections — that is the
+    distinction the grace timer approximated. Past the deadline it is a hang."""
+    wd = _load_watchdog()
+    fresh = {"state": "starting", "t": 995.0}  # 5s in
+    assert _judge(wd, fresh)[0] == wd.QUIET
+
+    late = {"state": "starting", "t": 1000.0 - 45.0}  # 45s in, deadline 30s
+    verdict, reason = _judge(wd, late)
+    assert verdict == wd.SQUAWK
+    assert "startup exceeded" in reason
+
+
+def test_ready_with_responsive_probe_is_quiet():
+    wd = _load_watchdog()
+    claim = {"state": "ready", "t": 995.0}
+    assert _judge(wd, claim, probe_outcome=wd.OK)[0] == wd.QUIET
+
+
+def test_ready_with_silent_probe_captures():
+    """The real freeze: the daemon says ready and does not answer."""
+    wd = _load_watchdog()
+    claim = {"state": "ready", "t": 995.0}
+    verdict, reason = _judge(wd, claim, probe_outcome=wd.HANG)
+    assert verdict == wd.CAPTURE
+    assert "ready but probe" in reason
+
+
+def test_ready_but_stale_claims_squawk():
+    """Answering, but the daemon stopped announcing — itself a finding."""
+    wd = _load_watchdog()
+    claim = {"state": "ready", "t": 1000.0 - 120.0}
+    verdict, reason = _judge(wd, claim, probe_outcome=wd.OK)
+    assert verdict == wd.SQUAWK
+    assert "stale" in reason
+
+
+def test_stopping_squawks_when_drain_exceeds_deadline():
+    """The stuck-handler case: a stop that never completes blocks an upgrade."""
+    wd = _load_watchdog()
+    ok_claim = {"state": "stopping", "t": 995.0}
+    assert _judge(wd, ok_claim)[0] == wd.QUIET
+
+    hung = {"state": "stopping", "t": 1000.0 - 40.0}
+    verdict, reason = _judge(wd, hung)
+    assert verdict == wd.SQUAWK
+    assert "drain exceeded" in reason
+
+
+def test_exiting_reports_stop_s_and_squawks_if_process_will_not_die():
+    """A process that drained but never died is a distinct fault from a drain
+    that never finished — this is what the extra claim buys."""
+    wd = _load_watchdog()
+    claim = {"state": "exiting", "t": 997.0, "stop_s": 1.5}
+    verdict, reason = _judge(wd, claim)
+    assert verdict == wd.QUIET
+    assert "stop_s=1.5" in reason
+
+    stuck = {"state": "exiting", "t": 1000.0 - 20.0, "stop_s": 0.9}
+    verdict, reason = _judge(wd, stuck)
+    assert verdict == wd.SQUAWK
+    assert "will not die" in reason
+
+
+def test_exited_is_terminal_and_quiet():
+    wd = _load_watchdog()
+    assert _judge(wd, {"state": "exited", "t": 999.0})[0] == wd.QUIET
+
+
+@pytest.fixture
+def state_log(tmp_path):
+    """Write claims to a scratch state file and read them back."""
+    path = tmp_path / "state.jsonl"
+    return path
+
+
+def test_read_claim_returns_latest_valid(state_log):
+    wd = _load_watchdog()
+    state_log.write_text(
+        '{"state":"starting","t":1}\n{"state":"ready","t":2}\n',
+        encoding="utf-8",
+    )
+    assert wd.read_claim(str(state_log))["state"] == "ready"
+
+
+def test_read_claim_skips_torn_final_line(state_log):
+    """An interrupted append leaves a partial line. It must not read as
+    corruption or as absence — the prior claim is still the last word."""
+    wd = _load_watchdog()
+    state_log.write_text(
+        '{"state":"ready","t":2}\n{"state":"stop',
+        encoding="utf-8",
+    )
+    claim = wd.read_claim(str(state_log))
+    assert claim is not None and claim["state"] == "ready"
+
+
+def test_read_claim_missing_file_is_none(tmp_path):
+    wd = _load_watchdog()
+    assert wd.read_claim(str(tmp_path / "absent.jsonl")) is None
+
+
+def test_grace_mechanism_is_gone():
+    """No code path may infer a restart from timing.
+
+    Asserted at the API level, not by grepping for the flag name: the script
+    legitimately *mentions* `--startup-grace` in a comment explaining what it
+    replaced, and a source-substring guard flags that comment. Checking the
+    symbols is the durable form.
     """
     wd = _load_watchdog()
-
-    # Fresh restart (3s after entering active): suppress.
-    assert wd.suppress_as_restart(3.0, grace=20.0) is True
-    # Long-lived (10min): a non-answering process is genuinely wedged.
-    assert wd.suppress_as_restart(600.0, grace=20.0) is False
-    # Just past the boundary.
-    assert wd.suppress_as_restart(20.0, grace=20.0) is False
-    # Unknown uptime must NOT suppress: better to capture a possible freeze
-    # than to silently drop it because systemd could not be queried.
-    assert wd.suppress_as_restart(None, grace=20.0) is False
-    # Grace disabled by configuration.
-    assert wd.suppress_as_restart(1.0, grace=0.0) is False
+    assert not hasattr(wd, "suppress_as_restart")
+    assert not hasattr(wd, "DEFAULT_STARTUP_GRACE")
+    # The poll loop parses deadlines, never a grace window.
+    args = wd.build_parser().parse_args([])
+    assert not hasattr(args, "startup_grace")
+    assert args.startup_deadline == wd.DEFAULT_STARTUP_DEADLINE
 
 
 @pytest.fixture
@@ -381,3 +510,130 @@ def test_cli_capture_honours_evidence_dir_override(tmp_path):
     )
     payload = json.loads(result.stdout.strip().splitlines()[-1])
     assert Path(payload["evidence"]).parent == scratch, "override ignored — writing production state"
+
+
+# --- ntfy alert delivery (#watchdog-ntfy) ---------------------------------
+
+
+def _load_notify_failure():
+    spec = importlib.util.spec_from_file_location("notify_failure", REPO_ROOT / "scripts" / "notify_failure.py")
+    module = importlib.util.module_from_spec(spec)
+    assert spec.loader is not None
+    spec.loader.exec_module(module)
+    return module
+
+
+CHANNEL = {
+    "enabled": True,
+    "server_url": "https://ntfy.example.com",
+    "topic": "test-topic",
+    "access_token": "tk_test",
+}
+
+
+def test_publish_posts_json_to_server_root(monkeypatch):
+    """ntfy's JSON API wants the server root, not {server}/{topic} — posting
+    JSON to the topic path renders the body as a literal string blob with no
+    title or priority. This gotcha bit the systemd notifier once already."""
+    nf = _load_notify_failure()
+    seen = {}
+
+    def fake_urlopen(request, timeout=None):
+        seen["url"] = request.full_url
+        seen["data"] = json.loads(request.data.decode("utf-8"))
+        seen["auth"] = request.headers.get("Authorization")
+        seen["content_type"] = request.headers.get("Content-type")
+
+        import io
+
+        return io.BytesIO(b"{}")
+
+    monkeypatch.setattr(nf.urllib.request, "urlopen", fake_urlopen)
+    assert nf.publish(CHANNEL, "t", "m", priority=4, tags=["x"]) is True
+    assert seen["url"] == "https://ntfy.example.com/", f"must publish to server root, got {seen['url']}"
+    assert seen["data"]["topic"] == "test-topic"
+    assert seen["data"]["title"] == "t"
+    assert seen["data"]["message"] == "m"
+    assert seen["data"]["priority"] == 4
+    assert seen["data"]["tags"] == ["x"]
+    assert seen["auth"] == "Bearer tk_test"
+
+
+def test_publish_fails_open_on_http_error(monkeypatch, capsys):
+    """A rejected publish never raises; the caller's evidence already exists."""
+    nf = _load_notify_failure()
+
+    def fake_urlopen(request, timeout=None):
+        raise nf.urllib.error.HTTPError("u", 403, "forbidden", {}, None)
+
+    monkeypatch.setattr(nf.urllib.request, "urlopen", fake_urlopen)
+    assert nf.publish(CHANNEL, "t", "m") is False
+
+
+def test_publish_fails_open_when_unreachable(monkeypatch):
+    nf = _load_notify_failure()
+
+    def fake_urlopen(request, timeout=None):
+        raise OSError("connection refused")
+
+    monkeypatch.setattr(nf.urllib.request, "urlopen", fake_urlopen)
+    assert nf.publish(CHANNEL, "t", "m") is False
+
+
+def test_publish_raises_on_malformed_channel():
+    """A missing key is a wiring bug, not a delivery failure — silence would
+    leave the operator believing an alert went out when it never could."""
+    nf = _load_notify_failure()
+    with pytest.raises(KeyError):
+        nf.publish({"server_url": "https://x", "topic": "t"}, "t", "m")
+
+
+def test_watchdog_notify_publishes_ntfy_and_keeps_journal(monkeypatch, capsys):
+    """The full alert path: journal line (evidence path rides in it), then an
+    ntfy publish through the shared channel config, then notify-send."""
+    wd = _load_watchdog()
+    nf = _load_notify_failure()
+    seen = {}
+
+    def fake_load(config_path):
+        seen["config_path"] = config_path
+        return dict(CHANNEL)
+
+    def fake_publish(channel, title, message, **kwargs):
+        seen["title"] = title
+        seen["message"] = message
+        seen["tags"] = kwargs.get("tags")
+        return True
+
+    monkeypatch.setattr(nf, "_load_ntfy_config", fake_load)
+    monkeypatch.setattr(nf, "publish", fake_publish)
+    monkeypatch.setattr(subprocess, "run", lambda *a, **k: None)
+    monkeypatch.setattr(wd, "notify_failure", nf)
+
+    wd.notify("DecafClaw not responding", "3 misses. Evidence: /tmp/e.txt")
+
+    assert seen["config_path"] == nf.DEFAULT_CONFIG
+    assert seen["title"] == "DecafClaw not responding"
+    assert "Evidence: /tmp/e.txt" in seen["message"]
+    assert seen["tags"] == ["rotating_light"]
+    err = capsys.readouterr().err
+    assert "ALERT: DecafClaw not responding" in err, "journal line must survive"
+
+
+def test_watchdog_notify_fails_open_without_ntfy_config(monkeypatch, capsys, tmp_path):
+    """No ntfy config (or unreachable server) must degrade to journal-only —
+    one failure must never become two."""
+    wd = _load_watchdog()
+    nf = _load_notify_failure()
+
+    def boom(config_path):
+        raise SystemExit("ntfy channel is not enabled; nothing to publish to")
+
+    monkeypatch.setattr(nf, "_load_ntfy_config", boom)
+    monkeypatch.setattr(subprocess, "run", lambda *a, **k: None)
+    monkeypatch.setattr(wd, "notify_failure", nf)
+
+    wd.notify("DecafClaw not responding", "3 misses")
+    err = capsys.readouterr().err
+    assert "ALERT: DecafClaw not responding" in err, "journal-only alert must still fire"
+    assert "ntfy alert skipped" in err

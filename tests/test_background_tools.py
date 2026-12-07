@@ -3,7 +3,9 @@
 import asyncio
 import math
 import os
+import re
 import time
+from collections import deque
 from types import SimpleNamespace
 
 import pytest
@@ -876,7 +878,7 @@ async def test_completion_tail_lines_defaults_from_config(ctx, monkeypatch):
 def test_status_schema_advertises_wait_cursor_and_no_tool_timeout():
     status_def = next(d for d in tools.TOOL_DEFINITIONS if d["function"]["name"] == "shell_background_status")
     props = status_def["function"]["parameters"]["properties"]
-    assert {"wait", "cursor", "from_start", "tail_lines"} <= set(props)
+    assert {"wait", "wait_until", "cursor", "from_start", "tail_lines"} <= set(props)
     assert status_def["timeout"] is None  # wait= may intentionally block
 
 
@@ -1071,6 +1073,179 @@ async def test_status_rejects_invalid_arguments(ctx):
         in (await tool_shell_background_status(ctx, "job", cursor="auto", from_start=True)).text
     )
     assert "[error: tail_lines must be >= 0]" in (await tool_shell_background_status(ctx, "job", tail_lines=-1)).text
+
+
+# ---------------------------------------------------------------------------
+# wait_until — regex milestone wait (#2197)
+# ---------------------------------------------------------------------------
+
+
+def test_find_milestone_returns_first_matching_line():
+    """The scan helper is pure: the first line in iteration order that matches,
+    else None — unit-testable without a live process (#2197)."""
+    pattern = re.compile(r"(Verdict:|make check passed)")
+    lines = ["Monitor: phase=step step=review-changes", "beta", "Verdict: clean", "make check passed"]
+    assert tools._find_milestone(lines, pattern) == "Verdict: clean"
+    assert tools._find_milestone(["alpha", "beta"], pattern) is None
+    assert tools._find_milestone([], pattern) is None
+
+
+def test_scan_milestone_anchors_at_baseline():
+    """Only lines appended after the wait's baselines count: a milestone string
+    already sitting in the buffer (e.g. a job that re-prints its own command
+    line) is stale by definition and must not match (#2197)."""
+    job = SimpleNamespace(
+        stdout_buffer=deque(["Verdict: clean", "Monitor: phase=done"]),
+        stdout_total_lines=2,
+        stderr_buffer=deque(["stderr says Verdict: too"]),
+        stderr_total_lines=1,
+    )
+    pattern = re.compile("Verdict:")
+    # Baselines at the current totals: nothing appended yet, so the stale
+    # "Verdict: clean" in the buffer stays out of the scan.
+    assert tools._scan_milestone(job, 2, 1, pattern) is None
+    # One stdout line back: the new line does not match, and the stale line
+    # before it is still excluded.
+    assert tools._scan_milestone(job, 1, 1, pattern) is None
+    # One stderr line back: the stderr line is new and matches.
+    assert tools._scan_milestone(job, 2, 0, pattern) == "stderr says Verdict: too"
+
+
+@pytest.mark.asyncio
+async def test_status_wait_until_rejects_missing_wait(ctx):
+    """wait_until without wait would be an unbounded regex wait in a turn — a
+    hang waiting to happen — so it is rejected before the job is looked up
+    (#2197)."""
+    from decafclaw.skills.background.tools import tool_shell_background_status
+
+    result = await tool_shell_background_status(ctx, "job", wait_until="Verdict:")
+    assert "[error: wait_until requires wait > 0" in result.text
+    assert result.data["status"] == "error"
+
+
+@pytest.mark.asyncio
+async def test_status_wait_until_rejects_invalid_regex(ctx):
+    """An invalid regex is a clean tool error, not a traceback (#2197)."""
+    from decafclaw.skills.background.tools import tool_shell_background_status
+
+    result = await tool_shell_background_status(ctx, "job", wait_until="(unclosed", wait=5)
+    assert "[error: wait_until is not a valid regex" in result.text
+    assert result.data["status"] == "error"
+
+
+@pytest.mark.asyncio
+async def test_status_wait_until_returns_on_milestone(ctx, monkeypatch):
+    """A milestone line appended after the wait starts wakes the caller
+    immediately — no polling loop, no sleeping to the ceiling (#2197)."""
+    ctx.config.workspace_path.mkdir(parents=True, exist_ok=True)
+    monkeypatch.setattr("decafclaw.tools.shell_tools.check_shell_approval", _yes_approval)
+
+    from decafclaw.skills.background.tools import (
+        _get_job_manager,
+        tool_shell_background_start,
+        tool_shell_background_status,
+    )
+
+    # The milestone line is printed only after the wait is already parked,
+    # so it is a genuinely new line, not stale buffer text.
+    result = await tool_shell_background_start(ctx, command="sleep 0.3; echo 'Verdict: clean'; sleep 30")
+    mgr = _get_job_manager(ctx)
+    job = mgr.get(result.data["job_id"])
+    assert job is not None
+
+    started = time.monotonic()
+    status = await tool_shell_background_status(ctx, job.job_id, wait_until="Verdict:", wait=30)
+    elapsed = time.monotonic() - started
+
+    assert status.data["wait_timed_out"] is False
+    assert status.data["matched_line"] == "Verdict: clean"
+    assert status.data["wait_until"] == "Verdict:"
+    assert "wait_until matched: Verdict: clean" in status.text
+    assert elapsed < 10, f"milestone wait slept to the ceiling instead of waking on the line ({elapsed:.1f}s)"
+    # The job is still running: a milestone hit must not consume the
+    # completion result, or a later failure would wake nobody (#1961/#2197).
+    assert job.status == JobStatus.RUNNING
+    assert job.result_consumed is False
+
+    await mgr.cleanup_all()
+
+
+@pytest.mark.asyncio
+async def test_status_wait_until_ignores_stale_milestone_text(ctx, monkeypatch):
+    """A milestone string already in the buffer before the wait starts must not
+    match: the scan anchors at the line counts captured when the wait began,
+    so the wait times out instead of returning instantly (#2197)."""
+    ctx.config.workspace_path.mkdir(parents=True, exist_ok=True)
+    monkeypatch.setattr("decafclaw.tools.shell_tools.check_shell_approval", _yes_approval)
+
+    from decafclaw.skills.background.tools import (
+        _get_job_manager,
+        tool_shell_background_start,
+        tool_shell_background_status,
+    )
+
+    result = await tool_shell_background_start(ctx, command="sleep 30")
+    mgr = _get_job_manager(ctx)
+    job = mgr.get(result.data["job_id"])
+    assert job is not None
+    # Stale milestone text, already in the buffer before the wait starts.
+    job.stdout_buffer.append("Verdict: clean (re-printed by the job itself)")
+    job.stdout_total_lines = 1
+
+    status = await tool_shell_background_status(ctx, job.job_id, wait_until="Verdict:", wait=0.5)
+
+    assert status.data["matched_line"] is None
+    assert status.data["wait_timed_out"] is True
+    assert status.data["status"] == JobStatus.RUNNING
+    assert "wait_until timed out" in status.text
+
+    await mgr.stop(job.job_id)
+    await mgr.cleanup_all()
+
+
+@pytest.mark.asyncio
+async def test_status_wait_until_milestone_does_not_suppress_wake(ctx, monkeypatch):
+    """A milestone hit is not a completion: after the waiter returns, the job
+    can still fail, so the completion wake must survive the milestone wait
+    (#2197 — the #1961 invariants this feature must not break)."""
+    from decafclaw.conversation_manager import ConversationManager, TurnKind
+
+    ctx.config.workspace_path.mkdir(parents=True, exist_ok=True)
+    ctx.conv_id = "c-2197-milestone"
+    ctx.manager = ConversationManager(ctx.config, ctx.event_bus)
+    seen_kinds = []
+
+    async def fake_enqueue(conv_id, *, kind, prompt, **kwargs):
+        seen_kinds.append(kind)
+        fut = asyncio.get_running_loop().create_future()
+        fut.set_result(None)
+        return fut
+
+    monkeypatch.setattr(ctx.manager, "enqueue_turn", fake_enqueue)
+    monkeypatch.setattr("decafclaw.tools.shell_tools.check_shell_approval", _yes_approval)
+
+    from decafclaw.skills.background.tools import (
+        _get_job_manager,
+        tool_shell_background_start,
+        tool_shell_background_status,
+    )
+
+    result = await tool_shell_background_start(ctx, command="sleep 0.3; echo 'Verdict: clean'; sleep 30")
+    mgr = _get_job_manager(ctx)
+    job = mgr.get(result.data["job_id"])
+    assert job is not None
+
+    status = await tool_shell_background_status(ctx, job.job_id, wait_until="Verdict:", wait=30)
+    assert status.data["matched_line"] == "Verdict: clean"
+    assert job.result_consumed is False
+
+    # Nobody has read the completion output yet, so the job exiting must wake.
+    await mgr.stop(job.job_id)
+    await asyncio.sleep(0)
+
+    assert seen_kinds == [TurnKind.WAKE], "a milestone hit swallowed the completion wake; the job ended with no reader"
+
+    await mgr.cleanup_all()
 
 
 # ---------------------------------------------------------------------------

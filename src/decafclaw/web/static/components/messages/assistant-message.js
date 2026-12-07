@@ -12,6 +12,8 @@ export class AssistantMessage extends LitElement {
     provenance: { type: Object, attribute: false },
     streaming: { type: Boolean },
     usage: { type: Object, attribute: false },
+    /** Last LLM call performance for the turn: {ttft_ms, completion_tps, model} (#2253). */
+    lastCall: { type: Object, attribute: false },
     timestamp: { type: String },
   };
 
@@ -25,6 +27,8 @@ export class AssistantMessage extends LitElement {
     this.provenance = {};
     /** @type {object|null} */
     this.usage = null;
+    /** @type {object|null} */
+    this.lastCall = null;
     this.timestamp = '';
   }
 
@@ -34,6 +38,25 @@ export class AssistantMessage extends LitElement {
     const prompt = (usage.prompt_tokens || 0).toLocaleString();
     const completion = (usage.completion_tokens || 0).toLocaleString();
     return `${prompt} in / ${completion} out`;
+  }
+
+  /**
+   * Last-call performance segment for the footer (#2253):
+   * `· <ttft> ms ttft · <tok/s> tok/s`. Missing values render `—`:
+   * non-streaming calls have no TTFT, and a call that reported no
+   * completion tokens has no rate. Returns nothing when the turn has no
+   * recorded performance.
+   * @param {object|null} lastCall
+   */
+  #formatLastCall(lastCall) {
+    if (!lastCall || typeof lastCall !== 'object') return nothing;
+    const ttft = typeof lastCall.ttft_ms === 'number' && Number.isFinite(lastCall.ttft_ms)
+      ? `${Math.round(lastCall.ttft_ms)} ms ttft`
+      : '— ms ttft';
+    const tps = typeof lastCall.completion_tps === 'number' && Number.isFinite(lastCall.completion_tps)
+      ? `${lastCall.completion_tps.toFixed(1)} tok/s`
+      : '— tok/s';
+    return html`<span class="llm-perf">· ${ttft} · ${tps}</span>`;
   }
 
   updated() {
@@ -94,9 +117,10 @@ export class AssistantMessage extends LitElement {
           ${unsafeHTML(renderMarkdown(this.content))}
           ${this.streaming ? html`<span class="streaming-indicator"></span>` : nothing}
         </div>
-        ${this.usage || this.timestamp ? html`
+        ${this.usage || this.lastCall || this.timestamp ? html`
           <div class="usage-info">
             ${this.usage ? this.#formatUsage(this.usage) : nothing}
+            ${this.#formatLastCall(this.lastCall)}
             ${this.timestamp ? html`<span class="msg-time">${formatTime(this.timestamp)}</span>` : nothing}
           </div>
         ` : nothing}

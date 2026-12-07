@@ -1128,6 +1128,11 @@ class _ConvEventContext:
     # Transport state, read lazily by the forwarders that need it (event_bus
     # for auto-titling) so minimal test sockets need not supply every key.
     state: dict[str, Any]
+    # The turn's last llm_end performance payload (#2253), recorded by
+    # _forward_llm_end and attached to the next manager message_complete.
+    # Reset on turn_start so a new turn never inherits the prior turn's
+    # numbers.
+    last_llm_call: dict[str, Any] | None = None
 
 
 ConvEventForwarder = Callable[[_ConvEventContext, dict[str, Any]], Awaitable[None]]
@@ -1186,6 +1191,20 @@ async def _forward_llm_start(conv_ctx: _ConvEventContext, event: dict[str, Any])
     # A second iteration means the previous segment is complete.
     if event.get("iteration", 1) > 1:
         await _flush_stream_buffer(conv_ctx.stream, conv_ctx.ws_send, _event_conv_id(conv_ctx, event))
+
+
+async def _forward_llm_end(conv_ctx: _ConvEventContext, event: dict[str, Any]) -> None:
+    """Record the call's performance payload (#2253); no frame is sent.
+
+    ``llm_end`` has no client-facing frame of its own — the performance
+    numbers ride the turn's final ``message_complete`` instead, so the
+    footer settles exactly once per turn. The latest call of the turn wins.
+    """
+    conv_ctx.last_llm_call = {
+        "ttft_ms": event.get("ttft_ms"),
+        "completion_tps": event.get("completion_tps"),
+        "model": event.get("model", ""),
+    }
 
 
 async def _forward_text_before_tools(conv_ctx: _ConvEventContext, event: dict[str, Any]) -> None:
@@ -1344,10 +1363,22 @@ async def _forward_message_complete(conv_ctx: _ConvEventContext, event: dict[str
         msg_complete["context_limit"] = event["context_limit"]
     if event.get("provenance"):
         msg_complete["provenance"] = event["provenance"]
+    # #2253 — the turn's last LLM call performance (TTFT + tok/s) rides
+    # the final frame so the footer settles with the message. The manager
+    # payload never carries it; the tracker recorded from llm_end does. An
+    # event-supplied value always wins over the tracker.
+    last_call = event.get("last_call")
+    if last_call is None:
+        last_call = conv_ctx.last_llm_call
+    if last_call is not None:
+        msg_complete["last_call"] = last_call
     await conv_ctx.ws_send(msg_complete)
 
 
 async def _forward_turn_start(conv_ctx: _ConvEventContext, event: dict[str, Any]) -> None:
+    # #2253 — a new turn starts a fresh performance tracker; the previous
+    # turn's llm_end numbers must not ride its message_complete.
+    conv_ctx.last_llm_call = None
     await conv_ctx.ws_send({"type": WSMessageType.TURN_START, "conv_id": _event_conv_id(conv_ctx, event)})
 
 
@@ -1471,6 +1502,7 @@ _CONV_EVENT_FORWARDERS: dict[str, ConvEventForwarder] = {
     "session_note": _forward_session_note,
     "chunk": _forward_chunk,
     "llm_start": _forward_llm_start,
+    "llm_end": _forward_llm_end,
     "text_before_tools": _forward_text_before_tools,
     "tool_start": _forward_tool_start,
     "tool_status": _forward_tool_status,

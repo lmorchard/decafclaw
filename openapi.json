@@ -953,6 +953,71 @@
         }
       }
     },
+    "/api/conversations/{id}/side-question/spawn": {
+      "post": {
+        "summary": "Handle Spawn Side Question",
+        "description": "Spawn a new top-level conversation seeded with one side exchange (#2196).\n\nBody: ``{\"question\": \"...\", \"answer\": \"...\"}``. The new conversation's\narchive receives a provenance system note citing the parent\n(``conv://<id>``), the question, and \u2014 when non-empty \u2014 the answer.\nParent history is not copied; cross-conversation read tools cover any\nfurther context needs. The spawn inherits the parent's folder, like a\nfork.",
+        "operationId": "handle_spawn_side_question_api_conversations__id__side_question_spawn_post",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Id"
+            }
+          }
+        ],
+        "responses": {
+          "201": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ConversationSpawnResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "properties": {
+                  "question": {
+                    "title": "Question",
+                    "type": "string"
+                  },
+                  "answer": {
+                    "default": "",
+                    "title": "Answer",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "question"
+                ],
+                "title": "SideQuestionSpawnRequest",
+                "type": "object"
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/conversations/{id}/context": {
       "get": {
         "summary": "Get Context Diagnostics",
@@ -6181,6 +6246,38 @@
           "matches"
         ],
         "title": "ConversationSearchResponse"
+      },
+      "ConversationSpawnResponse": {
+        "properties": {
+          "conv_id": {
+            "type": "string",
+            "title": "Conv Id"
+          },
+          "title": {
+            "type": "string",
+            "title": "Title"
+          },
+          "created_at": {
+            "type": "string",
+            "title": "Created At"
+          },
+          "updated_at": {
+            "type": "string",
+            "title": "Updated At"
+          },
+          "folder": {
+            "type": "string",
+            "title": "Folder"
+          }
+        },
+        "type": "object",
+        "required": [
+          "conv_id",
+          "title",
+          "created_at",
+          "updated_at"
+        ],
+        "title": "ConversationSpawnResponse"
       },
       "FileCompletion": {
         "properties": {

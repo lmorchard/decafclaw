@@ -4,15 +4,19 @@ The approval pipeline publishes ``approval_decision`` and ``approval_human``
 events; the audit-log subscriber writes them to ``audit.jsonl``. This module
 turns that JSONL into the small surface the design needs to measure a change
 before trusting it: prompts per period, judge decline rate, human approval
-rate, and a per-tier breakdown.
+rate, a per-tier breakdown, and — joined on the per-invocation ``call_id``
+(#2209) — a calibration view that compares machine verdicts against human
+answers per tool, tier, and rule.
 
 Usage::
 
     decafclaw approvals report [--days 7] [--json] [--path FILE]
+    decafclaw approvals calibration [--days 7] [--json] [--path FILE]
 """
 
 import argparse
 import json
+import statistics
 from collections import Counter
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -109,6 +113,169 @@ def _percent(value: float | None) -> str:
     return "n/a" if value is None else f"{value * 100:.1f}%"
 
 
+# Machine decisions that constitute a refusal (#2209). ``prompt``/``defer``/
+# ``redirect`` mean the machine asked or stepped aside, so there is no stance
+# to disagree with.
+_MACHINE_DENIALS = frozenset({"decline", "deny", "block"})
+
+
+def _record_call_id(record: dict) -> str:
+    """The join key of an approval record (#2209).
+
+    Publishers attach ``call_id`` explicitly; ``Context.publish`` also stamps
+    ``tool_call_id`` automatically, which older records may carry instead.
+    """
+    call_id = record.get("call_id") or record.get("tool_call_id") or ""
+    return str(call_id).strip()
+
+
+def _machine_stance(decision_records: list[dict]) -> str:
+    """The machine's stance on one call: ``allow``, ``deny``, or ``prompt``."""
+    decisions = [str(record.get("decision") or "") for record in decision_records]
+    if "allow" in decisions:
+        return "allow"
+    if any(decision in _MACHINE_DENIALS for decision in decisions):
+        return "deny"
+    return "prompt"
+
+
+def _first_field(records: list[dict], *fields: str) -> str:
+    for record in records:
+        for field in fields:
+            value = str(record.get(field) or "")
+            if value:
+                return value
+    return ""
+
+
+def calibrate(records: list[dict], *, days: int = 7, now: datetime | None = None) -> dict:
+    """Join machine verdicts to human verdicts by ``call_id`` (#2209).
+
+    A joined pair is one tool call that carries both an ``approval_decision``
+    and an ``approval_human`` record. Per (tool, tier, rule) it reports
+    proposal volume, the machine stance breakdown, the human verdict
+    breakdown, the disagreement rate (the machine refused and the human
+    approved anyway — the false-positive signal — or allowed and the human
+    denied), and the median human latency. Human prompts that never joined a
+    machine verdict are counted separately so coverage stays visible.
+    """
+    now = now or datetime.now(timezone.utc)
+    cutoff = now - timedelta(days=max(0, days))
+    decisions: dict[str, list[dict]] = {}
+    humans: dict[str, list[dict]] = {}
+    human_prompts = 0
+    unjoined_human = 0
+    for record in records:
+        stamp = _timestamp(record)
+        if stamp is None or stamp < cutoff:
+            continue
+        if record.get("event") == "approval_decision":
+            call_id = _record_call_id(record)
+            if call_id:
+                decisions.setdefault(call_id, []).append(record)
+            continue
+        human_prompts += 1
+        call_id = _record_call_id(record)
+        if call_id:
+            humans.setdefault(call_id, []).append(record)
+        else:
+            unjoined_human += 1
+
+    groups: dict[tuple[str, str, str], dict] = {}
+    joined = 0
+    disagreements = 0
+    for call_id, human_records in humans.items():
+        machine_records = decisions.get(call_id)
+        if not machine_records:
+            # A prompt no machine verdict ever accompanied (or no join key):
+            # counted, not guessed at.
+            unjoined_human += 1
+            continue
+        joined += 1
+        human = human_records[0]
+        stance = _machine_stance(machine_records)
+        approved = human.get("approved") is True
+        disagree = (stance == "deny" and approved) or (stance == "allow" and not approved)
+        if disagree:
+            disagreements += 1
+        tool = str(human.get("tool") or _first_field(machine_records, "tool"))
+        tier = str(human.get("tier") or _first_field(machine_records, "tier"))
+        rule = _first_field(machine_records, "rule", "reason")
+        group = groups.setdefault(
+            (tool, tier, rule),
+            {
+                "tool": tool,
+                "tier": tier,
+                "rule": rule,
+                "proposals": 0,
+                "machine_allow": 0,
+                "machine_deny": 0,
+                "machine_prompt": 0,
+                "human_approved": 0,
+                "human_denied": 0,
+                "disagreements": 0,
+                "latencies": [],
+            },
+        )
+        group["proposals"] += 1
+        group[f"machine_{stance}"] += 1
+        group["human_approved" if approved else "human_denied"] += 1
+        if disagree:
+            group["disagreements"] += 1
+        latency = human.get("latency_ms")
+        if isinstance(latency, (int, float)) and latency >= 0:
+            group["latencies"].append(float(latency))
+
+    calibrated_groups = []
+    for group in groups.values():
+        latencies = group.pop("latencies")
+        group["disagreement_rate"] = (
+            round(group["disagreements"] / group["proposals"], 4) if group["proposals"] else None
+        )
+        group["median_latency_ms"] = int(statistics.median(latencies)) if latencies else None
+        calibrated_groups.append(group)
+    calibrated_groups.sort(key=lambda g: (-g["proposals"], g["tool"], g["tier"], g["rule"]))
+
+    return {
+        "window_days": days,
+        "human_prompts": human_prompts,
+        "joined_pairs": joined,
+        "unjoined_human_prompts": unjoined_human,
+        "disagreements": disagreements,
+        "groups": calibrated_groups,
+    }
+
+
+def _shorten(text: str, limit: int = 60) -> str:
+    return text if len(text) <= limit else text[: limit - 1] + "…"
+
+
+def format_calibration(summary: dict, paths: list[Path]) -> str:
+    lines = [
+        f"Approval calibration — last {summary['window_days']} days",
+        "audit: " + ", ".join(str(path) for path in paths),
+        "",
+        f"human prompts:  {summary['human_prompts']}",
+        f"joined pairs:   {summary['joined_pairs']} (machine verdict + human answer on one call_id)",
+        f"unjoined:       {summary['unjoined_human_prompts']} (no join key, or no machine verdict)",
+        f"disagreements:  {summary['disagreements']}",
+        "",
+        "per (tool, tier, rule):",
+    ]
+    if not summary["groups"]:
+        lines.append("  (no joined verdicts)")
+    for group in summary["groups"]:
+        latency = "n/a" if group["median_latency_ms"] is None else f"{group['median_latency_ms']}ms"
+        lines.append(
+            f"  {group['tool'] or '(none)'} | {group['tier'] or '(none)'} | {_shorten(group['rule']) or '(none)'}"
+            f" — proposals {group['proposals']}"
+            f" (machine {group['machine_allow']} allow/{group['machine_deny']} deny/{group['machine_prompt']} prompt;"
+            f" human {group['human_approved']} approved/{group['human_denied']} denied)"
+            f" — disagreement {_percent(group['disagreement_rate'])}, median latency {latency}"
+        )
+    return "\n".join(lines)
+
+
 def format_text(summary: dict, paths: list[Path]) -> str:
     lines = [
         f"Approval report — last {summary['window_days']} days",
@@ -142,6 +309,14 @@ def main(argv: list[str] | None = None) -> int:
     report.add_argument("--days", type=int, default=7)
     report.add_argument("--json", action="store_true")
     report.add_argument("--path", default="", help="audit log path (default: the resolved config)")
+
+    calibration = subparsers.add_parser(
+        "calibration",
+        help="join machine verdicts to human verdicts by call_id (#2209)",
+    )
+    calibration.add_argument("--days", type=int, default=7)
+    calibration.add_argument("--json", action="store_true")
+    calibration.add_argument("--path", default="", help="audit log path (default: the resolved config)")
 
     replay = subparsers.add_parser(
         "replay", help="replay archived shell commands through the current decision pipeline (dry run)"
@@ -179,7 +354,16 @@ def main(argv: list[str] | None = None) -> int:
         config = load_config()
         paths = audit_file_paths(config.workspace_path / config.audit_log.path, config.audit_log.max_backups)
 
-    summary = summarize(load_records(paths), days=args.days)
+    records = load_records(paths)
+    if args.command == "calibration":
+        calibration_summary = calibrate(records, days=args.days)
+        if args.json:
+            print(json.dumps(calibration_summary, indent=2))
+        else:
+            print(format_calibration(calibration_summary, paths))
+        return 0
+
+    summary = summarize(records, days=args.days)
     if args.json:
         print(json.dumps(summary, indent=2))
     else:

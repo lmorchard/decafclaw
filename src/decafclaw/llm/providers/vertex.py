@@ -496,354 +496,471 @@ class _VertexStreamState(StreamState):
 
 
 # ---------------------------------------------------------------------------
-# Message format translation
+# Tool schema normalization
 # ---------------------------------------------------------------------------
+#
+# Vertex's FunctionDeclaration carries the parameter schema in one of two
+# fields (see ``_build_request_body``):
+#
+#   ``parameters``           — $ref GoogleCloudAiplatformV1Schema, a 25-field
+#                              OpenAPI-3.0-ish proto. Unknown keys are rejected
+#                              with HTTP 400 ``Unknown name "X"``, which is why
+#                              this file used to carry a growing denylist.
+#   ``parametersJsonSchema`` — typed ``any``, "in JSON Schema format". Accepts
+#                              the constructs the proto rejects: ``const``,
+#                              ``oneOf``/``allOf``, ``exclusiveMinimum``,
+#                              ``not``, ``$schema``, boolean ``items``,
+#                              list-valued ``type``, ``prefixItems``, …
+#
+# We emit ``parametersJsonSchema`` (#2254). That retires the denylist and its
+# transforms — but it also means Google validates *nothing* about the schema,
+# so the checks below and the discovery-doc guard in
+# ``tests/test_vertex_schema_contract.py`` are the only things catching a
+# malformed declaration.
+#
+# Only three transformations remain load-bearing. They are about Vertex's
+# *dialect* and a hard ref restriction, not about which keywords are allowed:
+#
+#   1. ``$defs``/``definitions`` -> root ``defs``, and ``$ref`` -> ``ref``.
+#      Vertex's Schema type has neither ``$defs`` nor ``$ref``; it uses a
+#      root-only ``defs`` map and ``ref: "#/defs/Name"``.
+#   2. Required-field reference cycles are cut. Vertex accepts a ref loop only
+#      when it flows through an optional or nullable property, or a
+#      potentially-zero-length array. A loop through ``additionalProperties``
+#      or a required property fails the entire request.
+#   3. Refs Vertex cannot resolve are dropped and reported. Keeping one makes
+#      the request fail; dropping it leaves the parameter unconstrained.
 
-_VERTEX_UNSUPPORTED_KEYS = frozenset(
+# Vertex allows ``defs`` only at the root of a schema.
+_VERTEX_DEFS_KEY = "defs"
+_VERTEX_REF_KEY = "ref"
+
+# Which keywords hold schemas, and how. One table, because getting this wrong
+# silently skips subtrees (and a skipped subtree is a 400 at request time).
+_SCHEMA_MAP_KEYS = frozenset({"properties", "patternProperties", "$defs", "definitions"})
+_SCHEMA_NODE_KEYS = frozenset(
     {
-        # Schema metadata Vertex doesn't process.
-        "$schema",
-        "$id",
-        "$defs",
-        "definitions",
-        "$ref",
-        # JSON Schema keywords for property-name / pattern-shape constraints —
-        # not in the OpenAPI 3 subset Vertex accepts.
-        "propertyNames",
-        "patternProperties",
-        "dependencies",
-        "dependentRequired",
-        "dependentSchemas",
-        # Conditional schema branches.
+        "items",
+        "additionalProperties",
+        "not",
         "if",
         "then",
         "else",
-        # Numeric constraint Vertex rejects on some schema versions.
-        "multipleOf",
-        # JSON Schema 2020-12 tuple validation; OpenAPI 3.0 has no equivalent.
-        # Collapsed onto `items` + bounds by `_normalize_tuple_items` first, so
-        # this entry is only the safety net for malformed prefixItems.
-        "prefixItems",
+        "contains",
+        "propertyNames",
+        "unevaluatedProperties",
+        "unevaluatedItems",
+        "contentSchema",
+        "additionalItems",
     }
 )
+_SCHEMA_LIST_KEYS = frozenset({"anyOf", "oneOf", "allOf", "prefixItems"})
+
+# Stands in for a reference that closes a required-field cycle: the outer
+# shape still reaches the model, only the looping edge is dropped.
+_RECURSIVE_STUB = "recursive; nested structure elided"
+
+_REF_PREFIXES = ("#/defs/", "#/$defs/", "#/definitions/")
 
 
-_SEMANTIC_CONSTRAINT_NOTES: dict[str, str] = {
-    # JSON-Schema keyword -> human-readable constraint text; ``{value}`` is interpolated
-    # for scalar constraints such as a numeric ``multipleOf``. Extend this table to
-    # preserve more stripped keys as prose (#1147).
-    "multipleOf": "must be a multiple of {value}",
-}
-
-# Stripped constructs that carry meaning but cannot be rendered as prose.
-# Dropping one changes what the model sees with no description to show for it,
-# so each occurrence is reported in diagnostics (#1147).
-_STRUCTURAL_CONSTRUCTS = frozenset({"patternProperties", "dependentSchemas", "if", "then", "else"})
+def _ref_name(ref: str) -> str | None:
+    """Return the definition name a local ref points at, else ``None``."""
+    for prefix in _REF_PREFIXES:
+        if ref.startswith(prefix):
+            return ref[len(prefix) :]
+    return None
 
 
-def _semantic_notes(schema: dict) -> list[str]:
-    """Render this node's stripped scalar constraints as readable notes.
+def _map_schema_children(node: dict, visit) -> dict:
+    """Rebuild ``node``, passing each schema-valued child through ``visit``.
 
-    Reads the pre-strip schema: every key named here is in
-    ``_VERTEX_UNSUPPORTED_KEYS`` and will not survive cleaning, so its meaning
-    must be re-expressed as description text on the same node. Notes attach to
-    the node where the constraint was found — never hoisted to a parent — so a
-    multi-property schema keeps each constraint bound to its property (#1147).
+    Non-schema values (``description``, ``enum``, …) are copied untouched.
     """
-    notes: list[str] = []
-    for key, template in _SEMANTIC_CONSTRAINT_NOTES.items():
-        value = schema.get(key)
-        if isinstance(value, (int, float)) and not isinstance(value, bool):
-            notes.append(template.format(value=value))
-    property_names = schema.get("propertyNames")
-    if isinstance(property_names, dict) and isinstance(property_names.get("pattern"), str):
-        notes.append(f"property names must match pattern {property_names['pattern']}")
-    for key in ("dependencies", "dependentRequired"):
-        deps = schema.get(key)
-        if isinstance(deps, dict):
-            for prop, required in deps.items():
-                if isinstance(required, list) and all(isinstance(r, str) for r in required):
-                    verb = "is" if len(required) == 1 else "are"
-                    notes.append(f"if '{prop}' is present, {', '.join(required)} {verb} required")
-    return notes
+    out: dict = {}
+    for key, value in node.items():
+        if key in _SCHEMA_MAP_KEYS and isinstance(value, dict):
+            out[key] = {sub_key: visit(sub) for sub_key, sub in value.items()}
+        elif key in _SCHEMA_NODE_KEYS:
+            out[key] = visit(value)
+        elif key in _SCHEMA_LIST_KEYS and isinstance(value, list):
+            out[key] = [visit(item) for item in value]
+        else:
+            out[key] = value
+    return out
 
 
-def _structural_diagnostics(schema: dict) -> list[str]:
-    """Name stripped constructs whose meaning cannot be rendered as prose."""
+def _collect_refs(node: object) -> set[str]:
+    """Every local definition name referenced inside a schema subtree."""
+    found: set[str] = set()
+    if isinstance(node, list):
+        for item in node:
+            found |= _collect_refs(item)
+        return found
+    if not isinstance(node, dict):
+        return found
+
+    ref = node.get("$ref") or node.get(_VERTEX_REF_KEY)
+    if isinstance(ref, str):
+        name = _ref_name(ref)
+        if name:
+            found.add(name)
+    for key, value in node.items():
+        if key in _SCHEMA_MAP_KEYS and isinstance(value, dict):
+            for sub in value.values():
+                found |= _collect_refs(sub)
+        elif key in _SCHEMA_NODE_KEYS:
+            found |= _collect_refs(value)
+        elif key in _SCHEMA_LIST_KEYS and isinstance(value, list):
+            found |= _collect_refs(value)
+    return found
+
+
+def _is_nullable(node: object) -> bool:
+    """True when a schema admits ``null`` (so a ref through it is optional)."""
+    if not isinstance(node, dict):
+        return False
+    type_value = node.get("type")
+    if type_value == "null":
+        return True
+    if isinstance(type_value, list) and "null" in type_value:
+        return True
+    if node.get("nullable") is True:
+        return True
+    return False
+
+
+def _required_refs(node: object, defs: dict) -> set[str]:
+    """Refs reachable from ``node`` along *required* paths only.
+
+    Vertex refuses a ref loop only when it cannot be satisfied without
+    recursing forever. A loop is therefore unsafe only if every step on it is
+    mandatory: a required property, an ``additionalProperties`` map, a
+    ``minItems``-bounded array body, or a non-nullable union branch. Optional
+    properties, nullable branches, and potentially-empty arrays make the loop
+    satisfiable, so Vertex accepts them and cutting them would discard real
+    structure for nothing.
+    """
+    found: set[str] = set()
+
+    def walk(current: object) -> None:
+        if isinstance(current, list):
+            for item in current:
+                walk(item)
+            return
+        if not isinstance(current, dict):
+            return
+
+        ref = current.get("$ref") or current.get(_VERTEX_REF_KEY)
+        if isinstance(ref, str):
+            name = _ref_name(ref)
+            if name:
+                found.add(name)
+
+        required = current.get("required")
+        required_names = set(required) if isinstance(required, list) else set()
+        for name, sub in (current.get("properties") or {}).items():
+            if name in required_names:
+                walk(sub)
+
+        # An unrestricted map still has to hold a value, so it cannot be empty.
+        if isinstance(current.get("additionalProperties"), dict):
+            walk(current["additionalProperties"])
+
+        # Array bodies are only mandatory when a minimum length forces entries.
+        min_items = current.get("minItems")
+        if isinstance(min_items, int) and min_items > 0 and isinstance(current.get("items"), dict):
+            walk(current["items"])
+
+        if isinstance(current.get("allOf"), list):
+            for branch in current["allOf"]:
+                walk(branch)
+
+        for key in ("anyOf", "oneOf"):
+            branches = current.get(key)
+            if isinstance(branches, list) and not any(_is_nullable(b) for b in branches):
+                for branch in branches:
+                    walk(branch)
+
+        # `prefixItems` positions are forced by `minItems`, handled above.
+
+    walk(node)
+    return found
+
+
+def _unsafe_cycles(defs: dict) -> set[str]:
+    """Definitions sitting on a *required-path* reference cycle.
+
+    Only these need cutting. A cycle that passes through an optional or
+    nullable edge is legal to Vertex and is left untouched.
+    """
+    reachable = {name: _required_refs(body, defs) & set(defs) for name, body in defs.items()}
+    unsafe: set[str] = set()
+    for start in defs:
+        seen: set[str] = set()
+        queue = [start]
+        while queue:
+            for nxt in reachable.get(queue.pop(), ()):
+                if nxt == start:
+                    unsafe.add(start)
+                    queue.clear()
+                    break
+                if nxt not in seen:
+                    seen.add(nxt)
+                    queue.append(nxt)
+    return unsafe
+
+
+def _cut_cycles(node: object, active: frozenset[str]) -> object:
+    """Replace refs that would close a required-path cycle with a stub.
+
+    ``active`` is the chain of defs being expanded on the current path. Only
+    required-path children are followed, so an optional or nullable loop keeps
+    its real structure and is left for Vertex to accept.
+    """
+    if isinstance(node, list):
+        return [_cut_cycles(item, active) for item in node]
+    if not isinstance(node, dict):
+        return node
+
+    ref = node.get("$ref") or node.get(_VERTEX_REF_KEY)
+    if isinstance(ref, str):
+        resolved = _ref_name(ref)
+        if resolved is not None and resolved in active:
+            base = node.get("description")
+            stub: dict = {"type": "object", "description": _RECURSIVE_STUB}
+            if isinstance(base, str) and base and base != _RECURSIVE_STUB:
+                stub["description"] = f"{base}; {_RECURSIVE_STUB}"
+            return stub
+
+    # Extend the resolution path only when this node actually references a def,
+    # so a sibling subtree is not mistaken for a loop.
+    inner = active
+    if isinstance(ref, str):
+        resolved = _ref_name(ref)
+        if resolved is not None:
+            inner = active | {resolved}
+    out: dict = {}
+    required = node.get("required")
+    required_names = set(required) if isinstance(required, list) else set()
+
+    for key, value in node.items():
+        if key == "properties" and isinstance(value, dict):
+            out[key] = {
+                sub_key: (_cut_cycles(sub, inner) if sub_key in required_names else sub)
+                for sub_key, sub in value.items()
+            }
+        elif key == "additionalProperties" and isinstance(value, dict):
+            out[key] = _cut_cycles(value, inner)
+        elif key == "items" and isinstance(value, dict):
+            min_items = node.get("minItems")
+            out[key] = _cut_cycles(value, inner) if isinstance(min_items, int) and min_items > 0 else value
+        elif key == "allOf" and isinstance(value, list):
+            out[key] = [_cut_cycles(item, inner) for item in value]
+        elif key in ("anyOf", "oneOf") and isinstance(value, list):
+            if any(_is_nullable(branch) for branch in value):
+                out[key] = value
+            else:
+                out[key] = [_cut_cycles(item, inner) for item in value]
+        else:
+            out[key] = value
+    return out
+
+
+def _relocate_defs(schema: dict) -> tuple[dict, list[str]]:
+    """Move every ``$defs``/``definitions`` map to Vertex's root ``defs``.
+
+    ``defs`` is root-only, so nested definition blocks are hoisted and renamed
+    when a name would collide. Refs are rewritten to ``#/defs/<name>``.
+    Returns ``(schema, diagnostics)``; the input is not mutated.
+    """
     diags: list[str] = []
-    for key in _STRUCTURAL_CONSTRUCTS:
-        if key in schema:
-            diags.append(f"stripped structural construct '{key}' (not renderable as prose)")
-    for key in ("dependencies", "dependentRequired"):
-        deps = schema.get(key)
-        if isinstance(deps, dict):
-            for prop, required in deps.items():
-                if not (isinstance(required, list) and all(isinstance(r, str) for r in required)):
-                    diags.append(
-                        f"stripped '{key}' entry for {prop!r} (schema-form dependency, not renderable as prose)"
-                    )
+    hoisted: dict[str, object] = {}
+    counter = 0
+
+    def walk(node: object, renames: dict[str, str]) -> object:
+        nonlocal counter
+        if isinstance(node, list):
+            return [walk(item, renames) for item in node]
+        if not isinstance(node, dict):
+            return node
+
+        # Hoist this node's definition blocks first, so refs elsewhere in the
+        # tree can be rewritten against the final name table.
+        local = renames
+        for block_key in ("$defs", "definitions"):
+            block = node.get(block_key)
+            if not isinstance(block, dict):
+                continue
+            local = dict(renames)
+            for name, body in block.items():
+                if name in hoisted and body != hoisted[name]:
+                    counter += 1
+                    unique = f"{name}__{counter}"
+                    diags.append(f"hoisted colliding definition {name!r} as {unique!r}")
+                    local[name] = unique
+                    hoisted[unique] = walk(body, local)
+                else:
+                    hoisted[name] = walk(body, local)
+
+        out: dict = {}
+        for key, value in node.items():
+            if key in ("$defs", "definitions"):
+                continue
+            if key in ("$ref", _VERTEX_REF_KEY) and isinstance(value, str):
+                name = _ref_name(value)
+                if name is None:
+                    out[_VERTEX_REF_KEY] = value
+                else:
+                    target = local.get(name, name)
+                    out[_VERTEX_REF_KEY] = f"#/{_VERTEX_DEFS_KEY}/{target}"
+            elif key in _SCHEMA_MAP_KEYS and isinstance(value, dict):
+                out[key] = {sub_key: walk(sub, local) for sub_key, sub in value.items()}
+            elif key in _SCHEMA_NODE_KEYS:
+                out[key] = walk(value, local)
+            elif key in _SCHEMA_LIST_KEYS and isinstance(value, list):
+                out[key] = [walk(item, local) for item in value]
+            else:
+                out[key] = value
+        return out
+
+    root = walk(schema, {})
+    if not isinstance(root, dict):
+        # walk() returns the input unchanged for a non-dict schema; callers
+        # only pass dicts, so this is a defensive fallback rather than a path.
+        return dict(schema), diags
+    if isinstance(schema.get(_VERTEX_DEFS_KEY), dict):
+        diags.append("input already used Vertex 'defs'; merged into root defs")
+    if hoisted:
+        root[_VERTEX_DEFS_KEY] = hoisted
+    return root, diags
+
+
+def _prune_defs(schema: dict) -> dict:
+    """Drop definitions nothing reaches, including ones orphaned by cycle cuts."""
+    defs = schema.get(_VERTEX_DEFS_KEY)
+    if not isinstance(defs, dict) or not defs:
+        return schema
+
+    body = {k: v for k, v in schema.items() if k != _VERTEX_DEFS_KEY}
+    reachable: set[str] = set()
+    queue = list(_collect_refs(body))
+    while queue:
+        name = queue.pop()
+        if name in reachable or name not in defs:
+            continue
+        reachable.add(name)
+        queue.extend(_collect_refs(defs[name]) - reachable)
+
+    pruned = dict(schema)
+    kept = {name: value for name, value in defs.items() if name in reachable}
+    if kept:
+        pruned[_VERTEX_DEFS_KEY] = kept
+    else:
+        pruned.pop(_VERTEX_DEFS_KEY, None)
+    return pruned
+
+
+def _external_refs(schema: dict) -> list[str]:
+    """Diagnostics for refs Vertex cannot resolve."""
+    defs = schema.get(_VERTEX_DEFS_KEY) or {}
+    diags: list[str] = []
+
+    def walk(node: object, path: str) -> None:
+        if isinstance(node, list):
+            for index, item in enumerate(node):
+                walk(item, f"{path}[{index}]")
+            return
+        if not isinstance(node, dict):
+            return
+        ref = node.get(_VERTEX_REF_KEY) or node.get("$ref")
+        if isinstance(ref, str):
+            name = _ref_name(ref)
+            where = path or "schema"
+            if name is None:
+                diags.append(f"{where}: dropped non-local ref {ref!r}; parameter left unconstrained")
+            elif name not in defs:
+                diags.append(f"{where}: ref {ref!r} has no matching def; parameter left unconstrained")
+        for key, value in node.items():
+            if key in _SCHEMA_MAP_KEYS and isinstance(value, dict):
+                for sub_key, sub in value.items():
+                    walk(sub, f"{path}.{key}.{sub_key}".strip("."))
+            elif key in _SCHEMA_NODE_KEYS:
+                walk(value, f"{path}.{key}".strip("."))
+            elif key in _SCHEMA_LIST_KEYS and isinstance(value, list):
+                for index, item in enumerate(value):
+                    walk(item, f"{path}.{key}[{index}]".strip("."))
+
+    walk(schema, "")
     return diags
 
 
-def _resolve_local_ref(schema: dict, root: dict, seen: set[str]) -> tuple[dict | None, str | None]:
-    """Resolve a local JSON-pointer ``$ref`` (e.g. ``#/$defs/Foo``) against the root schema.
+def _drop_unresolvable_refs(schema: dict) -> dict:
+    """Remove refs Vertex cannot resolve, keeping sibling keys as prose.
 
-    Returns ``(resolved, None)`` on success or ``(None, diagnostic)`` when the
-    reference is external, unresolvable, or circular. Sibling keys of ``$ref``
-    are preserved on top of the resolved content by the caller.
+    The parameter stays present but unconstrained, rather than vanishing or
+    failing the request.
     """
-    ref = schema.get("$ref")
-    if not isinstance(ref, str) or not ref.startswith("#/"):
-        return None, f"unresolvable $ref {str(ref)!r}; parameter treated as unconstrained"
-    if ref in seen:
-        return None, f"circular $ref {ref!r}; parameter treated as unconstrained"
-    node: Any = root
-    for part in ref[2:].split("/"):
-        part = part.replace("~1", "/").replace("~0", "~")
-        if isinstance(node, dict) and part in node:
-            node = node[part]
-        else:
-            return None, f"unresolvable $ref {ref!r}; parameter treated as unconstrained"
-    if not isinstance(node, dict):
-        return None, f"unresolvable $ref {ref!r} (non-object target); parameter treated as unconstrained"
-    return node, None
+    defs = schema.get(_VERTEX_DEFS_KEY) or {}
+
+    def walk(node: object) -> object:
+        if isinstance(node, list):
+            return [walk(item) for item in node]
+        if not isinstance(node, dict):
+            return node
+
+        ref = node.get(_VERTEX_REF_KEY) or node.get("$ref")
+        kept = node
+        if isinstance(ref, str):
+            name = _ref_name(ref)
+            if name is None or name not in defs:
+                kept = {k: v for k, v in node.items() if k not in (_VERTEX_REF_KEY, "$ref")}
+        return _map_schema_children(kept, walk)
+
+    result = _map_schema_children(schema, walk)
+    if _VERTEX_DEFS_KEY in schema and _VERTEX_DEFS_KEY not in result:
+        result[_VERTEX_DEFS_KEY] = schema[_VERTEX_DEFS_KEY]
+    return result
 
 
-# Keys that only apply to one JSON type; when a ``type`` list is split into
-# ``anyOf`` branches they move onto the branch for that type.
-_TYPE_SPECIFIC_KEYS: dict[str, tuple[str, ...]] = {
-    "array": ("items", "minItems", "maxItems"),
-    "object": ("properties", "required", "additionalProperties", "minProperties", "maxProperties"),
-}
+def _normalize_tool_schema(schema: dict) -> tuple[dict, list[str]]:
+    """Produce the ``parametersJsonSchema`` value Vertex accepts.
 
+    Vertex takes full JSON Schema here, so this deliberately does **not**
+    remove keywords. It rewrites the dialect (``defs``/``ref``) and removes the
+    ref shapes Vertex refuses outright:
 
-def _normalize_type_list(node: dict) -> tuple[dict, list[str]]:
-    """Rewrite a JSON-Schema ``type`` list into Vertex's OpenAPI form.
+    - definition blocks are relocated to a root ``defs`` map;
+    - required-field reference cycles are cut to a stub;
+    - refs Vertex cannot resolve are dropped and reported.
 
-    Vertex's ``Schema.type`` is a single enum, so ``"type": ["string", "null"]``
-    fails with HTTP 400 "Proto field is not repeating, cannot start list".
-    ``"null"`` becomes ``nullable: true``; one remaining type stays as ``type``;
-    several become ``anyOf`` branches carrying their type-specific keys.
-    Returns ``(node, diagnostics)``; the input node is not mutated.
+    Returns ``(schema, diagnostics)``. The canonical registry schema is never
+    mutated: every returned value is freshly constructed.
     """
-    types = node.get("type")
-    if not isinstance(types, list):
-        return node, []
-    out = {k: v for k, v in node.items() if k != "type"}
-    non_null = [t for t in types if t != "null"]
-    if len(non_null) < len(types):
-        out["nullable"] = True
-    if len(non_null) == 1:
-        out["type"] = non_null[0]
-        return out, []
-    if not non_null:
-        return out, []
-    if "anyOf" in out:
-        # Rare: a node with both a type list and its own anyOf. Keep the
-        # existing anyOf and pin the first type rather than nesting unions.
-        out["type"] = non_null[0]
-        return out, [f"type list {types!r} alongside anyOf; kept only {non_null[0]!r}"]
-    branches = []
-    for t in non_null:
-        branch: dict = {"type": t}
-        for key in _TYPE_SPECIFIC_KEYS.get(t, ()):
-            if key in out:
-                branch[key] = out[key]
-        branches.append(branch)
-    for t in non_null:
-        for key in _TYPE_SPECIFIC_KEYS.get(t, ()):
-            out.pop(key, None)
-    out["anyOf"] = branches
-    return out, []
+    relocated, diags = _relocate_defs(schema)
 
-
-def _normalize_tuple_items(node: dict) -> tuple[dict, list[str]]:
-    """Rewrite JSON Schema 2020-12 tuple validation into Vertex's OpenAPI form.
-
-    Two constructs reach us from MCP servers and break Vertex's
-    ``Schema`` protobuf, which is an OpenAPI 3.0 subset:
-
-    - ``items: false`` / ``items: true`` — ``items`` must be a schema *object*.
-      A bool fails Pydantic coercion with "Input should be a valid dictionary
-      or object to extract fields from", which surfaces as an HTTP 400 against
-      the whole request (#2214).
-    - ``prefixItems`` — positional tuple validation with no OpenAPI 3.0
-      equivalent. Dropping it silently would lose the element constraints, so
-      it collapses onto ``items``:
-        * all prefix entries identical → they reduce losslessly to one
-          ``items`` schema; ``minItems``/``maxItems`` already bound the count
-          (this is the Homarr ``rgb`` case);
-        * prefix entries differ → ``items: {anyOf: [...]}`` plus a description
-          naming the positional constraint, matching the ``_semantic_notes``
-          approach of preserving meaning as prose rather than dropping it.
-
-    Returns ``(node, diagnostics)``; the input node is not mutated.
-    """
-    diags: list[str] = []
-    out = dict(node)
-
-    items = out.get("items")
-    if isinstance(items, bool):
-        # A positive bound already expresses "exactly this many elements", so
-        # the negative form needs no further text.
-        if items:
-            out["items"] = {}
-        else:
-            out.pop("items", None)
-        diags.append(f"normalized boolean 'items: {str(items).lower()}' into an object schema")
-
-    prefix = out.get("prefixItems")
-    if isinstance(prefix, list) and prefix:
-        entries = [e for e in prefix if isinstance(e, dict)]
-        if len(entries) == len(prefix) and entries:
-            distinct: list[dict] = []
-            for entry in entries:
-                if entry not in distinct:
-                    distinct.append(entry)
-            if len(distinct) == 1:
-                # Uniform tuple — a plain array schema with a count bound.
-                if not isinstance(items, dict):
-                    out["items"] = dict(distinct[0])
-                diags.append(f"collapsed {len(entries)} identical prefixItems into 'items'")
-            else:
-                if not isinstance(items, dict):
-                    out["items"] = {"anyOf": [dict(d) for d in distinct]}
-                positional = ", ".join(f"[{i}]: {(e.get('type') or 'value')}" for i, e in enumerate(entries))
-                note = f"tuple positions — {positional}"
-                base = out.get("description") or ""
-                out["description"] = f"{base}; {note}" if base else note
-                diags.append(f"collapsed {len(entries)} differing prefixItems into 'items.anyOf' with positional note")
-        else:
-            diags.append("dropped malformed prefixItems (non-object entries)")
-        out.pop("prefixItems", None)
-
-    return out, diags
-
-
-def _clean_schema_preserving(
-    schema: dict, root: dict | None = None, seen_refs: set[str] | None = None
-) -> tuple[dict, list[str]]:
-    """Clean a tool-parameter schema for Vertex while preserving stripped semantic constraints.
-
-    Vertex's tool-parameter schema is a restricted subset of OpenAPI 3; MCP-provided
-    schemas (e.g. Playwright) frequently use full JSON-Schema features that the API
-    rejects with HTTP 400 ``Unknown name "X"``. The stripped keys are a denylist
-    (``_VERTEX_UNSUPPORTED_KEYS``) rather than an allowlist so legitimate constraints
-    (``minLength``, ``enum``, ...) survive. On top of that strip this pass:
-
-    - renders stripped scalar constraints (``multipleOf``, ``propertyNames.pattern``,
-      required-form dependencies) as readable description text **on the node where
-      they were found**, so a multi-property schema keeps each constraint bound to
-      its property (#1147);
-    - resolves local ``$ref``s (``#/$defs/...``, ``#/definitions/...``) so a
-      referenced shape is not silently dropped; unresolvable or circular refs are
-      reported in diagnostics and annotated in the description rather than left as
-      a silent unconstrained object;
-    - reports stripped structural constructs (``patternProperties``, ``if/then/else``,
-      ...) in diagnostics, since their meaning cannot be rendered as prose.
-
-    Returns ``(cleaned_schema, diagnostics)``. The canonical registry schema is
-    never mutated: every cleaned value is derived from the incoming schema, and
-    sibling keys of a resolved ``$ref`` are preserved on top of the referenced content.
-    """
-    if root is None:
-        root = schema
-    if seen_refs is None:
-        seen_refs = set()
-
-    diags: list[str] = []
-    source = schema
-
-    # Follow $ref chains until the node no longer references, or a ref is
-    # unresolvable/circular. ``seen_refs`` tracks the resolution path (shared
-    # with nested recursion) so a cycle is reported instead of followed forever.
-    resolved_path: list[str] = []
-    while True:
-        ref = source.get("$ref") if isinstance(source, dict) else None
-        if not isinstance(ref, str):
-            break
-        # ``_resolve_local_ref`` reports circularity exactly when the ref is
-        # already on this node's resolution path, so the two failures get
-        # different prose: a recursive shape is dropped, not unconstrained.
-        circular = ref in seen_refs
-        resolved, diag = _resolve_local_ref(source, root, seen_refs)
-        if resolved is None:
-            diags.append(diag or f"unresolvable $ref {str(ref)!r}")
-            # Keep sibling keys; the referenced shape is lost — say so in prose.
-            source = {k: v for k, v in source.items() if k != "$ref"}
-            note = (
-                "recursive reference; nested structure not inlined"
-                if circular
-                else "referenced schema could not be inlined; this parameter is unconstrained"
+    defs = relocated.get(_VERTEX_DEFS_KEY)
+    if isinstance(defs, dict) and defs:
+        unsafe = _unsafe_cycles(defs)
+        if unsafe:
+            cut_defs = dict(defs)
+            for name in unsafe:
+                cut_defs[name] = _cut_cycles(defs[name], frozenset({name}))
+            relocated = dict(relocated)
+            relocated[_VERTEX_DEFS_KEY] = cut_defs
+            diags.append(
+                "cut required-field reference cycle(s): "
+                + ", ".join(sorted(unsafe))
+                + " (looping edge replaced with a stub)"
             )
-            base = source.get("description") or ""
-            source["description"] = f"{base}; {note}" if base else note
-            break
-        seen_refs.add(ref)
-        resolved_path.append(ref)
-        source = {**resolved, **{k: v for k, v in source.items() if k != "$ref"}}
 
-    # Tuple validation must collapse onto `items` while `prefixItems` is still
-    # readable, so this runs before the denylist strip — otherwise the strip
-    # removes the very key this pass needs (#2214).
-    source, tuple_diags = _normalize_tuple_items(source)
-    diags.extend(tuple_diags)
-
-    cleaned = {k: v for k, v in source.items() if k not in _VERTEX_UNSUPPORTED_KEYS}
-    diags.extend(_structural_diagnostics(source))
-    # Before recursion, so type-specific keys moved into anyOf branches are
-    # still scrubbed by the combinator pass below.
-    cleaned, type_diags = _normalize_type_list(cleaned)
-    diags.extend(type_diags)
-
-    notes = _semantic_notes(source)
-    if notes:
-        text = "; ".join(notes)
-        base = cleaned.get("description") or ""
-        cleaned["description"] = f"{base}; {text}" if base else text
-
-    # Recurse with the preserving pass so nested nodes keep their own notes.
-    if "properties" in cleaned:
-        nested: dict = {}
-        for k, v in cleaned["properties"].items():
-            if isinstance(v, dict):
-                child, child_diags = _clean_schema_preserving(v, root, seen_refs)
-                nested[k] = child
-                diags.extend(f"properties.{k}: {d}" for d in child_diags)
-            else:
-                nested[k] = v
-        cleaned["properties"] = nested
-    for key in ("items", "additionalProperties"):
-        if key in cleaned and isinstance(cleaned[key], dict):
-            child, child_diags = _clean_schema_preserving(cleaned[key], root, seen_refs)
-            cleaned[key] = child
-            diags.extend(f"{key}: {d}" for d in child_diags)
-    # Recurse into combinator branches if present (Vertex supports oneOf/
-    # anyOf/allOf in some versions, so we keep them but still scrub their
-    # contents).
-    for key in ("oneOf", "anyOf", "allOf"):
-        if key in cleaned and isinstance(cleaned[key], list):
-            branches: list = []
-            for i, s in enumerate(cleaned[key]):
-                if isinstance(s, dict):
-                    child, child_diags = _clean_schema_preserving(s, root, seen_refs)
-                    branches.append(child)
-                    diags.extend(f"{key}[{i}]: {d}" for d in child_diags)
-                else:
-                    branches.append(s)
-            cleaned[key] = branches
-
-    # Release this node's resolution path so sibling nodes that reference the
-    # same def are not mistaken for a cycle.
-    for ref in resolved_path:
-        seen_refs.discard(ref)
-
-    return cleaned, diags
+    diags.extend(_external_refs(relocated))
+    cleaned = _drop_unresolvable_refs(relocated)
+    return _prune_defs(cleaned), diags
 
 
 # Tool names whose schema adaptations have already been warned about. Bounded by
-# the number of distinct tool names; keeps per-request re-cleaning from spamming
-# the log with the same material transformation (#1147).
+# the number of distinct tool names; keeps per-request re-normalization from
+# spamming the log with the same material transformation (#1147).
 _warned_adaptations: set[str] = set()
 
 
@@ -889,6 +1006,16 @@ def _content_to_parts(content) -> list[dict]:
                 )
             else:
                 log.warning("Unsupported image_url format (not a data URI), skipping")
+        elif item_type == "file_data":
+            file_data = item.get("file_data", {})
+            data_url = file_data.get("data", "")
+            mime_type = file_data.get("mime_type", "application/octet-stream")
+            # Vertex carries any non-image payload (PDF included) as inlineData.
+            if data_url.startswith("data:") and ";base64," in data_url:
+                _, payload = data_url.split(";base64,", 1)
+                parts.append({"inlineData": {"mimeType": mime_type, "data": payload}})
+            else:
+                log.warning("Unsupported file_data payload (not a data URI), skipping")
     return parts
 
 
@@ -1012,8 +1139,11 @@ def _build_request_body(
             }
             params = func.get("parameters")
             if params:
-                cleaned, diags = _clean_schema_preserving(params)
-                decl["parameters"] = cleaned
+                # parametersJsonSchema takes full JSON Schema, so the only
+                # normalization left is Vertex's defs/ref dialect plus the ref
+                # shapes it refuses outright. See _normalize_tool_schema (#2254).
+                normalized, diags = _normalize_tool_schema(params)
+                decl["parametersJsonSchema"] = normalized
                 _log_schema_diagnostics(str(func.get("name") or "?"), diags)
             func_decls.append(decl)
         body["tools"] = [{"functionDeclarations": func_decls}]
