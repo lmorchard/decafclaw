@@ -92,13 +92,14 @@ class TestDefaults:
         assert c.notifications.channels.ntfy.default_priority == 1
         assert c.notifications.channels.ntfy.confirmation_priority == 3
         assert c.notifications.channels.ntfy.notify_on_confirmation is True
-        # Deferred delivery (#1664): ntfy is the interrupting channel, so it
-        # defers by default; DM/email stay immediate (often the primary UI).
+        # Deferred delivery (#1664, #1665): every interrupting channel
+        # defers by default, so an attended record never buzzes a channel
+        # the operator is already looking at.
         assert c.notifications.channels.ntfy.delivery == "deferred"
         assert c.notifications.channels.ntfy.escalate_after_sec == 60.0
         assert c.notifications.channels.ntfy.confirmation_escalate_after_sec == 60.0
-        assert c.notifications.channels.mattermost_dm.delivery == "immediate"
-        assert c.notifications.channels.email.delivery == "immediate"
+        assert c.notifications.channels.mattermost_dm.delivery == "deferred"
+        assert c.notifications.channels.email.delivery == "deferred"
         # Vault page channel — local audit trail, on by default (no
         # external delivery, no cost, useful out of the box).
         assert c.notifications.channels.vault_page.enabled is True
