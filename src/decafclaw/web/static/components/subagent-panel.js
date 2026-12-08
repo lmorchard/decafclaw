@@ -14,7 +14,7 @@ import { STATUS_LABELS } from '../lib/constants.js';
  * subagent by dispatching `open-subagent`.
  *
  * The panel portals to a body-level `.subagent-panel-mount` div — the
- * [portal pattern](../docs/web-ui-mobile.md#no-position-fixed-inside-transformed-ancestors)
+ * [portal pattern](../docs/interfaces/web-ui-mobile.md#no-position-fixed-inside-transformed-ancestors)
  * the context inspector and notification inbox use — so the transformed
  * mobile sidebar cannot clip it.
  *

@@ -11,7 +11,7 @@ Rules:
   carries an install script (`hasInstallScript`) in the adjacent
   package-lock.json. Stale entries fail, so the allowlist cannot rot silently.
 
-See docs/dependency-install-policy.md for the full policy and how to add an
+See docs/setup/dependency-install-policy.md for the full policy and how to add an
 allowlist entry.
 
 Run via: make check-npm-policy (part of `make check`, so CI gates it).
@@ -47,7 +47,7 @@ def check_pins(pkg_path: Path) -> list[str]:
             if isinstance(spec, str) and spec.startswith(("^", "~")):
                 violations.append(
                     f"{pkg_path}: {field}.{name} = {spec} — ranges are forbidden; "
-                    f"exact-pin the version (see docs/dependency-install-policy.md, #930)"
+                    f"exact-pin the version (see docs/setup/dependency-install-policy.md, #930)"
                 )
     return violations
 

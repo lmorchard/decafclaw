@@ -19,7 +19,7 @@ The Scavenger Compute Fleet provides on-demand, agentless ephemeral container ex
 6. **Courtesy Guards:**
    - **Laptops:** Probes check `pmset -g batt` (macOS) or sysfs battery status (Linux). If running on battery power, the laptop is disqualified so the agent never drains battery.
    - **Workstations:** Probes can check game streaming or active foreground sessions before scheduling heavy jobs.
-7. **Controller-Side Observability:** Target boxen run no monitoring daemons. The controller (DecafClaw) records fleet health, active leases, and offloaded execution metrics during probes and job runs, and exposes them on its Prometheus `/metrics` endpoint as the `scavenger_*` metric family. See [docs/metrics.md](../../../docs/metrics.md).
+7. **Controller-Side Observability:** Target boxen run no monitoring daemons. The controller (DecafClaw) records fleet health, active leases, and offloaded execution metrics during probes and job runs, and exposes them on its Prometheus `/metrics` endpoint as the `scavenger_*` metric family. See [docs/architecture/metrics.md](../../../docs/architecture/metrics.md).
 
 ---
 

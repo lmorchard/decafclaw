@@ -149,7 +149,7 @@ def memory_cap_prefix(
             memory_high,
             label,
             "the memory controller is not delegated to the user systemd instance "
-            "(see docs/deployment.md, 'Subagent Memory Limits')",
+            "(see docs/setup/deployment.md, 'Subagent Memory Limits')",
         )
         return []
 
@@ -230,7 +230,7 @@ def resource_cap_prefix(
             memory_high,
             label,
             f"the {', '.join(dropped)} controller(s) are not delegated to the user systemd instance "
-            "(see docs/deployment.md, 'Subagent Memory Limits')",
+            "(see docs/setup/deployment.md, 'Subagent Memory Limits')",
         )
         return []
 
@@ -238,7 +238,7 @@ def resource_cap_prefix(
         # Still capped on the controllers we do have; note the gap once.
         log.warning(
             "Resource cap for %s: the %s controller(s) are not delegated to the user systemd "
-            "instance; applying the remaining limits only (see docs/deployment.md, "
+            "instance; applying the remaining limits only (see docs/setup/deployment.md, "
             "'Subagent Memory Limits').",
             label or "child",
             ", ".join(dropped),

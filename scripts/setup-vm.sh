@@ -61,7 +61,7 @@ mkdir -p "$REPO_DIR/data/decafclaw/workspace"
 
 # --- Install systemd user service ---
 # Renders TimeoutStopSec from RESTART_ON_IDLE_MAX_WAIT_SEC so the stop budget
-# always covers the on-idle restart drain (#1800). See docs/deployment.md.
+# always covers the on-idle restart drain (#1800). See docs/setup/deployment.md.
 echo "Installing systemd user service..."
 mkdir -p "$HOME/.config/systemd/user"
 (cd "$REPO_DIR" && python3 scripts/install-systemd-unit.py install)

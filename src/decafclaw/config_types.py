@@ -164,7 +164,7 @@ class CleanupConfig:
     short stub so the agent loop doesn't keep paying attention budget
     on raw tool output it has already synthesized. A second, more
     aggressive pass stubs tool errors that a later success of the same
-    tool has already resolved. See docs/context-composer.md, #298,
+    tool has already resolved. See docs/architecture/context-composer.md, #298,
     and #540.
     """
 
@@ -396,7 +396,7 @@ class TerminalConfig:
 class PreemptiveSearchConfig:
     """Pre-emptive keyword-match against the current user message to
     promote relevant deferred tools into the active set for the turn.
-    See docs/preemptive-tool-search.md.
+    See docs/tools/preemptive-tool-search.md.
     """
 
     enabled: bool = True
@@ -755,7 +755,7 @@ class ImageBudgetConfig:
     """Whole-request image + serialized-payload budget (#1143).
 
     Applied to the outbound request view after attachment resolution, before a
-    provider call. See :mod:`decafclaw.image_budget` and docs/context-composer.md.
+    provider call. See :mod:`decafclaw.image_budget` and docs/architecture/context-composer.md.
 
     ``providers`` holds per-provider-type overrides as plain dicts (the generic
     config loader does not auto-build a dict-of-dataclass). Each value may set
@@ -874,7 +874,7 @@ class MattermostDMChannelConfig:
     """Mattermost direct-message channel for notifications.
 
     Delivery is skipped when ``recipient_username`` is empty or when the
-    Mattermost client isn't running. See docs/notifications.md.
+    Mattermost client isn't running. See docs/behavior/notifications.md.
     """
 
     enabled: bool = False
@@ -965,7 +965,7 @@ class NotificationsChannelsConfig:
 
 @dataclass
 class NotificationsConfig:
-    """Notification inbox settings. See docs/notifications.md."""
+    """Notification inbox settings. See docs/behavior/notifications.md."""
 
     retention_days: int = 30
     channels: NotificationsChannelsConfig = field(default_factory=NotificationsChannelsConfig)
@@ -1080,7 +1080,7 @@ class TelemetryConfig:
     point is a week of real data. Records older than ``retention_days`` are
     rotated into monthly archive files. ``metrics_enabled`` is the odd one
     out — it gates the Prometheus subscriber, which keeps no sidecar at all.
-    See docs/tools.md, docs/reflection.md, docs/vault.md, and docs/metrics.md.
+    See docs/tools/reference.md, docs/behavior/reflection.md, docs/memory/vault.md, and docs/architecture/metrics.md.
     """
 
     retention_days: int = 30
@@ -1115,7 +1115,7 @@ class SecretPolicyConfig:
       ``providers.*.api_key``. Applied on top of the annotation-derived set.
 
     This is harm reduction, not watertightness: best-effort, admin-extensible.
-    See docs/data-layout.md ("Secret files") and docs/tools.md (Admin Files).
+    See docs/setup/data-layout.md ("Secret files") and docs/tools/reference.md (Admin Files).
     """
 
     refuse_paths: list[str] = field(default_factory=list)

@@ -19,7 +19,7 @@ Eviction is oldest-first; the newest message's images are protected while they
 fit the byte room. Mirrors oh-my-pi's ``provider-image-budget`` (64 KB request
 envelope, count-then-byte clamp, assistant images excluded as model outputs).
 
-See docs/context-composer.md and docs/file-attachments.md.
+See docs/architecture/context-composer.md and docs/tools/file-attachments.md.
 """
 
 from __future__ import annotations

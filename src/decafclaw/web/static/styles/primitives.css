@@ -1,7 +1,7 @@
 /* DecafClaw Web UI — shared component primitives.
    Loaded after variables.css, before all per-component stylesheets, so
    primitive rules sit deliberately upstream of any component override.
-   See docs/web-ui-design.md for the catalog. */
+   See docs/interfaces/web-ui-design.md for the catalog. */
 
 /* Shared close-X button used at the top-right of both overlay panels
    (left sidebar on mobile, canvas panel mobile header). Defined once

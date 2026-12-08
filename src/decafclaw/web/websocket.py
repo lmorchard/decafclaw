@@ -1849,7 +1849,7 @@ async def websocket_chat(websocket: WebSocket, config, event_bus, app_ctx, manag
     # filters by type. Subscribe immediately before entering the try block
     # so no setup code runs between subscribe() and the finally that
     # unsubscribes — otherwise a raise during setup could leak the
-    # subscriber. See docs/notifications.md for the push architecture.
+    # subscriber. See docs/behavior/notifications.md for the push architecture.
     notif_sub_id = event_bus.subscribe(_make_notification_forwarder(ws_send))
     aside_sub_id = event_bus.subscribe(_make_aside_forwarder(ws_send))
     vault_sub_id = event_bus.subscribe(_make_vault_change_forwarder(ws_send))

@@ -25,7 +25,7 @@ mark-read endpoints under ``/api/notifications``.
 
 Phase 1: single-user. Inbox + read-state live in the agent workspace,
 not partitioned by authenticated user. All authenticated callers see
-the same records. Multi-user partitioning is tracked in docs/notifications.md
+the same records. Multi-user partitioning is tracked in docs/behavior/notifications.md
 "Coming in Phase 2+". Do not expose across tenants until partitioning lands.
 """
 

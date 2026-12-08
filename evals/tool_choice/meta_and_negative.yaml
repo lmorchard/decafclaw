@@ -39,7 +39,7 @@
     and returns the answer instead.
 
 - name: delegate-task-await-result
-  scenario: "Hand this off to a child agent and wait for it: summarize docs/deployment.md in three sentences and bring the summary back here."
+  scenario: "Hand this off to a child agent and wait for it: summarize docs/setup/deployment.md in three sentences and bring the summary back here."
   expected: delegate_task
   near_miss: [subagent_list]
   notes: |

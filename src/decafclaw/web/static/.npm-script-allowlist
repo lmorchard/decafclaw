@@ -12,4 +12,4 @@
 #
 # Currently empty: every installed package works with its scripts disabled
 # (esbuild finds its platform binary through the @esbuild/<platform> optional
-# dependency; see docs/dependency-install-policy.md).
+# dependency; see docs/setup/dependency-install-policy.md).

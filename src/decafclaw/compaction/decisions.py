@@ -7,7 +7,7 @@ summary: extract from the LLM's compaction response, dedup against
 the existing slice, persist to a per-conversation sidecar JSON file,
 and render compactly into the rebuilt history.
 
-See ``docs/context-composer.md`` and #302.
+See ``docs/architecture/context-composer.md`` and #302.
 """
 
 from __future__ import annotations

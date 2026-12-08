@@ -4,7 +4,7 @@
  * Applied when <html data-palette="solarized-light"> (set alongside
  * data-theme="light" by lib/theme.js). Overrides only the color tokens on top
  * of Pico's light base — including the --pico-primary-* family (see
- * docs/web-ui-design.md). */
+ * docs/interfaces/web-ui-design.md). */
 
 :root[data-palette="solarized-light"] {
   --pico-background-color: #fdf6e3;   /* base3  */

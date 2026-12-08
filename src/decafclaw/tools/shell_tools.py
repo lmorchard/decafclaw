@@ -3229,7 +3229,7 @@ async def _execute_command(
     log.info(f"[tool:shell] executing command: {command}")
     # Expose the runtime workspace explicitly so skill scripts can place
     # state there rather than guessing from $0. The cwd is already the
-    # workspace (see docs/skills.md), but a named env var is unambiguous and
+    # workspace (see docs/skills/overview.md), but a named env var is unambiguous and
     # survives manual/out-of-cwd invocation. Sits alongside DECAFCLAW_REPO /
     # CONTRIB, which the skill loader sets the same way.
     env = {**os.environ, "DECAFCLAW_WORKSPACE": str(ctx.config.workspace_path)}

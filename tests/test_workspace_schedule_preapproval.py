@@ -1,6 +1,6 @@
 """A workspace-tier schedule cannot pre-approve its own shell commands.
 
-`workspace/schedules/*.md` is agent-writable by design (docs/schedules.md:
+`workspace/schedules/*.md` is agent-writable by design (docs/behavior/schedules.md:
 "Agent-managed tasks (created via `workspace_write`)"). Before #731,
 `run_schedule_task` copied the task's `allowed-tools` / `shell(...)`
 patterns onto the turn's context as *pre-approvals* without checking

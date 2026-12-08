@@ -114,7 +114,7 @@
     file calls workspace_outline rather than reading the entire file body.
 
 - name: workspace-outline-markdown-structure
-  scenario: "Show me the section headings and outline for docs/architecture.md."
+  scenario: "Show me the section headings and outline for docs/architecture/overview.md."
   expected: workspace_outline
   near_miss: [workspace_read]
   notes: |

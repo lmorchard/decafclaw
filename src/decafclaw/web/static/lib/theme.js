@@ -4,7 +4,7 @@
  * Two-axis model: `data-theme` (light|dark|absent = Pico's structural base) ×
  * `data-palette` (dracula|solarized-light|absent = our color overlay). A single
  * theme *name* selects a descriptor carrying both, so nonsensical combos
- * (e.g. Dracula-in-light) are unrepresentable. See docs/web-ui-design.md.
+ * (e.g. Dracula-in-light) are unrepresentable. See docs/interfaces/web-ui-design.md.
  *
  * Persists the active theme name under localStorage `decafclaw-theme`
  * (backward compatible with the legacy light/dark/system values).

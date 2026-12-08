@@ -111,7 +111,7 @@ author or delegate per above, catalog it, and mention the promotion in your
 reply. For a systematic sweep of recurring scratch scripts across past
 conversations, run the procedural toil audit (`decafclaw toil audit` —
 Three Strikes mining of conversation archives) and treat `defensive_shell`
-candidates as promotion shortlists. See docs/toolsmith.md for the audit
+candidates as promotion shortlists. See docs/skills/toolsmith.md for the audit
 and migration guide.
 
 ## Fleet note
