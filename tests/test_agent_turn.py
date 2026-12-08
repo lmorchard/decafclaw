@@ -2057,6 +2057,92 @@ async def test_wake_with_real_output_archives_full_text(ctx, config):
     assert "suppress_user_message" not in assistant
 
 
+# -- Delivered peer message attribution (#2286) --------------------------------
+
+
+@pytest.mark.asyncio
+async def test_silent_wake_archives_sender_attribution(ctx, config):
+    """A delivered peer message that closes silently still names its sender.
+
+    This is the #2286 regression: the row carried ``suppress_user_message``
+    and nothing else, so a correctly-handled delivery rendered identically to
+    anonymous housekeeping and read as a silent drop.
+    """
+    from decafclaw.archive import read_archive
+
+    ctx.config.llm.streaming = False
+    ctx.config.system_prompt = "test"
+    ctx.task_mode = TaskMode.BACKGROUND_WAKE
+    ctx.conv_id = "test-peer-wake-attribution"
+    ctx.turn_metadata = {
+        "source_conv_id": "web-testuser-09671d1f",
+        "source_title": "Debugging Stale Container and Log Permissions",
+        "session_message": True,
+        "cross_session": True,
+    }
+
+    with patch("decafclaw.agent.call_llm", new_callable=AsyncMock) as mock_llm:
+        mock_llm.return_value = _mock_llm_response("BACKGROUND_WAKE_OK")
+        await run_agent_turn(ctx, "[Message from session 'other'] the debug build crashes", [])
+
+    all_msgs = read_archive(config, "test-peer-wake-attribution")
+    assistant = next(m for m in all_msgs if m.get("role") == "assistant")
+    assert assistant["suppress_user_message"] is True
+    assert assistant["source"] == "session_wake"
+    assert assistant["source_conv_id"] == "web-testuser-09671d1f"
+    assert assistant["source_title"] == "Debugging Stale Container and Log Permissions"
+
+
+@pytest.mark.asyncio
+async def test_wake_without_sender_archives_no_attribution(ctx, config):
+    """A heartbeat/background wake must not gain a fabricated sender (#2286)."""
+    from decafclaw.archive import read_archive
+
+    ctx.config.llm.streaming = False
+    ctx.config.system_prompt = "test"
+    ctx.task_mode = TaskMode.BACKGROUND_WAKE
+    ctx.conv_id = "test-anonymous-wake"
+    ctx.turn_metadata = {}
+
+    with patch("decafclaw.agent.call_llm", new_callable=AsyncMock) as mock_llm:
+        mock_llm.return_value = _mock_llm_response("BACKGROUND_WAKE_OK")
+        await run_agent_turn(ctx, "A background job you started has completed.", [])
+
+    all_msgs = read_archive(config, "test-anonymous-wake")
+    assistant = next(m for m in all_msgs if m.get("role") == "assistant")
+    assert assistant["suppress_user_message"] is True
+    assert "source" not in assistant
+    assert "source_conv_id" not in assistant
+    assert "source_title" not in assistant
+
+
+@pytest.mark.asyncio
+async def test_visible_peer_wake_archives_attribution(ctx, config):
+    """A peer message the target answers at length is attributed too."""
+    from decafclaw.archive import read_archive
+
+    ctx.config.llm.streaming = False
+    ctx.config.system_prompt = "test"
+    ctx.task_mode = TaskMode.BACKGROUND_WAKE
+    ctx.conv_id = "test-visible-peer-wake"
+    ctx.turn_metadata = {
+        "source_conv_id": "web-testuser-09671d1f",
+        "source_title": "Neighbor session",
+    }
+
+    with patch("decafclaw.agent.call_llm", new_callable=AsyncMock) as mock_llm:
+        mock_llm.return_value = _mock_llm_response("Confirmed the crash; patching the pref.")
+        await run_agent_turn(ctx, "[Message from session 'other'] the debug build crashes", [])
+
+    all_msgs = read_archive(config, "test-visible-peer-wake")
+    assistant = next(m for m in all_msgs if m.get("role") == "assistant")
+    assert assistant["source"] == "session_wake"
+    assert assistant["source_conv_id"] == "web-testuser-09671d1f"
+    assert assistant["source_title"] == "Neighbor session"
+    # A substantive answer is not suppressed; attribution rides independently.
+    assert "suppress_user_message" not in assistant
+
+
 # -- Tightened exception handling (#164) ----------------------------------------
 
 

@@ -136,6 +136,18 @@ chat-message .chat-event.wake-status {
   display: block;
 }
 
+/* A delivered peer message (#2286). It shares the wake chip's place in the
+   transcript but not its quietness: it is a message somebody sent, so it
+   carries the session-note badge and opens by default. The badge already
+   supplies the visual weight, so only the border distinguishes the row. */
+chat-message .chat-event.wake-status.peer-wake {
+  border-left-color: var(--pico-primary, #4a7ab5);
+}
+
+chat-message .chat-event.wake-status.peer-wake summary .session-note-badge {
+  font-weight: 600;
+}
+
 chat-message .chat-event.wake-status summary {
   cursor: pointer;
   list-style: none;

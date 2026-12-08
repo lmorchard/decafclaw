@@ -264,6 +264,12 @@ class Context:
         # rather than re-enumerated: a stale enumeration invites the misclassification
         # bug that `task_mode is not INTERACTIVE` would be (see #685).
         self.task_mode: TaskMode = TaskMode.INTERACTIVE
+        # Turn metadata from ConversationManager.enqueue_turn, verbatim (#2286).
+        # Per-turn routing data that the archiving step needs: session messaging
+        # reads ``source_conv_id`` / ``source_title`` off it to attribute a
+        # delivered peer message on the transcript row. Stays generic here —
+        # the keys are the caller's payload, not a Context-level concept.
+        self.turn_metadata: dict = {}
         self.request_confirmation: Any = None  # set by ConversationManager
         self.confirmation_active: asyncio.Event = asyncio.Event()
         self.manager: Any = None  # set by ConversationManager

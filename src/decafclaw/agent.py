@@ -1602,6 +1602,11 @@ class TurnRunner:
         suppress, strip the sentinel and persist ``suppress_user_message`` so a
         re-render reads the decision instead of the marker. The returned
         ``ToolResult`` keeps the raw text for the manager's live suppression.
+
+        A turn carrying session-messaging metadata also records who sent the
+        message (#2286). Without it a delivered peer message is indistinguish-
+        able on the transcript from anonymous housekeeping — the failure that
+        made a correctly-handled delivery read as a silent drop.
         """
         silent_body = None
         if self.ctx.task_mode is TaskMode.BACKGROUND_WAKE and result.termination_reason is None:
@@ -1609,7 +1614,25 @@ class TurnRunner:
         final_msg = assistant_message(response, silent_body if silent_body is not None else content)
         if silent_body is not None:
             final_msg["suppress_user_message"] = True
+        self._attach_source_attribution(final_msg)
         return final_msg
+
+    def _attach_source_attribution(self, final_msg: dict) -> None:
+        """Copy session-messaging sender fields onto an archived row (#2286).
+
+        Mirrors the keys the note-mode message dict already carries
+        (``tools/session_tools.py``), so the web client attributes both
+        delivery modes through the same ``source`` / ``source_conv_id`` /
+        ``source_title`` properties. No-op for turns without the metadata —
+        a heartbeat or background wake must not gain a fabricated sender.
+        """
+        meta = getattr(self.ctx, "turn_metadata", None) or {}
+        source_conv_id = meta.get("source_conv_id")
+        if not source_conv_id:
+            return
+        final_msg["source"] = "session_wake"
+        final_msg["source_conv_id"] = source_conv_id
+        final_msg["source_title"] = meta.get("source_title") or ""
 
     def _extract_workspace_media(self, content: str, thinking: str | None = None) -> "ToolResult":
         """Extract workspace:// refs only for channels that need it.

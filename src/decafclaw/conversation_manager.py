@@ -2508,6 +2508,7 @@ class ConversationManager:
             wiki_page=wiki_page,
             task_mode=task_mode,
             history=history,
+            metadata=metadata,
         )
         ctx = built.ctx
         user_id = built.user_id
@@ -2578,6 +2579,7 @@ class ConversationManager:
         wiki_page: str | None = None,
         task_mode: TaskMode | None = None,
         history: list | None = None,
+        metadata: dict | None = None,
     ) -> _TurnContext:
         """Construct and wire the runtime context for one turn (#1347).
 
@@ -2650,6 +2652,10 @@ class ConversationManager:
             self._restore_per_conv_state(state, ctx)
 
         state.active_context = ctx
+        # Per-turn routing metadata (#2286). Set on BOTH branches above so a
+        # turn kind that gains an archiving consumer does not silently lose it;
+        # ``turn_metadata`` defaults to {} and metadata may be None.
+        ctx.turn_metadata = dict(metadata or {})
         # Apply command context if provided
         if command_ctx:
             from .commands import apply_command_ctx

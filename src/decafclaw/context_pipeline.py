@@ -30,6 +30,13 @@ log = logging.getLogger(__name__)
 # Roles used as working-memory sub-block tags; anything else is normalized.
 _WORKING_MEMORY_TAG = re.compile(r"[^A-Za-z0-9_.-]+")
 
+# ``source`` values marking a row as runtime-injected by session messaging
+# rather than authored by the user. Both delivery modes name them so the
+# transcript can attribute them, and both must be stripped before a provider
+# request: ``session_note`` is a passive note (#2213), ``session_wake`` the
+# assistant row closing a delivered peer wake turn (#2286).
+RUNTIME_PROVENANCE_SOURCES = frozenset({"session_note", "session_wake"})
+
 
 def compose_system_prompt(config) -> tuple[str, SourceEntry]:
     """Build the system prompt message content and track it as a source.
@@ -444,10 +451,11 @@ def _strip_archive_metadata(message: dict) -> dict:
     ``working_memory`` references ride on archived user rows for restart
     dedupe. ``suppress_user_message`` records a silent wake for replay.
     ``last_call`` records the turn's LLM performance for the web footer
-    (#2253). ``session_note`` provenance (``source``/``source_conv_id``/
-    ``source_title``/``cross_session``) marks a runtime-injected peer note for
-    the transcript and the turn counter; none of it belongs to a provider
-    message, and stricter endpoints reject unknown keys.
+    (#2253). ``session_note`` / ``session_wake`` provenance (``source``/
+    ``source_conv_id``/``source_title``/``cross_session``) marks a
+    runtime-injected peer message for the transcript and the turn counter;
+    none of it belongs to a provider message, and stricter endpoints reject
+    unknown keys.
     """
     archive_keys = {
         "working_memory",
@@ -457,7 +465,7 @@ def _strip_archive_metadata(message: dict) -> dict:
         "source_title",
         "cross_session",
     }
-    if message.get("source") == "session_note":
+    if message.get("source") in RUNTIME_PROVENANCE_SOURCES:
         archive_keys.add("source")
     if not archive_keys.intersection(message):
         return message
