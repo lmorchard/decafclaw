@@ -1574,3 +1574,181 @@ def test_save_truthy_only_preserves_sticky_semantics(manager, config):
     manager._save_conversation_state(state, ctx)
 
     assert state.persisted.skip_vault_retrieval is True
+
+
+# -- Turn recency in the web conversation index (#2295) ------------------------
+#
+# updated_at drives the sidebar sort. Before #2295 only a human websocket send
+# and note-mode session_send touched it, so a visible wake reply never rose in
+# the list. A turn that leaves something to read promotes the conversation; a
+# silent wake, a cancel, or a failure does not.
+
+
+def _index_with(config, conv_id, stale="2026-12-07T07:43:00+00:00"):
+    """Create an index entry for conv_id and force its timestamp stale."""
+    from decafclaw.web.conversations import ConversationIndex
+
+    index = ConversationIndex(config)
+    index.create("testuser", "Target conversation")
+    data = index._load()
+    for entry in data:
+        entry["updated_at"] = stale
+    index._save(data)
+    return index, stale
+
+
+@pytest.mark.asyncio
+async def test_visible_wake_refreshes_index_recency(config, monkeypatch):
+    """A wake that replies with real prose promotes the conversation (#2295)."""
+    from decafclaw.media import ToolResult
+    from decafclaw.web.conversations import ConversationIndex
+
+    index = ConversationIndex(config)
+    conv_id = index.create("testuser", "Visible wake").conv_id
+    stale = "2026-12-07T07:43:00+00:00"
+    data = index._load()
+    for entry in data:
+        entry["updated_at"] = stale
+    index._save(data)
+
+    async def fake_run_agent_turn(ctx, user_message, history, **kwargs):
+        return ToolResult(text="Here is a substantive reply to the peer message.")
+
+    monkeypatch.setattr("decafclaw.agent.run_agent_turn", fake_run_agent_turn)
+
+    manager = ConversationManager(config, EventBus())
+    fut = await manager.enqueue_turn(conv_id, kind=TurnKind.WAKE, prompt="peer", history=[])
+    await asyncio.wait_for(fut, timeout=5.0)
+
+    assert ConversationIndex(config).get(conv_id).updated_at != stale
+
+
+@pytest.mark.asyncio
+async def test_silent_wake_leaves_index_recency_unchanged(config, monkeypatch):
+    """A silent wake stays quiet in the sidebar; it is not new reading material."""
+    from decafclaw.media import ToolResult
+    from decafclaw.web.conversations import ConversationIndex
+
+    index = ConversationIndex(config)
+    conv_id = index.create("testuser", "Silent wake").conv_id
+    stale = "2026-12-07T07:43:00+00:00"
+    data = index._load()
+    for entry in data:
+        entry["updated_at"] = stale
+    index._save(data)
+
+    async def fake_run_agent_turn(ctx, user_message, history, **kwargs):
+        return ToolResult(text="BACKGROUND_WAKE_OK")
+
+    monkeypatch.setattr("decafclaw.agent.run_agent_turn", fake_run_agent_turn)
+
+    manager = ConversationManager(config, EventBus())
+    fut = await manager.enqueue_turn(conv_id, kind=TurnKind.WAKE, prompt="wake", history=[])
+    await asyncio.wait_for(fut, timeout=5.0)
+
+    assert ConversationIndex(config).get(conv_id).updated_at == stale
+
+
+@pytest.mark.asyncio
+async def test_cancelled_turn_leaves_index_recency_unchanged(config, monkeypatch):
+    """A cancelled turn does not claim recency — the shipwreck is not new reading."""
+    from decafclaw.media import ToolResult
+    from decafclaw.web.conversations import ConversationIndex
+
+    index = ConversationIndex(config)
+    conv_id = index.create("testuser", "Cancelled").conv_id
+    stale = "2026-12-07T07:43:00+00:00"
+    data = index._load()
+    for entry in data:
+        entry["updated_at"] = stale
+    index._save(data)
+
+    started = asyncio.Event()
+
+    async def fake_run_agent_turn(ctx, user_message, history, **kwargs):
+        started.set()
+        await asyncio.sleep(30)
+        return ToolResult(text="never reached")
+
+    monkeypatch.setattr("decafclaw.agent.run_agent_turn", fake_run_agent_turn)
+
+    manager = ConversationManager(config, EventBus())
+    fut = await manager.enqueue_turn(conv_id, kind=TurnKind.WAKE, prompt="wake", history=[])
+    await asyncio.wait_for(started.wait(), timeout=5.0)
+    await manager.cancel_turn(conv_id)
+    await asyncio.wait_for(fut, timeout=5.0)
+
+    assert ConversationIndex(config).get(conv_id).updated_at == stale
+
+
+@pytest.mark.asyncio
+async def test_failed_turn_leaves_index_recency_unchanged(config, monkeypatch):
+    """A turn that errors out does not promote the conversation."""
+
+    from decafclaw.web.conversations import ConversationIndex
+
+    index = ConversationIndex(config)
+    conv_id = index.create("testuser", "Failed").conv_id
+    stale = "2026-12-07T07:43:00+00:00"
+    data = index._load()
+    for entry in data:
+        entry["updated_at"] = stale
+    index._save(data)
+
+    async def fake_run_agent_turn(ctx, user_message, history, **kwargs):
+        raise RuntimeError("provider exploded")
+
+    monkeypatch.setattr("decafclaw.agent.run_agent_turn", fake_run_agent_turn)
+
+    manager = ConversationManager(config, EventBus())
+    fut = await manager.enqueue_turn(conv_id, kind=TurnKind.WAKE, prompt="wake", history=[])
+    await asyncio.wait_for(fut, timeout=5.0)
+
+    assert ConversationIndex(config).get(conv_id).updated_at == stale
+
+
+@pytest.mark.asyncio
+async def test_recency_on_unindexed_conversation_does_not_raise(config, monkeypatch):
+    """Schedule/heartbeat conversations have no index entry; touch is a no-op."""
+
+    from decafclaw.media import ToolResult
+
+    async def fake_run_agent_turn(ctx, user_message, history, **kwargs):
+        return ToolResult(text="heartbeat done")
+
+    monkeypatch.setattr("decafclaw.agent.run_agent_turn", fake_run_agent_turn)
+
+    manager = ConversationManager(config, EventBus())
+    # No ConversationIndex.create() for this id — a system conversation.
+    fut = await manager.enqueue_turn("schedule-heartbeat-20990101", kind=TurnKind.WAKE, prompt="hb", history=[])
+    result = await asyncio.wait_for(fut, timeout=5.0)
+
+    assert result is not None and result.text == "heartbeat done"
+
+
+@pytest.mark.asyncio
+async def test_recency_failure_does_not_fail_the_turn(config, monkeypatch):
+    """An index write error is swallowed; recency is presentation metadata.
+
+    Patches ``ConversationIndex.touch`` rather than ``_record_turn_recency``:
+    the swallow lives inside the latter, so replacing it would test nothing
+    and would instead blow up the settle path from ``finally``.
+    """
+    from decafclaw.media import ToolResult
+    from decafclaw.web.conversations import ConversationIndex
+
+    async def fake_run_agent_turn(ctx, user_message, history, **kwargs):
+        return ToolResult(text="reply that still matters")
+
+    monkeypatch.setattr("decafclaw.agent.run_agent_turn", fake_run_agent_turn)
+
+    def boom(self, _conv_id):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(ConversationIndex, "touch", boom)
+
+    manager = ConversationManager(config, EventBus())
+    fut = await manager.enqueue_turn("web-testuser-boomed", kind=TurnKind.WAKE, prompt="peer", history=[])
+    # The turn still settles and resolves normally despite the index failure.
+    result = await asyncio.wait_for(fut, timeout=5.0)
+    assert result is not None and result.text == "reply that still matters"
