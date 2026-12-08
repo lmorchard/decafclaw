@@ -1,6 +1,7 @@
 """Deterministic lifecycle and readiness policy tests for MCP client (#1148)."""
 
 import asyncio
+import json
 import time
 from unittest.mock import AsyncMock, MagicMock
 
@@ -113,6 +114,7 @@ async def test_connecting_and_ready_states_and_events():
     assert "mcp__slow_srv__echo_tool" in registry.get_tools()
     assert len(registry.get_tool_definitions()) == 1
     assert any(e.get("type") == "mcp_server_connected" and e.get("server") == "slow-srv" for e in events)
+    await registry.disconnect_server("slow-srv")
 
 
 @pytest.mark.asyncio
@@ -153,6 +155,7 @@ async def test_failed_connection_state_and_events():
         and "handshake rejected" in e.get("error", "")
         for e in events
     )
+    await registry.disconnect_all()
 
 
 @pytest.mark.asyncio
@@ -186,7 +189,8 @@ async def test_canceled_connection_clean_drain():
 
     await registry.disconnect_server("hang-srv")
 
-    assert task.cancelled() or task.done()
+    await asyncio.wait_for(task, timeout=1)
+    assert task.done()
     assert cleanup_called
     assert state.status == ConnState.DISCONNECTED
 
@@ -641,8 +645,9 @@ async def test_replacing_in_flight_connection_drains_without_clearing_replacemen
     t2 = registry.start_connect_server(cfg)
     await asyncio.sleep(0)
 
-    # Verify t1 was cancelled and drained
-    assert t1.cancelled() or t1.done()
+    # Verify t1 settles after the old owner task is cancelled and drained
+    await asyncio.wait_for(t1, timeout=1)
+    assert t1.done()
 
     # Finish replacement
     gate1.set()
@@ -653,6 +658,7 @@ async def test_replacing_in_flight_connection_drains_without_clearing_replacemen
     assert cleanup2 is False  # Replacement exit stack should NOT be torn down on success
     assert state._exit_stack is stack2_ref
     assert state.status == ConnState.CONNECTED
+    await registry.disconnect_server("replace_srv")
 
 
 @pytest.mark.asyncio
@@ -677,26 +683,32 @@ async def test_single_server_restart_cancels_previous_and_reconnects(ctx, monkey
 
     res = await _restart(ctx, registry, server_name="restart_me")
     assert "restarting" in str(res)
-    assert t_old.cancelled() or t_old.done()
+    await asyncio.wait_for(t_old, timeout=1)
+    assert t_old.done()
     assert "restart_me" in registry._connection_tasks
-    t_new = registry._connection_tasks["restart_me"]
-    assert t_new is not t_old
+    owner_task = registry._connection_tasks["restart_me"]
+    assert owner_task is not t_old
 
     gate.set()
-    await t_new
-    assert registry.servers["restart_me"].status == ConnState.CONNECTED
+    state = registry.servers["restart_me"]
+    await asyncio.wait_for(state.settled_event.wait(), timeout=1)
+    assert state.status == ConnState.CONNECTED
+    await registry.disconnect_server("restart_me")
 
 
 @pytest.mark.asyncio
 async def test_cross_task_disconnect_anyio_cancel_scope_safety():
-    """Disconnecting a server from a different task does not trigger AnyIO cancel scope errors."""
+    """Disconnecting from another task closes AnyIO scopes in their owning task (#2263)."""
     import anyio
 
     registry = MCPRegistry()
+    cleanup_task = None
 
     async def connect_with_anyio_scope(exit_stack, cfg, message_handler=None):
+        nonlocal cleanup_task
         scope = anyio.CancelScope()
         exit_stack.enter_context(scope)
+        cleanup_task = asyncio.current_task()
         return _make_mock_session()
 
     registry._connect_stdio = connect_with_anyio_scope
@@ -706,15 +718,102 @@ async def test_cross_task_disconnect_anyio_cancel_scope_safety():
     await registry.wait_for_server("anyio_srv")
     assert registry.servers["anyio_srv"].status == ConnState.CONNECTED
 
-    # Disconnect from a separate task
+    # Disconnect from a separate task (as a tool call does)
     async def external_disconnect():
         await registry.disconnect_server("anyio_srv")
 
     disconnect_task = asyncio.create_task(external_disconnect())
     await disconnect_task
+    await asyncio.wait_for(t, timeout=1)
 
     assert registry.servers["anyio_srv"].status == ConnState.DISCONNECTED
     assert t.done()
+    # The exit stack was closed by the connection task, not the disconnecting
+    # task, so anyio never needed a cross-task cancel-scope exit.
+    assert cleanup_task is not asyncio.current_task()
+
+
+def _write_mcp_servers(config, servers: dict):
+    config.agent_path.mkdir(parents=True, exist_ok=True)
+    (config.agent_path / "mcp_servers.json").write_text(json.dumps({"mcpServers": servers}))
+
+
+def test_enabled_defaults_true_and_false_is_loaded(config):
+    """Omitted enabled means True; an explicit false survives load (#2263)."""
+    from decafclaw.mcp_client import load_mcp_config
+
+    _write_mcp_servers(
+        config,
+        {
+            "on-srv": {"type": "stdio", "command": "on"},
+            "off-srv": {"type": "stdio", "command": "off", "enabled": False},
+        },
+    )
+    configs = {cfg.name: cfg for cfg in load_mcp_config(config)}
+    assert configs["on-srv"].enabled is True
+    assert configs["off-srv"].enabled is False
+
+
+@pytest.mark.asyncio
+async def test_start_connect_all_skips_disabled_and_reports_disabled(config):
+    """Disabled entries are listed as disabled and never handed to a transport."""
+    registry = MCPRegistry()
+    connects = []
+
+    async def mock_connect(exit_stack, cfg, message_handler=None):
+        connects.append(cfg.name)
+        return _make_mock_session([_make_fake_tool("t")])
+
+    registry._connect_stdio = mock_connect
+    cfg = MCPServerConfig(name="off-srv", type="stdio", command="off", enabled=False)
+
+    await registry.connect_all([cfg], wait=True)
+
+    assert connects == []
+    assert registry.servers["off-srv"].status == ConnState.DISABLED
+    assert registry.get_tool_definitions() == []
+
+
+@pytest.mark.asyncio
+async def test_live_disable_persists_and_disconnects_then_enable_reconnects(config):
+    """Global toggle writes mcp_servers.json and applies without restart (#2263)."""
+    from decafclaw.mcp_client import load_mcp_config, set_server_enabled_live
+
+    _write_mcp_servers(
+        config,
+        {
+            "live-srv": {
+                "type": "stdio",
+                "command": "dummy",
+                "env": {"TOKEN": "${LIVE_TOKEN}"},
+            }
+        },
+    )
+    cfg = load_mcp_config(config)[0]
+    registry = MCPRegistry()
+    registry._connect_stdio = AsyncMock(return_value=_make_mock_session([_make_fake_tool("t1")]))
+
+    registry.start_connect_server(cfg)
+    await registry.wait_for_server("live-srv")
+    state = registry.servers["live-srv"]
+    assert state.status == ConnState.CONNECTED
+    assert "mcp__live_srv__t1" in registry.get_tools()
+
+    await set_server_enabled_live(config, registry, "live-srv", False)
+
+    raw = json.loads((config.agent_path / "mcp_servers.json").read_text())
+    assert raw["mcpServers"]["live-srv"]["enabled"] is False
+    assert raw["mcpServers"]["live-srv"]["env"] == {"TOKEN": "${LIVE_TOKEN}"}
+    assert state.status == ConnState.DISABLED
+    assert state.session is None
+    assert registry.get_tools() == {}
+    assert await registry._maybe_reconnect("live-srv") is False
+
+    await set_server_enabled_live(config, registry, "live-srv", True)
+    await asyncio.wait_for(state.settled_event.wait(), timeout=1)
+    assert state.status == ConnState.CONNECTED
+    assert "mcp__live_srv__t1" in registry.get_tools()
+    await registry.disconnect_server("live-srv")
 
 
 # -- Tool caller error branches (#1333) -----------------------------------------

@@ -230,6 +230,59 @@ describe('conversation-controls subagent panel (#2033)', () => {
     });
     expect(panel(controls)?.subagents[0].status).toBe('waiting');
   });
+
+  it('returns to the parent conversation when the pinned parent row is clicked from a subagent (#2292)', async () => {
+    const { controls, store } = await mount({
+      currentConvId: CHILD.conv_id,
+      getSubagents: () => [CHILD],
+      getParentConversation: () => ({
+        conv_id: 'c1',
+        title: 'Root task',
+        kind: 'parent',
+        status: 'idle',
+        created_at: CHILD.created_at,
+        updated_at: CHILD.updated_at,
+      }),
+      getConversationTitle: () => 'Root task',
+    });
+    document.dispatchEvent(new CustomEvent('toggle-subagent-panel', { detail: { convId: CHILD.conv_id } }));
+    await controls.updateComplete;
+    await panel(controls).updateComplete;
+
+    // The pinned top row is the return path: clicking it selects the parent
+    // and closes the panel through the same `open-subagent` flow a child row
+    // uses.
+    const parentRow = /** @type {HTMLElement|null} */ (
+      document.querySelector('.subagent-panel-mount .subagent-parent-row')
+    );
+    expect(parentRow).toBeTruthy();
+    expect(parentRow?.querySelector('.subagent-title')?.textContent?.trim()).toBe('Root task');
+    parentRow.click();
+    await controls.updateComplete;
+
+    expect(store.selectConversation).toHaveBeenCalledWith('c1');
+    expect(panel(controls)?.open).toBe(false);
+  });
+
+  it('passes the resolved root as the panel\'s pinned parent row (#2292)', async () => {
+    // Viewing the root with children: the row is the current conversation —
+    // live status and title resolved from the store, highlighted, and inert.
+    const { controls } = await mount({
+      currentConvId: 'c1',
+      getSubagents: () => [CHILD],
+      getParentConversation: () => ({ conv_id: 'c1', title: '', status: 'idle' }),
+      getConversationStatus: (convId) => (convId === 'c1' ? 'finished' : 'idle'),
+    });
+    document.dispatchEvent(new CustomEvent('toggle-subagent-panel', { detail: { convId: 'c1' } }));
+    await controls.updateComplete;
+    await panel(controls).updateComplete;
+
+    expect(panel(controls)?.parent).toMatchObject({ conv_id: 'c1', status: 'finished' });
+    const parentRow = /** @type {HTMLElement|null} */ (
+      document.querySelector('.subagent-panel-mount .subagent-parent-row')
+    );
+    expect(parentRow?.classList.contains('subagent-parent-current')).toBe(true);
+  });
 });
 
 /**

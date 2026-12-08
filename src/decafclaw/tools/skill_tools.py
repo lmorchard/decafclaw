@@ -485,8 +485,11 @@ _SKILL_SHUTDOWN_TIMEOUT = 10.0
 # Process-level registry of skill module instances for server-shutdown
 # cleanup. Every activation and restore imports a fresh module object via
 # _import_tools_module, so the same skill can have several live instances
-# with independent module-level state (e.g. background's _managers), and
-# cleanup must reach each one — not just the last import in sys.modules.
+# with independent module-level state, and cleanup must reach each one —
+# not just the last import in sys.modules. Background's job registry is the
+# deliberate exception: it lives in skills/background/_registry.py, shared
+# by every instance, so each instance's shutdown() clears the same dict —
+# idempotent across instances (#2271).
 # Keyed by id() so re-recording an instance is a no-op while distinct
 # instances each get an entry; the registry holds the only strong
 # references, so the ids stay valid for the registered objects' lifetimes.

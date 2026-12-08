@@ -22,6 +22,19 @@ import { STATUS_LABELS } from '../lib/constants.js';
  * title, status, and timestamps; there is no second endpoint and no generated
  * prose. The title is the activity summary (issue #2033's cheapest honest
  * label), so a row goes stale at the same rate the listing does.
+ *
+ * The table pins the session's root conversation as its top row (#2292):
+ * while a subagent is open, that row is the return path — clicking it
+ * dispatches `open-subagent` for the parent, which the owner turns into a
+ * conversation switch and a panel close — and while the parent itself is
+ * open, the row is highlighted as the current conversation without
+ * navigating.
+ *
+ * When the control-strip indicator is in view, the panel anchors near it
+ * (#2281): the indicator's viewport rect is published as `--sp-*` CSS
+ * variables, the same popover-style proximity anchoring the files-modified
+ * panel (#2202) and `<picker-popup>` use. Without a visible indicator the
+ * panel keeps its default bottom-right placement.
  */
 export class SubagentPanel extends LitElement {
   static properties = {
@@ -29,6 +42,12 @@ export class SubagentPanel extends LitElement {
     open: { type: Boolean, reflect: true },
     /** Session conversation items with `kind: "subagent"` and live statuses. */
     subagents: { type: Array },
+    /**
+     * The session's root conversation for the pinned top row (#2292), or
+     * null when there is nothing to return to or highlight. Null while the
+     * panel describes a standalone conversation with no children.
+     */
+    parent: { type: Object },
     // Clock used for the duration column; ticking it re-renders running rows.
     _now: { type: Number, state: true },
   };
@@ -41,6 +60,8 @@ export class SubagentPanel extends LitElement {
     this.open = false;
     /** @type {import('../lib/api-client/index.js').SessionConversationItem[]} */
     this.subagents = [];
+    /** @type {import('../lib/api-client/index.js').SessionConversationItem | null} */
+    this.parent = null;
     this._now = Date.now();
     /** @type {HTMLElement|null} */
     this._panelMount = null;
@@ -48,6 +69,10 @@ export class SubagentPanel extends LitElement {
     this._ticker = null;
     /** @type {((e: MouseEvent) => void)|null} */
     this._onDocClick = null;
+    /** @type {(() => void)|null} */
+    this._onViewportChange = null;
+    /** Inline `--sp-*` variables anchoring the panel near the trigger (#2281). */
+    this._anchorStyle = '';
   }
 
   connectedCallback() {
@@ -79,10 +104,21 @@ export class SubagentPanel extends LitElement {
     if (changed.has('open')) {
       this._now = Date.now();
       if (this.open) {
+        // Anchor near the trigger button before the first paint (#2281), then
+        // follow it across viewport changes while the panel is open — the
+        // same resize/scroll tracking the files-modified panel does (#2202).
+        this.#positionPanel();
+        this._onViewportChange = () => {
+          this.#positionPanel();
+          this.requestUpdate();
+        };
+        window.addEventListener('resize', this._onViewportChange);
+        window.addEventListener('scroll', this._onViewportChange, true);
         this.#startTicker();
         // Defer so the click that opened the panel does not immediately close
         // it (same reason as the context inspector).
         requestAnimationFrame(() => {
+          if (!this.open) return;
           this._onDocClick = (e) => {
             if (this._panelMount?.contains(/** @type {Node} */ (e.target))) return;
             if (this.contains(/** @type {Node} */ (e.target))) return;
@@ -95,6 +131,7 @@ export class SubagentPanel extends LitElement {
       } else {
         this.#cleanupListeners();
         this.#stopTicker();
+        this._anchorStyle = '';
       }
     }
     // The panel lives outside the component's render root, so every update
@@ -124,6 +161,52 @@ export class SubagentPanel extends LitElement {
     if (this._onDocClick) {
       document.removeEventListener('click', this._onDocClick, true);
       this._onDocClick = null;
+    }
+    if (this._onViewportChange) {
+      window.removeEventListener('resize', this._onViewportChange);
+      window.removeEventListener('scroll', this._onViewportChange, true);
+      this._onViewportChange = null;
+    }
+  }
+
+  /**
+   * Popover-style proximity anchoring (#2281), mirroring the files-modified
+   * panel (#2202) and `<picker-popup>`: read the control-strip indicator's
+   * viewport rect and publish the position as `--sp-*` variables the panel's
+   * fixed layout consumes, so the panel opens beside the button that
+   * summoned it instead of a detached corner. The control strip hugs the
+   * viewport bottom, so the panel flips above the indicator when the space
+   * below is too small for a usable table. A hidden trigger — the mobile
+   * conversation menu hides the strip, and `display: none` reports an empty
+   * rect — keeps the default bottom-right placement.
+   */
+  #positionPanel() {
+    const trigger = document.querySelector('chat-controls .subagent-indicator');
+    if (!trigger) {
+      this._anchorStyle = '';
+      return;
+    }
+    const rect = trigger.getBoundingClientRect();
+    if (rect.width === 0 && rect.height === 0) {
+      this._anchorStyle = '';
+      return;
+    }
+    const viewportWidth = window.innerWidth || 1024;
+    const viewportHeight = window.innerHeight || 768;
+    const width = Math.min(520, viewportWidth - 16);
+    const left = Math.min(Math.max(8, rect.left), Math.max(8, viewportWidth - width - 8));
+    const spaceBelow = viewportHeight - rect.bottom - 8;
+    const spaceAbove = rect.top - 8;
+    if (spaceBelow < 200 && spaceAbove > spaceBelow) {
+      const bottom = viewportHeight - rect.top + 4;
+      const maxHeight = Math.max(160, Math.min(460, spaceAbove));
+      this._anchorStyle = `--sp-left:${left}px;--sp-right:auto;--sp-top:auto;`
+        + `--sp-bottom:${bottom}px;--sp-width:${width}px;--sp-max:${maxHeight}px;`;
+    } else {
+      const top = rect.bottom + 4;
+      const maxHeight = Math.max(160, Math.min(460, spaceBelow));
+      this._anchorStyle = `--sp-left:${left}px;--sp-right:auto;--sp-top:${top}px;`
+        + `--sp-bottom:auto;--sp-width:${width}px;--sp-max:${maxHeight}px;`;
     }
   }
 
@@ -183,6 +266,43 @@ export class SubagentPanel extends LitElement {
     }));
   }
 
+  /**
+   * The pinned top row: the session's root conversation (#2292). While a
+   * subagent is open the row is the return path — clicking dispatches
+   * `open-subagent` for the parent, which the owner turns into a
+   * conversation switch and a panel close. While the parent itself is open
+   * the row is marked current and inert: no duplicate navigation for the
+   * conversation already on screen. Status, spawn time, and duration come
+   * from the listing when the store has them; cells fall back to an em dash
+   * rather than a bogus value when metadata has not loaded.
+   * @param {import('../lib/api-client/index.js').SessionConversationItem} parent
+   */
+  #parentRow(parent) {
+    const isCurrent = parent.conv_id === this.convId;
+    return html`
+      <tr
+        class="subagent-parent-row${isCurrent ? ' subagent-parent-current' : ''}"
+        data-conv-id=${parent.conv_id}
+        aria-current=${isCurrent ? 'true' : nothing}
+        @click=${isCurrent ? nothing : this.#handleRowClick}
+      >
+        <td class="subagent-status${parent.status ? ` status-${parent.status}` : ''}">
+          ${parent.status ? this.#statusLabel(parent.status) : '—'}
+        </td>
+        <td class="subagent-activity">
+          <span class="subagent-parent-tag">Parent</span>
+          <button
+            type="button"
+            class="subagent-title"
+            tabindex=${isCurrent ? '-1' : nothing}
+          >${parent.title || parent.conv_id}</button>
+        </td>
+        <td class="subagent-spawned">${this.#spawnedAt(parent.created_at || '') || '—'}</td>
+        <td class="subagent-duration">${this.#durationOf(parent) || '—'}</td>
+      </tr>
+    `;
+  }
+
   render() {
     // The panel renders into this._panelMount (document.body) via updated();
     // the host itself stays an empty anchor in its parent template.
@@ -192,9 +312,13 @@ export class SubagentPanel extends LitElement {
   #panel() {
     if (!this.open) return nothing;
     const rows = Array.isArray(this.subagents) ? this.subagents : [];
+    const parent = this.parent && typeof this.parent === 'object'
+      ? /** @type {import('../lib/api-client/index.js').SessionConversationItem} */ (this.parent)
+      : null;
 
     return html`
       <div class="subagent-panel" role="dialog" aria-modal="true" aria-label="Subagents"
+           style=${this._anchorStyle}
            @click=${(e) => e.stopPropagation()}>
         <div class="subagent-panel-header dc-overlay-header">
           <h3>Subagents</h3>
@@ -206,7 +330,7 @@ export class SubagentPanel extends LitElement {
             @click=${() => this.dispatchEvent(new Event('close'))}
           >&times;</button>
         </div>
-        ${rows.length === 0 ? html`
+        ${rows.length === 0 && !parent ? html`
           <p class="subagent-empty">No subagents</p>
         ` : html`
           <table class="subagent-table">
@@ -219,6 +343,7 @@ export class SubagentPanel extends LitElement {
               </tr>
             </thead>
             <tbody>
+              ${parent ? this.#parentRow(parent) : nothing}
               ${rows.map((sub) => html`
                 <tr class="subagent-row" data-conv-id=${sub.conv_id} @click=${this.#handleRowClick}>
                   <td class="subagent-status status-${sub.status || 'idle'}">

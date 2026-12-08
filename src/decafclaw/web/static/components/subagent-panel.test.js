@@ -1,4 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import './subagent-panel.js';
 import { formatTime } from '../lib/utils.js';
 
@@ -20,6 +23,16 @@ const FINISHED_CHILD = {
   updated_at: '2026-01-01T00:01:00Z',
 };
 
+/** The session root as the store resolves it for the pinned row (#2292). */
+const PARENT = {
+  conv_id: 'c1',
+  title: 'Root task',
+  kind: 'parent',
+  status: 'busy',
+  created_at: '2026-01-01T00:00:00Z',
+  updated_at: '2026-01-01T00:01:30Z',
+};
+
 describe('subagent-panel (#2033)', () => {
   /** @type {any} */
   let el;
@@ -35,14 +48,19 @@ describe('subagent-panel (#2033)', () => {
   afterEach(() => {
     el?.remove();
     el = null;
+    // Drop any trigger stubs the anchoring tests appended to the body.
+    document.body.replaceChildren();
     vi.useRealTimers();
   });
 
-  /** @param {{open?: boolean, subagents?: any[]}} [opts] */
-  async function mount({ open = true, subagents = [BUSY_CHILD] } = {}) {
+  /**
+   * @param {{open?: boolean, convId?: string, subagents?: any[], parent?: any}} [opts]
+   */
+  async function mount({ open = true, convId = 'c1', subagents = [BUSY_CHILD], parent = null } = {}) {
     el = /** @type {any} */ (document.createElement('subagent-panel'));
-    el.convId = 'c1';
+    el.convId = convId;
     el.subagents = subagents;
+    el.parent = parent;
     el.open = open;
     document.body.append(el);
     await el.updateComplete;
@@ -52,6 +70,30 @@ describe('subagent-panel (#2033)', () => {
   /** @param {string} selector */
   function panel(selector = '.subagent-panel') {
     return document.querySelector(`.subagent-panel-mount ${selector}`);
+  }
+
+  /**
+   * Places a control-strip-style subagent indicator inside a `chat-controls`
+   * host with a fixed viewport rect, so anchoring tests can control what the
+   * panel measures. Omitting `rect` leaves jsdom's default empty rect, which
+   * mirrors a hidden trigger (`display: none` reports width/height 0).
+   * @param {Partial<DOMRect>} [rect]
+   * @returns {HTMLElement}
+   */
+  function stubTriggerRect(rect) {
+    const controls = document.createElement('chat-controls');
+    const trigger = document.createElement('div');
+    trigger.className = 'subagent-indicator';
+    if (rect) {
+      vi.spyOn(trigger, 'getBoundingClientRect').mockReturnValue(/** @type {DOMRect} */ ({
+        left: 0, top: 0, right: 0, bottom: 0, width: 0, height: 0, x: 0, y: 0,
+        toJSON: () => ({}),
+        ...rect,
+      }));
+    }
+    controls.append(trigger);
+    document.body.append(controls);
+    return trigger;
   }
 
   it('renders the panel into a body-level mount beside the sidebar', async () => {
@@ -148,6 +190,84 @@ describe('subagent-panel (#2033)', () => {
     expect(handler).not.toHaveBeenCalled();
   });
 
+  it('anchors the panel above a trigger near the viewport bottom', async () => {
+    // The control strip hugs the viewport bottom: a 44px indicator at
+    // (700, 620) in jsdom's 1024x768 viewport leaves ~96px below, too
+    // little for the table, so the panel flips above the trigger the way
+    // <picker-popup> and the files-modified panel anchor theirs (#2281).
+    stubTriggerRect({ left: 700, top: 620, right: 744, bottom: 664, width: 44, height: 44 });
+    await mount();
+    const style = /** @type {HTMLElement} */ (panel())?.style;
+    // Horizontally clamped: the 520px panel cannot extend past the
+    // viewport's right edge minus its 8px margin (1024 - 520 - 8).
+    expect(style?.getPropertyValue('--sp-left')).toBe('496px');
+    expect(style?.getPropertyValue('--sp-right')).toBe('auto');
+    expect(style?.getPropertyValue('--sp-top')).toBe('auto');
+    expect(style?.getPropertyValue('--sp-bottom')).toBe('152px');
+    expect(style?.getPropertyValue('--sp-width')).toBe('520px');
+    expect(style?.getPropertyValue('--sp-max')).toBe('460px');
+  });
+
+  it('anchors the panel below a trigger with room underneath', async () => {
+    stubTriggerRect({ left: 100, top: 100, right: 144, bottom: 144, width: 44, height: 44 });
+    await mount();
+    const style = /** @type {HTMLElement} */ (panel())?.style;
+    expect(style?.getPropertyValue('--sp-left')).toBe('100px');
+    expect(style?.getPropertyValue('--sp-top')).toBe('148px');
+    expect(style?.getPropertyValue('--sp-bottom')).toBe('auto');
+  });
+
+  it('keeps the default placement when no trigger is in view', async () => {
+    await mount();
+    const style = /** @type {HTMLElement} */ (panel())?.style;
+    expect(style?.getPropertyValue('--sp-left')).toBe('');
+  });
+
+  it('keeps the default placement when the trigger is hidden', async () => {
+    // Mobile hides `chat-controls` (display: none), whose trigger then
+    // reports an empty rect; anchoring to (0, 0) would strand the panel in
+    // the top-left corner instead of its bottom-sheet placement.
+    stubTriggerRect();
+    await mount();
+    const style = /** @type {HTMLElement} */ (panel())?.style;
+    expect(style?.getPropertyValue('--sp-left')).toBe('');
+  });
+
+  it('re-anchors when the viewport changes while open', async () => {
+    const trigger = stubTriggerRect({ left: 100, top: 100, right: 144, bottom: 144, width: 44, height: 44 });
+    await mount();
+    expect(panel()?.style?.getPropertyValue('--sp-top')).toBe('148px');
+    vi.spyOn(trigger, 'getBoundingClientRect').mockReturnValue(
+      /** @type {DOMRect} */ ({ left: 700, top: 620, right: 744, bottom: 664, width: 44, height: 44, x: 700, y: 620, toJSON: () => ({}) }),
+    );
+    window.dispatchEvent(new Event('resize'));
+    await el.updateComplete;
+    expect(panel()?.style?.getPropertyValue('--sp-bottom')).toBe('152px');
+  });
+
+  it('re-anchors on scroll while open', async () => {
+    const trigger = stubTriggerRect({ left: 100, top: 100, right: 144, bottom: 144, width: 44, height: 44 });
+    await mount();
+    expect(panel()?.style?.getPropertyValue('--sp-top')).toBe('148px');
+    vi.spyOn(trigger, 'getBoundingClientRect').mockReturnValue(
+      /** @type {DOMRect} */ ({ left: 700, top: 620, right: 744, bottom: 664, width: 44, height: 44, x: 700, y: 620, toJSON: () => ({}) }),
+    );
+    window.dispatchEvent(new Event('scroll'));
+    await el.updateComplete;
+    expect(panel()?.style?.getPropertyValue('--sp-bottom')).toBe('152px');
+  });
+
+  it('removes the viewport listeners on close', async () => {
+    stubTriggerRect({ left: 100, top: 100, right: 144, bottom: 144, width: 44, height: 44 });
+    await mount();
+    const removeSpy = vi.spyOn(window, 'removeEventListener');
+    el.open = false;
+    await el.updateComplete;
+    expect(removeSpy).toHaveBeenCalledWith('resize', expect.any(Function));
+    expect(removeSpy).toHaveBeenCalledWith('scroll', expect.any(Function), true);
+    removeSpy.mockRestore();
+  });
+
   it('removes the body-level mount on disconnect', async () => {
     await mount();
     el.remove();
@@ -158,5 +278,100 @@ describe('subagent-panel (#2033)', () => {
     await mount({ subagents: [] });
     expect(document.querySelectorAll('.subagent-panel-mount .subagent-row')).toHaveLength(0);
     expect(panel('.subagent-empty')?.textContent?.trim()).toBe('No subagents');
+  });
+
+  it('gives the panel a padded frame and a one-row flex header (#2292)', async () => {
+    // The shared `.dc-overlay-header` primitive only goes flex at mobile
+    // widths, so without its own row the close button fell onto a second
+    // line below the title. Load the real stylesheet so the computed values
+    // come from subagent-panel.css (#2292, matching modified-files-panel).
+    const stylesDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../styles');
+    const styleEl = document.createElement('style');
+    styleEl.textContent = fs.readFileSync(path.join(stylesDir, 'subagent-panel.css'), 'utf8');
+    document.head.append(styleEl);
+    try {
+      await mount({ parent: PARENT });
+      const panelEl = /** @type {HTMLElement} */ (panel());
+      expect(getComputedStyle(panelEl).padding).toBe('0.75rem');
+      const header = /** @type {HTMLElement} */ (panel('.subagent-panel-header'));
+      const headerStyle = getComputedStyle(header);
+      expect(headerStyle.display).toBe('flex');
+      expect(headerStyle.alignItems).toBe('center');
+      expect(headerStyle.justifyContent).toBe('space-between');
+      // Title and close button are siblings of the one header row.
+      expect(header.querySelector('h3')?.parentElement).toBe(header);
+      expect(header.querySelector('.subagent-panel-close')?.parentElement).toBe(header);
+    } finally {
+      styleEl.remove();
+    }
+  });
+
+  it('pins the parent as the table\'s first row when viewing a subagent (#2292)', async () => {
+    await mount({ convId: BUSY_CHILD.conv_id, subagents: [BUSY_CHILD], parent: PARENT });
+    const tbody = /** @type {HTMLElement} */ (panel('.subagent-table tbody'));
+    const firstRow = /** @type {HTMLElement|null} */ (tbody.querySelector('tr'));
+    expect(firstRow?.classList.contains('subagent-parent-row')).toBe(true);
+    const parentRow = /** @type {HTMLElement} */ (panel('.subagent-parent-row'));
+    expect(parentRow.querySelector('.subagent-parent-tag')?.textContent?.trim()).toBe('Parent');
+    expect(parentRow.querySelector('.subagent-title')?.textContent?.trim()).toBe('Root task');
+    expect(parentRow.querySelector('.subagent-status')?.textContent?.trim()).toBe('Running');
+    // Spawned two minutes ago and still running: clock time plus wall time
+    // so far, exactly like a running child row.
+    expect(parentRow.querySelector('.subagent-spawned')?.textContent?.trim()).toBe(formatTime(PARENT.created_at));
+    expect(parentRow.querySelector('.subagent-duration')?.textContent?.trim()).toBe('2m');
+    // The child rows follow the pinned parent row.
+    expect(document.querySelectorAll('.subagent-panel-mount .subagent-row')).toHaveLength(1);
+  });
+
+  it('navigates back to the parent when the pinned row is clicked from a subagent (#2292)', async () => {
+    await mount({ convId: BUSY_CHILD.conv_id, subagents: [BUSY_CHILD], parent: PARENT });
+    const handler = vi.fn();
+    el.addEventListener('open-subagent', handler);
+    // The owner's contract (#handleOpenSubagent): selecting the parent and
+    // closing the panel. Simulating it here pins the event the panel owes.
+    el.addEventListener('open-subagent', () => { el.open = false; });
+    /** @type {HTMLElement} */ (panel('.subagent-parent-row')).click();
+    el.removeEventListener('open-subagent', handler);
+
+    expect(handler).toHaveBeenCalledTimes(1);
+    expect(handler.mock.calls[0][0].detail).toEqual({ convId: 'c1' });
+    expect(el.open).toBe(false);
+  });
+
+  it('marks the pinned row current and stays put when viewing the parent (#2292)', async () => {
+    await mount({ convId: 'c1', subagents: [BUSY_CHILD], parent: PARENT });
+    const parentRow = /** @type {HTMLElement} */ (panel('.subagent-parent-row'));
+    expect(parentRow.classList.contains('subagent-parent-current')).toBe(true);
+    expect(parentRow.getAttribute('aria-current')).toBe('true');
+    // The current row is inert: no duplicate navigation for the conversation
+    // already on screen.
+    const handler = vi.fn();
+    el.addEventListener('open-subagent', handler);
+    parentRow.click();
+    parentRow.querySelector('button.subagent-title')?.click();
+    expect(handler).not.toHaveBeenCalled();
+  });
+
+  it('renders the pinned parent row with fallback cells when metadata has not loaded (#2292)', async () => {
+    // A child whose session the store has not listed (folder-scoped listings,
+    // #1503) still gets the return path: the row renders with clean cells
+    // instead of vanishing or guessing values.
+    await mount({
+      convId: BUSY_CHILD.conv_id,
+      subagents: [],
+      parent: { conv_id: 'c1', title: '', status: '', created_at: '', updated_at: '' },
+    });
+    const parentRow = /** @type {HTMLElement} */ (panel('.subagent-parent-row'));
+    expect(parentRow).toBeTruthy();
+    expect(parentRow.querySelector('.subagent-status')?.textContent?.trim()).toBe('—');
+    expect(parentRow.querySelector('.subagent-title')?.textContent?.trim()).toBe('c1');
+    expect(parentRow.querySelector('.subagent-spawned')?.textContent?.trim()).toBe('—');
+    expect(parentRow.querySelector('.subagent-duration')?.textContent?.trim()).toBe('—');
+    expect(panel('.subagent-empty')).toBeNull();
+  });
+
+  it('omits the pinned parent row for a standalone conversation (#2292)', async () => {
+    await mount({ convId: 'c1', subagents: [BUSY_CHILD], parent: null });
+    expect(panel('.subagent-parent-row')).toBeNull();
   });
 });

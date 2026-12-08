@@ -62,6 +62,7 @@ export type { JsonValue } from './models/JsonValue';
 export type { LoginResponse } from './models/LoginResponse';
 export type { LogoutResponse } from './models/LogoutResponse';
 export { McpCompletion } from './models/McpCompletion';
+export type { McpServerInfo } from './models/McpServerInfo';
 export type { ModelCatalogResponse } from './models/ModelCatalogResponse';
 export type { ModelListResponse } from './models/ModelListResponse';
 export type { NotificationCountResponse } from './models/NotificationCountResponse';

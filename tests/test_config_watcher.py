@@ -620,6 +620,65 @@ def test_classifier_seeds_baseline_from_startup_files(tmp_path):
     assert clf.is_restart_required(created) is True
 
 
+def test_classifier_ignores_mcp_enabled_only_change(tmp_path):
+    """Runtime enable/disable writes are applied live, not restart-required (#2263)."""
+    initial = {
+        "mcpServers": {
+            "tester": {"command": "echo", "env": {"TOKEN": "${TOKEN}"}},
+        }
+    }
+    path = tmp_path / "mcp_servers.json"
+    path.write_text(json.dumps(initial))
+    clf = ConfigFileClassifier(classifier_baseline([path]))
+
+    toggled = {
+        "mcpServers": {
+            "tester": {"command": "echo", "env": {"TOKEN": "${TOKEN}"}, "enabled": False},
+        }
+    }
+    path.write_text(json.dumps(toggled))
+    assert clf.is_restart_required(path) is False
+
+    # A real config edit alongside the flag still requires a restart.
+    changed = {
+        "mcpServers": {
+            "tester": {"command": "different", "env": {"TOKEN": "${TOKEN}"}, "enabled": True},
+        }
+    }
+    path.write_text(json.dumps(changed))
+    assert clf.is_restart_required(path) is True
+
+
+async def test_mcp_enabled_only_change_does_not_restart_watcher(ctx, monkeypatch, tmp_path):
+    """The in-process watcher ignores the mcp_status enabled write (#2263)."""
+    _align_config(ctx, monkeypatch, tmp_path)
+    _write_config(
+        tmp_path,
+        {"mcpServers": {"tester": {"command": "echo"}}},
+        filename="mcp_servers.json",
+    )
+
+    task, shutdown_event = await _run_watcher(ctx)
+    events: list[dict] = []
+    sub_id = ctx.event_bus.subscribe(events.append)
+
+    try:
+        await _settle()
+        _write_config(
+            tmp_path,
+            {"mcpServers": {"tester": {"command": "echo", "enabled": False}}},
+            filename="mcp_servers.json",
+        )
+        await _settle(10)
+        assert not shutdown_event.is_set()
+        assert not task.done()
+        assert events == []
+    finally:
+        ctx.event_bus.unsubscribe(sub_id)
+        if not task.done():
+            await _cancel(task)
+
+
 async def test_mcp_servers_change_requires_restart(ctx, monkeypatch, tmp_path):
     """An mcp_servers.json change is restart-required (#149 review: it was ignored)."""
     _align_config(ctx, monkeypatch, tmp_path)
