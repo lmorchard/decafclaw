@@ -168,6 +168,10 @@ Do not add `from __future__ import annotations` to a tools.py. The loader compil
 
 A CI gate enforces this for bundled skills: `make check-skill-annotations` (part of `make check`) fails on any `src/decafclaw/skills/**/tools.py` that imports it.
 
+##### Module-level state is per-instance; shared state belongs in `_`-prefixed modules
+
+The loader execs tools.py in a fresh module object on every activation, so module-level variables (registries, caches, clients) restart per loaded instance — and a statically imported module (e.g. `decafclaw.skills.background.tools`, imported by `shell_tools`/`ssh_tools`) is a distinct object from the skill-loaded one. State that must be shared across instances or with such importers lives in a sibling module the loader never re-execs — `skills/background/_registry.py` (the job-manager registry, #2271), `skills/vault/_grants.py` — and is re-exported from tools.py. Mutate re-exported names in place (`dict.clear()`, item assignment); rebinding the name splits the state again.
+
 #### Tool names must not collide with core tools
 
 Pick a name no core tool already uses. `debug_context`, `shell`, `read_file` and friends are taken — check `docs/tools.md` or the catalog before choosing.

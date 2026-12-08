@@ -4,15 +4,20 @@ Provides both structured data (dicts for JSON API) and markdown formatting
 (for the agent tool). The HTTP health endpoint uses the data functions directly.
 """
 
+import json
 import logging
 import os
+import re
 import resource
 import subprocess
 import sys
 import time
+from datetime import datetime, timezone
 from functools import lru_cache
 from pathlib import Path
 from typing import TYPE_CHECKING
+
+from ..state import default_path as _state_default_path
 
 if TYPE_CHECKING:
     from decafclaw.context import Context
@@ -721,9 +726,363 @@ async def tool_host_resources(ctx: "Context") -> str:
     return "\n".join(_host_resources_section(data)).rstrip()
 
 
+# -- Read-only watchdog/lifecycle diagnostics (#2291) --------------------------
+#
+# ``scripts/watchdog.py`` writes freeze captures outside ``workspace_path``
+# (``~/.local/state/decafclaw/watchdog/``), and the daemon announces its
+# lifecycle in ``state.jsonl`` (also outside the workspace). Reading either
+# through the shell trips out-of-workspace containment (#2272), so this tool
+# reads them in-process with bounded, redacted output instead. It never
+# imports ``scripts/watchdog.py`` and never spawns a subprocess; the evidence
+# directory contract (``DECAFCLAW_WATCHDOG_EVIDENCE_DIR``, falling back to
+# ``~/.local/state/decafclaw/watchdog``) is mirrored here, not shared.
+
+#: Env override for the freeze evidence directory, matching scripts/watchdog.py.
+_WATCHDOG_EVIDENCE_ENV = "DECAFCLAW_WATCHDOG_EVIDENCE_DIR"
+
+#: Freeze capture filenames look like ``freeze-20261208T073000Z.txt``.
+_FREEZE_NAME_RE = re.compile(r"^freeze-(\d{8}T\d{6}Z)\.txt$")
+
+#: Bounds. Every one exists so a diagnostic tool that reads out-of-workspace
+#: state cannot itself become an unbounded read or a secret leak.
+_STATE_TAIL_BYTES = 64 * 1024  # bounded tail read of the 1 MB-capped state log
+_MAX_TRANSITIONS = 100  # cap on reported lifecycle transitions
+_DEFAULT_TRANSITIONS = 20
+_MAX_CAPTURES = 20  # freeze captures listed, newest first
+_MAX_CAPTURE_LINES = 400  # matches the watchdog's journalctl window
+_MAX_CAPTURE_CHARS = 16 * 1024
+
+#: Common secret shapes scrubbed from capture bodies before they are returned.
+#: Harm reduction in the spirit of ``secret_policy`` — not a watertight
+#: boundary — but enough to keep a journal excerpt from laundering a token
+#: into conversation history.
+_SECRET_PATTERNS = (
+    re.compile(r"(Bearer\s+)[A-Za-z0-9._~+/=-]+", re.IGNORECASE),
+    re.compile(r"(Authorization\s*:\s*)\S[^\n]*", re.IGNORECASE),
+    re.compile(
+        r"((?:pass(?:word|wd)?|token|api[-_]?key|secret|credential)[a-z_]*\s*[:=]\s*)[^\s,;'\"\]]+", re.IGNORECASE
+    ),
+)
+
+
+def _redact_secrets(text: str) -> str:
+    """Scrub common secret shapes (bearer tokens, auth headers, assignments)."""
+    for pattern in _SECRET_PATTERNS:
+        text = pattern.sub(r"\1<redacted>", text)
+    return text
+
+
+def _watchdog_evidence_dir() -> Path:
+    """Where scripts/watchdog.py writes freeze captures, per the same contract.
+
+    ``DECAFCLAW_WATCHDOG_EVIDENCE_DIR`` wins; otherwise the XDG-ish default
+    under the user's state home. Mirrored from scripts/watchdog.py rather
+    than imported: that script imports nothing from decafclaw by design, and
+    this tool must stay pure in-process.
+    """
+    override = os.environ.get(_WATCHDOG_EVIDENCE_ENV, "").strip()
+    if override:
+        return Path(os.path.expanduser(override))
+    return Path(os.path.expanduser("~/.local/state/decafclaw/watchdog"))
+
+
+def _read_state_records(path: Path) -> tuple[list[dict], int | None]:
+    """Parse valid lifecycle records from a bounded tail of the state log.
+
+    Mirrors scripts/watchdog.py's ``read_claim`` discipline: read the last
+    chunk rather than the whole (1 MB-capped) file, and skip blank or torn
+    lines instead of treating them as corruption — a torn final append is
+    expected, and the claim before it is still the daemon's last word.
+    Returns ``(records in file order, file size or None when unreadable)``.
+    """
+    try:
+        size = path.stat().st_size
+    except OSError:
+        return [], None
+    try:
+        with path.open("rb") as handle:
+            handle.seek(0, os.SEEK_END)
+            block = min(size, _STATE_TAIL_BYTES)
+            handle.seek(size - block)
+            raw = handle.read().decode("utf-8", errors="replace")
+    except OSError as exc:
+        log.debug("watchdog_status: could not read %s: %s", path, exc)
+        return [], size
+    records: list[dict] = []
+    for line in raw.splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            record = json.loads(line)
+        except json.JSONDecodeError:
+            continue  # torn or partial line; the ones before it still count
+        if isinstance(record, dict) and "state" in record:
+            records.append(record)
+    return records, size
+
+
+def _summarize_claim(record: dict, now: float) -> dict:
+    """Reduce one lifecycle record to the fields a diagnosis reads."""
+    summary: dict = {"state": record.get("state"), "pid": record.get("pid")}
+    t = record.get("t")
+    if isinstance(t, (int, float)):
+        summary["t"] = t
+        summary["age_seconds"] = round(max(0.0, now - t), 1)
+    for field in ("startup_s", "stop_s", "reason"):
+        if field in record:
+            summary[field] = record[field]
+    return summary
+
+
+def _capture_stamp(filename: str) -> str | None:
+    """The UTC capture instant embedded in a freeze filename, if parseable."""
+    match = _FREEZE_NAME_RE.match(filename)
+    if not match:
+        return None
+    try:
+        stamp = datetime.strptime(match.group(1), "%Y%m%dT%H%M%SZ")
+    except ValueError:
+        return None
+    return stamp.replace(tzinfo=timezone.utc).isoformat()
+
+
+def _list_freeze_captures(evidence_dir: Path) -> list[dict]:
+    """``freeze-*.txt`` captures newest-first, bounded to _MAX_CAPTURES entries."""
+    try:
+        paths = list(evidence_dir.glob("freeze-*.txt"))
+    except OSError:
+        return []
+    decorated: list[tuple[float, int, str, Path]] = []
+    for path in paths:
+        try:
+            stat = path.stat()
+        except OSError:
+            continue  # vanished between glob and stat
+        decorated.append((stat.st_mtime, stat.st_size, path.name, path))
+    decorated.sort(key=lambda item: (item[0], item[2]), reverse=True)
+    entries: list[dict] = []
+    for mtime, size, name, _path in decorated[:_MAX_CAPTURES]:
+        entries.append(
+            {
+                "filename": name,
+                "timestamp": _capture_stamp(name) or datetime.fromtimestamp(mtime, tz=timezone.utc).isoformat(),
+                "size_bytes": size,
+            }
+        )
+    return entries
+
+
+def _read_capture_body(path: Path) -> tuple[str, bool]:
+    """Read a bounded head of a capture file. Returns ``(body, truncated)``."""
+    lines: list[str] = []
+    chars = 0
+    truncated = False
+    try:
+        with path.open("r", encoding="utf-8", errors="replace") as handle:
+            for line in handle:
+                if len(lines) >= _MAX_CAPTURE_LINES or chars >= _MAX_CAPTURE_CHARS:
+                    truncated = True
+                    break
+                lines.append(line)
+                chars += len(line)
+    except OSError as exc:
+        log.debug("watchdog_status: could not read capture %s: %s", path, exc)
+        return f"[unreadable: {exc}]", False
+    return "".join(lines), truncated
+
+
+def _resolve_capture(evidence_dir: Path, name: str) -> Path | None:
+    """Resolve a requested evidence file, refusing anything outside the directory.
+
+    ``name`` must be a plain basename: separators and parent references are
+    rejected outright, and the resolved path must still be an existing file
+    whose parent is the resolved evidence directory. That blocks ``../``
+    traversal and symlink escapes alike. Returns None when the name is valid
+    but no such file exists, so the caller can degrade to an informational
+    line instead of an error.
+    """
+    if not name or "/" in name or "\\" in name or ".." in name:
+        raise ValueError(f"evidence_file must be a plain basename inside the evidence directory, got {name!r}")
+    try:
+        resolved_dir = evidence_dir.resolve()
+        candidate = (resolved_dir / name).resolve()
+    except (OSError, ValueError) as exc:
+        raise ValueError(f"evidence_file {name!r} could not be resolved: {exc}") from exc
+    if not candidate.is_file():
+        return None
+    if candidate.parent != resolved_dir:
+        raise ValueError(f"evidence_file {name!r} resolves outside the evidence directory and was refused")
+    return candidate
+
+
+def get_watchdog_data(*, evidence_file: str | None = None, limit: int = _DEFAULT_TRANSITIONS) -> dict:
+    """Read watchdog freeze evidence and the lifecycle state.jsonl, in-process.
+
+    Fail-open by design: a missing file, an empty directory, or a malformed
+    line becomes an informational field rather than an exception. The only
+    refusal is a requested ``evidence_file`` that is not a plain basename
+    contained in the resolved evidence directory (raised as ValueError),
+    which is the traversal/symlink boundary. Nothing here touches the
+    unauthenticated ``/health`` endpoint or spawns a subprocess.
+    """
+    try:
+        limit_int = int(limit)
+    except (TypeError, ValueError):
+        limit_int = _DEFAULT_TRANSITIONS
+    limit = max(1, min(limit_int, _MAX_TRANSITIONS))
+
+    data: dict = {"evidence_dir": str(_watchdog_evidence_dir())}
+
+    # -- lifecycle state.jsonl (latest claim + recent transitions) -----------
+    state_path = _state_default_path()
+    records, size = _read_state_records(state_path)
+    state_info: dict = {"path": str(state_path)}
+    if size is None:
+        state_info["missing"] = True
+    else:
+        now = time.time()
+        state_info["size_bytes"] = size
+        state_info["latest"] = _summarize_claim(records[-1], now) if records else None
+        state_info["transitions"] = [_summarize_claim(record, now) for record in records[-limit:][::-1]]
+        rotated = state_path.with_name(state_path.name + ".1")
+        try:
+            rotated_size = rotated.stat().st_size
+        except OSError:
+            rotated_size = None
+        state_info["rotated"] = {"path": str(rotated), "size_bytes": rotated_size} if rotated_size is not None else None
+    data["state"] = state_info
+
+    # -- watchdog freeze evidence ---------------------------------------------
+    evidence_dir = _watchdog_evidence_dir()
+    if not evidence_dir.is_dir():
+        data["captures"] = []
+        data["captures_missing"] = True
+    else:
+        data["captures"] = _list_freeze_captures(evidence_dir)
+
+    name = evidence_file.strip() if isinstance(evidence_file, str) else ""
+    if name:
+        resolved = _resolve_capture(evidence_dir, name)
+        if resolved is None:
+            data["selected"] = {"filename": name, "missing": True}
+        else:
+            body, truncated = _read_capture_body(resolved)
+            try:
+                size_bytes = resolved.stat().st_size
+            except OSError:
+                size_bytes = None
+            data["selected"] = {
+                "filename": name,
+                "path": str(resolved),
+                "size_bytes": size_bytes,
+                "body": _redact_secrets(body),
+                "truncated": truncated,
+            }
+
+    return data
+
+
+def _format_claim(claim: dict) -> str:
+    """One lifecycle claim as a compact line, e.g. 'ready, pid 42, 5s ago (startup_s=1.2)'."""
+    parts = [str(claim.get("state") or "unknown")]
+    if claim.get("pid") is not None:
+        parts.append(f"pid {claim['pid']}")
+    if claim.get("age_seconds") is not None:
+        parts.append(f"{_format_uptime(claim['age_seconds'])} ago")
+    extras = [f"{field}={claim[field]}" for field in ("startup_s", "stop_s", "reason") if claim.get(field) is not None]
+    text = ", ".join(parts)
+    if extras:
+        text += f" ({', '.join(extras)})"
+    return text
+
+
+def _watchdog_status_section(data: dict) -> list[str]:
+    """Render the watchdog/lifecycle diagnostics as readable markdown."""
+    lines = ["## Watchdog & Lifecycle Diagnostics", ""]
+
+    state = data.get("state") or {}
+    lines.append("### Lifecycle State (state.jsonl)")
+    if state.get("missing"):
+        lines.append(f"- **State file:** not found at {state.get('path')} — the daemon has not announced yet.")
+    else:
+        lines.append(f"- **Path:** {state.get('path')}")
+        latest = state.get("latest")
+        if latest:
+            lines.append(f"- **Latest claim:** {_format_claim(latest)}")
+        else:
+            lines.append("- **Latest claim:** none (file holds no valid records)")
+        if state.get("size_bytes") is not None:
+            lines.append(f"- **File size:** {_humanize_bytes(state['size_bytes'])}")
+        rotated = state.get("rotated")
+        if rotated:
+            lines.append(f"- **Rotated copy:** {rotated['path']} present ({_humanize_bytes(rotated['size_bytes'])})")
+        transitions = state.get("transitions") or []
+        if transitions:
+            lines.append(f"- **Recent transitions** (newest first, {len(transitions)}):")
+            for claim in transitions:
+                lines.append(f"  - {_format_claim(claim)}")
+    lines.append("")
+
+    lines.append("### Watchdog Evidence")
+    lines.append(f"- **Evidence directory:** {data.get('evidence_dir')}")
+    if data.get("captures_missing"):
+        lines.append(
+            "- **Captures:** evidence directory not found — no freeze captured yet, or the watchdog has not run."
+        )
+    else:
+        captures = data.get("captures") or []
+        if not captures:
+            lines.append("- **Captures:** none (no freeze-*.txt files found)")
+        else:
+            lines.append(f"- **Captures:** {len(captures)} freeze capture(s), newest first:")
+            for capture in captures:
+                lines.append(
+                    f"  - {capture['filename']} — {capture['timestamp']}, {_humanize_bytes(capture['size_bytes'])}"
+                )
+    lines.append("")
+
+    selected = data.get("selected")
+    if selected:
+        if selected.get("missing"):
+            lines.append(f"### Capture: {selected['filename']}")
+            lines.append("- not found in the evidence directory (nothing to read)")
+        else:
+            header = f"### Capture: {selected['filename']}"
+            if selected.get("size_bytes") is not None:
+                header += f" ({_humanize_bytes(selected['size_bytes'])})"
+            lines.append(header)
+            lines.append("```text")
+            lines.append((selected.get("body") or "").rstrip("\n"))
+            lines.append("```")
+            if selected.get("truncated"):
+                lines.append(
+                    f"- [truncated: showing first {_MAX_CAPTURE_LINES} lines / "
+                    f"{_humanize_bytes(_MAX_CAPTURE_CHARS)} of the capture]"
+                )
+        lines.append("")
+
+    return lines
+
+
+async def tool_watchdog_status(
+    ctx: "Context", evidence_file: str | None = None, limit: int = _DEFAULT_TRANSITIONS
+) -> str:
+    """Report watchdog freeze evidence and lifecycle state.jsonl, read-only."""
+    log.info("[tool:watchdog_status]")
+    try:
+        data = get_watchdog_data(evidence_file=evidence_file, limit=limit)
+    except ValueError as exc:
+        return f"[error: {exc}]"
+    except OSError as exc:
+        return f"[error: watchdog diagnostics unavailable: {exc}]"
+    return "\n".join(_watchdog_status_section(data)).rstrip()
+
+
 HEALTH_TOOLS = {
     "health_status": tool_health_status,
     "host_resources": tool_host_resources,
+    "watchdog_status": tool_watchdog_status,
 }
 
 HEALTH_TOOL_DEFINITIONS = [
@@ -767,6 +1126,43 @@ HEALTH_TOOL_DEFINITIONS = [
             "parameters": {
                 "type": "object",
                 "properties": {},
+                "required": [],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "priority": "low",
+        "writes": False,
+        "summary": "Read watchdog freeze evidence and lifecycle state.jsonl without shell access.",
+        "function": {
+            "name": "watchdog_status",
+            "description": (
+                "Read-only diagnostics for freeze and restart incidents. Reports the "
+                "daemon's latest lifecycle claim (state, pid, age, startup_s/stop_s/"
+                "reason), recent transitions, state.jsonl size and .1 rotation "
+                "presence, and the newest freeze-*.txt captures written by the "
+                "external watchdog. Pass evidence_file (a plain basename) to read one "
+                "capture's body; it is returned bounded and with common secret "
+                "patterns redacted. Use this instead of shelling out to cat, tail, or "
+                "journalctl when diagnosing a freeze, a stuck shutdown, or a restart."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "evidence_file": {
+                        "type": "string",
+                        "description": (
+                            "Optional plain basename of a freeze-*.txt capture in the "
+                            "evidence directory to read in full (bounded, redacted). "
+                            "Paths, separators, and '..' are rejected."
+                        ),
+                    },
+                    "limit": {
+                        "type": "integer",
+                        "description": "How many recent lifecycle transitions to report (default 20, max 100).",
+                    },
+                },
                 "required": [],
             },
         },

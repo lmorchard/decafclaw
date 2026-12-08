@@ -1,6 +1,7 @@
 """Native SSH tool tests (#1750)."""
 
 import os
+import sys
 from pathlib import Path
 
 import pytest
@@ -325,6 +326,45 @@ async def test_background_status_and_stop_manage_running_ssh_job(ctx, monkeypatc
     assert stopped.data["status"] == "stopped"
 
     await manager.cleanup_all()
+
+
+@pytest.mark.asyncio
+async def test_ssh_background_job_visible_to_skill_loaded_shell_tools(ctx, monkeypatch, tmp_path):
+    """#2271: a job started via ssh_background_start is visible to the
+    skill-loaded shell_background_* tools — the job registry is shared by
+    every module object, including the fresh one activation imports."""
+    from decafclaw.skills import find_skill, index_skills
+    from decafclaw.tools.skill_tools import (
+        SkillActivationResult,
+        _shutdownable_modules,
+        activate_skill_internal,
+    )
+
+    _write_rules(ctx.config, ['{"tool": "ssh_background_start", "host": "scavenger-*", "action": "allow"}'])
+    monkeypatch.setattr(ssh_tools, "_ssh_config_hosts", lambda: set())
+    Path(ctx.config.workspace_path).mkdir(parents=True, exist_ok=True)
+    _fake_ssh_bin(tmp_path, monkeypatch, slow=True)
+
+    info = find_skill(index_skills(ctx.config.discovered_skills), "background")
+    assert info is not None
+    result = await activate_skill_internal(ctx, info)
+    assert not isinstance(result, SkillActivationResult), f"activation failed: {result}"
+    skill_mod = sys.modules["decafclaw_skill_background"]
+
+    started = await ssh_tools.tool_ssh_background_start(ctx, "scavenger-1", "sleep 30")
+    job_id = started.data["job_id"]
+    try:
+        listing = await skill_mod.TOOLS["shell_background_list"](ctx)
+        assert job_id in [job["job_id"] for job in listing.data["jobs"]]
+
+        running = await skill_mod.TOOLS["shell_background_status"](ctx, job_id)
+        assert running.data["status"] == "running"
+
+        stopped = await skill_mod.TOOLS["shell_background_stop"](ctx, job_id)
+        assert stopped.data["status"] == "stopped"
+    finally:
+        _shutdownable_modules.pop(id(skill_mod), None)
+        await _job_manager(ctx).cleanup_all()
 
 
 @pytest.mark.asyncio

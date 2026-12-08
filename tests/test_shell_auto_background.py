@@ -397,10 +397,144 @@ async def test_runner_import_failure_falls_back_to_legacy(ctx):
 
     sentinel = ToolResult(text="legacy-output")
     with (
-        patch.dict(sys.modules, {"decafclaw.skills.background.tools": None}),
+        patch.dict(sys.modules, {"decafclaw.skills.background._registry": None}),
         patch("decafclaw.tools.shell_tools._execute_command", return_value=sentinel) as mock_exec,
     ):
         result = await tool_shell(ctx, "echo hi")
 
     assert result is sentinel
     mock_exec.assert_called_once()
+
+
+# -- skill module boundary (#2271) -----------------------------------------------
+#
+# `background` is always-loaded, so activation imports its tools.py through
+# _import_tools_module("decafclaw_skill_background", ...), which execs the
+# source as a FRESH module object — distinct from the statically imported
+# decafclaw.skills.background.tools that shell_tools and ssh_tools register
+# jobs through. When the job-manager registry lived inside tools.py, every
+# loaded instance got its own _managers dict and auto-promoted jobs were
+# invisible to the skill-loaded shell_background_* tools ("job not found").
+# The registry lives in skills/background/_registry.py — a regular package
+# module the loader never re-execs. These tests exercise the boundary the
+# way activation does and verify handles survive it.
+
+
+def _bundled_background_skill(ctx):
+    from decafclaw.skills import find_skill, index_skills
+
+    info = find_skill(index_skills(ctx.config.discovered_skills), "background")
+    assert info is not None, "bundled background skill was not discovered"
+    return info
+
+
+@pytest.fixture
+async def skill_loaded_background(ctx):
+    """Activate the bundled background skill exactly the way activation
+    does (activate_skill_internal → _load_native_tools → _import_tools_module)
+    and yield the fresh module object the loader installed."""
+    from decafclaw.tools.skill_tools import (
+        SkillActivationResult,
+        _shutdownable_modules,
+        activate_skill_internal,
+    )
+
+    result = await activate_skill_internal(ctx, _bundled_background_skill(ctx))
+    assert not isinstance(result, SkillActivationResult), f"activation failed: {result}"
+    module = sys.modules["decafclaw_skill_background"]
+    try:
+        yield module
+    finally:
+        _shutdownable_modules.pop(id(module), None)
+
+
+@pytest.mark.asyncio
+async def test_auto_promoted_job_visible_to_skill_loaded_tools(ctx, skill_loaded_background):
+    """A command auto-backgrounded by tool_shell is immediately visible to
+    the skill-loaded shell_background_list/status/stop tools (#2271)."""
+    ws = _prepare_workspace(ctx)
+    ctx.config.shell.foreground_wait_budget_sec = 0.2
+    command = "echo run >> side_effects.txt && sleep 30"
+    _save_allow_pattern(ctx.config, command)
+
+    result = await tool_shell(ctx, command)
+    assert result.data["status"] == "running"
+    job_id = result.data["job_id"]
+    pid = result.data["pid"]
+
+    # The skill-loaded list tool sees the auto-promoted job.
+    listing = await skill_loaded_background.TOOLS["shell_background_list"](ctx)
+    assert job_id in [job["job_id"] for job in listing.data["jobs"]]
+
+    # Inspectable via the skill-loaded status tool — served from the
+    # in-memory manager, not the #2114 archive fallback.
+    status = await skill_loaded_background.TOOLS["shell_background_status"](ctx, job_id)
+    assert job_id in status.text
+    assert status.data.get("source") != "archive"
+
+    # Stoppable via the skill-loaded stop tool.
+    stopped = await skill_loaded_background.TOOLS["shell_background_stop"](ctx, job_id)
+    assert stopped.data["status"] == "stopped"
+    with pytest.raises(ProcessLookupError):
+        os.kill(pid, 0)
+    assert (ws / "side_effects.txt").read_text().count("run") == 1
+
+
+@pytest.mark.asyncio
+async def test_completed_handoff_job_served_from_memory(ctx, skill_loaded_background):
+    """A completed auto-backgrounded job queried within the retention
+    window is served from the in-memory manager, not the archive (#2271)."""
+    _prepare_workspace(ctx)
+    ctx.config.shell.foreground_wait_budget_sec = 0.1
+    command = "echo finished && sleep 0.3"
+    _save_allow_pattern(ctx.config, command)
+
+    with (
+        patch("decafclaw.archive.append_message") as mock_append,
+        patch("decafclaw.notifications.notify", new_callable=AsyncMock),
+    ):
+        result = await tool_shell(ctx, command)
+        assert result.data["status"] == "running"
+        job = bg_tools._managers[ctx.conv_id].get(result.data["job_id"])
+        assert job is not None
+        # Wait for the real completion path to settle (finalize runs in the reader).
+        await asyncio.wait_for(job.reader_task, timeout=10)
+        # The completion path ran: finalize appended exactly one archive record.
+        assert mock_append.call_count == 1
+
+    status = await skill_loaded_background.TOOLS["shell_background_status"](ctx, result.data["job_id"])
+    assert status.data["status"] == JobStatus.COMPLETED
+    # The archive fallback could not serve this read anyway (append is mocked
+    # above), so a non-archive source proves the in-memory manager answered.
+    assert status.data.get("source") != "archive"
+    assert "finished" in status.data["stdout"]
+
+
+@pytest.mark.asyncio
+async def test_skill_reload_keeps_registry_and_shutdown_cleans(ctx):
+    """Reloading background via _load_native_tools swaps the module object
+    but not the shared registry, and shutdown() still stops running jobs (#2271)."""
+    from decafclaw.tools.skill_tools import _load_native_tools
+
+    info = _bundled_background_skill(ctx)
+    _tools1, _defs1, module1 = _load_native_tools(info)
+    _tools2, _defs2, module2 = _load_native_tools(info)
+    assert module1 is not module2
+
+    _prepare_workspace(ctx)
+    ctx.config.shell.foreground_wait_budget_sec = 0.2
+    _save_allow_pattern(ctx.config, "sleep 30")
+    result = await tool_shell(ctx, "sleep 30")
+    assert result.data["status"] == "running"
+    job_id = result.data["job_id"]
+    pid = result.data["pid"]
+
+    # The reloaded instance still sees the running job.
+    status = await module2.TOOLS["shell_background_status"](ctx, job_id)
+    assert job_id in status.text
+
+    # shutdown() on the reloaded instance stops the job and empties the registry.
+    await module2.shutdown()
+    with pytest.raises(ProcessLookupError):
+        os.kill(pid, 0)
+    assert bg_tools._managers == {}

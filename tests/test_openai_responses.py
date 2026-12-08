@@ -295,6 +295,72 @@ async def test_multimodal_instructions_legacy_calls_and_refusal():
     assert result["content"] == "Cannot help."
 
 
+# -- Inline document capability (#2259) ----------------------------------------
+#
+# Responses represents a verified inline document as an `input_file`. The
+# provider declares only the formats verified on this wire form; anything
+# outside the declared set degrades to text instead of risking an HTTP 400.
+
+
+def test_responses_declares_pdf_only():
+    assert OpenAIResponsesProvider.inline_document_mime_types == frozenset({"application/pdf"})
+
+
+def test_file_data_pdf_becomes_input_file():
+    provider = OpenAIResponsesProvider()
+    messages = [
+        {
+            "role": "user",
+            "content": [
+                {"type": "text", "text": "summarize"},
+                {
+                    "type": "file_data",
+                    "file_data": {
+                        "mime_type": "application/pdf",
+                        "data": "data:application/pdf;base64,JVBERi0xLjQK",
+                        "filename": "report.pdf",
+                    },
+                },
+            ],
+        }
+    ]
+    items = provider._input(MODEL, messages)
+    content = items[0]["content"]
+    assert content[1] == {
+        "type": "input_file",
+        "filename": "report.pdf",
+        "file_data": "data:application/pdf;base64,JVBERi0xLjQK",
+    }
+
+
+@pytest.mark.parametrize("mime", ["text/plain", "text/markdown", "text/csv", "text/html"])
+def test_file_data_text_format_degrades_to_input_text(mime):
+    """Verified on Vertex `inlineData` but not on this wire form: the document
+    degrades to the canonical text placeholder instead of an unverified
+    `input_file` payload (#2259)."""
+    provider = OpenAIResponsesProvider()
+    messages = [
+        {
+            "role": "user",
+            "content": [
+                {"type": "text", "text": "read this"},
+                {
+                    "type": "file_data",
+                    "file_data": {
+                        "mime_type": mime,
+                        "data": f"data:{mime};base64,aGVsbG8=",
+                        "filename": "notes.txt",
+                    },
+                },
+            ],
+        }
+    ]
+    items = provider._input(MODEL, messages)
+    content = items[0]["content"]
+    assert content[1] == {"type": "input_text", "text": f"[file: notes.txt ({mime})]"}
+    assert not any(part["type"] == "input_file" for part in content)
+
+
 async def test_replay_provenance_edits_and_switching_back():
     provider = OpenAIResponsesProvider(name="primary")
     client = mock_http(response([REASONING, MESSAGE]))

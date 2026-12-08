@@ -7,12 +7,13 @@ that implements the OpenAI chat completions API.
 import asyncio
 import json
 import logging
-from typing import Any
+from typing import Any, ClassVar
 
 import httpx
 
 from ..embed import post_embedding
 from ..history import without_provider_data
+from ..inline_documents import degrade_file_data_messages
 from ..retry import MAX_RETRIES, RetryableError, cancellable_sleep, run_with_retries
 from ..stream_state import StreamState
 from ..types import (
@@ -219,6 +220,12 @@ def _resolve_listed_model(models: list[DiscoveredModel], model: str) -> Discover
 class OpenAICompatProvider:
     """Provider for OpenAI-compatible endpoints (LiteLLM, Ollama, vLLM, etc.)."""
 
+    # Chat-completions-compatible endpoints have no representation for the
+    # internal `file_data` part, and passing it through verbatim risks an HTTP
+    # 400 (#2259). Declare no inline document support: every inline document
+    # degrades to a text placeholder at request-translation time.
+    inline_document_mime_types: ClassVar[frozenset[str]] = frozenset()
+
     def __init__(self, url: str, api_key: str = ""):
         self.url = url
         self.api_key = api_key
@@ -345,7 +352,10 @@ class OpenAICompatProvider:
         sampler: dict[str, Any] | None = None,
     ) -> dict:
         url = self._completions_url()
-        body: dict = {"model": model, "messages": _clean_messages(messages)}
+        body: dict = {
+            "model": model,
+            "messages": degrade_file_data_messages(_clean_messages(messages), self.inline_document_mime_types),
+        }
         if sampler:
             body.update(sampler)
         if tools:
@@ -417,7 +427,7 @@ class OpenAICompatProvider:
         url = self._completions_url()
         body: dict = {
             "model": model,
-            "messages": _clean_messages(messages),
+            "messages": degrade_file_data_messages(_clean_messages(messages), self.inline_document_mime_types),
             "stream": True,
             "stream_options": {"include_usage": True},
         }
