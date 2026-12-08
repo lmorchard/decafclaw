@@ -36,14 +36,23 @@ call or event subscriber.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
+import threading
 from pathlib import Path
 from typing import Awaitable, Callable, Iterable
 
 from decafclaw.skills.vault._events import KIND_DELETE, KIND_RENAME
 
 log = logging.getLogger(__name__)
+
+# Serializes index rewrites across the worker threads the subscriber's
+# asyncio.to_thread offload (#2325) can run on: `rebuild_index` and
+# `update_for_page` are read-modify-save cycles over backlinks.json, and two
+# concurrent `vault_changed` events must not interleave them (last write wins
+# and silently loses the other event's edges).
+_index_lock = threading.Lock()
 
 
 def _index_path(config) -> Path:
@@ -380,6 +389,21 @@ def update_for_page(config, page: str) -> None:
         log.debug("backlinks: update_for_page failed for %r: %s", page, exc)
 
 
+def _apply_vault_changed(config, kind: str, path: str) -> None:
+    """Apply one `vault_changed` event under the index write lock.
+
+    Runs on a worker thread (`asyncio.to_thread`) so the vault walk and the
+    backlinks.json rewrite stay off the event loop (#2325). The lock holds
+    for the whole read-modify-save cycle: two concurrent events that both
+    loaded the index would otherwise lose each other's edges.
+    """
+    with _index_lock:
+        if kind in (KIND_DELETE, KIND_RENAME):
+            rebuild_index(config)
+        else:
+            update_for_page(config, path)
+
+
 def make_backlinks_subscriber(config) -> Callable[[dict], Awaitable[None]]:
     """EventBus subscriber: keeps the index current on `vault_changed`.
 
@@ -391,6 +415,11 @@ def make_backlinks_subscriber(config) -> Callable[[dict], Awaitable[None]]:
     those trigger a full `rebuild_index` instead. Rare enough in practice
     that the cost is a non-issue, and correctness beats speed here.
 
+    Both paths run on a worker thread with serialized writes: the vault
+    walk (`rglob` + per-page reads) and full rebuild can take seconds on a
+    large vault, and an inline subscriber froze the publishing turn and the
+    `/ping` canary for that whole time (#2325).
+
     Fail-open — never propagates into the publishing turn.
     """
 
@@ -399,13 +428,10 @@ def make_backlinks_subscriber(config) -> Callable[[dict], Awaitable[None]]:
             if event.get("type") != "vault_changed":
                 return
             kind = event.get("kind") or ""
-            if kind in (KIND_DELETE, KIND_RENAME):
-                rebuild_index(config)
-                return
             path = event.get("path") or ""
-            if not path:
+            if kind not in (KIND_DELETE, KIND_RENAME) and not path:
                 return
-            update_for_page(config, path)
+            await asyncio.to_thread(_apply_vault_changed, config, kind, path)
         except Exception as exc:  # fail-open
             log.debug("backlinks subscriber error: %s", exc)
 

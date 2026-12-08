@@ -1,7 +1,7 @@
-"""Loop-responsiveness tripwires for the three async handlers in #2251.
+"""Loop-responsiveness tripwires for the async handlers in #2251/#2325.
 
-Three handlers ran synchronous disk/JSON/SSL work directly on the event
-loop, which stalled the whole server — the ``/ping`` liveness canary went
+Handlers that ran synchronous disk/JSON/SSL/``rglob`` work directly on the
+event loop stalled the whole server — the ``/ping`` liveness canary went
 deaf while the blocking call ran:
 
 1. ``list_sessions`` / ``list_session_conversations`` walked the archive
@@ -11,7 +11,11 @@ deaf while the blocking call ran:
    invoking synchronous ``ssl.create_default_context()`` on the loop.
 3. The retrieval telemetry subscriber called ``append_record`` →
    ``rotate_if_needed``, which parsed the full JSONL file inline on the
-   turn path.
+   turn path (#2251).
+4. The tool telemetry and reflection metrics subscribers had the same
+   inline ``append_record`` → ``rotate_if_needed`` pattern (#2325).
+5. The backlinks subscriber walked the vault with ``rglob`` and rewrote
+   ``backlinks.json`` inline on every ``vault_changed`` event (#2325).
 
 The pattern follows ``contrib/skills/scavenger/test_env_exec_event_loop.py``
 (#2216): a ticker task counts event-loop iterations while a fake blocking
@@ -28,7 +32,7 @@ import time
 import pytest
 from httpx import ASGITransport, AsyncClient
 
-from decafclaw import retrieval_telemetry
+from decafclaw import backlinks, reflection_metrics, retrieval_telemetry, tool_telemetry
 from decafclaw.events import EventBus
 from decafclaw.http_server import create_app
 from decafclaw.notification_channels import ntfy as ntfy_mod
@@ -206,3 +210,106 @@ async def test_retrieval_telemetry_does_not_parse_jsonl_on_loop(config, monkeypa
     # The offload must not drop the write itself.
     lines = _retrieval_path(config).read_text().strip().splitlines()
     assert len(lines) == 1
+
+
+# -- 4. Tool telemetry: the JSONL parse must be off the tool path ------------
+
+
+@pytest.mark.asyncio
+async def test_tool_telemetry_does_not_parse_jsonl_on_loop(config, monkeypatch):
+    """The tool telemetry subscriber must offload ``append_record`` (#2325).
+
+    Inline, every ``tool_end`` on the tool execution path froze the loop
+    for a full-file JSONL scan once ``tool_usage.jsonl`` grew (17 MB in
+    production). The record must still be written after the offload.
+    """
+    ticks: list = []
+    done = asyncio.Event()
+    sample: dict = {}
+    monkeypatch.setattr(tool_telemetry, "rotate_if_needed", _loop_probe(sample, ticks))
+
+    handler = tool_telemetry.make_tool_telemetry_subscriber(config)
+    ticker_task = asyncio.create_task(_ticker(ticks, done))
+    try:
+        await handler({"type": "tool_end", "tool": "notes_search", "result_text": "found"})
+    finally:
+        done.set()
+        await ticker_task
+
+    assert sample.get("advanced", 0) >= NEEDED_TICKS, (
+        f"event loop was starved: only {sample.get('advanced', 0)} tick(s) advanced during "
+        "tool telemetry rotation — append_record is back inline on the tool path (#2325)"
+    )
+    lines = tool_telemetry._usage_path(config).read_text().strip().splitlines()
+    assert len(lines) == 1
+
+
+# -- 5. Reflection metrics: the JSONL parse must be off the turn path -------
+
+
+@pytest.mark.asyncio
+async def test_reflection_metrics_does_not_parse_jsonl_on_loop(config, monkeypatch):
+    """The reflection metrics subscriber must offload ``append_record`` (#2325)."""
+    ticks: list = []
+    done = asyncio.Event()
+    sample: dict = {}
+    monkeypatch.setattr(reflection_metrics, "rotate_if_needed", _loop_probe(sample, ticks))
+
+    handler = reflection_metrics.make_reflection_metrics_subscriber(config)
+    ticker_task = asyncio.create_task(_ticker(ticks, done))
+    try:
+        await handler({"type": "reflection_turn", "conv_id": "c1", "outcome": "passed_first"})
+    finally:
+        done.set()
+        await ticker_task
+
+    assert sample.get("advanced", 0) >= NEEDED_TICKS, (
+        f"event loop was starved: only {sample.get('advanced', 0)} tick(s) advanced during "
+        "reflection metrics rotation — append_record is back inline on the turn path (#2325)"
+    )
+    lines = reflection_metrics._metrics_path(config).read_text().strip().splitlines()
+    assert len(lines) == 1
+
+
+# -- 6. Backlinks: the vault walk / index rewrite must be off the loop ------
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("kind", "offloaded_function"),
+    [
+        ("update", "update_for_page"),
+        ("delete", "rebuild_index"),
+    ],
+)
+async def test_backlinks_subscriber_does_not_walk_vault_on_loop(config, monkeypatch, kind, offloaded_function):
+    """Both backlink paths must run on a worker thread (#2325).
+
+    UPDATE rescans the changed page and rewrites the index; DELETE/RENAME
+    take the full ``rglob`` rebuild. Either inline froze the publishing
+    turn for the duration of the vault walk.
+    """
+    ticks: list = []
+    done = asyncio.Event()
+    sample: dict = {}
+    calls: list = []
+
+    def probe(*args, **kwargs):
+        calls.append(args)
+        return _loop_probe(sample, ticks)()
+
+    monkeypatch.setattr(backlinks, offloaded_function, probe)
+
+    handler = backlinks.make_backlinks_subscriber(config)
+    ticker_task = asyncio.create_task(_ticker(ticks, done))
+    try:
+        await handler({"type": "vault_changed", "kind": kind, "path": "PageA.md"})
+    finally:
+        done.set()
+        await ticker_task
+
+    assert calls, f"the subscriber never called {offloaded_function}"
+    assert sample.get("advanced", 0) >= NEEDED_TICKS, (
+        f"event loop was starved: only {sample.get('advanced', 0)} tick(s) advanced during "
+        f"{offloaded_function} — the vault walk is back inline on the loop (#2325)"
+    )
