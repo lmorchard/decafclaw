@@ -124,6 +124,17 @@ export class ChatControls extends LitElement {
     }));
   }
 
+  // The plug button summons the MCP server panel (#2263). The panel is owned
+  // by conversation-controls, which listens on document — same pattern as the
+  // files panel and context inspector.
+  #handleMcpClick() {
+    this.dispatchEvent(new CustomEvent('toggle-mcp-panel', {
+      detail: { convId: this.store?.currentConvId || '' },
+      bubbles: true,
+      composed: true,
+    }));
+  }
+
   // The context meter summons the context inspector. The inspector is owned
   // by conversation-controls, which listens for this event on document.
   #handleContextClick() {
@@ -233,6 +244,13 @@ export class ChatControls extends LitElement {
             aria-label="Files modified in this session"
             @click=${this.#handleModifiedFilesClick}
           >&#x1F4DD;</button>
+          <button
+            type="button"
+            class="mcp-open-btn dc-floating-btn"
+            title="MCP servers"
+            aria-label="MCP servers"
+            @click=${this.#handleMcpClick}
+          >&#x1F50C;</button>
           <button
             type="button"
             class="terminal-open-btn dc-floating-btn"
