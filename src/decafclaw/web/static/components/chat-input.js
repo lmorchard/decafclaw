@@ -113,12 +113,22 @@ export class ChatInput extends LitElement {
         this.#syncFromStore();
       }
     }
-    if (changedProperties.has('convId') && this.store) {
-      // `app.js` sets `convId` inside its own store-change listener, whose
-      // order relative to ours is not guaranteed; recompute here so the menu's
-      // "Subagents (n)" label never describes the previous conversation.
-      this._subagentCount = (this.store.getSubagents?.(this.convId) || []).length;
-      this._modifiedFileCount = this.#modifiedFileCount();
+    if (changedProperties.has('convId')) {
+      const prev = changedProperties.get('convId');
+      // `undefined` is the initial mount — there is no previous session to
+      // save. Any real change swaps the composer's per-session state (#2282):
+      // sent history, navigation cursor, draft, and textarea value follow the
+      // conversation they belong to.
+      if (prev !== undefined && prev !== this.convId) {
+        this.#switchComposer(prev);
+      }
+      if (this.store) {
+        // `app.js` sets `convId` inside its own store-change listener, whose
+        // order relative to ours is not guaranteed; recompute here so the menu's
+        // "Subagents (n)" label never describes the previous conversation.
+        this._subagentCount = (this.store.getSubagents?.(this.convId) || []).length;
+        this._modifiedFileCount = this.#modifiedFileCount();
+      }
     }
   }
 
@@ -171,6 +181,16 @@ export class ChatInput extends LitElement {
   /** Escape keeps the menu shut for the token it dismissed. */
   #dismissed = false;
 
+  /**
+   * Set when a send happened while no conversation was selected
+   * (`convId === ''`): `ConversationStore.sendMessage()` creates the
+   * conversation and switches `convId` asynchronously *after* `#handleSend()`,
+   * so the text recorded under `''` belongs to the conversation the send just
+   * created. The next transition out of `''` moves that history there instead
+   * of stranding it (#2282).
+   */
+  #pendingFirstSend = false;
+
   constructor() {
     super();
     this.disabled = false;
@@ -199,6 +219,16 @@ export class ChatInput extends LitElement {
     this._history = [];
     this._historyIndex = -1;
     this._draft = '';
+    /**
+     * Composer state per session, keyed by `convId` (#2282), mirroring
+     * `SideQuestionDrawer._threadsByConv`: sent history, the ArrowUp/ArrowDown
+     * cursor, the unsubmitted draft, and the textarea's contents all stay with
+     * the session they belong to. In-memory only — a page reload starts clean.
+     * The live `_history`/`_historyIndex`/`_draft` fields above are the ACTIVE
+     * session's state; this Map is consulted on every `convId` switch.
+     * @type {Map<string, {history: string[], historyIndex: number, draft: string, value: string}>}
+     */
+    this._composerByConv = new Map();
     this._lastFetchedQuery = '';
     this._fetchTimeout = null;
     this._conversationMenuOpen = false;
@@ -377,6 +407,83 @@ export class ChatInput extends LitElement {
       clearTimeout(this._fetchTimeout);
       this._fetchTimeout = null;
     }
+  }
+
+  // -- Per-session composer state (issue #2282) --------------------------------
+
+  /**
+   * Swap the composer's active state when `convId` changes: save the session
+   * being left (history, navigation cursor, draft, textarea value) under its
+   * key, then restore the session being entered — or empty defaults on a
+   * first visit. The initial mount never reaches here (the caller filters it).
+   * @param {string} prevId convId the composer is leaving
+   */
+  #switchComposer(prevId) {
+    const textarea = /** @type {HTMLTextAreaElement|null} */ (this.querySelector('textarea'));
+    if (this.#pendingFirstSend && prevId === '') {
+      this.#pendingFirstSend = false;
+      // The send that triggered this transition happened while no conversation
+      // was selected; its text belongs to the conversation the store just
+      // created. Move the '' session's history into the new session's entry
+      // and leave '' clean for the next blank-chat send.
+      const entry = this._composerByConv.get(this.convId)
+        || { history: [], historyIndex: -1, draft: '', value: '' };
+      const history = [...entry.history, ...this._history];
+      this._history = history;
+      this._historyIndex = -1;
+      this._draft = '';
+      this._composerByConv.set(this.convId, { history, historyIndex: -1, draft: '', value: '' });
+      this._composerByConv.set('', { history: [], historyIndex: -1, draft: '', value: '' });
+      if (textarea) {
+        textarea.value = '';
+        this.#autosizeTextarea(textarea);
+      }
+      this._hasText = false;
+      this.#closeMenu();
+      return;
+    }
+    this.#saveComposerState(prevId, textarea);
+    this.#restoreComposerState(textarea);
+  }
+
+  /** @param {string} convId @param {HTMLTextAreaElement|null} textarea */
+  #saveComposerState(convId, textarea) {
+    this._composerByConv.set(convId, {
+      history: this._history,
+      historyIndex: this._historyIndex,
+      draft: this._draft,
+      value: textarea ? textarea.value : '',
+    });
+  }
+
+  /** @param {HTMLTextAreaElement|null} textarea */
+  #restoreComposerState(textarea) {
+    const entry = this._composerByConv.get(this.convId)
+      || { history: [], historyIndex: -1, draft: '', value: '' };
+    this._history = entry.history;
+    this._historyIndex = entry.historyIndex;
+    this._draft = entry.draft;
+    if (textarea) {
+      textarea.value = entry.value;
+      this.#autosizeTextarea(textarea);
+    }
+    this._hasText = Boolean(entry.value.trim());
+    // A session switch must not leave the previous session's autocomplete
+    // menu (or its pending mention fetch) hanging over the new composer.
+    this.#closeMenu();
+  }
+
+  /**
+   * Resize `textarea` to its content height, never shorter than the input
+   * row. Extracted from `#handleInput` so a restored session gets the same
+   * treatment as freshly typed text (#2282).
+   * @param {HTMLTextAreaElement} textarea
+   */
+  #autosizeTextarea(textarea) {
+    textarea.style.height = 'auto';
+    const row = this.querySelector('.input-row');
+    const floor = row ? row.getBoundingClientRect().height : 0;
+    textarea.style.height = Math.max(Math.min(textarea.scrollHeight, 128), floor) + 'px';
   }
 
   // -- Conversation actions menu (issue #1192) ---------------------------------
@@ -595,6 +702,12 @@ export class ChatInput extends LitElement {
       if (this._history[this._history.length - 1] !== text) {
         this._history = [...this._history, text];
       }
+      if (this.convId === '') {
+        // The store creates a conversation on the first send and switches
+        // `convId` asynchronously; remember that this send's history belongs
+        // to the conversation that is about to appear (#2282).
+        this.#pendingFirstSend = true;
+      }
     }
     this._historyIndex = -1;
     this._draft = '';
@@ -629,10 +742,7 @@ export class ChatInput extends LitElement {
    */
   #handleInput(e) {
     const textarea = e.target;
-    textarea.style.height = 'auto';
-    const row = this.querySelector('.input-row');
-    const floor = row ? row.getBoundingClientRect().height : 0;
-    textarea.style.height = Math.max(Math.min(textarea.scrollHeight, 128), floor) + 'px';
+    this.#autosizeTextarea(textarea);
     this._hasText = Boolean(textarea.value.trim());
     this.#syncMenu();
   }
