@@ -22,6 +22,7 @@
 @import './styles/context-inspector.css';
 @import './styles/subagent-panel.css';
 @import './styles/modified-files-panel.css';
+@import './styles/mcp-panel.css';
 @import './styles/notification-inbox.css';
 @import './styles/aside-tray.css';
 @import './styles/chat.css';

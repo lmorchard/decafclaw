@@ -88,6 +88,11 @@ log = logging.getLogger(__name__)
 # oversized blob.
 MAX_VAULT_WRITE_CHARS = 60_000
 
+# Upper bound for `vault_list`'s per-call page count. Listing an entire large
+# vault in one response burns conversation context and risks truncation, so
+# `limit` is clamped to this ceiling (#2288).
+MAX_VAULT_LIST_LIMIT = 200
+
 
 def _format_vault_write_preview(config, path: Path, content: str, exists: bool) -> str:
     """Confirmation preview for vault_write. Mirrors email's preview helper."""
@@ -1511,9 +1516,28 @@ async def tool_vault_search(
     )
 
 
-async def tool_vault_list(ctx: "Context", folder: str = "", pattern: str = "") -> str | ToolResult:
-    """List vault pages, optionally filtered by folder and pattern."""
-    log.info(f"[tool:vault_list] folder={folder} pattern={pattern}")
+async def tool_vault_list(
+    ctx: "Context",
+    folder: str = "",
+    pattern: str = "",
+    limit: int = 50,
+    offset: int = 0,
+    summary_only: bool = False,
+) -> str | ToolResult:
+    """List vault pages, optionally filtered by folder and pattern.
+
+    Results are paginated: at most ``limit`` pages per call (clamped to
+    ``[1, MAX_VAULT_LIST_LIMIT]``), starting at ``offset``. ``summary_only``
+    returns folder-grouped counts instead of page lines (#2288).
+    """
+    log.info(
+        f"[tool:vault_list] folder={folder} pattern={pattern} limit={limit} offset={offset} summary_only={summary_only}"
+    )
+    if limit <= 0:
+        return ToolResult(text="[error: limit must be a positive integer]")
+    if offset < 0:
+        return ToolResult(text="[error: offset must be non-negative]")
+    limit = min(limit, MAX_VAULT_LIST_LIMIT)
     if folder:
         safe = _safe_folder(ctx.config, folder)
         if safe is None:
@@ -1525,15 +1549,13 @@ async def tool_vault_list(ctx: "Context", folder: str = "", pattern: str = "") -
         return "Vault directory does not exist."
 
     glob_pattern = f"*{pattern}*.md" if pattern else "*.md"
-    pages = []
+    matched: list[Path] = []
 
     for path in sorted(search_root.rglob(glob_pattern)):
-        rel = path.relative_to(vault)
-        mtime = datetime.fromtimestamp(path.stat().st_mtime, tz=timezone.utc).strftime("%Y-%m-%d %H:%M")
-        display = str(rel.with_suffix(""))
-        pages.append(f"- {display} (modified: {mtime})")
+        matched.append(path)
 
-    if not pages:
+    total = len(matched)
+    if total == 0:
         msg = "No pages found."
         if folder:
             msg += f" (folder: {folder})"
@@ -1541,7 +1563,42 @@ async def tool_vault_list(ctx: "Context", folder: str = "", pattern: str = "") -
             msg += f" (pattern: {pattern})"
         return msg
 
-    return f"{len(pages)} page(s):\n\n" + "\n".join(pages)
+    if summary_only:
+        counts: dict[str, int] = {}
+        for path in matched:
+            group = path.relative_to(vault).parent.as_posix()
+            if group == ".":
+                group = "(top level)"
+            counts[group] = counts.get(group, 0) + 1
+        lines = [f"- {name}: {count} page(s)" for name, count in sorted(counts.items())]
+        return f"{total} page(s) matching:\n\n" + "\n".join(lines)
+
+    pages = []
+    for path in matched:
+        rel = path.relative_to(vault)
+        mtime = datetime.fromtimestamp(path.stat().st_mtime, tz=timezone.utc).strftime("%Y-%m-%d %H:%M")
+        display = str(rel.with_suffix(""))
+        pages.append(f"- {display} (modified: {mtime})")
+
+    if offset >= total:
+        return (
+            f"Offset {offset} is past the end of the {total} matching page(s); "
+            "nothing to show. Retry with a smaller offset (e.g. offset=0)."
+        )
+
+    # Small / unpaginated results keep the original plain format.
+    if offset == 0 and total <= limit:
+        return f"{total} page(s):\n\n" + "\n".join(pages)
+
+    end = min(offset + limit, total)
+    shown = pages[offset:end]
+    header = f"{total} page(s): showing {offset + 1}-{end} (offset={offset}, limit={limit}):\n\n"
+    if end < total:
+        hint = f"{total - end} more page(s) remain — next page: call again with offset={end}"
+        if total > limit:
+            hint += " (or use summary_only=true for a folder-grouped overview)"
+        shown = [*shown, hint]
+    return header + "\n".join(shown)
 
 
 def collect_recent_pages(config, cutoff_ts: float, folder: str = "", source_type: str = "") -> list[dict]:
@@ -2066,6 +2123,19 @@ TOOL_DEFINITIONS = [
         param_descriptions={
             "folder": ("Subfolder to list (e.g. 'agent/pages', 'agent/journal/2026'). Empty = entire vault."),
             "pattern": ("Optional filter pattern (e.g. 'project' to match pages with 'project' in the name)"),
+            "limit": (
+                "Maximum pages to return in one call (default 50, clamped to 1-200). "
+                "Large vaults are paginated instead of dumped in full."
+            ),
+            "offset": (
+                "Zero-based offset into the sorted match list, for paging through "
+                "larger results (e.g. offset=50 for the second page of 50)."
+            ),
+            "summary_only": (
+                "Return a folder-grouped summary (total matching pages plus "
+                "per-subfolder counts) instead of page lines. Cheapest way to "
+                "survey a large vault before paging or reading."
+            ),
         },
     ),
     build_tool_definition(

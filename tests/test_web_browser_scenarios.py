@@ -1374,14 +1374,16 @@ def test_browser_vault_standalone_page(built_static, chromium, config):
         open_vault_page(scenario)
         assert page.locator("wiki-page").evaluate("node => node._body") == "# Browser vault body\n"
         assert page.locator("wiki-page").evaluate("node => node._frontmatter.nested.rows") == [1, True, None]
-        assert page.title() == "Vault — DecafClaw"
+        # #2264: the tab title names the loaded page from the URL path on
+        # load, not the static shell title.
+        assert page.title() == "Browser & 日本語 — DecafClaw Vault"
+        # The title follows the rendered breadcrumb (.wiki-bc-page). The old
+        # observer queried .wiki-page-title, which the breadcrumb rewrite
+        # removed, so the tab title never updated in real use.
         page.locator("wiki-page").evaluate("""node => {
-            const title = document.createElement('span');
-            title.className = 'wiki-page-title';
-            title.textContent = 'Browser & 日本語';
-            node.append(title);
+            node.querySelector('.wiki-bc-page').textContent = 'Breadcrumb Renamed';
         }""")
-        page.wait_for_function("document.title === 'Browser & 日本語 — DecafClaw Vault'")
+        page.wait_for_function("document.title === 'Breadcrumb Renamed — DecafClaw Vault'")
         assert page.locator("wiki-page").evaluate("node => node.page") == VAULT_PAGE_NAME
         assert page.url == scenario.base + VAULT_PAGE_URL_PATH
         assert [
@@ -1464,6 +1466,8 @@ def test_browser_vault_standalone_editor_navigation(built_static, chromium, conf
             page.goto(url_a)
         page.wait_for_function("document.querySelector('wiki-page')._loaded")
         page.wait_for_selector("wiki-page wiki-editor .milkdown .ProseMirror")
+        # #2264: the tab title names the loaded page.
+        page.wait_for_function("document.title === 'Standalone-Nav-A — DecafClaw Vault'")
 
         # Edit heading in Page A so there is a pending save
         page.locator("wiki-page wiki-editor .milkdown .ProseMirror h1").click()
@@ -1479,6 +1483,8 @@ def test_browser_vault_standalone_editor_navigation(built_static, chromium, conf
             f"document.querySelector('wiki-page').page === '{page_b_name}' && document.querySelector('wiki-page')._loaded"
         )
         assert page.url == url_b
+        # #2264: navigating updates the tab title to the active page.
+        page.wait_for_function("document.title === 'Standalone-Nav-B — DecafClaw Vault'")
         assert page_a_path.read_text().startswith("# Page A Body Edited\n")
 
         # 2. On Page B, Alt+click opens the popover, then the Open button navigates back to Page A
@@ -1493,6 +1499,7 @@ def test_browser_vault_standalone_editor_navigation(built_static, chromium, conf
             f"document.querySelector('wiki-page').page === '{page_a_name}' && document.querySelector('wiki-page')._loaded"
         )
         assert page.url == url_a
+        page.wait_for_function("document.title === 'Standalone-Nav-A — DecafClaw Vault'")
 
         # 3. Browser back button navigates back to Page B via popstate
         page.go_back()
@@ -1501,6 +1508,7 @@ def test_browser_vault_standalone_editor_navigation(built_static, chromium, conf
             f"document.querySelector('wiki-page').page === '{page_b_name}' && document.querySelector('wiki-page')._loaded"
         )
         assert page.url == url_b
+        page.wait_for_function("document.title === 'Standalone-Nav-B — DecafClaw Vault'")
 
 
 def test_browser_vault_sidebars(built_static, chromium, config):

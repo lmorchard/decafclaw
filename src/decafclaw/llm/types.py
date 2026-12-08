@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from dataclasses import dataclass
-from typing import Any, Callable, Protocol
+from typing import Any, Callable, ClassVar, Protocol
 
 # Provider type constants — used in config.json "providers" section.
 # Defined in the shared leaf (decafclaw.model_resolution) so importing them
@@ -81,6 +81,14 @@ class Provider(Protocol):
     - optional provider_data carries private replay state into assistant history
     - embed() returns a list of floats or None
     """
+
+    # MIME types this provider can represent as an inline document part
+    # (`file_data`, produced by decafclaw.attachments.resolve_attachments).
+    # Providers declare the verified subset they can represent; request
+    # translation degrades `file_data` parts outside the subset to text
+    # placeholders rather than sending a payload type the endpoint may reject
+    # with HTTP 400 (#2259). An empty set means every inline document degrades.
+    inline_document_mime_types: ClassVar[frozenset[str]]
 
     async def complete(
         self,

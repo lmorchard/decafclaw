@@ -4564,6 +4564,168 @@
         }
       }
     },
+    "/api/mcp/servers": {
+      "get": {
+        "summary": "Mcp List Servers",
+        "description": "List globally configured MCP servers with status, tools, and payload size.",
+        "operationId": "mcp_list_servers",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/McpServerInfo"
+                  },
+                  "type": "array",
+                  "title": "Response Mcp List Servers"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/mcp/servers/{server}": {
+      "patch": {
+        "summary": "Mcp Set Server Enabled",
+        "description": "Enable or disable one MCP server globally, persisted and applied live.",
+        "operationId": "mcp_set_server_enabled",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/McpServerInfo"
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "server",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "properties": {
+                  "enabled": {
+                    "title": "Enabled",
+                    "type": "boolean"
+                  }
+                },
+                "required": [
+                  "enabled"
+                ],
+                "title": "McpEnabledRequest",
+                "type": "object"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/conversations/{conv_id}/mcp/servers": {
+      "get": {
+        "summary": "Mcp Conversation List Servers",
+        "description": "List MCP servers with this conversation's suppression state.",
+        "operationId": "mcp_conversation_list_servers",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/McpServerInfo"
+                  },
+                  "title": "Response Mcp Conversation List Servers"
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "conv_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      }
+    },
+    "/api/conversations/{conv_id}/mcp/servers/{server}": {
+      "patch": {
+        "summary": "Mcp Set Conversation Suppression",
+        "description": "Suppress or restore one server's tools for a single conversation.",
+        "operationId": "mcp_set_conversation_suppression",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/McpServerInfo"
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "conv_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "server",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "properties": {
+                  "suppressed": {
+                    "title": "Suppressed",
+                    "type": "boolean"
+                  }
+                },
+                "required": [
+                  "suppressed"
+                ],
+                "title": "McpSuppressionRequest",
+                "type": "object"
+              }
+            }
+          }
+        }
+      }
+    },
     "/": {
       "get": {
         "summary": "Serve Index",
@@ -6602,6 +6764,49 @@
           "description"
         ],
         "title": "McpCompletion"
+      },
+      "McpServerInfo": {
+        "properties": {
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "type": {
+            "type": "string",
+            "title": "Type"
+          },
+          "enabled": {
+            "type": "boolean",
+            "title": "Enabled"
+          },
+          "status": {
+            "type": "string",
+            "title": "Status"
+          },
+          "suppressed": {
+            "type": "boolean",
+            "title": "Suppressed"
+          },
+          "tool_count": {
+            "type": "integer",
+            "title": "Tool Count"
+          },
+          "schema_bytes": {
+            "type": "integer",
+            "title": "Schema Bytes"
+          }
+        },
+        "type": "object",
+        "required": [
+          "name",
+          "type",
+          "enabled",
+          "status",
+          "suppressed",
+          "tool_count",
+          "schema_bytes"
+        ],
+        "title": "McpServerInfo"
       },
       "ModelCatalogResponse": {
         "properties": {

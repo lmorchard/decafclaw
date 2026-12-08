@@ -48,6 +48,8 @@ describe('subagent-panel (#2033)', () => {
   afterEach(() => {
     el?.remove();
     el = null;
+    // Drop any trigger stubs the anchoring tests appended to the body.
+    document.body.replaceChildren();
     vi.useRealTimers();
   });
 
@@ -68,6 +70,30 @@ describe('subagent-panel (#2033)', () => {
   /** @param {string} selector */
   function panel(selector = '.subagent-panel') {
     return document.querySelector(`.subagent-panel-mount ${selector}`);
+  }
+
+  /**
+   * Places a control-strip-style subagent indicator inside a `chat-controls`
+   * host with a fixed viewport rect, so anchoring tests can control what the
+   * panel measures. Omitting `rect` leaves jsdom's default empty rect, which
+   * mirrors a hidden trigger (`display: none` reports width/height 0).
+   * @param {Partial<DOMRect>} [rect]
+   * @returns {HTMLElement}
+   */
+  function stubTriggerRect(rect) {
+    const controls = document.createElement('chat-controls');
+    const trigger = document.createElement('div');
+    trigger.className = 'subagent-indicator';
+    if (rect) {
+      vi.spyOn(trigger, 'getBoundingClientRect').mockReturnValue(/** @type {DOMRect} */ ({
+        left: 0, top: 0, right: 0, bottom: 0, width: 0, height: 0, x: 0, y: 0,
+        toJSON: () => ({}),
+        ...rect,
+      }));
+    }
+    controls.append(trigger);
+    document.body.append(controls);
+    return trigger;
   }
 
   it('renders the panel into a body-level mount beside the sidebar', async () => {
@@ -162,6 +188,84 @@ describe('subagent-panel (#2033)', () => {
     await new Promise((resolve) => requestAnimationFrame(resolve));
     panel().click();
     expect(handler).not.toHaveBeenCalled();
+  });
+
+  it('anchors the panel above a trigger near the viewport bottom', async () => {
+    // The control strip hugs the viewport bottom: a 44px indicator at
+    // (700, 620) in jsdom's 1024x768 viewport leaves ~96px below, too
+    // little for the table, so the panel flips above the trigger the way
+    // <picker-popup> and the files-modified panel anchor theirs (#2281).
+    stubTriggerRect({ left: 700, top: 620, right: 744, bottom: 664, width: 44, height: 44 });
+    await mount();
+    const style = /** @type {HTMLElement} */ (panel())?.style;
+    // Horizontally clamped: the 520px panel cannot extend past the
+    // viewport's right edge minus its 8px margin (1024 - 520 - 8).
+    expect(style?.getPropertyValue('--sp-left')).toBe('496px');
+    expect(style?.getPropertyValue('--sp-right')).toBe('auto');
+    expect(style?.getPropertyValue('--sp-top')).toBe('auto');
+    expect(style?.getPropertyValue('--sp-bottom')).toBe('152px');
+    expect(style?.getPropertyValue('--sp-width')).toBe('520px');
+    expect(style?.getPropertyValue('--sp-max')).toBe('460px');
+  });
+
+  it('anchors the panel below a trigger with room underneath', async () => {
+    stubTriggerRect({ left: 100, top: 100, right: 144, bottom: 144, width: 44, height: 44 });
+    await mount();
+    const style = /** @type {HTMLElement} */ (panel())?.style;
+    expect(style?.getPropertyValue('--sp-left')).toBe('100px');
+    expect(style?.getPropertyValue('--sp-top')).toBe('148px');
+    expect(style?.getPropertyValue('--sp-bottom')).toBe('auto');
+  });
+
+  it('keeps the default placement when no trigger is in view', async () => {
+    await mount();
+    const style = /** @type {HTMLElement} */ (panel())?.style;
+    expect(style?.getPropertyValue('--sp-left')).toBe('');
+  });
+
+  it('keeps the default placement when the trigger is hidden', async () => {
+    // Mobile hides `chat-controls` (display: none), whose trigger then
+    // reports an empty rect; anchoring to (0, 0) would strand the panel in
+    // the top-left corner instead of its bottom-sheet placement.
+    stubTriggerRect();
+    await mount();
+    const style = /** @type {HTMLElement} */ (panel())?.style;
+    expect(style?.getPropertyValue('--sp-left')).toBe('');
+  });
+
+  it('re-anchors when the viewport changes while open', async () => {
+    const trigger = stubTriggerRect({ left: 100, top: 100, right: 144, bottom: 144, width: 44, height: 44 });
+    await mount();
+    expect(panel()?.style?.getPropertyValue('--sp-top')).toBe('148px');
+    vi.spyOn(trigger, 'getBoundingClientRect').mockReturnValue(
+      /** @type {DOMRect} */ ({ left: 700, top: 620, right: 744, bottom: 664, width: 44, height: 44, x: 700, y: 620, toJSON: () => ({}) }),
+    );
+    window.dispatchEvent(new Event('resize'));
+    await el.updateComplete;
+    expect(panel()?.style?.getPropertyValue('--sp-bottom')).toBe('152px');
+  });
+
+  it('re-anchors on scroll while open', async () => {
+    const trigger = stubTriggerRect({ left: 100, top: 100, right: 144, bottom: 144, width: 44, height: 44 });
+    await mount();
+    expect(panel()?.style?.getPropertyValue('--sp-top')).toBe('148px');
+    vi.spyOn(trigger, 'getBoundingClientRect').mockReturnValue(
+      /** @type {DOMRect} */ ({ left: 700, top: 620, right: 744, bottom: 664, width: 44, height: 44, x: 700, y: 620, toJSON: () => ({}) }),
+    );
+    window.dispatchEvent(new Event('scroll'));
+    await el.updateComplete;
+    expect(panel()?.style?.getPropertyValue('--sp-bottom')).toBe('152px');
+  });
+
+  it('removes the viewport listeners on close', async () => {
+    stubTriggerRect({ left: 100, top: 100, right: 144, bottom: 144, width: 44, height: 44 });
+    await mount();
+    const removeSpy = vi.spyOn(window, 'removeEventListener');
+    el.open = false;
+    await el.updateComplete;
+    expect(removeSpy).toHaveBeenCalledWith('resize', expect.any(Function));
+    expect(removeSpy).toHaveBeenCalledWith('scroll', expect.any(Function), true);
+    removeSpy.mockRestore();
   });
 
   it('removes the body-level mount on disconnect', async () => {

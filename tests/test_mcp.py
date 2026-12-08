@@ -1,5 +1,6 @@
 """Tests for MCP client — config parsing, namespacing, and tool conversion."""
 
+import asyncio
 import contextlib
 import json
 from unittest.mock import AsyncMock, MagicMock
@@ -779,6 +780,125 @@ async def test_mcp_status_shows_servers(ctx, monkeypatch):
     assert "test-server" in result
     assert "connected" in result
     assert "2 tool(s)" in result
+
+
+@pytest.mark.asyncio
+async def test_mcp_status_distinguishes_disabled(ctx, monkeypatch):
+    """A globally disabled server reports 'disabled', not disconnected/failed."""
+    from decafclaw import mcp_client
+    from decafclaw.skills.mcp.tools import tool_mcp_status
+
+    registry = MCPRegistry()
+    cfg = MCPServerConfig(name="off-srv", type="stdio", enabled=False)
+    registry.servers["off-srv"] = MCPServerState(config=cfg, status=ConnState.DISABLED)
+    monkeypatch.setattr(mcp_client, "_registry", registry)
+
+    result = await tool_mcp_status(ctx)
+    assert "off-srv" in result
+    assert "disabled" in result
+
+
+def _server_with_tool(name: str, tool_name: str):
+    cfg = MCPServerConfig(name=name, type="stdio")
+    tool = MagicMock()
+    tool.name = tool_name
+    tool.description = "A tool"
+    tool.inputSchema = {"type": "object", "properties": {}}
+    definition = _convert_tool_definition(name, tool)
+    namespaced = definition["function"]["name"]
+    state = MCPServerState(
+        config=cfg,
+        status=ConnState.CONNECTED,
+        tools={namespaced: AsyncMock()},
+        tool_definitions=[definition],
+    )
+    return state, namespaced
+
+
+@pytest.mark.asyncio
+async def test_mcp_status_disable_then_enable_persists_and_applies(ctx, monkeypatch):
+    """mcp_status toggles persist enabled in mcp_servers.json and apply live (#2263)."""
+    from decafclaw import mcp_client
+    from decafclaw.skills.mcp.tools import tool_mcp_status
+
+    ctx.config.agent_path.mkdir(parents=True, exist_ok=True)
+    (ctx.config.agent_path / "mcp_servers.json").write_text(
+        json.dumps(
+            {
+                "mcpServers": {
+                    "toggle-srv": {
+                        "type": "stdio",
+                        "command": "dummy",
+                        "env": {"TOKEN": "${TOGGLE_TOKEN}"},
+                    }
+                }
+            }
+        )
+    )
+    state, namespaced = _server_with_tool("toggle-srv", "ping")
+    registry = MCPRegistry()
+    registry.servers["toggle-srv"] = state
+    registry._connect_stdio = AsyncMock(return_value=AsyncMock())
+    monkeypatch.setattr(mcp_client, "_registry", registry)
+
+    result = await tool_mcp_status(ctx, action="disable", server="toggle-srv")
+    assert "disabled" in str(result)
+    raw = json.loads((ctx.config.agent_path / "mcp_servers.json").read_text())
+    assert raw["mcpServers"]["toggle-srv"]["enabled"] is False
+    assert raw["mcpServers"]["toggle-srv"]["env"] == {"TOKEN": "${TOGGLE_TOKEN}"}
+    assert state.status == ConnState.DISABLED
+    assert namespaced not in registry.get_tools()
+
+    result = await tool_mcp_status(ctx, action="enable", server="toggle-srv")
+    assert "enabled" in str(result)
+    raw = json.loads((ctx.config.agent_path / "mcp_servers.json").read_text())
+    assert raw["mcpServers"]["toggle-srv"]["enabled"] is True
+    await asyncio.wait_for(state.settled_event.wait(), timeout=1)
+    await registry.disconnect_server("toggle-srv")
+
+
+@pytest.mark.asyncio
+async def test_conversation_suppression_filters_tools_per_conversation(ctx, monkeypatch):
+    """suppress removes only this conversation's tools and persists in a sidecar."""
+    from decafclaw import mcp_client
+    from decafclaw.mcp_suppression import load_suppressed_servers, suppression_path
+    from decafclaw.skills.mcp.tools import tool_mcp_status
+    from decafclaw.tool_definitions import collect_all_tool_defs, reconcile_mcp_tools
+    from decafclaw.tools import execute_tool
+
+    state, namespaced = _server_with_tool("big-srv", "fat_tool")
+    registry = MCPRegistry()
+    registry.servers["big-srv"] = state
+    monkeypatch.setattr(mcp_client, "_registry", registry)
+
+    ctx.conv_id = "conv-a"
+    result = await tool_mcp_status(ctx, action="suppress", server="big-srv")
+    assert "suppressed" in str(result)
+    assert load_suppressed_servers(ctx.config, "conv-a") == {"big-srv"}
+    assert suppression_path(ctx.config, "conv-a").is_file()
+
+    reconcile_mcp_tools(ctx)
+    names = {td["function"]["name"] for td in collect_all_tool_defs(ctx)}
+    assert namespaced not in names
+    # The registry itself stays connected for other conversations.
+    assert namespaced in registry.get_tools()
+
+    blocked = await execute_tool(ctx, namespaced, {})
+    assert blocked.status == "error"
+    assert "suppressed" in blocked.text
+
+    # Another conversation is unaffected.
+    ctx.conv_id = "conv-b"
+    reconcile_mcp_tools(ctx)
+    names = {td["function"]["name"] for td in collect_all_tool_defs(ctx)}
+    assert namespaced in names
+
+    ctx.conv_id = "conv-a"
+    await tool_mcp_status(ctx, action="unsuppress", server="big-srv")
+    assert load_suppressed_servers(ctx.config, "conv-a") == set()
+    reconcile_mcp_tools(ctx)
+    names = {td["function"]["name"] for td in collect_all_tool_defs(ctx)}
+    assert namespaced in names
 
 
 # -- capability-aware discovery tests --

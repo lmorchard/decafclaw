@@ -3,11 +3,13 @@
 import asyncio
 import base64
 import contextlib
+import dataclasses
 import json
 import logging
 import mimetypes
 import os
 import re
+import tempfile
 import time
 from dataclasses import dataclass, field
 from enum import Enum
@@ -96,6 +98,9 @@ class MCPServerConfig:
     headers: dict[str, str] = field(default_factory=dict)
     timeout: int = 30000  # ms
     protocol: str = PROTOCOL_AUTO
+    # Runtime/global enablement (#2263). Omitted in mcp_servers.json means
+    # enabled; disabled servers keep their config but are never connected.
+    enabled: bool = True
 
 
 def _expand_env(value: str) -> str:
@@ -200,6 +205,11 @@ def load_mcp_config(config) -> list[MCPServerConfig]:
         else:
             cwd = ""
 
+        enabled = server_data.get("enabled", True)
+        if not isinstance(enabled, bool):
+            log.warning(f"MCP server {name!r}: enabled must be a boolean; treating as enabled")
+            enabled = True
+
         configs.append(
             MCPServerConfig(
                 name=name,
@@ -212,11 +222,89 @@ def load_mcp_config(config) -> list[MCPServerConfig]:
                 headers=server_data.get("headers", {}),
                 timeout=server_data.get("timeout", 30000),
                 protocol=protocol,
+                enabled=enabled,
             )
         )
 
     log.info(f"Loaded {len(configs)} MCP server config(s): {[c.name for c in configs]}")
     return configs
+
+
+def mcp_config_path(config) -> Path:
+    """Path to the agent's mcp_servers.json."""
+    return config.agent_path / "mcp_servers.json"
+
+
+def _write_json_atomic(path: Path, data) -> None:
+    """Write human-readable JSON through a temp file so readers never see a torn file."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(prefix=f".{path.name}.", dir=path.parent)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            json.dump(data, handle, indent=2)
+            handle.write("\n")
+        os.replace(tmp_name, path)
+    except BaseException:
+        try:
+            os.unlink(tmp_name)
+        except OSError:
+            pass
+        raise
+
+
+def set_server_enabled(config, server_name: str, enabled: bool) -> None:
+    """Persist a server's global ``enabled`` flag in mcp_servers.json (#2263).
+
+    Reads and rewrites only the raw JSON so env-var placeholders and every
+    other field/secret stay byte-for-byte intact. Raises KeyError when the
+    server is not configured and ValueError when the file is malformed.
+    """
+    path = mcp_config_path(config)
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        raise KeyError(server_name) from None
+    except (json.JSONDecodeError, OSError) as exc:
+        raise ValueError(f"could not read {path.name}: {exc}") from exc
+
+    servers = data.get("mcpServers")
+    if not isinstance(servers, dict) or not isinstance(servers.get(server_name), dict):
+        raise KeyError(server_name)
+    servers[server_name]["enabled"] = bool(enabled)
+    _write_json_atomic(path, data)
+
+
+async def set_server_enabled_live(config, registry, server_name: str, enabled: bool) -> None:
+    """Persist and apply a global enable/disable without restarting (#2263).
+
+    The live registry disconnects a disabled server in the task that owns its
+    connection (see ``disconnect_server``) and starts a tracked replacement
+    connection when re-enabled.
+    """
+    configs = {cfg.name: cfg for cfg in load_mcp_config(config)}
+    if server_name not in configs:
+        raise KeyError(server_name)
+    set_server_enabled(config, server_name, enabled)
+
+    if registry is None:
+        return
+
+    state = registry.servers.get(server_name)
+    if state is None:
+        registry.servers[server_name] = MCPServerState(config=configs[server_name])
+        state = registry.servers[server_name]
+    state.config = dataclasses.replace(state.config, enabled=enabled)
+
+    if enabled:
+        registry.start_connect_server(state.config)
+        return
+
+    await registry.disconnect_server(server_name)
+    # disconnect_server reports DISCONNECTED; disabled is the distinct,
+    # user-requested state mcp_status and the web UI surface.
+    state.status = ConnState.DISABLED
+    state.error = None
+    state.settled_event.set()
 
 
 # -- Tool namespacing ----------------------------------------------------------
@@ -543,6 +631,7 @@ class ConnState(Enum):
     CONNECTING = "connecting"
     CONNECTED = "connected"
     FAILED = "failed"
+    DISABLED = "disabled"
 
 
 @dataclass
@@ -564,6 +653,10 @@ class MCPServerState:
     settled_event: asyncio.Event = field(default_factory=asyncio.Event)
     _generation: int = 0
     _exit_stack: Any = None  # AsyncExitStack for managing context lifetimes
+    # Set by disconnect_server to ask the owning connection task to close its
+    # own exit stack. AnyIO cancel scopes must be exited by the task that
+    # entered them (#2263), so teardown happens in the connection task.
+    _stop_event: asyncio.Event = field(default_factory=asyncio.Event)
 
     @property
     def is_ready(self) -> bool:
@@ -625,6 +718,29 @@ async def _open_http_session(server_config: MCPServerConfig, message_handler, *,
     finally:
         if http_client is not None:
             await http_client.aclose()
+
+
+async def _completed_task() -> None:
+    return None
+
+
+async def _wait_settled(state: MCPServerState, owner: asyncio.Task) -> None:
+    """Readiness waiter: return once an attempt settles or its owner ends.
+
+    A superseded attempt's owner task is cancelled before it can set the
+    shared settled event (the replacement already cleared it), so watching the
+    owner as well keeps the returned task from leaking into the replacement.
+    """
+    settled = asyncio.create_task(state.settled_event.wait())
+    try:
+        await asyncio.wait({owner, settled}, return_when=asyncio.FIRST_COMPLETED)
+    finally:
+        if not settled.done():
+            settled.cancel()
+            try:
+                await settled
+            except asyncio.CancelledError:
+                pass
 
 
 class MCPRegistry:
@@ -689,21 +805,54 @@ class MCPRegistry:
         task.add_done_callback(_log)
         return task
 
-    def get_tools(self) -> dict:
-        """Return all MCP tools as {namespaced_name: async_callable}."""
+    def get_tools(self, exclude_servers: set[str] | frozenset[str] | None = None) -> dict:
+        """Return all MCP tools as {namespaced_name: async_callable}.
+
+        ``exclude_servers`` drops conversation-suppressed servers (#2263)
+        without touching the shared registry state other conversations use.
+        """
         tools = {}
-        for state in self.servers.values():
+        for name, state in self.servers.items():
+            if exclude_servers and name in exclude_servers:
+                continue
             if state.status == ConnState.CONNECTED:
                 tools.update(state.tools)
         return tools
 
-    def get_tool_definitions(self) -> list[dict]:
+    def get_tool_definitions(self, exclude_servers: set[str] | frozenset[str] | None = None) -> list[dict]:
         """Return all MCP tool definitions in OpenAI format."""
         defs = []
-        for state in self.servers.values():
+        for name, state in self.servers.items():
+            if exclude_servers and name in exclude_servers:
+                continue
             if state.status == ConnState.CONNECTED:
                 defs.extend(state.tool_definitions)
         return defs
+
+    def server_for_tool(self, tool_name: str) -> str | None:
+        """Return the server name owning ``tool_name``, or None if unknown."""
+        for name, state in self.servers.items():
+            if tool_name in state.tools:
+                return name
+        return None
+
+    def server_summaries(self) -> list[dict]:
+        """Status rows for the mcp_status tool and the web UI (#2263)."""
+        rows = []
+        for name, state in self.servers.items():
+            definitions = state.tool_definitions
+            schema = json.dumps(definitions, ensure_ascii=False, separators=(",", ":"))
+            rows.append(
+                {
+                    "name": name,
+                    "type": state.config.type,
+                    "enabled": state.config.enabled,
+                    "status": state.status.value,
+                    "tool_count": len(state.tools),
+                    "schema_bytes": len(schema.encode("utf-8")),
+                }
+            )
+        return rows
 
     def get_resources(self) -> list[tuple[str, Any]]:
         """Return all MCP resources as (server_name, resource) tuples."""
@@ -821,8 +970,33 @@ class MCPRegistry:
 
         return handler
 
+    def _register_disabled(self, server_config: MCPServerConfig) -> None:
+        """Expose a disabled server in status listings without connecting it."""
+        name = server_config.name
+        state = self.servers.get(name)
+        if state is None:
+            state = MCPServerState(config=server_config, status=ConnState.DISABLED)
+            self.servers[name] = state
+        else:
+            state.config = server_config
+            state.status = ConnState.DISABLED
+            state.error = None
+        state.tools.clear()
+        state.tool_definitions.clear()
+        state.resources.clear()
+        state.resource_templates.clear()
+        state.prompts.clear()
+        state.settled_event.set()
+
     def start_connect_server(self, server_config: MCPServerConfig) -> asyncio.Task:
-        """Start connecting to a single MCP server in the background."""
+        """Start connecting to a single MCP server in the background.
+
+        Returns a readiness task that completes once the attempt has settled
+        (connected, failed, or disabled). The actual connection is owned by a
+        separate long-lived task stored in ``_connection_tasks`` so the task
+        that entered the transport's AnyIO cancel scopes also exits them when
+        the server is disconnected (#2263).
+        """
         name = server_config.name
         state = self.servers.get(name)
         if state is None:
@@ -833,6 +1007,11 @@ class MCPRegistry:
             state.status = ConnState.CONNECTING
             state.error = None
             state.settled_event.clear()
+            state._stop_event = asyncio.Event()
+
+        if not server_config.enabled:
+            self._register_disabled(server_config)
+            return asyncio.create_task(_completed_task(), name=f"mcp-ready-{name}")
 
         # Increment generation counter so old in-flight attempts cannot clobber replacement
         state._generation += 1
@@ -840,7 +1019,7 @@ class MCPRegistry:
 
         # Cancel existing task for this server if one is still running
         existing_task = self._connection_tasks.get(name)
-        if existing_task and not existing_task.done():
+        if existing_task and not existing_task.done() and existing_task is not asyncio.current_task():
             existing_task.cancel()
 
         task = asyncio.create_task(
@@ -854,11 +1033,11 @@ class MCPRegistry:
                 self._connection_tasks.pop(name, None)
 
         task.add_done_callback(_cleanup)
-        return task
+        return asyncio.create_task(_wait_settled(state, task), name=f"mcp-ready-{name}")
 
     async def _connect_server_wrapper(self, server_config: MCPServerConfig, gen: int):
         try:
-            await self.connect_server(server_config, generation=gen)
+            await self.connect_server(server_config, generation=gen, hold_open=True)
         except asyncio.CancelledError:
             log.debug("MCP connection task for %r cancelled", server_config.name)
             raise
@@ -868,10 +1047,30 @@ class MCPRegistry:
         if self._closed:
             log.debug("MCPRegistry is closed; not starting connections")
             return []
-        return [self.start_connect_server(cfg) for cfg in configs]
+        ready = []
+        for cfg in configs:
+            if not cfg.enabled:
+                self._register_disabled(cfg)
+                ready.append(asyncio.create_task(_completed_task(), name=f"mcp-ready-{cfg.name}"))
+                continue
+            ready.append(self.start_connect_server(cfg))
+        return ready
 
-    async def connect_server(self, server_config: MCPServerConfig, generation: int | None = None):
-        """Connect to a single MCP server and discover its tools."""
+    async def connect_server(
+        self,
+        server_config: MCPServerConfig,
+        generation: int | None = None,
+        *,
+        hold_open: bool = False,
+    ):
+        """Connect to a single MCP server and discover its tools.
+
+        ``hold_open`` keeps this coroutine (and therefore the task that entered
+        the transport contexts) alive until ``disconnect_server`` sets the
+        server's stop event, so AnyIO cancel scopes are always exited by their
+        owning task (#2263). Direct callers that connect and disconnect from
+        the same task can leave it False.
+        """
         name = server_config.name
         state = self.servers.get(name)
         if self._closed:
@@ -879,6 +1078,10 @@ class MCPRegistry:
             if state:
                 state.status = ConnState.DISCONNECTED
                 state.settled_event.set()
+            return
+
+        if not server_config.enabled:
+            self._register_disabled(server_config)
             return
 
         if state is None:
@@ -1016,6 +1219,27 @@ class MCPRegistry:
                 f"{len(state.resources)} resource(s), {len(state.prompts)} prompt(s)"
             )
 
+            if hold_open:
+                # Stay in this task so teardown can close the transport's AnyIO
+                # scopes from the task that entered them (#2263).
+                await state._stop_event.wait()
+                await exit_stack.__aexit__(None, None, None)
+                if state._generation == gen and state._exit_stack is exit_stack:
+                    state._exit_stack = None
+                    state.session = None
+                    state.capabilities = None
+                    state.tools.clear()
+                    state.tool_definitions.clear()
+                    state.resources.clear()
+                    state.resource_templates.clear()
+                    state.prompts.clear()
+                    state.status = ConnState.DISCONNECTED
+                    state.settled_event.set()
+                    # disconnect_server publishes mcp_server_disconnected once
+                    # it observes this task finish; publishing here too would
+                    # duplicate the event (#2263).
+                return
+
         except asyncio.CancelledError:
             log.debug(f"MCP server {name!r} connection cancelled")
             try:
@@ -1138,6 +1362,9 @@ class MCPRegistry:
         if not state:
             return False
 
+        if not state.config.enabled or state.status == ConnState.DISABLED:
+            return False
+
         if state.status == ConnState.CONNECTED:
             return True
 
@@ -1248,19 +1475,32 @@ class MCPRegistry:
         return dict(zip(names, results))
 
     async def disconnect_server(self, name: str):
-        """Disconnect a single MCP server."""
+        """Disconnect a single MCP server.
+
+        Connected servers are stopped gracefully: the owning connection task
+        wakes from its stop event and closes its own AsyncExitStack. In-flight
+        connection attempts are cancelled so they cannot keep running after
+        teardown. Both paths keep AnyIO cancel-scope exit in the owning task
+        (#2263).
+        """
+        state = self.servers.get(name)
+        if state:
+            state._stop_event.set()
+
         task = self._connection_tasks.pop(name, None)
         if task and not task.done():
-            task.cancel()
+            if not state or state.status != ConnState.CONNECTED:
+                task.cancel()
             try:
                 await task
-            except (asyncio.CancelledError, Exception):
-                pass
+            except (asyncio.CancelledError, Exception) as exc:
+                log.debug("MCP server %r connection task ended with %r", name, exc)
 
-        state = self.servers.get(name)
         if not state:
             return
 
+        # Fallback for stacks entered outside a tracked connection task (direct
+        # connect_server calls and manually constructed test states).
         if state._exit_stack:
             try:
                 await state._exit_stack.__aexit__(None, None, None)

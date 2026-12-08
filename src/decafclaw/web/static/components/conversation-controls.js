@@ -3,6 +3,7 @@ import { parentConvIdOf } from '../lib/conversation-store.js';
 import './context-inspector.js';
 import './subagent-panel.js';
 import './modified-files-panel.js';
+import './mcp-panel.js';
 
 /**
  * The sidebar's context inspector (#1407) and subagent panel (#2033).
@@ -29,6 +30,7 @@ export class ConversationControls extends LitElement {
     _contextVersion: { type: Number, state: true },
     _subagentPanelOpen: { type: Boolean, state: true },
     _modifiedFilesPanelOpen: { type: Boolean, state: true },
+    _mcpPanelOpen: { type: Boolean, state: true },
   };
 
   createRenderRoot() { return this; }
@@ -49,6 +51,7 @@ export class ConversationControls extends LitElement {
     this._contextVersion = 0;
     this._subagentPanelOpen = false;
     this._modifiedFilesPanelOpen = false;
+    this._mcpPanelOpen = false;
   }
 
   connectedCallback() {
@@ -72,6 +75,11 @@ export class ConversationControls extends LitElement {
       this._modifiedFilesPanelOpen = !this._modifiedFilesPanelOpen;
     };
     document.addEventListener('toggle-modified-files-panel', this._onToggleModifiedFilesPanel);
+    // The control strip's plug button summons the MCP server panel (#2263).
+    this._onToggleMcpPanel = () => {
+      this._mcpPanelOpen = !this._mcpPanelOpen;
+    };
+    document.addEventListener('toggle-mcp-panel', this._onToggleMcpPanel);
     // The store is the single source of truth: render() reads its getters
     // directly, so this handler only runs the per-change side effects and
     // asks Lit to re-render (#1408).
@@ -83,6 +91,7 @@ export class ConversationControls extends LitElement {
         this._contextInspectorOpen = false;
         this._subagentPanelOpen = false;
         this._modifiedFilesPanelOpen = false;
+        this._mcpPanelOpen = false;
       }
       this.#lastConvId = newId;
       // Bump the inspector's version only when the usage actually changed,
@@ -101,6 +110,7 @@ export class ConversationControls extends LitElement {
     document.removeEventListener('toggle-context-inspector', this._onToggleInspector);
     document.removeEventListener('toggle-subagent-panel', this._onToggleSubagentPanel);
     document.removeEventListener('toggle-modified-files-panel', this._onToggleModifiedFilesPanel);
+    document.removeEventListener('toggle-mcp-panel', this._onToggleMcpPanel);
     this.store?.removeEventListener('change', this._onStoreChange);
   }
 
@@ -199,6 +209,11 @@ export class ConversationControls extends LitElement {
         .messages=${Array.isArray(this.store?.currentMessages) ? [...this.store.currentMessages] : []}
         @close=${() => { this._modifiedFilesPanelOpen = false; }}
       ></modified-files-panel>
+      <mcp-panel
+        .convId=${convId}
+        .open=${this._mcpPanelOpen}
+        @close=${() => { this._mcpPanelOpen = false; }}
+      ></mcp-panel>
     `;
   }
 }

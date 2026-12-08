@@ -1779,6 +1779,118 @@ class TestVaultList:
         result = await tool_vault_list(ctx)
         assert "does not exist" in result.lower()
 
+    @pytest.mark.asyncio
+    async def test_small_result_keeps_plain_format(self, ctx, vault_dir):
+        """Backward compat (#2288): offset=0 with total <= limit keeps the
+        original "{total} page(s):" + bullet-list format."""
+        (vault_dir / "Alpha.md").write_text("# Alpha")
+        (vault_dir / "Beta.md").write_text("# Beta")
+        result = await tool_vault_list(ctx)
+        assert result.startswith("2 page(s):\n\n")
+        assert "- Alpha (modified:" in result
+        assert "- Beta (modified:" in result
+        # No pagination chrome leaks into the small-result format.
+        assert "showing" not in result
+        assert "offset=" not in result
+
+    @pytest.mark.asyncio
+    async def test_paginates_when_total_exceeds_limit(self, ctx, vault_dir):
+        """total > limit returns a slice with a 1-based range header and a
+        next-page offset hint (#2288)."""
+        for name in ("Alpha", "Beta", "Gamma", "Delta", "Epsilon"):
+            (vault_dir / f"{name}.md").write_text(f"# {name}")
+        result = await tool_vault_list(ctx, limit=2)
+        assert "5 page(s): showing 1-2" in result
+        assert "(offset=0, limit=2)" in result
+        assert "- Alpha" in result
+        assert "- Beta" in result
+        assert "- Gamma" not in result
+        assert "offset=2" in result  # next-page hint
+
+    @pytest.mark.asyncio
+    async def test_offset_returns_later_slice(self, ctx, vault_dir):
+        for name in ("Alpha", "Beta", "Gamma", "Delta", "Epsilon"):
+            (vault_dir / f"{name}.md").write_text(f"# {name}")
+        result = await tool_vault_list(ctx, limit=2, offset=2)
+        # Sorted order: Alpha, Beta, Delta, Epsilon, Gamma — offset=2 lands on
+        # the 3rd and 4th pages.
+        assert "5 page(s): showing 3-4" in result
+        assert "(offset=2, limit=2)" in result
+        assert "- Delta" in result
+        assert "- Epsilon" in result
+        assert "- Alpha" not in result
+        assert "- Gamma" not in result
+
+    @pytest.mark.asyncio
+    async def test_offset_past_end_reports_clearly(self, ctx, vault_dir):
+        (vault_dir / "Alpha.md").write_text("# Alpha")
+        result = await tool_vault_list(ctx, offset=10)
+        assert isinstance(result, str)
+        assert "past the end" in result
+        assert "1 matching page(s)" in result
+
+    @pytest.mark.asyncio
+    async def test_limit_non_positive_errors(self, ctx, vault_dir):
+        (vault_dir / "Alpha.md").write_text("# Alpha")
+        result = await tool_vault_list(ctx, limit=0)
+        assert isinstance(result, ToolResult)
+        assert result.text == "[error: limit must be a positive integer]"
+        result = await tool_vault_list(ctx, limit=-5)
+        assert isinstance(result, ToolResult)
+        assert result.text == "[error: limit must be a positive integer]"
+
+    @pytest.mark.asyncio
+    async def test_negative_offset_errors(self, ctx, vault_dir):
+        (vault_dir / "Alpha.md").write_text("# Alpha")
+        result = await tool_vault_list(ctx, offset=-1)
+        assert isinstance(result, ToolResult)
+        assert result.text == "[error: offset must be non-negative]"
+
+    @pytest.mark.asyncio
+    async def test_limit_clamped_to_maximum(self, ctx, vault_dir):
+        """limit above MAX_VAULT_LIST_LIMIT (200) is clamped, not honored
+        (#2288)."""
+        for i in range(205):
+            (vault_dir / f"Page{i:03d}.md").write_text(f"# Page{i}")
+        result = await tool_vault_list(ctx, limit=500)
+        assert "205 page(s): showing 1-200" in result
+        assert "(offset=0, limit=200)" in result
+        assert "offset=200" in result  # next-page hint still points onward
+
+    @pytest.mark.asyncio
+    async def test_summary_only_groups_by_folder(self, ctx, vault_dir, agent_pages, agent_journal):
+        """summary_only=True returns totals and per-subfolder counts instead
+        of page lines (#2288)."""
+        (vault_dir / "Top.md").write_text("# Top")
+        (agent_pages / "Topic.md").write_text("# Topic")
+        (agent_pages / "Other.md").write_text("# Other")
+        (agent_journal / "2026-01-01.md").write_text("## entry")
+        result = await tool_vault_list(ctx, summary_only=True)
+        assert isinstance(result, str)
+        assert "4 page(s) matching:" in result
+        assert "- (top level): 1 page(s)" in result
+        assert "- agent/journal: 1 page(s)" in result
+        assert "- agent/pages: 2 page(s)" in result
+        # Summary mode lists counts, not per-page bullets.
+        assert "- Topic (modified:" not in result
+
+    @pytest.mark.asyncio
+    async def test_summary_only_respects_folder_and_pattern(self, ctx, agent_pages):
+        (agent_pages / "ProjectA.md").write_text("# A")
+        (agent_pages / "ProjectB.md").write_text("# B")
+        (agent_pages / "Unrelated.md").write_text("# U")
+        result = await tool_vault_list(ctx, folder="agent/pages", pattern="Project", summary_only=True)
+        assert "2 page(s) matching:" in result
+        assert "- agent/pages: 2 page(s)" in result
+        assert "Unrelated" not in result
+
+    @pytest.mark.asyncio
+    async def test_summary_only_empty_vault_message(self, ctx, vault_dir):
+        """Summary mode still returns the existing empty message when nothing
+        matches (#2288 backward compat)."""
+        result = await tool_vault_list(ctx, summary_only=True)
+        assert result == "No pages found."
+
 
 class TestWikiMentionRegex:
     """Verify @[[folder/Page]] mentions work with folder paths."""
