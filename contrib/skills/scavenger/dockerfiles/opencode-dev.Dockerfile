@@ -142,7 +142,8 @@ RUN git config --system credential.helper \
 # (see contrib/skills/scavenger/SKILL.md §5). Override per environment with
 # `-e GH_USERNAME=...`.
 RUN git config --system user.name "${GH_USERNAME:-MokaGnome}" \
-    && git config --system user.email "moka@lmorchard.com"
+    && git config --system user.email "me+mokagnome@lmorchard.com" \
+    && git config --system init.defaultBranch main
 
 # Keep checkouts whole enough for delivery.
 #
@@ -154,18 +155,16 @@ RUN git config --system user.name "${GH_USERNAME:-MokaGnome}" \
 # dies. The operator's only escape is a manual `git fetch --deepen`.
 #
 # A shallow clone stays shallow until something deepens it: a plain
-# `git fetch` in a shallow repo does NOT unshallow. The one point every clone
-# passes through is the `post-checkout` hook, so install one system-wide that
-# deepens a shallow checkout on creation. `core.hooksPath` points git at this
-# directory for every repository, so the hook runs regardless of how or by
-# whom the clone is made (the earlier `git clone …` step in SKILL.md §5, a
-# manual clone, or a worktree checkout).
+# `git fetch` in a shallow repo does NOT unshallow. Seed `post-checkout` via
+# `init.templateDir` (rather than `core.hooksPath`, which shadows repo-local
+# `.git/hooks` and breaks projects/tests with their own hooks) so every new
+# clone deepens itself automatically while preserving repo-local hooks.
 #
 # `--unshallow` fails on an already-complete repo, so the hook guards on
 # `rev-parse --is-shallow-repository` and stays a no-op on a full checkout.
 # It swallows failures on purpose: an offline clone must still produce a
 # usable (if shallow) checkout rather than aborting the clone.
-RUN mkdir -p /usr/local/share/git-hooks \
+RUN mkdir -p /usr/local/share/git-templates/hooks \
     && printf '%s\n' \
         '#!/bin/sh' \
         '# Deepen a shallow checkout on creation; no-op for a complete repo.' \
@@ -173,9 +172,9 @@ RUN mkdir -p /usr/local/share/git-hooks \
         '    git fetch --unshallow --tags --quiet >/dev/null 2>&1 || true' \
         'fi' \
         'exit 0' \
-        > /usr/local/share/git-hooks/post-checkout \
-    && chmod 0755 /usr/local/share/git-hooks/post-checkout \
-    && git config --system core.hooksPath /usr/local/share/git-hooks \
+        > /usr/local/share/git-templates/hooks/post-checkout \
+    && chmod 0755 /usr/local/share/git-templates/hooks/post-checkout \
+    && git config --system init.templateDir /usr/local/share/git-templates \
     && git config --system fetch.prune true \
     && git config --system safe.directory '*'
 
