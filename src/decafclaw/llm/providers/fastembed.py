@@ -12,7 +12,7 @@ startup.
 import asyncio
 import logging
 import threading
-from typing import Any, Iterable, Protocol
+from typing import Any, ClassVar, Iterable, Protocol
 
 from ..types import ModelInfo
 
@@ -28,8 +28,10 @@ class _EmbeddingModel(Protocol):
 class FastembedProvider:
     """Provider that embeds text locally with fastembed's ONNX models."""
 
-    # Not a chat model source: model-catalog discovery skips it.
+    # Not a chat model source: model-catalog discovery skips it. Declared for
+    # the Provider contract; embeddings never carry inline documents (#2259).
     embedding_only = True
+    inline_document_mime_types: ClassVar[frozenset[str]] = frozenset()
 
     def __init__(self) -> None:
         self._models: dict[str, _EmbeddingModel] = {}
