@@ -8,7 +8,7 @@ shows the full send (all recipients, subject, attachment summary, body
 preview).
 
 Allowlist entries match exact addresses *or* ``@domain.com`` suffix
-patterns, case-insensitive. No regex. See ``docs/email.md``.
+patterns, case-insensitive. No regex. See ``docs/behavior/email.md``.
 """
 
 from __future__ import annotations

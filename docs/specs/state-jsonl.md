@@ -1,6 +1,6 @@
 # Spec: `state.jsonl` — decafclaw announces state, the watchdog verifies it
 
-**Status:** proposal, ready for implementation
+**Status:** implemented
 **Owners:** decafclaw (producer) · decafclaw watchdog (consumer)
 **Supersedes:** `--startup-grace`, and restart detection by probe outcome
 **Refs:** #2216, #2234, #2239, #2240

@@ -23,7 +23,7 @@ The child is started with the checkout's own interpreter via
 ``uv run --project <checkout>``, so the code under test is this checkout,
 not whatever is installed elsewhere.
 
-Usage (see docs/ephemeral-instance.md):
+Usage (see docs/testing/ephemeral-instance.md):
 
     uv run python scripts/ephemeral_instance.py \
         --responses tests/fixtures/ephemeral/tool-roundtrip.responses.json \
@@ -76,7 +76,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--responses",
         required=True,
-        help="JSON file of scripted LLM responses (docs/testing.md, scripted provider).",
+        help="JSON file of scripted LLM responses (docs/testing/testing.md, scripted provider).",
     )
     parser.add_argument(
         "--prompt",

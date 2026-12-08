@@ -23,7 +23,7 @@
   # The starter phrasing ("What did I tell you earlier...") let the model
   # answer straight from the pre-loaded in-memory history (setup.
   # conversation_history is both archived AND loaded into the visible
-  # context — see docs/eval-loop.md) without any tool call, or reach for
+  # context — see docs/testing/eval-loop.md) without any tool call, or reach for
   # `notes_read` as a habitual first check — neither proves ROUTING to
   # conversation_search. Mirroring evals/conversation.yaml's proven
   # "explicit search" phrasing reliably forces the actual tool call.

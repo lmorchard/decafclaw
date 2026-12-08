@@ -159,7 +159,7 @@ async def _maybe_compact(ctx: "Context", config, history, prompt_tokens, lowered
 
     Returns True if compaction was performed, False otherwise.
     """
-    # Lightweight tier first — see #298 and docs/context-composer.md. The
+    # Lightweight tier first — see #298 and docs/architecture/context-composer.md. The
     # composer mode gates the resolved-error pruning pass (#540); the
     # size/age clear inside is mode-independent.
     try:

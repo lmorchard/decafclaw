@@ -51,7 +51,7 @@ typecheck:
 # `--ignore-scripts` is the repo's lifecycle-script policy (#930): no dependency
 # install/build script runs unless the package is named in the project's
 # `.npm-script-allowlist`, in which case `npm rebuild` runs exactly those.
-# See docs/dependency-install-policy.md.
+# See docs/setup/dependency-install-policy.md.
 install:
 	uv sync
 	$(MAKE) install-hooks
@@ -102,7 +102,7 @@ install-js:
 	    echo "ERROR: npm ci rewrote package-lock.json during a check."; \
 	    echo "  This should be impossible — npm ci does not write the lockfile."; \
 	    echo "  Intentional dependency change?  run 'make vendor' and commit the lockfile."; \
-	    echo "  (make vendor installs with --ignore-scripts; see docs/dependency-install-policy.md.)"; \
+	    echo "  (make vendor installs with --ignore-scripts; see docs/setup/dependency-install-policy.md.)"; \
 	    echo "  Otherwise restore it:  git checkout -- src/decafclaw/web/static/package-lock.json"; \
 	    echo "  Background: #706 (silent rewrites have ridden into unrelated PRs), #716."; \
 	    echo ""; \
@@ -171,7 +171,7 @@ gen-message-types:
 # Verify generated WebSocket message-type files are in sync with the manifest
 check-message-types:
 	uv run python scripts/gen_message_types.py
-	git diff --exit-code -- src/decafclaw/web/message_types.py src/decafclaw/web/static/lib/message-types.js docs/websocket-messages.md tui/src/types.generated.ts || { echo "Generated message types are stale: run 'make gen' and commit the generated files."; exit 1; }
+	git diff --exit-code -- src/decafclaw/web/message_types.py src/decafclaw/web/static/lib/message-types.js docs/interfaces/websocket-messages.md tui/src/types.generated.ts || { echo "Generated message types are stale: run 'make gen' and commit the generated files."; exit 1; }
 
 # Verify the npm dependency policy (#930): direct dependencies exact-pinned
 # (no ^/~ ranges) in both package.json files, and every .npm-script-allowlist
@@ -249,7 +249,7 @@ test-contrib:
 # runs a scripted tool round-trip through decafclaw-client, prints the JSON
 # summary, and tears down process + temp dir. No credentials, no network,
 # no Mattermost, no schedules; the live daemon's data is untouched.
-# See docs/ephemeral-instance.md.
+# See docs/testing/ephemeral-instance.md.
 ephemeral-test:
 	uv run python scripts/ephemeral_instance.py \
 		--responses tests/fixtures/ephemeral/tool-roundtrip.responses.json \

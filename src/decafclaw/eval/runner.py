@@ -498,7 +498,7 @@ def _check_assertions(
 # that is read but undocumented.
 #
 # ``test_known_setup_keys_match_docs`` is the keeper: it asserts this set
-# matches the ``setup.*`` rows in the docs/eval-loop.md table, so adding a
+# matches the ``setup.*`` rows in the docs/testing/eval-loop.md table, so adding a
 # key means touching both and forgetting either one fails.
 _KNOWN_SETUP_KEYS = frozenset(
     {

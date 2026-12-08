@@ -3,11 +3,11 @@
 Borrows the toolsmith pattern (prime-radiant-inc/toolsmith): standalone
 helper scripts live in a persistent catalog directory with machine-readable
 metadata headers, so recurring one-off scripts get promoted instead of
-re-written. See docs/toolsmith.md for the full reference.
+re-written. See docs/skills/toolsmith.md for the full reference.
 
 No `from __future__ import annotations` here: the skill loader execs this
 module in a fresh object that can leave sys.modules, and postponed dataclass
-annotations then crash loading (see docs/skills.md). Quote them instead.
+annotations then crash loading (see docs/skills/overview.md). Quote them instead.
 """
 
 import json
@@ -196,7 +196,7 @@ def tool_toolsmith_scan(ctx: "Context", path: str = "", write_catalog: bool = Tr
             text=(
                 f"No tools catalog at `{root}` yet. Create the directory and add helper "
                 "scripts with `toolsmith-v1:` metadata headers (see the toolsmith skill "
-                "or docs/toolsmith.md), then re-scan."
+                "or docs/skills/toolsmith.md), then re-scan."
             ),
             data={"exists": False, "scan_root": str(root), "tools": [], "violations": []},
         )

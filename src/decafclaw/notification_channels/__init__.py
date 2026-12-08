@@ -7,7 +7,7 @@ config section, format the payload for their delivery medium, and hand
 off to an ``asyncio.create_task`` so ``notify()`` doesn't block on
 channel I/O.
 
-See ``docs/notifications.md`` for the full design.
+See ``docs/behavior/notifications.md`` for the full design.
 """
 
 from __future__ import annotations

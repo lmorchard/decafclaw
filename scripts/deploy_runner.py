@@ -425,7 +425,7 @@ def _parse_iso(value: str) -> datetime | None:
 def _write_notification(path: Path | None, *, title: str, body: str, priority: str = "normal") -> None:
     """Append a deploy record to the notification inbox, fail-open.
 
-    Mirrors the record shape in docs/notifications.md without importing the
+    Mirrors the record shape in docs/behavior/notifications.md without importing the
     runtime package.
     """
     if path is None:

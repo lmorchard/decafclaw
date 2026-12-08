@@ -5,7 +5,7 @@
 #
 # Each case is designed to force real tool use rather than relying on
 # proactive memory retrieval to satisfy the prompt. See
-# docs/eval-loop.md "Semantic search tests" for the underlying pattern.
+# docs/testing/eval-loop.md "Semantic search tests" for the underlying pattern.
 
 # -- vault_journal_append (durable user-level fact) ---------------------------
 

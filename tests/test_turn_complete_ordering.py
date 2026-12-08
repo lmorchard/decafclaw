@@ -11,7 +11,7 @@ is NOT an outcome — the turn is still in flight and no ``turn_complete``
 fires until the pause resolves.
 
 All waits are event-based (``wait_for_event`` / futures) — no fixed
-sleeps. The documented trace lives in docs/conversations.md
+sleeps. The documented trace lives in docs/memory/conversations.md
 ("Turn lifecycle").
 """
 

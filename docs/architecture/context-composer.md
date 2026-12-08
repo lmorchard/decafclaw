@@ -1,0 +1,188 @@
+# Context Composer
+
+`ContextComposer` (`src/decafclaw/context_composer.py`) assembles the messages, tool definitions, token estimates, and diagnostics sent to the LLM each turn.
+
+## What the agent sees
+
+### System prompt
+
+Assembled from markdown files at startup (admin files under `data/{agent_id}/` override bundled `src/decafclaw/prompts/`):
+
+| Order | File | Source | Purpose |
+|---|---|---|---|
+| 1 | `AGENT.md` | Bundled or admin override | Behavioral core: identity, capabilities, tool/memory guidance |
+| 2 | `USER.md` | Agent dir only | User-specific context (agent-updatable via `update_system_prompt`) |
+| 3 | `CUSTOM.md` | Agent dir only | Custom standing instructions (agent-updatable via `update_system_prompt`) |
+
+Each section is wrapped in XML delimiters during assembly (`load_system_prompt` in `prompts/__init__.py`, `build_deferred_list_text` in `tools/tool_registry.py`); empty sections emit no wrapper:
+
+| Tag | Source | Gating |
+|---|---|---|
+| `<agent_role>` | `AGENT.md` | Always present |
+| `<user_context>` | `USER.md` | Non-empty file in agent dir |
+| `<custom_context>` | `CUSTOM.md` | Non-empty file in agent dir |
+| `<skill_catalog>` | `build_catalog_text` (single-line `- **name**: summary`) | At least one discovered skill |
+| `<loaded_skills>` | Always-loaded trusted skill bodies (`<skill name="…">`) | At least one always-loaded skill |
+| `<deferred_tools>` | `build_deferred_list_text` (marks tripped tools `[degraded: repeated errors]`) | At least one deferred tool |
+| `<tool_guidance>` | Active tools' `prompt_guidelines` | At least one active tool declares guidelines |
+| `<tool_degradation>` | Tripped tool circuit breakers (`ctx.tools.tripped_tools`) | At least one tripped tool |
+
+Auxiliary prompt surfaces (`REFLECTION.md`, memory sweep, compaction full/incremental inputs) use the same `wrap_xml(tag, body)` convention (`<retrieved_context>`, `<prior_turn_tools>`, `<user_request>`, `<tool_results>`, `<assistant_response>`, `<messages_to_compact>`, `<decision_slice>`, `<previous_summary>`, `<new_messages>`).
+
+### Context window layout
+
+```
+┌─────────────────────────────────────────┐
+│ SYSTEM PROMPT                           │
+│ - AGENT.md, USER.md, CUSTOM.md          │
+│ - Skill catalog + always-loaded bodies  │
+│ - Deferred tools, tool guidance         │
+│ - HEAD slots: vault guide, standing     │
+│   models (replayed, not archived)       │
+├─────────────────────────────────────────┤
+│ TOOL DEFINITIONS (`tools` param)        │
+├─────────────────────────────────────────┤
+│ [CONVERSATION SUMMARY + decision slice] │  ← post-compaction
+├─────────────────────────────────────────┤
+│ CONVERSATION HISTORY                    │
+│ - DELTA / TAIL slots                    │
+│ - user / assistant / tool messages      │
+│ - <activated_skills> (ephemeral)        │
+│ - EPILOGUE hints (archived)             │
+├─────────────────────────────────────────┤
+│ WORKING MEMORY (this turn only)         │
+│ - vault retrieval, recent journal,      │
+│   scratchpad notes, recalled facts,     │
+│   [Context: ...] status line            │
+└─────────────────────────────────────────┘
+```
+
+#### `PRE_COMPOSE` slots
+
+`TurnLifecycle.PRE_COMPOSE` hooks return `ContextContribution` objects (`decafclaw.extensions`) mounted in fixed order:
+
+| Slot | Position | Archived? |
+|---|---|---|
+| `HEAD` | After system prompt, before history | No (replayed statically for prompt cache stability) |
+| `DELTA` | After archived history, before tail envelopes | Yes |
+| `TAIL` | Directly before current user message | Yes |
+| `EPILOGUE` | Directly after current user message | Yes (replays in place) |
+| `WORKING_MEMORY` | Bundled into one `<working_memory>` message at the end | No (this turn only) |
+
+`WORKING_MEMORY` holds ephemeral discovery (proactive vault retrieval, recent journal entries, scratchpad notes, recalled facts, and `[Context: ...]`). Leaving it unarchived keeps the historical prefix byte-identical for provider prompt caches and avoids feeding retrieved blobs into compaction. Surfaced vault paths travel as `working_memory.vault_paths` metadata on the archived user row (stripped by `assemble_provider_history` before provider calls) and drive Context Inspector provenance capsules.
+
+#### Activated skills block
+
+On-demand skills in `ctx.skills.activated` render into one ephemeral `<activated_skills>` message mounted after the user message and before `EPILOGUE` hints (always-loaded skills already live in `<loaded_skills>`). `activate_skill` returns only a short ack, so activation turns summarize normally during compaction. A warning logs if `<activated_skills>` exceeds `ACTIVATED_SKILLS_WARN_TOKENS` (20k).
+
+## Token budget & compaction gating
+
+- **Window size:** `ensure_model_context_window` resolves `model_configs.<name>.context_window_size` → provider discovery / Vertex defaults → `llm.context_window_size` → `compaction.max_tokens`. See [Context-window resolution](../setup/model-selection.md#context-window-resolution).
+- **Compaction threshold (`effective_compaction_threshold`):** lowered reactive threshold (on context-overflow retry) → per-conversation `compaction_threshold` → per-conversation `compaction_threshold_ratio` (or global `compaction.threshold_ratio`) × window → `compaction.max_tokens`.
+- **Gating (`_maybe_compact`):** pre-flight estimate check before each LLM call in `TurnRunner._run_iteration` (at most once per turn unless an earlier compaction brought usage below threshold, recomposing without re-archiving user/epilogue messages), plus turn-exit check against actual `prompt_tokens`. `compaction.preserve_turns` defaults to `2` (floored to `1` if fewer turns exist when budget is exceeded).
+
+### History accounting
+
+`compose()` treats input `history` as read-only during token accounting, tracking each fresh injection via its own `SourceEntry`, then appends archived injections at the end. `ROLE_REMAP` (`context_types.py`) maps internal roles (`vault_retrieval`, `conversation_notes`, `recent_journal`, `skill_hint`, `recalled_facts`, `working_memory`, `context_status`, `cancel_marker`, `turn_aborted`) to `user` so every provider (including Vertex, which folds `system` into `systemInstruction`) sees them in position.
+
+## Compose pipeline & modes
+
+`ContextComposer.compose()`:
+
+1. Truncate oversized user messages
+2. Assemble system prompt
+3. Prepare memory budget
+4. Run `PRE_COMPOSE` hooks in two waves (fixed-cost hooks first; `consumes_dynamic_budget=True` hooks second after publishing `ComposerState.dynamic_token_budget`)
+5. Archive user message with provenance metadata
+6. Filter/remap history roles
+7. Classify tools into active vs. deferred (`agent.tool_context_budget_pct` × effective window, clamped to at least the critical-tier sum)
+8. Return `ComposedContext(messages, tools, deferred_tools, total_tokens_estimated, sources, retrieved_context_text)`
+
+Iteration tool changes (`tool_search`, dynamic `get_tools(ctx)`) refresh `<deferred_tools>` and `<tool_guidance>` via `ContextComposer.update_iteration_tools()`.
+
+`ComposerMode` (`TaskMode` → `TurnKind.task_mode_for()`):
+
+| Mode | Memory / Wiki / Guide / Preempt | Tools | Use case |
+|---|---|---|---|
+| `INTERACTIVE` | Yes | Full | Mattermost, Web UI, background wakes |
+| `HEARTBEAT` | No | Full | Heartbeat sections |
+| `SCHEDULED` | No | Full | Scheduled tasks |
+| `CHILD_AGENT` | No | Full (filtered if `read_only=true`) | `delegate_task` children |
+
+### Prompt-cache tokens
+
+Diagnostics sidecars (`context.json`) record `cached_prompt_tokens` and `cache_hit_rate` normalized from Vertex (`cachedContentTokenCount`) and OpenAI-compatible (`prompt_tokens_details.cached_tokens`) usage payloads.
+
+## Vault retrieval & scoring
+
+[`VaultRetrievalExtension`](extensions.md#vault-retrieval-default-on) runs in the second `PRE_COMPOSE` wave as `WORKING_MEMORY`:
+
+1. Embed user message and run hybrid retrieval (`vault_retrieval.hybrid_enabled`, default `true`): dense cosine search (`embeddings_vec`, filtered by `similarity_threshold`) + FTS5 BM25 lexical search (`fts_pages`), fused with Reciprocal Rank Fusion (`rrf_k=60`, `vector_weight=1.0`, `fts_weight=1.0`).
+2. Score candidates:
+   - Dense-only: `composite_score = w_similarity * similarity + w_recency * recency` (renormalized over their sum; `w_similarity=0.625`, `w_recency=0.375`, `recency_decay_rate=0.99`). `importance` (from PageRank) is an ordering tie-break (`w_importance=0.0` in the sum), not threshold-bearing.
+   - Hybrid fused: `composite_score` is normalized RRF (`0.5–1.0`), sorted by `(composite_score, importance, recency)`.
+   - Source boosts: `page` 1.3×, `user` 1.2×, `journal` 1.0×.
+3. Expand one hop along `[[wiki-links]]` with `graph_expansion_similarity_discount` (`0.7`) when `graph_expansion_enabled` is true.
+4. Suppress pages already resident in active history (`get_already_retrieved_paths`). Because `<working_memory>` is ephemeral, follow-up turns can re-retrieve relevant pages.
+5. Fill `min(remaining_budget, vault_retrieval.max_tokens)` (default 4000) up to `max_results` (default 5).
+
+### Memory retrieval modes
+
+`vault_retrieval.mode` (`RetrievalMode`):
+- **`always`** (default) — full bodies of scored candidates
+- **`headlines`** — compact `file_path · summary · score` lines (`headline_summary_max_chars: 120`); agent calls `vault_read` on demand
+- **`tapered`** — L0 summary + L1 abstract (`> tl;dr:` blockquote, overview heading, or first paragraph) for top `tapered_top_n_detailed` (1) hits, L0 headlines (`tapered_summary_max_chars: 140`) for the rest
+- **`on_demand`** — skip auto-retrieval; `@[[Page]]` mentions still inject
+
+### Retrieval telemetry
+
+`retrieval_telemetry.py` subscribes to `retrieval_event` (`telemetry.retrieval_enabled`, default `true`) and appends candidate scores and `drop_reason` (`None` / `"score"` / `"budget"` / `"already_injected"`) to `workspace/telemetry/retrieval.jsonl`. Inspect with `make retrieval-report`.
+
+## Vault guide, standing models, and recent journal
+
+- **Vault guide (`VaultGuideExtension`):** injects `<vault_root>/<vault_guide.path>` (default `AGENTS.md`) as a `HEAD` `<vault_guide>` system message (`vault_guide.max_tokens: 2000`), skipped in non-interactive modes.
+- **Standing models (`StandingModelsExtension`):** injects L1 abstracts of `memory.standing_models` vault paths/globs as a `HEAD` `<standing_models>` system message within `memory.standing_models_max_tokens` (default 400), skipped in non-interactive modes.
+- **Recent journal (`RecentJournalExtension`):** injects unseen journal entries within `recent_journal.max_hours` (24) / `max_entries` (5) / `max_tokens` (1024) as `WORKING_MEMORY`, using `ComposerState.injection_cursors` (persisted via `PersistedTurnState`, reset on compaction).
+
+## Tool-result clearing (lightweight tier)
+
+Interactive turns keep history intact by default (`cleanup.preserve_prompt_cache: true`) to preserve prompt prefix caches. Set `cleanup.preserve_prompt_cache: false` (or run non-interactive modes) to enable `clear_old_tool_results` (`compaction/cleanup.py`):
+- **Size/age clear:** stubs `role == "tool"` messages older than `min_turn_age` (2) and `>= min_size_bytes` (1024), excluding `preserve_tools`.
+- **Resolved-error pruning (`prune_resolved_errors`):** stubs `[error` tool results superseded by a later same-tool success (`prune_resolved_same_args_only` optional; interactive only).
+- **Superseded-read pruning (`prune_superseded_reads`):** stubs full-file reads superseded by a later full read of the same path (interactive only).
+
+All clearing is in-memory only; `archive.jsonl` retains full outputs.
+
+## Image / payload budget
+
+`apply_image_budget` (`src/decafclaw/image_budget.py`) clamps outbound multimodal user messages after `resolve_attachments`:
+1. Count clamp (`max_images`, evicts oldest first)
+2. Byte clamp (`max_request_bytes` minus non-image bytes and 64 KB envelope reservation; keeps newest images)
+
+Evicted images become `[image omitted: provider image limit (filename)]`; `supports_vision: false` omits all images. Defaults: `openai`/`openai-compat`: 1,500 images / 512 MB; `vertex`: 3,000 images / 256 MB; `openai-responses`/`litellm`/`scripted`: unenforced unless overridden in `image_budget.providers`.
+
+## Decision slice & file-op ledger through compaction
+
+`src/decafclaw/compaction/decisions.py` maintains a structured slice in `decisions.json` alongside prose compaction summaries:
+- **`decisions`**, **`open_questions`**, **`artifacts`**: LLM outputs a fenced JSON block reusing applicable entries verbatim; `merge_slice` preserves timestamps, FIFO-caps at `compaction.decisions_max_per_category` (30), and renders as `<decision_slice>`. Parse failure preserves the existing slice.
+- **File-operation ledger:** deterministically extracted from workspace file-tool calls (`"<op> <path> :: call <id> :: ok|failed"`), merged/deduped across compactions, and rendered under `### File Operations` inside `<decision_slice>`.
+
+## Prompt caching prefix stability
+
+Ordinary interactive turns preserve the prompt prefix:
+- Keyword matches emit archived `<preempt_tool_hint>` / `<preempt_skill_hint>` epilogue messages without altering native tool schemas.
+- `build_tool_list()` sorts candidates deterministically by tool name.
+- `WORKING_MEMORY` and `<activated_skills>` mount after history without replaying.
+- Explicit capability/model/config changes and compaction reset the prefix (logged as `Prompt prefix reset` and recorded in `prefix_changes`).
+
+## Context inspection
+
+Each turn writes `context.json` (diagnostics, token sources, cache hit rate, memory candidates, cleanup stats) and `last_request.json` (canonical model, messages, tools, slot-attributed sources). View in the Web UI context inspector popover (`GET /api/conversations/{id}/context` and `/context/raw`).
+
+## Key files
+
+- `src/decafclaw/context_composer.py` — orchestrator
+- `src/decafclaw/context_pipeline.py`, `context_types.py`, `context_tools.py`, `context_messages.py`, `context_sidecars.py`, `context_diagnostics.py` — pipeline stages, types, tool assembly, diagnostics
+- `src/decafclaw/memory_context.py`, `image_budget.py`, `frontmatter.py` — retrieval, scoring, multimodal budget, frontmatter
+- `src/decafclaw/compaction/` (`__init__.py`, `cleanup.py`, `decisions.py`) — compaction, lightweight clearing, decision slice & ledger
+- `src/decafclaw/prompts/__init__.py` & `AGENT.md` — system prompt assembly

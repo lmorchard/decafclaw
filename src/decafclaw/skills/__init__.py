@@ -62,7 +62,7 @@ class SkillInfo:
     always_loaded: bool = False
     auto_approve: bool = False  # bundled-only — skip activation confirmation
     # Scheduling: skills ship a SCHEDULE.md sidecar (not SKILL.md frontmatter).
-    # See docs/schedules.md for the sidecar layout and overlay precedence.
+    # See docs/behavior/schedules.md for the sidecar layout and overlay precedence.
     # Trust tier derived from placement at discovery time:
     #   "bundled" — src/decafclaw/skills/ (project author)
     #   "admin"   — data/{agent_id}/skills/ (user placed)

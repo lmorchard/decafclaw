@@ -59,7 +59,7 @@ server, but no session exists until a browser connects.
 
 For a server elsewhere, or one started with a token, configure
 `skills.marimo.default_url` (or `MARIMO_URL`) and optionally
-`skills.marimo.token` (or `MARIMO_TOKEN`). See [docs/marimo.md](../../../../docs/marimo.md).
+`skills.marimo.token` (or `MARIMO_TOKEN`). See [docs/skills/marimo.md](../../../../docs/skills/marimo.md).
 
 Do not start a server or open a browser unless the user asks. If no session is
 found, report what is missing and ask for the notebook URL.

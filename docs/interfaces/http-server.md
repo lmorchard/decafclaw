@@ -1,0 +1,30 @@
+# HTTP Server
+
+DecafClaw runs a single FastAPI + Uvicorn server for the Web UI, REST APIs, `/ws/chat`, `/metrics`, `/health`, and Mattermost/ntfy action callbacks.
+
+## Lifecycle
+
+When `http.enabled` is true (`HTTP_ENABLED=true`), `runner.py` creates the FastAPI app via `web/app.py:create_app()` and runs Uvicorn as an `asyncio` task.
+
+The server shares the process `EventBus`, `ConversationManager`, and configuration.
+
+## Authentication
+
+- **Web UI and REST API**: bearer token (`http.secret` or auto-generated `data/{agent_id}/web_tokens.json`).
+- **Mattermost / ntfy callbacks**: signed HMAC tokens generated per confirmation request.
+- **`/health` and `/metrics`**: unauthenticated.
+
+## Route modules
+
+Each resource defines its Pydantic models, handlers, and `APIRouter` in `src/decafclaw/web/<resource>_routes.py`, and `create_app()` mounts them:
+
+- `auth_routes.py`: login, token check, logout
+- `conversation_routes.py`: conversation CRUD, folders, archives, and context inspection
+- `vault_routes.py`: vault pages, rename, delete, backlinks, and search
+- `workspace_routes.py`: workspace file tree, preview, upload, and delete
+- `terminal_routes.py`: WebSocket PTY bridge for `/terminal`
+- `schedule_routes.py`, `notification_routes.py`, `skill_routes.py`, `config_routes.py`, `model_routes.py`
+
+## Configuration
+
+See [Configuration Reference](../setup/config.md#http) for `http.enabled`, `http.host`, `http.port`, `http.secret`, and `http.callback_base`.

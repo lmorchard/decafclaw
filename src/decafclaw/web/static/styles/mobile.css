@@ -109,7 +109,7 @@
      typical button styling actually compresses; horizontal width usually
      takes care of itself from text + padding. Icon-only buttons that
      need the full 44×44 floor enforce min-width explicitly (see e.g.
-     `.hamburger-btn` above). See docs/web-ui-mobile.md. */
+     `.hamburger-btn` above). See docs/interfaces/web-ui-mobile.md. */
   button,
   [role="button"] {
     min-height: 44px;

@@ -126,7 +126,7 @@ class ToolState:
     # Tool names suggested by keyword matching against raw user input.
     # The composer turns deferred matches into archived discovery hints;
     # this set never changes native schema classification (#1257).
-    # See docs/preemptive-tool-search.md.
+    # See docs/tools/preemptive-tool-search.md.
     preempt_matches: set[str] = field(default_factory=set)
     # MCP tool definitions snapshotted for this turn (#1148). Populated at the
     # start of a turn (safe turn boundary) by ContextComposer so late-connecting

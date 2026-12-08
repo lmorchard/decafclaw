@@ -2,7 +2,7 @@
 relevant deferred tools into the active set for the turn.
 
 This is a v1 implementation — pure keyword overlap, no TF-IDF or
-embeddings. See docs/preemptive-tool-search.md for design rationale
+embeddings. See docs/tools/preemptive-tool-search.md for design rationale
 and the follow-up plan for more sophisticated matching.
 
 Pure-library module — no integration with the turn lifecycle. Callers

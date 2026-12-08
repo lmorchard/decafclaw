@@ -158,7 +158,7 @@ Be concise but don't lose critical details. Format as a brief narrative."""
 # Appended to the compaction prompt when decisions_enabled is true.
 # Asks the model to emit a fenced JSON block alongside its prose so a
 # structured slice can be threaded forward through future compactions.
-# See docs/context-composer.md and #302.
+# See docs/architecture/context-composer.md and #302.
 DECISIONS_PROMPT_ADDENDUM = """\
 
 After your prose summary, append a JSON block in this exact shape:

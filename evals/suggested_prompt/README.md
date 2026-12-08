@@ -6,4 +6,4 @@ archives, which may be private. Regenerate it on the machine that holds the
 corpus; never commit or attach it to a PR.
 
 The checked-in artifact is the sampler and the method page:
-[Suggested-Prompt Survey](../../docs/suggested-prompt-survey.md).
+[Suggested-Prompt Survey](../../docs/testing/suggested-prompt-survey.md).

@@ -17,7 +17,7 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 MANIFEST_PATH = REPO_ROOT / "src/decafclaw/web/message_types.json"
 PY_OUT = REPO_ROOT / "src/decafclaw/web/message_types.py"
 JS_OUT = REPO_ROOT / "src/decafclaw/web/static/lib/message-types.js"
-DOC_OUT = REPO_ROOT / "docs/websocket-messages.md"
+DOC_OUT = REPO_ROOT / "docs/interfaces/websocket-messages.md"
 TS_OUT = REPO_ROOT / "tui/src/types.generated.ts"
 
 GEN_HEADER = "DO NOT EDIT — regenerate via 'make gen-message-types'"
