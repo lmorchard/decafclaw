@@ -23,6 +23,13 @@ import { STATUS_LABELS } from '../lib/constants.js';
  * prose. The title is the activity summary (issue #2033's cheapest honest
  * label), so a row goes stale at the same rate the listing does.
  *
+ * The table pins the session's root conversation as its top row (#2292):
+ * while a subagent is open, that row is the return path — clicking it
+ * dispatches `open-subagent` for the parent, which the owner turns into a
+ * conversation switch and a panel close — and while the parent itself is
+ * open, the row is highlighted as the current conversation without
+ * navigating.
+ *
  * When the control-strip indicator is in view, the panel anchors near it
  * (#2281): the indicator's viewport rect is published as `--sp-*` CSS
  * variables, the same popover-style proximity anchoring the files-modified
@@ -35,6 +42,12 @@ export class SubagentPanel extends LitElement {
     open: { type: Boolean, reflect: true },
     /** Session conversation items with `kind: "subagent"` and live statuses. */
     subagents: { type: Array },
+    /**
+     * The session's root conversation for the pinned top row (#2292), or
+     * null when there is nothing to return to or highlight. Null while the
+     * panel describes a standalone conversation with no children.
+     */
+    parent: { type: Object },
     // Clock used for the duration column; ticking it re-renders running rows.
     _now: { type: Number, state: true },
   };
@@ -47,6 +60,8 @@ export class SubagentPanel extends LitElement {
     this.open = false;
     /** @type {import('../lib/api-client/index.js').SessionConversationItem[]} */
     this.subagents = [];
+    /** @type {import('../lib/api-client/index.js').SessionConversationItem | null} */
+    this.parent = null;
     this._now = Date.now();
     /** @type {HTMLElement|null} */
     this._panelMount = null;
@@ -251,6 +266,43 @@ export class SubagentPanel extends LitElement {
     }));
   }
 
+  /**
+   * The pinned top row: the session's root conversation (#2292). While a
+   * subagent is open the row is the return path — clicking dispatches
+   * `open-subagent` for the parent, which the owner turns into a
+   * conversation switch and a panel close. While the parent itself is open
+   * the row is marked current and inert: no duplicate navigation for the
+   * conversation already on screen. Status, spawn time, and duration come
+   * from the listing when the store has them; cells fall back to an em dash
+   * rather than a bogus value when metadata has not loaded.
+   * @param {import('../lib/api-client/index.js').SessionConversationItem} parent
+   */
+  #parentRow(parent) {
+    const isCurrent = parent.conv_id === this.convId;
+    return html`
+      <tr
+        class="subagent-parent-row${isCurrent ? ' subagent-parent-current' : ''}"
+        data-conv-id=${parent.conv_id}
+        aria-current=${isCurrent ? 'true' : nothing}
+        @click=${isCurrent ? nothing : this.#handleRowClick}
+      >
+        <td class="subagent-status${parent.status ? ` status-${parent.status}` : ''}">
+          ${parent.status ? this.#statusLabel(parent.status) : '—'}
+        </td>
+        <td class="subagent-activity">
+          <span class="subagent-parent-tag">Parent</span>
+          <button
+            type="button"
+            class="subagent-title"
+            tabindex=${isCurrent ? '-1' : nothing}
+          >${parent.title || parent.conv_id}</button>
+        </td>
+        <td class="subagent-spawned">${this.#spawnedAt(parent.created_at || '') || '—'}</td>
+        <td class="subagent-duration">${this.#durationOf(parent) || '—'}</td>
+      </tr>
+    `;
+  }
+
   render() {
     // The panel renders into this._panelMount (document.body) via updated();
     // the host itself stays an empty anchor in its parent template.
@@ -260,6 +312,9 @@ export class SubagentPanel extends LitElement {
   #panel() {
     if (!this.open) return nothing;
     const rows = Array.isArray(this.subagents) ? this.subagents : [];
+    const parent = this.parent && typeof this.parent === 'object'
+      ? /** @type {import('../lib/api-client/index.js').SessionConversationItem} */ (this.parent)
+      : null;
 
     return html`
       <div class="subagent-panel" role="dialog" aria-modal="true" aria-label="Subagents"
@@ -275,7 +330,7 @@ export class SubagentPanel extends LitElement {
             @click=${() => this.dispatchEvent(new Event('close'))}
           >&times;</button>
         </div>
-        ${rows.length === 0 ? html`
+        ${rows.length === 0 && !parent ? html`
           <p class="subagent-empty">No subagents</p>
         ` : html`
           <table class="subagent-table">
@@ -288,6 +343,7 @@ export class SubagentPanel extends LitElement {
               </tr>
             </thead>
             <tbody>
+              ${parent ? this.#parentRow(parent) : nothing}
               ${rows.map((sub) => html`
                 <tr class="subagent-row" data-conv-id=${sub.conv_id} @click=${this.#handleRowClick}>
                   <td class="subagent-status status-${sub.status || 'idle'}">

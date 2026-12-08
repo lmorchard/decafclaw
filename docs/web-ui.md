@@ -619,6 +619,18 @@ switches the conversation view to that subagent and closes the panel. The
 panel closes on conversation change, the same discipline as the inspector:
 a panel describing conversation A must not linger over conversation B.
 
+The table pins the session's root conversation as its top row (#2292). While
+a subagent is open, that row is the return path: clicking it switches the
+conversation view back to the parent through the same `open-subagent` flow a
+child row uses, and closes the panel. While the parent itself is open, the
+row is highlighted as the current conversation (`aria-current`) and stays
+inert — no duplicate navigation for the conversation already on screen. The
+row carries the parent's status, title, spawn time, and duration when the
+store has them; when the listing has not loaded them, the cells fall back to
+em dashes rather than guessing values. The panel's frame gives the card
+`0.75rem` of padding and keeps the title and close button on one flex row at
+every width, matching the files-modified panel (#2202).
+
 Data is the existing `GET /api/sessions` payload — the same session hierarchy
 the sidebar renders, with each child's `kind` and `status`. There is no
 second endpoint, and no LLM call derives the activity line: the child title
@@ -875,7 +887,7 @@ Lit web components in `src/decafclaw/web/static/`:
 | `conversation-sidebar` | `components/conversation-sidebar.js` | Sidebar shell: section selector, per-section panels (vault, files, schedules, calendar, tags), config footer; delegates the list to `conversation-list` and the controls to `conversation-controls` |
 | `conversation-list` | `components/conversation-list.js` | Conversation hierarchy: folders, one parent row per session group, status badges, search, create actions (#1406) |
 | `conversation-controls` | `components/conversation-controls.js` | Context inspector, subagent panel, and files-modified panel owned by the sidebar; `chat-controls`' meter summons the inspector via `toggle-context-inspector` (#1407), its indicator and files button summon the panels via `toggle-subagent-panel` (#2033) and `toggle-modified-files-panel` (#2112) |
-| `subagent-panel` | `components/subagent-panel.js` | Subagent detail popover: status, title, spawn time, duration; a row click opens that child (#2033) |
+| `subagent-panel` | `components/subagent-panel.js` | Subagent detail popover: status, title, spawn time, duration; a row click opens that child (#2033), and a pinned top parent row returns to the parent conversation — highlighted and inert when already viewing it (#2292) |
 | `modified-files-panel` | `components/modified-files-panel.js` | Session resources popover: one row per workspace path or vault page, grouped under Workspace Files / Vault Pages sections with created/modified and last-touch time; row clicks route through `handleConversationLinkClick` into the in-session editor/wiki (#2112, #2203) |
 | `wiki-editor` | `components/wiki-editor.js` | WYSIWYG markdown page editor (see [host contract](#the-wiki-editor-host-contract)) |
 | `wiki-page` | `components/wiki-page.js` | Page viewer/renderer |

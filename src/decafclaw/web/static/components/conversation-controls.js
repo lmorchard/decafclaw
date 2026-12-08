@@ -1,4 +1,5 @@
 import { LitElement, html } from 'lit';
+import { parentConvIdOf } from '../lib/conversation-store.js';
 import './context-inspector.js';
 import './subagent-panel.js';
 import './modified-files-panel.js';
@@ -159,6 +160,32 @@ export class ConversationControls extends LitElement {
     }));
   }
 
+  /**
+   * The session's root conversation for the panel's pinned top row (#2292):
+   * the parent of a delegated child, or the active conversation itself while
+   * it is the root with children. The row renders only when there is
+   * something to return to or highlight — children exist, or the active
+   * conversation is a child — and resolves through the store so the row
+   * carries the parent's title and live status when the listing has them.
+   * @returns {import('../lib/api-client/index.js').SessionConversationItem | null}
+   */
+  get #parent() {
+    const convId = this.#activeId;
+    if (!convId) return null;
+    const parentId = parentConvIdOf(convId);
+    const subagents = this.#subagents;
+    if (!parentId && subagents.length === 0) return null;
+    const item = this.store?.getParentConversation?.(convId) ?? { conv_id: parentId || convId, title: '' };
+    const rootId = item.conv_id || parentId || convId;
+    return {
+      ...item,
+      title: this.store?.getConversationTitle?.(rootId) || item.title || '',
+      // Live map first, then the listing's status; '' when neither knows, so
+      // the panel can show a clean fallback cell instead of a bogus status.
+      status: this.store?.getConversationStatus?.(rootId, /** @type {any} */ (item.status ?? '')) ?? '',
+    };
+  }
+
   render() {
     const convId = this.#activeId;
     return html`
@@ -172,6 +199,7 @@ export class ConversationControls extends LitElement {
         .convId=${convId}
         .open=${this._subagentPanelOpen}
         .subagents=${this.#subagents}
+        .parent=${this.#parent}
         @open-subagent=${this.#handleOpenSubagent}
         @close=${() => { this._subagentPanelOpen = false; }}
       ></subagent-panel>
