@@ -714,6 +714,11 @@ class _TurnLifecycle:
         """
         conv_id = self.state.conv_id
         result_holder: list[Any] = []
+        # Hoisted out of the try so the settle path can read it: the normal
+        # limb sets it, but the CancelledError/Exception limbs never do, and
+        # the recency decision in ``finally`` must not NameError there
+        # (#2295). A turn that did not complete is never "visible".
+        suppress = False
         try:
             if self.kind is TurnKind.WORKFLOW:
                 from .workflow.resume import run_workflow_turn
@@ -854,6 +859,14 @@ class _TurnLifecycle:
             turn_reason = _turn_settle_outcome(
                 is_cancelled, result_holder[0].termination_reason if result_holder else None
             )
+            # Recency (#2295): a turn that left the user something to read
+            # promotes the conversation in the web sidebar; a silent wake, a
+            # cancel, or a failure does not. Until this existed, updated_at
+            # moved only for human websocket sends, so a visible wake reply
+            # never rose in the list — and a delivery being probed for by its
+            # timestamp read as a drop (#2286).
+            if turn_reason == "completed" and not suppress:
+                self.manager._record_turn_recency(conv_id)
             async with self.state.lock:
                 # Circuit breaker tracking is USER-only (task turns are
                 # externally rate-limited by the scheduler / heartbeat
@@ -2799,6 +2812,34 @@ class ConversationManager:
                 continue
             else:
                 writer(ctx, value)
+
+    def _record_turn_recency(self, conv_id: str) -> None:
+        """Mark ``conv_id`` as freshly updated in the web conversation index (#2295).
+
+        The sidebar sorts by ``updated_at``, and before this the field moved
+        only on a human websocket send (``web/websocket.py``) or a note-mode
+        ``session_send``. Every other turn — a visible wake reply, a
+        substantive background completion — left it frozen, so conversations
+        with new content never rose and a delivery being probed for by its
+        timestamp looked like a drop (#2286).
+
+        Runs on the event loop on purpose: ``ConversationIndex._load``/`_save``
+        is a synchronous read-modify-write that is only safe when no await
+        sits between the read and the write (see the same note at
+        ``tools/session_tools.py``). Do not move this to ``to_thread``.
+
+        Best-effort: recency is presentation metadata, so an index write that
+        fails (missing file, disk error) must not fail a turn that already
+        settled successfully. ``touch`` is a no-op for conversations with no
+        index entry, which is what keeps schedule/heartbeat/system
+        conversations out of the sidebar.
+        """
+        from .web.conversations import ConversationIndex
+
+        try:
+            ConversationIndex(self.config).touch(conv_id)
+        except Exception as exc:
+            log.warning("Could not record recency for conv %s: %s", conv_id[:8], exc)
 
     def _save_conversation_state(self, state: ConversationState, ctx) -> None:
         """Persist ctx-driven state into ``state.persisted``.
