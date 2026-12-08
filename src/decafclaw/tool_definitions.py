@@ -41,6 +41,7 @@ def reconcile_mcp_tools(ctx: "Context") -> None:
     """
     if not ctx.tools.mcp_frozen:
         from .mcp_client import get_registry
+        from .mcp_suppression import load_suppressed_servers
 
         mcp_registry = get_registry()
         if mcp_registry is not None:
@@ -49,7 +50,12 @@ def reconcile_mcp_tools(ctx: "Context") -> None:
             # into it and notice the upstream came back. Scheduled, not awaited:
             # this runs on the turn path and must not block on a connect attempt.
             mcp_registry.start_reprobe_failed()
-        ctx.tools.mcp_definitions = list(mcp_registry.get_tool_definitions()) if mcp_registry else []
+        # Per-conversation suppression only filters this ctx's snapshot; the
+        # shared registry stays connected for every other conversation (#2263).
+        suppressed = load_suppressed_servers(ctx.config, ctx.key(""))
+        ctx.tools.mcp_definitions = (
+            list(mcp_registry.get_tool_definitions(exclude_servers=suppressed)) if mcp_registry else []
+        )
 
 
 def refresh_dynamic_tools(ctx: "Context") -> None:
@@ -142,10 +148,12 @@ def collect_all_tool_defs(ctx: "Context") -> list:
         all_tools = all_tools + ctx.tools.mcp_definitions
     else:
         from .mcp_client import get_registry
+        from .mcp_suppression import load_suppressed_servers
 
         mcp_registry = get_registry()
         if mcp_registry:
-            all_tools = all_tools + mcp_registry.get_tool_definitions()
+            suppressed = load_suppressed_servers(ctx.config, ctx.key(""))
+            all_tools = all_tools + mcp_registry.get_tool_definitions(exclude_servers=suppressed)
 
     return _dedupe_by_name(all_tools)
 
