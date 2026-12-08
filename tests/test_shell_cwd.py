@@ -156,7 +156,7 @@ async def test_handoff_path_uses_cwd(ctx):
             new_callable=AsyncMock,
             return_value={"approved": True},
         ),
-        patch("decafclaw.skills.background.tools._get_job_manager", return_value=manager),
+        patch("decafclaw.skills.background._registry._get_job_manager", return_value=manager),
     ):
         result = await tool_shell(ctx, "echo hi", cwd="sub")
 
