@@ -113,7 +113,7 @@ Because macOS container runtimes do not support paravirtualized Metal drivers to
 - [x] No `sudo` access for `scavenger`.
 - [x] Operator home directory permissions set to `0700` to prevent direct `scavenger` read access. This does not stop a container engine that reads the home directory as the operator (see below).
 - [x] Ephemeral jobs run with `--rm` and automatic `trap ... EXIT` workspace deletion.
-- [x] Every container runs with a process-table cap (`--pids-limit`, default `4096`) and bounded json-file logs (default `10m` × 3 files) to limit the impact of a fork bomb or runaway build.
+- [x] Every container runs with a process-table cap (`--pids-limit`, default `16384`) and bounded json-file logs (default `10m` × 3 files) to limit the impact of a fork bomb or runaway build.
 - [x] Containers use an explicit network mode: `--network=none` for jobs that need no downloads, `--network=default` otherwise.
 
 ---

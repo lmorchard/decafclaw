@@ -23,7 +23,7 @@
       "limits": {
         "default_memory": "16g",
         "default_cpus": 8,
-        "pids_limit": 4096,
+        "pids_limit": 16384,
         "log_max_size": "10m",
         "log_max_file": 3
       },
@@ -46,7 +46,7 @@
       "limits": {
         "default_memory": "16g",
         "default_cpus": 8,
-        "pids_limit": 4096,
+        "pids_limit": 16384,
         "log_max_size": "10m",
         "log_max_file": 3
       },

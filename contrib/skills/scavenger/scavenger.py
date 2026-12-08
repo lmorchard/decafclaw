@@ -85,7 +85,7 @@ class HostConfig:
     priority: int = 100  # Lower number = higher priority
     default_memory: str = "16g"
     default_cpus: int = 8
-    pids_limit: int = 4096  # --pids-limit for every container; -1 disables the cap
+    pids_limit: int = 16384  # --pids-limit for every container; -1 disables the cap
     log_max_size: str = "10m"  # --log-opt max-size (docker/podman json-file driver)
     log_max_file: int = 3  # --log-opt max-file (docker/podman json-file driver)
     tags: List[str] = field(default_factory=list)
@@ -153,7 +153,7 @@ def load_fleet_config(config_path: Optional[str] = None) -> Dict[str, HostConfig
             priority=h.get("priority", 100),
             default_memory=limits.get("default_memory", "16g"),
             default_cpus=limits.get("default_cpus", 8),
-            pids_limit=limits.get("pids_limit", 4096),
+            pids_limit=limits.get("pids_limit", 16384),
             log_max_size=limits.get("log_max_size", "10m"),
             log_max_file=limits.get("log_max_file", 3),
             tags=h.get("tags", []),
@@ -178,6 +178,13 @@ SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 # foreign-owned entries (root ``__KMP_REGISTERED_LIB_*``, etc.) aborted every
 # build. shlex.quote leaves ``$(...)`` intact so it survives ``remote_argv``.
 EMPTY_BUILD_CONTEXT = "$(mktemp -d)"
+
+# Placeholder for the caller-supplied build context. ``image_build_args`` runs
+# the context through ``shlex.join`` (via ``remote_argv``), which would
+# single-quote a ``$VAR`` into a literal so it never expands on the remote
+# shell. ``ensure_remote_image`` builds with this token and replaces it after
+# quoting, so the shell variable expands where the directory actually exists.
+BUILD_CONTEXT_TOKEN = "SCAVENGER_BUILD_CONTEXT_SENTINEL"
 
 # Environment variables for reserved environments live here rather than in the
 # lease cache: reconcile_leases() rebuilds that cache from host labels, so
@@ -1345,12 +1352,22 @@ def ensure_remote_image(host: HostConfig, tag: str, dockerfile_path: str) -> Non
     # /private/tmp holding foreign-owned files the scavenger user cannot stat --
     # aborts the legacy builder before the Dockerfile is even read. The
     # directory is removed on the way out whether the build succeeds or fails.
+    # ``image_build_args`` already ends with a build-context argument (default
+    # is the literal shell token ``$(mktemp -d)``). Appending a second
+    # ``$BUILD_CTX`` here made ``podman build`` receive two contexts and abort
+    # with ``accepts at most 1 arg(s), received 2`` -- so no recipe could build
+    # on any host lacking a cached image.
+    #
+    # Pass the freshly made directory as *the* context argument. It must reach
+    # the remote shell as ``$(...)`` so it expands *there* (the path is on the
+    # remote host, not here), so it is not a pre-made variable: ``shlex.join``
+    # in ``remote_argv`` would single-quote ``$BUILD_CTX`` into a literal.
     tmp_root = "$HOME/.cache/scavenger/tmp"
     build_cmd = (
         f"mkdir -p {tmp_root} && "
         f"BUILD_CTX=$(mktemp -d {tmp_root}/ctx.XXXXXX) && "
         f"trap 'rm -rf $BUILD_CTX' EXIT && "
-        f"{remote_argv(image_build_args(host, tag))} $BUILD_CTX"
+        f"{remote_argv(image_build_args(host, tag, BUILD_CONTEXT_TOKEN))}".replace(BUILD_CONTEXT_TOKEN, "$BUILD_CTX")
     )
     ssh_proc = subprocess.Popen(
         ["ssh", "-o", "BatchMode=yes", host.ssh_alias, build_cmd],
