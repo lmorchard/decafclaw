@@ -20,6 +20,11 @@ from uuid import uuid4
 
 from decafclaw.media import ToolResult, WidgetRequest
 from decafclaw.progress_tracker import progress_payload, progress_step
+from decafclaw.skills.background._registry import (  # noqa: F401 — re-exported; the registry itself lives in _registry (#2271)
+    _get_job_manager,
+    _managers,
+    get_job_manager,
+)
 from decafclaw.skills.background.parsers import (
     BaseProgressParser,
     ProgressParserPreset,
@@ -1385,32 +1390,12 @@ class BackgroundJobManager:
         return stopped
 
 
-# Module-level registry keyed by conv_id. We can't use ctx.skills.data
-# because it gets JSON-serialized for persistence, and BackgroundJobManager
-# contains non-serializable state (subprocess handles, asyncio tasks, deques).
-_managers: dict[str, BackgroundJobManager] = {}
-
-
-def _get_job_manager(ctx: "Context") -> BackgroundJobManager:
-    """Get or create the per-conversation BackgroundJobManager."""
-    conv_id = ctx.conv_id or ctx.context_id
-    if conv_id not in _managers:
-        _managers[conv_id] = BackgroundJobManager()
-    manager = _managers[conv_id]
-    # Clean up empty managers to prevent unbounded growth of _managers dict
-    empty = [cid for cid, m in _managers.items() if not m.jobs and cid != conv_id]
-    for cid in empty:
-        del _managers[cid]
-    return manager
-
-
-def get_job_manager(ctx: "Context") -> BackgroundJobManager:
-    """Public accessor for the per-conversation job manager (#2171).
-
-    Other tool modules (ssh_tools) share the same registry so job IDs, status,
-    stop, and list observe every background process in the conversation.
-    """
-    return _get_job_manager(ctx)
+# The per-conversation job registry (_managers, _get_job_manager,
+# get_job_manager) lives in _registry.py — a regular package module the
+# skill loader never re-execs — and is re-exported above. Ownership there
+# keeps every loaded module object (and the statically imported tools used
+# by shell_tools/ssh_tools) sharing one _managers dict; state defined here
+# would be per-module-instance and orphan handles across the boundary (#2271).
 
 
 # -- Tool functions -----------------------------------------------------------
@@ -2009,6 +1994,8 @@ async def shutdown() -> None:
     """
     for manager in list(_managers.values()):
         await manager.cleanup_all()
+    # Clear the shared registry in place: rebinding _managers here (or in any
+    # re-exporting module) would split the registry across module objects (#2271).
     _managers.clear()
 
 

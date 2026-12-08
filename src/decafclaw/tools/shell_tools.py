@@ -3432,10 +3432,14 @@ async def _execute_command_with_handoff(ctx: "Context", command: str, cwd: str |
 
     Approval already happened in ``tool_shell``; this never re-approves.
     """
-    # Function-level import: decafclaw.skills.background.tools imports
-    # check_shell_approval from this module, so a module-level import would cycle.
+    # Function-level imports: decafclaw.skills.background.tools imports
+    # check_shell_approval from this module, so a module-level import would
+    # cycle. The job registry itself lives in _registry — a canonical module
+    # the skill loader never re-execs — so every module object (including the
+    # skill-loaded one) shares one _managers dict (#2271).
     try:
-        from decafclaw.skills.background.tools import JobStatus, _get_job_manager
+        from decafclaw.skills.background._registry import _get_job_manager
+        from decafclaw.skills.background.tools import JobStatus
     except Exception as exc:  # noqa: BLE001 - fail open to the legacy path
         log.warning(f"[tool:shell] background runner unavailable ({exc}); using blocking execution")
         return await _execute_command(ctx, command, timeout=ctx.config.shell.max_runtime_sec, cwd=cwd)
