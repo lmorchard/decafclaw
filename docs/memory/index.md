@@ -1,7 +1,7 @@
-# Knowledge & Memory
+# Memory, Vault, and Conversations
 
-- [Vault](vault.md) — Obsidian-compatible knowledge base, frontmatter, `[[wiki-links]]`, backlink & PageRank indices, garden audit/link/delete tools, user-page write gates
-- [Semantic Search](semantic-search.md) — `sqlite-vec` + `fts5` hybrid retrieval, FastEmbed local ONNX embeddings, `make reindex`, `make prune-embeddings`, `decafclaw-search`
-- [Dream Consolidation](dream-consolidation.md) — scheduled `!dream` consolidation and `!garden` structural maintenance
-- [Conversations & Compaction](conversations.md) — session-scoped JSONL archives, fork/dissect, cancel/abort markers, side questions, turn lifecycle, compaction, context meter
-- [Notes (Scratchpad)](notes.md) — per-conversation append-only `notes.md`, auto-injection, `notes_append` / `notes_read`
+- [Obsidian Vault](vault.md): Obsidian-compatible Markdown pages, `[[wikilinks]]`, frontmatter, `vault_*` tools, and `@[[Page]]` mentions.
+- [Semantic Search](semantic-search.md): hybrid dense embeddings (`sqlite-vec`) + SQLite FTS5 + Reciprocal Rank Fusion (RRF).
+- [Dream Consolidation](dream-consolidation.md): scheduled nightly distillation of daily journals into curated vault pages.
+- [Conversations and Compaction](conversations.md): `archive.jsonl` storage, folders, compaction, and decision slices.
+- [Scratchpad Notes](notes.md): transient per-conversation notes that survive compaction without polluting the vault.

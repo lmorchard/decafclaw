@@ -1,24 +1,23 @@
-# Streaming LLM Responses
+# Streaming
 
-DecafClaw streams LLM response tokens as they arrive via Server-Sent Events (SSE) and delivers incremental updates over the WebSocket gateway (`/ws/chat`) and Mattermost message edits.
-
-## Configuration
-
-| Variable | Config field | Default | Description |
-|---|---|---|---|
-| `LLM_STREAMING` | `llm.streaming` / `model_configs.<name>.streaming` | `true` | Enable streaming; `false` waits for full completion |
-| `MATTERMOST_STREAM_THROTTLE_MS` / `LLM_STREAM_THROTTLE_MS` | `mattermost.stream_throttle_ms` | `200` | Min interval (ms) between Mattermost placeholder edits |
-
-Per-model `streaming` on `model_configs.<name>` overrides `llm.streaming` (`config.resolve_streaming`).
+DecafClaw streams LLM tokens to Mattermost and the Web UI as they arrive, instead of waiting for the full response.
 
 ## How it works
 
-1. Provider adapters (`vertex`, `openai`, `openai-compat`, `openai-responses`) stream SSE chunks and emit `llm_chunk` events (`content` / `thinking`).
-2. **Web UI / TUI / Android:** `_StreamBuffer` in `web/websocket.py` accumulates chunks and forwards `stream_chunk` frames over `/ws/chat`, flushing complete segments as `message_complete` on iteration/tool/confirmation/turn boundaries.
-3. **Mattermost:** `mattermost_display.py` edits a placeholder post on the `stream_throttle_ms` cadence (suppressing 429 failures and flushing final text on completion) and shows inline tool-call indicators during tool execution.
+Both `vertex.py` and `openai_compat.py` implement `complete_streaming()` with an `on_chunk(chunk_type, data)` callback (`"text"` or `"thinking"`).
 
-## Technical details
+`agent.py` forwards chunks as `EventBus` `llm_chunk` events (`chunk_type`: `"text"`, `"thinking"`, or `"clear"`). On intermediate tool-call turns, streaming still runs and emits `tool_status` updates, then clears partial text before tool execution. `reflect_response` uses non-streaming calls.
 
-- **Usage stats:** OpenAI-compatible streams request `stream_options: {"include_usage": true}` and fall back cleanly when unsupported.
-- **Partial failure:** If a stream errors mid-response, accumulated partial content is preserved with `finish_reason="error"`.
-- **Callback isolation:** Display callback exceptions are logged without aborting the stream.
+## Client rendering
+
+- **Mattermost (`mattermost.py`)**: buffers chunks, edits the placeholder message every ~1 second (`MATTERMOST_STREAM_THROTTLE_MS`, default `1000`), and flushes the final text on `turn_complete`.
+- **Web UI (`web/websocket.py`)**: forwards chunks immediately over `/ws/chat` as `MESSAGE_TYPES.CHUNK`. The client appends text and thinking blocks in real time.
+
+## Configuration
+
+| Config Path | Env Var | Default | Description |
+|---|---|---|---|
+| `llm.streaming` | `LLM_STREAMING` | `true` | Stream LLM responses |
+| `mattermost.stream_throttle_ms` | `MATTERMOST_STREAM_THROTTLE_MS` | `1000` | Mattermost message-edit throttle (ms) |
+
+Per-conversation overrides are available in the Web UI and via WebSocket `set_model`.

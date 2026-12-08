@@ -1,39 +1,30 @@
-# HTTP Server & Interactive Buttons
+# HTTP Server
 
-DecafClaw's Starlette/uvicorn HTTP server (`src/decafclaw/http_server.py`) runs in-process alongside Mattermost and serves the [Web UI](web-ui.md), `/ws/chat`, `/health`, `/metrics`, and confirmation callbacks (Mattermost interactive buttons + ntfy action buttons).
+DecafClaw runs a single FastAPI + Uvicorn server for the Web UI, REST APIs, `/ws/chat`, `/metrics`, `/health`, and Mattermost/ntfy action callbacks.
 
-## Setup
+## Lifecycle
 
-```bash
-HTTP_ENABLED=true
-HTTP_HOST=0.0.0.0
-HTTP_PORT=18880
-HTTP_SECRET=your-random-secret-here   # generate: python3 -c "import secrets; print(secrets.token_urlsafe(32))"
-HTTP_BASE_URL=http://decafclaw.example.com:18880  # optional; auto-detected from host/port
-```
+When `http.enabled` is true (`HTTP_ENABLED=true`), `runner.py` creates the FastAPI app via `web/app.py:create_app()` and runs Uvicorn as an `asyncio` task.
 
-Your Mattermost server (and ntfy action taps) must be able to reach `HTTP_BASE_URL` (check firewall / Tailscale / reverse proxy).
+The server shares the process `EventBus`, `ConversationManager`, and configuration.
 
-## Interactive buttons & emoji fallback
+## Authentication
 
-Tool confirmation prompts post interactive buttons (**Approve** / **Deny** / **Allow Pattern** or **Always**), which POST to `/actions/confirm` and update the original post. Emoji reactions work concurrently alongside buttons; emoji instruction text hides automatically when `HTTP_ENABLED=true` unless `MATTERMOST_ENABLE_EMOJI_CONFIRMS=true`.
+- **Web UI and REST API**: bearer token (`http.secret` or auto-generated `data/{agent_id}/web_tokens.json`).
+- **Mattermost / ntfy callbacks**: signed HMAC tokens generated per confirmation request.
+- **`/health` and `/metrics`**: unauthenticated.
+
+## Route modules
+
+Each resource defines its Pydantic models, handlers, and `APIRouter` in `src/decafclaw/web/<resource>_routes.py`, and `create_app()` mounts them:
+
+- `auth_routes.py`: login, token check, logout
+- `conversation_routes.py`: conversation CRUD, folders, archives, and context inspection
+- `vault_routes.py`: vault pages, rename, delete, backlinks, and search
+- `workspace_routes.py`: workspace file tree, preview, upload, and delete
+- `terminal_routes.py`: WebSocket PTY bridge for `/terminal`
+- `schedule_routes.py`, `notification_routes.py`, `skill_routes.py`, `config_routes.py`, `model_routes.py`
 
 ## Configuration
 
-See [Configuration — `http` & `mattermost`](../setup/config.md#http--terminal): `HTTP_ENABLED`, `HTTP_HOST`, `HTTP_PORT`, `HTTP_SECRET`, `HTTP_BASE_URL`, `MATTERMOST_ENABLE_EMOJI_CONFIRMS`.
-
-## Routes
-
-### `GET /health`
-
-Unauthenticated liveness/readiness probe (`200` when `"ok"`, `503` when `"degraded"`). Reports `commit` (`DECAFCLAW_COMMIT_SHA` or `git rev-parse HEAD`), `busy` (`known`, `active`, `conversations`), `process` (`uptime_seconds`, `memory_rss_mb`), `mcp_servers` (`configured`, `connected`, `failed`, `connecting`, `disconnected`, `connected_servers`, `tool_count`, `servers`), `heartbeat`, `embeddings`, and `schedules`. Keep bound to a trusted network or loopback if server/schedule names shouldn't be exposed.
-
-### `POST /actions/confirm` & `POST /actions/cancel`
-
-Handles Mattermost interactive button callbacks (`?secret=<HTTP_SECRET>`) and single-use ntfy action tokens (`?token=...`), resolving pending confirmations through `ConversationManager`.
-
-## Mattermost configuration & gotchas
-
-- **System Console → Environment → Developer → Allow untrusted internal connections to:** add the DecafClaw hostname/IP so Mattermost does not silently drop LAN callbacks.
-- **System Console → Integrations → Integration Management → Enable interactive messages:** must be enabled.
-- **No underscores in button action IDs:** Mattermost silently drops button callbacks whose action `id` contains `_`; use camelCase or flat lowercase.
+See [Configuration Reference](../setup/config.md#http) for `http.enabled`, `http.host`, `http.port`, `http.secret`, and `http.callback_base`.

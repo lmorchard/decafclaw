@@ -4,14 +4,14 @@ Deploy DecafClaw as a persistent systemd user service on a Debian 12+ VM.
 
 ## Quick Start
 
-1. Clone and run setup on the VM:
+1. Clone the repository and run the VM setup script:
    ```bash
    git clone https://github.com/lmorchard/decafclaw.git ~/decafclaw
    cd ~/decafclaw
    ./scripts/setup-vm.sh
    ```
-2. Configure `~/decafclaw/.env` (or `data/{agent_id}/config.json` with `${VAR}` refs in `.env`): LLM provider, optional Mattermost credentials, `HTTP_ENABLED`/`HTTP_SECRET`, `TABSTACK_API_KEY`. See [Installation](installation.md) and [LLM Providers](providers.md).
-3. Start and verify:
+2. Configure `~/decafclaw/.env` (or `data/{agent_id}/config.json` with `${VAR}` references in `.env`) with your LLM provider, optional Mattermost credentials, `HTTP_ENABLED` and `HTTP_SECRET`, and `TABSTACK_API_KEY`. See [Installation](installation.md) and [LLM Providers](providers.md).
+3. Start the service and check logs:
    ```bash
    systemctl --user enable --now decafclaw
    systemctl --user status decafclaw
@@ -22,14 +22,14 @@ Deploy DecafClaw as a persistent systemd user service on a Debian 12+ VM.
 
 ### Via chat (`/update` / `!update`)
 
-Human-only side-effect command (no LLM turn or archive write):
-1. `/update` fetches and previews commits against `origin/production` (or upstream).
-2. Refuses if any conversation has an active turn, the working tree is dirty, or the target is not a fast-forward.
-3. `/update confirm` (or `--yes`) triggers `systemctl --user start --no-block decafclaw-deploy.service` and reports back via a post-restart wake.
+`/update` is a human-only side-effect command with no LLM turn or archive write:
+1. `/update` fetches and previews incoming commits against `origin/production` (or upstream).
+2. The command refuses if any conversation has an active turn, the working tree is dirty, or the target is not a fast-forward.
+3. `/update confirm` (or `--yes`) starts `decafclaw-deploy.service` and reports the result after restart via a wake turn.
 
 ### External deploy runner (`scripts/deploy_runner.py`)
 
-Runs under system Python (never imports `decafclaw`, so a broken checkout cannot break rollback) under a `flock`, invoked by `decafclaw-deploy.service` / `decafclaw-deploy.timer` (5-minute poll) or manually:
+The runner executes under system Python (never importing `decafclaw` so a broken checkout cannot break rollback) under a `flock`, invoked by `decafclaw-deploy.service` and `decafclaw-deploy.timer` (5-minute poll) or manually:
 
 ```bash
 /usr/bin/python3 ~/decafclaw/scripts/deploy_runner.py \
@@ -40,39 +40,39 @@ Runs under system Python (never imports `decafclaw`, so a broken checkout cannot
     --notify-file ~/.decafclaw/decafclaw/workspace/notifications/inbox.jsonl
 ```
 
-**Flow:** lock → resolve candidate SHA (non-quarantined, ahead of `HEAD`) → idle check (`--defer-busy` skips tick; notifies once past `--deferral-cap-hours`, default 6) → manual-action guard (`Deploy-Action: manual` trailer or `### ⚠️ Deployment Notes` in `CHANGELOG.md` blocks with exit 5 unless `--ack-manual`) → backup (refuses stop on failure unless `--allow-no-backup`) → stop → fast-forward → `uv sync` → `pre_start` hooks → start → verify `/health` (matching commit SHA, `status == "ok"`, no MCP connected-server or tool-count regression; rolls back to `last_good` on failure) → `post_start` hooks (failure notifies without rollback).
+The runner executes this sequence: lock → resolve non-quarantined candidate SHA ahead of `HEAD` → idle check (`--defer-busy` skips busy ticks and notifies once past `--deferral-cap-hours`, default 6) → manual-action guard (`Deploy-Action: manual` trailer or `### ⚠️ Deployment Notes` in `CHANGELOG.md` blocks with exit 5 unless `--ack-manual`) → backup (refuses stop on failure unless `--allow-no-backup`) → stop → fast-forward → `uv sync` → `pre_start` hooks → start → check `/health` (matching commit SHA, `status == "ok"`, no MCP connected-server or tool-count regression; rolls back to `last_good` on failure) → `post_start` hooks (failure notifies without rollback).
 
-- **State & quarantine:** `~/.local/state/decafclaw-deploy/state.json` tracks `last_good`, `quarantined` (after `--max-attempts`, default 2), `last_attempt`, `first_seen`, `deferral_notified`, `manual_notified`. Corrupt state refuses to deploy rather than resetting.
-- **Hooks manifest (`--hooks-manifest`):** JSON with `pre_start` (`when: "pre-start"`) and `post_start` (`when: "post-start"`) arrays; hooks must be idempotent.
-- **Branch protection:** Create and protect `production` (`git switch -c production main && git push -u origin production`) before enabling `decafclaw-deploy.timer`.
-- **Exit codes:** `0` success / up-to-date / post-start-hook-failed; `1` config/manifest error; `2` refused pre-stop (guard, health, backup); `3` rolled back; `4` deploy + rollback failed; `5` lock/quarantined/manual-action blocked.
-- **Manual fallback:** `scripts/deploy.sh` backs up and pulls without `/health` verification or rollback.
+- State and quarantine: `~/.local/state/decafclaw-deploy/state.json` tracks `last_good`, `quarantined` (after `--max-attempts`, default 2), `last_attempt`, `first_seen`, `deferral_notified`, and `manual_notified`. Corrupt state refuses to deploy rather than resetting.
+- Hooks manifest (`--hooks-manifest`): JSON with `pre_start` (`when: "pre-start"`) and `post_start` (`when: "post-start"`) arrays. Hooks must be idempotent (safe to run twice).
+- Branch protection: create and protect `production` (`git switch -c production main && git push -u origin production`) before enabling `decafclaw-deploy.timer`.
+- Exit codes: `0` success, up-to-date, or post-start-hook-failed; `1` configuration or manifest error; `2` refused before stop (guard, health, backup); `3` rolled back; `4` deploy and rollback both failed; `5` lock, quarantined, or manual-action blocked.
+- Manual fallback: `scripts/deploy.sh` backs up and pulls without `/health` verification or rollback.
 
 ### Bounding child commands
 
-Child commands (`git`, `systemctl`, `uv sync`, backup) can block in uninterruptible D-state on a `hard` NFS mount, where `subprocess.run(timeout=...)` hangs in `wait()`. `_run_command` spawns each child in its own session (`start_new_session=True`), uses `communicate(timeout=...)`, calls `killpg` without waiting on expiry, and returns exit `124` without reading partial stdout/stderr. `DECAFCLAW_DEPLOY_COMMAND_TIMEOUT` defaults to `1800` s (`0` disables). A backup timeout (`124`) returns `EXIT_REFUSED` (`2`).
+Child commands (`git`, `systemctl`, `uv sync`, backup) can block in uninterruptible D-state on a `hard` NFS mount, where `subprocess.run(timeout=...)` hangs in `wait()`. `_run_command` spawns each child in its own session (`start_new_session=True`), uses `communicate(timeout=...)`, calls `killpg` without waiting on expiry, and returns exit `124` without reading partial output. `DECAFCLAW_DEPLOY_COMMAND_TIMEOUT` defaults to `1800` seconds (`0` disables). A backup timeout (`124`) returns `EXIT_REFUSED` (`2`).
 
 ### Backups (`scripts/backup.py`)
 
-Archives non-reproducible state (`workspace/sessions/`, `drafts/`, `todos/`, `notifications/`, `newsletter/`, `config.json`, `USER.md`, `CUSTOM.md`, `skills/`, `approval_state/`, `schedules/`, `scheduled_wakes/`, `file_watches/`, `secrets/`, `web/`, `web_conversations.json`, `workspace_index.json`, plus repo `.env` as `env` with mode `0600`) to `backups/decafclaw-YYYYMMDD-HHMMSS.tar.gz` + `.json` manifest; excludes git checkouts, `.venv`, `embeddings.db*`, telemetry/audit logs, prior backups. Retains 5 archives and 30 manifests. Defers when `/health` shows an active turn (up to 4 deferrals; `--force` overrides).
+`scripts/backup.py` archives non-reproducible state (`workspace/sessions/`, `drafts/`, `todos/`, `notifications/`, `newsletter/`, `config.json`, `USER.md`, `CUSTOM.md`, `skills/`, `approval_state/`, `schedules/`, `scheduled_wakes/`, `file_watches/`, `secrets/`, `web/`, `web_conversations.json`, `workspace_index.json`, plus repo `.env` as `env` with mode `0600`) to `backups/decafclaw-YYYYMMDD-HHMMSS.tar.gz` and a `.json` manifest. It excludes git checkouts, `.venv`, `embeddings.db*`, telemetry and audit logs, and prior backups. It retains 5 archives and 30 manifests, and defers when `/health` reports an active turn (up to 4 deferrals; `--force` overrides).
 
-Installed via `deploy/decafclaw-backup.{service,timer}` (`TimeoutStartSec=45min`). Restore stops the service, extracts the archive into a fresh data dir, extracts `env` to `~/decafclaw/.env`, restarts, and runs `make reindex`.
+Install via `deploy/decafclaw-backup.{service,timer}` (`TimeoutStartSec=45min`). To restore: stop the service, extract the archive into a fresh data directory, extract `env` to `~/decafclaw/.env`, restart, and run `make reindex`.
 
-## Systemd Unit & Stop Budget
+## Systemd Unit and Stop Budget
 
 `~/.config/systemd/user/decafclaw.service` runs as a user service (`Restart=always`, `StartLimitBurst=5`, `StartLimitIntervalSec=300`, `KillMode=mixed`). Enable boot persistence with `loginctl enable-linger`.
 
-`deploy/decafclaw.service` uses `TimeoutStopSec=${DECAFCLAW_TIMEOUT_STOP_SEC}` so systemd's stop timeout is derived from `RESTART_ON_IDLE_MAX_WAIT_SEC + 30s` (default `150s`), ensuring on-idle restart drains never get SIGKILLed mid-drain:
+`deploy/decafclaw.service` uses `TimeoutStopSec=${DECAFCLAW_TIMEOUT_STOP_SEC}` so systemd's stop timeout equals `RESTART_ON_IDLE_MAX_WAIT_SEC + 30s` (default `150s`). This prevents systemd from sending `SIGKILL` during on-idle restart drains:
 
 ```bash
-python3 scripts/install-systemd-unit.py install   # render + daemon-reload
+python3 scripts/install-systemd-unit.py install   # render and daemon-reload
 python3 scripts/install-systemd-unit.py check     # exit 1 if live unit is too small
 python3 scripts/install-systemd-unit.py print     # inspect rendered unit
 ```
 
 ## Subagent Memory Limits
 
-`opencode_send` and `claude_code_send` run inside transient systemd user scopes (`systemd-run --user --scope --quiet -p MemoryMax=50% -p MemoryHigh=40% -- <cli>`) when the user systemd instance delegates the `memory` cgroup controller (`cgroup.controllers`). Disable per skill via `skills.<name>.memory_cap_enabled: false` (or `OPENCODE_MEMORY_CAP_ENABLED=false` / `CLAUDE_CODE_MEMORY_CAP_ENABLED=false`), or empty `memory_max` + `memory_high` in `config.json`. Keep `MemoryMax` off the main `decafclaw.service` unit so subagent OOMs never kill the daemon.
+`opencode_send` and `claude_code_send` run inside transient systemd user scopes (`systemd-run --user --scope --quiet -p MemoryMax=50% -p MemoryHigh=40% -- <cli>`) when the user systemd instance delegates the `memory` cgroup controller (`cgroup.controllers`). Disable per skill via `skills.<name>.memory_cap_enabled: false` (or `OPENCODE_MEMORY_CAP_ENABLED=false` / `CLAUDE_CODE_MEMORY_CAP_ENABLED=false`), or set empty `memory_max` and `memory_high` in `config.json`. Keep `MemoryMax` off the main `decafclaw.service` unit so subagent OOMs never kill the daemon.
 
 ## Shell Command Limits
 
@@ -82,11 +82,11 @@ python3 scripts/install-systemd-unit.py print     # inspect rendered unit
 systemd-run --user --scope --quiet -p MemoryMax=40% -p MemorySwapMax=0 -p CPUWeight=50 -p TasksMax=512 -- /bin/sh -c <command>
 ```
 
-Defaults (`config.shell` / `SHELL_*`): `resource_limits_enabled: true`, `memory_max: "40%"`, `memory_high: ""`, `memory_swap_max: "0"`, `cpu_weight: 50`, `tasks_max: 512`. `memory_swap_max: "0"` prevents thrashing into swap; `memory_high` stays empty so capped processes hit a fast OOM kill instead of throttling until timeout. Missing controllers (or macOS) degrade per controller cleanly.
+Defaults (`config.shell` / `SHELL_*`): `resource_limits_enabled: true`, `memory_max: "40%"`, `memory_high: ""`, `memory_swap_max: "0"`, `cpu_weight: 50`, `tasks_max: 512`. `memory_swap_max: "0"` stops capped commands from thrashing into swap. `memory_high` stays empty so capped processes hit a fast OOM kill instead of throttling until timeout. Missing controllers or macOS degrade per controller cleanly.
 
 ## Troubleshooting
 
-- **Service fails:** `journalctl --user -u decafclaw -n 50` or run `uv run decafclaw`.
-- **Bot silent in Mattermost:** ensure only one instance is running; check `MATTERMOST_REQUIRE_MENTION`.
-- **MCP failures:** `journalctl --user -u decafclaw | grep "MCP server"`; verify `npx`/`uvx` on `PATH`.
-- **Heartbeat idle:** check `HEARTBEAT_INTERVAL` and `data/decafclaw/HEARTBEAT.md`.
+- Service fails: run `journalctl --user -u decafclaw -n 50` or `uv run decafclaw`.
+- Bot silent in Mattermost: make sure that only one instance is running, and check `MATTERMOST_REQUIRE_MENTION`.
+- MCP failures: run `journalctl --user -u decafclaw | grep "MCP server"`, and make sure that `npx` and `uvx` are on `PATH`.
+- Heartbeat idle: check `HEARTBEAT_INTERVAL` and `data/decafclaw/HEARTBEAT.md`.
