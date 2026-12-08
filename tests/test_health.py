@@ -1,6 +1,7 @@
 """Tests for the health_status diagnostic tool."""
 
 import dataclasses
+import json
 import time
 from unittest.mock import MagicMock, patch
 
@@ -411,3 +412,372 @@ def test_host_resources_registered_with_definition():
     defs = {td["function"]["name"]: td for td in TOOL_DEFINITIONS}
     assert "host_resources" in defs
     assert defs["host_resources"]["writes"] is False
+
+
+# -- watchdog_status tool (#2291) ----------------------------------------------
+
+
+def _write_state_jsonl(path, records):
+    """Write lifecycle records as JSONL, creating parent directories."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("".join(json.dumps(record) + "\n" for record in records), encoding="utf-8")
+
+
+@pytest.fixture
+def watchdog_env(tmp_path, monkeypatch):
+    """Point the tool at isolated state/evidence locations under tmp_path."""
+    from decafclaw.tools.health import get_watchdog_data, tool_watchdog_status
+
+    state_file = tmp_path / "state.jsonl"
+    evidence_dir = tmp_path / "watchdog"
+    evidence_dir.mkdir()
+    monkeypatch.setenv("DECAFCLAW_STATE_FILE", str(state_file))
+    monkeypatch.setenv("DECAFCLAW_WATCHDOG_EVIDENCE_DIR", str(evidence_dir))
+    monkeypatch.delenv("XDG_STATE_HOME", raising=False)
+    return {
+        "state_file": state_file,
+        "evidence_dir": evidence_dir,
+        "get": get_watchdog_data,
+        "tool": tool_watchdog_status,
+    }
+
+
+def test_watchdog_status_registered_with_definition():
+    from decafclaw.tools import TOOL_DEFINITIONS, TOOLS
+
+    assert "watchdog_status" in TOOLS
+    defs = {td["function"]["name"]: td for td in TOOL_DEFINITIONS}
+    assert "watchdog_status" in defs
+    assert defs["watchdog_status"]["writes"] is False
+    assert defs["watchdog_status"]["priority"] == "low"
+
+
+def test_watchdog_status_uses_no_subprocess(watchdog_env):
+    """The tool must be pure in-process: it must never reach subprocess."""
+    import subprocess
+
+    state_file = watchdog_env["state_file"]
+    evidence_dir = watchdog_env["evidence_dir"]
+    _write_state_jsonl(state_file, [{"state": "ready", "t": time.time(), "pid": 42}])
+    (evidence_dir / "freeze-20261208T073000Z.txt").write_text("Thread 1: idle\n", encoding="utf-8")
+
+    def forbid(*args, **kwargs):
+        raise AssertionError("watchdog_status must not spawn a subprocess")
+
+    with (
+        patch.object(subprocess, "run", forbid),
+        patch.object(subprocess, "Popen", forbid),
+        patch.object(subprocess, "check_output", forbid),
+    ):
+        data = watchdog_env["get"]()  # must not raise
+
+    assert data["state"]["latest"]["state"] == "ready"
+    assert [capture["filename"] for capture in data["captures"]] == ["freeze-20261208T073000Z.txt"]
+
+
+def test_watchdog_status_honors_state_file_override(watchdog_env):
+    state_file = watchdog_env["state_file"]
+    _write_state_jsonl(state_file, [{"state": "ready", "t": time.time() - 5, "pid": 7, "startup_s": 1.5}])
+
+    data = watchdog_env["get"]()
+
+    assert data["state"]["path"] == str(state_file)
+    assert data["state"]["latest"]["state"] == "ready"
+    assert data["state"]["latest"]["pid"] == 7
+    assert data["state"]["latest"]["startup_s"] == 1.5
+    assert data["state"]["latest"]["age_seconds"] >= 5
+
+
+def test_watchdog_status_honors_xdg_state_home(tmp_path, monkeypatch):
+    from decafclaw.tools.health import get_watchdog_data
+
+    monkeypatch.delenv("DECAFCLAW_STATE_FILE", raising=False)
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path))
+    state_file = tmp_path / "decafclaw" / "state.jsonl"
+    _write_state_jsonl(state_file, [{"state": "starting", "t": time.time(), "pid": 9}])
+
+    data = get_watchdog_data()
+
+    assert data["state"]["path"] == str(state_file)
+    assert data["state"]["latest"]["state"] == "starting"
+
+
+def test_watchdog_status_honors_evidence_dir_override(tmp_path, monkeypatch):
+    from decafclaw.tools.health import get_watchdog_data
+
+    evidence_dir = tmp_path / "custom-evidence"
+    evidence_dir.mkdir()
+    (evidence_dir / "freeze-20261208T073000Z.txt").write_text("x", encoding="utf-8")
+    monkeypatch.setenv("DECAFCLAW_WATCHDOG_EVIDENCE_DIR", str(evidence_dir))
+    monkeypatch.delenv("DECAFCLAW_STATE_FILE", raising=False)
+
+    data = get_watchdog_data()
+
+    assert data["evidence_dir"] == str(evidence_dir)
+    assert [capture["filename"] for capture in data["captures"]] == ["freeze-20261208T073000Z.txt"]
+
+
+def test_watchdog_status_missing_state_file_is_informational(watchdog_env):
+    data = watchdog_env["get"]()
+
+    assert data["state"]["missing"] is True
+    assert data["state"].get("latest") is None
+
+
+def test_watchdog_status_missing_evidence_dir_is_informational(watchdog_env, monkeypatch):
+    monkeypatch.setenv("DECAFCLAW_WATCHDOG_EVIDENCE_DIR", str(watchdog_env["evidence_dir"].parent / "nope"))
+
+    data = watchdog_env["get"]()
+
+    assert data["captures"] == []
+    assert data["captures_missing"] is True
+
+
+def test_watchdog_status_empty_evidence_dir_is_informational(watchdog_env):
+    data = watchdog_env["get"]()
+
+    assert data["captures"] == []
+    assert data.get("captures_missing") is not True
+
+
+def test_watchdog_status_skips_torn_final_line(watchdog_env):
+    state_file = watchdog_env["state_file"]
+    state_file.parent.mkdir(parents=True, exist_ok=True)
+    state_file.write_text(
+        json.dumps({"state": "ready", "t": time.time() - 10, "pid": 1}) + "\n" + '{"state": "stopping", "t": 123',
+        encoding="utf-8",
+    )
+
+    data = watchdog_env["get"]()
+
+    # The torn append is skipped; the claim before it is the daemon's last word.
+    assert data["state"]["latest"]["state"] == "ready"
+    assert len(data["state"]["transitions"]) == 1
+
+
+def test_watchdog_status_reports_rotated_sibling(watchdog_env):
+    state_file = watchdog_env["state_file"]
+    _write_state_jsonl(state_file, [{"state": "ready", "t": time.time()}])
+    rotated = state_file.with_name(state_file.name + ".1")
+    rotated.write_text(json.dumps({"state": "starting", "t": 1.0}) + "\n" * 10, encoding="utf-8")
+
+    data = watchdog_env["get"]()
+
+    assert data["state"]["rotated"] is not None
+    assert data["state"]["rotated"]["path"] == str(rotated)
+    assert data["state"]["rotated"]["size_bytes"] == rotated.stat().st_size
+
+
+def test_watchdog_status_bounds_transitions(watchdog_env):
+    state_file = watchdog_env["state_file"]
+    records = [{"state": "ready", "t": 1_700_000_000 + i, "pid": i} for i in range(250)]
+    _write_state_jsonl(state_file, records)
+
+    data = watchdog_env["get"]()
+    assert len(data["state"]["transitions"]) == 20  # default bound
+    assert data["state"]["transitions"][0]["pid"] == 249  # newest first
+
+    data = watchdog_env["get"](limit=5)
+    assert len(data["state"]["transitions"]) == 5
+    assert data["state"]["transitions"][0]["pid"] == 249
+
+    data = watchdog_env["get"](limit=500)
+    assert len(data["state"]["transitions"]) == 100  # capped
+    assert data["state"]["transitions"][0]["pid"] == 249
+
+
+def test_watchdog_status_bounds_state_tail_read(watchdog_env, monkeypatch):
+    """A huge state.jsonl is read from a bounded tail, not in full."""
+    import decafclaw.tools.health as health_module
+    from decafclaw.tools.health import get_watchdog_data
+
+    state_file = watchdog_env["state_file"]
+    _write_state_jsonl(state_file, [{"state": "ready", "t": 1_700_000_000 + i, "pid": i} for i in range(5000)])
+    monkeypatch.setattr(health_module, "_STATE_TAIL_BYTES", 4096)
+
+    data = get_watchdog_data(limit=100)
+
+    # Only the records that fit in the 4 KB tail are reported — bounded, not
+    # the whole file — and the newest claim survives.
+    assert 0 < len(data["state"]["transitions"]) < 100
+    assert data["state"]["transitions"][0]["pid"] == 4999
+
+
+def test_watchdog_status_lists_captures_newest_first(watchdog_env):
+    import os
+
+    evidence_dir = watchdog_env["evidence_dir"]
+    old = evidence_dir / "freeze-20260101T000000Z.txt"
+    new = evidence_dir / "freeze-20261208T073000Z.txt"
+    unrelated = evidence_dir / "notes.txt"
+    old.write_text("old", encoding="utf-8")
+    new.write_text("new", encoding="utf-8")
+    unrelated.write_text("not a capture", encoding="utf-8")
+    os.utime(old, (1_000_000, 1_000_000))
+    os.utime(new, (2_000_000, 2_000_000))
+
+    data = watchdog_env["get"]()
+
+    assert [capture["filename"] for capture in data["captures"]] == [
+        "freeze-20261208T073000Z.txt",
+        "freeze-20260101T000000Z.txt",
+    ]
+    assert data["captures"][0]["timestamp"].startswith("2026-12-08T07:30:00")
+    assert data["captures"][0]["size_bytes"] == 3
+
+
+def test_watchdog_status_capture_list_bounded_to_20(watchdog_env):
+    evidence_dir = watchdog_env["evidence_dir"]
+    for i in range(25):
+        (evidence_dir / f"freeze-20261208T07{i:04d}Z.txt").write_text("x", encoding="utf-8")
+
+    data = watchdog_env["get"]()
+
+    assert len(data["captures"]) == 20
+    # Newest stamp first when mtimes tie.
+    assert data["captures"][0]["filename"] == "freeze-20261208T070024Z.txt"
+
+
+def test_watchdog_status_rejects_path_traversal(watchdog_env):
+    evidence_dir = watchdog_env["evidence_dir"]
+    (evidence_dir / "freeze-inside.txt").write_text("inside", encoding="utf-8")
+    (watchdog_env["state_file"].parent / "secret.txt").write_text("TOPSECRET", encoding="utf-8")
+
+    with pytest.raises(ValueError, match="basename"):
+        watchdog_env["get"](evidence_file="../secret.txt")
+    with pytest.raises(ValueError, match="basename"):
+        watchdog_env["get"](evidence_file="sub/freeze-inside.txt")
+
+
+def test_watchdog_status_rejects_symlink_escape(watchdog_env):
+    evidence_dir = watchdog_env["evidence_dir"]
+    outside = watchdog_env["state_file"].parent / "outside.txt"
+    outside.write_text("TOPSECRET", encoding="utf-8")
+    (evidence_dir / "freeze-20261208T073000Z.txt").symlink_to(outside)
+
+    with pytest.raises(ValueError, match="refused"):
+        watchdog_env["get"](evidence_file="freeze-20261208T073000Z.txt")
+
+
+def test_watchdog_status_tool_rejects_traversal_as_tool_error(watchdog_env):
+    import asyncio
+
+    result = asyncio.run(watchdog_env["tool"](None, evidence_file="../secret.txt"))
+
+    assert result.startswith("[error:")
+    assert "TOPSECRET" not in result
+
+
+def test_watchdog_status_missing_selected_file_is_informational(watchdog_env):
+    data = watchdog_env["get"](evidence_file="freeze-nope.txt")
+
+    assert data["selected"] == {"filename": "freeze-nope.txt", "missing": True}
+
+
+def test_watchdog_status_bounds_capture_body(watchdog_env):
+    evidence_dir = watchdog_env["evidence_dir"]
+    capture = evidence_dir / "freeze-20261208T073000Z.txt"
+    capture.write_text("".join(f"line {i}\n" for i in range(2000)), encoding="utf-8")
+
+    data = watchdog_env["get"](evidence_file="freeze-20261208T073000Z.txt")
+
+    selected = data["selected"]
+    assert selected["truncated"] is True
+    assert selected["body"].count("\n") == 400  # _MAX_CAPTURE_LINES
+    assert "line 399\n" in selected["body"]
+    assert "line 1999" not in selected["body"]
+
+
+def test_watchdog_status_capture_char_cap(watchdog_env):
+    evidence_dir = watchdog_env["evidence_dir"]
+    capture = evidence_dir / "freeze-20261208T073000Z.txt"
+    capture.write_text("".join("x" * 1000 + "\n" for i in range(100)), encoding="utf-8")
+
+    data = watchdog_env["get"](evidence_file="freeze-20261208T073000Z.txt")
+
+    selected = data["selected"]
+    assert selected["truncated"] is True
+    assert len(selected["body"]) < 100_000  # bounded well below the ~100 KB file
+
+
+@pytest.mark.asyncio
+async def test_watchdog_status_tool_truncation_notice(watchdog_env):
+    evidence_dir = watchdog_env["evidence_dir"]
+    (evidence_dir / "freeze-20261208T073000Z.txt").write_text(
+        "".join(f"line {i}\n" for i in range(2000)), encoding="utf-8"
+    )
+
+    result = await watchdog_env["tool"](None, evidence_file="freeze-20261208T073000Z.txt")
+
+    assert "[truncated:" in result
+    assert "line 399" in result
+    assert "line 400\n" not in result
+
+
+def test_watchdog_status_redacts_secrets_in_capture(watchdog_env):
+    evidence_dir = watchdog_env["evidence_dir"]
+    capture = evidence_dir / "freeze-20261208T073000Z.txt"
+    capture.write_text(
+        "--- journal since 2026-12-08 07:29:51 (last 400 lines) ---\n"
+        "Dec 08 07:30:01 host x[1]: request Authorization: Bearer supersecrettoken123\n"
+        "Dec 08 07:30:02 host x[1]: Authorization: Basic dXNlcjpwYXNz\n"
+        "Dec 08 07:30:03 host x[1]: token=abc123DEF\n"
+        "Dec 08 07:30:04 host x[1]: password: hunter2\n"
+        "Dec 08 07:30:05 host x[1]: api_key = sk-live-xyz\n"
+        "Dec 08 07:30:06 host x[1]: harmless journal line\n",
+        encoding="utf-8",
+    )
+
+    data = watchdog_env["get"](evidence_file="freeze-20261208T073000Z.txt")
+
+    body = data["selected"]["body"]
+    assert "supersecrettoken123" not in body
+    assert "dXNlcjpwYXNz" not in body
+    assert "abc123DEF" not in body
+    assert "hunter2" not in body
+    assert "sk-live-xyz" not in body
+    assert "<redacted>" in body
+    assert "harmless journal line" in body
+
+
+@pytest.mark.asyncio
+async def test_watchdog_status_tool_renders_sections(watchdog_env):
+    _write_state_jsonl(
+        watchdog_env["state_file"],
+        [
+            {"state": "starting", "t": time.time() - 120, "pid": 4242},
+            {"state": "ready", "t": time.time() - 5, "pid": 4242, "startup_s": 1.25},
+        ],
+    )
+    (watchdog_env["evidence_dir"] / "freeze-20261208T073000Z.txt").write_text("Thread 1: idle\n", encoding="utf-8")
+
+    result = await watchdog_env["tool"](None)
+
+    assert "## Watchdog & Lifecycle Diagnostics" in result
+    assert "### Lifecycle State (state.jsonl)" in result
+    assert "### Watchdog Evidence" in result
+    assert "ready, pid 4242" in result
+    assert "startup_s=1.25" in result
+    assert "freeze-20261208T073000Z.txt" in result
+    assert "[error" not in result
+
+
+@pytest.mark.asyncio
+async def test_watchdog_status_tool_missing_everything_renders_info(watchdog_env):
+    watchdog_env["state_file"].unlink(missing_ok=True)
+    result = await watchdog_env["tool"](None)
+
+    assert not result.startswith("[error")
+    assert "not found" in result
+    assert "Traceback" not in result
+
+
+@pytest.mark.asyncio
+async def test_watchdog_status_tool_accepts_limit_parameter(watchdog_env):
+    _write_state_jsonl(
+        watchdog_env["state_file"], [{"state": "ready", "t": 1_700_000_000 + i, "pid": i} for i in range(30)]
+    )
+
+    result = await watchdog_env["tool"](None, limit=3)
+
+    assert "(newest first, 3)" in result
