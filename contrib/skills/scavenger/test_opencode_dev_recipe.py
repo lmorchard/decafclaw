@@ -80,14 +80,16 @@ def test_opencode_dev_sets_a_committer_identity() -> None:
     code = _strip_comments(_recipe_body())
     assert "git config --system user.name" in code
     assert "git config --system user.email" in code
-    # The name follows the ghflow machine account, defaulting rather than failing.
+    # The name and email follow the MokaGnome GitHub-attributed identity.
     assert "GH_USERNAME:-MokaGnome" in code
+    assert "me+mokagnome@lmorchard.com" in code
 
 
 def test_opencode_dev_deepens_shallow_checkouts_via_a_hook() -> None:
-    """The image must unshallow checkouts, not just leave a comment saying so."""
+    """The image must unshallow checkouts via init.templateDir without shadowing repo hooks."""
     code = _strip_comments(_recipe_body())
-    assert "core.hooksPath" in code
+    assert "init.templateDir" in code
+    assert "core.hooksPath" not in code
     assert "post-checkout" in code
     assert "git fetch --unshallow" in code
     # Safe directory so git trusts the bind-mounted checkout regardless of owner.
@@ -120,11 +122,13 @@ def _is_shallow(repo: Path, env: dict[str, str]) -> bool:
 def test_hook_deepens_a_depth_one_clone(tmp_path: Path) -> None:
     """The documented failure: a ``--depth 1`` clone that cannot merge main.
 
-    With the image's hook installed, the clone comes out complete, so
-    ``git rev-list --count`` sees full history and merge-base works.
+    With the image's hook seeded via ``init.templateDir``, the clone comes out
+    complete, so ``git rev-list --count`` sees full history and repo-local hooks
+    still execute normally.
     """
-    hooks = tmp_path / "hooks"
-    hooks.mkdir()
+    template_dir = tmp_path / "git-templates"
+    hooks = template_dir / "hooks"
+    hooks.mkdir(parents=True)
     hook = hooks / "post-checkout"
     hook.write_text(
         "#!/bin/sh\n"
@@ -137,15 +141,19 @@ def test_hook_deepens_a_depth_one_clone(tmp_path: Path) -> None:
     hook.chmod(0o755)
 
     system = tmp_path / "gitconfig-system"
-    system.write_text(f"[core]\n\thooksPath = {hooks}\n", encoding="utf-8")
+    system.write_text(f"[init]\n\ttemplateDir = {template_dir}\n", encoding="utf-8")
     env = _git_env(tmp_path, system)
 
     bare = _upstream_repo(tmp_path, env)
 
     # Baseline: an environment WITHOUT the hook config, to prove --depth 1 is shallow.
+    empty_templates = tmp_path / "empty-templates"
+    empty_templates.mkdir()
     baseline_system = tmp_path / "gitconfig-system-baseline"
     baseline_system.write_text("[user]\n\tname = M\n", encoding="utf-8")
     baseline_env = _git_env(tmp_path, baseline_system)
+    baseline_env["GIT_CONFIG_NOSYSTEM"] = "1"
+    baseline_env["GIT_TEMPLATE_DIR"] = str(empty_templates)
     plain = tmp_path / "plain"
     subprocess.run(["git", "clone", "-q", "--depth", "1", bare.as_uri(), str(plain)], check=True, env=baseline_env)
     assert _is_shallow(plain, baseline_env), "sanity: a plain --depth 1 clone is shallow"
@@ -156,12 +164,23 @@ def test_hook_deepens_a_depth_one_clone(tmp_path: Path) -> None:
     count = _run_git("rev-list", "--count", "HEAD", cwd=hooked, env=env).stdout.strip()
     assert int(count) >= 5, f"expected full history after unshallow, got {count} commits"
 
+    # A repo-local pre-commit hook must still run (init.templateDir does not shadow .git/hooks).
+    marker = hooked / "ran-local-hook"
+    pre_commit = hooked / ".git" / "hooks" / "pre-commit"
+    pre_commit.write_text(f"#!/bin/sh\ntouch {marker}\nexit 0\n", encoding="utf-8")
+    pre_commit.chmod(0o755)
+    (hooked / "b.txt").write_text("b\n", encoding="utf-8")
+    _run_git("add", "b.txt", cwd=hooked, env=env)
+    res = _run_git("-c", "user.name=M", "-c", "user.email=m@x", "commit", "-qm", "local hook", cwd=hooked, env=env)
+    assert res.returncode == 0, res.stderr
+    assert marker.exists(), "repo-local pre-commit hook was shadowed"
+
 
 def test_system_identity_lets_a_commit_succeed(tmp_path: Path) -> None:
     """With only the Dockerfile's system identity, a commit must not fail on email detection."""
     system = tmp_path / "gitconfig-system"
     system.write_text(
-        "[user]\n\tname = MokaGnome\n\temail = moka@lmorchard.com\n",
+        "[user]\n\tname = MokaGnome\n\temail = me+mokagnome@lmorchard.com\n",
         encoding="utf-8",
     )
     env = _git_env(tmp_path, system)
@@ -174,4 +193,4 @@ def test_system_identity_lets_a_commit_succeed(tmp_path: Path) -> None:
     assert res.returncode == 0, f"commit failed without identity config: {res.stderr}"
 
     ident = _run_git("log", "-1", "--format=%an <%ae>", cwd=repo, env=env).stdout.strip()
-    assert ident == "MokaGnome <moka@lmorchard.com>"
+    assert ident == "MokaGnome <me+mokagnome@lmorchard.com>"
