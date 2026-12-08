@@ -65,7 +65,7 @@ Behind the scenes this passes `force_delivery=True` to `newsletter_publish`, whi
 - **Heartbeat** reports operational status ("is everything OK?"). Newsletters report on what the agent *did* on its own. Complementary.
 - **Dream consolidation** is itself an input to the newsletter — dream's own scheduled runs get summarized alongside other scheduled activity.
 
-## Phase 2+ (future)
+## Future Ideas
 
 - Mattermost channel delivery (lands with a reusable `mattermost_channel` notification adapter).
 - Hourly / weekly cadences.
