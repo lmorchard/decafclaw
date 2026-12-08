@@ -266,6 +266,24 @@ def test_build_exec_command_escapes_and_passes_flags():
     assert cmd[-6:] == ["opencode", "run", "hello world", "--auto", "--format", "json"]
 
 
+def test_run_remote_opencode_forwards_ghflow_cli_and_session_dirs(monkeypatch, tmp_path):
+    """GHFLOW_CLI and session dirs reach the container exec env (#burndown)."""
+    _clear_credential_env(monkeypatch)
+    monkeypatch.setenv("GH_TOKEN", "env-gh-token")
+    monkeypatch.setenv("OPENAI_API_KEY", "env-openai-key")
+    monkeypatch.setenv("GHFLOW_CLI", "/workspace/ghflow/cli/ghflow.py")
+    monkeypatch.setenv("GHFLOW_NOTES_DIR", "/workspace/.ghflow-sessions/runner-1")
+    monkeypatch.setenv("GHFLOW_SESSION_DIR", "/workspace/.ghflow-sessions/runner-1/session-review-1")
+
+    env = runner.collect_env_vars(config_path=tmp_path / "missing.json")
+    cmd = runner.build_exec_command("podman", "scavenger-env-test", ["run", "--auto"], env)
+
+    assert "GHFLOW_CLI=/workspace/ghflow/cli/ghflow.py" in cmd
+    assert "GHFLOW_NOTES_DIR=/workspace/.ghflow-sessions/runner-1" in cmd
+    assert "GHFLOW_SESSION_DIR=/workspace/.ghflow-sessions/runner-1/session-review-1" in cmd
+    assert "TMPDIR=/workspace/.ghflow-sessions/runner-1/session-review-1" in cmd
+
+
 def test_build_exec_command_creates_and_uses_the_session_dir():
     """A session dir becomes TMPDIR and is created inside the container (#320).
 
