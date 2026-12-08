@@ -13,7 +13,7 @@ log = logging.getLogger(__name__)
 
 
 async def tool_mcp_status(ctx: "Context", action: str = "status", server: str = "") -> str | ToolResult:
-    """Show MCP server status or restart servers."""
+    """Show MCP server status, toggle servers globally or per conversation, or restart."""
     from decafclaw.mcp_client import get_registry
 
     log.info(f"[tool:mcp_status] action={action} server={server}")
@@ -22,10 +22,18 @@ async def tool_mcp_status(ctx: "Context", action: str = "status", server: str = 
 
     if action == "restart":
         return await _restart(ctx, registry, server)
+    if action in ("disable", "enable"):
+        return await _set_enabled(ctx, registry, server, action == "enable")
+    if action in ("suppress", "unsuppress"):
+        return _set_suppressed(ctx, registry, server, action == "suppress")
 
     # Default: status
     if not registry or not registry.servers:
         return "No MCP servers configured."
+
+    from decafclaw.mcp_suppression import load_suppressed_servers
+
+    suppressed = load_suppressed_servers(ctx.config, ctx.key(""))
 
     lines = ["MCP Server Status:\n"]
     for name, state in registry.servers.items():
@@ -43,9 +51,58 @@ async def tool_mcp_status(ctx: "Context", action: str = "status", server: str = 
             parts.append(f"{prompt_count} prompt(s)")
         counts_str = ", ".join(parts)
 
-        lines.append(f"- **{name}** ({state.config.type}, {state.status.value}): {counts_str}")
+        status = state.status.value
+        if name in suppressed and state.config.enabled:
+            status = "suppressed (this conversation)"
+        lines.append(f"- **{name}** ({state.config.type}, {status}): {counts_str}")
 
     return "\n".join(lines)
+
+
+def _find_server(ctx: "Context", registry, server_name: str):
+    """Resolve a configured server's config from the registry or disk."""
+    from decafclaw.mcp_client import load_mcp_config
+
+    if registry and server_name in registry.servers:
+        return registry.servers[server_name].config
+    for cfg in load_mcp_config(ctx.config):
+        if cfg.name == server_name:
+            return cfg
+    return None
+
+
+async def _set_enabled(ctx: "Context", registry, server_name: str, enabled: bool) -> ToolResult | str:
+    """Persist and apply a global enable/disable without a daemon restart."""
+    from decafclaw.mcp_client import set_server_enabled_live
+
+    if not server_name:
+        return ToolResult(text="[error: 'server' is required for enable/disable]")
+    if _find_server(ctx, registry, server_name) is None:
+        return ToolResult(text=f"[error: MCP server '{server_name}' not found]")
+    try:
+        await set_server_enabled_live(ctx.config, registry, server_name, enabled)
+    except (KeyError, ValueError, OSError) as exc:
+        return ToolResult(text=f"[error: could not update MCP config: {exc}]")
+    if enabled:
+        return f"MCP server '{server_name}' enabled; reconnecting."
+    return f"MCP server '{server_name}' disabled and disconnected."
+
+
+def _set_suppressed(ctx: "Context", registry, server_name: str, suppressed: bool) -> ToolResult | str:
+    """Toggle a server's tools for this conversation only (#2263)."""
+    from decafclaw.mcp_suppression import set_server_suppressed
+
+    conv_id = ctx.key("")
+    if not conv_id:
+        return ToolResult(text="[error: per-conversation suppression needs a conversation id]")
+    if not server_name:
+        return ToolResult(text="[error: 'server' is required for suppress/unsuppress]")
+    if _find_server(ctx, registry, server_name) is None:
+        return ToolResult(text=f"[error: MCP server '{server_name}' not found]")
+    set_server_suppressed(ctx.config, conv_id, server_name, suppressed)
+    if suppressed:
+        return f"MCP server '{server_name}' suppressed for this conversation."
+    return f"MCP server '{server_name}' restored for this conversation."
 
 
 async def _restart(ctx: "Context", registry, server_name) -> str | ToolResult:
@@ -297,8 +354,11 @@ TOOL_DEFINITIONS = [
         "function": {
             "name": "mcp_status",
             "description": (
-                "Show status of MCP servers or restart them. "
-                "Use 'status' (default) to see connected servers and their tools, resources, and prompts. "
+                "Show status of MCP servers, enable/disable them globally or for this conversation, "
+                "or restart them. "
+                "Use 'status' (default) to see servers and their tools, resources, and prompts. "
+                "Use 'disable'/'enable' with a server to persist and apply the change live without a restart. "
+                "Use 'suppress'/'unsuppress' with a server to hide its tools from this conversation only. "
                 "Use 'restart' to reconnect a specific server or reload all config. "
                 "Restart also re-reads the MCP config file to pick up changes."
             ),
@@ -307,12 +367,12 @@ TOOL_DEFINITIONS = [
                 "properties": {
                     "action": {
                         "type": "string",
-                        "enum": ["status", "restart"],
+                        "enum": ["status", "restart", "disable", "enable", "suppress", "unsuppress"],
                         "description": "Action to perform (default: status)",
                     },
                     "server": {
                         "type": "string",
-                        "description": "Server name for targeted restart. Omit to restart all.",
+                        "description": "Server name for targeted restart, enable/disable, or suppression.",
                     },
                 },
                 "required": [],

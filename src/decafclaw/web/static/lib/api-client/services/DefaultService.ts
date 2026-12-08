@@ -38,6 +38,7 @@ import type { HostMetricsResponse } from '../models/HostMetricsResponse';
 import type { JsonValue } from '../models/JsonValue';
 import type { LoginResponse } from '../models/LoginResponse';
 import type { LogoutResponse } from '../models/LogoutResponse';
+import type { McpServerInfo } from '../models/McpServerInfo';
 import type { ModelCatalogResponse } from '../models/ModelCatalogResponse';
 import type { ModelListResponse } from '../models/ModelListResponse';
 import type { NotificationCountResponse } from '../models/NotificationCountResponse';
@@ -2589,6 +2590,87 @@ export class DefaultService {
             errors: {
                 422: `Validation Error`,
             },
+        });
+    }
+    /**
+     * Mcp List Servers
+     * List globally configured MCP servers with status, tools, and payload size.
+     * @returns McpServerInfo Successful Response
+     * @throws ApiError
+     */
+    public static mcpListServers(): CancelablePromise<Array<McpServerInfo>> {
+        return __request(OpenAPI, {
+            method: 'GET',
+            url: '/api/mcp/servers',
+        });
+    }
+    /**
+     * Mcp Set Server Enabled
+     * Enable or disable one MCP server globally, persisted and applied live.
+     * @param server
+     * @param requestBody
+     * @returns McpServerInfo Successful Response
+     * @throws ApiError
+     */
+    public static mcpSetServerEnabled(
+        server: string,
+        requestBody: {
+            enabled: boolean;
+        },
+    ): CancelablePromise<McpServerInfo> {
+        return __request(OpenAPI, {
+            method: 'PATCH',
+            url: '/api/mcp/servers/{server}',
+            path: {
+                'server': server,
+            },
+            body: requestBody,
+            mediaType: 'application/json',
+        });
+    }
+    /**
+     * Mcp Conversation List Servers
+     * List MCP servers with this conversation's suppression state.
+     * @param convId
+     * @returns McpServerInfo Successful Response
+     * @throws ApiError
+     */
+    public static mcpConversationListServers(
+        convId: string,
+    ): CancelablePromise<Array<McpServerInfo>> {
+        return __request(OpenAPI, {
+            method: 'GET',
+            url: '/api/conversations/{conv_id}/mcp/servers',
+            path: {
+                'conv_id': convId,
+            },
+        });
+    }
+    /**
+     * Mcp Set Conversation Suppression
+     * Suppress or restore one server's tools for a single conversation.
+     * @param convId
+     * @param server
+     * @param requestBody
+     * @returns McpServerInfo Successful Response
+     * @throws ApiError
+     */
+    public static mcpSetConversationSuppression(
+        convId: string,
+        server: string,
+        requestBody: {
+            suppressed: boolean;
+        },
+    ): CancelablePromise<McpServerInfo> {
+        return __request(OpenAPI, {
+            method: 'PATCH',
+            url: '/api/conversations/{conv_id}/mcp/servers/{server}',
+            path: {
+                'conv_id': convId,
+                'server': server,
+            },
+            body: requestBody,
+            mediaType: 'application/json',
         });
     }
     /**

@@ -95,7 +95,7 @@ def test_pdf_attachment_becomes_file_data(config):
     [
         "audio/mpeg",
         "video/mp4",
-        "text/csv",
+        "application/json",
         "application/zip",
         "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
     ],
@@ -104,7 +104,8 @@ def test_other_modalities_still_get_a_placeholder(config, mime):
     """Only formats we have verified stay inline; everything else is a notice.
 
     Sending undeclared bytes for an unverified modality risks a rejected
-    request, so the conservative default is preserved.
+    request, so the conservative default is preserved. `application/json` is
+    explicitly excluded from the candidate set (#2259).
     """
     att = save_attachment(config, "test-conv", "thing.bin", b"\x00\x01\x02", mime)
 
@@ -117,10 +118,44 @@ def test_other_modalities_still_get_a_placeholder(config, mime):
     assert mime in part["text"]
 
 
+@pytest.mark.parametrize(
+    "mime",
+    [
+        "text/plain",
+        "text/markdown",
+        "text/csv",
+        "text/html",
+    ],
+)
+def test_verified_text_formats_inline_as_file_data(config, mime):
+    """The text/* formats verified readable via Gemini `inlineData` inline (#2259)."""
+    att = save_attachment(config, "test-conv", "notes.txt", b"hello world", mime)
+
+    msg = {"role": "user", "content": "read this", "attachments": [att]}
+    result = resolve_attachments(config, msg)
+
+    part = result["content"][1]
+    assert part["type"] == "file_data", f"{mime} must not degrade to a text placeholder"
+    assert part["file_data"]["mime_type"] == mime
+    assert part["file_data"]["data"].startswith(f"data:{mime};base64,")
+
+
 def test_inline_document_types_is_narrow():
     """Guard the allowlist: extending it should be a deliberate act with evidence."""
     from decafclaw.attachments import INLINE_DOCUMENT_MIME_TYPES
 
-    assert "application/pdf" in INLINE_DOCUMENT_MIME_TYPES
+    # The candidate set is exactly the verified formats: PDF plus the text/*
+    # formats verified readable via Gemini `inlineData` (#2255, #2259).
+    assert INLINE_DOCUMENT_MIME_TYPES == frozenset(
+        {
+            "application/pdf",
+            "text/plain",
+            "text/markdown",
+            "text/csv",
+            "text/html",
+        }
+    )
     # Nothing unverified sneaks in by accident.
     assert not any(m.startswith(("audio/", "video/")) for m in INLINE_DOCUMENT_MIME_TYPES)
+    assert not any("openxmlformats" in m or m.endswith("+json") for m in INLINE_DOCUMENT_MIME_TYPES)
+    assert "application/json" not in INLINE_DOCUMENT_MIME_TYPES

@@ -35,6 +35,9 @@ Create `data/{agent_id}/mcp_servers.json` with your server definitions. The form
 ### Optional fields
 
 - `timeout` — Tool call timeout in milliseconds (default: 30000)
+- `enabled` — Whether the server connects at all (default: `true`). Omitted means
+  enabled. Set to `false` to keep the configuration but skip connecting; this is
+  also what the runtime toggles write (see [Enabling and disabling](#enabling-and-disabling)).
 - `env` — Environment variables passed to stdio subprocesses
 - `cwd` — Working directory for a stdio subprocess. Relative paths resolve
   against the agent workspace; omit it to run in the workspace itself. Servers
@@ -177,11 +180,33 @@ Use `!help` to see available MCP prompt commands.
 The `mcp_status` tool provides visibility and control:
 
 - **Status**: shows all servers, their connection state, tool/resource/prompt counts
+- **Disable / Enable**: toggles a server globally, disconnecting or reconnecting it live
+- **Suppress / Unsuppress**: hides a server's tools from the current conversation only
 - **Restart**: reconnects a specific server or reloads all config
 
-The agent can use this tool, or you can ask it: "show me the MCP server status" or "restart the MCP servers."
+The agent can use this tool, or you can ask it: "show me the MCP server status", "disable the Homarr MCP server", or "restart the MCP servers."
 
 Restart also re-reads `mcp_servers.json`, so you can add/remove/modify servers without restarting DecafClaw.
+
+### Enabling and disabling
+
+A server can be turned off in two independent ways:
+
+- **Global** (`mcp_status(action="disable", server="...")`) disconnects the
+  server, sets `enabled: false` in `mcp_servers.json`, and leaves it disabled
+  across daemon restarts. `enable` reconnects it live. Other fields and
+  `${ENV}` placeholders in the server's config are preserved.
+- **Per conversation** (`mcp_status(action="suppress", server="...")`) hides
+  that server's tools from the current conversation only, persisted in the
+  conversation's `mcp_suppression.json` sidecar. The server stays connected
+  for every other conversation; `unsuppress` restores it.
+
+Global `enabled: false` wins over per-conversation suppression. Both remove
+the server's tools from the request payload for affected conversations.
+
+The web UI's plug button opens an MCP server panel listing each server's
+status, tool count, and schema payload size, with global and per-conversation
+toggles.
 
 ## Auto-restart
 

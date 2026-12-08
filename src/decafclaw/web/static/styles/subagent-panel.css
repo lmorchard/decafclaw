@@ -1,15 +1,19 @@
 /* Subagent panel (#2033) — light DOM styles, scoped to the body-level
    `.subagent-panel-mount` portal (see subagent-panel.js). A cousin to
    context-inspector.css: same floating-card frame so the two read as
-   siblings. */
+   siblings. Position and size come from `--sp-*` variables so the component
+   can anchor the panel near its trigger button (#2281); the fallbacks below
+   keep the default bottom-right placement when no anchor is published. */
 
 .subagent-panel-mount .subagent-panel {
   position: fixed;
   z-index: 1000;
-  bottom: 7.25rem;
-  right: 1.5rem;
-  width: min(520px, calc(100vw - 3rem));
-  max-height: 460px;
+  left: var(--sp-left, auto);
+  right: var(--sp-right, 1.5rem);
+  top: var(--sp-top, auto);
+  bottom: var(--sp-bottom, 7.25rem);
+  width: var(--sp-width, min(520px, calc(100vw - 3rem)));
+  max-height: var(--sp-max, 460px);
   display: flex;
   flex-direction: column;
   background: var(--pico-card-background-color, #fff);
@@ -131,9 +135,13 @@
 }
 
 @media (max-width: 700px) {
+  /* `top: auto` keeps the bottom-sheet presentation even when an inline
+     desktop anchor variable is published (#2281), mirroring the
+     files-modified panel's mobile block. */
   .subagent-panel-mount .subagent-panel {
     left: 0.75rem;
     right: 0.75rem;
+    top: auto;
     bottom: 0.75rem;
     width: auto;
     max-height: 70vh;
