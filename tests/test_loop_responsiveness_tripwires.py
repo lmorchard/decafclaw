@@ -28,16 +28,21 @@ A failing test here means the handler is back to blocking the loop.
 
 import asyncio
 import time
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from httpx import ASGITransport, AsyncClient
 
 from decafclaw import backlinks, reflection_metrics, retrieval_telemetry, tool_telemetry
+from decafclaw.conversation_manager import ConversationManager
 from decafclaw.events import EventBus
 from decafclaw.http_server import create_app
 from decafclaw.notification_channels import ntfy as ntfy_mod
 from decafclaw.retrieval_telemetry import _retrieval_path, make_retrieval_telemetry_subscriber
+from decafclaw.web import vault_routes
 from decafclaw.web.auth import create_token
+from decafclaw.web.message_types import WSMessageType
+from decafclaw.web.websocket import _handle_load_history
 
 # Ticks the probe requires before returning; the ticker fires every 5 ms,
 # so a healthy loop reaches this in ~25 ms while a blocked loop never does.
@@ -312,4 +317,141 @@ async def test_backlinks_subscriber_does_not_walk_vault_on_loop(config, monkeypa
     assert sample.get("advanced", 0) >= NEEDED_TICKS, (
         f"event loop was starved: only {sample.get('advanced', 0)} tick(s) advanced during "
         f"{offloaded_function} — the vault walk is back inline on the loop (#2325)"
+    )
+
+
+# -- 7. WebSocket history: archive/inbox/sidecar reads off the loop ---------
+
+
+@pytest.mark.asyncio
+async def test_websocket_history_load_does_not_block_loop_on_inbox_read(config, monkeypatch):
+    """``_handle_load_history`` must offload its inbox/archive reads (#2326).
+
+    The watchdog capture showed ``_read_inbox`` → ``sidecar_path`` →
+    ``resolve`` on ``MainThread`` during history loading. The fake inbox read
+    waits for the loop to prove it is still turning; inline, the sample is 0
+    and every other websocket/HTTP request freezes for the duration.
+    """
+    bus = EventBus()
+    manager = ConversationManager(config, bus)
+    state = {
+        "config": config,
+        "manager": manager,
+        "event_bus": bus,
+        "conv_subscriptions": {},
+    }
+    conv_id = "conv-tripwire"
+    index = {conv_id: MagicMock(user_id="alice", conv_id=conv_id)}
+    ws_send = AsyncMock()
+    state["ws_send"] = ws_send
+
+    ticks: list = []
+    done = asyncio.Event()
+    sample: dict = {}
+    monkeypatch.setattr(
+        "decafclaw.inbox._read_inbox",
+        _loop_probe(sample, ticks, result=[]),
+    )
+
+    ticker_task = asyncio.create_task(_ticker(ticks, done))
+    try:
+        await _handle_load_history(ws_send, index, "alice", {"conv_id": conv_id}, state)
+    finally:
+        done.set()
+        await ticker_task
+
+    assert sample.get("advanced", 0) >= NEEDED_TICKS, (
+        f"event loop was starved: only {sample.get('advanced', 0)} tick(s) advanced during "
+        "the inbox read — _handle_load_history is back to blocking on disk (#2326)"
+    )
+    frames = [call.args[0] for call in ws_send.await_args_list]
+    assert any(frame.get("type") == WSMessageType.CONV_HISTORY for frame in frames), "the history frame was never sent"
+
+
+# -- 8. Vault routes: tag collection / recent walk off the loop -------------
+
+
+def _vault_app(config):
+    config.http.enabled = True
+    config.http.secret = "test-secret"
+    config.http.host = "127.0.0.1"
+    config.http.port = 18880
+    config.http.base_url = ""
+    config.agent_path.mkdir(parents=True, exist_ok=True)
+    config.vault_agent_dir.mkdir(parents=True, exist_ok=True)
+    return create_app(config, EventBus())
+
+
+async def _authed_client(app, config):
+    transport = ASGITransport(app=app)
+    client = AsyncClient(transport=transport, base_url="http://test")
+    token = create_token(config, "testuser")
+    resp = await client.post("/api/auth/login", json={"token": token})
+    client.cookies = resp.cookies
+    return client
+
+
+@pytest.mark.asyncio
+async def test_vault_tags_does_not_block_loop_during_vault_scan(config, monkeypatch):
+    """``GET /api/vault/tags`` must offload ``collect_all_tags`` (#2326).
+
+    Inline, the full-vault ``rglob`` and per-file frontmatter parse froze the
+    server while the tags panel loaded. Offloaded, the ticker keeps ticking.
+    """
+    app = _vault_app(config)
+    ticks: list = []
+    done = asyncio.Event()
+    sample: dict = {}
+    monkeypatch.setattr(
+        vault_routes,
+        "collect_all_tags",
+        _loop_probe(sample, ticks, result={}),
+    )
+
+    client = await _authed_client(app, config)
+    ticker_task = asyncio.create_task(_ticker(ticks, done))
+    try:
+        resp = await client.get("/api/vault/tags")
+    finally:
+        done.set()
+        await ticker_task
+        await client.aclose()
+
+    assert resp.status_code == 200
+    assert sample.get("advanced", 0) >= NEEDED_TICKS, (
+        f"event loop was starved: only {sample.get('advanced', 0)} tick(s) advanced during "
+        "the vault tag scan — collect_all_tags is back inline on the loop (#2326)"
+    )
+
+
+@pytest.mark.asyncio
+async def test_vault_recent_does_not_block_loop_during_vault_walk(config, monkeypatch):
+    """``GET /api/vault/recent`` must offload the recursive page walk (#2326).
+
+    Inline, ``rglob("*.md")`` plus a frontmatter read per page froze the
+    server on large vaults. Offloaded, the ticker keeps ticking.
+    """
+    app = _vault_app(config)
+    ticks: list = []
+    done = asyncio.Event()
+    sample: dict = {}
+    monkeypatch.setattr(
+        vault_routes,
+        "_scan_recent_pages",
+        _loop_probe(sample, ticks, result=[]),
+    )
+
+    client = await _authed_client(app, config)
+    ticker_task = asyncio.create_task(_ticker(ticks, done))
+    try:
+        resp = await client.get("/api/vault/recent")
+    finally:
+        done.set()
+        await ticker_task
+        await client.aclose()
+
+    assert resp.status_code == 200
+    assert sample.get("advanced", 0) >= NEEDED_TICKS, (
+        f"event loop was starved: only {sample.get('advanced', 0)} tick(s) advanced during "
+        "the vault walk — the recent-pages scan is back inline on the loop (#2326)"
     )

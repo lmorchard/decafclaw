@@ -319,14 +319,17 @@ async def _handle_load_history(ws_send: WSSendCallable, index, username, msg, st
     from ..archive import read_archive as _read_archive
     from ..archive import read_compacted_history
 
-    all_msgs = _read_archive(config, conv_id)
+    # Off the loop (#2326): the archive read and the compaction sidecar read
+    # both touch disk. Inline they stalled the whole server (the /ping
+    # canary went deaf) while a long conversation loaded.
+    all_msgs = await asyncio.to_thread(_read_archive, config, conv_id)
 
     # Serve the compacted working history, not the raw append-only archive
     # (#1823). Summarized content must not reappear as ghosts when the user
     # pages back. Newer archive rows appended after the last compaction are
     # still included; the summary row itself is prompt plumbing (the
     # compaction notice is shown separately).
-    compacted = read_compacted_history(config, conv_id)
+    compacted = await asyncio.to_thread(read_compacted_history, config, conv_id)
     working = all_msgs
     display_msgs = all_msgs
     if compacted:
@@ -393,7 +396,8 @@ async def _handle_load_history(ws_send: WSSendCallable, index, username, msg, st
     if not before:
         from ..inbox import _read_inbox
 
-        inbox_msgs = _read_inbox(config, conv_id)
+        # Off the loop (#2326): the inbox JSONL read is disk I/O.
+        inbox_msgs = await asyncio.to_thread(_read_inbox, config, conv_id)
         manager = state.get("manager")
         for im in inbox_msgs:
             kind_val = im.get("kind", "")
@@ -450,7 +454,8 @@ async def _handle_load_history(ws_send: WSSendCallable, index, username, msg, st
     context_limit = await ensure_model_context_window(config, window_model)
     context_usage = None
     if not before:
-        sidecar = read_context_sidecar(config, conv_id) or {}
+        # Off the loop (#2326): the context sidecar is a JSON file read.
+        sidecar = (await asyncio.to_thread(read_context_sidecar, config, conv_id)) or {}
         raw_usage = sidecar.get("context_usage")
         if isinstance(raw_usage, int) and raw_usage > 0:
             context_usage = raw_usage
@@ -484,7 +489,8 @@ async def _handle_load_history(ws_send: WSSendCallable, index, username, msg, st
         from ..inbox import _read_inbox
 
         conv_state = manager.get_state(conv_id)
-        has_pending_inbox = bool(_read_inbox(config, conv_id))
+        # Off the loop (#2326): the pending-inbox check re-reads the JSONL.
+        has_pending_inbox = bool(await asyncio.to_thread(_read_inbox, config, conv_id))
         if conv_state and (conv_state.busy or has_pending_inbox):
             response["turn_active"] = True
         elif has_pending_inbox:
