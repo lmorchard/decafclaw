@@ -18,8 +18,10 @@ tools by calls and flags never-called ones as consolidation candidates.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
+import threading
 from collections import defaultdict
 from datetime import datetime, timezone
 from pathlib import Path
@@ -33,6 +35,12 @@ log = logging.getLogger(__name__)
 
 # The structured outcomes a ``tool_end`` event may carry (see ToolStatus).
 _KNOWN_OUTCOMES = frozenset(s.value for s in ToolStatus)
+
+# Serializes appends across the worker threads the subscriber's
+# asyncio.to_thread offload (#2325) can run on: rotation is a
+# read-modify-rewrite of the JSONL file, and concurrent turns must not
+# interleave it (last os.replace wins and loses the other's records).
+_append_lock = threading.Lock()
 
 
 def _now_iso() -> str:
@@ -97,11 +105,12 @@ def record_from_event(event: dict, config) -> dict:
 def append_record(config, record: dict) -> None:
     """Append one record as JSONL. Fail-open — never propagates."""
     try:
-        path = _usage_path(config)
-        path.parent.mkdir(parents=True, exist_ok=True)
-        rotate_if_needed(path, config.telemetry.retention_days)
-        with path.open("a", encoding="utf-8") as f:
-            f.write(json.dumps(record) + "\n")
+        with _append_lock:
+            path = _usage_path(config)
+            path.parent.mkdir(parents=True, exist_ok=True)
+            rotate_if_needed(path, config.telemetry.retention_days)
+            with path.open("a", encoding="utf-8") as f:
+                f.write(json.dumps(record) + "\n")
     except Exception as exc:  # fail-open: telemetry must never break a turn
         log.debug("tool telemetry write failed: %s", exc)
 
@@ -113,7 +122,10 @@ def make_tool_telemetry_subscriber(config) -> Callable[[dict], Awaitable[None]]:
         try:
             if event.get("type") != "tool_end":
                 return
-            append_record(config, record_from_event(event, config))
+            # Off the loop (#2325): appending scans the whole JSONL file to
+            # check rotation — inline, that stalled the tool execution path
+            # (and the /ping canary) for the duration of the parse.
+            await asyncio.to_thread(append_record, config, record_from_event(event, config))
         except Exception as exc:  # fail-open
             log.debug("tool telemetry subscriber error: %s", exc)
 
