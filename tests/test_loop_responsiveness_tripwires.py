@@ -28,6 +28,7 @@ A failing test here means the handler is back to blocking the loop.
 
 import asyncio
 import time
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -37,8 +38,10 @@ from decafclaw import backlinks, reflection_metrics, retrieval_telemetry, tool_t
 from decafclaw.conversation_manager import ConversationManager
 from decafclaw.events import EventBus
 from decafclaw.http_server import create_app
+from decafclaw.media import ToolResult
 from decafclaw.notification_channels import ntfy as ntfy_mod
 from decafclaw.retrieval_telemetry import _retrieval_path, make_retrieval_telemetry_subscriber
+from decafclaw.skills.vault import tools as vault_tools
 from decafclaw.web import vault_routes
 from decafclaw.web.auth import create_token
 from decafclaw.web.message_types import WSMessageType
@@ -454,4 +457,137 @@ async def test_vault_recent_does_not_block_loop_during_vault_walk(config, monkey
     assert sample.get("advanced", 0) >= NEEDED_TICKS, (
         f"event loop was starved: only {sample.get('advanced', 0)} tick(s) advanced during "
         "the vault walk — the recent-pages scan is back inline on the loop (#2326)"
+    )
+
+
+# -- 9. Vault skill tools: scans off the loop -------------------------------
+
+
+def _tool_ctx(config):
+    """Minimal Context stand-in for tool functions that only read ``config``."""
+    return SimpleNamespace(config=config)
+
+
+@pytest.mark.asyncio
+async def test_vault_read_suggestions_do_not_block_loop(config, monkeypatch):
+    """``vault_read`` must offload its ``resolve_page`` / ``suggest_pages`` scans (#2327).
+
+    When the page is missing, the tool falls back to ``suggest_pages``, which
+    walks the whole vault with ``rglob`` and runs ``difflib``. Inline, that
+    froze every other request while the model waited for a typo suggestion.
+    """
+    config.vault_root.mkdir(parents=True, exist_ok=True)
+    ticks: list = []
+    done = asyncio.Event()
+    sample: dict = {}
+    monkeypatch.setattr(vault_tools, "resolve_page", lambda *args, **kwargs: None)
+    monkeypatch.setattr(
+        vault_tools,
+        "suggest_pages",
+        _loop_probe(sample, ticks, result=["agent/pages/Alpha"]),
+    )
+
+    ticker_task = asyncio.create_task(_ticker(ticks, done))
+    try:
+        result = await vault_tools.tool_vault_read(_tool_ctx(config), "Missing Page")
+    finally:
+        done.set()
+        await ticker_task
+
+    assert "Did you mean: agent/pages/Alpha?" in result.text
+    assert sample.get("advanced", 0) >= NEEDED_TICKS, (
+        f"event loop was starved: only {sample.get('advanced', 0)} tick(s) advanced during "
+        "the missing-page suggestion scan — suggest_pages is back inline on the loop (#2327)"
+    )
+
+
+@pytest.mark.asyncio
+async def test_vault_search_substring_fallback_does_not_block_loop(config, monkeypatch):
+    """``vault_search``'s substring fallback must offload ``_substring_search`` (#2327).
+
+    The fallback walks the whole vault and reads every ``.md`` file; inline it
+    froze the server for seconds on a large vault.
+    """
+    config.vault_root.mkdir(parents=True, exist_ok=True)
+    ticks: list = []
+    done = asyncio.Event()
+    sample: dict = {}
+    monkeypatch.setattr(
+        vault_tools,
+        "_substring_search",
+        _loop_probe(sample, ticks, result=ToolResult(text="found it")),
+    )
+
+    ticker_task = asyncio.create_task(_ticker(ticks, done))
+    try:
+        result = await vault_tools.tool_vault_search(_tool_ctx(config), "needle")
+    finally:
+        done.set()
+        await ticker_task
+
+    assert result.text == "found it"
+    assert sample.get("advanced", 0) >= NEEDED_TICKS, (
+        f"event loop was starved: only {sample.get('advanced', 0)} tick(s) advanced during "
+        "the substring vault scan — _substring_search is back inline on the loop (#2327)"
+    )
+
+
+@pytest.mark.asyncio
+async def test_vault_list_does_not_block_loop_during_page_walk(config, monkeypatch):
+    """``vault_list`` must offload its recursive page walk and ``stat`` calls (#2327).
+
+    Inline, the ``rglob`` plus a ``stat`` per page froze the server while the
+    model listed a folder.
+    """
+    config.vault_root.mkdir(parents=True, exist_ok=True)
+    ticks: list = []
+    done = asyncio.Event()
+    sample: dict = {}
+    monkeypatch.setattr(
+        vault_tools,
+        "_list_vault_pages",
+        _loop_probe(sample, ticks, result="0 page(s)"),
+    )
+
+    ticker_task = asyncio.create_task(_ticker(ticks, done))
+    try:
+        result = await vault_tools.tool_vault_list(_tool_ctx(config))
+    finally:
+        done.set()
+        await ticker_task
+
+    assert result == "0 page(s)"
+    assert sample.get("advanced", 0) >= NEEDED_TICKS, (
+        f"event loop was starved: only {sample.get('advanced', 0)} tick(s) advanced during "
+        "the vault listing walk — _list_vault_pages is back inline on the loop (#2327)"
+    )
+
+
+@pytest.mark.asyncio
+async def test_vault_tags_tool_does_not_block_loop_during_vault_scan(config, monkeypatch):
+    """``vault_tags`` must offload ``collect_all_tags`` (#2327).
+
+    The scan reads frontmatter from every page and journal entry; inline it
+    froze the server while the tag vocabulary was assembled.
+    """
+    ticks: list = []
+    done = asyncio.Event()
+    sample: dict = {}
+    monkeypatch.setattr(
+        vault_tools,
+        "collect_all_tags",
+        _loop_probe(sample, ticks, result={}),
+    )
+
+    ticker_task = asyncio.create_task(_ticker(ticks, done))
+    try:
+        result = await vault_tools.tool_vault_tags(_tool_ctx(config))
+    finally:
+        done.set()
+        await ticker_task
+
+    assert result.data == {"tags": []}
+    assert sample.get("advanced", 0) >= NEEDED_TICKS, (
+        f"event loop was starved: only {sample.get('advanced', 0)} tick(s) advanced during "
+        "the vault tag scan — collect_all_tags is back inline on the loop (#2327)"
     )
