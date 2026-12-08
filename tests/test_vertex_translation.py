@@ -830,3 +830,34 @@ def test_vertex_declares_every_verified_inline_document_format():
     from decafclaw.llm.providers.vertex import VertexProvider
 
     assert VertexProvider.inline_document_mime_types == INLINE_DOCUMENT_MIME_TYPES
+
+
+def test_request_body_uses_the_declared_inline_document_set():
+    """The provider's declaration drives degradation, not the global candidate
+    set — a provider that narrows its capability must not ride `inlineData` for
+    the excluded formats (#2259)."""
+    from decafclaw.llm.providers.vertex import VertexProvider
+
+    class PdfOnlyVertex(VertexProvider):
+        inline_document_mime_types = frozenset({"application/pdf"})
+
+    messages = [
+        {
+            "role": "user",
+            "content": [
+                {
+                    "type": "file_data",
+                    "file_data": {
+                        "mime_type": "text/plain",
+                        "data": "data:text/plain;base64,aGk=",
+                        "filename": "notes.txt",
+                    },
+                }
+            ],
+        }
+    ]
+    body = _build_request_body(
+        messages,
+        inline_document_mime_types=PdfOnlyVertex.inline_document_mime_types,
+    )
+    assert body["contents"][0]["parts"] == [{"text": "[file: notes.txt (text/plain)]"}]

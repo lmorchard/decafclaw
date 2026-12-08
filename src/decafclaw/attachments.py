@@ -187,9 +187,10 @@ def resolve_attachments(config, message: dict) -> dict:
         elif mime in INLINE_DOCUMENT_MIME_TYPES:
             # Documents the model can read directly. `file_data` is the
             # canonical part for a non-image inline payload: Vertex maps it to
-            # `inlineData`, OpenAI-family providers to a `file` part. Providers
-            # that cannot represent it degrade to text rather than sending an
-            # unrecognised part type.
+            # `inlineData`, OpenAI Responses to `input_file`. Providers that
+            # cannot represent it (including OpenAI-compatible chat endpoints)
+            # degrade it to text rather than sending an unrecognised part type
+            # (#2259).
             content_parts.append(
                 {
                     "type": "file_data",
