@@ -22,6 +22,12 @@ import { STATUS_LABELS } from '../lib/constants.js';
  * title, status, and timestamps; there is no second endpoint and no generated
  * prose. The title is the activity summary (issue #2033's cheapest honest
  * label), so a row goes stale at the same rate the listing does.
+ *
+ * When the control-strip indicator is in view, the panel anchors near it
+ * (#2281): the indicator's viewport rect is published as `--sp-*` CSS
+ * variables, the same popover-style proximity anchoring the files-modified
+ * panel (#2202) and `<picker-popup>` use. Without a visible indicator the
+ * panel keeps its default bottom-right placement.
  */
 export class SubagentPanel extends LitElement {
   static properties = {
@@ -48,6 +54,10 @@ export class SubagentPanel extends LitElement {
     this._ticker = null;
     /** @type {((e: MouseEvent) => void)|null} */
     this._onDocClick = null;
+    /** @type {(() => void)|null} */
+    this._onViewportChange = null;
+    /** Inline `--sp-*` variables anchoring the panel near the trigger (#2281). */
+    this._anchorStyle = '';
   }
 
   connectedCallback() {
@@ -79,10 +89,21 @@ export class SubagentPanel extends LitElement {
     if (changed.has('open')) {
       this._now = Date.now();
       if (this.open) {
+        // Anchor near the trigger button before the first paint (#2281), then
+        // follow it across viewport changes while the panel is open — the
+        // same resize/scroll tracking the files-modified panel does (#2202).
+        this.#positionPanel();
+        this._onViewportChange = () => {
+          this.#positionPanel();
+          this.requestUpdate();
+        };
+        window.addEventListener('resize', this._onViewportChange);
+        window.addEventListener('scroll', this._onViewportChange, true);
         this.#startTicker();
         // Defer so the click that opened the panel does not immediately close
         // it (same reason as the context inspector).
         requestAnimationFrame(() => {
+          if (!this.open) return;
           this._onDocClick = (e) => {
             if (this._panelMount?.contains(/** @type {Node} */ (e.target))) return;
             if (this.contains(/** @type {Node} */ (e.target))) return;
@@ -95,6 +116,7 @@ export class SubagentPanel extends LitElement {
       } else {
         this.#cleanupListeners();
         this.#stopTicker();
+        this._anchorStyle = '';
       }
     }
     // The panel lives outside the component's render root, so every update
@@ -124,6 +146,52 @@ export class SubagentPanel extends LitElement {
     if (this._onDocClick) {
       document.removeEventListener('click', this._onDocClick, true);
       this._onDocClick = null;
+    }
+    if (this._onViewportChange) {
+      window.removeEventListener('resize', this._onViewportChange);
+      window.removeEventListener('scroll', this._onViewportChange, true);
+      this._onViewportChange = null;
+    }
+  }
+
+  /**
+   * Popover-style proximity anchoring (#2281), mirroring the files-modified
+   * panel (#2202) and `<picker-popup>`: read the control-strip indicator's
+   * viewport rect and publish the position as `--sp-*` variables the panel's
+   * fixed layout consumes, so the panel opens beside the button that
+   * summoned it instead of a detached corner. The control strip hugs the
+   * viewport bottom, so the panel flips above the indicator when the space
+   * below is too small for a usable table. A hidden trigger — the mobile
+   * conversation menu hides the strip, and `display: none` reports an empty
+   * rect — keeps the default bottom-right placement.
+   */
+  #positionPanel() {
+    const trigger = document.querySelector('chat-controls .subagent-indicator');
+    if (!trigger) {
+      this._anchorStyle = '';
+      return;
+    }
+    const rect = trigger.getBoundingClientRect();
+    if (rect.width === 0 && rect.height === 0) {
+      this._anchorStyle = '';
+      return;
+    }
+    const viewportWidth = window.innerWidth || 1024;
+    const viewportHeight = window.innerHeight || 768;
+    const width = Math.min(520, viewportWidth - 16);
+    const left = Math.min(Math.max(8, rect.left), Math.max(8, viewportWidth - width - 8));
+    const spaceBelow = viewportHeight - rect.bottom - 8;
+    const spaceAbove = rect.top - 8;
+    if (spaceBelow < 200 && spaceAbove > spaceBelow) {
+      const bottom = viewportHeight - rect.top + 4;
+      const maxHeight = Math.max(160, Math.min(460, spaceAbove));
+      this._anchorStyle = `--sp-left:${left}px;--sp-right:auto;--sp-top:auto;`
+        + `--sp-bottom:${bottom}px;--sp-width:${width}px;--sp-max:${maxHeight}px;`;
+    } else {
+      const top = rect.bottom + 4;
+      const maxHeight = Math.max(160, Math.min(460, spaceBelow));
+      this._anchorStyle = `--sp-left:${left}px;--sp-right:auto;--sp-top:${top}px;`
+        + `--sp-bottom:auto;--sp-width:${width}px;--sp-max:${maxHeight}px;`;
     }
   }
 
@@ -195,6 +263,7 @@ export class SubagentPanel extends LitElement {
 
     return html`
       <div class="subagent-panel" role="dialog" aria-modal="true" aria-label="Subagents"
+           style=${this._anchorStyle}
            @click=${(e) => e.stopPropagation()}>
         <div class="subagent-panel-header dc-overlay-header">
           <h3>Subagents</h3>
