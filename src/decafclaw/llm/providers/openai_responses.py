@@ -3,11 +3,12 @@
 import asyncio
 import json
 from copy import deepcopy
-from typing import Any
+from typing import Any, ClassVar
 
 import httpx
 import httpx_sse
 
+from ..inline_documents import degrade_file_data_parts
 from ..retry import RetryableError, run_with_retries
 from ..stream_state import StreamState
 from ..types import (
@@ -65,6 +66,12 @@ class OpenAIResponsesProvider(OpenAIProvider):
         super().__init__(api_key=api_key, url=url or "https://api.openai.com/v1/responses")
         self.name = name
 
+    # The Responses wire form represents a PDF as an `input_file` (#2255,
+    # verified live). The text/* formats are verified on Vertex `inlineData`
+    # but not on this wire form, so they degrade to text placeholders here
+    # rather than risk an HTTP 400 (#2259).
+    inline_document_mime_types: ClassVar[frozenset[str]] = frozenset({"application/pdf"})
+
     def _responses_url(self) -> str:
         url = self.url.rstrip("/")
         if url.endswith("/responses"):
@@ -111,7 +118,7 @@ class OpenAIResponsesProvider(OpenAIProvider):
             elif role in ("system", "developer", "user"):
                 if isinstance(content, list):
                     parts = []
-                    for part in content:
+                    for part in degrade_file_data_parts(content, self.inline_document_mime_types):
                         if part["type"] == "text":
                             parts.append({"type": "input_text", "text": part["text"]})
                         elif part["type"] == "image_url":

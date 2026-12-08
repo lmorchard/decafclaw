@@ -568,6 +568,136 @@ describe('chat-input message history navigation', () => {
   });
 });
 
+describe('chat-input per-session composer state (issue #2282)', () => {
+  /**
+   * Switch the composer's active session the way app.js does on a store
+   * change: assign `convId` and let lit settle. Two cycles because the swap
+   * assigns other reactive state inside `updated()`.
+   * @param {any} el @param {string} convId
+   */
+  async function switchConv(el, convId) {
+    el.convId = convId;
+    await el.updateComplete;
+    await el.updateComplete;
+  }
+
+  it('keeps sent-message history isolated per session', async () => {
+    const el = await mount();
+    await switchConv(el, 'a');
+
+    await type(el, 'a-one');
+    await press(el, 'Enter');
+    await type(el, 'a-two');
+    await press(el, 'Enter');
+
+    // Session b starts clean: ArrowUp has nothing of its own to recall.
+    await switchConv(el, 'b');
+    await press(el, 'ArrowUp');
+    expect(textareaOf(el).value).toBe('');
+    await type(el, 'b-one');
+    await press(el, 'Enter');
+
+    // Back in a, the full a history is intact — b's messages never leaked in.
+    await switchConv(el, 'a');
+    await press(el, 'ArrowUp');
+    expect(textareaOf(el).value).toBe('a-two');
+    await press(el, 'ArrowUp');
+    expect(textareaOf(el).value).toBe('a-one');
+    await press(el, 'ArrowDown');
+    expect(textareaOf(el).value).toBe('a-two');
+
+    // b kept its own history.
+    await switchConv(el, 'b');
+    await press(el, 'ArrowUp');
+    expect(textareaOf(el).value).toBe('b-one');
+  });
+
+  it('preserves an unsubmitted draft across session switches', async () => {
+    const el = await mount();
+    await switchConv(el, 'a');
+    await type(el, 'draft in a');
+
+    // Switching to b leaves a's draft behind and gives b a clean composer.
+    await switchConv(el, 'b');
+    expect(textareaOf(el).value).toBe('');
+    await type(el, 'draft in b');
+
+    // Both drafts survive the round trip, each in its own session.
+    await switchConv(el, 'a');
+    expect(textareaOf(el).value).toBe('draft in a');
+    await switchConv(el, 'b');
+    expect(textareaOf(el).value).toBe('draft in b');
+
+    // A draft is not sent history: ArrowUp in a finds nothing to recall.
+    await switchConv(el, 'a');
+    await press(el, 'ArrowUp');
+    expect(textareaOf(el).value).toBe('draft in a');
+
+    // setText() writes to the active session and stays there.
+    await switchConv(el, 'b');
+    el.setText('setText in b');
+    await el.updateComplete;
+    await switchConv(el, 'a');
+    expect(textareaOf(el).value).toBe('draft in a');
+    await switchConv(el, 'b');
+    expect(textareaOf(el).value).toBe('setText in b');
+  });
+
+  it("keeps a first send from a blank chat in the new conversation's history", async () => {
+    const el = await mount();
+    // convId '' — the blank-chat session. Sending creates the conversation
+    // and switches convId asynchronously afterwards (ConversationStore).
+    await type(el, 'hello blank');
+    await press(el, 'Enter');
+    expect(textareaOf(el).value).toBe('');
+
+    await switchConv(el, 'new-conv');
+    // The sent message is recalled in the conversation it created...
+    await press(el, 'ArrowUp');
+    expect(textareaOf(el).value).toBe('hello blank');
+    // ...and ArrowDown returns to the empty composer.
+    await press(el, 'ArrowDown');
+    expect(textareaOf(el).value).toBe('');
+
+    // '' starts clean when revisited — the message did not strand there.
+    await switchConv(el, '');
+    await press(el, 'ArrowUp');
+    expect(textareaOf(el).value).toBe('');
+    expect(el._historyIndex).toBe(-1);
+  });
+
+  it('updates _hasText, textarea height, and closes the menu on switch', async () => {
+    const el = await mount();
+    const ta = textareaOf(el);
+    // jsdom does no layout; tie the textarea's content height to its value
+    // so the recompute on switch is observable.
+    Object.defineProperty(ta, 'scrollHeight', {
+      get() { return this.value.includes('\n') ? 64 : 20; },
+      configurable: true,
+    });
+
+    await switchConv(el, 'a');
+    await type(el, 'line one\n/mc');
+    expect(el.querySelector(MENU)).not.toBeNull();
+    expect(el._hasText).toBe(true);
+    expect(ta.style.height).toBe('64px');
+
+    // Switching closes the menu and recomputes the composer state.
+    await switchConv(el, 'b');
+    expect(el.querySelector(MENU)).toBeNull();
+    expect(el._hasText).toBe(false);
+    expect(ta.value).toBe('');
+    expect(ta.style.height).toBe('20px');
+
+    // The draft comes back with its own height — menu still closed.
+    await switchConv(el, 'a');
+    expect(ta.value).toBe('line one\n/mc');
+    expect(el._hasText).toBe(true);
+    expect(ta.style.height).toBe('64px');
+    expect(el.querySelector(MENU)).toBeNull();
+  });
+});
+
 describe('chat-input mention autocomplete', () => {
   it('triggers autocomplete on "@" anywhere and fetches suggestions', async () => {
     vi.useFakeTimers();

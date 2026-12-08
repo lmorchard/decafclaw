@@ -132,8 +132,19 @@ async def execute_tool(ctx: "Context", name: str, arguments: dict) -> ToolResult
     # Route MCP tools to the MCP registry (different call signature — no ctx)
     if name.startswith("mcp__"):
         from ..mcp_client import get_registry
+        from ..mcp_suppression import load_suppressed_servers
 
         registry = get_registry()
+        if registry:
+            server_for_tool = getattr(registry, "server_for_tool", None)
+            owner = server_for_tool(name) if server_for_tool else None
+            if owner and owner in load_suppressed_servers(ctx.config, ctx.key("")):
+                return ToolResult(
+                    text=(
+                        f"[error: MCP tool '{name}' belongs to server '{owner}', "
+                        f"which is suppressed in this conversation]"
+                    )
+                )
         mcp_tools = registry.get_tools() if registry else {}
         fn = mcp_tools.get(name)
         if fn:

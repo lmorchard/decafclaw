@@ -60,13 +60,21 @@
       return decodeURIComponent(window.location.pathname.replace(/^\/vault\/?/, ''));
     }
 
+    /** Last segment of a vault page path — the page name the breadcrumb shows. */
+    function pageName(path) {
+      return path.split('/').pop() || path;
+    }
+
     const wikiPage = document.querySelector('wiki-page');
     const path = getPageFromUrl();
     if (wikiPage && path) {
       wikiPage.page = path;
-      // Update title when content loads
+      // Name the tab from the URL immediately (#2264), then follow the
+      // rendered breadcrumb (.wiki-bc-page) so the title tracks the page
+      // actually on screen as it loads and navigation completes.
+      document.title = pageName(path) + ' — DecafClaw Vault';
       const observer = new MutationObserver(() => {
-        const title = wikiPage.querySelector('.wiki-page-title');
+        const title = wikiPage.querySelector('.wiki-bc-page');
         if (title?.textContent) {
           document.title = title.textContent + ' — DecafClaw Vault';
         }
@@ -87,7 +95,7 @@
       } else {
         history.pushState(null, '', targetUrl);
       }
-      document.title = page + ' — DecafClaw Vault';
+      document.title = pageName(page) + ' — DecafClaw Vault';
     }
 
     wikiPage?.addEventListener('wiki-navigate', (e) => {

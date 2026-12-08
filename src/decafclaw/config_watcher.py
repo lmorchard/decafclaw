@@ -119,6 +119,39 @@ def _file_parses(path: Path) -> bool:
         return False
 
 
+def _without_mcp_enabled_flags(data: dict) -> dict:
+    """Copy mcp_servers.json data with per-server ``enabled`` flags removed."""
+    copy = json.loads(json.dumps(data)) if isinstance(data, dict) else {}
+    servers = copy.get("mcpServers")
+    if isinstance(servers, dict):
+        for entry in servers.values():
+            if isinstance(entry, dict):
+                entry.pop("enabled", None)
+    return copy
+
+
+def _read_json_dict(path: Path) -> dict:
+    """Parsed object contents of a JSON file, or {} when missing/unparseable."""
+    try:
+        data = json.loads(path.read_text())
+    except (json.JSONDecodeError, OSError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def _mcp_enabled_only_change(old: dict, new: dict) -> bool:
+    """True when the only mcp_servers.json change is runtime enablement.
+
+    ``mcp_status(action="enable"|"disable")`` writes the flag while applying
+    the state live; the config watcher must not treat its own write as a
+    restart-required config change (#2263). The ``make dev`` classifier uses
+    the same rule so the supervisor does not restart the server either.
+    """
+    if old == new:
+        return False
+    return _without_mcp_enabled_flags(old) == _without_mcp_enabled_flags(new)
+
+
 def classifier_baseline(paths) -> dict[str, dict]:
     """Parsed contents of the config files at dev-server start.
 
@@ -171,7 +204,7 @@ class ConfigFileClassifier:
         last = self._last.get(name, self._initial.get(name, {}))
         self._last[name] = data
         if name == MCP_SERVERS_FILENAME:
-            return True
+            return not _mcp_enabled_only_change(last, data)
         return any(data.get(key) != last.get(key) for key in RESTART_REQUIRED_CONFIG_KEYS)
 
 
@@ -228,6 +261,7 @@ async def config_change_watcher(
 
     last_config_sig = _file_signature(config_path)
     last_mcp_sig = _file_signature(mcp_path)
+    last_mcp_data = _read_json_dict(mcp_path)
 
     while not shutdown_event.is_set():
         try:
@@ -257,6 +291,21 @@ async def config_change_watcher(
             mcp_changed = False
         if not config_changed and not mcp_changed:
             continue
+
+        if mcp_changed and mcp_sig is not None:
+            new_mcp_data = _read_json_dict(mcp_path)
+            if _mcp_enabled_only_change(last_mcp_data, new_mcp_data):
+                # Runtime enable/disable was already applied live by mcp_status;
+                # record the new content and do not request a restart (#2263).
+                log.debug("mcp_servers.json enabled flags changed; applying live value")
+                last_mcp_sig = mcp_sig
+                last_mcp_data = new_mcp_data
+                mcp_changed = False
+                if not config_changed:
+                    continue
+            else:
+                last_mcp_data = new_mcp_data
+
         last_config_sig, last_mcp_sig = config_sig, mcp_sig
 
         new_config = load_config()
