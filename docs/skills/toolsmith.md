@@ -36,4 +36,4 @@ Keys: `name` (required, unique lowercase-hyphen), `purpose` (required, one sente
 
 Inline probe → **Toolsmith CLI** (`workspace/tools/`) → **DecafClaw skill** (`workspace/skills/`).
 
-Find promotion candidates systematically with `decafclaw toil audit` ([Procedural Toil Audit](../tools/toil-audit.md)). Offload heavy dependency builds/compiles to LAN scavenger hosts ([Scavenger Mode B Runbook](../setup/scavenger-mode-b-runbook.md)).
+Find promotion candidates systematically with `decafclaw toil audit` ([Procedural Toil Audit](../tools/toil-audit.md)). Offload heavy dependency builds/compiles to LAN scavenger hosts ([Remote Scavenger Orchestration](../setup/scavenger-orchestration.md)).

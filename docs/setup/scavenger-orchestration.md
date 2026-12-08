@@ -1,10 +1,10 @@
-# Runbook: Mode B Remote Scavenger Orchestration with ghflow and OpenCode
+# Runbook: Remote Scavenger Orchestration with ghflow and OpenCode
 
 Tracking Epic: [lmorchard/decafclaw#1902](https://github.com/lmorchard/decafclaw/issues/1902)
 
 ## Overview
 
-In **Mode B (Local Orchestrator, Remote Worker)**:
+In this setup (**local orchestrator, remote worker**):
 
 - **DecafClaw (VM 302)** acts strictly as the **observer and coordinator**:
   - Manages GitHub project board transitions (`queue select`, `board set-status`).

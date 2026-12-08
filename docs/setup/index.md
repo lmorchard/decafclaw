@@ -7,4 +7,4 @@
 - [Deployment](deployment.md) — systemd user service, `/update`, external `deploy_runner.py`, backups, stop budget, subagent & shell resource limits
 - [Data Layout](data-layout.md) — `data/{agent_id}/` layout, session-scoped sidecars, secret files, admin vs. workspace trust boundary
 - [Dependency Install Policy](dependency-install-policy.md) — exact-pinned npm dependencies and `--ignore-scripts` supply-chain guardrails
-- [Scavenger Mode B Runbook](scavenger-mode-b-runbook.md) — local `ghflow` orchestrator driving remote containerized OpenCode workers
+- [Remote Scavenger Orchestration](scavenger-orchestration.md) — local `ghflow` orchestrator driving remote containerized OpenCode workers
