@@ -22,6 +22,7 @@ Guards, in cost order (cheap index lookups before any archive read):
 
 from __future__ import annotations
 
+import asyncio
 import logging
 
 from .. import llm
@@ -145,7 +146,8 @@ def _differs(existing: str, new: str) -> bool:
 
 
 async def _generate_title(config, conv_id: str) -> str:
-    history = _history_text(config, conv_id)
+    # Off the loop (#2326): rendering the history reads the whole archive.
+    history = await asyncio.to_thread(_history_text, config, conv_id)
     if not history:
         return ""
     response = await llm.call_llm(
@@ -223,7 +225,8 @@ async def maybe_auto_title(config, conv_id: str, event_bus) -> None:
         if conv is None or conv.custom_title:
             return
 
-        turns = count_user_turns(config, conv_id)
+        # Off the loop (#2326): counting turns parses the whole archive.
+        turns = await asyncio.to_thread(count_user_turns, config, conv_id)
         if turns > TITLING_TURNS[-1]:
             _exhausted.add(conv_id)
             return

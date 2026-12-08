@@ -972,7 +972,7 @@ async def get_context_diagnostics(request: Request, username: str, id: str) -> J
     index = ConversationIndex(config)
     if not can_read_conversation(config, index, conv_id, username):
         return JSONResponse({"error": "not found"}, status_code=404)
-    data = read_context_sidecar(config, conv_id)
+    data = await asyncio.to_thread(read_context_sidecar, config, conv_id)
     if data is None:
         return JSONResponse({"error": "no context data"}, status_code=404)
     return JSONResponse(data)
@@ -989,7 +989,7 @@ async def get_context_raw(request: Request, username: str, id: str) -> JSONRespo
     index = ConversationIndex(config)
     if not can_read_conversation(config, index, conv_id, username):
         return JSONResponse({"error": "not found"}, status_code=404)
-    data = read_last_request_sidecar(config, conv_id)
+    data = await asyncio.to_thread(read_last_request_sidecar, config, conv_id)
     if data is None:
         return JSONResponse({"error": "no raw context data"}, status_code=404)
     return JSONResponse(data)
@@ -1022,12 +1022,14 @@ async def export_conversation(request: Request, username: str, id: str) -> Respo
     # file is still a legitimate (if uninteresting) export — the markdown
     # form just becomes the header-only document.
     path = archive_path(config, conv_id)
-    if not path.exists():
+    # Off the loop (#2326): existence check, raw read, and archive parse are
+    # all disk I/O — inline they stalled the server on large transcripts.
+    if not await asyncio.to_thread(path.exists):
         return JSONResponse({"error": "no archive"}, status_code=404)
     if fmt == "jsonl":
-        body = path.read_bytes()
+        body = await asyncio.to_thread(path.read_bytes)
         return Response(body, media_type="application/x-ndjson; charset=utf-8")
-    messages = read_archive(config, conv_id)
+    messages = await asyncio.to_thread(read_archive, config, conv_id)
     text = render_markdown(messages, conv_id)
     return Response(text, media_type="text/markdown; charset=utf-8")
 
