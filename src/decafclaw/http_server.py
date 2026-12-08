@@ -23,6 +23,7 @@ from .web.calendar_routes import calendar_router
 from .web.config_routes import config_router
 from .web.conversation_routes import conversation_router
 from .web.http_auth import _authenticated
+from .web.mcp_routes import mcp_router
 from .web.models_routes import models_router
 from .web.notification_routes import notification_router
 from .web.schedule_routes import schedule_router
@@ -978,6 +979,9 @@ def create_app(config, event_bus, app_ctx=None, manager=None) -> FastAPI:
         # The asides resource's routes live in web/aside_routes.py (#2150).
         # Appended last so existing OpenAPI path order is undisturbed.
         *aside_router.routes,
+        # The MCP server resource's routes live in web/mcp_routes.py (#2263).
+        # Appended last so existing OpenAPI path order is undisturbed.
+        *mcp_router.routes,
     ]
 
     # Static file serving for web UI
