@@ -2308,6 +2308,74 @@ var DefaultService = class {
     });
   }
   /**
+   * Mcp List Servers
+   * List globally configured MCP servers with status, tools, and payload size.
+   * @returns McpServerInfo Successful Response
+   * @throws ApiError
+   */
+  static mcpListServers() {
+    return request2(OpenAPI, {
+      method: "GET",
+      url: "/api/mcp/servers"
+    });
+  }
+  /**
+   * Mcp Set Server Enabled
+   * Enable or disable one MCP server globally, persisted and applied live.
+   * @param server
+   * @param requestBody
+   * @returns McpServerInfo Successful Response
+   * @throws ApiError
+   */
+  static mcpSetServerEnabled(server, requestBody) {
+    return request2(OpenAPI, {
+      method: "PATCH",
+      url: "/api/mcp/servers/{server}",
+      path: {
+        "server": server
+      },
+      body: requestBody,
+      mediaType: "application/json"
+    });
+  }
+  /**
+   * Mcp Conversation List Servers
+   * List MCP servers with this conversation's suppression state.
+   * @param convId
+   * @returns McpServerInfo Successful Response
+   * @throws ApiError
+   */
+  static mcpConversationListServers(convId) {
+    return request2(OpenAPI, {
+      method: "GET",
+      url: "/api/conversations/{conv_id}/mcp/servers",
+      path: {
+        "conv_id": convId
+      }
+    });
+  }
+  /**
+   * Mcp Set Conversation Suppression
+   * Suppress or restore one server's tools for a single conversation.
+   * @param convId
+   * @param server
+   * @param requestBody
+   * @returns McpServerInfo Successful Response
+   * @throws ApiError
+   */
+  static mcpSetConversationSuppression(convId, server, requestBody) {
+    return request2(OpenAPI, {
+      method: "PATCH",
+      url: "/api/conversations/{conv_id}/mcp/servers/{server}",
+      path: {
+        "conv_id": convId,
+        "server": server
+      },
+      body: requestBody,
+      mediaType: "application/json"
+    });
+  }
+  /**
    * Serve Index
    * @returns any Successful Response
    * @throws ApiError

@@ -4,11 +4,13 @@ import asyncio
 import json
 import logging
 import uuid
-from typing import Any
+from typing import Any, ClassVar
 
 import httpx
 
+from ...attachments import INLINE_DOCUMENT_MIME_TYPES
 from ..embed import post_embedding
+from ..inline_documents import degrade_file_data_parts
 from ..retry import RetryableError, run_with_retries
 from ..stream_state import StreamState
 from ..types import (
@@ -77,6 +79,13 @@ class VertexProvider:
 
     Uses native Gemini REST API (not OpenAI-compat). ADC auth via google-auth.
     """
+
+    # Vertex represents every globally verified inline document format as
+    # `inlineData`: PDF round-tripped through the model returned its printed
+    # text (#2255), and the text/* formats verified the same way (#2259).
+    # Anything outside the candidate set degrades to a text placeholder at
+    # translation time rather than risking a rejected request.
+    inline_document_mime_types: ClassVar[frozenset[str]] = INLINE_DOCUMENT_MIME_TYPES
 
     def __init__(self, project: str, region: str = "us-central1", service_account_file: str = ""):
         self.project = project
@@ -172,7 +181,12 @@ class VertexProvider:
         generation_config: dict | None = None,
     ) -> dict:
         url = f"{self._base_url(model)}:generateContent"
-        body = _build_request_body(messages, tools, generation_config=generation_config)
+        body = _build_request_body(
+            messages,
+            tools,
+            generation_config=generation_config,
+            inline_document_mime_types=self.inline_document_mime_types,
+        )
 
         log.debug("Vertex request: model=%s, messages=%d, tools=%d", model, len(messages), len(tools) if tools else 0)
         log.debug("Vertex request body: %s", json.dumps(body)[:2000])
@@ -202,7 +216,12 @@ class VertexProvider:
         generation_config: dict | None = None,
     ) -> dict:
         url = f"{self._base_url(model)}:streamGenerateContent?alt=sse"
-        body = _build_request_body(messages, tools, generation_config=generation_config)
+        body = _build_request_body(
+            messages,
+            tools,
+            generation_config=generation_config,
+            inline_document_mime_types=self.inline_document_mime_types,
+        )
 
         log.debug(
             "Vertex streaming request: model=%s, messages=%d, tools=%d",
@@ -975,11 +994,14 @@ def _log_schema_diagnostics(tool_name: str, diags: list[str]) -> None:
         _warned_adaptations.add(tool_name)
 
 
-def _content_to_parts(content) -> list[dict]:
+def _content_to_parts(content, supported: frozenset[str] = INLINE_DOCUMENT_MIME_TYPES) -> list[dict]:
     """Convert message content (string or multimodal list) to Vertex parts.
 
     Handles both plain string content and the OpenAI multimodal format
     produced by resolve_attachments: [{"type": "text", ...}, {"type": "image_url", ...}].
+    `file_data` parts outside `supported` degrade to text placeholders so the
+    caller's declared provider capability, not the global candidate set, drives
+    translation (#2259).
     """
     if not content:
         return []
@@ -987,7 +1009,7 @@ def _content_to_parts(content) -> list[dict]:
         return [{"text": content}]
     # Multimodal list (from resolve_attachments)
     parts = []
-    for item in content:
+    for item in degrade_file_data_parts(content, supported):
         item_type = item.get("type", "")
         if item_type == "text":
             text = item.get("text", "")
@@ -1043,6 +1065,7 @@ def _build_request_body(
     messages: list[dict],
     tools: list[dict] | None = None,
     generation_config: dict | None = None,
+    inline_document_mime_types: frozenset[str] = INLINE_DOCUMENT_MIME_TYPES,
 ) -> dict:
     """Translate OpenAI-format messages to Gemini request body."""
     contents = []
@@ -1066,7 +1089,7 @@ def _build_request_body(
                 system_parts.append({"text": content})
 
         elif role == "user":
-            parts = _content_to_parts(content)
+            parts = _content_to_parts(content, inline_document_mime_types)
             if parts:
                 contents.append({"role": "user", "parts": parts})
 

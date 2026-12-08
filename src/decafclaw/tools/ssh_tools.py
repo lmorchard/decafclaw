@@ -343,8 +343,11 @@ async def tool_ssh_background_start(
 ) -> ToolResult:
     """Start a long-running remote command through the conversation job manager."""
     # Imported lazily: background.tools imports shell_tools, so a module-level
-    # import cycles back through the tool registry (#2171).
-    from decafclaw.skills.background import tools as background_tools
+    # import cycles back through the tool registry (#2171). The registry lives
+    # in _registry — a canonical module the skill loader never re-execs — so
+    # ssh jobs and the skill-loaded shell_background_* tools share one
+    # _managers dict (#2271).
+    from decafclaw.skills.background._registry import get_job_manager
 
     host = str(host or "").strip()
     command = str(command or "").strip()
@@ -371,7 +374,7 @@ async def tool_ssh_background_start(
 
     remote_command = f"cd {shlex.quote(cwd)} && {command}" if cwd else command
     ssh_command = shlex.join(["ssh", *_SSH_OPTIONS, host, remote_command])
-    manager = background_tools.get_job_manager(ctx)
+    manager = get_job_manager(ctx)
     await manager.cleanup_expired()
     try:
         job = await manager.start(
@@ -448,10 +451,12 @@ async def tool_ssh_background_stop(ctx: "Context", job_id: str) -> ToolResult:
 
 async def tool_ssh_background_list(ctx: "Context") -> ToolResult:
     """List only SSH background jobs for the current conversation."""
-    from decafclaw.skills.background import tools as background_tools
+    # See tool_ssh_background_start: _registry is the shared, non-reloaded
+    # home of the job registry (#2271).
+    from decafclaw.skills.background._registry import get_job_manager
 
     log.info("[tool:ssh_background_list]")
-    manager = background_tools.get_job_manager(ctx)
+    manager = get_job_manager(ctx)
     await manager.cleanup_expired()
     jobs = [job for job in manager.list_jobs() if job.kind == "ssh"]
     if not jobs:

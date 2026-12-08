@@ -1,0 +1,119 @@
+/* MCP server panel (#2263) — light DOM styles, scoped to the body-level
+   `.mcp-panel-mount` portal (see mcp-panel.js). Shares the floating-card frame
+   with the files panel, context inspector, and subagent panel. */
+
+.mcp-panel-mount .mcp-panel {
+  position: fixed;
+  z-index: 1000;
+  right: 1.5rem;
+  bottom: 7.25rem;
+  width: min(680px, calc(100vw - 3rem));
+  max-height: 460px;
+  display: flex;
+  flex-direction: column;
+  background: var(--pico-card-background-color, #fff);
+  border: 1px solid var(--pico-muted-border-color, #ddd);
+  border-radius: 8px;
+  box-shadow: 0 8px 32px rgba(0, 0, 0, 0.22);
+  padding: 0.75rem;
+  font-size: 0.8rem;
+  color: var(--pico-color, #333);
+  box-sizing: border-box;
+  overflow: hidden;
+}
+
+.mcp-panel-mount .mcp-panel-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  margin: 0 0 0.5rem;
+  flex-shrink: 0;
+}
+
+.mcp-panel-mount .mcp-panel-header h3 {
+  margin: 0;
+  font-size: 0.95rem;
+  white-space: nowrap;
+}
+
+.mcp-panel-mount .mcp-panel-body {
+  overflow-y: auto;
+  min-height: 0;
+}
+
+.mcp-panel-mount .mcp-table {
+  width: 100%;
+  border-collapse: collapse;
+  margin: 0;
+}
+
+.mcp-panel-mount .mcp-table th,
+.mcp-panel-mount .mcp-table td {
+  padding: 0.45rem 0.6rem;
+  text-align: left;
+  vertical-align: middle;
+  border-bottom: 1px solid var(--pico-muted-border-color, #eee);
+  font-size: 0.78rem;
+  white-space: nowrap;
+}
+
+.mcp-panel-mount .mcp-table th {
+  font-weight: 600;
+  color: var(--pico-muted-color);
+  text-transform: uppercase;
+  font-size: 0.65rem;
+  letter-spacing: 0.02em;
+}
+
+.mcp-panel-mount .mcp-table td.mcp-name code {
+  font-size: 0.78rem;
+}
+
+/* Status reads at a glance: green when connected, muted when off. */
+.mcp-panel-mount .mcp-status[data-status='connected'] {
+  color: var(--pico-ins-color, #2e7d32);
+}
+
+.mcp-panel-mount .mcp-status[data-status='disabled'],
+.mcp-panel-mount .mcp-status[data-status='suppressed'] {
+  color: var(--pico-muted-color);
+}
+
+.mcp-panel-mount .mcp-payload,
+.mcp-panel-mount .mcp-tool-count {
+  font-variant-numeric: tabular-nums;
+  color: var(--pico-muted-color);
+}
+
+.mcp-panel-mount tr[data-suppressed='true'] .mcp-name {
+  opacity: 0.65;
+}
+
+.mcp-panel-mount .mcp-panel-error {
+  margin: 0 0 0.5rem;
+  color: var(--pico-del-color, #c0392b);
+}
+
+.mcp-panel-mount .mcp-panel-empty {
+  padding: 1rem 0.75rem;
+  margin: 0;
+  color: var(--pico-muted-color);
+}
+
+@media (max-width: 700px) {
+  .mcp-panel-mount .mcp-panel {
+    left: 0.75rem;
+    right: 0.75rem;
+    top: auto;
+    bottom: 0.75rem;
+    width: auto;
+    max-height: 70vh;
+  }
+
+  .mcp-panel-mount .mcp-table th,
+  .mcp-panel-mount .mcp-table td {
+    padding: 0.4rem 0.45rem;
+    font-size: 0.72rem;
+  }
+}
