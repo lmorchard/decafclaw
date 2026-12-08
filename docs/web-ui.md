@@ -628,6 +628,16 @@ for the same reason the inspector does; the portal render passes
 `{ host: this }` so a row click's handler runs with this element as `this`
 and its `open-subagent` event reaches the owner's listener.
 
+The panel anchors near its trigger (#2281): while the control strip's
+subagent indicator is in view, the component reads the indicator's viewport
+rect and publishes it as `--sp-*` CSS variables — the same popover-style
+proximity anchoring `<picker-popup>` and the files-modified panel (#2202)
+use — flipping above the indicator when the space below is too small for a
+usable table and re-anchoring on viewport changes. With no visible indicator
+(the mobile conversation-actions menu hides the strip), the panel keeps its
+default bottom-right placement, and mobile widths still present it as a
+bottom sheet.
+
 Two limits follow from the payload. **`done` is live-only:** the server's
 session listing reports `idle | busy | waiting`, and `finished` exists only
 in the store's map from a `conversation_status` push. After a page reload,
