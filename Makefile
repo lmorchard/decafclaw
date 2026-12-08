@@ -189,10 +189,12 @@ check-npm-policy:
 check-skill-annotations:
 	uv run python scripts/check_skill_annotations.py
 
-# Fail when an `async def` in a skill tool module can reach a blocking call,
-# directly or through local helpers. Such a call never yields, so the whole
-# asyncio loop stalls — HTTP, heartbeat, scheduler, and shutdown all go dark.
-# That is issue #2216. Composed into `check` below so CI gates it.
+# Fail when an `async def` in the daemon's Python modules (core, web, tools,
+# extensions, skills, and contrib skills) can reach a blocking call, directly
+# or through helpers. Such a call never yields, so the whole asyncio loop
+# stalls — HTTP, heartbeat, scheduler, and shutdown all go dark. That is issue
+# #2216; #2328 widened the scan beyond skill tools. Composed into `check` below
+# so CI gates it.
 check-async-blocking:
 	uv run python scripts/check_async_blocking.py
 
