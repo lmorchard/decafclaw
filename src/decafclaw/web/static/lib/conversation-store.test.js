@@ -1283,6 +1283,44 @@ describe('session hierarchy wiring (#1115)', () => {
     expect(store.getSubagents('')).toEqual([]);
   });
 
+  // #2292 — the subagent panel pins the session's root conversation as its
+  // top row; the store resolves that root from either the root or a child id.
+  it('exposes a session\'s root conversation for the pinned parent row', async () => {
+    ws.fireOpen();
+    await flush();
+    // Viewing the root: the root itself is the pinned row.
+    expect(store.getParentConversation('web-alice-r1')).toMatchObject({
+      conv_id: 'web-alice-r1',
+      title: 'Root chat',
+      kind: 'parent',
+    });
+    // Viewing a child: its parent is the return path.
+    expect(store.getParentConversation('web-alice-r1--child-abcdef12')).toMatchObject({
+      conv_id: 'web-alice-r1',
+      title: 'Root chat',
+    });
+    expect(store.getParentConversation('')).toBeNull();
+  });
+
+  it('falls back to a bare root item when the session is not in the listing', async () => {
+    ws.fireOpen();
+    await flush();
+    expect(store.getParentConversation('web-alice-r1')).toMatchObject({ conv_id: 'web-alice-r1' });
+
+    // Folder-scoped listings replace #sessions; a child whose session dropped
+    // out still gets renderable fallback cells instead of a vanished row
+    // (#1503 discipline, #2292).
+    fetchMock.mockImplementation(async () => new Response(JSON.stringify({ sessions: [] }), {
+      headers: { 'Content-Type': 'application/json' },
+    }));
+    await store.listSessions('projects');
+    expect(store.sessions).toEqual([]);
+    expect(store.getParentConversation('web-alice-r1--child-abcdef12')).toEqual({
+      conv_id: 'web-alice-r1',
+      title: '',
+    });
+  });
+
   it('keeps the active session\'s subagents when the sidebar lists another folder', async () => {
     ws.fireOpen();
     await flush();

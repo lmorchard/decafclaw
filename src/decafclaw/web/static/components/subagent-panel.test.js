@@ -1,4 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import './subagent-panel.js';
 import { formatTime } from '../lib/utils.js';
 
@@ -20,6 +23,16 @@ const FINISHED_CHILD = {
   updated_at: '2026-01-01T00:01:00Z',
 };
 
+/** The session root as the store resolves it for the pinned row (#2292). */
+const PARENT = {
+  conv_id: 'c1',
+  title: 'Root task',
+  kind: 'parent',
+  status: 'busy',
+  created_at: '2026-01-01T00:00:00Z',
+  updated_at: '2026-01-01T00:01:30Z',
+};
+
 describe('subagent-panel (#2033)', () => {
   /** @type {any} */
   let el;
@@ -38,11 +51,14 @@ describe('subagent-panel (#2033)', () => {
     vi.useRealTimers();
   });
 
-  /** @param {{open?: boolean, subagents?: any[]}} [opts] */
-  async function mount({ open = true, subagents = [BUSY_CHILD] } = {}) {
+  /**
+   * @param {{open?: boolean, convId?: string, subagents?: any[], parent?: any}} [opts]
+   */
+  async function mount({ open = true, convId = 'c1', subagents = [BUSY_CHILD], parent = null } = {}) {
     el = /** @type {any} */ (document.createElement('subagent-panel'));
-    el.convId = 'c1';
+    el.convId = convId;
     el.subagents = subagents;
+    el.parent = parent;
     el.open = open;
     document.body.append(el);
     await el.updateComplete;
@@ -158,5 +174,100 @@ describe('subagent-panel (#2033)', () => {
     await mount({ subagents: [] });
     expect(document.querySelectorAll('.subagent-panel-mount .subagent-row')).toHaveLength(0);
     expect(panel('.subagent-empty')?.textContent?.trim()).toBe('No subagents');
+  });
+
+  it('gives the panel a padded frame and a one-row flex header (#2292)', async () => {
+    // The shared `.dc-overlay-header` primitive only goes flex at mobile
+    // widths, so without its own row the close button fell onto a second
+    // line below the title. Load the real stylesheet so the computed values
+    // come from subagent-panel.css (#2292, matching modified-files-panel).
+    const stylesDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../styles');
+    const styleEl = document.createElement('style');
+    styleEl.textContent = fs.readFileSync(path.join(stylesDir, 'subagent-panel.css'), 'utf8');
+    document.head.append(styleEl);
+    try {
+      await mount({ parent: PARENT });
+      const panelEl = /** @type {HTMLElement} */ (panel());
+      expect(getComputedStyle(panelEl).padding).toBe('0.75rem');
+      const header = /** @type {HTMLElement} */ (panel('.subagent-panel-header'));
+      const headerStyle = getComputedStyle(header);
+      expect(headerStyle.display).toBe('flex');
+      expect(headerStyle.alignItems).toBe('center');
+      expect(headerStyle.justifyContent).toBe('space-between');
+      // Title and close button are siblings of the one header row.
+      expect(header.querySelector('h3')?.parentElement).toBe(header);
+      expect(header.querySelector('.subagent-panel-close')?.parentElement).toBe(header);
+    } finally {
+      styleEl.remove();
+    }
+  });
+
+  it('pins the parent as the table\'s first row when viewing a subagent (#2292)', async () => {
+    await mount({ convId: BUSY_CHILD.conv_id, subagents: [BUSY_CHILD], parent: PARENT });
+    const tbody = /** @type {HTMLElement} */ (panel('.subagent-table tbody'));
+    const firstRow = /** @type {HTMLElement|null} */ (tbody.querySelector('tr'));
+    expect(firstRow?.classList.contains('subagent-parent-row')).toBe(true);
+    const parentRow = /** @type {HTMLElement} */ (panel('.subagent-parent-row'));
+    expect(parentRow.querySelector('.subagent-parent-tag')?.textContent?.trim()).toBe('Parent');
+    expect(parentRow.querySelector('.subagent-title')?.textContent?.trim()).toBe('Root task');
+    expect(parentRow.querySelector('.subagent-status')?.textContent?.trim()).toBe('Running');
+    // Spawned two minutes ago and still running: clock time plus wall time
+    // so far, exactly like a running child row.
+    expect(parentRow.querySelector('.subagent-spawned')?.textContent?.trim()).toBe(formatTime(PARENT.created_at));
+    expect(parentRow.querySelector('.subagent-duration')?.textContent?.trim()).toBe('2m');
+    // The child rows follow the pinned parent row.
+    expect(document.querySelectorAll('.subagent-panel-mount .subagent-row')).toHaveLength(1);
+  });
+
+  it('navigates back to the parent when the pinned row is clicked from a subagent (#2292)', async () => {
+    await mount({ convId: BUSY_CHILD.conv_id, subagents: [BUSY_CHILD], parent: PARENT });
+    const handler = vi.fn();
+    el.addEventListener('open-subagent', handler);
+    // The owner's contract (#handleOpenSubagent): selecting the parent and
+    // closing the panel. Simulating it here pins the event the panel owes.
+    el.addEventListener('open-subagent', () => { el.open = false; });
+    /** @type {HTMLElement} */ (panel('.subagent-parent-row')).click();
+    el.removeEventListener('open-subagent', handler);
+
+    expect(handler).toHaveBeenCalledTimes(1);
+    expect(handler.mock.calls[0][0].detail).toEqual({ convId: 'c1' });
+    expect(el.open).toBe(false);
+  });
+
+  it('marks the pinned row current and stays put when viewing the parent (#2292)', async () => {
+    await mount({ convId: 'c1', subagents: [BUSY_CHILD], parent: PARENT });
+    const parentRow = /** @type {HTMLElement} */ (panel('.subagent-parent-row'));
+    expect(parentRow.classList.contains('subagent-parent-current')).toBe(true);
+    expect(parentRow.getAttribute('aria-current')).toBe('true');
+    // The current row is inert: no duplicate navigation for the conversation
+    // already on screen.
+    const handler = vi.fn();
+    el.addEventListener('open-subagent', handler);
+    parentRow.click();
+    parentRow.querySelector('button.subagent-title')?.click();
+    expect(handler).not.toHaveBeenCalled();
+  });
+
+  it('renders the pinned parent row with fallback cells when metadata has not loaded (#2292)', async () => {
+    // A child whose session the store has not listed (folder-scoped listings,
+    // #1503) still gets the return path: the row renders with clean cells
+    // instead of vanishing or guessing values.
+    await mount({
+      convId: BUSY_CHILD.conv_id,
+      subagents: [],
+      parent: { conv_id: 'c1', title: '', status: '', created_at: '', updated_at: '' },
+    });
+    const parentRow = /** @type {HTMLElement} */ (panel('.subagent-parent-row'));
+    expect(parentRow).toBeTruthy();
+    expect(parentRow.querySelector('.subagent-status')?.textContent?.trim()).toBe('—');
+    expect(parentRow.querySelector('.subagent-title')?.textContent?.trim()).toBe('c1');
+    expect(parentRow.querySelector('.subagent-spawned')?.textContent?.trim()).toBe('—');
+    expect(parentRow.querySelector('.subagent-duration')?.textContent?.trim()).toBe('—');
+    expect(panel('.subagent-empty')).toBeNull();
+  });
+
+  it('omits the pinned parent row for a standalone conversation (#2292)', async () => {
+    await mount({ convId: 'c1', subagents: [BUSY_CHILD], parent: null });
+    expect(panel('.subagent-parent-row')).toBeNull();
   });
 });

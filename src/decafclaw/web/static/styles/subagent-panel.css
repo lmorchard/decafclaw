@@ -1,7 +1,9 @@
 /* Subagent panel (#2033) — light DOM styles, scoped to the body-level
    `.subagent-panel-mount` portal (see subagent-panel.js). A cousin to
    context-inspector.css: same floating-card frame so the two read as
-   siblings. */
+   siblings. The padded card frame and single-row header match
+   modified-files-panel.css (#2202/#2292); the table pins the parent
+   conversation as its top row (#2292). */
 
 .subagent-panel-mount .subagent-panel {
   position: fixed;
@@ -16,16 +18,23 @@
   border: 1px solid var(--pico-muted-border-color, #ddd);
   border-radius: 8px;
   box-shadow: 0 8px 32px rgba(0, 0, 0, 0.22);
-  padding: 0;
+  padding: 0.75rem;
   font-size: 0.8rem;
   color: var(--pico-color, #333);
   box-sizing: border-box;
   overflow: hidden;
 }
 
+/* Title and close button share one flex row (#2292). The shared
+   `.dc-overlay-header` primitive only goes flex on mobile screens, so the
+   panel declares the row itself to keep the header aligned at every width,
+   matching modified-files-panel.css (#2202). */
 .subagent-panel-mount .subagent-panel-header {
+  display: flex;
+  align-items: center;
   justify-content: space-between;
-  margin: 0;
+  gap: 0.5rem;
+  margin: 0 0 0.5rem;
   flex-shrink: 0;
 }
 
@@ -78,6 +87,59 @@
 .subagent-panel-mount .subagent-row:hover,
 .subagent-panel-mount .subagent-row:focus-within {
   background: var(--pico-code-background-color, rgba(127, 127, 127, 0.12));
+}
+
+/* Pinned top parent row (#2292): the session's root conversation is the
+   table's first row, so the return path from a subagent never scrolls out
+   of view. The cells are sticky within the scrolling table; the opaque
+   background keeps scrolled rows from showing through. */
+.subagent-panel-mount .subagent-parent-row td {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  background: var(--pico-card-background-color, #fff);
+}
+
+/* Navigable (viewing a subagent): the row is the way back to the parent,
+   so it gets the same pointer/hover affordance as the child rows. */
+.subagent-panel-mount .subagent-parent-row:not(.subagent-parent-current) {
+  cursor: pointer;
+}
+
+.subagent-panel-mount .subagent-parent-row:not(.subagent-parent-current):hover td,
+.subagent-panel-mount .subagent-parent-row:not(.subagent-parent-current):focus-within td {
+  background: var(--pico-code-background-color, rgba(127, 127, 127, 0.12));
+}
+
+/* Current (viewing the parent itself): highlighted as the active row and
+   inert — clicking it must not re-select the conversation already open. */
+.subagent-panel-mount .subagent-parent-current td {
+  background: var(--pico-code-background-color, rgba(127, 127, 127, 0.12));
+  cursor: default;
+}
+
+.subagent-panel-mount .subagent-parent-current button.subagent-title {
+  color: inherit;
+  cursor: default;
+}
+
+.subagent-panel-mount .subagent-parent-current button.subagent-title:hover {
+  text-decoration: none;
+}
+
+/* The tag marking the pinned row as the parent conversation (#2292). */
+.subagent-panel-mount .subagent-parent-tag {
+  display: inline-block;
+  margin-right: 0.4rem;
+  padding: 0 0.35rem;
+  border: 1px solid var(--pico-muted-border-color, #ddd);
+  border-radius: 4px;
+  font-size: 0.62rem;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+  color: var(--pico-muted-color);
+  vertical-align: middle;
 }
 
 .subagent-panel-mount .subagent-status {

@@ -399,6 +399,29 @@ export class ConversationStore extends EventTarget {
   }
 
   /**
+   * The session's root conversation for `convId`, as the session listing
+   * item: the parent of a delegated child (`{root}--child-{hex}`), or the
+   * conversation itself when it is the root. The subagent panel pins this as
+   * its top row (#2292) — clicking the row returns from a subagent to the
+   * parent conversation. When the store has not listed the session (e.g. the
+   * id belongs to another tab's session, #1503), a minimal item with an empty
+   * title keeps the row renderable with clean fallback cells. Null for an
+   * empty id.
+   * @param {string} convId
+   * @returns {SessionConversationItem | null}
+   */
+  getParentConversation(convId) {
+    if (!convId) return null;
+    const rootId = parentConvIdOf(convId) || convId;
+    const session = [...(this.#sessions || []), ...(this.#pinnedSessions || [])].find(
+      (s) => s.session_id === convId || (s.conversations || []).some((c) => c.conv_id === convId),
+    );
+    const item = (session?.conversations || []).find((c) => c.conv_id === rootId);
+    if (item) return item;
+    return { conv_id: rootId, title: '' };
+  }
+
+  /**
    * @param {string} convId
    * @param {'idle' | 'busy' | 'waiting' | 'finished'} status
    */
