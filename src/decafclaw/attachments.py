@@ -14,16 +14,41 @@ from decafclaw.conversation_paths import conversation_dir, remap_legacy_rel_path
 
 log = logging.getLogger(__name__)
 
-# MIME types we inline as a document part rather than reducing to a text
-# placeholder. Verified readable by Gemini via `inlineData`: a one-page PDF
-# round-tripped through the model returned its printed text verbatim (#2255).
-# Deliberately narrow — extend only with evidence the model reads the format,
-# and keep this aligned with what each provider can actually represent.
+# Global candidate set of MIME types we inline as a document part (`file_data`)
+# rather than reducing to a text placeholder. Every entry must have evidence a
+# model reads the format: PDF via Gemini `inlineData` (a one-page PDF
+# round-tripped through the model returned its printed text verbatim, #2255);
+# the `text/*` formats verified working the same way (#2259).
+#
+# This set is only the candidate pool — each provider declares the subset it
+# can actually represent via `Provider.inline_document_mime_types`
+# (decafclaw.llm.types), and a provider degrades `file_data` parts outside its
+# subset to a text placeholder at request-translation time instead of sending
+# a payload type the endpoint may reject with HTTP 400 (#2259).
+#
+# Deliberately narrow — extend only with evidence. `application/json` is
+# explicitly excluded (unverified); OOXML (docx/xlsx/pptx) and audio/video
+# remain out of the candidate set (#2259).
 INLINE_DOCUMENT_MIME_TYPES = frozenset(
     {
         "application/pdf",
+        "text/plain",
+        "text/markdown",
+        "text/csv",
+        "text/html",
     }
 )
+
+
+def file_data_placeholder_text(filename: str, mime: str) -> str:
+    """Canonical placeholder text for a file the model does not receive inline.
+
+    Shared by `resolve_attachments` (MIME types outside the candidate set) and
+    the provider-level degradation in :mod:`decafclaw.llm.inline_documents`
+    (`file_data` parts a provider cannot represent, #2259), so both paths — and
+    the model reading them — speak with one voice.
+    """
+    return f"[file: {filename} ({mime})]"
 
 
 def uploads_dir(config, conv_id: str) -> Path:
@@ -182,7 +207,7 @@ def resolve_attachments(config, message: dict) -> dict:
             content_parts.append(
                 {
                     "type": "text",
-                    "text": f"[file: {att.get('filename', '?')} ({mime})]",
+                    "text": file_data_placeholder_text(att.get("filename", "?"), mime),
                 }
             )
 

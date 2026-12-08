@@ -116,6 +116,44 @@ The web UI supports drag-and-drop file uploads in the chat input. Files are sent
 
 Supported content types include images (shown inline), documents, and arbitrary binaries (linked for download).
 
+## Inline documents and per-provider capabilities (#2255, #2259)
+
+When a conversation turn is assembled for an LLM call, `resolve_attachments`
+inlines two kinds of attachment payloads as base64 data in the request body:
+
+- **Images** (`image/*`) become `image_url` parts.
+- **Verified documents** become `file_data` parts — mime type, data URI, and
+  filename — instead of the old text placeholder.
+
+The document candidate set is `decafclaw.attachments.INLINE_DOCUMENT_MIME_TYPES`
+and is deliberately narrow: `application/pdf` (a one-page PDF round-tripped
+through Gemini returned its printed text verbatim, #2255) plus the `text/*`
+formats verified readable the same way — `text/plain`, `text/markdown`,
+`text/csv`, `text/html` (#2259). Extending it requires evidence a model reads
+the format; `application/json`, OOXML (`docx`/`xlsx`/`pptx`), and
+`audio/*`/`video/*` are explicitly out. Everything else still resolves to the
+`[file: name (mime)]` text placeholder.
+
+The candidate set is only the pool — each provider declares the subset it can
+actually represent via `Provider.inline_document_mime_types`
+(`decafclaw.llm.types`), and request translation degrades `file_data` parts
+outside that subset to the same text placeholder rather than sending a payload
+type the endpoint may reject with HTTP 400:
+
+| Provider | Declared inline document MIME types | Wire form |
+| -------- | ----------------------------------- | --------- |
+| Vertex (`vertex`) | every verified format | `inlineData` |
+| OpenAI Responses (`openai-responses`) | `application/pdf` | `input_file` |
+| OpenAI / OpenAI-compatible (`openai`, `openai-compat`) | none — all documents degrade | n/a (no representation for `file_data` on chat-completions endpoints) |
+
+The text/* formats are verified on Vertex `inlineData` only, so they degrade
+on the OpenAI-family providers until verified there. The shared degradation
+lives in `decafclaw.llm.inline_documents` and preserves list identity when
+nothing degrades, keeping the prompt-cache prefix intact.
+
+Inline payloads (images and documents alike) count toward the outbound
+request budget — see the image budget section below.
+
 ## Image budget on the outbound request (#1143)
 
 When a turn's history is assembled for an LLM call, `resolve_attachments` inlines every image as a base64 data-URL. Many individually-small images can still collectively exceed a provider's image-count or request-body limit, so `apply_image_budget` (see [context-composer.md#image--payload-budget-1143](context-composer.md)) clamps them before submission: a provider-aware count clamp, then a byte clamp that protects the most recent images and evicts older ones oldest-first. Evicted images become readable omission notices (`[image omitted: provider image limit (filename)]`); the stored files and archive entries are never modified. Models with `supports_vision: false` get every image turned into a notice.

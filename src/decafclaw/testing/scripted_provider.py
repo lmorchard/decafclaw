@@ -57,7 +57,7 @@ import asyncio
 import json
 import logging
 from dataclasses import dataclass, field
-from typing import Any, Callable, Iterable, Sequence
+from typing import Any, Callable, ClassVar, Iterable, Sequence
 
 from ..llm import register_provider, unregister_provider
 from ..llm.types import (
@@ -319,6 +319,10 @@ class ScriptedProvider:
       list, streaming mode).
     - ``next_call_index``: how many ``complete()`` calls have been made.
     """
+
+    # Replays queued responses; never translates request content, so it
+    # represents no inline document types (#2259).
+    inline_document_mime_types: ClassVar[frozenset[str]] = frozenset()
 
     def __init__(
         self,

@@ -779,3 +779,54 @@ def test_file_data_without_a_data_uri_is_skipped():
         }
     ]
     assert _content_to_parts(content) == []
+
+
+def test_user_message_with_text_format_attachment():
+    """The text/* formats verified via `inlineData` ride the same path as PDFs (#2259)."""
+    from decafclaw.llm.providers.vertex import _content_to_parts
+
+    content = [
+        {"type": "text", "text": "summarize this"},
+        {
+            "type": "file_data",
+            "file_data": {
+                "mime_type": "text/markdown",
+                "data": "data:text/markdown;base64,IyBUaXRsZQ==",
+                "filename": "notes.md",
+            },
+        },
+    ]
+    parts = _content_to_parts(content)
+
+    assert parts[0] == {"text": "summarize this"}
+    assert parts[1] == {"inlineData": {"mimeType": "text/markdown", "data": "IyBUaXRsZQ=="}}
+
+
+def test_file_data_outside_the_declared_set_degrades_to_a_placeholder():
+    """A payload type Vertex did not verify degrades to the text placeholder
+    instead of riding `inlineData` and risking a rejected request (#2259)."""
+    from decafclaw.llm.providers.vertex import _content_to_parts
+
+    content = [
+        {
+            "type": "file_data",
+            "file_data": {
+                "mime_type": "application/json",
+                "data": "data:application/json;base64,e30=",
+                "filename": "data.json",
+            },
+        }
+    ]
+    parts = _content_to_parts(content)
+
+    # The placeholder rides the text branch and reaches the model as a
+    # Vertex text part.
+    assert parts == [{"text": "[file: data.json (application/json)]"}]
+
+
+def test_vertex_declares_every_verified_inline_document_format():
+    """Vertex's declared capability is the full verified candidate set."""
+    from decafclaw.attachments import INLINE_DOCUMENT_MIME_TYPES
+    from decafclaw.llm.providers.vertex import VertexProvider
+
+    assert VertexProvider.inline_document_mime_types == INLINE_DOCUMENT_MIME_TYPES

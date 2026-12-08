@@ -4,11 +4,13 @@ import asyncio
 import json
 import logging
 import uuid
-from typing import Any
+from typing import Any, ClassVar
 
 import httpx
 
+from ...attachments import INLINE_DOCUMENT_MIME_TYPES
 from ..embed import post_embedding
+from ..inline_documents import degrade_file_data_parts
 from ..retry import RetryableError, run_with_retries
 from ..stream_state import StreamState
 from ..types import (
@@ -77,6 +79,13 @@ class VertexProvider:
 
     Uses native Gemini REST API (not OpenAI-compat). ADC auth via google-auth.
     """
+
+    # Vertex represents every globally verified inline document format as
+    # `inlineData`: PDF round-tripped through the model returned its printed
+    # text (#2255), and the text/* formats verified the same way (#2259).
+    # Anything outside the candidate set degrades to a text placeholder at
+    # translation time rather than risking a rejected request.
+    inline_document_mime_types: ClassVar[frozenset[str]] = INLINE_DOCUMENT_MIME_TYPES
 
     def __init__(self, project: str, region: str = "us-central1", service_account_file: str = ""):
         self.project = project
@@ -987,7 +996,7 @@ def _content_to_parts(content) -> list[dict]:
         return [{"text": content}]
     # Multimodal list (from resolve_attachments)
     parts = []
-    for item in content:
+    for item in degrade_file_data_parts(content, INLINE_DOCUMENT_MIME_TYPES):
         item_type = item.get("type", "")
         if item_type == "text":
             text = item.get("text", "")
