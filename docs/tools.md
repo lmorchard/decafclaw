@@ -164,7 +164,7 @@ Always-activated skill for the unified knowledge base. See [Vault](vault.md).
 | `vault_replace_lines` | | Replace or delete the span between `before`/`after` anchor lines (numeric `start_line`/`end_line` also accepted); echoes the replaced lines with context |
 | `vault_journal_append` | ✓ | Append a timestamped journal entry |
 | `vault_search` | ✓ | Semantic + substring search across the vault |
-| `vault_list` | ✓ | List pages with last-modified dates |
+| `vault_list` | ✓ | List pages with last-modified dates; paginated via `limit`/`offset` (default 50/page), `summary_only=true` for folder-grouped counts |
 | `vault_backlinks` | | Find pages linking to a given page |
 
 ## Conversation (`tools/conversation_tools.py`)

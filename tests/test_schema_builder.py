@@ -117,7 +117,14 @@ _EXPECTED_PARAMETERS = {
     },
     "vault_list": {
         "type": "object",
-        "properties": {"folder": {"type": "string"}, "pattern": {"type": "string"}},
+        "properties": {
+            "folder": {"type": "string"},
+            "pattern": {"type": "string"},
+            # #2288: pagination + summary mode for large vaults.
+            "limit": {"type": "integer"},
+            "offset": {"type": "integer"},
+            "summary_only": {"type": "boolean"},
+        },
         "required": [],
     },
     "vault_recent": {
