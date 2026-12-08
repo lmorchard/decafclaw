@@ -4,7 +4,7 @@ Stores notifications and read-state as JSONL under
 ``{workspace}/notifications/``. Retention is time-based and enforced
 opportunistically on append.
 
-See docs/notifications.md for design rationale.
+See docs/behavior/notifications.md for design rationale.
 """
 
 from __future__ import annotations
@@ -273,7 +273,7 @@ async def notify(
     event is published after the write so registered channel adapters
     (Mattermost DM, email, etc.) can fan out delivery. The inbox record
     is the source of truth — channels are best-effort. See
-    docs/notifications.md.
+    docs/behavior/notifications.md.
 
     ``attended`` says whether a human may be watching this conversation.
     Only attended, non-high records are eligible for a channel's deferred
@@ -309,7 +309,7 @@ async def notify(
     # optional: when absent (some tests, ad-hoc callers), dispatch is
     # simply skipped. `unread_count` is computed once here so every
     # subscriber (channel adapters, WebSocket bridge) can use it without
-    # re-reading the inbox — see docs/notifications.md for the WebSocket
+    # re-reading the inbox — see docs/behavior/notifications.md for the WebSocket
     # push architecture.
     if event_bus is not None:
         await event_bus.publish(
@@ -357,7 +357,7 @@ async def mark_read(config, record_id: str, event_bus=None) -> None:
 
     When ``event_bus`` is provided, a ``notification_read`` event is
     published after the persist so the WebSocket bridge can fan the
-    change out to connected clients. See docs/notifications.md.
+    change out to connected clients. See docs/behavior/notifications.md.
     """
     event = {
         "event": "read",

@@ -3,7 +3,7 @@
  * Applied when <html data-palette="dracula"> (set alongside data-theme="dark"
  * by lib/theme.js). Overrides only the color tokens that define Dracula, on top
  * of Pico's dark base — including the --pico-primary-* family, which palettes
- * are the sanctioned place to set (see docs/web-ui-design.md). */
+ * are the sanctioned place to set (see docs/interfaces/web-ui-design.md). */
 
 :root[data-palette="dracula"] {
   --pico-background-color: #282a36;

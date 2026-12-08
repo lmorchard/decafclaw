@@ -4,7 +4,7 @@ Usage:
 
     uv run python -m decafclaw.eval.tool_choice <file_or_dir> [options]
 
-See ``docs/eval-loop.md`` for the case YAML format and authoring
+See ``docs/testing/eval-loop.md`` for the case YAML format and authoring
 guidance.
 """
 

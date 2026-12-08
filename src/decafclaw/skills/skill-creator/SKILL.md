@@ -259,6 +259,6 @@ directory and tell the agent to read them on demand with `workspace_read`.
 
 ## More detail
 
-See `docs/skills.md` for the full reference — `SkillConfig` for skill config,
+See `docs/skills/overview.md` for the full reference — `SkillConfig` for skill config,
 `init()`/`shutdown()` lifecycle, scheduling sidecars, trust tiers, and
 user-invocable commands.

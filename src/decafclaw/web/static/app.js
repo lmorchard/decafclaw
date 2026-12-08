@@ -569,7 +569,7 @@ ws.addEventListener('message', (e) => {
   }
   // Notification push events — the bell component listens at the window
   // level so we don't have to hand it the raw ws instance. Payloads mirror
-  // the event bus shape (see docs/notifications.md).
+  // the event bus shape (see docs/behavior/notifications.md).
   if (msg?.type === MESSAGE_TYPES.NOTIFICATION_CREATED) {
     window.dispatchEvent(new CustomEvent('notification-created', { detail: msg }));
   }
@@ -726,7 +726,7 @@ init();
 // visible viewport height. Without this, on iOS Safari and Firefox Android
 // the soft keyboard pushes `100vh`-sized layout below the keyboard so the
 // chat input goes off-screen. Falls back to window.innerHeight on browsers
-// without the visualViewport API. See docs/web-ui-mobile.md.
+// without the visualViewport API. See docs/interfaces/web-ui-mobile.md.
 //
 // Throttled via requestAnimationFrame because visualViewport `scroll`
 // fires very frequently during address-bar / keyboard transitions.

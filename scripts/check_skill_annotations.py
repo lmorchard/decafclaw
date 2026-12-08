@@ -32,7 +32,7 @@ SKILLS_DIR = REPO_ROOT / "src" / "decafclaw" / "skills"
 
 REMEDIATION = (
     'remove the import and quote annotations that need it (e.g. `ctx: "Context"`); '
-    "see CLAUDE.md (Tools) and docs/skills.md"
+    "see CLAUDE.md (Tools) and docs/skills/overview.md"
 )
 
 

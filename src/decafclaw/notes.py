@@ -4,7 +4,7 @@ A cheap persistent place for the agent to jot "user said X", "we
 decided Y", "try Z next turn" without polluting the vault or
 overloading the checklist. Notes are auto-injected into context at
 turn start so the model doesn't pay a tool call per turn to read
-them. See ``docs/notes.md`` and #299.
+them. See ``docs/memory/notes.md`` and #299.
 """
 
 from __future__ import annotations

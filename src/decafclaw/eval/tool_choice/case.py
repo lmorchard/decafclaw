@@ -12,7 +12,7 @@ import yaml
 class Case:
     """One disambiguation scenario.
 
-    See docs/eval-loop.md for authoring guidance.
+    See docs/testing/eval-loop.md for authoring guidance.
     """
 
     name: str

@@ -2,7 +2,7 @@
 # the answer isn't reachable from already-loaded critical tools? Designed
 # against the system: a small "critical" tier is always-loaded; everything
 # else is deferred behind `tool_search` (keyword fetch) with keyword hints that suggest which deferred tools to fetch.
-# See docs/preemptive-tool-search.md for the matching design.
+# See docs/tools/preemptive-tool-search.md for the matching design.
 
 # -- No-fetch on critical-priority answer ------------------------------------
 #

@@ -1,6 +1,6 @@
 """Widget catalog registry — scans bundled + admin catalog dirs, validates.
 
-See docs/widgets.md for the admin-facing guide.
+See docs/interfaces/widgets.md for the admin-facing guide.
 """
 
 import html as html_lib

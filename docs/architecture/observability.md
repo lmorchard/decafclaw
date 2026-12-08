@@ -1,0 +1,32 @@
+# Observability and Tracing
+
+DecafClaw supports OpenTelemetry (`OTLP`) tracing for agent execution waterfalls.
+
+## Instrumented spans
+
+When OpenTelemetry is enabled, DecafClaw records spans for:
+
+- Agent loop iterations (`TurnRunner._run_iteration`)
+- Context composition (`ContextComposer.compose`)
+- Tool execution (`execute_single_tool`)
+- LLM client requests (`call_llm` and `call_llm_streaming`)
+
+## Configuration
+
+Tracing is disabled by default (NoOp tracer). Enable it in `config.json` or with environment variables:
+
+```json
+{
+  "telemetry": {
+    "otlp_endpoint": "http://localhost:4317",
+    "otlp_service_name": "decafclaw-local"
+  }
+}
+```
+
+Environment variables: `TELEMETRY_OTLP_ENDPOINT` and `TELEMETRY_OTLP_SERVICE_NAME`.
+
+## Related telemetry
+
+- JSONL sidecars (`tool_usage.jsonl`, `telemetry/retrieval.jsonl`, `reflection/metrics.jsonl`, `telemetry/loop_breaker.jsonl`) provide offline historical reports (`make tool-usage-report`, `make reflection-stats`, `make retrieval-report`).
+- Prometheus `/metrics` provides live aggregate counters and histograms. See [Metrics](metrics.md).

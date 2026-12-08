@@ -107,7 +107,7 @@ def compose_preempt_matches(ctx: "Context", config, user_message: str, mode: Com
     Matches the raw user message against tool names + descriptions.
     Deferred matches become archived epilogue hints after classification.
     Native schemas stay stable until an explicit fetch or capability
-    change. See docs/preemptive-tool-search.md and #1257.
+    change. See docs/tools/preemptive-tool-search.md and #1257.
 
     Only the user's own input is evaluated (#1049): injected memory /
     wiki / journal context and prior assistant responses are excluded

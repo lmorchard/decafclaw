@@ -8,7 +8,7 @@
  *   saveEndpoint (String) — API prefix, default '/api/vault/'. Used by every
  *     request the editor makes — save, force-save, and conflict reload. A host
  *     that sets it must serve GET and PUT at `{saveEndpoint}{page}`; see
- *     docs/web-ui.md for the shared request/response contract.
+ *     docs/interfaces/web-ui.md for the shared request/response contract.
  *
  * Behavior:
  *   Dispatches a 'close' CustomEvent when the public close() method is called.

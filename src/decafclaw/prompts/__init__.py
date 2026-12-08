@@ -3,7 +3,7 @@
 Loads prompt fragments from bundled files and optional workspace overrides.
 Each section is wrapped in an XML tag at assembly time so the model can
 distinguish identity from instructions from per-deployment facts from
-skill metadata from skill bodies. See docs/context-composer.md.
+skill metadata from skill bodies. See docs/architecture/context-composer.md.
 """
 
 import html
@@ -44,7 +44,7 @@ def load_system_prompt(config, rejections: list | None = None):
     section, see update_system_prompt, #24), the skill catalog if any
     skills were discovered, and the bodies of always-loaded bundled
     skills. Each section is wrapped in an XML tag; see
-    docs/context-composer.md.
+    docs/architecture/context-composer.md.
 
     Returns:
         (prompt_text, discovered_skills) tuple

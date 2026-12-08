@@ -242,7 +242,7 @@ Each field resolves from env var, then `config.skills.opencode` in config.json, 
 | `memory_max` | `50%` | `OPENCODE_MEMORY_MAX` | Hard memory cap for the opencode CLI child (systemd scope). Empty disables the cap. |
 | `memory_high` | `40%` | `OPENCODE_MEMORY_HIGH` | Soft memory threshold for the opencode CLI child. Empty disables. |
 
-The memory cap only applies on hosts where the user systemd instance delegates the memory controller (see `docs/deployment.md`, "Subagent Memory Limits"); otherwise the CLI runs uncapped with a one-time warning. Set `memory_cap_enabled` to `false` (or both limits to empty) to disable the cap without a warning. A killed run (SIGKILL) returns an error result naming the kill and the memory cap as a probable cause.
+The memory cap only applies on hosts where the user systemd instance delegates the memory controller (see `docs/setup/deployment.md`, "Subagent Memory Limits"); otherwise the CLI runs uncapped with a one-time warning. Set `memory_cap_enabled` to `false` (or both limits to empty) to disable the cap without a warning. A killed run (SIGKILL) returns an error result naming the kill and the memory cap as a probable cause.
 
 ## Workflow
 

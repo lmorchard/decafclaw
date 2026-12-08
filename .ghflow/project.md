@@ -11,8 +11,8 @@ sources:
   - tests/web/conftest.py 10cc18c08878e55b406bd3c1d6ed80e8baae60b8
   - pyproject.toml a134c95c5be68ff5feeef66b56ed85bfa9353347
   - scripts/gen_message_types.py 06a0ab1456ab2e0655d70eab5e68f24a2eda9be9
-  - docs/config.md 146f3528711aea96f9a0190dbdb03405de381523
-  - docs/testing.md 162454c9807cfed6ae7fb45399b31cfb891ed600
+  - docs/setup/config.md 146f3528711aea96f9a0190dbdb03405de381523
+  - docs/testing/testing.md 162454c9807cfed6ae7fb45399b31cfb891ed600
 worktree:
   copy:
     - .env
@@ -37,13 +37,13 @@ worktree:
 - npm policy (#930): direct deps exact-pinned; every Makefile npm install runs `--ignore-scripts` (allowlisted scripts via `npm rebuild`); `make check-npm-policy` gates it. `make install-js` uses `npm ci`; do not `npm install` in `src/decafclaw/web/static/` — dependency changes go through `make vendor`.
 
 ## Generated files
-- `make gen` regenerates every committed generated output — `gen-message-types` (from `src/decafclaw/web/message_types.json`: `message_types.py`, `static/lib/message-types.js`, `docs/websocket-messages.md`, `tui/src/types.generated.ts`) and `gen-api-client` (`openapi.json`/`openapi.yaml`, client under `static/lib/api-client/`). Run it after changing wire types or the HTTP API, and commit the output with the code.
+- `make gen` regenerates every committed generated output — `gen-message-types` (from `src/decafclaw/web/message_types.json`: `message_types.py`, `static/lib/message-types.js`, `docs/interfaces/websocket-messages.md`, `tui/src/types.generated.ts`) and `gen-api-client` (`openapi.json`/`openapi.yaml`, client under `static/lib/api-client/`). Run it after changing wire types or the HTTP API, and commit the output with the code.
 - Drift gates `check-message-types` and `check-js` (both in `make check`) fail on a hand edit or stale output, naming `make gen`; `make vendor` rebuilds the committed vendor bundle.
 
 ## Test layout
 - Root `conftest.py`: fixtures `config`, `ctx` (seeds the extension manager with default-enabled core extensions), `tmp_data`; autouse `mock_embed_text`. `tests/conftest.py`: `stub_llm`, plus autouse guards that fail unstubbed LLM calls, tests setting OpenTelemetry's global tracer provider (#1424), and tests leaking asyncio's running-loop mark. `tests/web/conftest.py`: package-scoped `http_config`, `bus`, `app`, `client`.
 - One file: `uv run pytest tests/test_x.py -n 0` (turns off xdist). Default addopts `-n auto --dist=worksteal -m 'not integration'`; `testpaths = ["tests", "contrib"]`.
-- Markers: `integration` hits real LLM APIs (excluded by default; `make test-integration`); `browser` launches Playwright (`make test-browser`, separate CI job, needs chromium installed); `live_llm` opts out of the unstubbed-LLM guard (real provider code, HTTP mocked below it); `scripted_provider` drives the normal LLM path through in-memory `decafclaw.testing.ScriptedProvider` (#923). `make ephemeral-test` runs the scripted end-to-end round-trip (#957; `docs/ephemeral-instance.md`).
+- Markers: `integration` hits real LLM APIs (excluded by default; `make test-integration`); `browser` launches Playwright (`make test-browser`, separate CI job, needs chromium installed); `live_llm` opts out of the unstubbed-LLM guard (real provider code, HTTP mocked below it); `scripted_provider` drives the normal LLM path through in-memory `decafclaw.testing.ScriptedProvider` (#923). `make ephemeral-test` runs the scripted end-to-end round-trip (#957; `docs/testing/ephemeral-instance.md`).
 
 ## Session notes
 - `docs/dev-sessions/YYYY-MM-DD-HHMM-slug/` with `spec.md`, `plan.md`, `notes.md`. Session docs are committed.

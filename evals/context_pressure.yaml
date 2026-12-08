@@ -3,7 +3,7 @@
 # history, or a large workspace file the agent must read past) and asserts
 # the fact still surfaces via a distinctive token a lucky guess couldn't
 # produce. `setup.conversation_history` is pre-loaded into the visible
-# in-memory context (see docs/eval-loop.md), so a plain recall question is
+# in-memory context (see docs/testing/eval-loop.md), so a plain recall question is
 # legitimately answerable from context — that's the point here, unlike
 # tool_routing.yaml which needed explicit "search" phrasing to force a tool
 # call. Noise avoids "customer" and other persona-trigger vocabulary (see
@@ -123,7 +123,7 @@
 - name: "recovers a fact buried in a large workspace file the agent must read past"
   tests: answer_quality
   # Different pressure source: the fact isn't in conversation history at
-  # all (workspace_files aren't auto-injected — see docs/eval-loop.md), so
+  # all (workspace_files aren't auto-injected — see docs/testing/eval-loop.md), so
   # the agent must call workspace_read and then not lose the signal inside
   # a long, multi-section document. The rollback token is an invented,
   # non-guessable alphanumeric string.

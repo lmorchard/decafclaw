@@ -52,7 +52,7 @@
 
 /* Long shell commands must wrap or scroll inside the card so they
    don't push the layout sideways on mobile (where pinch-zoom is
-   intentionally disabled — see docs/web-ui-mobile.md). */
+   intentionally disabled — see docs/interfaces/web-ui-mobile.md). */
 .confirm-command {
   margin: 0;
   padding: 0.5rem;

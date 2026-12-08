@@ -1,14 +1,18 @@
 <h1 align="center"><img src="./docs/assets/brand/decafclaw-logo.png" alt="DecafClaw" width="480"></h1>
 
-An AI agent exploration. This is not a coherent product or framework. This is a laboratory in the shape of a Rube Goldberg machine. Built to explore agent development patterns. Increasingly focused on personal knowledge management and writing tools, with an Obsidian-like shared vault where user and agent collaborate on markdown documents.
+An AI agent exploration. This is not a coherent product or framework. This is a laboratory in the shape of a Rube Goldberg machine, built to explore agent development patterns — increasingly focused on personal knowledge management and writing tools, with an Obsidian-compatible shared vault where user and agent collaborate on markdown documents.
 
 ![Screenshot](./docs/screenshot.png)
 
-## What it does
+## Features
 
-Multi-channel AI agent with a shared knowledge vault. Connects to Mattermost as a chat bot, runs in a web UI with WYSIWYG wiki editing, or runs headlessly via the server process. Multi-provider LLM support (Vertex/Gemini, OpenAI, OpenAI-compatible) with named model configs and per-conversation model selection. Streams responses as they arrive.
+- **Multi-channel & companion clients:** Mattermost bot, browser [Web UI](docs/interfaces/web-ui.md) (chat, WYSIWYG Milkdown vault editor, CodeMirror workspace Files tab, multi-tab Canvas & rich widgets, human-only PTY Web Terminal), Ink [TUI](tui/README.md), headless [`decafclaw-client`](docs/interfaces/client.md), and an Expo/React Native [Android voice transceiver](contrib/android/README.md).
+- **Multi-provider LLMs:** Native Vertex AI (Gemini), OpenAI Responses, OpenAI Chat Completions, and OpenAI-compatible endpoints (LiteLLM, Ollama, vLLM, OpenRouter) with model discovery and per-conversation model switching. See [LLM Providers](docs/setup/providers.md) and [Model Selection](docs/setup/model-selection.md).
+- **Shared Obsidian-compatible Vault & Memory:** Curated pages and append-only daily journals (`[[wiki-links]]`, backlink & PageRank indices), hybrid dense (`sqlite-vec` / FastEmbed) + FTS5 lexical search, per-conversation scratchpad notes, and scheduled `!dream` / `!garden` consolidation. See [Vault](docs/memory/vault.md) and [Semantic Search](docs/memory/semantic-search.md).
+- **Extensible Tools & Skills:** Built-in workspace, admin, shell (with read-only tier, direction-aware activity, and aux-LLM approval), SSH, and delegation tools; [Agent Skills](docs/skills/overview.md) with trust tiers and optional Python `tools.py`; external [MCP servers](docs/tools/mcp-servers.md) (stdio + HTTP); and priority-based [deferred tool loading](docs/tools/tool-search.md).
+- **Autonomous & Durable Behavior:** [Durable workflows](docs/behavior/workflows.md) with deterministic replay, [self-reflection](docs/behavior/reflection.md), [loop breaker](docs/behavior/loop-breaker.md), [heartbeat](docs/behavior/heartbeat.md), [cron schedules](docs/behavior/schedules.md), [calendar events](docs/behavior/calendar.md), [notifications](docs/behavior/notifications.md) (inbox + Mattermost DM, email, ntfy, vault log), and [background wakes](docs/behavior/background-wake.md).
 
-See [docs/](docs/index.md) for the full feature list.
+See [docs/](docs/index.md) for the full documentation index.
 
 ## Quick start
 
@@ -16,11 +20,11 @@ See [docs/](docs/index.md) for the full feature list.
 git clone https://github.com/lmorchard/decafclaw.git
 cd decafclaw
 uv sync
-cp .env.example .env    # then configure LLM provider — see docs/providers.md
-make run                 # Run the agent (server process root; headless duties if no inbound transport is configured)
+cp .env.example .env    # then configure LLM provider — see docs/setup/providers.md
+make run                 # Run the server (Mattermost, HTTP/Web UI, heartbeat, schedules)
 ```
 
-See [Installation & Setup](docs/installation.md) for provider configuration, Mattermost bot setup, and all options.
+See [Installation & Setup](docs/setup/installation.md) for provider configuration, Mattermost bot setup, and all options.
 
 ## Development
 
@@ -33,7 +37,7 @@ make vendor    # Rebuild web UI vendor bundle
 make config    # Show resolved config values
 ```
 
-Most major features are developed in **dev sessions**, with design artifacts preserved under [`docs/dev-sessions/`](docs/dev-sessions/) — each session directory holds a `spec.md`, `plan.md`, and `notes.md` capturing the thinking behind the change. Browse those for the history of how the project grew.
+Major features are developed in **dev sessions**, with design artifacts preserved under [`docs/dev-sessions/`](docs/dev-sessions/) (`spec.md`, `plan.md`, `notes.md`).
 
 ## License
 

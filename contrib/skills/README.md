@@ -98,7 +98,7 @@ Syncs highlights and notes from your Kindle library (`read.amazon.com/notebook`)
 
 **Schedule:** Daily at 5am UTC (`0 5 * * *`). Gated by `skills.kindle.enabled` (default `false`); on-demand via `/kindle-sync` always works.
 
-See [docs/kindle.md](../../docs/kindle.md) for full setup and configuration details.
+See [docs/skills/kindle.md](../../docs/skills/kindle.md) for full setup and configuration details.
 
 ### linkding-ingest
 
