@@ -63,6 +63,64 @@ describe('chat-message role rendering', () => {
     el.remove();
   });
 
+  it('attributes a delivered peer wake to its sending session (#2286)', async () => {
+    const el = document.createElement('chat-message');
+    el.role = 'assistant';
+    el.content = 'Acknowledged — looking into the debug-build crash.';
+    el.suppressUserMessage = true;
+    el.source = 'session_wake';
+    el.sourceConvId = 'web-lmorchard-09671d1f';
+    el.sourceTitle = 'Debugging Stale Container and Log Permissions';
+    document.body.append(el);
+    await el.updateComplete;
+
+    const row = el.querySelector('.wake-status');
+    expect(row).not.toBeNull();
+    // Named, not anonymous housekeeping: the sender session is on the row.
+    const badge = row?.querySelector('.session-note-badge');
+    expect(badge).not.toBeNull();
+    expect(badge?.textContent).toContain('Debugging Stale Container and Log Permissions');
+    // And it is open, so a returning reader sees the message without a click.
+    expect(row?.hasAttribute('open')).toBe(true);
+    expect(row?.querySelector('.detail')?.textContent).toContain('looking into the debug-build crash');
+    // It is not the silent chip.
+    expect(row?.querySelector('.title')).toBeNull();
+    el.remove();
+  });
+
+  it('falls back to the conversation id when a peer wake has no title (#2286)', async () => {
+    const el = document.createElement('chat-message');
+    el.role = 'assistant';
+    el.content = 'handled';
+    el.suppressUserMessage = true;
+    el.source = 'session_wake';
+    el.sourceConvId = 'web-lmorchard-aa097931';
+    el.sourceTitle = '';
+    document.body.append(el);
+    await el.updateComplete;
+
+    const badge = el.querySelector('.wake-status .session-note-badge');
+    expect(badge).not.toBeNull();
+    expect(badge?.textContent).toContain('conversation web-lmorchard-aa097931');
+    el.remove();
+  });
+
+  it('keeps a wake with no provenance as the quiet collapsed chip (#2286)', async () => {
+    const el = document.createElement('chat-message');
+    el.role = 'assistant';
+    el.content = '';
+    el.suppressUserMessage = true;
+    document.body.append(el);
+    await el.updateComplete;
+
+    const row = el.querySelector('.wake-status');
+    expect(row).not.toBeNull();
+    expect(row?.hasAttribute('open')).toBe(false);
+    expect(row?.querySelector('.session-note-badge')).toBeNull();
+    expect(row?.querySelector('.title')?.textContent).toContain('wake · silent');
+    el.remove();
+  });
+
   it('renders cancel_marker as a distinct event banner', async () => {
     const el = document.createElement('chat-message');
     el.role = 'cancel_marker';

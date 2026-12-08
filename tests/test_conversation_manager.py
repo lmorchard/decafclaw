@@ -886,6 +886,61 @@ async def test_wake_turn_emits_suppress_user_message_when_ok(manager, config, mo
 
 
 @pytest.mark.asyncio
+async def test_wake_turn_carries_metadata_onto_ctx(manager, config, monkeypatch):
+    """Turn metadata reaches the agent context so the archive can attribute (#2286).
+
+    The delivered-turn prompt is built far from the archiving step; without
+    this plumbing the sender identity is stranded on the lifecycle and the
+    transcript row cannot name where the message came from.
+    """
+    seen = {}
+
+    async def fake_run_agent_turn(ctx, user_message, history, **kwargs):
+        from decafclaw.media import ToolResult
+
+        seen["turn_metadata"] = dict(getattr(ctx, "turn_metadata", {}))
+        return ToolResult(text="handled")
+
+    monkeypatch.setattr("decafclaw.agent.run_agent_turn", fake_run_agent_turn)
+
+    fut = await manager.enqueue_turn(
+        conv_id="c1",
+        kind=TurnKind.WAKE,
+        prompt="peer message",
+        history=[],
+        metadata={
+            "source_conv_id": "web-testuser-09671d1f",
+            "source_title": "Neighbor session",
+            "session_message": True,
+        },
+    )
+    await asyncio.wait_for(fut, timeout=2.0)
+
+    assert seen["turn_metadata"]["source_conv_id"] == "web-testuser-09671d1f"
+    assert seen["turn_metadata"]["source_title"] == "Neighbor session"
+    assert seen["turn_metadata"]["session_message"] is True
+
+
+@pytest.mark.asyncio
+async def test_turn_without_metadata_yields_empty_ctx_metadata(manager, config, monkeypatch):
+    """A turn with no metadata gets an empty dict, not a shared mutable default."""
+    seen = {}
+
+    async def fake_run_agent_turn(ctx, user_message, history, **kwargs):
+        from decafclaw.media import ToolResult
+
+        seen["turn_metadata"] = getattr(ctx, "turn_metadata", None)
+        return ToolResult(text="handled")
+
+    monkeypatch.setattr("decafclaw.agent.run_agent_turn", fake_run_agent_turn)
+
+    fut = await manager.enqueue_turn(conv_id="c1", kind=TurnKind.WAKE, prompt="wake", history=[])
+    await asyncio.wait_for(fut, timeout=2.0)
+
+    assert seen["turn_metadata"] == {}
+
+
+@pytest.mark.asyncio
 async def test_wake_turn_no_suppress_when_agent_responds_normally(manager, config, monkeypatch):
     """WAKE turn with a regular response should NOT suppress."""
     events = []

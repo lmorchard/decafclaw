@@ -229,6 +229,22 @@ export class ChatMessage extends LitElement {
     }
 
     if (this.role === 'assistant' && this.suppressUserMessage) {
+      // A delivered peer message is not housekeeping (#2286). Name the sender
+      // and open by default so a user returning to the conversation can see
+      // that something arrived; without this the row is indistinguishable from
+      // a heartbeat tick. Genuine silent wakes keep the quiet collapsed chip.
+      const peerFrom = this.#peerSourceLabel();
+      if (peerFrom) {
+        return html`
+          <details class="chat-event wake-status peer-wake" open>
+            <summary>
+              <span class="icon">◇</span>
+              <span class="session-note-badge">Message from ${peerFrom}</span>
+            </summary>
+            ${this.content ? html`<div class="detail">${this.content}</div>` : ''}
+          </details>
+        `;
+      }
       return html`
         <details class="chat-event wake-status">
           <summary>
@@ -266,9 +282,7 @@ export class ChatMessage extends LitElement {
       // A peer session's passive note (#2213). Rendered as a user row —
       // it is a user-role prompt to the model — but labelled with its
       // origin so nobody mistakes it for something they typed.
-      const from = this.sourceTitle
-        ? `session “${this.sourceTitle}”`
-        : (this.sourceConvId ? `conversation ${this.sourceConvId}` : 'another session');
+      const from = this.#peerSourceLabel() || 'another session';
       return html`<div class="message-row user-row session-note-row">
         <div class="session-note-badge">↩ Note from ${from}</div>
         <user-message .content=${this.content} .timestamp=${this.timestamp} .attachments=${this.attachments} .failed=${this.failed}></user-message>
@@ -279,6 +293,23 @@ export class ChatMessage extends LitElement {
       <user-message .content=${this.content} .timestamp=${this.timestamp} .attachments=${this.attachments} .failed=${this.failed}></user-message>
       ${this.#branchButton()}
     </div>`;
+  }
+
+  /**
+   * Sender label for a runtime-injected peer row, or '' when the row has no
+   * session-messaging provenance (#2286).
+   *
+   * Mirrors the note-mode label in the `session_note` branch below so both
+   * delivery modes name their origin the same way. The title is preferred
+   * because a raw conv id means nothing to a reader; the id is the fallback
+   * for a send with no resolvable title.
+   * @returns {string}
+   */
+  #peerSourceLabel() {
+    if (!this.sourceConvId) return '';
+    return this.sourceTitle
+      ? `session “${this.sourceTitle}”`
+      : `conversation ${this.sourceConvId}`;
   }
 
   /**

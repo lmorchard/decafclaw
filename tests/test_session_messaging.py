@@ -601,6 +601,28 @@ class TestSessionNoteProviderHygiene:
 
         assert _strip_archive_metadata(msg) is msg
 
+    def test_strip_archive_metadata_removes_wake_attribution(self):
+        """A wake turn's sender attribution is archive-only too (#2286).
+
+        Without this the ``source: session_wake`` marker would ride a provider
+        request on the assistant row; stricter endpoints reject unknown keys.
+        """
+        from decafclaw.context_pipeline import _strip_archive_metadata
+
+        msg = {
+            "role": "assistant",
+            "content": "",
+            "suppress_user_message": True,
+            "source": "session_wake",
+            "source_conv_id": "conv-a",
+            "source_title": "Sender",
+        }
+
+        assert _strip_archive_metadata(msg) == {
+            "role": "assistant",
+            "content": "",
+        }
+
 
 class TestSyntheticClassification:
     def test_session_note_source_is_synthetic(self):
