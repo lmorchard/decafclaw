@@ -3,14 +3,25 @@
    here; the popup chrome is in picker-popup.css. */
 
 /* Control strip: the generic 240px cap truncated provider-prefixed model ids
-   on the trigger. Let it claim more of the strip before ellipsizing. */
+   on the trigger (#2145). Give the trigger a fixed 20rem budget so the
+   control keeps one consistent size across sessions instead of resizing with
+   the selected model name, badge, and warning (#2293); the cap still bounds
+   it on narrow viewports. */
 model-picker .picker-popup-root {
+  width: 20rem;
   max-width: 20rem;
+}
+
+/* The trigger fills the fixed-width root, so the value ellipsizes inside the
+   budget while the badge, warning, and caret stay right-aligned. */
+model-picker button.picker-popup-trigger {
+  width: 100%;
 }
 
 /* Sidebar fallback: the picker fills the sidebar row like the old select. */
 conversation-sidebar .model-picker .picker-popup-root {
   display: block;
+  width: auto;
   max-width: none;
 }
 

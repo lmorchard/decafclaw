@@ -42,6 +42,21 @@ function models(el) {
   return [...el.querySelectorAll('.picker-popup-option')].map((row) => row.dataset.value);
 }
 
+/**
+ * Inject the two popup stylesheets so computed-style assertions see the real
+ * cascade. @returns {() => void} cleanup that removes the injected styles.
+ */
+function installPopupStyles() {
+  const stylesDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../styles');
+  const styleEl = document.createElement('style');
+  styleEl.textContent = [
+    fs.readFileSync(path.join(stylesDir, 'picker-popup.css'), 'utf8'),
+    fs.readFileSync(path.join(stylesDir, 'model-picker.css'), 'utf8'),
+  ].join('\n');
+  document.head.append(styleEl);
+  return () => styleEl.remove();
+}
+
 /** @param {any} el @param {string} value */
 async function type(el, value) {
   const input = /** @type {HTMLInputElement} */ (el.querySelector('.picker-popup-search'));
@@ -200,14 +215,7 @@ describe('model-picker (conversation consumer)', () => {
   });
 
   it('widens the trigger beyond the generic popup cap (#2145)', async () => {
-    const stylesDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../styles');
-    const styleEl = document.createElement('style');
-    styleEl.textContent = [
-      fs.readFileSync(path.join(stylesDir, 'picker-popup.css'), 'utf8'),
-      fs.readFileSync(path.join(stylesDir, 'model-picker.css'), 'utf8'),
-    ].join('\n');
-    document.head.append(styleEl);
-
+    const removeStyles = installPopupStyles();
     try {
       const el = await mount();
       const root = /** @type {HTMLElement} */ (popupOf(el).querySelector('.picker-popup-root'));
@@ -215,7 +223,41 @@ describe('model-picker (conversation consumer)', () => {
       // consumer raises that so provider-prefixed ids stay readable.
       expect(getComputedStyle(root).maxWidth).toBe('20rem');
     } finally {
-      styleEl.remove();
+      removeStyles();
+    }
+  });
+
+  it('keeps the trigger a consistent width regardless of the selection (#2293)', async () => {
+    const removeStyles = installPopupStyles();
+    try {
+      const el = await mount();
+      const popup = popupOf(el);
+      const root = /** @type {HTMLElement} */ (popup.querySelector('.picker-popup-root'));
+      const trigger = /** @type {HTMLElement} */ (popup.querySelector('button.picker-popup-trigger'));
+      const value = /** @type {HTMLElement} */ (popup.querySelector('.picker-popup-value'));
+
+      // The root carries a fixed 20rem budget, so the control keeps one size
+      // across sessions instead of shrink-wrapping the selected model name,
+      // badge, and warning. The #2145 cap still bounds it.
+      expect(getComputedStyle(root).width).toBe('20rem');
+      expect(getComputedStyle(root).maxWidth).toBe('20rem');
+
+      // The trigger fills the fixed-width root.
+      expect(getComputedStyle(trigger).width).toBe('100%');
+
+      // The value flexes and ellipsizes within that width, keeping the
+      // badge, warning, and caret right-aligned and unclipped.
+      const valueStyle = getComputedStyle(value);
+      expect(valueStyle.flexGrow).toBe('1');
+      expect(valueStyle.flexShrink).toBe('1');
+      expect(valueStyle.flexBasis).toBe('auto');
+      expect(valueStyle.minWidth).toBe('0px');
+      expect(valueStyle.textAlign).toBe('left');
+      expect(valueStyle.overflow).toBe('hidden');
+      expect(valueStyle.textOverflow).toBe('ellipsis');
+      expect(valueStyle.whiteSpace).toBe('nowrap');
+    } finally {
+      removeStyles();
     }
   });
 

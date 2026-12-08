@@ -38,10 +38,16 @@ button.picker-popup-trigger:focus-visible {
   border-color: var(--pico-primary);
 }
 
+/* The value takes the trigger's remaining width and ellipsizes within it, so
+   a fixed-width consumer keeps its size while the badge, warning, and caret
+   stay right-aligned and unclipped. */
 .picker-popup-value {
+  flex: 1 1 auto;
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+  text-align: left;
 }
 
 .picker-popup-badge {
