@@ -294,6 +294,20 @@ Periodic wake-up settings.
 | `channel` | str | `""` | `HEARTBEAT_CHANNEL` |
 | `suppress_ok` | bool | `true` | `HEARTBEAT_SUPPRESS_OK` |
 
+### `mise`
+
+Deterministic [Mise en Place snapshot](mise.md) collector (#2161).
+
+| Field | Type | Default | Env Var |
+|-------|------|---------|---------|
+| `timeout_sec` | float | `1.5` | `MISE_TIMEOUT_SEC` |
+| `repo` | str | `""` | `MISE_REPO` |
+| `quiet_hours` | str | `""` | `MISE_QUIET_HOURS` |
+| `alertmanager_url` | str | `""` | `MISE_ALERTMANAGER_URL` |
+| `prometheus_url` | str | `""` | `MISE_PROMETHEUS_URL` |
+| `kopia_status_file` | str | `""` | `MISE_KOPIA_STATUS_FILE` |
+| `kopia_stale_hours` | float | `48.0` | `MISE_KOPIA_STALE_HOURS` |
+
 ### `schedules`
 
 Global switch for the [scheduled-task](schedules.md) timer (#957). When

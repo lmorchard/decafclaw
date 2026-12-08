@@ -222,6 +222,27 @@ class HeartbeatConfig:
 
 
 @dataclass
+class MiseConfig:
+    """Deterministic state-snapshot collector (#2161)."""
+
+    # Total wall-clock budget for one collection pass. Individual remote probes
+    # are capped at whatever remains, so this is also the hang ceiling.
+    timeout_sec: float = 1.5
+    # Optional owner/repo override; empty falls back to GH_REPO or the origin
+    # remote of the current checkout.
+    repo: str = ""
+    # Optional quiet-hours window, e.g. "22:00-07:00". Empty means none.
+    quiet_hours: str = ""
+    # Optional homelab monitoring endpoints. Empty keeps the section
+    # "unconfigured" instead of probing.
+    alertmanager_url: str = ""
+    prometheus_url: str = ""
+    kopia_status_file: str = ""
+    # A Kopia snapshot older than this many hours counts as stale.
+    kopia_stale_hours: float = 48.0
+
+
+@dataclass
 class SchedulesConfig:
     # Global switch for the schedule timer (#957). Per-task `enabled` in
     # SCHEDULE.md frontmatter still applies when this is true.

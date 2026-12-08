@@ -38,6 +38,7 @@ from .config_types import (
     MapWidgetConfig,
     MattermostConfig,
     MemoryConfig,
+    MiseConfig,
     ModelConfig,
     NotesConfig,
     NotificationsConfig,
@@ -510,6 +511,7 @@ class Config:
     recent_journal: RecentJournalConfig = field(default_factory=RecentJournalConfig)
     embedding: EmbeddingConfig = field(default_factory=EmbeddingConfig)
     heartbeat: HeartbeatConfig = field(default_factory=HeartbeatConfig)
+    mise: MiseConfig = field(default_factory=MiseConfig)
     schedules: SchedulesConfig = field(default_factory=SchedulesConfig)
     restart: RestartConfig = field(default_factory=RestartConfig)
     http: HttpConfig = field(default_factory=HttpConfig)
@@ -776,6 +778,21 @@ def load_config() -> Config:
     )
 
     heartbeat = load_sub_config(HeartbeatConfig, file_data.get("heartbeat", {}), "HEARTBEAT")
+
+    mise = load_sub_config(
+        MiseConfig,
+        file_data.get("mise", {}),
+        "MISE",
+        env_aliases={
+            "timeout_sec": "MISE_TIMEOUT_SEC",
+            "repo": "MISE_REPO",
+            "quiet_hours": "MISE_QUIET_HOURS",
+            "alertmanager_url": "MISE_ALERTMANAGER_URL",
+            "prometheus_url": "MISE_PROMETHEUS_URL",
+            "kopia_status_file": "MISE_KOPIA_STATUS_FILE",
+            "kopia_stale_hours": "MISE_KOPIA_STALE_HOURS",
+        },
+    )
 
     schedules = load_sub_config(
         SchedulesConfig,
