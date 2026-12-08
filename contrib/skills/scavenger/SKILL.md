@@ -70,7 +70,9 @@ Reserves a warm, isolated environment across turns:
 - **`network`**: Container network mode, `"none"` or `"default"` (default: `"default"`). Use `"none"` when the environment needs no downloads — it blocks all container network access, including the LAN.
 - **`ttl`**: Automatic expiry time (e.g. `"2h"`, `"30m"`). Expired environments are reaped automatically before the new reservation is made, so stale containers and native slots do not linger.
 
-**Container security limits.** Every container is created with a process-table cap (`--pids-limit`, default `16384`) and a bounded json-file log size (default `10m` × 3 files) so a fork bomb or runaway build cannot exhaust the host. Both are configurable per host in `fleet.json` under `limits` (`pids_limit`, `log_max_size`, `log_max_file`).
+**Container security limits.** Every container is created with a real init as PID 1 (`--init`), a process-table cap (`--pids-limit`, default `16384`) and a bounded json-file log size (default `10m` × 3 files) so a fork bomb or runaway build cannot exhaust the host. Both limits are configurable per host in `fleet.json` under `limits` (`pids_limit`, `log_max_size`, `log_max_file`).
+
+`--init` is not optional decoration. Without it PID 1 is the entrypoint (usually a bare `sleep`), which never reaps orphans: a worker that spawns git subprocesses whose parent dies leaves them reparented to PID 1 as zombies, and they accumulate until `fork` fails. On 2026-12-08 a burndown container reached **16,321 zombies (16,170 of them `[git]`)**; once the table filled, Bun/opencode panicked, four sessions died without emitting an error event, and the runner recorded them as `session failed: .` with an empty reason. Raising `pids_limit` only postpones that; `--init` removes the cause.
 
 ### `scavenger_env_exec(env_id, command, timeout=1800, bg=False, wake_on="")`
 Executes a command inside the warm environment with sub-second launch latency.

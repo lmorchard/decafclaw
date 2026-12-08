@@ -957,13 +957,24 @@ def container_limit_flags(host: HostConfig, network: str = "default") -> List[st
     """Build the container security and resource limit flags for a host.
 
     Pure function: reads no environment, runs nothing. Returns argv tokens
-    for --network, --pids-limit, and (where the engine supports it) the
-    json-file log size cap.
+    for --init, --network, --pids-limit, and (where the engine supports it)
+    the json-file log size cap.
+
+    ``--init`` puts a real init as PID 1. Without it, PID 1 is whatever the
+    entrypoint is (often a plain sleep), and nothing reaps orphaned
+    grandchildren. A worker spawning git subprocesses that outlive their
+    parent leaves them reparented to PID 1, where they accumulate as zombies
+    until the pid table fills and ``fork`` fails -- which surfaces far from
+    the cause: on 2026-12-08 a burndown container reached 16,321 zombies
+    (16,170 of them ``[git]``) and Bun/opencode began panicking, so four
+    sessions died with no error event and were recorded as "session failed: ."
+    The auth image's PID 1 does not reap; --init costs one tiny process and
+    removes that whole failure class.
     """
     if network not in ("none", "default"):
         raise ValueError(f"Unsupported network mode: {network!r} (expected 'none' or 'default')")
 
-    flags = [f"--network={network}"]
+    flags = ["--init", f"--network={network}"]
     if host.pids_limit is not None:
         flags.append(f"--pids-limit={host.pids_limit}")
     if host.engine in LOG_OPT_ENGINES and host.log_max_size:

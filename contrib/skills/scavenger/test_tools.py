@@ -742,6 +742,20 @@ def test_container_limit_flags_network_none():
     assert "--network=none" in flags
 
 
+def test_container_limit_flags_request_a_real_init():
+    """--init must be present so PID 1 reaps orphaned grandchildren.
+
+    Without it, git subprocesses whose parent died are reparented to a
+    non-reaping PID 1 and accumulate as zombies until fork fails; on
+    2026-12-08 that filled a burndown container's pid table (16,321 zombies,
+    16,170 [git]) and opencode/Bun panicked, losing four sessions with an
+    empty "session failed: ." reason.
+    """
+    for engine in ("podman", "docker"):
+        flags = container_limit_flags(_host(engine=engine))
+        assert "--init" in flags, f"{engine} containers must run with an init"
+
+
 def test_container_limit_flags_network_default():
     flags = container_limit_flags(_host(), network="default")
     assert "--network=default" in flags
