@@ -1,6 +1,6 @@
 # Architecture Overview
 
-This document is a narrative walkthrough of how DecafClaw subsystems fit together. For coding conventions, see [CLAUDE.md](../../CLAUDE.md).
+This document is a narrative walkthrough of how the DecafClaw harness fits together. DecafClaw is the runtime around a model — tool loop, context composer, hooks, permissions, vault, MCP, and compaction — while the configured primary agent (and any specialists) supplies the identity and instructions that run inside it. For terminology, see the [Glossary](../glossary.md); for coding conventions, see [CLAUDE.md](../../CLAUDE.md).
 
 ## The big picture
 

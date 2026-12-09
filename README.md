@@ -1,6 +1,8 @@
 <h1 align="center"><img src="./docs/assets/brand/decafclaw-logo.png" alt="DecafClaw" width="480"></h1>
 
-An AI agent exploration. This is not a coherent product or framework. This is a laboratory in the shape of a Rube Goldberg machine, built to explore agent development patterns — increasingly focused on personal knowledge management and writing tools, with an Obsidian-compatible shared vault where user and agent collaborate on markdown documents.
+An agent harness exploration. This is not a coherent product or framework. This is a laboratory in the shape of a Rube Goldberg machine, built to explore agent development patterns — increasingly focused on personal knowledge management and writing tools, with an Obsidian-compatible shared vault where the user and the primary agent collaborate on markdown documents.
+
+DecafClaw is the **harness** — the runtime around a model: tool loop, context composer, hooks, permissions, vault, MCP, and compaction. A **primary agent** such as MokaGnome is the configured generalist that runs inside it; **specialists** and **subagents** handle narrower work. See the [glossary](docs/glossary.md) for the terminology.
 
 ![Screenshot](./docs/screenshot.png)
 

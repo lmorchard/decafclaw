@@ -1,6 +1,6 @@
 # DecafClaw Documentation
 
-This directory holds reference and architecture documentation for DecafClaw. DecafClaw is an AI agent testbed with Mattermost, Web UI, terminal UI, and voice clients, plus a shared markdown knowledge vault.
+This directory holds reference and architecture documentation for DecafClaw. DecafClaw is an agent harness testbed with Mattermost, Web UI, terminal UI, and voice clients, plus a shared markdown knowledge vault. The harness runs the configured primary agent inside it, and is gaining support for narrower specialists.
 
 ## Sections
 
@@ -16,6 +16,7 @@ This directory holds reference and architecture documentation for DecafClaw. Dec
 
 ## Other Project Docs
 
+- [Glossary](glossary.md): canonical terms — model, harness, primary agent, specialist, subagent, skill, schedule, and session.
 - [CLAUDE.md](../CLAUDE.md): development conventions, invariants, and workflow rules.
 - [docs/dev-sessions/](dev-sessions/): per-feature `spec.md`, `plan.md`, and `notes.md` session archives.
 - [TUI Client README](../tui/README.md): Ink terminal UI client.
