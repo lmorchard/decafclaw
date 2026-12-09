@@ -161,11 +161,24 @@ class ResolvedModel:
     model: str
     timeout: int
     reasoning_effort: str | None = None
+    google_search: bool = False
 
     def completion_options(self) -> dict[str, Any]:
-        if self.reasoning_effort is None:
-            return {}
-        return {"reasoning_effort": self.reasoning_effort}
+        options: dict[str, Any] = {}
+        if self.reasoning_effort is not None:
+            options["reasoning_effort"] = self.reasoning_effort
+        if self.google_search:
+            options["google_search"] = True
+        return options
+
+
+def _check_model_options(config: Any, mc: Any) -> None:
+    """Reject provider/model option combinations the adapter cannot honor."""
+    provider_type = config.providers[mc.provider].type
+    if mc.reasoning_effort is not None and provider_type != PROVIDER_OPENAI_RESPONSES:
+        raise ValueError("reasoning_effort requires an openai-responses provider")
+    if mc.google_search and provider_type != PROVIDER_VERTEX:
+        raise ValueError("google_search requires a vertex provider")
 
 
 def _resolve(
@@ -189,9 +202,8 @@ def _resolve(
         try:
             pc, mc = resolve_model(config, model_name)
             provider = get_provider(mc.provider)
-            if mc.reasoning_effort is not None and config.providers[mc.provider].type != PROVIDER_OPENAI_RESPONSES:
-                raise ValueError("reasoning_effort requires an openai-responses provider")
-            return ResolvedModel(provider, mc.model, mc.timeout, mc.reasoning_effort)
+            _check_model_options(config, mc)
+            return ResolvedModel(provider, mc.model, mc.timeout, mc.reasoning_effort, mc.google_search)
         except KeyError as e:
             log.warning("Model resolution failed: %s; falling back to default", e)
 
@@ -213,9 +225,8 @@ def _resolve(
         try:
             mc = config.model_configs[default_name]
             provider = get_provider(mc.provider)
-            if mc.reasoning_effort is not None and config.providers[mc.provider].type != PROVIDER_OPENAI_RESPONSES:
-                raise ValueError("reasoning_effort requires an openai-responses provider")
-            return ResolvedModel(provider, mc.model, mc.timeout, mc.reasoning_effort)
+            _check_model_options(config, mc)
+            return ResolvedModel(provider, mc.model, mc.timeout, mc.reasoning_effort, mc.google_search)
         except KeyError as exc:
             log.debug("default model %r not in provider registry: %s; falling through", default_name, exc)
 

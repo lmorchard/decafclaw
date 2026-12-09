@@ -155,6 +155,7 @@ export interface SrvMessageComplete {
   context_limit?: number;
   provenance?: Record<string, unknown>;
   last_call?: Record<string, unknown>;
+  citations?: Array<Record<string, unknown>>;
 }
 
 export interface SrvModelChanged {

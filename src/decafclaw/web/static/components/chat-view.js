@@ -252,7 +252,8 @@ export class ChatView extends LitElement {
         // A silent wake is a status row even when its body is empty (#1852).
         // An error row is always rendered: the failure must never disappear
         // just because the provider produced no text (#2336).
-        return hasContent || hasToolCalls || !!m.suppress_user_message || !!m.is_error;
+        return hasContent || hasToolCalls || !!m.suppress_user_message || !!m.is_error
+          || (Array.isArray(m.citations) && m.citations.length > 0);
       }).map(m => html`
         <chat-message
           .role=${m.role}
@@ -268,6 +269,7 @@ export class ChatView extends LitElement {
           .statusHistory=${m.statusHistory || null}
           .usage=${m.usage || null}
           .lastCall=${m.last_call || null}
+          .citations=${m.citations || null}
           .timestamp=${m.timestamp || ''}
           .attachments=${m.attachments || null}
           .source=${m.source || ''}

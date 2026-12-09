@@ -34,6 +34,7 @@ import { apiCall, apiErrorMessage } from './api.js';
  * @property {Array<{text: string, timestamp: string}>} [statusHistory]
  * @property {{prompt_tokens: number, completion_tokens: number, total_tokens: number}|null} [usage]
  * @property {{ttft_ms: number|null, completion_tps: number|null, model: string}|null} [last_call] last LLM call performance for the turn (#2253)
+ * @property {Array<{uri: string, title: string}>} [citations] grounded-answer sources (#2255)
  * @property {object} [record]
  * @property {object} [data]
  * @property {{widget_type: string, target: string, data: object}|null} [widget]

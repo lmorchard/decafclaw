@@ -204,7 +204,7 @@ Generic error surfaced to the client (bad request, unknown conversation, interna
 
 ### `message_complete`
 
-Final form of an assistant message after streaming completed (or when replayed from history). `context_usage` is the context meter's value: the post-compaction estimate when this turn compacted and no later LLM call recorded usage, else the turn's last LLM prompt size (#1005, #1054). `last_call` (#2253) carries the turn's last LLM call performance as `{ ttft_ms, completion_tps, model }`: `ttft_ms` is null for non-streaming calls, `completion_tps` is null when no completion tokens were reported.
+Final form of an assistant message after streaming completed (or when replayed from history). `context_usage` is the context meter's value: the post-compaction estimate when this turn compacted and no later LLM call recorded usage, else the turn's last LLM prompt size (#1005, #1054). `last_call` (#2253) carries the turn's last LLM call performance as `{ ttft_ms, completion_tps, model }`: `ttft_ms` is null for non-streaming calls, `completion_tps` is null when no completion tokens were reported. `citations` (#2255) carries grounded-answer sources as `[{ uri, title }]` when the model ran Google Search grounding.
 
 **Fields:**
 
@@ -218,6 +218,7 @@ Final form of an assistant message after streaming completed (or when replayed f
 - `context_limit` — number?
 - `provenance` — object?
 - `last_call` — object?
+- `citations` — array of object?
 
 ### `model_changed`
 

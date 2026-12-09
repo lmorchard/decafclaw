@@ -164,3 +164,42 @@ def test_migration_creates_default_provider(config):
 
     init_providers(config)
     assert "default" in list_providers()
+
+
+def test_google_search_resolves_for_vertex(config):
+    """`google_search` reaches the provider as a completion option (#2255)."""
+    from decafclaw.llm import _resolve
+
+    config = dataclasses.replace(
+        config,
+        providers={"vertex": ProviderConfig(type="vertex", project="proj")},
+        model_configs={
+            "grounded": ModelConfig(provider="vertex", model="gemini-3.8-flash", google_search=True),
+        },
+        default_model="grounded",
+    )
+
+    init_providers(config)
+
+    resolved = _resolve(config, model_name="grounded")
+    assert resolved.google_search is True
+    assert resolved.completion_options() == {"google_search": True}
+
+
+def test_google_search_rejected_for_non_vertex_provider(config):
+    """Only Vertex implements grounding, so misconfiguration fails loudly."""
+    from decafclaw.llm import _resolve
+
+    config = dataclasses.replace(
+        config,
+        providers={"oai": ProviderConfig(type="openai", api_key="sk-test")},
+        model_configs={
+            "gpt4": ModelConfig(provider="oai", model="gpt-4o", google_search=True),
+        },
+        default_model="gpt4",
+    )
+
+    init_providers(config)
+
+    with pytest.raises(ValueError, match="google_search requires a vertex provider"):
+        _resolve(config, model_name="gpt4")

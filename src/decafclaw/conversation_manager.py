@@ -154,14 +154,15 @@ def _build_message_complete(
     context_limit: int,
     thinking: str | None = None,
     provenance: dict[str, list[dict]] | None = None,
+    citations: list[dict] | None = None,
 ) -> dict:
     """Assemble the ``message_complete`` payload for a completed agent turn.
 
     Pure builder (#1346): returns the event dict without emitting it, so
     the payload shape is unit-testable in isolation. ``context_usage``
     prefers a recorded post-compaction estimate over the last prompt size
-    (#1005); ``thinking`` and ``provenance`` are included only when
-    present so ordinary turns keep the minimal wire shape.
+    (#1005); ``thinking``, ``provenance``, and ``citations`` are included only
+    when present so ordinary turns keep the minimal wire shape.
     """
     payload: dict = {
         "type": "message_complete",
@@ -184,6 +185,8 @@ def _build_message_complete(
         payload["thinking"] = thinking
     if provenance:
         payload["provenance"] = provenance
+    if citations:
+        payload["citations"] = citations
     return payload
 
 
@@ -778,6 +781,7 @@ class _TurnLifecycle:
                 context_limit=await _resolve_context_limit(self.manager.config, self.ctx.active_model),
                 thinking=response_thinking,
                 provenance=dict(self.ctx.composer.last_provenance),
+                citations=getattr(result, "citations", None),
             )
             await self.manager.emit(conv_id, msg_complete_payload)
             if self.kind is TurnKind.WAKE and not suppress and not self.state.subscribers:

@@ -173,6 +173,9 @@ class ToolResult:
     widget: WidgetRequest | None = None
     termination_reason: TerminationReason | None = None
     thinking: str | None = None
+    # Grounded-answer sources carried with the delivered text (#2255):
+    # [{"uri": str, "title": str}]. Empty for ungrounded turns.
+    citations: list[dict] = field(default_factory=list)
     # Structured timeout tags (#1569) so transports can render a loud
     # watchdog failure without parsing `text`.
     timed_out: bool = False

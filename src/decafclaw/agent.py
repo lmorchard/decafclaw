@@ -1679,6 +1679,10 @@ class TurnRunner:
         final_msg = assistant_message(response, silent_body if silent_body is not None else content)
         if silent_body is not None:
             final_msg["suppress_user_message"] = True
+        citations = response.get("citations")
+        if citations:
+            final_msg["citations"] = [dict(citation) for citation in citations]
+            result.citations = list(final_msg["citations"])
         self._attach_source_attribution(final_msg)
         return final_msg
 

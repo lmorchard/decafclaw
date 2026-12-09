@@ -155,6 +155,14 @@ class DiagnosticsAndTelemetryExtension(BaseExtension):
             for kind, value in counters.items():
                 if value:
                     record_metric("llm_tokens_total", {"model": model, "kind": kind}, value, "counter")
+            # Cache-hit visibility (#2255): without this ratio nobody can tell
+            # whether the provider's implicit prefix cache is actually hitting.
+            # Gauge the latest call so a busted prefix (e.g. a tool-schema
+            # rewrite) shows up immediately instead of hiding in totals.
+            last_prompt = getattr(tokens, "last_prompt", 0)
+            if last_prompt:
+                ratio = getattr(tokens, "last_cached_prompt", 0) / last_prompt
+                record_metric("llm_cached_prompt_ratio", {"model": model}, ratio, "gauge")
         except Exception as exc:  # fail-open observer
             log.warning("Failed to record token metrics: %s", exc)
 

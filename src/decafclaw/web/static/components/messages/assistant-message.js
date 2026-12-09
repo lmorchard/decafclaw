@@ -14,6 +14,8 @@ export class AssistantMessage extends LitElement {
     usage: { type: Object, attribute: false },
     /** Last LLM call performance for the turn: {ttft_ms, completion_tps, model} (#2253). */
     lastCall: { type: Object, attribute: false },
+    /** Grounded-answer sources: [{uri, title}] (#2255). */
+    citations: { type: Array, attribute: false },
     timestamp: { type: String },
     /** An archived LLM-failure row, rendered with error emphasis (#2336). */
     isError: { type: Boolean, attribute: false },
@@ -31,6 +33,8 @@ export class AssistantMessage extends LitElement {
     this.usage = null;
     /** @type {object|null} */
     this.lastCall = null;
+    /** @type {Array<{uri: string, title: string}>|null} */
+    this.citations = null;
     this.timestamp = '';
     this.isError = false;
   }
@@ -111,6 +115,29 @@ export class AssistantMessage extends LitElement {
     });
   }
 
+  /**
+   * Grounded-answer sources (#2255). Only http(s) targets render as links, so
+   * an unexpected scheme cannot become a clickable `javascript:` URL.
+   * @param {Array<{uri: string, title: string}>|null} citations
+   */
+  #renderCitations(citations) {
+    if (!Array.isArray(citations)) return nothing;
+    const sources = citations.filter(
+      (c) => c && typeof c.uri === 'string' && /^https?:\/\//i.test(c.uri),
+    );
+    if (!sources.length) return nothing;
+    return html`
+      <div class="citations">
+        <span class="citations-label">Sources</span>
+        <ol>
+          ${sources.map((c) => html`
+            <li><a href=${c.uri} target="_blank" rel="noopener noreferrer">${c.title || c.uri}</a></li>
+          `)}
+        </ol>
+      </div>
+    `;
+  }
+
   render() {
     return html`
       <div class="message assistant ${this.isError ? 'error' : ''}">
@@ -120,6 +147,7 @@ export class AssistantMessage extends LitElement {
           ${unsafeHTML(renderMarkdown(this.content))}
           ${this.streaming ? html`<span class="streaming-indicator"></span>` : nothing}
         </div>
+        ${this.#renderCitations(this.citations)}
         ${this.usage || this.lastCall || this.timestamp ? html`
           <div class="usage-info">
             ${this.usage ? this.#formatUsage(this.usage) : nothing}

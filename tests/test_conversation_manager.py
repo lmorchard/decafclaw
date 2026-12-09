@@ -1752,3 +1752,14 @@ async def test_recency_failure_does_not_fail_the_turn(config, monkeypatch):
     # The turn still settles and resolves normally despite the index failure.
     result = await asyncio.wait_for(fut, timeout=5.0)
     assert result is not None and result.text == "reply that still matters"
+
+
+def test_build_message_complete_includes_citations_only_when_present():
+    """#2255 — grounded sources ride the final frame as `citations`."""
+    tokens = TokenUsage()
+    bare = _build_message_complete("plain", [], tokens=tokens, context_limit=10)
+    assert "citations" not in bare
+
+    citations = [{"uri": "https://example.com/a", "title": "Example A"}]
+    grounded = _build_message_complete("grounded", [], tokens=tokens, context_limit=10, citations=citations)
+    assert grounded["citations"] == citations

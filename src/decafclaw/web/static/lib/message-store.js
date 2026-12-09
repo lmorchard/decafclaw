@@ -259,6 +259,7 @@ export class MessageStore {
             usage: msg.usage || null,
             last_call: msg.last_call || null,
           };
+          if (msg.citations?.length) complete.citations = msg.citations;
           if (thinking) complete.thinking = thinking;
           for (const row of this.#splitThinking(complete)) {
             this.#currentMessages.push(row);

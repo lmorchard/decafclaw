@@ -451,7 +451,8 @@ def _strip_archive_metadata(message: dict) -> dict:
     ``working_memory`` references ride on archived user rows for restart
     dedupe. ``suppress_user_message`` records a silent wake for replay.
     ``last_call`` records the turn's LLM performance for the web footer
-    (#2253). ``session_note`` / ``session_wake`` provenance (``source``/
+    (#2253). ``citations`` carries grounded-answer sources for the transcript
+    (#2255). ``session_note`` / ``session_wake`` provenance (``source``/
     ``source_conv_id``/``source_title``/``cross_session``) marks a
     runtime-injected peer message for the transcript and the turn counter;
     none of it belongs to a provider message, and stricter endpoints reject
@@ -461,6 +462,7 @@ def _strip_archive_metadata(message: dict) -> dict:
         "working_memory",
         "suppress_user_message",
         "last_call",
+        "citations",
         "source_conv_id",
         "source_title",
         "cross_session",

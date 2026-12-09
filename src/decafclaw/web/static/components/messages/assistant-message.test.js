@@ -111,6 +111,27 @@ describe('assistant-message', () => {
     expect(msg.querySelector('.usage-info').textContent).toContain('1 in / 2 out');
   });
 
+  it('renders grounded sources as links (#2255)', async () => {
+    const msg = await mount({
+      content: 'Grounded answer',
+      citations: [
+        { uri: 'https://example.com/a', title: 'Example A' },
+        { uri: 'javascript:alert(1)', title: 'Bad' },
+      ],
+    });
+    const block = msg.querySelector('.citations');
+    expect(block).toBeTruthy();
+    const links = block.querySelectorAll('a');
+    expect(links).toHaveLength(1);
+    expect(links[0].getAttribute('href')).toBe('https://example.com/a');
+    expect(links[0].textContent).toBe('Example A');
+  });
+
+  it('renders no sources block without citations (#2255)', async () => {
+    const msg = await mount({ content: 'Plain answer' });
+    expect(msg.querySelector('.citations')).toBeNull();
+  });
+
   it('shows the performance footer even when usage is absent (#2253)', async () => {
     const msg = await mount({ content: 'Answer', lastCall: { ttft_ms: 120, completion_tps: 30.5, model: 'm' } });
     const info = msg.querySelector('.usage-info');
