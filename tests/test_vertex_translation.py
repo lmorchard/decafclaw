@@ -861,3 +861,90 @@ def test_request_body_uses_the_declared_inline_document_set():
         inline_document_mime_types=PdfOnlyVertex.inline_document_mime_types,
     )
     assert body["contents"][0]["parts"] == [{"text": "[file: notes.txt (text/plain)]"}]
+
+
+# -- Google Search grounding (#2255) ------------------------------------------
+
+GROUNDING_CHUNK = {
+    "candidates": [
+        {
+            "content": {"parts": [{"text": "Answer."}]},
+            "finishReason": "STOP",
+            "groundingMetadata": {
+                "webSearchQueries": ["time in japan"],
+                "groundingChunks": [
+                    {"web": {"uri": "https://example.com/a", "title": "Example A"}},
+                    {"web": {"uri": "https://example.com/b"}},
+                    {"web": {"uri": "https://example.com/a", "title": "Example A again"}},
+                    {"retrievedContext": {"uri": "gs://bucket/doc", "title": "Stored doc"}},
+                ],
+            },
+        }
+    ],
+}
+
+
+def test_google_search_tool_absent_by_default():
+    body = _build_request_body([{"role": "user", "content": "hi"}])
+    assert "tools" not in body
+
+
+def test_google_search_tool_without_function_declarations():
+    body = _build_request_body([{"role": "user", "content": "hi"}], google_search=True)
+    assert body["tools"] == [{"googleSearch": {}}]
+
+
+def test_google_search_composes_with_function_declarations():
+    tools = [{"function": {"name": "search", "description": "d", "parameters": {"type": "object"}}}]
+    body = _build_request_body([{"role": "user", "content": "hi"}], tools=tools, google_search=True)
+    assert body["tools"][0]["functionDeclarations"][0]["name"] == "search"
+    assert body["tools"][1] == {"googleSearch": {}}
+
+
+def test_parse_response_carries_grounding_citations():
+    result = _parse_response(GROUNDING_CHUNK)
+    assert result["citations"] == [
+        {"uri": "https://example.com/a", "title": "Example A"},
+        {"uri": "https://example.com/b", "title": "https://example.com/b"},
+        {"uri": "gs://bucket/doc", "title": "Stored doc"},
+    ]
+
+
+def test_parse_response_without_grounding_has_no_citations():
+    result = _parse_response({"candidates": [{"content": {"parts": [{"text": "plain"}]}}]})
+    assert result["citations"] is None
+
+
+@pytest.mark.asyncio
+async def test_streaming_accumulates_grounding_citations_across_chunks():
+    first = {
+        "candidates": [
+            {
+                "content": {"parts": [{"text": "Jap"}]},
+                "groundingMetadata": {"groundingChunks": [{"web": {"uri": "https://example.com/a", "title": "A"}}]},
+            }
+        ],
+    }
+    second = {
+        "candidates": [
+            {
+                "content": {"parts": [{"text": "an"}]},
+                "finishReason": "STOP",
+                "groundingMetadata": {
+                    "groundingChunks": [
+                        {"web": {"uri": "https://example.com/a", "title": "A"}},
+                        {"web": {"uri": "https://example.com/c", "title": "C"}},
+                    ]
+                },
+            }
+        ],
+    }
+    state = _VertexStreamState()
+    await state.process_chunk(first)
+    await state.process_chunk(second)
+
+    result = await state.finalize()
+    assert result["citations"] == [
+        {"uri": "https://example.com/a", "title": "A"},
+        {"uri": "https://example.com/c", "title": "C"},
+    ]

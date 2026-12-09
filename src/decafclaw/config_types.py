@@ -699,6 +699,10 @@ class ModelConfig:
     # ``None``/True budget normally. Discovered models may set this from the
     # gateway's capability report; hand-written configs leave it None.
     supports_vision: bool | None = None
+    # Google Search grounding for Vertex/Gemini (#2255). Adds a `googleSearch`
+    # tool to the request and carries the returned ``groundingMetadata``
+    # sources to the transcript. Vertex-only; other providers reject it.
+    google_search: bool = False
 
     def __post_init__(self):
         if self.reasoning_effort is not None and self.reasoning_effort not in (

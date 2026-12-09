@@ -564,6 +564,28 @@ chat-message .message .usage-info {
   opacity: 0.6;
 }
 
+/* Grounded-answer sources (#2255). */
+chat-message .message.assistant .citations {
+  margin-top: 0.5rem;
+  font-size: 0.8rem;
+  color: var(--pico-muted-color);
+}
+
+chat-message .message.assistant .citations-label {
+  font-weight: 600;
+  margin-right: 0.35rem;
+}
+
+chat-message .message.assistant .citations ol {
+  margin: 0.25rem 0 0;
+  padding-left: 1.25rem;
+}
+
+chat-message .message.assistant .citations a {
+  color: inherit;
+  text-decoration: underline;
+}
+
 chat-message .message .tool-indicator {
   font-size: 0.85rem;
   color: var(--pico-muted-color);

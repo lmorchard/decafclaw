@@ -1369,6 +1369,8 @@ async def _forward_message_complete(conv_ctx: _ConvEventContext, event: dict[str
         msg_complete["context_limit"] = event["context_limit"]
     if event.get("provenance"):
         msg_complete["provenance"] = event["provenance"]
+    if event.get("citations"):
+        msg_complete["citations"] = event["citations"]
     # #2253 — the turn's last LLM call performance (TTFT + tok/s) rides
     # the final frame so the footer settles with the message. The manager
     # payload never carries it; the tracker recorded from llm_end does. An

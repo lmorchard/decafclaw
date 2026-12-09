@@ -24,6 +24,8 @@ export class ChatMessage extends LitElement {
     usage: { type: Object, attribute: false },
     /** Last LLM call performance for the turn: {ttft_ms, completion_tps, model} (#2253). */
     lastCall: { type: Object, attribute: false },
+    /** Grounded-answer sources for an assistant turn: [{uri, title}] (#2255). */
+    citations: { type: Array, attribute: false },
     timestamp: { type: String },
     attachments: { type: Array, attribute: false },
     record: { type: Object, attribute: false },
@@ -68,6 +70,8 @@ export class ChatMessage extends LitElement {
     this.usage = null;
     /** @type {object|null} */
     this.lastCall = null;
+    /** @type {Array<{uri: string, title: string}>|null} */
+    this.citations = null;
     this.timestamp = '';
     /** @type {Array|null} */
     this.attachments = null;
@@ -272,6 +276,7 @@ export class ChatMessage extends LitElement {
           .streaming=${this.streaming}
           .usage=${this.usage}
           .lastCall=${this.lastCall}
+          .citations=${this.citations}
           .timestamp=${this.timestamp}
           .isError=${this.isError}
         ></assistant-message>

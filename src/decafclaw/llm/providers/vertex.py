@@ -150,6 +150,7 @@ class VertexProvider:
         top_p: float | None = None,
         max_tokens: int | None = None,
         stop: list[str] | None = None,
+        google_search: bool = False,
         **kwargs,
     ) -> dict:
         generation_config = _generation_config(temperature=temperature, top_p=top_p, max_tokens=max_tokens, stop=stop)
@@ -162,6 +163,7 @@ class VertexProvider:
                 cancel_event=cancel_event,
                 timeout=timeout,
                 generation_config=generation_config,
+                google_search=google_search,
             )
         return await self._complete_nonstreaming(
             model,
@@ -169,6 +171,7 @@ class VertexProvider:
             tools=tools,
             timeout=timeout,
             generation_config=generation_config,
+            google_search=google_search,
         )
 
     async def _complete_nonstreaming(
@@ -179,6 +182,7 @@ class VertexProvider:
         tools=None,
         timeout=300,
         generation_config: dict | None = None,
+        google_search: bool = False,
     ) -> dict:
         url = f"{self._base_url(model)}:generateContent"
         body = _build_request_body(
@@ -186,6 +190,7 @@ class VertexProvider:
             tools,
             generation_config=generation_config,
             inline_document_mime_types=self.inline_document_mime_types,
+            google_search=google_search,
         )
 
         log.debug("Vertex request: model=%s, messages=%d, tools=%d", model, len(messages), len(tools) if tools else 0)
@@ -214,6 +219,7 @@ class VertexProvider:
         cancel_event=None,
         timeout=300,
         generation_config: dict | None = None,
+        google_search: bool = False,
     ) -> dict:
         url = f"{self._base_url(model)}:streamGenerateContent?alt=sse"
         body = _build_request_body(
@@ -221,6 +227,7 @@ class VertexProvider:
             tools,
             generation_config=generation_config,
             inline_document_mime_types=self.inline_document_mime_types,
+            google_search=google_search,
         )
 
         log.debug(
@@ -405,6 +412,40 @@ def _tool_call_from_fc(fc: dict) -> dict:
 
 
 # ---------------------------------------------------------------------------
+# Grounding citations
+# ---------------------------------------------------------------------------
+
+
+def _merge_grounding_citations(target: list[dict], metadata: dict | None) -> None:
+    """Append unique web/retrieved-context sources from ``groundingMetadata``.
+
+    Gemini reports sources per chunk while streaming, so callers accumulate
+    into one list. Entries are keyed by URI; the title falls back through the
+    provider's ``title``/``domain`` fields so a source always has a label.
+    """
+    if not isinstance(metadata, dict):
+        return
+    seen = {citation.get("uri") for citation in target}
+    for chunk in metadata.get("groundingChunks") or []:
+        if not isinstance(chunk, dict):
+            continue
+        for key in ("web", "retrievedContext"):
+            source = chunk.get(key)
+            if not isinstance(source, dict):
+                continue
+            uri = source.get("uri")
+            if not uri or uri in seen:
+                continue
+            seen.add(uri)
+            target.append(
+                {
+                    "uri": uri,
+                    "title": source.get("title") or source.get("domain") or uri,
+                }
+            )
+
+
+# ---------------------------------------------------------------------------
 # Streaming state
 # ---------------------------------------------------------------------------
 
@@ -423,6 +464,7 @@ class _VertexStreamState(StreamState):
         self.all_tool_calls: list[dict] = []
         self.tool_calls_seen = 0
         self.candidates_seen = 0
+        self.citations: list[dict] = []
 
     async def process_chunk(self, chunk: dict):
         """Process a single Gemini streaming chunk."""
@@ -438,7 +480,15 @@ class _VertexStreamState(StreamState):
                 "cached_tokens": chunk_usage.get("cachedContentTokenCount", 0),
             }
 
+        # Grounding metadata rides a candidate (or, defensively, the top-level
+        # response) when googleSearch is enabled; accumulate sources once per
+        # stream.
         candidates = chunk.get("candidates", [])
+        _merge_grounding_citations(self.citations, chunk.get("groundingMetadata"))
+        for candidate in candidates:
+            if isinstance(candidate, dict):
+                _merge_grounding_citations(self.citations, candidate.get("groundingMetadata"))
+
         if not candidates:
             return
         self.candidates_seen += 1
@@ -511,6 +561,7 @@ class _VertexStreamState(StreamState):
             "role": "assistant",
             "usage": self.usage,
             "finish_reason": finish_reason,
+            "citations": list(self.citations) or None,
         }
 
 
@@ -1066,6 +1117,7 @@ def _build_request_body(
     tools: list[dict] | None = None,
     generation_config: dict | None = None,
     inline_document_mime_types: frozenset[str] = INLINE_DOCUMENT_MIME_TYPES,
+    google_search: bool = False,
 ) -> dict:
     """Translate OpenAI-format messages to Gemini request body."""
     contents = []
@@ -1171,6 +1223,11 @@ def _build_request_body(
             func_decls.append(decl)
         body["tools"] = [{"functionDeclarations": func_decls}]
 
+    if google_search:
+        # Grounding composes with function calling: Vertex accepts googleSearch
+        # as its own Tool entry alongside the function declarations (#2255).
+        body.setdefault("tools", []).append({"googleSearch": {}})
+
     return body
 
 
@@ -1185,7 +1242,14 @@ def _extract_vertex_embedding(data: dict) -> list[float]:
 
 def _parse_response(data: dict) -> dict:
     """Translate Gemini response to internal format."""
+    citations: list[dict] = []
+    _merge_grounding_citations(citations, data.get("groundingMetadata"))
     candidates = data.get("candidates", [])
+    # Grounding metadata is a Candidate field in the REST schema; accept a
+    # top-level copy too so fixtures and future wire shapes keep working.
+    for candidate in candidates:
+        if isinstance(candidate, dict):
+            _merge_grounding_citations(citations, candidate.get("groundingMetadata"))
     if not candidates:
         return {
             "content": None,
@@ -1193,6 +1257,7 @@ def _parse_response(data: dict) -> dict:
             "role": "assistant",
             "usage": _parse_usage(data),
             "finish_reason": FINISH_REASON_ERROR,
+            "citations": citations or None,
         }
 
     finish_reason = _finish_reason(candidates[0].get("finishReason"))
@@ -1222,6 +1287,7 @@ def _parse_response(data: dict) -> dict:
         "role": "assistant",
         "usage": _parse_usage(data),
         "finish_reason": finish_reason,
+        "citations": citations or None,
     }
 
 

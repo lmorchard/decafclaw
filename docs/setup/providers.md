@@ -28,6 +28,13 @@ This provider connects directly to Google Gemini models through the native Gemin
 - Server authentication (service account): create a GCP service account with `roles/aiplatform.user`, download its JSON key, and set `"service_account_file": "/etc/decafclaw/vertex-sa.json"` on the provider or `GOOGLE_APPLICATION_CREDENTIALS` in the environment.
 - Regions: use `"region": "global"` (which dispatches to `aiplatform.googleapis.com`) unless you need regional data residency (`us-central1`, `us-east4`, `europe-west1`). Newer Gemini models are often available only on the global endpoint.
 
+#### Grounding and caching
+
+- **Google Search grounding** is opt-in per model config: `"google_search": true`. The request appends a `googleSearch` tool alongside the function declarations, so grounding composes with the normal tool loop rather than replacing it. When Vertex returns `groundingMetadata`, its `groundingChunks` sources are normalized to `citations: [{ uri, title }]` on the response, archived with the assistant row, and rendered as a **Sources** list in the web UI. Other providers reject `google_search`. This is model-side search using Google's index with no tool round-trip; the `tabstack` skill remains the choice when we need page extraction, multi-source research, or browser automation.
+- **Implicit context caching is already on.** Gemini caches a stable request prefix server-side and bills the hit as `cachedContentTokenCount`; repeated identical prefixes report ~85% cached tokens from the second request onward. We read that into `usage.cached_tokens`, the context meter, and the `llm_cached_prompt_ratio` gauge. **Explicit caches (`cachedContents`) are deliberately not implemented**: implicit caching needs no lifecycle management and captures most of the benefit. Revisit only if measurement shows implicit hits are insufficient or a non-prefix payload must be cached.
+- A prompt-prefix change (a tool-schema rewrite, a system-prompt edit) resets the cache once. Watch `llm_cached_prompt_ratio` after such a deploy to confirm hits re-form.
+- **Inline documents** (PDF and verified text formats) reach Gemini as `inlineData` parts. Images take the same path. Audio and video are still dropped to text placeholders: the API accepts a `file_data` payload, but end-to-end reading was never confirmed, so they stay outside the declared capability set until verified.
+
 ### OpenAI Responses (`openai-responses`)
 
 This provider uses `/v1/responses` for OpenAI reasoning models with function tools.
@@ -105,6 +112,7 @@ You can configure multiple providers at the same time and switch between models 
 | `streaming` | bool | `true` | Enable streaming responses |
 | `reasoning_effort` | str \| null | `null` | `openai-responses` reasoning effort |
 | `supports_vision` | bool \| null | `null` | Tri-state vision capability (`false` replaces images with omission notices) |
+| `google_search` | bool | `false` | Vertex only: enable Google Search grounding and carry its citations to the transcript |
 
 ## Architecture
 
