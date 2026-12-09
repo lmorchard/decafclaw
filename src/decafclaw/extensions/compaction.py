@@ -31,6 +31,7 @@ from dataclasses import replace
 from typing import Any
 
 from decafclaw import compaction
+from decafclaw.context_types import ALL_MODES
 from decafclaw.events import EventBus
 
 from . import BaseExtension, register_extension_type
@@ -40,6 +41,8 @@ log = logging.getLogger(__name__)
 
 class CompactionExtension(BaseExtension):
     """Compaction policy service consulted by the turn loop."""
+
+    default_modes = ALL_MODES
 
     def __init__(self, options: dict[str, Any], config: Any):
         super().__init__(name="compaction")

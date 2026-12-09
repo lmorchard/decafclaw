@@ -86,7 +86,10 @@ class LocalVaultRetriever:
         if self._provider is None:
             from ..llm.providers.fastembed import FastembedProvider
 
-            self._provider = FastembedProvider()
+            self._provider = FastembedProvider(
+                worker_idle_timeout_sec=self._config.embedding.fastembed_worker_idle_timeout_sec,
+                worker_max_rss_mb=self._config.embedding.fastembed_worker_max_rss_mb,
+            )
         return self._provider
 
     async def _load(self) -> list[tuple[str, list[float]]]:

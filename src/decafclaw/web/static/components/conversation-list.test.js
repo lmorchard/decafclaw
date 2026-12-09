@@ -1141,3 +1141,92 @@ describe('conversation-list listing error state (#1415)', () => {
     expect(noConversations()).toBe(true);
   });
 });
+
+describe('conversation-list sidebar navigation on selection (#2358)', () => {
+  /** @type {any} */
+  let list;
+
+  afterEach(() => {
+    list?.remove();
+    document.body.replaceChildren();
+    vi.clearAllMocks();
+  });
+
+  /** @param {object} [storeOverrides] */
+  async function mountNav(storeOverrides = {}) {
+    const mounted = await mountSessionList(storeOverrides);
+    list = mounted.list;
+    return mounted;
+  }
+
+  it('navigates to the selected conversation parent folder', async () => {
+    const { list, store } = await mountNav({ folders: [{ name: 'Work', path: 'Work' }] });
+    store.dispatchEvent(new CustomEvent('conv-folder', {
+      detail: { convId: 'web-alice-r1', folder: 'Work', section: '' },
+    }));
+    await list.updateComplete;
+    expect(list._chatFolder).toBe('Work');
+    expect(list._chatSection).toBe('');
+    expect(store.listConversations).toHaveBeenCalledWith('Work');
+    // Sessions drive the active section's hierarchy rendering (#1115).
+    expect(store.listSessions).toHaveBeenCalledWith('Work');
+  });
+
+  it('does not refetch when the selected conversation is already in view', async () => {
+    const { list, store } = await mountNav();
+    store.dispatchEvent(new CustomEvent('conv-folder', {
+      detail: { convId: 'web-alice-r1', folder: '', section: '' },
+    }));
+    await list.updateComplete;
+    expect(list._chatFolder).toBe('');
+    expect(store.listConversations).not.toHaveBeenCalled();
+    expect(store.listSessions).not.toHaveBeenCalled();
+  });
+
+  it('navigates to the archived section when the selection is archived', async () => {
+    const { list, store } = await mountNav({
+      listArchivedConversations: vi.fn(),
+      archivedConversations: [],
+    });
+    store.dispatchEvent(new CustomEvent('conv-folder', {
+      detail: { convId: 'web-alice-r1', folder: '', section: '_archived' },
+    }));
+    await list.updateComplete;
+    expect(list._chatSection).toBe('_archived');
+    expect(store.listArchivedConversations).toHaveBeenCalledWith('');
+    expect(store.listConversations).not.toHaveBeenCalled();
+  });
+
+  it('navigates to the system section folder when the selection is a system chat', async () => {
+    const { list, store } = await mountNav({
+      listSystemConversations: vi.fn(),
+      systemConversations: [],
+    });
+    store.dispatchEvent(new CustomEvent('conv-folder', {
+      detail: { convId: 'web-alice-r1', folder: 'delegated', section: '_system' },
+    }));
+    await list.updateComplete;
+    expect(list._chatSection).toBe('_system');
+    expect(list._chatFolder).toBe('delegated');
+    expect(store.listSystemConversations).toHaveBeenCalledWith('delegated');
+  });
+
+  it('ignores a folder announcement for a conversation that is not selected', async () => {
+    const { list, store } = await mountNav();
+    store.dispatchEvent(new CustomEvent('conv-folder', {
+      detail: { convId: 'web-alice-other', folder: 'Work', section: '' },
+    }));
+    await list.updateComplete;
+    expect(list._chatFolder).toBe('');
+    expect(store.listConversations).not.toHaveBeenCalled();
+  });
+
+  it('renders the breadcrumbs for the folder it navigated to', async () => {
+    const { list, store } = await mountNav({ folders: [{ name: 'Work', path: 'Work' }] });
+    store.dispatchEvent(new CustomEvent('conv-folder', {
+      detail: { convId: 'web-alice-r1', folder: 'Work', section: '' },
+    }));
+    await list.updateComplete;
+    expect(list.querySelector('.vault-breadcrumbs')?.textContent).toContain('Work');
+  });
+});

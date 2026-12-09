@@ -31,7 +31,7 @@ from .compaction.cleanup import clear_old_tool_results
 from .config_types import LoopBreakerConfig
 from .context import TaskMode, TurnLifecycle
 from .context_composer import ContextComposer
-from .context_types import TASK_MODE_TRAITS, UNWATCHED_TASK_MODES, ComposerMode
+from .context_types import UNWATCHED_TASK_MODES, ComposerMode, composer_mode_for
 from .iteration_budget import IterationBudget
 from .llm import call_llm
 from .llm.history import assistant_message
@@ -161,13 +161,8 @@ def _archive(ctx: "Context", msg) -> None:
 
 
 def _composer_mode_for(ctx: "Context") -> ComposerMode:
-    """Map a runtime context to its composer mode, the single source of the
-    non-interactive classification. HEARTBEAT, SCHEDULED, and CHILD_AGENT are
-    the kinds that skip memory/wiki injection and resolved-error pruning;
-    everything else (interactive, background wake) is INTERACTIVE."""
-    if ctx.is_child:
-        return ComposerMode.CHILD_AGENT
-    return TASK_MODE_TRAITS[ctx.task_mode].composer_mode
+    """Delegate to the canonical mode resolver in ``context_types``."""
+    return composer_mode_for(ctx)
 
 
 async def _maybe_compact(ctx: "Context", config, history, prompt_tokens, lowered: int | None = None) -> bool:

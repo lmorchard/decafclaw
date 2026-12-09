@@ -174,7 +174,7 @@ A conversation's sidebar title was updated in the background by the periodic aut
 
 ### `conv_selected`
 
-Confirmation that a select_conv subscribed this socket to the named conversation. May include initial conversation state.
+Confirmation that a select_conv subscribed this socket to the named conversation. May include initial conversation state. `folder`/`section` name the conversation's sidebar home so the client can navigate to its parent folder on selection (#2358): `section` is '' (active), '_archived', or '_system'; `folder` is the assigned folder path ('' = top level) or the system type folder.
 
 **Fields:**
 
@@ -182,6 +182,8 @@ Confirmation that a select_conv subscribed this socket to the named conversation
 - `title` — string?
 - `read_only` — boolean?
 - `pending_confirmation` — object?
+- `folder` — string?
+- `section` — string?
 
 ### `conversation_status`
 

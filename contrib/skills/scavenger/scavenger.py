@@ -192,6 +192,112 @@ BUILD_CONTEXT_TOKEN = "SCAVENGER_BUILD_CONTEXT_SENTINEL"
 # because it holds credentials.
 ENV_VARS_FILE = os.path.expanduser("~/.config/scavenger/env-vars.json")
 
+# Controller-side credential seeding (#2337): the plaintext provider config
+# file used when no live Config is attached (standalone engine use). Inside
+# the server, callers pass the live Config's providers instead.
+PROVIDERS_CONFIG_FILE = os.path.expanduser("~/.decafclaw/decafclaw/config.json")
+
+# Controller-side credential seeding (#2337): accepted provider names mapped
+# to the (api-key, base-url) environment variables they populate. Seeding by
+# provider name keeps secret values out of LLM tool arguments: the values are
+# resolved here, on the controller, and stored in the 0600 env_vars store.
+PROVIDER_ENV_MAP: Dict[str, Tuple[str, str]] = {
+    "openai": ("OPENAI_API_KEY", "OPENAI_BASE_URL"),
+    "otari-homelab": ("OPENAI_API_KEY", "OPENAI_BASE_URL"),
+    "portia-llamacpp": ("PORTIA_API_KEY", "PORTIA_BASE_URL"),
+    "anthropic": ("ANTHROPIC_API_KEY", "ANTHROPIC_BASE_URL"),
+}
+
+
+def _provider_key_and_url(entry: Any) -> Tuple[str, str]:
+    """Return (api_key, url) from a ProviderConfig dataclass or a plain config.json dict."""
+    if isinstance(entry, dict):
+        return str(entry.get("api_key") or ""), str(entry.get("url") or "")
+    return str(getattr(entry, "api_key", "") or ""), str(getattr(entry, "url", "") or "")
+
+
+def _provider_base_url(url_env: str, url: str) -> str:
+    """Normalize a seeded base URL for its target variable.
+
+    OpenAI-style providers may publish a ``/responses`` endpoint; the standard
+    v1 base is what OpenAI-compatible clients expect (same normalization the
+    runner applies when forwarding).
+    """
+    if url_env == "OPENAI_BASE_URL":
+        return url.replace("/responses", "")
+    return url
+
+
+def resolve_provider_credentials(
+    names: List[str], config: Any = None, config_file: Optional[str] = None
+) -> Dict[str, str]:
+    """Resolve named controller-side provider credentials into an env mapping (#2337).
+
+    Provider entries come from ``config.providers`` (a live Config's
+    ``dict[str, ProviderConfig]``) when it holds one, else from ``config_file``
+    (default ``PROVIDERS_CONFIG_FILE``; plain dicts). Raises ValueError when a
+    requested provider name is unknown or its entry holds no api_key, so a
+    typo or an unconfigured provider fails closed instead of seeding nothing.
+    """
+    providers: Any = getattr(config, "providers", None) if config is not None else None
+    source = "the live config"
+    if not isinstance(providers, dict) or not providers:
+        source = config_file or PROVIDERS_CONFIG_FILE
+        try:
+            with open(source, "r", encoding="utf-8") as f:
+                providers = json.load(f).get("providers", {})
+        except (OSError, ValueError) as e:
+            raise ValueError(f"Could not read provider config from {source}: {e}") from e
+    if not isinstance(providers, dict):
+        providers = {}
+
+    creds: Dict[str, str] = {}
+    for name in names or []:
+        if name not in PROVIDER_ENV_MAP:
+            raise ValueError(f"Unknown provider {name!r}; known providers: {', '.join(sorted(PROVIDER_ENV_MAP))}")
+        api_key, url = _provider_key_and_url(providers.get(name) or {})
+        key_env, url_env = PROVIDER_ENV_MAP[name]
+        if not api_key:
+            raise ValueError(f"Provider {name!r} has no api_key in {source}")
+        creds[key_env] = api_key
+        if url:
+            creds[url_env] = _provider_base_url(url_env, url)
+    return creds
+
+
+def resolve_gh_token() -> Tuple[Optional[str], str]:
+    """Resolve a GitHub token controller-side (#2337).
+
+    Returns ``(token, source)`` with source one of ``"env"``, ``"identity"``
+    (the ghflow machine-identity token file), or ``"gh-auth"`` (the active
+    ``gh auth token`` user). ``token`` is None when nothing is configured.
+    """
+    token = os.environ.get("GH_TOKEN") or os.environ.get("GITHUB_TOKEN")
+    if token:
+        return token, "env"
+
+    ghflow_id_file = Path.home() / ".config/ghflow/identity.json"
+    if ghflow_id_file.is_file():
+        try:
+            id_data = json.loads(ghflow_id_file.read_text(encoding="utf-8"))
+            tok_file_ref = id_data.get("token_file")
+            if tok_file_ref:
+                tok_path = Path(tok_file_ref).expanduser()
+                if tok_path.is_file():
+                    tok_val = tok_path.read_text(encoding="utf-8").strip()
+                    if tok_val:
+                        return tok_val, "identity"
+        except Exception as e:
+            log.debug("Could not read ghflow identity token: %s", e)
+
+    try:
+        res = subprocess.run(["gh", "auth", "token"], capture_output=True, text=True, check=True)
+        token = res.stdout.strip()
+    except Exception:
+        token = None
+    return (token, "gh-auth") if token else (None, "gh-auth")
+
+
 # Container labels. Readers accept the previous decafclaw.* names so existing
 # environments remain visible after the engine is made standalone.
 LABEL_ENV_ID = "scavenger.env_id"

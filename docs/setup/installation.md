@@ -14,7 +14,7 @@ Optional components:
 - Mattermost server for chat bot mode (without it, the server runs headless or Web UI only)
 - Web UI: set `HTTP_ENABLED=true` and create a token (see [Web UI](../interfaces/web-ui.md))
 - Tabstack API key for web browsing and research tools ([tabstack.ai](https://tabstack.ai))
-- Embeddings for semantic search: `embedding.provider: "fastembed"` locally, or `text-embedding-004` through your LLM endpoint
+- Embeddings for semantic search: `embedding.provider: "fastembed"` locally (ONNX inference runs in an isolated worker process, #2353), or `text-embedding-004` through your LLM endpoint
 
 ## Install
 

@@ -25,6 +25,7 @@ import json
 import logging
 from typing import Any, cast
 
+from decafclaw.context_types import ALL_MODES
 from decafclaw.events import EventBus, TurnLifecycle
 from decafclaw.metrics import record_metric
 
@@ -80,6 +81,8 @@ def _write_snapshot(config: Any, conv_id: str, snapshot: dict[str, Any]) -> None
 
 class DiagnosticsAndTelemetryExtension(BaseExtension):
     """Observe the turn loop for the Context Inspector and Prometheus metrics."""
+
+    default_modes = ALL_MODES
 
     def __init__(self, options: dict[str, Any], config: Any):
         super().__init__(name="diagnostics_and_telemetry")

@@ -33,6 +33,7 @@ from dataclasses import dataclass, field
 from enum import IntEnum
 from typing import Any, Callable
 
+from decafclaw.context_types import ALL_MODES
 from decafclaw.events import EventBus, TurnLifecycle
 from decafclaw.media import ToolResult
 
@@ -381,6 +382,8 @@ def retained_security_notice(messages: list[dict]) -> str:
 
 class OutputGuardExtension(BaseExtension):
     """Default-enabled tool-result scanner/redactor."""
+
+    default_modes = ALL_MODES
 
     def __init__(self, options: dict[str, Any], config: Any):
         super().__init__(name="output_guard")

@@ -138,6 +138,13 @@ REVIEWED_CONSUMERS: dict[tuple[str, str], str] = {
     "re-import new code without a fresh confirmation. Pre-existing "
     "'always'-permission semantics, out of scope for #741.",
     (
+        "agents/__init__.py",
+        "resolve_profile_skills",
+    ): "GATE (#2299): grants_capability filter on every skill a profile pins. "
+    "A specialist turn injects pinned bodies as instructions in force, and "
+    "workspace-tier skills are agent-writable, so their bodies are refused "
+    "regardless of the profile's own trust tier.",
+    (
         "context_composer.py",
         "render_activated_skills",
     ): "NO GRANT: renders the bodies of skills already in ctx.skills.activated. "
