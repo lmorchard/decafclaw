@@ -6,12 +6,15 @@ import asyncio
 import copy
 import time
 from dataclasses import dataclass, field, replace
-from typing import Any, Callable
+from typing import TYPE_CHECKING, Any, Callable
 from uuid import uuid4
 
 from .context_types import UNATTENDED_TASK_MODES, ComposerState, TaskMode
 from .events import TurnLifecycle
 from .llm import call_llm, call_llm_streaming
+
+if TYPE_CHECKING:
+    from .agents import AgentProfile
 
 
 @dataclass
@@ -251,6 +254,11 @@ class Context:
         self.is_child: bool = False
         self.parent_is_unattended: bool = False
         self.skip_reflection: bool = False
+        # Active specialist profile for this turn (#2299). When set, the
+        # composer switches to ComposerMode.SPECIALIST: profile body + pinned
+        # skills only, interactive-only hooks off unless the profile's
+        # `context` block opts in. Set per turn from discovery.
+        self.agent_profile: AgentProfile | None = None
         self.skip_vault_retrieval: bool = False
         self.skip_memory_extension: bool = False
         self.skip_archive: bool = False

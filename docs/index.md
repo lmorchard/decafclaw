@@ -10,6 +10,7 @@ This directory holds reference and architecture documentation for DecafClaw. Dec
 - [Knowledge and Memory](memory/index.md): shared vault, semantic and hybrid search, dream consolidation, conversation archives, compaction, and scratchpad notes.
 - [Tools](tools/index.md): built-in tool reference, shell execution and approval, priority and deferred search, `tool_output://` handles, MCP servers, file attachments, SSH, and toil audit.
 - [Skills](skills/index.md): Agent Skills standard, trust tiers, user commands, and guides for bundled and contributed skills.
+- [Agents](agents/index.md): `agents/<name>.md` profiles and the minimal specialist composer mode.
 - [Agent Behavior and Automation](behavior/index.md): workflow replay engine, self-reflection, loop breaker, scoped reminders, delegation, heartbeat, schedules, calendar, notifications, asides, newsletter, email, and background wakes.
 - [Testing and Evals](testing/index.md): scripted provider, `AgentHarness`, ephemeral test instance, YAML and tool-choice evals, and archive-replay surveys.
 - [Specs and Historical](specs/index.md): design specifications and historical architecture documents.

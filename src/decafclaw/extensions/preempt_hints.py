@@ -66,8 +66,16 @@ class PreemptHintsExtension(BaseExtension):
             return None
 
     def _contribute(self, ctx: Any, user_message: str):
+        from decafclaw.agents import specialist_hook_enabled
+
         config = getattr(ctx, "config", None) or self.config
         mode = getattr(getattr(ctx, "composer", None), "mode", ComposerMode.INTERACTIVE)
+
+        # Non-interactive modes already skip pre-emptive hints (#1355). A
+        # specialist turn may opt back in through its profile's `context`
+        # block; every other skip mode stays off.
+        if mode.is_skip and not specialist_hook_enabled(ctx, "preempt_hints"):
+            return None
 
         tool_entry = compose_preempt_matches(ctx, config, user_message, mode)
         skill_entry, skill_text = compose_preempt_skill_matches(ctx, config, user_message, mode)
@@ -116,17 +124,20 @@ def compose_preempt_matches(ctx: "Context", config, user_message: str, mode: Com
     Returns a ``SourceEntry`` for the diagnostics sidecar, or None if
     matching is disabled or produced no results.
 
-    The ``mode`` parameter is accepted for API symmetry with other
-    collector stages and to reserve space for future mode-specific
-    gating. Currently all composer-driven modes apply matching
-    (reflection and compaction bypass the composer entirely).
+    The ``mode`` parameter gates matching: skip modes (heartbeat,
+    scheduled, child, specialist) return nothing unless a specialist
+    profile opts into ``context.preempt_hints``. Reflection and compaction
+    bypass the composer entirely.
     """
-    _ = mode  # reserved for future per-mode gating
-
     # Reset for this turn. The field lives on ctx.tools (a shared
     # sub-object on the per-turn context), so it's fresh per turn
     # but stable across agent iterations within the turn.
     ctx.tools.preempt_matches = set()
+
+    from decafclaw.agents import specialist_hook_enabled
+
+    if mode.is_skip and not specialist_hook_enabled(ctx, "preempt_hints"):
+        return None
 
     cfg = config.agent.preemptive_search
     if not cfg.enabled:
@@ -217,9 +228,12 @@ def compose_preempt_skill_matches(
     Returns ``(source_entry, hint_text)``. Both ``None`` if matching
     is disabled, the message tokenizes to nothing, or no skills match.
     """
-    _ = mode  # reserved for future per-mode gating
-
     ctx.skills.preempt_matches = set()
+
+    from decafclaw.agents import specialist_hook_enabled
+
+    if mode.is_skip and not specialist_hook_enabled(ctx, "preempt_hints"):
+        return None, None
 
     cfg = config.agent.preemptive_search
     if not cfg.enabled or cfg.max_matches <= 0:

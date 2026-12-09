@@ -27,6 +27,9 @@ class ComposerMode(enum.Enum):
     - HEARTBEAT — periodic heartbeat tasks (skips memory + wiki)
     - SCHEDULED — cron-style scheduled tasks (skips memory + wiki)
     - CHILD_AGENT — delegate_task sub-agents (skips memory + wiki)
+    - SPECIALIST — an explicit agent profile turn (#2299); skips
+      interactive-only context sources and runs with the profile's minimal
+      base prompt, subject to its opt-in hook policy.
 
     ``skip_vault_retrieval`` on the context is an independent flag that
     skips memory retrieval without affecting wiki injection or mode.
@@ -36,6 +39,7 @@ class ComposerMode(enum.Enum):
     HEARTBEAT = "heartbeat"
     SCHEDULED = "scheduled"
     CHILD_AGENT = "child_agent"
+    SPECIALIST = "specialist"
 
     @property
     def is_skip(self) -> bool:

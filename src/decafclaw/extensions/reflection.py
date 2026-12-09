@@ -66,6 +66,10 @@ class ReflectionState:
 
 def should_reflect(ctx: "Context", config: Any, content: str, retries: int) -> bool:
     """Return True when this candidate is eligible for a judge call."""
+    from decafclaw.agents import is_specialist, specialist_hook_enabled
+
+    if is_specialist(ctx) and not specialist_hook_enabled(ctx, "reflection"):
+        return False
     if not config.reflection.enabled:
         return False
     if retries >= config.reflection.max_retries:

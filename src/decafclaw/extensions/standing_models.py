@@ -75,14 +75,23 @@ class StandingModelsExtension(BaseExtension):
             return None
 
     def _contribute(self, ctx: Any):
+        from decafclaw.agents import is_specialist
         from decafclaw.context_types import ComposerMode, SourceEntry
 
         config = getattr(ctx, "config", None) or self.config
         mode = getattr(getattr(ctx, "composer", None), "mode", ComposerMode.INTERACTIVE)
-        if mode.is_skip:
+        profile = getattr(ctx, "agent_profile", None)
+        specialist = is_specialist(ctx)
+        if mode.is_skip and not specialist:
             return None
 
-        patterns = list(config.standing_models or [])
+        # Specialist turns bypass the global config list (#2299): only the
+        # profile's own standing models are ambient. An empty profile list
+        # means no standing-model block at all, not a fallback to global.
+        if specialist:
+            patterns = list(getattr(profile, "standing_models", None) or [])
+        else:
+            patterns = list(config.standing_models or [])
         if not patterns:
             return None
 

@@ -108,6 +108,16 @@ Iteration tool changes (`tool_search`, dynamic `get_tools(ctx)`) refresh `<defer
 | `HEARTBEAT` | No | Full | Heartbeat sections |
 | `SCHEDULED` | No | Full | Scheduled tasks |
 | `CHILD_AGENT` | No | Full (filtered if `read_only=true`) | `delegate_task` children |
+| `SPECIALIST` | No (profile opt-in only) | Full | `agents/<name>.md` profile turns (#2299) |
+
+A `SPECIALIST` turn replaces the assembled global prompt with the profile body
+plus its pinned skill bodies (no `AGENT.md`, `USER.md`, `CUSTOM.md`,
+`<skill_catalog>`, or always-loaded bundled skills), bypasses global standing
+models in favor of the profile's own list, and leaves `preempt_hints`,
+`reflection`, `improvement_scout`, `aside_observer`, and `context_status` off
+unless the profile's `context` block opts in. Diagnostics/telemetry and
+compaction stay active. Skill auto-rediscovery is skipped so it cannot
+overwrite the pinned specialist prompt. See [agent profiles](../agents/profiles.md).
 
 ### Prompt-cache tokens
 
