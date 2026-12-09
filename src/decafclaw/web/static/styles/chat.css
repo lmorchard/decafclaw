@@ -226,6 +226,17 @@ chat-message .message.assistant {
   border: 1px solid var(--pico-muted-border-color);
 }
 
+/* A terminal LLM failure is a transcript row, not a blank bubble (#2336). */
+chat-message .message.assistant.error {
+  border-color: var(--pico-del-color, #c0392b);
+  border-left-width: 3px;
+}
+
+chat-message .message.assistant.error .role {
+  color: var(--pico-del-color, #c0392b);
+  opacity: 1;
+}
+
 chat-message .message.tool {
   background: transparent;
   border: 1px solid var(--pico-muted-border-color);

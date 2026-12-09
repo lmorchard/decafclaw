@@ -6,6 +6,7 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 
 from decafclaw.agent import TurnRunner, _Continue, _Final
+from decafclaw.archive import read_archive
 from decafclaw.llm.types import LLMRetryExhaustedError
 from decafclaw.media import ToolResult
 from decafclaw.recovery import (
@@ -156,6 +157,14 @@ async def test_agent_recovery_stops_when_continuation_budget_exhausted(ctx, conf
     assert isinstance(outcome, _Final)
     assert isinstance(outcome.result, ToolResult)
     assert "continuation budget exhausted" in outcome.result.text
+    assert "503" in outcome.result.text
+
+    archived = read_archive(config, ctx.conv_id)
+    last = archived[-1]
+    assert last["role"] == "assistant"
+    assert "continuation budget exhausted" in last["content"]
+    assert "503" in last["content"]
+    assert last["is_error"] is True
 
 
 @pytest.mark.asyncio
@@ -200,7 +209,9 @@ async def test_agent_recovery_publishes_decision_event(ctx, config, monkeypatch)
 @pytest.mark.asyncio
 async def test_agent_recovery_stops_when_retry_budget_exhausted(ctx, config, monkeypatch):
     """A typed retry-exhausted provider failure with nothing committed settles
-    the turn as failed (uncertain outcome) instead of resuming the loop."""
+    the turn as failed (uncertain outcome) and archives a clear error with the
+    underlying HTTP status instead of resuming or returning only a generic
+    string (#2336)."""
     history = [{"role": "user", "content": "hello"}]
     runner = TurnRunner(
         ctx=ctx,
@@ -219,10 +230,26 @@ async def test_agent_recovery_stops_when_retry_budget_exhausted(ctx, config, mon
     runner.accumulated_text_parts = []
 
     async def mock_call_llm_with_events(*args, **kwargs):
-        raise LLMRetryExhaustedError("LLM failed after 3 retries (status 503): rate limited")
+        raise LLMRetryExhaustedError(
+            "LLM failed after 3 retries",
+            status=502,
+            body="upstream gateway failed",
+        )
 
     monkeypatch.setattr("decafclaw.agent._call_llm_with_events", mock_call_llm_with_events)
 
     outcome = await runner._run_iteration(0)
     assert isinstance(outcome, _Final)
     assert isinstance(outcome.result, ToolResult)
+    assert "agent recovery stopped" in outcome.result.text
+    assert "502" in outcome.result.text
+    assert "upstream gateway failed" in outcome.result.text
+
+    archived = read_archive(config, ctx.conv_id)
+    last = archived[-1]
+    assert last["role"] == "assistant"
+    assert last["content"] == outcome.result.text
+    assert "agent recovery stopped" in last["content"]
+    assert "502" in last["content"]
+    assert "upstream gateway failed" in last["content"]
+    assert last["is_error"] is True

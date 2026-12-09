@@ -30,6 +30,13 @@ describe('assistant-message', () => {
     expect(msg.querySelector('.streaming-indicator')).toBeTruthy();
   });
 
+  it('renders a terminal LLM failure with error emphasis (#2336)', async () => {
+    const msg = await mount({ content: '[error: LLM returned no usable output after retry.]', isError: true });
+    const bubble = msg.querySelector('.message.assistant.error');
+    expect(bubble).toBeTruthy();
+    expect(bubble.textContent).toContain('[error: LLM returned no usable output after retry.]');
+  });
+
   it('renders the provenance capsule row above the response (#1563)', async () => {
     const msg = await mount({
       content: 'Final answer',
