@@ -180,6 +180,13 @@ class TestResolvePage:
         assert result is not None
         assert result.name == "v1.2 Release Notes.md"
 
+    def test_rejects_oversized_component(self, config, vault_dir):
+        """An ENAMETOOLONG match must miss cleanly instead of raising (#2324)."""
+        assert resolve_page(config, "x" * 300) is None
+
+    def test_rejects_newline_spanning_name(self, config, vault_dir):
+        assert resolve_page(config, "line one\nline two") is None
+
 
 class TestVaultRead:
     @pytest.mark.asyncio

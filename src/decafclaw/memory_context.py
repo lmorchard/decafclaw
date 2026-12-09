@@ -1,5 +1,6 @@
 """Proactive memory retrieval — automatically surface relevant context per turn."""
 
+import asyncio
 import logging
 import re
 
@@ -8,8 +9,11 @@ from .util import estimate_tokens
 
 log = logging.getLogger(__name__)
 
-# Matches [[PageName]] and [[PageName|display text]] in vault page content
-_WIKI_LINK_RE = re.compile(r"\[\[([^\]|]+)(?:\|[^\]]+)?\]\]")
+# Matches [[PageName]] and [[PageName|display text]] in vault page content.
+# Bounded and newline-free: an unclosed bracket in pasted terminal output used
+# to capture a whole multi-line span, which then reached resolve_page() as an
+# oversized filename (ENAMETOOLONG, #2324).
+_WIKI_LINK_RE = re.compile(r"\[\[([^\]|\n]{1,255})(?:\|[^\]\n]+)?\]\]")
 
 # Source type labels for display
 SOURCE_LABELS = {
@@ -118,7 +122,8 @@ async def search_vault_content(
         try:
             query_embedding = await embed_text(config, query)
             if query_embedding:
-                vector_results = search_similar_sync(
+                vector_results = await asyncio.to_thread(
+                    search_similar_sync,
                     config,
                     query_embedding,
                     top_k=branch_k,
@@ -133,7 +138,13 @@ async def search_vault_content(
 
     lexical_results: list[dict] = []
     try:
-        lexical_results = search_fts_sync(config, query, top_k=branch_k, source_type=source_type)
+        lexical_results = await asyncio.to_thread(
+            search_fts_sync,
+            config,
+            query,
+            top_k=branch_k,
+            source_type=source_type,
+        )
     except Exception:
         log.warning("Vault search lexical branch failed; using dense results", exc_info=True)
 
@@ -177,7 +188,12 @@ async def retrieve_memory_context(config, user_message: str) -> list[dict]:
         branch_k = mc.max_results * 2
         if mc.hybrid_enabled:
             branch_k = max(branch_k, mc.hybrid_candidates)
-        vector_results = search_similar_sync(config, query_embedding, top_k=branch_k)
+        vector_results = await asyncio.to_thread(
+            search_similar_sync,
+            config,
+            query_embedding,
+            top_k=branch_k,
+        )
 
         # Exclude legacy conversation embeddings — they add noise (see #133)
         vector_results = [r for r in vector_results if r.get("source_type") != "conversation"]
@@ -189,7 +205,12 @@ async def retrieve_memory_context(config, user_message: str) -> list[dict]:
         if mc.hybrid_enabled:
             lexical_results: list[dict] = []
             try:
-                lexical_results = search_fts_sync(config, user_message, top_k=branch_k)
+                lexical_results = await asyncio.to_thread(
+                    search_fts_sync,
+                    config,
+                    user_message,
+                    top_k=branch_k,
+                )
             except Exception:
                 log.warning("FTS retrieval failed; using dense results only", exc_info=True)
             lexical_results = [r for r in lexical_results if r.get("source_type") != "conversation"]
@@ -206,12 +227,13 @@ async def retrieve_memory_context(config, user_message: str) -> list[dict]:
         results = results[: mc.max_results]
 
         # Enrich with file metadata for relevance scoring
-        results = _enrich_results(config, results)
+        results = await asyncio.to_thread(_enrich_results, config, results)
 
         # Expand via wiki-link graph traversal (one hop)
         relevance = config.relevance
         if relevance and relevance.graph_expansion_enabled:
-            results = _expand_graph_links(
+            results = await asyncio.to_thread(
+                _expand_graph_links,
                 config,
                 results,
                 similarity_discount=relevance.graph_expansion_similarity_discount,
@@ -308,11 +330,15 @@ def _expand_graph_links(
     from datetime import datetime
 
     from .frontmatter import build_composite_text, get_frontmatter_field, parse_frontmatter
-    from .skills.vault.tools import resolve_page
+    from .skills.vault._paths import build_page_index, resolve_page
 
     vault_root = config.vault_root.resolve()
     seen_paths = {r.get("file_path") for r in results}
     expanded: list[dict] = []
+    # One vault walk for every link in this pass. resolve_page() otherwise
+    # runs vault.rglob("*.md") per unresolved link, which stalled the loop for
+    # tens of seconds on pages with many dangling links (#2324).
+    page_index = build_page_index(config)
 
     for result in results:
         file_path = result.get("file_path", "")
@@ -343,7 +369,7 @@ def _expand_graph_links(
             if not page_name:
                 continue
 
-            linked_path = resolve_page(config, page_name, from_page=file_path)
+            linked_path = resolve_page(config, page_name, from_page=file_path, page_index=page_index)
             if linked_path is None or not linked_path.exists():
                 log.debug("Graph expansion: link [[%s]] from %s — not found", page_name, file_path)
                 continue
