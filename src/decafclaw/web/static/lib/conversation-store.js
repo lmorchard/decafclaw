@@ -794,19 +794,24 @@ export class ConversationStore extends EventTarget {
   }
 
   /**
-   * Spawn a new top-level conversation seeded with one side-question
-   * exchange (#2196): the question, the answer, and a provenance note
-   * citing the parent conversation. Nothing is copied from the parent —
-   * cross-conversation read tools cover further context needs. Selects the
-   * new conversation, like create/fork/dissect.
-   * @param {{parentConvId: string, question: string, answer?: string}} options
+   * Spawn a new top-level conversation seeded with a side-question thread
+   * (#2196, #2318): every exchange up to the clicked answer, plus a
+   * provenance note citing the parent conversation with a visible return
+   * link. `sideHistory` carries the full thread; `question`/`answer` stay
+   * backward-compatible for callers with a single exchange. Nothing is
+   * copied from the parent — cross-conversation read tools cover further
+   * context needs. Selects the new conversation, like create/fork/dissect.
+   * @param {{parentConvId: string, question: string, answer?: string, sideHistory?: Array<{role: string, content: string}>|null}} options
    * @returns {Promise<ConversationMeta|null>}
    */
-  async spawnFromSideQuestion({ parentConvId, question, answer = '' }) {
-    if (!parentConvId || !question) return null;
+  async spawnFromSideQuestion({ parentConvId, question, answer = '', sideHistory = null }) {
+    if (!parentConvId || (!question && !(sideHistory && sideHistory.length))) return null;
+    /** @type {Record<string, unknown>} */
+    const body = { question, answer };
+    if (sideHistory && sideHistory.length) body.side_history = sideHistory;
     const result = await apiCall(() => DefaultService.handleSpawnSideQuestionApiConversationsIdSideQuestionSpawnPost(
       parentConvId,
-      { question, answer },
+      /** @type {any} */ (body),
     ));
     if (!result.ok) {
       if (!(result.error instanceof ApiError)) console.error('Failed to spawn conversation:', result.error);

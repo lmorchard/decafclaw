@@ -7,7 +7,7 @@
  * link's href.
  */
 
-/** @typedef {{ showWikiPage: (page: string) => void, showFilePage: (path: string) => void }} LinkHandlers */
+/** @typedef {{ showWikiPage: (page: string) => void, showFilePage: (path: string) => void, showConversation?: (convId: string) => void }} LinkHandlers */
 
 /**
  * True when the click asks the browser for a new tab or window.
@@ -50,6 +50,18 @@ export function handleConversationLinkClick(event, handlers) {
     if (!path) return false;
     event.preventDefault();
     handlers.showFilePage(path);
+    return true;
+  }
+
+  // Conversation links select another conversation in the current session
+  // (#2318: the visible return link in a side-question spawn). Without a
+  // wired handler the click falls through to the href deep link.
+  const convLink = target.closest('a.conversation-link');
+  if (convLink) {
+    const convId = convLink.getAttribute('data-conv-id');
+    if (!convId || typeof handlers.showConversation !== 'function') return false;
+    event.preventDefault();
+    handlers.showConversation(convId);
     return true;
   }
 

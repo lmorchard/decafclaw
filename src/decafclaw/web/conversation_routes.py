@@ -848,8 +848,9 @@ async def handle_cancel_side_question(request: Request, username: str, id: str) 
 
 
 class SideQuestionSpawnRequest(BaseModel):
-    question: str
+    question: str = ""
     answer: str = ""
+    side_history: list[dict[str, str]] | None = None
 
 
 class ConversationSpawnResponse(TypedDict):
@@ -862,14 +863,16 @@ class ConversationSpawnResponse(TypedDict):
 
 @_authenticated
 async def handle_spawn_side_question(request: Request, username: str, id: str) -> JSONResponse:
-    """Spawn a new top-level conversation seeded with one side exchange (#2196).
+    """Spawn a new top-level conversation seeded with a side-question thread (#2196, #2318).
 
-    Body: ``{"question": "...", "answer": "..."}``. The new conversation's
-    archive receives a provenance system note citing the parent
-    (``conv://<id>``), the question, and — when non-empty — the answer.
-    Parent history is not copied; cross-conversation read tools cover any
-    further context needs. The spawn inherits the parent's folder, like a
-    fork.
+    Body: ``{"side_history": [{"role": "user"|"assistant", "content": "..."}]}``
+    seeds every exchange up to the clicked answer; the legacy
+    ``{"question": "...", "answer": "..."}`` shape still works for direct API
+    callers. The new conversation's archive receives a provenance system note
+    citing the parent (``conv://<id>``, plus ``parent_conv_id`` metadata for
+    the visible return link) and the seeded exchanges. Parent history is not
+    copied; cross-conversation read tools cover any further context needs.
+    The spawn inherits the parent's folder, like a fork.
     """
     config = request.app.state.config
     from . import conversation_spawn
@@ -890,11 +893,18 @@ async def handle_spawn_side_question(request: Request, username: str, id: str) -
     except Exception as exc:
         return JSONResponse({"error": f"invalid request payload: {exc}"}, status_code=400)
     question = req_data.question.strip()
-    if not question:
+    side_history = conversation_spawn.usable_side_entries(req_data.side_history)
+    if not question and not side_history:
         return JSONResponse({"error": "question is required"}, status_code=400)
 
     conv = conversation_spawn.spawn_side_question_conversation(
-        config, index, username, id, question=question, answer=req_data.answer.strip()
+        config,
+        index,
+        username,
+        id,
+        question=question,
+        answer=req_data.answer.strip(),
+        side_history=side_history,
     )
     folder_index = ConversationFolderIndex(config, username)
     source_folder = await folder_index.get_folder(id)

@@ -275,6 +275,7 @@ export class ChatView extends LitElement {
           .source=${m.source || ''}
           .sourceConvId=${m.source_conv_id || ''}
           .sourceTitle=${m.source_title || ''}
+          .parentConvId=${m.parent_conv_id || ''}
           .record=${m.record || m.data || null}
           .widget=${m.widget || null}
           .submitted=${!!m.submitted}

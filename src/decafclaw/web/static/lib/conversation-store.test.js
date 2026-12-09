@@ -2175,6 +2175,100 @@ describe('conversation fork transport (#1581)', () => {
   });
 });
 
+describe('spawn from a side-question thread (#2318)', () => {
+  /** @type {FakeWS} */
+  let ws;
+  /** @type {import('vitest').Mock} */
+  let fetchMock;
+  /** @type {import('vitest').Mock} */
+  let log;
+  const spawned = {
+    conv_id: 'web-testuser-spawned1',
+    title: 'Side Q2',
+    created_at: 'then',
+    updated_at: 'now',
+  };
+
+  beforeEach(() => {
+    ws = new FakeWS();
+    fetchMock = vi.fn();
+    vi.stubGlobal('fetch', fetchMock);
+    log = vi.spyOn(console, 'error').mockImplementation(() => {});
+  });
+  afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); });
+
+  it('posts the full side thread as side_history, inserts, and selects it', async () => {
+    const store = makeStore(ws);
+    fetchMock.mockResolvedValueOnce(new Response(JSON.stringify(spawned), {
+      status: 201,
+      headers: { 'Content-Type': 'application/json' },
+    }));
+    fetchMock.mockResolvedValueOnce(new Response(
+      JSON.stringify({ folder: '', sessions: [] }),
+      { headers: { 'Content-Type': 'application/json' } },
+    ));
+
+    const result = await store.spawnFromSideQuestion({
+      parentConvId: 'web-testuser-parent1',
+      question: 'Side Q2',
+      answer: 'Side A2',
+      sideHistory: [
+        { role: 'user', content: 'Side Q1' },
+        { role: 'assistant', content: 'Side A1' },
+        { role: 'user', content: 'Side Q2' },
+        { role: 'assistant', content: 'Side A2' },
+      ],
+    });
+
+    expect(fetchMock.mock.calls[0][0]).toBe('/api/conversations/web-testuser-parent1/side-question/spawn');
+    expect(fetchMock.mock.calls[0][1].method).toBe('POST');
+    expect(JSON.parse(fetchMock.mock.calls[0][1].body)).toEqual({
+      question: 'Side Q2',
+      answer: 'Side A2',
+      side_history: [
+        { role: 'user', content: 'Side Q1' },
+        { role: 'assistant', content: 'Side A1' },
+        { role: 'user', content: 'Side Q2' },
+        { role: 'assistant', content: 'Side A2' },
+      ],
+    });
+    expect(result).toEqual(spawned);
+    expect(store.conversations[0]).toEqual(spawned);
+    expect(store.currentConvId).toBe(spawned.conv_id);
+    expect(log).not.toHaveBeenCalled();
+  });
+
+  it('keeps the legacy question/answer body when no side thread is supplied', async () => {
+    const store = makeStore(ws);
+    fetchMock.mockResolvedValueOnce(new Response(JSON.stringify(spawned), {
+      status: 201,
+      headers: { 'Content-Type': 'application/json' },
+    }));
+    fetchMock.mockResolvedValueOnce(new Response(
+      JSON.stringify({ folder: '', sessions: [] }),
+      { headers: { 'Content-Type': 'application/json' } },
+    ));
+
+    const result = await store.spawnFromSideQuestion({
+      parentConvId: 'web-testuser-parent1',
+      question: 'Legacy call',
+      answer: 'Legacy answer',
+    });
+
+    expect(result).toEqual(spawned);
+    const body = JSON.parse(fetchMock.mock.calls[0][1].body);
+    expect(body).toEqual({ question: 'Legacy call', answer: 'Legacy answer' });
+    expect(body.side_history).toBeUndefined();
+  });
+
+  it('does nothing without a parent conversation or seedable content', async () => {
+    const store = makeStore(ws);
+    expect(await store.spawnFromSideQuestion({ parentConvId: '', question: 'Q' })).toBeNull();
+    expect(await store.spawnFromSideQuestion({ parentConvId: 'web-testuser-parent1', question: '' })).toBeNull();
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+});
+
 describe('ConversationStore sidebar-home announcement (#2358)', () => {
   /** @type {FakeWS} */
   let ws;
