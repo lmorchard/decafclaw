@@ -128,6 +128,8 @@ export interface SrvConvSelected {
   title?: string;
   read_only?: boolean;
   pending_confirmation?: Record<string, unknown>;
+  folder?: string;
+  section?: string;
 }
 
 export interface SrvConversationStatus {

@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import argparse
 import json
 import logging
 import os
@@ -11,7 +12,7 @@ import stat
 import subprocess
 import sys
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 log = logging.getLogger(__name__)
 
@@ -82,45 +83,20 @@ def _gh_auth_identity() -> Optional[str]:
 def get_token(destination: Optional[str] = None) -> Optional[str]:
     """Retrieve GitHub token from the environment, ghflow identity, else loudly from `gh auth token`.
 
-    Preference order:
+    Preference order (see scavenger.resolve_gh_token):
     1. GH_TOKEN / GITHUB_TOKEN environment variables.
     2. Token file referenced in ~/.config/ghflow/identity.json (machine bot identity, e.g. MokaGnome).
     3. `gh auth token` fallback (active controller user).
     """
-    token = os.environ.get("GH_TOKEN") or os.environ.get("GITHUB_TOKEN")
-    if token:
-        return token
-
-    # Check for a configured ghflow machine identity token file
-    ghflow_id_file = Path.home() / ".config/ghflow/identity.json"
-    if ghflow_id_file.is_file():
-        try:
-            id_data = json.loads(ghflow_id_file.read_text(encoding="utf-8"))
-            tok_file_ref = id_data.get("token_file")
-            if tok_file_ref:
-                tok_path = Path(tok_file_ref).expanduser()
-                if tok_path.is_file():
-                    tok_val = tok_path.read_text(encoding="utf-8").strip()
-                    if tok_val:
-                        return tok_val
-        except Exception as e:
-            log.debug("Could not read ghflow identity token: %s", e)
-
-    try:
-        res = subprocess.run(["gh", "auth", "token"], capture_output=True, text=True, check=True)
-        token = res.stdout.strip()
-    except Exception:
-        token = None
-    if not token:
-        return None
-
-    identity = _gh_auth_identity()
-    log.warning(
-        "GH_TOKEN resolved from the `gh auth token` fallback (active identity %r); forwarding to %s. "
-        "Store the token in the scavenger env_vars store for that environment to pin the identity explicitly.",
-        identity or "unknown",
-        destination or "the remote container",
-    )
+    token, source = _import_scavenger().resolve_gh_token()
+    if source == "gh-auth" and token:
+        identity = _gh_auth_identity()
+        log.warning(
+            "GH_TOKEN resolved from the `gh auth token` fallback (active identity %r); forwarding to %s. "
+            "Store the token in the scavenger env_vars store for that environment to pin the identity explicitly.",
+            identity or "unknown",
+            destination or "the remote container",
+        )
     return token
 
 
@@ -134,6 +110,11 @@ def _config_permission_warning(cfg_file: Path) -> Optional[str]:
     if mode & (stat.S_IRGRP | stat.S_IROTH):
         return f"mode {mode:04o} is group- or world-readable"
     return None
+
+
+def _openai_base_url(url: Any) -> str:
+    """Normalize an OpenAI-style provider URL down to the standard v1 base."""
+    return str(url).replace("/responses", "")
 
 
 def collect_env_vars(
@@ -171,11 +152,20 @@ def collect_env_vars(
                     env_vars["OPENAI_API_KEY"] = openai_key
                     from_config.append("OPENAI_API_KEY")
                     if openai_cfg.get("url") and "OPENAI_BASE_URL" not in env_vars:
-                        # Normalize OpenAI responses URL down to standard v1 base
-                        url = str(openai_cfg["url"]).replace("/responses", "")
-                        env_vars["OPENAI_BASE_URL"] = url
+                        env_vars["OPENAI_BASE_URL"] = _openai_base_url(openai_cfg["url"])
                     elif "OPENAI_BASE_URL" not in env_vars:
                         env_vars["OPENAI_BASE_URL"] = "https://us.api.openai.com/v1"
+            if "OPENAI_API_KEY" not in env_vars:
+                # otari-homelab is this deployment's OpenAI-compatible gateway
+                # (#2337). It fills in only when nothing else supplied a key,
+                # so explicit env_vars and providers["openai"] keep precedence.
+                otari_cfg = providers.get("otari-homelab") or {}
+                otari_key = otari_cfg.get("api_key") if isinstance(otari_cfg, dict) else None
+                if otari_key:
+                    env_vars["OPENAI_API_KEY"] = otari_key
+                    from_config.append("OPENAI_API_KEY (otari-homelab)")
+                    if otari_cfg.get("url") and "OPENAI_BASE_URL" not in env_vars:
+                        env_vars["OPENAI_BASE_URL"] = _openai_base_url(otari_cfg["url"])
             if "ANTHROPIC_API_KEY" not in env_vars:
                 anthropic_cfg = providers.get("anthropic", {})
                 anthropic_key = anthropic_cfg.get("api_key")
@@ -247,6 +237,39 @@ def build_exec_command(
     return cmd
 
 
+def _active_lease(target_env: str, leases_file: Optional[Path]) -> Optional[Dict[str, Any]]:
+    """Return the cached lease record for target_env, or None (missing/corrupt file tolerated)."""
+    l_file = leases_file or (Path.home() / ".config/scavenger/leases.json")
+    if not l_file.is_file():
+        l_file = Path.home() / ".local/state/scavenger/leases.json"
+    if not l_file.is_file():
+        return None
+    try:
+        leases = json.loads(l_file.read_text(encoding="utf-8"))
+    except Exception as e:
+        log.warning(f"Could not load leases from {l_file}: {e}")
+        return None
+    return leases.get(target_env)
+
+
+def _host_connection(host_name: str, fleet_file: Optional[Path]) -> Tuple[str, str]:
+    """Resolve (ssh_alias, engine) for a fleet host, falling back to the name and podman."""
+    ssh_alias = host_name
+    engine = "podman"
+    f_file = fleet_file or (Path.home() / ".config/scavenger/fleet.json")
+    if f_file.is_file():
+        try:
+            fleet_data = json.loads(f_file.read_text(encoding="utf-8"))
+            for h in fleet_data.get("hosts", []):
+                if h.get("name") == host_name:
+                    ssh_alias = h.get("ssh_alias") or host_name
+                    engine = h.get("container", {}).get("engine", "podman")
+                    break
+        except Exception as e:
+            log.warning(f"Could not load fleet from {f_file}: {e}")
+    return ssh_alias, engine
+
+
 def run_remote_opencode(
     args: List[str],
     env_id: Optional[str] = None,
@@ -266,18 +289,7 @@ def run_remote_opencode(
     # adapter's declared target otherwise.
     version_probe = bool(args and args[0] in ("--version", "-V"))
 
-    l_file = leases_file or (Path.home() / ".config/scavenger/leases.json")
-    if not l_file.is_file():
-        l_file = Path.home() / ".local/state/scavenger/leases.json"
-
-    active_res = None
-    if l_file.is_file():
-        try:
-            leases = json.loads(l_file.read_text(encoding="utf-8"))
-            active_res = leases.get(target_env)
-        except Exception as e:
-            log.warning(f"Could not load leases from {l_file}: {e}")
-
+    active_res = _active_lease(target_env, leases_file)
     if not active_res:
         if version_probe:
             sys.stdout.write(f"{ADAPTER_TARGET_VERSION}\n")
@@ -294,19 +306,7 @@ def run_remote_opencode(
         sys.stderr.write(f"Error: Incomplete lease reservation for '{target_env}' (missing host/container).\n")
         return 2
 
-    f_file = fleet_file or (Path.home() / ".config/scavenger/fleet.json")
-    ssh_alias = host_name
-    engine = "podman"
-    if f_file.is_file():
-        try:
-            fleet_data = json.loads(f_file.read_text(encoding="utf-8"))
-            for h in fleet_data.get("hosts", []):
-                if h.get("name") == host_name:
-                    ssh_alias = h.get("ssh_alias") or host_name
-                    engine = h.get("container", {}).get("engine", "podman")
-                    break
-        except Exception as e:
-            log.warning(f"Could not load fleet from {f_file}: {e}")
+    ssh_alias, engine = _host_connection(host_name, fleet_file)
 
     env_vars = collect_env_vars(config_path, env_id=target_env, destination=host_name)
 
@@ -351,9 +351,186 @@ def run_remote_opencode(
         return 130
 
 
+# =============================================================================
+# --smoke-test: deterministic preflight inside the leased container (#2337)
+# =============================================================================
+
+#: The token a generation round-trip must produce for the smoke test to pass.
+SMOKE_MARKER = "SMOKE_OK"
+SMOKE_PROMPT = "Reply with exactly one token and nothing else: SMOKE_OK"
+
+#: At least one of these must be non-empty in the collected env, or the smoke
+#: test fails closed before any container command runs.
+PROVIDER_KEY_ENVS = ("OPENAI_API_KEY", "ANTHROPIC_API_KEY", "PORTIA_API_KEY")
+
+
+def _remote_exec(
+    engine: str,
+    ssh_alias: str,
+    container_name: str,
+    env_vars: Dict[str, str],
+    remote_cmd: str,
+    timeout: int = 300,
+) -> subprocess.CompletedProcess:
+    """Run one command inside the leased container with the collected env, capturing output."""
+    cmd: List[str] = [engine, "exec", "-i"]
+    for k, v in sorted(env_vars.items()):
+        cmd.extend(["-e", f"{k}={v}"])
+    cmd.extend([container_name, "sh", "-c", remote_cmd])
+    script = " ".join(shlex.quote(c) for c in cmd)
+    return subprocess.run(
+        ["ssh", "-o", "BatchMode=yes", ssh_alias, script],
+        capture_output=True,
+        text=True,
+        timeout=timeout,
+        check=False,
+    )
+
+
+def _identity_ready(stdout: str) -> bool:
+    """Parse `ghflow identity` output: ready only when its JSON says so."""
+    try:
+        data = json.loads(stdout)
+    except ValueError:
+        return '"ready": true' in stdout or '"ready":true' in stdout
+    return isinstance(data, dict) and data.get("ready") is True
+
+
+def run_smoke_test(
+    env_id: Optional[str] = None,
+    leases_file: Optional[Path] = None,
+    fleet_file: Optional[Path] = None,
+    config_path: Optional[Path] = None,
+    models: Optional[List[str]] = None,
+) -> int:
+    """Deterministic preflight inside the leased container (#2337).
+
+    Verifies, failing closed (non-zero exit) on any gap:
+    1. Required credentials are non-empty (GH_TOKEN plus one provider key).
+    2. ``ghflow identity`` inside the container reports ``"ready": true``.
+    3. Every requested model appears in ``opencode models``.
+    4. A prompt round-trips ``SMOKE_OK`` from the target model.
+
+    Returns 0 when every check passed, 2 when the environment is not leased,
+    and 1 on any functional failure.
+    """
+    target_env = env_id or os.environ.get("SCAVENGER_ENV_ID") or DEFAULT_ENV_ID
+
+    lease = _active_lease(target_env, leases_file)
+    if not lease:
+        sys.stderr.write(
+            f"SMOKE FAIL: Scavenger environment '{target_env}' is not active (create it with scavenger_env_create).\n"
+        )
+        return 2
+    host_name = lease.get("host")
+    container_name = lease.get("container_name")
+    if not host_name or not container_name:
+        sys.stderr.write(f"SMOKE FAIL: Incomplete lease reservation for '{target_env}' (missing host/container).\n")
+        return 2
+
+    ssh_alias, engine = _host_connection(host_name, fleet_file)
+    env_vars = collect_env_vars(config_path, env_id=target_env, destination=host_name)
+
+    # 1. Credentials, resolved controller-side; never echoed.
+    missing: List[str] = []
+    if not env_vars.get("GH_TOKEN"):
+        missing.append("GH_TOKEN")
+    if not any(env_vars.get(k) for k in PROVIDER_KEY_ENVS):
+        missing.append("a provider API key (" + " / ".join(PROVIDER_KEY_ENVS) + ")")
+    if missing:
+        sys.stderr.write(f"SMOKE FAIL credentials: missing {', '.join(missing)}.\n")
+        return 1
+
+    def check(label: str, remote_cmd: str, validate, timeout: int = 300) -> bool:
+        try:
+            proc = _remote_exec(engine, ssh_alias, container_name, env_vars, remote_cmd, timeout=timeout)
+        except (subprocess.TimeoutExpired, OSError) as e:
+            sys.stderr.write(f"SMOKE FAIL {label}: {e}\n")
+            return False
+        ok, detail = validate(proc)
+        if ok:
+            sys.stdout.write(f"PASS {label}: {detail}\n")
+        else:
+            sys.stderr.write(f"SMOKE FAIL {label}: {detail}\n")
+        return ok
+
+    # 2. ghflow identity inside the container.
+    if not env_vars.get("GHFLOW_CLI"):
+        sys.stderr.write("SMOKE FAIL identity: GHFLOW_CLI is not forwarded to the container.\n")
+        return 1
+
+    def validate_identity(proc: subprocess.CompletedProcess) -> Tuple[bool, str]:
+        out = (proc.stdout or "") + (proc.stderr or "")
+        if proc.returncode != 0:
+            return False, f"`ghflow identity` exited {proc.returncode}: {out.strip()[:200]}"
+        if _identity_ready(proc.stdout or ""):
+            return True, "identity ready"
+        return False, f"`ghflow identity` did not report ready: {out.strip()[:200]}"
+
+    if not check("identity", 'python3 "$GHFLOW_CLI" identity', validate_identity, timeout=60):
+        return 1
+
+    # 3. Requested models must be declared in the image.
+    requested = [m.strip() for m in (models or []) if m.strip()]
+    if requested:
+
+        def validate_models(proc: subprocess.CompletedProcess) -> Tuple[bool, str]:
+            out = (proc.stdout or "") + (proc.stderr or "")
+            if proc.returncode != 0:
+                return False, f"`opencode models` exited {proc.returncode}: {out.strip()[:200]}"
+            missing_models = [m for m in requested if m not in (proc.stdout or "")]
+            if missing_models:
+                return False, f"declared models missing: {', '.join(missing_models)}"
+            return True, f"models declared: {', '.join(requested)}"
+
+        if not check("models", "opencode models", validate_models, timeout=120):
+            return 1
+
+    # 4. Generation round-trip on the target model (first requested, else
+    #    OPENCODE_MODEL, else the image default).
+    target_model = requested[0] if requested else (env_vars.get("OPENCODE_MODEL") or "").strip()
+    gen_parts = ["opencode", "run"]
+    if target_model:
+        gen_parts += ["--model", target_model]
+    gen_parts.append(SMOKE_PROMPT)
+
+    def validate_generation(proc: subprocess.CompletedProcess) -> Tuple[bool, str]:
+        out = (proc.stdout or "") + (proc.stderr or "")
+        if proc.returncode != 0:
+            return False, f"`opencode run` exited {proc.returncode}: {out.strip()[:200]}"
+        if SMOKE_MARKER not in (proc.stdout or ""):
+            return False, f"generation did not return {SMOKE_MARKER}: {out.strip()[:200]}"
+        return True, f"returned {SMOKE_MARKER}"
+
+    if not check("generation", " ".join(shlex.quote(p) for p in gen_parts), validate_generation, timeout=600):
+        return 1
+
+    sys.stdout.write("SMOKE OK: environment is ready for worker sessions.\n")
+    return 0
+
+
+def _smoke_main(args: List[str]) -> int:
+    """Parse --smoke-test CLI arguments and run the preflight."""
+    parser = argparse.ArgumentParser(
+        prog="opencode-scavenger-runner --smoke-test",
+        description="Verify credentials, ghflow identity, declared models, and a SMOKE_OK generation inside the leased container.",
+    )
+    parser.add_argument(
+        "--env-id",
+        default=None,
+        help="Environment id to smoke test (default: SCAVENGER_ENV_ID or " + DEFAULT_ENV_ID + ")",
+    )
+    parser.add_argument("--models", default="", help="Comma-separated model ids that must be declared in the image")
+    ns = parser.parse_args(args)
+    models = [m.strip() for m in ns.models.split(",") if m.strip()]
+    return run_smoke_test(env_id=ns.env_id, models=models or None)
+
+
 def main(argv: Optional[List[str]] = None) -> None:
     """CLI entrypoint for standalone opencode runner adapter."""
     args = sys.argv[1:] if argv is None else argv
+    if args and args[0] == "--smoke-test":
+        sys.exit(_smoke_main(args[1:]))
     if not args:
         sys.stderr.write("Usage: opencode-scavenger-runner [opencode args...]\n")
         sys.exit(1)

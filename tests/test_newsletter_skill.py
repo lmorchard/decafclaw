@@ -1455,3 +1455,258 @@ async def test_scheduled_faults_empty(ctx):
     assert "No degraded" in result.text
     assert result.data["degraded_count"] == 0
     assert result.data["faults"] == []
+
+
+# ---------------------------------------------------------------------------
+# Mise en Place probe (#2322)
+# ---------------------------------------------------------------------------
+
+
+def _naive_local(hours_ago: float) -> datetime:
+    """Naive local datetime `hours_ago` before now — the format conv_ids use."""
+    return (datetime.now(timezone.utc) - timedelta(hours=hours_ago)).astimezone().replace(tzinfo=None)
+
+
+def _write_newsletter(config, name: str, body: str, *, in_vault: bool = False, age_hours: float = 0.0) -> Path:
+    """Helper: write a synthetic newsletter edition into the vault folder or workspace archive."""
+    if in_vault:
+        directory = config.vault_root / "agent/journal/newsletters"
+    else:
+        directory = config.workspace_path / "newsletter" / "archive"
+    directory.mkdir(parents=True, exist_ok=True)
+    path = directory / name
+    path.write_text(body, encoding="utf-8")
+    if age_hours:
+        ts = time.time() - age_hours * 3600
+        os.utime(path, (ts, ts))
+    return path
+
+
+def test_mise_probe_missing_archive_is_idle(ctx):
+    from decafclaw.skills.newsletter.tools import newsletter_mise_probe
+
+    section = newsletter_mise_probe(ctx)
+
+    assert section.status == "idle"
+    assert section.attention_count == 0
+    assert section.data["tier1_items"] == []
+    assert section.data["post_newsletter_faults"] == []
+
+
+@pytest.mark.asyncio
+async def test_mise_probe_discovered_via_registry(ctx):
+    """Acceptance criterion: MiseRegistry.collect discovers the bundled
+    newsletter probe automatically — no manual registration."""
+    from decafclaw.mise import MiseRegistry
+
+    snapshot = await MiseRegistry(include_core=False).collect(ctx, sections=["newsletter"])
+
+    section = snapshot.section("newsletter")
+    assert section is not None, "newsletter probe must be discovered from the bundled skill"
+    assert section.status == "idle"
+
+
+def test_mise_probe_clean_newsletter_is_ok(ctx):
+    from decafclaw.skills.newsletter.tools import newsletter_mise_probe
+
+    _write_newsletter(ctx.config, "2026-12-08.md", "# 2026-12-08\n\nA calm night; nothing needed review.\n")
+
+    section = newsletter_mise_probe(ctx)
+
+    assert section.status == "ok"
+    assert section.attention_count == 0
+    assert "2026-12-08" in section.summary
+    assert section.data["date"] == "2026-12-08"
+
+
+def test_mise_probe_tier1_extraction(ctx):
+    from decafclaw.skills.newsletter.tools import newsletter_mise_probe
+
+    body = (
+        "# 2026-12-08\n\nNarrative.\n\n"
+        "## On the Bench\n"
+        "- [ ] **Draft ready for review:** *Foo* (`2026-12-08-foo`)\n"
+        "- Kindle sync failed: session expired\n"
+        "  - nested detail that must not count as an item\n"
+        "\n## Needs review: Degraded Scheduled Runs\n"
+        "- [ ] **dream** — `schedule-dream-20261208-073000`\n"
+        "  - Refusal: denied by user\n"
+        "\n## Vault Changes\n"
+        "- not a Tier-1 section\n"
+    )
+    _write_newsletter(ctx.config, "2026-12-08.md", body)
+
+    section = newsletter_mise_probe(ctx)
+
+    assert section.status == "ripe"
+    assert section.attention_count == 3
+    items = section.data["tier1_items"]
+    assert [item["item"] for item in items] == [
+        "**Draft ready for review:** *Foo* (`2026-12-08-foo`)",
+        "Kindle sync failed: session expired",
+        "**dream** — `schedule-dream-20261208-073000`",
+    ]
+    assert items[0]["section"] == "On the Bench"
+    assert items[2]["section"].startswith("Needs review")
+    assert "3 Tier-1 items" in section.summary
+
+
+def test_mise_probe_tier1_items_are_bounded(ctx):
+    from decafclaw.skills.newsletter.tools import newsletter_mise_probe
+
+    bullets = "\n".join(f"- item {i}" for i in range(25))
+    _write_newsletter(ctx.config, "2026-12-08.md", f"# 2026-12-08\n\n## On the Bench\n{bullets}\n")
+
+    section = newsletter_mise_probe(ctx)
+
+    # Bounds-capped: the snapshot must never carry unbounded newsletter prose.
+    assert len(section.data["tier1_items"]) == 10
+    assert section.attention_count == 10
+
+
+def test_mise_probe_tier1_item_text_is_truncated(ctx):
+    from decafclaw.skills.newsletter.tools import newsletter_mise_probe
+
+    _write_newsletter(ctx.config, "2026-12-08.md", "# 2026-12-08\n\n## On the Bench\n- " + "x" * 500 + "\n")
+
+    section = newsletter_mise_probe(ctx)
+
+    assert len(section.data["tier1_items"][0]["item"]) == 160
+
+
+def test_mise_probe_post_newsletter_error_counts_as_fault(ctx):
+    from decafclaw.skills.newsletter.tools import newsletter_mise_probe
+
+    _write_newsletter(ctx.config, "2026-12-08.md", "# 2026-12-08\n\nclean\n", age_hours=2)
+    ws = ctx.config.workspace_path
+    # Fault AFTER the newsletter was written — must surface.
+    _write_sched_conv(
+        ws,
+        "kindle",
+        _naive_local(1),
+        [{"role": "tool", "content": "[error: Kindle session expired]"}],
+    )
+    # Run BEFORE the newsletter — must not count.
+    _write_sched_conv(
+        ws,
+        "dream",
+        _naive_local(5),
+        [{"role": "tool", "content": "[error: something broke]"}],
+    )
+
+    section = newsletter_mise_probe(ctx)
+
+    assert section.status == "fault"
+    assert section.attention_count == 1
+    faults = section.data["post_newsletter_faults"]
+    assert [f["skill_name"] for f in faults] == ["kindle"]
+    assert "1 post-newsletter fault" in section.summary
+
+
+def test_mise_probe_post_newsletter_degraded_run_counts_as_fault(ctx):
+    from decafclaw.skills.newsletter.tools import newsletter_mise_probe
+
+    _write_newsletter(ctx.config, "2026-12-08.md", "# 2026-12-08\n\nclean\n", age_hours=2)
+    _degraded_run(ctx.config.workspace_path, _naive_local(1))
+
+    section = newsletter_mise_probe(ctx)
+
+    assert section.status == "fault"
+    assert section.attention_count == 1
+    assert section.data["post_newsletter_faults"][0]["degraded"] is True
+
+
+def test_mise_probe_excludes_newsletter_own_runs(ctx):
+    from decafclaw.skills.newsletter.tools import newsletter_mise_probe
+
+    _write_newsletter(ctx.config, "2026-12-08.md", "# 2026-12-08\n\nclean\n", age_hours=2)
+    _write_sched_conv(
+        ctx.config.workspace_path,
+        "newsletter",
+        _naive_local(1),
+        [{"role": "tool", "content": "[error: boom]"}],
+    )
+
+    section = newsletter_mise_probe(ctx)
+
+    assert section.attention_count == 0
+    assert section.status == "ok"
+
+
+def test_mise_probe_fault_pointers_reference_archives(ctx):
+    from decafclaw.skills.newsletter.tools import newsletter_mise_probe
+
+    _write_newsletter(ctx.config, "2026-12-08.md", "# 2026-12-08\n\nclean\n", age_hours=2)
+    _write_sched_conv(
+        ctx.config.workspace_path,
+        "kindle",
+        _naive_local(1),
+        [{"role": "tool", "content": "[error: Kindle session expired]"}],
+    )
+
+    section = newsletter_mise_probe(ctx)
+
+    assert len(section.pointers) >= 2
+    assert any("kindle" in pointer for pointer in section.pointers)
+
+
+def test_mise_probe_vault_pointer(ctx):
+    from decafclaw.skills.newsletter.tools import newsletter_mise_probe
+
+    _write_newsletter(ctx.config, "2026-12-08.md", "# 2026-12-08\n\nclean\n", in_vault=True)
+
+    section = newsletter_mise_probe(ctx)
+
+    assert "[[agent/journal/newsletters/2026-12-08]]" in section.pointers
+
+
+def test_mise_probe_archive_pointer(ctx):
+    from decafclaw.skills.newsletter.tools import newsletter_mise_probe
+
+    path = _write_newsletter(ctx.config, "2026-12-08.md", "# 2026-12-08\n\nclean\n")
+
+    section = newsletter_mise_probe(ctx)
+
+    assert str(path) in section.pointers
+
+
+def test_mise_probe_honors_configured_vault_folder(ctx):
+    from decafclaw.skills.newsletter.tools import newsletter_mise_probe
+
+    ctx.config.skills["newsletter"] = {"vault_folder": "custom/letters"}
+    directory = ctx.config.vault_root / "custom/letters"
+    directory.mkdir(parents=True)
+    (directory / "2026-12-08.md").write_text("# 2026-12-08\n\nclean\n", encoding="utf-8")
+
+    section = newsletter_mise_probe(ctx)
+
+    assert section.status == "ok"
+    assert "[[custom/letters/2026-12-08]]" in section.pointers
+
+
+def test_mise_probe_needs_no_init(ctx, monkeypatch):
+    """The probe reads settings from ``config`` directly; ``init()`` state
+    must not be consulted (PR #2356 discovery contract)."""
+    from decafclaw.skills.newsletter import tools as newsletter_tools
+
+    class _ExplodingHolder:
+        def __getattr__(self, name):
+            raise AssertionError(f"newsletter mise probe touched init state ({name})")
+
+    monkeypatch.setattr(newsletter_tools, "_skill_config", _ExplodingHolder())
+    _write_newsletter(ctx.config, "2026-12-08.md", "# 2026-12-08\n\nclean\n")
+
+    section = newsletter_tools.newsletter_mise_probe(ctx)
+
+    assert section.status == "ok"
+
+
+def test_core_mise_has_no_newsletter_coupling():
+    """Acceptance criterion: core mise.py stays free of newsletter imports
+    or hardcoded newsletter paths."""
+    import inspect
+
+    from decafclaw import mise
+
+    source = inspect.getsource(mise)
+    assert "newsletter" not in source.lower()

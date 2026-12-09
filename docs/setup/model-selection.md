@@ -28,7 +28,7 @@ At startup and on `model_configs` reload, DecafClaw logs a non-blocking warning 
 ## Model discovery
 
 - OpenAI-compatible family (`openai-compat`, `openai`, `openai-responses`): queries `GET {base}/models` and normalizes gateway metadata.
-- Vertex AI: uses a curated static Gemini list in `llm/providers/vertex.py`.
+- Vertex AI: derives capability metadata from Google's official Markdown docs alternates (`.md.txt` on `docs.cloud.google.com`) via `llm/vertex_docs.py`, cached in `data/{agent_id}/vertex_models_cache.json` with a 24h TTL (`CACHE_TTL_SEC`). The scraper is fail-open: HTTP errors, 404s, or a doc layout change that parses to nothing keep the previous cache, and with no usable cache discovery falls back to the curated static Gemini list in `llm/providers/vertex.py`. Cached models contribute `context_window_size`, `input_modalities`, `reasoning`, and `thinking_levels`; static-list ids keep their live-confirmed status, while docs-only models join unconfirmed (disabled by default). Delete the cache file to force a re-scrape on the next refresh. Refresh the committed parsing fixtures with `uv run python scripts/refresh_vertex_docs_fixtures.py`.
 
 Discovery runs at startup and when you click Refresh in Agent Config → Models. It never polls. Unreachable gateways record an error per provider and keep serving cached entries.
 
