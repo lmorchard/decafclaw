@@ -149,6 +149,23 @@ def check_asyncio_loop_leak(request) -> None:
 
 
 @pytest.fixture(autouse=True)
+def scratch_state_file(tmp_path, monkeypatch):
+    """Never let a test append to the operator's real ``state.jsonl`` (#2329).
+
+    ``state.announce`` writes to ``$DECAFCLAW_STATE_FILE`` or the user's XDG
+    state directory. Any test that constructs a ``RestartCoordinator`` (or
+    otherwise exercises the lifecycle) must be redirected here, not trust a
+    module-local fixture: the forced restart paths announce ``stopping`` and a
+    stray claim makes the watchdog report a false freeze on a healthy host.
+    """
+    from decafclaw import state
+
+    monkeypatch.setenv("DECAFCLAW_STATE_FILE", str(tmp_path / "state.jsonl"))
+    monkeypatch.setattr(state, "_stopping_at", None)
+    monkeypatch.setattr(state, "_process_started", None)
+
+
+@pytest.fixture(autouse=True)
 def guard_asyncio_loop_leak(request):
     """Fail a test that leaks asyncio's running-loop mark.
 
