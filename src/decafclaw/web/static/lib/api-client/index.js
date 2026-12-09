@@ -995,14 +995,16 @@ var DefaultService = class {
   }
   /**
    * Handle Spawn Side Question
-   * Spawn a new top-level conversation seeded with one side exchange (#2196).
+   * Spawn a new top-level conversation seeded with a side-question thread (#2196, #2318).
    *
-   * Body: ``{"question": "...", "answer": "..."}``. The new conversation's
-   * archive receives a provenance system note citing the parent
-   * (``conv://<id>``), the question, and — when non-empty — the answer.
-   * Parent history is not copied; cross-conversation read tools cover any
-   * further context needs. The spawn inherits the parent's folder, like a
-   * fork.
+   * Body: ``{"side_history": [{"role": "user"|"assistant", "content": "..."}]}``
+   * seeds every exchange up to the clicked answer; the legacy
+   * ``{"question": "...", "answer": "..."}`` shape still works for direct API
+   * callers. The new conversation's archive receives a provenance system note
+   * citing the parent (``conv://<id>``, plus ``parent_conv_id`` metadata for
+   * the visible return link) and the seeded exchanges. Parent history is not
+   * copied; cross-conversation read tools cover any further context needs.
+   * The spawn inherits the parent's folder, like a fork.
    * @param id
    * @param requestBody
    * @returns ConversationSpawnResponse Successful Response
@@ -2373,6 +2375,22 @@ var DefaultService = class {
       },
       body: requestBody,
       mediaType: "application/json"
+    });
+  }
+  /**
+   * Get Mise Snapshot
+   * Return the current Mise en Place snapshot for the inspector.
+   * @param refresh
+   * @returns MiseSnapshotResponse Successful Response
+   * @throws ApiError
+   */
+  static getMiseSnapshotApiMiseGet(refresh) {
+    return request2(OpenAPI, {
+      method: "GET",
+      url: "/api/mise",
+      query: {
+        "refresh": refresh
+      }
     });
   }
   /**

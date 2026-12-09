@@ -447,3 +447,238 @@ def test_scavenger_runner_path_tool():
     assert os.path.isabs(path)
     assert path.endswith("opencode_scavenger_runner.py")
     assert os.path.isfile(path)
+
+
+# --- otari-homelab fallback (#2337) ------------------------------------------
+
+
+def _write_otari_config(tmp_path, openai=None):
+    providers = {}
+    if openai:
+        providers["openai"] = openai
+    providers["otari-homelab"] = {"api_key": "otari-secret-key", "url": "https://otari.example/v1"}
+    cfg_file = tmp_path / "config.json"
+    cfg_file.write_text(json.dumps({"providers": providers}), encoding="utf-8")
+    return cfg_file
+
+
+def test_collect_env_vars_otari_homelab_fallback(monkeypatch, tmp_path, caplog):
+    """providers["otari-homelab"] supplies OPENAI_API_KEY when nothing else does."""
+    _clear_credential_env(monkeypatch)
+    cfg_file = _write_otari_config(tmp_path)
+
+    caplog.set_level(logging.WARNING)
+    with patch.object(runner, "get_token", return_value=None):
+        env = runner.collect_env_vars(config_path=cfg_file, env_id="e1")
+
+    assert env["OPENAI_API_KEY"] == "otari-secret-key"
+    assert env["OPENAI_BASE_URL"] == "https://otari.example/v1"
+    # The source is logged, the key is not.
+    messages = [record.getMessage() for record in caplog.records]
+    assert any("otari-homelab" in message for message in messages)
+    assert not any("otari-secret-key" in message for message in messages)
+
+
+def test_collect_env_vars_openai_provider_wins_over_otari_homelab(monkeypatch, tmp_path):
+    _clear_credential_env(monkeypatch)
+    cfg_file = _write_otari_config(tmp_path, openai={"api_key": "openai-key", "url": "https://api.openai.com/v1"})
+
+    with patch.object(runner, "get_token", return_value=None):
+        env = runner.collect_env_vars(config_path=cfg_file, env_id="e1")
+
+    assert env["OPENAI_API_KEY"] == "openai-key"
+
+
+def test_collect_env_vars_environment_wins_over_otari_homelab(monkeypatch, tmp_path):
+    _clear_credential_env(monkeypatch)
+    monkeypatch.setenv("OPENAI_API_KEY", "env-key")
+    cfg_file = _write_otari_config(tmp_path)
+
+    with patch.object(runner, "get_token", return_value=None):
+        env = runner.collect_env_vars(config_path=cfg_file, env_id="e1")
+
+    assert env["OPENAI_API_KEY"] == "env-key"
+
+
+def test_collect_env_vars_store_wins_over_otari_homelab(monkeypatch, tmp_path):
+    sc.save_env_vars("e1", {"OPENAI_API_KEY": "store-key"})
+    cfg_file = _write_otari_config(tmp_path)
+
+    with patch.object(runner, "get_token", return_value=None):
+        env = runner.collect_env_vars(config_path=cfg_file, env_id="e1")
+
+    assert env["OPENAI_API_KEY"] == "store-key"
+
+
+# --- --smoke-test (#2337) ------------------------------------------------------
+
+
+def _smoke_files(tmp_path):
+    leases_file = tmp_path / "leases.json"
+    leases_file.write_text(
+        json.dumps({"my-env": {"host": "my-host", "container_name": "scavenger-env-my-env"}}),
+        encoding="utf-8",
+    )
+    fleet_file = tmp_path / "fleet.json"
+    fleet_file.write_text(
+        json.dumps(
+            {"hosts": [{"name": "my-host", "ssh_alias": "scavenger-my-host", "container": {"engine": "podman"}}]}
+        ),
+        encoding="utf-8",
+    )
+    return leases_file, fleet_file
+
+
+def _smoke_env(monkeypatch):
+    _clear_credential_env(monkeypatch)
+    monkeypatch.setenv("GH_TOKEN", "smoke-gh-token")
+    monkeypatch.setenv("OPENAI_API_KEY", "smoke-openai-key")
+    monkeypatch.setenv("GHFLOW_CLI", "/workspace/ghflow/cli/ghflow.py")
+
+
+def _cp(stdout="", returncode=0, stderr=""):
+    return subprocess.CompletedProcess(args=["ssh"], returncode=returncode, stdout=stdout, stderr=stderr)
+
+
+def test_smoke_test_passes_all_checks(tmp_path, monkeypatch, capsys):
+    leases_file, fleet_file = _smoke_files(tmp_path)
+    _smoke_env(monkeypatch)
+
+    with patch("subprocess.run") as mock_run:
+        mock_run.side_effect = [
+            _cp(stdout='{"login": "MokaGnome", "ready": true}\n'),
+            _cp(stdout="otari/deepseek-v4.1-flash-1017-flex deepseek/deepseek-v4.1-flash-1017-flex\n"),
+            _cp(stdout="SMOKE_OK\n"),
+        ]
+        code = runner.run_smoke_test(
+            env_id="my-env",
+            leases_file=leases_file,
+            fleet_file=fleet_file,
+            models=["deepseek/deepseek-v4.1-flash-1017-flex"],
+        )
+
+    assert code == 0
+    out = capsys.readouterr().out
+    assert "SMOKE_OK" in out
+    # The generation round-trip ran opencode with the requested model inside the container.
+    gen_cmd = mock_run.call_args_list[-1][0][0][-1]
+    assert "opencode run" in gen_cmd
+    assert "deepseek/deepseek-v4.1-flash-1017-flex" in gen_cmd
+    assert "SMOKE_OK" in gen_cmd
+
+
+def test_smoke_test_fails_closed_without_lease(tmp_path, monkeypatch):
+    leases_file = tmp_path / "leases.json"
+    leases_file.write_text("{}", encoding="utf-8")
+    _smoke_env(monkeypatch)
+
+    with patch("subprocess.run") as mock_run:
+        code = runner.run_smoke_test(env_id="ghost", leases_file=leases_file)
+
+    assert code == 2
+    mock_run.assert_not_called()
+
+
+def test_smoke_test_fails_closed_without_credentials(tmp_path, monkeypatch, capsys):
+    leases_file, fleet_file = _smoke_files(tmp_path)
+    _clear_credential_env(monkeypatch)  # no GH_TOKEN, no provider key
+
+    with patch("subprocess.run", side_effect=OSError("no gh")) as mock_run:
+        code = runner.run_smoke_test(env_id="my-env", leases_file=leases_file, fleet_file=fleet_file)
+
+    assert code == 1
+    # No container command was attempted; only the (failing) gh auth token probe.
+    assert not any("ssh" in str(call) for call in mock_run.call_args_list)
+    assert "credential" in capsys.readouterr().err.lower()
+
+
+def test_smoke_test_fails_when_identity_is_not_ready(tmp_path, monkeypatch, capsys):
+    leases_file, fleet_file = _smoke_files(tmp_path)
+    _smoke_env(monkeypatch)
+
+    with patch("subprocess.run", return_value=_cp(stdout='{"login": "MokaGnome", "ready": false}\n')):
+        code = runner.run_smoke_test(env_id="my-env", leases_file=leases_file, fleet_file=fleet_file)
+
+    assert code == 1
+    assert "identity" in capsys.readouterr().err.lower()
+
+
+def test_smoke_test_fails_when_requested_model_is_missing(tmp_path, monkeypatch, capsys):
+    leases_file, fleet_file = _smoke_files(tmp_path)
+    _smoke_env(monkeypatch)
+
+    with patch("subprocess.run") as mock_run:
+        mock_run.side_effect = [
+            _cp(stdout='{"ready": true}\n'),
+            _cp(stdout="otari/deepseek-v4-pro deepseek/deepseek-v4-pro\n"),
+        ]
+        code = runner.run_smoke_test(
+            env_id="my-env",
+            leases_file=leases_file,
+            fleet_file=fleet_file,
+            models=["deepseek/deepseek-v4.1-flash-1017-flex"],
+        )
+
+    assert code == 1
+    assert "deepseek-v4.1-flash-1017-flex" in capsys.readouterr().err
+    # Generation is never attempted when a declared model is missing.
+    assert mock_run.call_count == 2
+
+
+def test_smoke_test_fails_when_generation_has_no_marker(tmp_path, monkeypatch, capsys):
+    leases_file, fleet_file = _smoke_files(tmp_path)
+    _smoke_env(monkeypatch)
+
+    with patch("subprocess.run") as mock_run:
+        mock_run.side_effect = [
+            _cp(stdout='{"ready": true}\n'),
+            _cp(stdout="all systems nominal\n"),
+        ]
+        code = runner.run_smoke_test(env_id="my-env", leases_file=leases_file, fleet_file=fleet_file)
+
+    assert code == 1
+    assert "SMOKE_OK" in capsys.readouterr().err
+
+
+def test_smoke_test_fails_when_generation_command_errors(tmp_path, monkeypatch, capsys):
+    leases_file, fleet_file = _smoke_files(tmp_path)
+    _smoke_env(monkeypatch)
+
+    with patch("subprocess.run") as mock_run:
+        mock_run.side_effect = [
+            _cp(stdout='{"ready": true}\n'),
+            _cp(returncode=1, stdout="", stderr="model not found"),
+        ]
+        code = runner.run_smoke_test(env_id="my-env", leases_file=leases_file, fleet_file=fleet_file)
+
+    assert code == 1
+
+
+def test_smoke_test_generation_uses_opencode_model_env_when_no_models_requested(tmp_path, monkeypatch):
+    leases_file, fleet_file = _smoke_files(tmp_path)
+    _smoke_env(monkeypatch)
+    monkeypatch.setenv("OPENCODE_MODEL", "otari/deepseek-v4-pro")
+
+    with patch("subprocess.run") as mock_run:
+        mock_run.side_effect = [
+            _cp(stdout='{"ready": true}\n'),
+            _cp(stdout="SMOKE_OK\n"),
+        ]
+        code = runner.run_smoke_test(env_id="my-env", leases_file=leases_file, fleet_file=fleet_file)
+
+    assert code == 0
+    gen_cmd = mock_run.call_args_list[-1][0][0][-1]
+    assert "--model otari/deepseek-v4-pro" in gen_cmd
+
+
+def test_smoke_test_requires_ghflow_cli_forwarded(tmp_path, monkeypatch, capsys):
+    leases_file, fleet_file = _smoke_files(tmp_path)
+    _smoke_env(monkeypatch)
+    monkeypatch.delenv("GHFLOW_CLI", raising=False)
+
+    with patch("subprocess.run") as mock_run:
+        code = runner.run_smoke_test(env_id="my-env", leases_file=leases_file, fleet_file=fleet_file)
+
+    assert code == 1
+    mock_run.assert_not_called()
+    assert "GHFLOW_CLI" in capsys.readouterr().err

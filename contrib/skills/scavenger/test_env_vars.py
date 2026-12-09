@@ -4,6 +4,7 @@ import json
 import os
 import shlex
 import stat
+from unittest.mock import patch
 
 import pytest
 
@@ -362,3 +363,121 @@ def test_env_exec_extra_env_passed_to_command(monkeypatch, env_store):
     assert captured_cmd is not None
     assert "BASE=1" in captured_cmd
     assert "EXTRA=2" in captured_cmd
+
+
+# --- controller-side credential resolution (#2337) ---------------------------
+
+
+def test_resolve_provider_credentials_from_config_object():
+    """A live Config-style object with a plain-dict providers section resolves."""
+    import types
+
+    cfg = types.SimpleNamespace(
+        providers={
+            "otari-homelab": {"api_key": "sk-otari", "url": "https://gw.example/v1"},
+            "portia-llamacpp": {"api_key": "sk-portia", "url": "http://host:1235/v1"},
+            "anthropic": {"api_key": "sk-ant", "url": "https://api.anthropic.com"},
+        }
+    )
+    assert sc.resolve_provider_credentials(["otari-homelab"], config=cfg) == {
+        "OPENAI_API_KEY": "sk-otari",
+        "OPENAI_BASE_URL": "https://gw.example/v1",
+    }
+    assert sc.resolve_provider_credentials(["portia-llamacpp"], config=cfg) == {
+        "PORTIA_API_KEY": "sk-portia",
+        "PORTIA_BASE_URL": "http://host:1235/v1",
+    }
+    assert sc.resolve_provider_credentials(["anthropic"], config=cfg) == {
+        "ANTHROPIC_API_KEY": "sk-ant",
+        "ANTHROPIC_BASE_URL": "https://api.anthropic.com",
+    }
+
+
+def test_resolve_provider_credentials_reads_provider_config_dataclasses():
+    """The live Config stores ProviderConfig dataclasses, not raw dicts."""
+    from decafclaw.config_types import ProviderConfig
+
+    class Cfg:
+        providers = {"openai": ProviderConfig(api_key="sk-openai", url="https://api.openai.com/v1/responses")}
+
+    assert sc.resolve_provider_credentials(["openai"], config=Cfg()) == {
+        "OPENAI_API_KEY": "sk-openai",
+        "OPENAI_BASE_URL": "https://api.openai.com/v1",
+    }
+
+
+def test_resolve_provider_credentials_falls_back_to_config_file(monkeypatch, tmp_path):
+    cfg_file = tmp_path / "config.json"
+    cfg_file.write_text(
+        json.dumps({"providers": {"otari-homelab": {"api_key": "sk-file", "url": "https://gw/v1"}}}),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(sc, "PROVIDERS_CONFIG_FILE", str(cfg_file))
+
+    assert sc.resolve_provider_credentials(["otari-homelab"]) == {
+        "OPENAI_API_KEY": "sk-file",
+        "OPENAI_BASE_URL": "https://gw/v1",
+    }
+
+
+def test_resolve_provider_credentials_rejects_unknown_provider():
+    import types
+
+    cfg = types.SimpleNamespace(providers={"openai": {"api_key": "sk-1"}})
+    with pytest.raises(ValueError, match="Unknown provider"):
+        sc.resolve_provider_credentials(["nope"], config=cfg)
+
+
+def test_resolve_provider_credentials_rejects_provider_without_key():
+    import types
+
+    cfg = types.SimpleNamespace(providers={"otari-homelab": {"url": "https://gw/v1"}})
+    with pytest.raises(ValueError, match="no api_key"):
+        sc.resolve_provider_credentials(["otari-homelab"], config=cfg)
+
+
+def test_resolve_gh_token_prefers_environment(monkeypatch):
+    monkeypatch.delenv("GITHUB_TOKEN", raising=False)
+    monkeypatch.setenv("GH_TOKEN", "env-token")
+    assert sc.resolve_gh_token()[0] == "env-token"
+
+
+def test_resolve_gh_token_reads_ghflow_identity_file(monkeypatch, tmp_path):
+    from pathlib import Path
+
+    monkeypatch.delenv("GH_TOKEN", raising=False)
+    monkeypatch.delenv("GITHUB_TOKEN", raising=False)
+    tok_file = tmp_path / "bot.token"
+    tok_file.write_text("bot-secret-token\n", encoding="utf-8")
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    (tmp_path / ".config/ghflow").mkdir(parents=True)
+    (tmp_path / ".config/ghflow/identity.json").write_text(
+        json.dumps({"login": "MokaGnome", "token_file": str(tok_file)}), encoding="utf-8"
+    )
+
+    token, source = sc.resolve_gh_token()
+    assert token == "bot-secret-token"
+    assert source == "identity"
+
+
+def test_resolve_gh_token_falls_back_to_gh_auth_token(monkeypatch):
+    from unittest.mock import MagicMock
+
+    monkeypatch.delenv("GH_TOKEN", raising=False)
+    monkeypatch.delenv("GITHUB_TOKEN", raising=False)
+    monkeypatch.setenv("HOME", "/nonexistent-home")  # no ghflow identity file
+    with patch("subprocess.run", return_value=MagicMock(stdout="gh-token\n")) as mock_run:
+        token, source = sc.resolve_gh_token()
+    assert token == "gh-token"
+    assert source == "gh-auth"
+    mock_run.assert_called_once()
+
+
+def test_resolve_gh_token_returns_none_when_nothing_is_configured(monkeypatch):
+    from pathlib import Path
+
+    monkeypatch.delenv("GH_TOKEN", raising=False)
+    monkeypatch.delenv("GITHUB_TOKEN", raising=False)
+    monkeypatch.setattr(Path, "home", lambda: Path("/nonexistent-home"))
+    with patch("subprocess.run", side_effect=OSError("no gh")):
+        assert sc.resolve_gh_token() == (None, "gh-auth")

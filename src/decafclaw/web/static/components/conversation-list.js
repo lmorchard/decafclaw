@@ -85,6 +85,10 @@ export class ConversationList extends LitElement {
     // The store is the single source of truth: render() reads its getters
     // directly, so this handler only asks Lit to re-render (#1408).
     this._onStoreChange = () => this.requestUpdate();
+    // #2358 — the store announces the selected conversation's sidebar home
+    // (folder + section) so selection from any avenue navigates the sidebar
+    // to the chat's parent folder.
+    this._onConvFolder = (/** @type {CustomEvent} */ e) => this.#handleConvFolder(e.detail);
     // Close any open per-row session menu on an outside click.
     this._onDocumentClick = (/** @type {MouseEvent} */ e) => this.#handleDocumentClick(e);
     document.addEventListener('click', this._onDocumentClick);
@@ -94,18 +98,38 @@ export class ConversationList extends LitElement {
     super.disconnectedCallback();
     document.removeEventListener('click', this._onDocumentClick);
     this.store?.removeEventListener('change', this._onStoreChange);
+    this.store?.removeEventListener('conv-folder', this._onConvFolder);
   }
 
   /** @param {Map} changedProps */
   updated(changedProps) {
     if (changedProps.has('store')) {
       const oldStore = changedProps.get('store');
-      if (oldStore) oldStore.removeEventListener('change', this._onStoreChange);
+      if (oldStore) {
+        oldStore.removeEventListener('change', this._onStoreChange);
+        oldStore.removeEventListener('conv-folder', this._onConvFolder);
+      }
       if (this.store) {
         this.store.addEventListener('change', this._onStoreChange);
+        this.store.addEventListener('conv-folder', this._onConvFolder);
         this._onStoreChange();
       }
     }
+  }
+
+  /**
+   * Navigate the sidebar to a selected conversation's parent folder (#2358),
+   * unless it is already showing that section/folder — a redundant refetch
+   * would blank the listing for nothing.
+   * @param {{convId?: string, folder?: string, section?: string}} detail
+   */
+  #handleConvFolder(detail) {
+    const convId = detail?.convId || '';
+    if (!convId || convId !== (this.store?.currentConvId || '')) return;
+    const folder = detail?.folder || '';
+    const section = detail?.section || '';
+    if (section === this._chatSection && folder === this._chatFolder) return;
+    this.#navigateChatFolder(section, folder);
   }
 
   /** Selected conversation id, read straight from the store ('' when none). */

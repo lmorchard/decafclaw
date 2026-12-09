@@ -145,7 +145,8 @@
      desktop they're tighter so the footer fits in a narrowed sidebar. */
   conversation-sidebar .sidebar-footer .theme-toggle .theme-btn,
   conversation-sidebar .sidebar-footer .config-btn,
-  conversation-sidebar .sidebar-footer notification-inbox .notification-bell {
+  conversation-sidebar .sidebar-footer notification-inbox .notification-bell,
+  conversation-sidebar .sidebar-footer mise-inspector .mise-btn {
     padding-left: 0.85rem;
     padding-right: 0.85rem;
   }

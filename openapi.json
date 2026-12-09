@@ -956,7 +956,7 @@
     "/api/conversations/{id}/side-question/spawn": {
       "post": {
         "summary": "Handle Spawn Side Question",
-        "description": "Spawn a new top-level conversation seeded with one side exchange (#2196).\n\nBody: ``{\"question\": \"...\", \"answer\": \"...\"}``. The new conversation's\narchive receives a provenance system note citing the parent\n(``conv://<id>``), the question, and \u2014 when non-empty \u2014 the answer.\nParent history is not copied; cross-conversation read tools cover any\nfurther context needs. The spawn inherits the parent's folder, like a\nfork.",
+        "description": "Spawn a new top-level conversation seeded with a side-question thread (#2196, #2318).\n\nBody: ``{\"side_history\": [{\"role\": \"user\"|\"assistant\", \"content\": \"...\"}]}``\nseeds every exchange up to the clicked answer; the legacy\n``{\"question\": \"...\", \"answer\": \"...\"}`` shape still works for direct API\ncallers. The new conversation's archive receives a provenance system note\nciting the parent (``conv://<id>``, plus ``parent_conv_id`` metadata for\nthe visible return link) and the seeded exchanges. Parent history is not\ncopied; cross-conversation read tools cover any further context needs.\nThe spawn inherits the parent's folder, like a fork.",
         "operationId": "handle_spawn_side_question_api_conversations__id__side_question_spawn_post",
         "parameters": [
           {
@@ -998,6 +998,7 @@
               "schema": {
                 "properties": {
                   "question": {
+                    "default": "",
                     "title": "Question",
                     "type": "string"
                   },
@@ -1005,11 +1006,25 @@
                     "default": "",
                     "title": "Answer",
                     "type": "string"
+                  },
+                  "side_history": {
+                    "anyOf": [
+                      {
+                        "items": {
+                          "additionalProperties": {
+                            "type": "string"
+                          },
+                          "type": "object"
+                        },
+                        "type": "array"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "title": "Side History"
                   }
                 },
-                "required": [
-                  "question"
-                ],
                 "title": "SideQuestionSpawnRequest",
                 "type": "object"
               }
@@ -4726,6 +4741,35 @@
         }
       }
     },
+    "/api/mise": {
+      "get": {
+        "summary": "Get Mise Snapshot",
+        "description": "Return the current Mise en Place snapshot for the inspector.",
+        "operationId": "get_mise_snapshot_api_mise_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MiseSnapshotResponse"
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "refresh",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      }
+    },
     "/": {
       "get": {
         "summary": "Serve Index",
@@ -6807,6 +6851,100 @@
           "schema_bytes"
         ],
         "title": "McpServerInfo"
+      },
+      "MiseSectionResponse": {
+        "properties": {
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "status": {
+            "type": "string",
+            "title": "Status"
+          },
+          "attention_count": {
+            "type": "integer",
+            "title": "Attention Count"
+          },
+          "summary": {
+            "type": "string",
+            "title": "Summary",
+            "default": ""
+          },
+          "pointers": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Pointers",
+            "default": []
+          },
+          "data": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Data",
+            "default": {}
+          },
+          "error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Error"
+          },
+          "duration_ms": {
+            "type": "integer",
+            "title": "Duration Ms",
+            "default": 0
+          },
+          "collected_at": {
+            "type": "string",
+            "title": "Collected At",
+            "default": ""
+          }
+        },
+        "type": "object",
+        "required": [
+          "name",
+          "status",
+          "attention_count"
+        ],
+        "title": "MiseSectionResponse"
+      },
+      "MiseSnapshotResponse": {
+        "properties": {
+          "schema_version": {
+            "type": "integer",
+            "title": "Schema Version"
+          },
+          "generated_at": {
+            "type": "string",
+            "title": "Generated At"
+          },
+          "attention_count": {
+            "type": "integer",
+            "title": "Attention Count"
+          },
+          "sections": {
+            "items": {
+              "$ref": "#/components/schemas/MiseSectionResponse"
+            },
+            "type": "array",
+            "title": "Sections"
+          }
+        },
+        "type": "object",
+        "required": [
+          "schema_version",
+          "generated_at",
+          "attention_count",
+          "sections"
+        ],
+        "title": "MiseSnapshotResponse"
       },
       "ModelCatalogResponse": {
         "properties": {

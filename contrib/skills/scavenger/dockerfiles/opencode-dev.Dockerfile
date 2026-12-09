@@ -95,7 +95,9 @@ RUN mkdir -p /root/.config/opencode && printf '%s\n' \
   '      "options": { "baseURL": "{env:OPENAI_BASE_URL}", "apiKey": "{env:OPENAI_API_KEY}" },' \
   '      "models": {' \
   '        "deepseek-v4.1-flash-1017": { "name": "DeepSeek V4.1 Flash 1017", "id": "deepseek/deepseek-v4.1-flash-1017" },' \
-  '        "deepseek-v4-pro": { "name": "DeepSeek V4 Pro", "id": "deepseek/deepseek-v4-pro" }' \
+  '        "deepseek-v4.1-flash-1017-flex": { "name": "DeepSeek V4.1 Flash 1017 Flex", "id": "deepseek/deepseek-v4.1-flash-1017-flex" },' \
+  '        "deepseek-v4-pro": { "name": "DeepSeek V4 Pro", "id": "deepseek/deepseek-v4-pro" },' \
+  '        "gemini-3.8-flash": { "name": "Gemini 3.8 Flash", "id": "google/gemini-3.8-flash" }' \
   '      }' \
   '    },' \
   '    "portia-llamacpp": {' \

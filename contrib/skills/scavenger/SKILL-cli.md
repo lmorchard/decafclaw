@@ -26,8 +26,10 @@ python3 path/to/scavenger.py [--config FLEET_JSON] <command> [--json] ...
 
 | Command | Purpose |
 | --- | --- |
-| `probe [--host H] [--no-wake]` | Check which hosts are online and eligible (battery, game streaming). |
+| `probe [--host H] [--no-wake]` | Check which hosts are online and eligible (battery, game streaming, host hold). |
 | `wake HOST` | Send a Wake-on-LAN packet and wait for SSH. Exit 1 if the host stays asleep. |
+| `hold HOST [--minutes N] [--reason TEXT]` | Place a temporary or indefinite hold flag (`~/.scavenger-hold`) on a host so probes skip it. |
+| `release HOST` | Remove the hold flag from a host so it becomes eligible again. |
 | `run CMD [--repo DIR] [--host H] [--arch A] [--image I] [--mem M] [--cpus N] [--timeout S] [--force]` | One-shot job in a throwaway container. `--repo` sends the git HEAD of DIR into `/workspace`. With `--json`, stdout and stderr come back in the JSON. |
 | `exec-native HOST CMD [--timeout S]` | Run a command directly on the host OS as the scavenger user. |
 | `env-create ID [--host H] [--kind container\|native] [--image I] [--recipe R] [--recipes-dir DIR] [--setup-script F] [--sync-dir DIR] [--ttl 2h] [--arch A] [--env K=V]...` | Reserve a stateful environment. `--env` variables are stored on the controller (0600) and passed to every later `env-exec`; they never reach container labels. |

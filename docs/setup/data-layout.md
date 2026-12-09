@@ -17,6 +17,7 @@ data/{agent_id}/                    # Admin-level (read-only to workspace tools)
   activity_domains.jsonl            # Shell activity domains (seeded from bundled defaults)
   config.json                       # Configuration overrides
   model_catalog.json                # Discovered models + enable flags + default/judge pointers
+  vertex_models_cache.json          # Vertex capability cache scraped from official .md.txt docs (#2320)
   mcp_servers.json                  # MCP server definitions
   skill_permissions.json            # Per-skill activation permissions
   shell_allow_patterns.json         # Approved shell command patterns

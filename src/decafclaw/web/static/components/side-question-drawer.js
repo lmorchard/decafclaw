@@ -297,12 +297,13 @@ export class SideQuestionDrawer extends LitElement {
   }
 
   /**
-   * Start a new top-level conversation seeded with this side exchange
-   * (#2196): the question paired with the given answer, plus a provenance
-   * note citing the parent conversation. The store (wired by app.js)
-   * creates and selects the new conversation; nothing is copied from the
-   * parent beyond the exchange itself.
-   * @param {string} answer the assistant answer to seed
+   * Start a new top-level conversation seeded with this side thread
+   * (#2196, #2318): every exchange up to and including the given answer,
+   * plus a provenance note citing the parent conversation with a visible
+   * return link. The store (wired by app.js) creates and selects the new
+   * conversation; nothing is copied from the parent beyond the side thread
+   * itself.
+   * @param {string} answer the assistant answer the user clicked
    * @param {number} messageIndex index of that answer in the side thread
    */
   async startNewConversation(answer, messageIndex) {
@@ -321,12 +322,18 @@ export class SideQuestionDrawer extends LitElement {
       this._error = 'Conversation store is unavailable.';
       return;
     }
+    // Seed the whole thread up to the clicked answer (#2318), not just the
+    // last exchange: earlier side questions are part of the context the
+    // user is promoting.
+    const sideHistory = this._thread
+      .slice(0, messageIndex + 1)
+      .map((m) => ({ role: m.role, content: m.content }));
     this._spawning = true;
     this._error = '';
     this._statusFeedback = 'Starting new conversation…';
     let conv = null;
     try {
-      conv = await this.store.spawnFromSideQuestion({ parentConvId, question, answer: answer || '' });
+      conv = await this.store.spawnFromSideQuestion({ parentConvId, question, answer: answer || '', sideHistory });
     } catch (err) {
       // The store toasts API failures and returns null; a thrown error is
       // unexpected, so log it and fall through to the failure feedback.
