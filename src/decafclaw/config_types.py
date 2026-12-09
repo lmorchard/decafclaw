@@ -1122,6 +1122,21 @@ class SecretPolicyConfig:
     redact_paths: list[str] = field(default_factory=list)
 
 
+@dataclass
+class MiseConfig:
+    """Bounds for the deterministic Mise en Place state collector (#2161).
+
+    ``probe_timeout_sec`` is the default per-probe budget; a probe that
+    exceeds it becomes a ``fault`` section without blocking the others.
+    ``max_concurrency`` caps how many probes run at once so a burst of
+    remote-API probes cannot starve local ones.
+    """
+
+    enabled: bool = True
+    probe_timeout_sec: float = 5.0
+    max_concurrency: int = 8
+
+
 def is_secret(dc_class: type, field_name: str) -> bool:
     """Check if a dataclass field is marked as secret."""
     for f in dc_fields(dc_class):

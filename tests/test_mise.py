@@ -1,0 +1,307 @@
+"""Tests for the deterministic Mise en Place state collector (#2161)."""
+
+import asyncio
+import json
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+from decafclaw.mise import (
+    CORE_SECTIONS,
+    STATUS_FAULT,
+    STATUS_OK,
+    STATUS_RIPE,
+    MiseRegistry,
+    MiseSection,
+    MiseSnapshot,
+    collect_mise,
+    register_core_probes,
+    render_summary,
+    reset_default_registry,
+    write_snapshot,
+)
+from decafclaw.skills import discover_skills
+
+
+@pytest.fixture(autouse=True)
+def _reset_default_mise_registry():
+    reset_default_registry()
+    yield
+    reset_default_registry()
+
+
+class TestMiseSection:
+    def test_defaults_and_round_trip(self):
+        section = MiseSection(name="demo", summary="all good", pointers=["workspace/a.md"], data={"n": 1})
+        payload = section.to_dict()
+        assert payload["name"] == "demo"
+        assert payload["status"] == STATUS_OK
+        assert payload["attention_count"] == 0
+        assert payload["pointers"] == ["workspace/a.md"]
+        assert payload["data"] == {"n": 1}
+        assert payload["collected_at"]
+        # Every documented envelope key is present, including empty error.
+        assert set(payload) == {
+            "name",
+            "status",
+            "attention_count",
+            "summary",
+            "pointers",
+            "data",
+            "error",
+            "duration_ms",
+            "collected_at",
+        }
+
+    def test_rejects_bad_status_and_counts(self):
+        with pytest.raises(ValueError):
+            MiseSection(name="x", status="bogus")
+        with pytest.raises(ValueError):
+            MiseSection(name="x", attention_count=-1)
+        with pytest.raises(ValueError):
+            MiseSection(name="", summary="missing id")
+
+    def test_from_mapping_ignores_unknown_keys(self):
+        section = MiseSection.from_mapping("x", {"status": STATUS_RIPE, "attention_count": 2, "junk": True})
+        assert section.name == "x"
+        assert section.status == STATUS_RIPE
+        assert section.attention_count == 2
+        assert not hasattr(section, "junk")
+
+
+class TestRegistry:
+    @pytest.mark.asyncio
+    async def test_core_registry_has_expected_sections(self):
+        registry = MiseRegistry()
+        assert registry.names() == list(CORE_SECTIONS)
+
+    @pytest.mark.asyncio
+    async def test_collects_selected_core_sections(self, ctx):
+        snapshot = await MiseRegistry().collect(ctx, sections=["resources", "temporal"])
+        assert [section.name for section in snapshot.sections] == ["resources", "temporal"]
+        assert all(section.status in {"ok", "ripe", "idle", "waiting", "fault"} for section in snapshot.sections)
+        assert snapshot.section("resources") is not None
+        assert snapshot.section("schedules") is None
+
+    @pytest.mark.asyncio
+    async def test_fault_isolation(self):
+        registry = MiseRegistry(include_core=False)
+
+        async def good(_ctx):
+            return MiseSection(name="good", status=STATUS_RIPE, attention_count=2, summary="two things")
+
+        async def bad(_ctx):
+            raise RuntimeError("upstream exploded")
+
+        registry.register("good", good)
+        registry.register("bad", bad)
+        snapshot = await registry.collect(SimpleNamespace(config=None))
+
+        assert [section.name for section in snapshot.sections] == ["good", "bad"]
+        assert snapshot.section("good").status == STATUS_RIPE
+        bad_section = snapshot.section("bad")
+        assert bad_section.status == STATUS_FAULT
+        assert "upstream exploded" in bad_section.error
+        assert snapshot.attention_count == 2
+        assert snapshot.faults == [bad_section]
+
+    @pytest.mark.asyncio
+    async def test_probe_timeout_is_a_fault_without_blocking_others(self):
+        registry = MiseRegistry(include_core=False, timeout=0.05)
+
+        async def slow(_ctx):
+            await asyncio.sleep(1)
+            return MiseSection(name="slow")
+
+        async def fast(_ctx):
+            return MiseSection(name="fast", summary="ready")
+
+        registry.register("slow", slow)
+        registry.register("fast", fast)
+        snapshot = await registry.collect(SimpleNamespace(config=None))
+
+        assert snapshot.section("fast").status == STATUS_OK
+        slow_section = snapshot.section("slow")
+        assert slow_section.status == STATUS_FAULT
+        assert "timed out" in slow_section.error
+        # Ordering follows registration, not completion.
+        assert [section.name for section in snapshot.sections] == ["slow", "fast"]
+
+    @pytest.mark.asyncio
+    async def test_dict_and_sync_probe_results_are_normalized(self):
+        registry = MiseRegistry(include_core=False)
+
+        def sync_probe(_ctx):
+            return {"status": STATUS_RIPE, "summary": "sync", "attention_count": 1}
+
+        registry.register("sync", sync_probe)
+        snapshot = await registry.collect(SimpleNamespace(config=None))
+        assert snapshot.section("sync").summary == "sync"
+        assert snapshot.section("sync").status == STATUS_RIPE
+
+    @pytest.mark.asyncio
+    async def test_no_arg_probe_is_supported(self):
+        registry = MiseRegistry(include_core=False)
+        registry.register("noargs", lambda: MiseSection(name="noargs", summary="no ctx"))
+        snapshot = await registry.collect(SimpleNamespace(config=None))
+        assert snapshot.section("noargs").summary == "no ctx"
+
+    @pytest.mark.asyncio
+    async def test_none_result_is_a_fault(self):
+        registry = MiseRegistry(include_core=False)
+        registry.register("nothing", lambda _ctx: None)
+        snapshot = await registry.collect(SimpleNamespace(config=None))
+        assert snapshot.section("nothing").status == STATUS_FAULT
+
+    @pytest.mark.asyncio
+    async def test_unknown_sections_are_ignored(self):
+        registry = MiseRegistry(include_core=False)
+        registry.register("known", lambda _ctx: MiseSection(name="known"))
+        snapshot = await registry.collect(SimpleNamespace(config=None), sections=["known", "nope"])
+        assert [section.name for section in snapshot.sections] == ["known"]
+
+    def test_duplicate_registration_is_rejected(self):
+        registry = MiseRegistry(include_core=False)
+        registry.register("x", lambda _ctx: MiseSection(name="x"))
+        with pytest.raises(ValueError):
+            registry.register("x", lambda _ctx: MiseSection(name="x"))
+        assert registry.unregister("x")
+
+    def test_register_core_probes_can_target_an_empty_registry(self):
+        registry = MiseRegistry(include_core=False)
+        register_core_probes(registry)
+        assert registry.names() == list(CORE_SECTIONS)
+
+
+def _write_skill(base: Path, name: str, tools_source: str) -> Path:
+    skill_dir = base / name
+    skill_dir.mkdir(parents=True)
+    (skill_dir / "SKILL.md").write_text(
+        f"---\nname: {name}\ndescription: Test skill {name}\n---\n\nBody.\n",
+        encoding="utf-8",
+    )
+    (skill_dir / "tools.py").write_text(tools_source, encoding="utf-8")
+    return skill_dir
+
+
+TRUSTED_PROBE_SOURCE = """
+from decafclaw.mise import MiseSection
+
+
+async def _probe(ctx):
+    return MiseSection(name="skill_probe", status="ripe", summary="skill says hello")
+
+
+MISE_PROBES = {"skill_probe": _probe}
+"""
+
+
+class TestSkillProviders:
+    @pytest.mark.asyncio
+    async def test_trusted_skill_probe_appears_automatically(self, config):
+        _write_skill(config.agent_path / "skills", "myskill", TRUSTED_PROBE_SOURCE)
+        config.discovered_skills = discover_skills(config)
+
+        registry = MiseRegistry(include_core=False)
+        snapshot = await registry.collect(SimpleNamespace(config=config), sections=["skill_probe"])
+        section = snapshot.section("skill_probe")
+        assert section is not None
+        assert section.summary == "skill says hello"
+
+    @pytest.mark.asyncio
+    async def test_get_mise_probes_factory_is_supported(self, config):
+        source = """
+from decafclaw.mise import MiseSection
+
+
+def get_mise_probes(config):
+    async def _probe(ctx):
+        return MiseSection(name="factory_probe", summary="from factory")
+
+    return {"factory_probe": _probe}
+"""
+        _write_skill(config.agent_path / "skills", "factoryskill", source)
+        config.discovered_skills = discover_skills(config)
+
+        snapshot = await MiseRegistry(include_core=False).collect(SimpleNamespace(config=config))
+        assert snapshot.section("factory_probe") is not None
+
+    @pytest.mark.asyncio
+    async def test_workspace_skill_tools_are_never_imported(self, config):
+        marker = config.workspace_path / "imported.marker"
+        source = f"""
+from pathlib import Path
+
+Path({str(marker)!r}).write_text("imported")
+
+from decafclaw.mise import MiseSection
+
+MISE_PROBES = {{"workspace_probe": lambda ctx: MiseSection(name="workspace_probe")}}
+"""
+        _write_skill(config.workspace_path / "skills", "workspaceskill", source)
+        config.discovered_skills = discover_skills(config)
+
+        snapshot = await MiseRegistry(include_core=False).collect(
+            SimpleNamespace(config=config), sections=["workspace_probe"]
+        )
+        assert snapshot.section("workspace_probe") is None
+        assert not marker.exists(), "workspace-tier tools.py must not be imported during collection"
+
+
+class TestSnapshot:
+    def test_json_and_summary(self):
+        snapshot = MiseSnapshot(
+            sections=[
+                MiseSection(name="resources", summary="mem 10%"),
+                MiseSection(name="schedules", status=STATUS_FAULT, summary="1 fault", error="boom", attention_count=1),
+            ]
+        )
+        payload = json.loads(snapshot.to_json())
+        assert payload["schema_version"] == 1
+        assert payload["attention_count"] == 1
+        assert [s["name"] for s in payload["sections"]] == ["resources", "schedules"]
+
+        summary = render_summary(snapshot)
+        assert "resources" in summary
+        assert "schedules" in summary
+        assert "boom" in summary
+        assert "attention: 1" in summary
+
+    def test_write_snapshot_is_atomic_and_readable(self, tmp_path):
+        snapshot = MiseSnapshot(sections=[MiseSection(name="resources")])
+        path = write_snapshot(snapshot, tmp_path / "nested" / "mise.json")
+        assert json.loads(path.read_text())["sections"][0]["name"] == "resources"
+        assert not path.with_suffix(".json.tmp").exists()
+
+
+class TestCli:
+    def test_json_output_and_default_section_filter(self, config, monkeypatch, capsys, tmp_path):
+        from decafclaw import mise
+
+        config.discovered_skills = [SimpleNamespace(name="none", has_native_tools=False)]
+        monkeypatch.setattr("decafclaw.config.load_config", lambda: config)
+
+        output = tmp_path / "mise.json"
+        code = mise.main(["--json", "--section", "resources", "--output", str(output)])
+        assert code == 0
+
+        printed = json.loads(capsys.readouterr().out)
+        assert [section["name"] for section in printed["sections"]] == ["resources"]
+        assert json.loads(output.read_text())["sections"][0]["name"] == "resources"
+
+    def test_summary_output_and_no_write(self, config, monkeypatch, capsys):
+        from decafclaw import mise
+
+        config.discovered_skills = [SimpleNamespace(name="none", has_native_tools=False)]
+        monkeypatch.setattr("decafclaw.config.load_config", lambda: config)
+
+        code = mise.main(["--section", "temporal", "--no-write"])
+        assert code == 0
+        assert "Mise en Place" in capsys.readouterr().out
+        assert not (config.workspace_path / "mise.json").exists()
+
+    @pytest.mark.asyncio
+    async def test_collect_mise_uses_default_registry(self, ctx):
+        snapshot = await collect_mise(ctx, sections=["temporal"])
+        assert [section.name for section in snapshot.sections] == ["temporal"]
