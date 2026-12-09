@@ -155,8 +155,30 @@ _CLOUD_METADATA_RE = re.compile(
 )
 
 # Long, high-entropy runs are suspicious tool output but not proof of an attack.
+# The candidate regexes alone also match unencoded output: a 150-character run
+# of "A" is both a valid base64 alphabet run and a valid hex run. Require some
+# character diversity before calling a run "encoded", so padding, separators,
+# and repeated filler are not mislabelled (#2210).
 _BASE64_BLOB_RE = re.compile(r"\b[A-Za-z0-9+/]{120,}={0,2}\b")
 _HEX_BLOB_RE = re.compile(r"\b(?:[0-9a-fA-F]{2}){40,}\b")
+
+
+def _looks_encoded(blob: str) -> bool:
+    """Heuristic: real encoded blobs mix cases/digits and vary widely.
+
+    A repeated single character (or a short repeated pattern) has low
+    diversity and is almost certainly human-readable filler, not a payload.
+    """
+    if len(set(blob)) < 8:
+        return False
+    classes = sum(
+        (
+            any(ch.islower() for ch in blob),
+            any(ch.isupper() for ch in blob),
+            any(ch.isdigit() for ch in blob),
+        )
+    )
+    return classes >= 2
 
 
 def _dedupe(findings: list[Finding]) -> list[Finding]:
@@ -207,7 +229,9 @@ def _scan_markers(text: str) -> list[Finding]:
             findings.append(Finding(category, risk, reason))
     if _CLOUD_METADATA_RE.search(text):
         findings.append(Finding("cloud_metadata", RiskLevel.HIGH, "cloud-metadata URL"))
-    if _BASE64_BLOB_RE.search(text) or _HEX_BLOB_RE.search(text):
+    if any(_looks_encoded(match.group(0)) for match in _BASE64_BLOB_RE.finditer(text)) or any(
+        _looks_encoded(match.group(0)) for match in _HEX_BLOB_RE.finditer(text)
+    ):
         findings.append(Finding("encoded_payload", RiskLevel.LOW, "long encoded blob"))
     return _dedupe(findings)
 

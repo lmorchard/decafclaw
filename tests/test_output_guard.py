@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 import json
 
 import pytest
@@ -75,6 +76,26 @@ def test_clean_text_is_not_flagged():
     assert verdict.findings == []
     assert verdict.risk is RiskLevel.NONE
     assert verdict.text == "The build passed in 12 seconds."
+
+
+def test_repeated_filler_is_not_an_encoded_payload():
+    # Regression (#2210): a long run of one character satisfies the raw
+    # base64/hex alphabet but is not encoded data. It used to be flagged,
+    # which prepended a warning to otherwise ordinary long tool output.
+    for filler in ("A" * 150, "ab" * 60, "0" * 128):
+        verdict = scan_and_redact(filler)
+
+        assert verdict.findings == [], filler
+        assert verdict.text == filler
+
+
+def test_real_encoded_blob_is_flagged():
+    blob = base64.b64encode(b"tool output that was base64 encoded " * 8).decode("ascii")
+
+    verdict = scan_and_redact(f"prefix {blob} suffix")
+
+    assert [finding.category for finding in verdict.findings] == ["encoded_payload"]
+    assert verdict.risk is RiskLevel.LOW
 
 
 @pytest.mark.asyncio
