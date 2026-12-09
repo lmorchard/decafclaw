@@ -13,6 +13,7 @@ import logging
 import time
 from typing import Any
 
+from . import state
 from .restart_wake import RestartWake, delete_restart_wake, save_restart_wake
 
 log = logging.getLogger(__name__)
@@ -65,9 +66,9 @@ class RestartCoordinator:
             return []
         busy = []
         conversations = getattr(self.manager, "_conversations", {})
-        for cid, state in conversations.items():
-            is_busy = getattr(state, "busy", False)
-            agent_task = getattr(state, "agent_task", None)
+        for cid, conv_state in conversations.items():
+            is_busy = getattr(conv_state, "busy", False)
+            agent_task = getattr(conv_state, "agent_task", None)
             has_task = agent_task is not None and not agent_task.done()
             if is_busy or has_task:
                 name = cid[:8]
@@ -130,6 +131,11 @@ class RestartCoordinator:
                             "immediate": True,
                         }
                     )
+                # Announce the stop before the event is set, like the signal
+                # path does: without it state.jsonl stays on `ready` while
+                # the server closes, and the watchdog reports a false freeze
+                # instead of a clean `stopping` -> `exiting` transition (#2329).
+                state.announce("stopping", reason=f"restart:{reason}")
                 self.shutdown_event.set()
                 return True
 
@@ -163,7 +169,6 @@ class RestartCoordinator:
             busy = self.get_busy_conversations()
             if not busy:
                 log.info("All conversations idle; triggering restart for: %s", self.restart_reason)
-                from . import state
 
                 # Restart-on-idle sets the event without a signal, so this is
                 # the only announcement for that path. Without it the watchdog
@@ -180,6 +185,11 @@ class RestartCoordinator:
                     elapsed,
                     ", ".join(busy),
                 )
+                # Same announcement as the idle path above: forcing the exit
+                # still owes observers a `stopping` claim, or state.jsonl
+                # stays on `ready` while the server closes and the watchdog
+                # captures false-positive freeze reports (#2329).
+                state.announce("stopping", reason=f"restart:{self.restart_reason}:timeout")
                 self.shutdown_event.set()
                 return
 

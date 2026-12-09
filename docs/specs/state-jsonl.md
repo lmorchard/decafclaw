@@ -76,6 +76,7 @@ All five sites already exist in `runner.py:run_all()`. No new lifecycle machiner
 | `starting` | First statement of `run_all`, before subsystem deps are imported | ~186 |
 | `ready` | Immediately after `transports ready` | 403 |
 | `stopping` | Inside `_signal_handler`, before `shutdown_event.set()` | 203–205 |
+| `stopping` | `RestartCoordinator` shutdown paths (`restart.py`), before `shutdown_event.set()`: all-idle drain (`restart:<reason>`), drain timeout (`restart:<reason>:timeout`), and immediate request (`restart:<reason>`) | #2329 |
 | `exiting` | After `log_lingering_work()`, before `Shutdown complete` | ~475 |
 | `exited` | After asyncio teardown; via the existing `on_shutdown_complete` hook | ~478 |
 
@@ -186,7 +187,7 @@ The two stop-side claims bracket different things:
 
 | Claim | Site | Brackets |
 |---|---|---|
-| `stopping` | `_signal_handler`, before `shutdown_event.set()` (`runner.py:204`) | signal received |
+| `stopping` | `_signal_handler`, before `shutdown_event.set()` (`runner.py:204`); and each `RestartCoordinator` shutdown path in `restart.py` before `shutdown_event.set()` (#2329) | signal received, or restart drain finished/timed out |
 | `exiting` | after `log_lingering_work()`, before `Shutdown complete` (~475) | teardown finished |
 
 `exited` is then written from `on_shutdown_complete` — after asyncio teardown, immediately before the process leaves.
