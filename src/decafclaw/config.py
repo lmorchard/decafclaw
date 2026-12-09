@@ -38,6 +38,7 @@ from .config_types import (
     MapWidgetConfig,
     MattermostConfig,
     MemoryConfig,
+    MiseConfig,
     ModelConfig,
     NotesConfig,
     NotificationsConfig,
@@ -569,6 +570,7 @@ class Config:
     workflow: WorkflowConfig = field(default_factory=WorkflowConfig)
     loop_breaker: LoopBreakerConfig = field(default_factory=LoopBreakerConfig)
     lifecycle: LifecycleConfig = field(default_factory=LifecycleConfig)
+    mise: MiseConfig = field(default_factory=MiseConfig)
     extensions: dict[str, ExtensionConfig] = field(default_factory=dict)
     pre_script: PreScriptConfig = field(default_factory=PreScriptConfig)
     telemetry: TelemetryConfig = field(default_factory=TelemetryConfig)
@@ -912,6 +914,8 @@ def load_config() -> Config:
     loop_breaker = load_sub_config(LoopBreakerConfig, file_data.get("loop_breaker", {}), "LOOP_BREAKER")
 
     lifecycle = load_sub_config(LifecycleConfig, file_data.get("lifecycle", {}), "LIFECYCLE")
+
+    mise = load_sub_config(MiseConfig, file_data.get("mise", {}), "MISE")
 
     extensions = _load_extensions(file_data)
 
