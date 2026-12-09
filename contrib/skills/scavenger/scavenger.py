@@ -82,6 +82,7 @@ class HostConfig:
     wol_wait_seconds: int = 10
     battery_check: bool = False  # Check pmset -g batt for AC power
     sunshine_check: bool = False  # Check if gaming/streaming is active
+    hold_file: Optional[str] = None  # Extra host-side hold flag path to check on probe
     priority: int = 100  # Lower number = higher priority
     default_memory: str = "16g"
     default_cpus: int = 8
@@ -150,6 +151,7 @@ def load_fleet_config(config_path: Optional[str] = None) -> Dict[str, HostConfig
             wol_wait_seconds=power.get("wol_wait_seconds", 10),
             battery_check=power.get("battery_guard", False),
             sunshine_check=courtesy.get("sunshine_check", False),
+            hold_file=courtesy.get("hold_file") or h.get("hold_file"),
             priority=h.get("priority", 100),
             default_memory=limits.get("default_memory", "16g"),
             default_cpus=limits.get("default_cpus", 8),
@@ -362,6 +364,11 @@ def resolve_recipes_dir(
     return os.path.abspath(default or DEFAULT_RECIPES_DIR)
 
 
+HOST_HOLD_HOME_REL = ".scavenger-hold"
+HOST_HOLD_SHARED_PATH = "/tmp/scavenger-hold"
+DEFAULT_HOLD_REASON = "Host-declared hold"
+
+
 @dataclass
 class HostStatus:
     name: str
@@ -376,6 +383,117 @@ class HostStatus:
     mem_available_gb: Optional[float] = None
     on_ac_power: Optional[bool] = None
     is_gaming: bool = False
+    held: bool = False
+    hold_reason: Optional[str] = None
+    hold_until: Optional[float] = None
+
+
+def parse_hold_file(content: str, now: Optional[float] = None) -> Optional[Tuple[Optional[float], str]]:
+    """Parse a host hold flag file body into ``(expires_at, reason)`` or ``None`` if expired.
+
+    Supports:
+    - empty file (e.g. ``touch ~/.scavenger-hold``) -> indefinite hold
+    - JSON object ``{"expires_at": <epoch>, "reason": "..."}``
+    - ``key=value`` lines (``expires_at=``, ``until=``, ``reason=``) or plain text reason
+    """
+    current = time.time() if now is None else now
+    text = content.strip()
+    if not text:
+        return None, DEFAULT_HOLD_REASON
+
+    if text.startswith("{"):
+        try:
+            data = json.loads(text)
+            if isinstance(data, dict):
+                raw_exp = data.get("expires_at")
+                expires_at: Optional[float] = None
+                if raw_exp is not None:
+                    try:
+                        expires_at = float(raw_exp)
+                    except (TypeError, ValueError):
+                        expires_at = None
+                if expires_at is not None and expires_at <= current:
+                    return None
+                raw_reason = str(data.get("reason") or "").strip() or DEFAULT_HOLD_REASON
+                return expires_at, raw_reason
+        except json.JSONDecodeError:
+            pass
+
+    expires_at_kv: Optional[float] = None
+    reason_kv: Optional[str] = None
+    other_lines: List[str] = []
+    for raw_line in text.splitlines():
+        line = raw_line.strip()
+        if not line or line.startswith("#"):
+            continue
+        if "=" in line:
+            k, v = line.split("=", 1)
+            key = k.strip().lower()
+            val = v.strip()
+            if key in ("expires_at", "until"):
+                try:
+                    expires_at_kv = float(val)
+                    continue
+                except ValueError:
+                    pass
+            elif key == "reason" and val:
+                reason_kv = val
+                continue
+        other_lines.append(line)
+
+    if expires_at_kv is not None and expires_at_kv <= current:
+        return None
+    reason = reason_kv or (" ".join(other_lines) if other_lines else DEFAULT_HOLD_REASON)
+    return expires_at_kv, reason
+
+
+def _parse_hold_section(lines: List[str], fallback_now: Optional[float] = None) -> Optional[Tuple[Optional[float], str]]:
+    """Parse ``---HOLD---`` probe section lines into the active hold, if any."""
+    if not lines:
+        return None
+
+    host_now: Optional[float] = None
+    idx = 0
+    if lines[0].isdigit():
+        try:
+            host_now = float(lines[0])
+            idx = 1
+        except ValueError:
+            pass
+    now = host_now if host_now is not None else (time.time() if fallback_now is None else fallback_now)
+
+    active: List[Tuple[Optional[float], str]] = []
+    in_file = False
+    buf: List[str] = []
+    for line in lines[idx:]:
+        if line.startswith("HOLD_BEGIN:"):
+            in_file = True
+            buf = []
+        elif line == "HOLD_END" and in_file:
+            parsed = parse_hold_file("\n".join(buf), now=now)
+            if parsed is not None:
+                active.append(parsed)
+            in_file = False
+            buf = []
+        elif in_file:
+            buf.append(line)
+
+    if not active:
+        return None
+    # Prefer an indefinite hold (expires_at is None), else the latest expiry.
+    for exp, rsn in active:
+        if exp is None:
+            return None, rsn
+    return max(active, key=lambda item: item[0] or 0.0)
+
+
+def _format_hold_reason(reason: str, hold_until: Optional[float]) -> str:
+    """Format a concise human-readable hold reason for probe output."""
+    base = reason if reason == DEFAULT_HOLD_REASON else f"Host on hold: {reason}"
+    if hold_until is not None:
+        until_str = time.strftime("%H:%M", time.localtime(hold_until))
+        return f"{base} (until {until_str})"
+    return base
 
 
 @dataclass
@@ -919,7 +1037,8 @@ def _probe_host_status(host: HostConfig, try_wake: bool = True) -> HostStatus:
         status.online = True
 
     # 2. Host metrics
-    probe_script = """
+    extra_hold = f" {shlex.quote(host.hold_file)}" if host.hold_file else ""
+    probe_script = f"""
     echo "---SYS---"
     uname -m
     echo "---LOAD---"
@@ -932,6 +1051,16 @@ def _probe_host_status(host: HostConfig, try_wake: bool = True) -> HostStatus:
     systemctl --user is-active sunshine 2>/dev/null || echo "inactive"
     echo "---ENGINE---"
     if command -v podman >/dev/null 2>&1; then podman --version; elif command -v docker >/dev/null 2>&1; then docker --version; else echo "NO_ENGINE"; fi
+    echo "---HOLD---"
+    date +%s 2>/dev/null || echo ""
+    for _hf in "$HOME/{HOST_HOLD_HOME_REL}" {shlex.quote(HOST_HOLD_SHARED_PATH)}{extra_hold}; do
+        if [ -f "$_hf" ]; then
+            echo "HOLD_BEGIN:$_hf"
+            cat "$_hf" 2>/dev/null || true
+            echo ""
+            echo "HOLD_END"
+        fi
+    done
     """
 
     res = run_ssh(host.ssh_alias, probe_script, timeout=10)
@@ -983,8 +1112,16 @@ def _probe_host_status(host: HostConfig, try_wake: bool = True) -> HostStatus:
     if "NO_ENGINE" not in eng_text and ("podman" in eng_text or "Docker" in eng_text or "docker" in eng_text):
         status.engine_ok = True
 
+    hold_info = _parse_hold_section(sections.get("HOLD", []))
+    if hold_info is not None:
+        status.held = True
+        status.hold_until, status.hold_reason = hold_info
+
     # 3. Courtesy invariants
-    if not status.engine_ok:
+    if status.held:
+        status.eligible = False
+        status.reason = _format_hold_reason(status.hold_reason or DEFAULT_HOLD_REASON, status.hold_until)
+    elif not status.engine_ok:
         status.eligible = False
         status.reason = "Container engine not operational"
     elif host.battery_check and status.on_ac_power is False:
@@ -998,6 +1135,96 @@ def _probe_host_status(host: HostConfig, try_wake: bool = True) -> HostStatus:
         status.reason = "Ready"
 
     return status
+
+
+def hold_host(host: HostConfig, minutes: Optional[int] = None, reason: str = "") -> Dict[str, Any]:
+    """Place a hold flag on ``host`` (``~/.scavenger-hold``) so probes treat it as ineligible.
+
+    When ``minutes`` is given, ``expires_at`` is computed against the target host's clock
+    so controller/host clock skew cannot shorten or extend the window.
+    """
+    if minutes is not None and minutes <= 0:
+        raise ValueError("minutes must be positive")
+
+    clean_reason = reason.strip() or DEFAULT_HOLD_REASON
+    reason_json = json.dumps(clean_reason)
+    hold_target = f'"$HOME"/{shlex.quote(HOST_HOLD_HOME_REL)}'
+    if minutes is not None:
+        ttl_seconds = int(minutes) * 60
+        script = (
+            f"exp=$(( $(date +%s) + {ttl_seconds} )) && "
+            f'printf \'{{"expires_at": %s, "reason": %s}}\\n\' "$exp" {shlex.quote(reason_json)} > {hold_target} && '
+            f'echo "$exp"'
+        )
+    else:
+        payload = json.dumps({"reason": clean_reason}) + "\n"
+        script = f"printf %s {shlex.quote(payload)} > {hold_target}"
+
+    res = run_ssh(host.ssh_alias, script, timeout=15)
+    if res.returncode != 0:
+        detail = (res.stderr or res.stdout or "").strip() or f"exit {res.returncode}"
+        raise RuntimeError(f"Failed to set hold on '{host.name}': {detail}")
+
+    expires_at: Optional[float] = None
+    if minutes is not None:
+        raw_exp = (res.stdout or "").strip().splitlines()[-1] if (res.stdout or "").strip() else ""
+        try:
+            expires_at = float(raw_exp)
+        except ValueError:
+            expires_at = time.time() + int(minutes) * 60
+
+    return {
+        "host": host.name,
+        "held": True,
+        "reason": clean_reason,
+        "minutes": minutes,
+        "expires_at": expires_at,
+        "message": _format_hold_reason(clean_reason, expires_at),
+    }
+
+
+def release_host(host: HostConfig) -> Dict[str, Any]:
+    """Remove hold flags from ``host`` so it becomes eligible again.
+
+    Removes ``~/.scavenger-hold`` and attempts to remove ``/tmp/scavenger-hold``
+    (plus ``host.hold_file`` if configured). If a hold file created by another
+    local user (e.g. inside sticky ``/tmp``) cannot be removed over SSH, returns
+    ``released: False`` and names the remaining path.
+    """
+    extra = f" {shlex.quote(host.hold_file)}" if host.hold_file else ""
+    script = (
+        f'rm -f "$HOME/{HOST_HOLD_HOME_REL}" {shlex.quote(HOST_HOLD_SHARED_PATH)}{extra} 2>/dev/null || true; '
+        f'for _hf in "$HOME/{HOST_HOLD_HOME_REL}" {shlex.quote(HOST_HOLD_SHARED_PATH)}{extra}; do '
+        f'[ -n "$_hf" ] && [ -f "$_hf" ] && echo "REMAINING:$_hf"; '
+        f"done; true"
+    )
+    res = run_ssh(host.ssh_alias, script, timeout=15)
+    if res.returncode != 0:
+        detail = (res.stderr or res.stdout or "").strip() or f"exit {res.returncode}"
+        raise RuntimeError(f"Failed to release hold on '{host.name}': {detail}")
+
+    remaining = [
+        line[len("REMAINING:") :]
+        for line in (res.stdout or "").splitlines()
+        if line.startswith("REMAINING:")
+    ]
+    if remaining:
+        return {
+            "host": host.name,
+            "released": False,
+            "remaining_hold_files": remaining,
+            "message": (
+                f"Removed scavenger-owned hold on '{host.name}', but host-local hold file(s) "
+                f"remain ({', '.join(remaining)}) — clear them locally on the host."
+            ),
+        }
+
+    return {
+        "host": host.name,
+        "released": True,
+        "remaining_hold_files": [],
+        "message": f"Hold released on '{host.name}'.",
+    }
 
 
 def wake_host(host: HostConfig) -> Dict[str, Any]:
@@ -2337,7 +2564,7 @@ def cmd_probe(args: argparse.Namespace) -> int:
     lines = [f"{'HOST':<14} {'ONLINE':<8} {'ARCH':<8} {'ENGINE':<8} {'AC':<6} {'STATUS':<10} {'NOTES'}", "-" * 75]
     for r in results:
         ac_str = "Yes" if r["on_ac_power"] is True else ("No" if r["on_ac_power"] is False else "N/A")
-        status_str = "ELIGIBLE" if r["eligible"] else "BUSY/OFF"
+        status_str = "ON HOLD" if r.get("held") else ("ELIGIBLE" if r["eligible"] else "BUSY/OFF")
         lines.append(
             f"{r['name']:<14} {str(r['online']):<8} {r['arch']:<8} {r['engine']:<8} {ac_str:<6} {status_str:<10} {r['reason']}"
         )
@@ -2354,6 +2581,28 @@ def cmd_wake(args: argparse.Namespace) -> int:
     result = wake_host(host)
     _emit(args, result, result["message"])
     return 0 if result["awake"] else 1
+
+
+def cmd_hold(args: argparse.Namespace) -> int:
+    fleet = _load_fleet(args)
+    host = fleet.get(args.host)
+    if not host:
+        return _fail(args, f"Unknown host: {args.host}")
+
+    result = hold_host(host, minutes=args.minutes, reason=args.reason or "")
+    _emit(args, result, result["message"])
+    return 0
+
+
+def cmd_release(args: argparse.Namespace) -> int:
+    fleet = _load_fleet(args)
+    host = fleet.get(args.host)
+    if not host:
+        return _fail(args, f"Unknown host: {args.host}")
+
+    result = release_host(host)
+    _emit(args, result, result["message"])
+    return 0 if result["released"] else 1
 
 
 def cmd_run(args: argparse.Namespace) -> int:
@@ -2634,6 +2883,14 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_wake = add("wake", "Send a Wake-on-LAN packet and wait for SSH", cmd_wake)
     p_wake.add_argument("host", help="Host name from fleet.json")
+
+    p_hold = add("hold", "Place a temporary hold flag on a host so probes skip it", cmd_hold)
+    p_hold.add_argument("host", help="Host name from fleet.json")
+    p_hold.add_argument("--minutes", type=int, help="Optional hold duration in minutes (omit for indefinite)")
+    p_hold.add_argument("--reason", help="Optional reason stored in the hold file")
+
+    p_release = add("release", "Remove a hold flag from a host", cmd_release)
+    p_release.add_argument("host", help="Host name from fleet.json")
 
     p_run = add("run", "Run an ephemeral container job on the scavenger fleet", cmd_run, wake=True)
     p_run.add_argument("command", help="Shell command to run inside the container")

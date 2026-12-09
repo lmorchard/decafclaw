@@ -42,6 +42,7 @@ try:
         env_sync,
         execute_job,
         find_lease,
+        hold_host,
         home_shell_path,
         job_remote_script,
         load_env_vars,
@@ -54,6 +55,7 @@ try:
         probe_host,
         reconcile_leases,
         refresh_fleet_lease_metrics,
+        release_host,
         remote_argv,
         resolve_gh_token,
         resolve_provider_credentials,
@@ -80,6 +82,7 @@ except ImportError:
         env_sync,
         execute_job,
         find_lease,
+        hold_host,
         home_shell_path,
         job_remote_script,
         load_env_vars,
@@ -92,6 +95,7 @@ except ImportError:
         probe_host,
         reconcile_leases,
         refresh_fleet_lease_metrics,
+        release_host,
         remote_argv,
         resolve_gh_token,
         resolve_provider_credentials,
@@ -171,7 +175,7 @@ def scavenger_probe(ctx: Any, host: str = "") -> str:
             continue
         st = probe_host(cfg, try_wake=False)
         ac_str = "Yes" if st.on_ac_power is True else ("No" if st.on_ac_power is False else "N/A")
-        status_str = "ELIGIBLE" if st.eligible else "BUSY/OFF"
+        status_str = "ON HOLD" if st.held else ("ELIGIBLE" if st.eligible else "BUSY/OFF")
         lines.append(
             f"{st.name:<14} {str(st.online):<8} {st.arch:<8} {st.engine:<8} {ac_str:<6} {status_str:<10} {st.reason}"
         )
@@ -180,6 +184,45 @@ def scavenger_probe(ctx: Any, host: str = "") -> str:
         lines.append(f"Reaped {len(reaped)} expired environment(s): {', '.join(reaped)}")
 
     return "\n".join(lines)
+
+
+def scavenger_hold(ctx: Any, host: str, minutes: int = 0, reason: str = "") -> str:
+    """Place a temporary or indefinite hold flag on a scavenger host."""
+    fleet = load_fleet_config()
+    cfg = fleet.get(host)
+    if not cfg:
+        return f"Error: Unknown host '{host}'"
+
+    ttl_min: Optional[int] = minutes if minutes and minutes > 0 else None
+    try:
+        result = hold_host(cfg, minutes=ttl_min, reason=reason)
+    except Exception as e:
+        return f"Error: {e}"
+
+    try:
+        probe_host(cfg, try_wake=False)
+    except Exception as exc:
+        log.debug("scavenger hold probe failed for %s: %s", host, exc)
+    return result["message"]
+
+
+def scavenger_release(ctx: Any, host: str) -> str:
+    """Remove a hold flag from a scavenger host."""
+    fleet = load_fleet_config()
+    cfg = fleet.get(host)
+    if not cfg:
+        return f"Error: Unknown host '{host}'"
+
+    try:
+        result = release_host(cfg)
+    except Exception as e:
+        return f"Error: {e}"
+
+    try:
+        probe_host(cfg, try_wake=False)
+    except Exception as exc:
+        log.debug("scavenger release probe failed for %s: %s", host, exc)
+    return result["message"]
 
 
 def scavenger_wake(ctx: Any, host: str) -> str:
@@ -868,6 +911,8 @@ def scavenger_runner_path(ctx: Any) -> str:
 TOOLS = {
     "scavenger_probe": scavenger_probe,
     "scavenger_wake": scavenger_wake,
+    "scavenger_hold": scavenger_hold,
+    "scavenger_release": scavenger_release,
     "scavenger_run": scavenger_run,
     "scavenger_exec_native": scavenger_exec_native,
     "scavenger_env_create": scavenger_env_create,
@@ -912,6 +957,48 @@ TOOL_DEFINITIONS = [
                     "host": {
                         "type": "string",
                         "description": "Target host name to wake.",
+                    }
+                },
+                "required": ["host"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "scavenger_hold",
+            "description": "Place a temporary or indefinite hold flag on a scavenger host (~/.scavenger-hold) so probes skip scheduling work on it.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "host": {
+                        "type": "string",
+                        "description": "Target host name to hold.",
+                    },
+                    "minutes": {
+                        "type": "integer",
+                        "description": "Optional hold duration in minutes (0 or omit for indefinite).",
+                    },
+                    "reason": {
+                        "type": "string",
+                        "description": "Optional reason recorded in the hold file (e.g. 'gaming').",
+                    },
+                },
+                "required": ["host"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "scavenger_release",
+            "description": "Remove a hold flag from a scavenger host so probes treat it as eligible again.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "host": {
+                        "type": "string",
+                        "description": "Target host name to release.",
                     }
                 },
                 "required": ["host"],
