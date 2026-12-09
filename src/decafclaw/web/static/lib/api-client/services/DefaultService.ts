@@ -39,6 +39,7 @@ import type { JsonValue } from '../models/JsonValue';
 import type { LoginResponse } from '../models/LoginResponse';
 import type { LogoutResponse } from '../models/LogoutResponse';
 import type { McpServerInfo } from '../models/McpServerInfo';
+import type { MiseSnapshotResponse } from '../models/MiseSnapshotResponse';
 import type { ModelCatalogResponse } from '../models/ModelCatalogResponse';
 import type { ModelListResponse } from '../models/ModelListResponse';
 import type { NotificationCountResponse } from '../models/NotificationCountResponse';
@@ -2671,6 +2672,24 @@ export class DefaultService {
             },
             body: requestBody,
             mediaType: 'application/json',
+        });
+    }
+    /**
+     * Get Mise Snapshot
+     * Return the current Mise en Place snapshot for the inspector.
+     * @param refresh
+     * @returns MiseSnapshotResponse Successful Response
+     * @throws ApiError
+     */
+    public static getMiseSnapshotApiMiseGet(
+        refresh?: string,
+    ): CancelablePromise<MiseSnapshotResponse> {
+        return __request(OpenAPI, {
+            method: 'GET',
+            url: '/api/mise',
+            query: {
+                'refresh': refresh,
+            },
         });
     }
     /**

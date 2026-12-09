@@ -5,6 +5,23 @@ the current state of the house into one status board — no LLM calls, no raw
 payloads — so a scheduled turn can see whether there is work to do before
 spending model requests on exploratory tool calls.
 
+## Web UI inspector
+
+The sidebar footer carries a Mise en Place button next to the Notifications
+bell (`<mise-inspector>` in `web/static/components/mise-inspector.js`). Its
+badge shows the snapshot's `attention_count`; clicking it opens a
+body-portaled status board — per-section status chips (`ok` / `ripe` /
+`idle` / `waiting` / `fault`), one-line summaries, attention counts, and
+clickable pointers (URL pointers open in a new tab). A Refresh button
+triggers a live collection; the header shows the last-collected age.
+
+The board reads `GET /api/mise` (`web/mise_routes.py`):
+
+- default: serves the persisted `<workspace>/mise.json` when it exists and
+  parses, so opening the panel or loading the badge stays cheap;
+- `?refresh=1`: always collects live and persists the fresh snapshot;
+- with no usable persisted snapshot it collects live once and persists.
+
 ## CLI
 
 ```bash

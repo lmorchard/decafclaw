@@ -1,0 +1,265 @@
+import { LitElement, html, nothing, render } from 'lit';
+import { ApiError, DefaultService } from '../lib/api-client/index.js';
+import { formatRelativeTime } from '../lib/utils.js';
+
+/** @typedef {import('../lib/api-client/index.js').MiseSnapshotResponse} MiseSnapshot */
+/** @typedef {import('../lib/api-client/index.js').MiseSectionResponse} MiseSection */
+
+const STATUS_LABELS = {
+  ok: 'OK',
+  ripe: 'RIPE',
+  idle: 'IDLE',
+  waiting: 'WAITING',
+  fault: 'FAULT',
+};
+
+export class MiseInspector extends LitElement {
+  static properties = {
+    _open: { type: Boolean, state: true },
+    /** @type {MiseSnapshot|null} */
+    _snapshot: { type: Object, state: true },
+    _loading: { type: Boolean, state: true },
+    _refreshing: { type: Boolean, state: true },
+    _error: { type: String, state: true },
+    _panelStyle: { type: String, state: true },
+  };
+
+  createRenderRoot() { return this; }
+
+  constructor() {
+    super();
+    this._open = false;
+    this._snapshot = null;
+    this._loading = false;
+    this._refreshing = false;
+    this._error = '';
+    this._panelStyle = '';
+    // Re-seed the badge after a WebSocket (re)connect, mirroring
+    // notification-inbox.js.
+    this._onWsConnected = () => this.#fetchSnapshot(false);
+  }
+
+  connectedCallback() {
+    super.connectedCallback();
+    // Seed the badge once on mount; the persisted-snapshot read is cheap
+    // (the collector persists what it collects). See docs/behavior/
+    // schedules.md and the #2161 collector.
+    this.#fetchSnapshot(false);
+    window.addEventListener('ws-connected', this._onWsConnected);
+    // Mount point for the panel at document.body so it escapes any
+    // transformed ancestor (e.g. the mobile sidebar's translateX, which
+    // would otherwise become the containing block for `position: fixed`
+    // and clip the panel). Mirrors notification-inbox.js (#386).
+    if (!this._panelMount) {
+      this._panelMount = document.createElement('div');
+      this._panelMount.className = 'mise-panel-mount';
+      document.body.appendChild(this._panelMount);
+    }
+  }
+
+  disconnectedCallback() {
+    super.disconnectedCallback();
+    window.removeEventListener('ws-connected', this._onWsConnected);
+    this.#removeDocClickListener();
+    if (this._panelMount) {
+      // Clear Lit's tree before removing the node so directives clean up.
+      render(nothing, this._panelMount);
+      this._panelMount.remove();
+      this._panelMount = null;
+    }
+  }
+
+  updated(changedProps) {
+    super.updated?.(changedProps);
+    // Render the panel template into the body-level mount on every update,
+    // so Lit reactivity continues to work even though the panel lives
+    // outside the component's normal render root.
+    if (this._panelMount) {
+      render(this.#renderPanel(), this._panelMount);
+    }
+  }
+
+  /**
+   * @param {boolean} refresh true sends ?refresh=1 for a live collection.
+   */
+  async #fetchSnapshot(refresh) {
+    if (refresh) {
+      this._refreshing = true;
+    } else if (!this._snapshot) {
+      this._loading = true;
+    }
+    this._error = '';
+    try {
+      const data = await DefaultService.getMiseSnapshotApiMiseGet(refresh ? '1' : undefined);
+      this._snapshot = data;
+    } catch (e) {
+      this._error = e instanceof ApiError ? `HTTP ${e.status}` :
+        (e instanceof Error ? e.message : '') || 'Failed to load';
+    } finally {
+      this._loading = false;
+      this._refreshing = false;
+    }
+  }
+
+  #togglePanel() {
+    if (this._open) {
+      this.#closePanel();
+    } else {
+      this.#openPanel();
+    }
+  }
+
+  #openPanel() {
+    if (this._open) return;
+    this._open = true;
+    this.#positionPanel();
+    // Defer so the current click doesn't immediately close the panel via
+    // the document-level listener we're about to register. Re-check _open
+    // on the other side of the frame boundary — a rapid re-close can
+    // flip it back to false, and we shouldn't register an orphan listener.
+    requestAnimationFrame(() => {
+      if (!this._open) return;
+      this._onDocClick = (e) => {
+        // Panel lives in document.body via the portal mount, so it isn't
+        // inside `this` — check the mount too before deciding to close.
+        if (this.contains(e.target)) return;
+        if (this._panelMount?.contains(e.target)) return;
+        this.#closePanel();
+      };
+      document.addEventListener('click', this._onDocClick, true);
+      this._onWinResize = () => this.#positionPanel();
+      window.addEventListener('resize', this._onWinResize);
+    });
+  }
+
+  #closePanel() {
+    if (!this._open) return;
+    this._open = false;
+    this.#removeDocClickListener();
+    if (this._onWinResize) {
+      window.removeEventListener('resize', this._onWinResize);
+      this._onWinResize = null;
+    }
+  }
+
+  /**
+   * Position the panel fixed to the viewport so it escapes the sidebar's
+   * overflow:hidden and floats above the page. Opens to the right of the
+   * button, bottom-aligned so it rises upward from the footer.
+   */
+  #positionPanel() {
+    const trigger = this.querySelector('.mise-btn');
+    if (!trigger) return;
+    const rect = trigger.getBoundingClientRect();
+    const panelWidth = Math.min(420, window.innerWidth - 16);
+    const gap = 6;
+    let left = rect.right + gap;
+    // If the panel would overflow the right edge, nudge it back.
+    if (left + panelWidth > window.innerWidth - 8) {
+      left = Math.max(8, window.innerWidth - panelWidth - 8);
+    }
+    const bottom = Math.max(8, window.innerHeight - rect.bottom);
+    this._panelStyle = `left:${left}px; bottom:${bottom}px; width:${panelWidth}px;`;
+  }
+
+  #removeDocClickListener() {
+    if (this._onDocClick) {
+      document.removeEventListener('click', this._onDocClick, true);
+      this._onDocClick = null;
+    }
+  }
+
+  #renderBadge() {
+    const count = this._snapshot?.attention_count || 0;
+    if (!count) return nothing;
+    const label = count > 99 ? '99+' : String(count);
+    return html`<span class="mise-badge">${label}</span>`;
+  }
+
+  /** @param {MiseSection} section */
+  #renderPointer(pointer) {
+    if (/^https?:\/\//i.test(pointer)) {
+      return html`<a class="mise-pointer" href=${pointer} target="_blank" rel="noopener">${pointer}</a>`;
+    }
+    return html`<span class="mise-pointer mise-pointer-plain" title=${pointer}>${pointer}</span>`;
+  }
+
+  /** @param {MiseSection} section */
+  #renderSection(section) {
+    const label = STATUS_LABELS[section.status] || String(section.status || '').toUpperCase();
+    return html`
+      <div class="mise-section mise-status-${section.status}">
+        <div class="mise-section-header">
+          <span class="mise-status-chip" title=${section.status}>${label}</span>
+          <span class="mise-section-name">${section.name}</span>
+          ${section.attention_count ? html`<span class="mise-attention" title="items needing attention">${section.attention_count} ⚠</span>` : nothing}
+        </div>
+        ${section.summary ? html`<div class="mise-section-summary">${section.summary}</div>` : nothing}
+        ${section.error ? html`<div class="mise-section-error">${section.error}</div>` : nothing}
+        ${section.pointers?.length
+          ? html`<div class="mise-pointers">${section.pointers.map(p => this.#renderPointer(p))}</div>`
+          : nothing}
+      </div>
+    `;
+  }
+
+  #renderPanel() {
+    if (!this._open) return nothing;
+    let body;
+    if (this._loading && !this._snapshot) {
+      body = html`<div class="mise-empty">Collecting state…</div>`;
+    } else if (this._error && !this._snapshot) {
+      body = html`<div class="mise-empty">Error: ${this._error}</div>`;
+    } else if (!this._snapshot?.sections?.length) {
+      body = html`<div class="mise-empty">No sections collected yet.</div>`;
+    } else {
+      body = html`
+        <div class="mise-sections">
+          ${this._snapshot.sections.map(s => this.#renderSection(s))}
+        </div>
+      `;
+    }
+    return html`
+      <div class="mise-panel" role="dialog" aria-label="Mise en Place"
+           style=${this._panelStyle}>
+        <div class="mise-panel-header">
+          <span>
+            Mise en Place
+            ${this._snapshot?.generated_at
+              ? html`<span class="mise-collected" title=${this._snapshot.generated_at}>· ${formatRelativeTime(this._snapshot.generated_at)}</span>`
+              : nothing}
+          </span>
+          <button
+            class="mise-refresh"
+            type="button"
+            ?disabled=${this._refreshing}
+            @click=${() => this.#fetchSnapshot(true)}
+          >${this._refreshing ? 'Refreshing…' : 'Refresh'}</button>
+        </div>
+        ${this._error && this._snapshot ? html`<div class="mise-empty mise-error-inline">Refresh failed: ${this._error}</div>` : nothing}
+        ${body}
+      </div>
+    `;
+  }
+
+  render() {
+    const count = this._snapshot?.attention_count || 0;
+    // The panel itself is rendered into a body-level mount in updated();
+    // only the button lives in the component's normal render tree.
+    return html`
+      <button
+        class="mise-btn ${count ? 'has-attention' : ''}"
+        type="button"
+        aria-label=${count ? `Mise en Place (${count} needing attention)` : 'Mise en Place'}
+        aria-expanded=${this._open}
+        title="Mise en Place — current state board"
+        @click=${() => this.#togglePanel()}
+      >
+        <span class="mise-icon" aria-hidden="true">🧺</span>
+        ${this.#renderBadge()}
+      </button>
+    `;
+  }
+}
+
+customElements.define('mise-inspector', MiseInspector);
