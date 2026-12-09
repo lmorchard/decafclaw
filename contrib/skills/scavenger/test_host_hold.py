@@ -222,7 +222,9 @@ def test_release_host_clean_and_remaining_local_hold():
     assert ok["released"] is True
     assert ok["remaining_hold_files"] == []
 
-    with patch.object(sc, "run_ssh", return_value=subprocess.CompletedProcess([], 0, "REMAINING:/tmp/scavenger-hold\n", "")):
+    with patch.object(
+        sc, "run_ssh", return_value=subprocess.CompletedProcess([], 0, "REMAINING:/tmp/scavenger-hold\n", "")
+    ):
         partial = sc.release_host(host)
     assert partial["released"] is False
     assert partial["remaining_hold_files"] == ["/tmp/scavenger-hold"]
@@ -253,7 +255,9 @@ def test_cli_probe_shows_on_hold_and_hold_release_commands(tmp_path, capsys):
                 hold_reason="gaming",
                 reason="Host on hold: gaming",
             )
-        return HostStatus(name="fallback-box", online=True, arch="x86_64", engine="podman", eligible=True, reason="Ready")
+        return HostStatus(
+            name="fallback-box", online=True, arch="x86_64", engine="podman", eligible=True, reason="Ready"
+        )
 
     with (
         patch.object(sc, "env_reap", return_value=[]),
@@ -264,15 +268,24 @@ def test_cli_probe_shows_on_hold_and_hold_release_commands(tmp_path, capsys):
     assert "ON HOLD" in out
     assert "Host on hold: gaming" in out
 
-    with patch.object(sc, "hold_host", return_value={"host": "gaming-pc", "held": True, "message": "Host on hold: gaming"}):
-        code, out, _ = _run_cli(capsys, "--config", cfg, "hold", "gaming-pc", "--minutes", "60", "--reason", "gaming", "--json")
+    with patch.object(
+        sc, "hold_host", return_value={"host": "gaming-pc", "held": True, "message": "Host on hold: gaming"}
+    ):
+        code, out, _ = _run_cli(
+            capsys, "--config", cfg, "hold", "gaming-pc", "--minutes", "60", "--reason", "gaming", "--json"
+        )
     assert code == 0
     assert json.loads(out)["held"] is True
 
     with patch.object(
         sc,
         "release_host",
-        return_value={"host": "gaming-pc", "released": False, "remaining_hold_files": ["/tmp/scavenger-hold"], "message": "local hold remains"},
+        return_value={
+            "host": "gaming-pc",
+            "released": False,
+            "remaining_hold_files": ["/tmp/scavenger-hold"],
+            "message": "local hold remains",
+        },
     ):
         code, out, _ = _run_cli(capsys, "--config", cfg, "release", "gaming-pc", "--json")
     assert code == 1
@@ -290,7 +303,13 @@ def test_tools_probe_hold_and_release(tmp_path):
         patch(
             "contrib.skills.scavenger.tools.probe_host",
             return_value=HostStatus(
-                name="gaming-pc", online=True, arch="x86_64", engine="podman", eligible=False, held=True, reason="Host on hold: gaming"
+                name="gaming-pc",
+                online=True,
+                arch="x86_64",
+                engine="podman",
+                eligible=False,
+                held=True,
+                reason="Host on hold: gaming",
             ),
         ),
     ):
@@ -299,7 +318,9 @@ def test_tools_probe_hold_and_release(tmp_path):
 
     with (
         patch("contrib.skills.scavenger.tools.load_fleet_config", return_value=fleet),
-        patch("contrib.skills.scavenger.tools.hold_host", return_value={"message": "Host on hold: gaming (until 14:00)"}),
+        patch(
+            "contrib.skills.scavenger.tools.hold_host", return_value={"message": "Host on hold: gaming (until 14:00)"}
+        ),
         patch("contrib.skills.scavenger.tools.probe_host", return_value=HostStatus(name="gaming-pc", held=True)),
     ):
         hold_out = scavenger_hold(ctx, host="gaming-pc", minutes=240, reason="gaming")

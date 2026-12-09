@@ -447,7 +447,9 @@ def parse_hold_file(content: str, now: Optional[float] = None) -> Optional[Tuple
     return expires_at_kv, reason
 
 
-def _parse_hold_section(lines: List[str], fallback_now: Optional[float] = None) -> Optional[Tuple[Optional[float], str]]:
+def _parse_hold_section(
+    lines: List[str], fallback_now: Optional[float] = None
+) -> Optional[Tuple[Optional[float], str]]:
     """Parse ``---HOLD---`` probe section lines into the active hold, if any."""
     if not lines:
         return None
@@ -1203,11 +1205,7 @@ def release_host(host: HostConfig) -> Dict[str, Any]:
         detail = (res.stderr or res.stdout or "").strip() or f"exit {res.returncode}"
         raise RuntimeError(f"Failed to release hold on '{host.name}': {detail}")
 
-    remaining = [
-        line[len("REMAINING:") :]
-        for line in (res.stdout or "").splitlines()
-        if line.startswith("REMAINING:")
-    ]
+    remaining = [line[len("REMAINING:") :] for line in (res.stdout or "").splitlines() if line.startswith("REMAINING:")]
     if remaining:
         return {
             "host": host.name,
