@@ -273,6 +273,7 @@ export class ChatMessage extends LitElement {
           .usage=${this.usage}
           .lastCall=${this.lastCall}
           .timestamp=${this.timestamp}
+          .isError=${this.isError}
         ></assistant-message>
         ${this.#branchButton()}
       </div>`;

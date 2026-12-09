@@ -15,6 +15,8 @@ export class AssistantMessage extends LitElement {
     /** Last LLM call performance for the turn: {ttft_ms, completion_tps, model} (#2253). */
     lastCall: { type: Object, attribute: false },
     timestamp: { type: String },
+    /** An archived LLM-failure row, rendered with error emphasis (#2336). */
+    isError: { type: Boolean, attribute: false },
   };
 
   createRenderRoot() { return this; }
@@ -30,6 +32,7 @@ export class AssistantMessage extends LitElement {
     /** @type {object|null} */
     this.lastCall = null;
     this.timestamp = '';
+    this.isError = false;
   }
 
   /** @param {object} usage */
@@ -110,7 +113,7 @@ export class AssistantMessage extends LitElement {
 
   render() {
     return html`
-      <div class="message assistant">
+      <div class="message assistant ${this.isError ? 'error' : ''}">
         <div class="role">assistant</div>
         <turn-provenance-row .provenance=${this.provenance || {}}></turn-provenance-row>
         <div class="content">

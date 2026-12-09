@@ -95,7 +95,7 @@ task_ctx = Context.for_task(config, event_bus, conv_id=..., task_mode=TaskMode.H
 
 1. Fork context, resolve the active model, and apply task mode.
 2. Call `ContextComposer.compose()` to assemble the system prompt, `PRE_COMPOSE` extension contributions, vault references, history, and tool sets. See [Context Composer](context-composer.md).
-3. Run up to `max_tool_iterations` (default 200) rounds plus one no-tools grace turn. Each round refreshes iteration tools (`build_tool_list()`), calls the LLM, executes tool calls concurrently, and runs the loop breaker and pre-flight compaction.
+3. Run up to `max_tool_iterations` (default 200) rounds plus one no-tools grace turn. Each round refreshes iteration tools (`build_tool_list()`), calls the LLM, executes tool calls concurrently, and runs the loop breaker and pre-flight compaction. Empty or malformed completions retry once; a second unusable response, an exhausted recovery budget, or a retry-exhausted provider failure ends the turn with an archived error row naming the cause, so the failure survives live delivery, reloads, and session switches.
 4. Run `CANDIDATE_RESPONSE` hooks (such as [Self-Reflection](../behavior/reflection.md)) on no-tool responses, and retry on rejection up to budget.
 5. Deliver final text and media to the transport.
 
