@@ -80,6 +80,8 @@ class CatalogModel:
     context_window_size: int | None = None
     owned_by: str = ""
     input_modalities: tuple[str, ...] = ()
+    reasoning: bool | None = None
+    thinking_levels: tuple[str, ...] = ()
 
 
 @dataclass
@@ -118,8 +120,8 @@ def catalog_path(config: "Config") -> Any:
     return config.agent_path / CATALOG_FILENAME
 
 
-def _coerce_modalities(raw: Any) -> tuple[str, ...]:
-    """Normalize a serialized modality list back to the tuple field type."""
+def _coerce_str_tuple(raw: Any) -> tuple[str, ...]:
+    """Normalize a serialized string list back to the tuple field type."""
     if isinstance(raw, str):
         return (raw,)
     if isinstance(raw, (list, tuple)):
@@ -138,7 +140,9 @@ def _coerce_model(raw: Any) -> CatalogModel | None:
     if not isinstance(kwargs.get("enabled"), bool):
         kwargs["enabled"] = False
     if "input_modalities" in kwargs:
-        kwargs["input_modalities"] = _coerce_modalities(kwargs["input_modalities"])
+        kwargs["input_modalities"] = _coerce_str_tuple(kwargs["input_modalities"])
+    if "thinking_levels" in kwargs:
+        kwargs["thinking_levels"] = _coerce_str_tuple(kwargs["thinking_levels"])
     return CatalogModel(**kwargs)
 
 
@@ -274,6 +278,8 @@ def _merge_discovered(catalog: ModelCatalog, name: str, found: list[DiscoveredMo
             context_window_size=d.context_window_size,
             owned_by=d.owned_by,
             input_modalities=d.input_modalities,
+            reasoning=d.reasoning,
+            thinking_levels=d.thinking_levels,
         )
         for d in found
     ]
