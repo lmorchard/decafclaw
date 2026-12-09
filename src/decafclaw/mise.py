@@ -64,6 +64,12 @@ STATUSES = (STATUS_OK, STATUS_RIPE, STATUS_IDLE, STATUS_WAITING, STATUS_FAULT)
 # Section ids core owns. Kept in display/execution order.
 CORE_SECTIONS = ("resources", "temporal", "vault_cadence", "schedules")
 
+#: Core sections a lightweight wake (Heartbeat, scheduled task, or ordinary
+#: background wake) asks for (#2162). Omits ``temporal`` because the wake
+#: prompt already carries its own clock/calendar reason, and keeps the
+#: collection cheap without running every registered skill probe.
+LIGHTWEIGHT_SECTIONS = ("resources", "vault_cadence", "schedules")
+
 DEFAULT_PROBE_TIMEOUT_SEC = 5.0
 DEFAULT_MAX_CONCURRENCY = 8
 

@@ -103,6 +103,29 @@ two exports.
 `register_mise_probe(name, probe)` registers on the process-wide default
 registry; `MiseRegistry(include_core=False)` gives tests an isolated registry.
 
+## Wake injection
+
+`decafclaw.mise_context` hooks the snapshot into prompt assembly for
+unattended wakes (#2162). When `mise.enabled` is true:
+
+- Heartbeat, scheduled tasks, and ordinary background wakes collect the
+  lightweight core sections (`resources`, `vault_cadence`, `schedules`).
+- Calendar wakes, including Morning Briefing, collect every registered
+  section — core plus trusted skill probes.
+- Interactive and child-agent turns do not collect.
+
+The snapshot renders as a compact `<mise_en_place>` block inside the turn's
+`<working_memory>` envelope: each section contributes its status, attention
+count, one-line summary, and pointers, never the raw `data` payload. Working
+memory is transient, so the block is never archived or replayed. A clean
+Heartbeat snapshot also adds a prompt-level fast exit: reply `HEARTBEAT_OK`
+without opening exploratory tool loops. Calendar wakes and scheduled tasks
+still produce their own output.
+
+Collection fails open. A collector error logs and the wake turn continues
+without the block. Disabling `mise.enabled` skips both collection and
+injection.
+
 ## Configuration
 
 ```json
