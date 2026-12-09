@@ -254,6 +254,8 @@ class SrvConvSelected(TypedDict):
     title: NotRequired[str]
     read_only: NotRequired[bool]
     pending_confirmation: NotRequired[dict[str, object]]
+    folder: NotRequired[str]
+    section: NotRequired[str]
 
 
 class SrvConversationStatus(TypedDict):
@@ -281,6 +283,7 @@ class SrvMessageComplete(TypedDict):
     context_limit: NotRequired[int]
     provenance: NotRequired[dict[str, object]]
     last_call: NotRequired[dict[str, object]]
+    citations: NotRequired[list[dict[str, object]]]
 
 
 class SrvModelChanged(TypedDict):

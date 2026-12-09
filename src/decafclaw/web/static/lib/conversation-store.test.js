@@ -2174,3 +2174,177 @@ describe('conversation fork transport (#1581)', () => {
     });
   });
 });
+
+describe('spawn from a side-question thread (#2318)', () => {
+  /** @type {FakeWS} */
+  let ws;
+  /** @type {import('vitest').Mock} */
+  let fetchMock;
+  /** @type {import('vitest').Mock} */
+  let log;
+  const spawned = {
+    conv_id: 'web-testuser-spawned1',
+    title: 'Side Q2',
+    created_at: 'then',
+    updated_at: 'now',
+  };
+
+  beforeEach(() => {
+    ws = new FakeWS();
+    fetchMock = vi.fn();
+    vi.stubGlobal('fetch', fetchMock);
+    log = vi.spyOn(console, 'error').mockImplementation(() => {});
+  });
+  afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); });
+
+  it('posts the full side thread as side_history, inserts, and selects it', async () => {
+    const store = makeStore(ws);
+    fetchMock.mockResolvedValueOnce(new Response(JSON.stringify(spawned), {
+      status: 201,
+      headers: { 'Content-Type': 'application/json' },
+    }));
+    fetchMock.mockResolvedValueOnce(new Response(
+      JSON.stringify({ folder: '', sessions: [] }),
+      { headers: { 'Content-Type': 'application/json' } },
+    ));
+
+    const result = await store.spawnFromSideQuestion({
+      parentConvId: 'web-testuser-parent1',
+      question: 'Side Q2',
+      answer: 'Side A2',
+      sideHistory: [
+        { role: 'user', content: 'Side Q1' },
+        { role: 'assistant', content: 'Side A1' },
+        { role: 'user', content: 'Side Q2' },
+        { role: 'assistant', content: 'Side A2' },
+      ],
+    });
+
+    expect(fetchMock.mock.calls[0][0]).toBe('/api/conversations/web-testuser-parent1/side-question/spawn');
+    expect(fetchMock.mock.calls[0][1].method).toBe('POST');
+    expect(JSON.parse(fetchMock.mock.calls[0][1].body)).toEqual({
+      question: 'Side Q2',
+      answer: 'Side A2',
+      side_history: [
+        { role: 'user', content: 'Side Q1' },
+        { role: 'assistant', content: 'Side A1' },
+        { role: 'user', content: 'Side Q2' },
+        { role: 'assistant', content: 'Side A2' },
+      ],
+    });
+    expect(result).toEqual(spawned);
+    expect(store.conversations[0]).toEqual(spawned);
+    expect(store.currentConvId).toBe(spawned.conv_id);
+    expect(log).not.toHaveBeenCalled();
+  });
+
+  it('keeps the legacy question/answer body when no side thread is supplied', async () => {
+    const store = makeStore(ws);
+    fetchMock.mockResolvedValueOnce(new Response(JSON.stringify(spawned), {
+      status: 201,
+      headers: { 'Content-Type': 'application/json' },
+    }));
+    fetchMock.mockResolvedValueOnce(new Response(
+      JSON.stringify({ folder: '', sessions: [] }),
+      { headers: { 'Content-Type': 'application/json' } },
+    ));
+
+    const result = await store.spawnFromSideQuestion({
+      parentConvId: 'web-testuser-parent1',
+      question: 'Legacy call',
+      answer: 'Legacy answer',
+    });
+
+    expect(result).toEqual(spawned);
+    const body = JSON.parse(fetchMock.mock.calls[0][1].body);
+    expect(body).toEqual({ question: 'Legacy call', answer: 'Legacy answer' });
+    expect(body.side_history).toBeUndefined();
+  });
+
+  it('does nothing without a parent conversation or seedable content', async () => {
+    const store = makeStore(ws);
+    expect(await store.spawnFromSideQuestion({ parentConvId: '', question: 'Q' })).toBeNull();
+    expect(await store.spawnFromSideQuestion({ parentConvId: 'web-testuser-parent1', question: '' })).toBeNull();
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+});
+
+describe('ConversationStore sidebar-home announcement (#2358)', () => {
+  /** @type {FakeWS} */
+  let ws;
+
+  beforeEach(() => {
+    // The reconnect test fires `open`, whose handler fetches the folder
+    // listing; stub it so the handler neither throws nor hits the network.
+    vi.stubGlobal('fetch', vi.fn(async () => ({
+      ok: true,
+      json: async () => ({ conversations: [], folders: [], folder: '' }),
+    })));
+    ws = new FakeWS();
+  });
+
+  afterEach(() => { vi.unstubAllGlobals(); });
+
+  /** Collect the `conv-folder` details a store dispatches. @param {ConversationStore} store */
+  function announceEvents(store) {
+    /** @type {Array<object>} */
+    const events = [];
+    store.addEventListener('conv-folder', (/** @type {CustomEvent} */ e) => events.push(e.detail));
+    return events;
+  }
+
+  it('announces the selected conversation folder on conv_selected', () => {
+    const store = makeStore(ws);
+    store.selectConversation('c1');
+    const events = announceEvents(store);
+    ws.fireMessage({ type: MESSAGE_TYPES.CONV_SELECTED, conv_id: 'c1', title: 'Chat', folder: 'Work', section: '' });
+    expect(events).toHaveLength(1);
+    expect(events[0]).toEqual({ convId: 'c1', folder: 'Work', section: '' });
+  });
+
+  it('does not announce for a late conv_selected of a conversation we left', () => {
+    const store = makeStore(ws);
+    store.selectConversation('c1');
+    store.selectConversation('c2');
+    const events = announceEvents(store);
+    ws.fireMessage({ type: MESSAGE_TYPES.CONV_SELECTED, conv_id: 'c1', folder: 'Work', section: '' });
+    expect(events).toHaveLength(0);
+  });
+
+  it('stays silent when the server omits folder/section', () => {
+    const store = makeStore(ws);
+    store.selectConversation('c1');
+    const events = announceEvents(store);
+    ws.fireMessage({ type: MESSAGE_TYPES.CONV_SELECTED, conv_id: 'c1', title: 'Chat' });
+    expect(events).toHaveLength(0);
+  });
+
+  it('stays quiet on a reconnect resubscribe once the selection was answered', async () => {
+    const store = makeStore(ws);
+    store.selectConversation('c1');
+    const events = announceEvents(store);
+    ws.fireMessage({ type: MESSAGE_TYPES.CONV_SELECTED, conv_id: 'c1', folder: 'Work', section: '' });
+    expect(events).toHaveLength(1);
+    // A reconnect re-sends SELECT_CONV; its reply must not move the sidebar
+    // (#1503 lets the user browse another folder while a chat stays open).
+    ws.fireOpen();
+    await flush();
+    ws.fireMessage({ type: MESSAGE_TYPES.CONV_SELECTED, conv_id: 'c1', folder: 'Work', section: '' });
+    expect(events).toHaveLength(1);
+  });
+
+  it('announces once per user selection, not once per conv_selected ever', async () => {
+    const store = makeStore(ws);
+    store.selectConversation('c1');
+    const events = announceEvents(store);
+    ws.fireMessage({ type: MESSAGE_TYPES.CONV_SELECTED, conv_id: 'c1', folder: 'Work', section: '' });
+    // A second reply for the same conversation (e.g. a resubscribe) stays quiet.
+    ws.fireMessage({ type: MESSAGE_TYPES.CONV_SELECTED, conv_id: 'c1', folder: 'Work', section: '' });
+    expect(events).toHaveLength(1);
+    // A fresh user selection announces again.
+    store.selectConversation('c1');
+    ws.fireMessage({ type: MESSAGE_TYPES.CONV_SELECTED, conv_id: 'c1', folder: 'Research', section: '' });
+    expect(events).toHaveLength(2);
+    expect(events[1]).toEqual({ convId: 'c1', folder: 'Research', section: '' });
+  });
+});

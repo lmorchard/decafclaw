@@ -25,6 +25,7 @@ from .archive import LLM_ROLES
 from .attachments import resolve_attachments
 from .conversation_paths import sidecar_path
 from .image_budget import apply_image_budget
+from .mise_context import compose_mise_context
 from .preempt_search import match_tools, tokenize
 from .telemetry import get_tracer
 from .tool_definitions import (
@@ -67,6 +68,7 @@ from .context_tools import (
     update_iteration_tools,
 )
 from .context_types import (
+    NON_SPECIALIST_MODES,
     ROLE_REMAP,
     ComposedContext,
     ComposerMode,
@@ -190,6 +192,12 @@ class ContextComposer:
     ) -> ComposedContext:
         with self._tracer.start_as_current_span("ContextComposer.compose") as span:
             span.set_attribute("conversation.id", ctx.conv_id)
+            # An active agent profile owns the turn's shape (#2299): even a
+            # caller that passed the default INTERACTIVE mode gets the
+            # specialist context policy (skip interactive sources, minimal
+            # prompt, opt-in hooks).
+            if getattr(ctx, "agent_profile", None) is not None:
+                mode = ComposerMode.SPECIALIST
             span.set_attribute("composer.mode", str(mode))
             # Lifecycle hook extensions read the mode off the shared composer
             # state; compose() is the single owner of the classification.
@@ -233,7 +241,11 @@ class ContextComposer:
         from .llm import ensure_model_context_window
 
         await ensure_model_context_window(config, getattr(ctx, "active_model", ""))
-        if config.agent.auto_refresh_skills:
+        # A specialist turn's prompt is assembled from the profile and its
+        # pinned skills each compose (#2299). Rediscovering the global catalog
+        # would overwrite that pinned prompt mid-conversation, so skip the
+        # auto-refresh while a profile is active.
+        if config.agent.auto_refresh_skills and getattr(ctx, "agent_profile", None) is None:
             from .tools.skill_tools import rediscover_skills
 
             old_prompt = config.system_prompt
@@ -259,7 +271,7 @@ class ContextComposer:
             user_msg["attachments"] = attachments
 
         # -- System prompt --
-        system_text, system_entry = compose_system_prompt(config)
+        system_text, system_entry = compose_system_prompt(config, ctx)
         sources.append(system_entry)
 
         # -- Detect mid-conversation system updates (#776) --
@@ -319,6 +331,8 @@ class ContextComposer:
         ctx.composer.last_recalled_facts = []
         ctx.composer.last_provenance = {}
         ctx.composer.injected_paths.clear()
+        ctx.tools.preempt_matches = set()
+        ctx.skills.preempt_matches = set()
 
         # -- PRE_COMPOSE fixed-cost wave (#1454, #1486, #1507, #1574) --
         # HEAD messages mount outside the archived history (see below); DELTA
@@ -345,6 +359,17 @@ class ContextComposer:
             budget_consumers=False,
         )
         sources.extend(hook_sources)
+
+        # -- Mise en Place wake snapshot (#2162) --
+        # Wake turns get a transient <mise_en_place> block assembled from the
+        # deterministic collector. Computed before the fixed-token phase so
+        # its tokens are charged before the dynamic retrieval pool publishes
+        # its budget. The block rides in working memory and is never archived.
+        mise_msgs, mise_entry = await compose_mise_context(ctx)
+        if mise_msgs:
+            working_memory_msgs.extend(mise_msgs)
+        if mise_entry is not None:
+            sources.append(mise_entry)
 
         # -- Activated skill bodies (#1823) --
         # Render before the fixed-token phase so the dynamic retrieval pool
@@ -531,7 +556,12 @@ class ContextComposer:
         # -- Context status note (for agent self-regulation) --
         # It rides in the ephemeral working-memory envelope: the line changes
         # every turn and would otherwise replay as a stale number in history.
-        if config.agent.show_context_status:
+        # Specialist turns skip it unless the profile opts in via `context`.
+        status_enabled = config.agent.show_context_status and ctx.facility_enabled(
+            "context_status",
+            default_modes=NON_SPECIALIST_MODES,
+        )
+        if status_enabled:
             effective_window = self._get_context_window_size(config, ctx)
             status_line = self._build_context_status(
                 total_tokens,
@@ -631,8 +661,8 @@ class ContextComposer:
     def build_diagnostics(self, config, composed: ComposedContext, ctx: "Context | None" = None) -> dict:
         return build_diagnostics(config, self.state, composed, ctx)
 
-    def _compose_system_prompt(self, config) -> tuple[str, SourceEntry]:
-        return compose_system_prompt(config)
+    def _compose_system_prompt(self, config, ctx: "Context | None" = None) -> tuple[str, SourceEntry]:
+        return compose_system_prompt(config, ctx)
 
     @staticmethod
     def _compute_fixed_tokens(sources: list[SourceEntry], history_tokens: int) -> int:

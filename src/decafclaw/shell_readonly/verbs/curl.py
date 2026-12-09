@@ -9,6 +9,7 @@ the workspace.
 """
 
 import re
+from collections.abc import Sequence
 from pathlib import Path
 
 from ..containment import paths_contained
@@ -92,7 +93,14 @@ def _curl_read_only(args: list[str]) -> bool:
     return all(_URL_SCHEME_RE.match(url) for url in urls)
 
 
-def allows(verb: str, args: list[str], cwd: Path, workspace: Path) -> bool:
+def allows(
+    verb: str,
+    args: list[str],
+    cwd: Path,
+    workspace: Path,
+    read_only_allowed_roots: Sequence[str | Path] | None = None,
+    read_only_secret_patterns: Sequence[str] = (),
+) -> bool:
     if not _curl_read_only(args):
         return False
-    return paths_contained(args, cwd, workspace)
+    return paths_contained(args, cwd, workspace, read_only_allowed_roots, read_only_secret_patterns)

@@ -11,7 +11,7 @@ of the same tool has already resolved (#540), so a recovered failure no
 longer earns attention budget either. Same in-memory-only invariant: the
 archive keeps the original.
 
-See ``docs/context-composer.md`` and #298 for design rationale.
+See ``docs/architecture/context-composer.md`` and #298 for design rationale.
 """
 
 from __future__ import annotations

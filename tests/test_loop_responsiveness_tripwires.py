@@ -1,7 +1,7 @@
-"""Loop-responsiveness tripwires for the three async handlers in #2251.
+"""Loop-responsiveness tripwires for the async handlers in #2251/#2324/#2325.
 
-Three handlers ran synchronous disk/JSON/SSL work directly on the event
-loop, which stalled the whole server — the ``/ping`` liveness canary went
+Handlers that ran synchronous disk/JSON/SSL/``rglob`` work directly on the
+event loop stalled the whole server — the ``/ping`` liveness canary went
 deaf while the blocking call ran:
 
 1. ``list_sessions`` / ``list_session_conversations`` walked the archive
@@ -11,7 +11,14 @@ deaf while the blocking call ran:
    invoking synchronous ``ssl.create_default_context()`` on the loop.
 3. The retrieval telemetry subscriber called ``append_record`` →
    ``rotate_if_needed``, which parsed the full JSONL file inline on the
-   turn path.
+   turn path (#2251).
+4. The tool telemetry and reflection metrics subscribers had the same
+   inline ``append_record`` → ``rotate_if_needed`` pattern (#2325).
+5. The backlinks subscriber walked the vault with ``rglob`` and rewrote
+   ``backlinks.json`` inline on every ``vault_changed`` event (#2325).
+6. Vault retrieval ran synchronous SQLite queries, per-candidate file
+   reads, and a ``vault.rglob("*.md")`` scan per unresolved wiki-link
+   inline on the turn path (#2324).
 
 The pattern follows ``contrib/skills/scavenger/test_env_exec_event_loop.py``
 (#2216): a ticker task counts event-loop iterations while a fake blocking
@@ -24,17 +31,25 @@ A failing test here means the handler is back to blocking the loop.
 
 import asyncio
 import time
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from httpx import ASGITransport, AsyncClient
 
-from decafclaw import memory_context, retrieval_telemetry
+from decafclaw import backlinks, memory_context, reflection_metrics, retrieval_telemetry, tool_telemetry
+from decafclaw.conversation_manager import ConversationManager
 from decafclaw.events import EventBus
 from decafclaw.extensions.vault_retrieval import VaultRetrievalExtension
 from decafclaw.http_server import create_app
+from decafclaw.media import ToolResult
 from decafclaw.notification_channels import ntfy as ntfy_mod
 from decafclaw.retrieval_telemetry import _retrieval_path, make_retrieval_telemetry_subscriber
+from decafclaw.skills.vault import tools as vault_tools
+from decafclaw.web import vault_routes
 from decafclaw.web.auth import create_token
+from decafclaw.web.message_types import WSMessageType
+from decafclaw.web.websocket import _handle_load_history
 
 # Ticks the probe requires before returning; the ticker fires every 5 ms,
 # so a healthy loop reaches this in ~25 ms while a blocked loop never does.
@@ -209,7 +224,380 @@ async def test_retrieval_telemetry_does_not_parse_jsonl_on_loop(config, monkeypa
     assert len(lines) == 1
 
 
-# -- 4. Vault retrieval: sync SQLite/filesystem work off the loop -------------
+# -- 4. Tool telemetry: the JSONL parse must be off the tool path ------------
+
+
+@pytest.mark.asyncio
+async def test_tool_telemetry_does_not_parse_jsonl_on_loop(config, monkeypatch):
+    """The tool telemetry subscriber must offload ``append_record`` (#2325).
+
+    Inline, every ``tool_end`` on the tool execution path froze the loop
+    for a full-file JSONL scan once ``tool_usage.jsonl`` grew (17 MB in
+    production). The record must still be written after the offload.
+    """
+    ticks: list = []
+    done = asyncio.Event()
+    sample: dict = {}
+    monkeypatch.setattr(tool_telemetry, "rotate_if_needed", _loop_probe(sample, ticks))
+
+    handler = tool_telemetry.make_tool_telemetry_subscriber(config)
+    ticker_task = asyncio.create_task(_ticker(ticks, done))
+    try:
+        await handler({"type": "tool_end", "tool": "notes_search", "result_text": "found"})
+    finally:
+        done.set()
+        await ticker_task
+
+    assert sample.get("advanced", 0) >= NEEDED_TICKS, (
+        f"event loop was starved: only {sample.get('advanced', 0)} tick(s) advanced during "
+        "tool telemetry rotation — append_record is back inline on the tool path (#2325)"
+    )
+    lines = tool_telemetry._usage_path(config).read_text().strip().splitlines()
+    assert len(lines) == 1
+
+
+# -- 5. Reflection metrics: the JSONL parse must be off the turn path -------
+
+
+@pytest.mark.asyncio
+async def test_reflection_metrics_does_not_parse_jsonl_on_loop(config, monkeypatch):
+    """The reflection metrics subscriber must offload ``append_record`` (#2325)."""
+    ticks: list = []
+    done = asyncio.Event()
+    sample: dict = {}
+    monkeypatch.setattr(reflection_metrics, "rotate_if_needed", _loop_probe(sample, ticks))
+
+    handler = reflection_metrics.make_reflection_metrics_subscriber(config)
+    ticker_task = asyncio.create_task(_ticker(ticks, done))
+    try:
+        await handler({"type": "reflection_turn", "conv_id": "c1", "outcome": "passed_first"})
+    finally:
+        done.set()
+        await ticker_task
+
+    assert sample.get("advanced", 0) >= NEEDED_TICKS, (
+        f"event loop was starved: only {sample.get('advanced', 0)} tick(s) advanced during "
+        "reflection metrics rotation — append_record is back inline on the turn path (#2325)"
+    )
+    lines = reflection_metrics._metrics_path(config).read_text().strip().splitlines()
+    assert len(lines) == 1
+
+
+# -- 6. Backlinks: the vault walk / index rewrite must be off the loop ------
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("kind", "offloaded_function"),
+    [
+        ("update", "update_for_page"),
+        ("delete", "rebuild_index"),
+    ],
+)
+async def test_backlinks_subscriber_does_not_walk_vault_on_loop(config, monkeypatch, kind, offloaded_function):
+    """Both backlink paths must run on a worker thread (#2325).
+
+    UPDATE rescans the changed page and rewrites the index; DELETE/RENAME
+    take the full ``rglob`` rebuild. Either inline froze the publishing
+    turn for the duration of the vault walk.
+    """
+    ticks: list = []
+    done = asyncio.Event()
+    sample: dict = {}
+    calls: list = []
+
+    def probe(*args, **kwargs):
+        calls.append(args)
+        return _loop_probe(sample, ticks)()
+
+    monkeypatch.setattr(backlinks, offloaded_function, probe)
+
+    handler = backlinks.make_backlinks_subscriber(config)
+    ticker_task = asyncio.create_task(_ticker(ticks, done))
+    try:
+        await handler({"type": "vault_changed", "kind": kind, "path": "PageA.md"})
+    finally:
+        done.set()
+        await ticker_task
+
+    assert calls, f"the subscriber never called {offloaded_function}"
+    assert sample.get("advanced", 0) >= NEEDED_TICKS, (
+        f"event loop was starved: only {sample.get('advanced', 0)} tick(s) advanced during "
+        f"{offloaded_function} — the vault walk is back inline on the loop (#2325)"
+    )
+
+
+# -- 7. WebSocket history: archive/inbox/sidecar reads off the loop ---------
+
+
+@pytest.mark.asyncio
+async def test_websocket_history_load_does_not_block_loop_on_inbox_read(config, monkeypatch):
+    """``_handle_load_history`` must offload its inbox/archive reads (#2326).
+
+    The watchdog capture showed ``_read_inbox`` → ``sidecar_path`` →
+    ``resolve`` on ``MainThread`` during history loading. The fake inbox read
+    waits for the loop to prove it is still turning; inline, the sample is 0
+    and every other websocket/HTTP request freezes for the duration.
+    """
+    bus = EventBus()
+    manager = ConversationManager(config, bus)
+    state = {
+        "config": config,
+        "manager": manager,
+        "event_bus": bus,
+        "conv_subscriptions": {},
+    }
+    conv_id = "conv-tripwire"
+    index = {conv_id: MagicMock(user_id="alice", conv_id=conv_id)}
+    ws_send = AsyncMock()
+    state["ws_send"] = ws_send
+
+    ticks: list = []
+    done = asyncio.Event()
+    sample: dict = {}
+    monkeypatch.setattr(
+        "decafclaw.inbox._read_inbox",
+        _loop_probe(sample, ticks, result=[]),
+    )
+
+    ticker_task = asyncio.create_task(_ticker(ticks, done))
+    try:
+        await _handle_load_history(ws_send, index, "alice", {"conv_id": conv_id}, state)
+    finally:
+        done.set()
+        await ticker_task
+
+    assert sample.get("advanced", 0) >= NEEDED_TICKS, (
+        f"event loop was starved: only {sample.get('advanced', 0)} tick(s) advanced during "
+        "the inbox read — _handle_load_history is back to blocking on disk (#2326)"
+    )
+    frames = [call.args[0] for call in ws_send.await_args_list]
+    assert any(frame.get("type") == WSMessageType.CONV_HISTORY for frame in frames), "the history frame was never sent"
+
+
+# -- 8. Vault routes: tag collection / recent walk off the loop -------------
+
+
+def _vault_app(config):
+    config.http.enabled = True
+    config.http.secret = "test-secret"
+    config.http.host = "127.0.0.1"
+    config.http.port = 18880
+    config.http.base_url = ""
+    config.agent_path.mkdir(parents=True, exist_ok=True)
+    config.vault_agent_dir.mkdir(parents=True, exist_ok=True)
+    return create_app(config, EventBus())
+
+
+async def _authed_client(app, config):
+    transport = ASGITransport(app=app)
+    client = AsyncClient(transport=transport, base_url="http://test")
+    token = create_token(config, "testuser")
+    resp = await client.post("/api/auth/login", json={"token": token})
+    client.cookies = resp.cookies
+    return client
+
+
+@pytest.mark.asyncio
+async def test_vault_tags_does_not_block_loop_during_vault_scan(config, monkeypatch):
+    """``GET /api/vault/tags`` must offload ``collect_all_tags`` (#2326).
+
+    Inline, the full-vault ``rglob`` and per-file frontmatter parse froze the
+    server while the tags panel loaded. Offloaded, the ticker keeps ticking.
+    """
+    app = _vault_app(config)
+    ticks: list = []
+    done = asyncio.Event()
+    sample: dict = {}
+    monkeypatch.setattr(
+        vault_routes,
+        "collect_all_tags",
+        _loop_probe(sample, ticks, result={}),
+    )
+
+    client = await _authed_client(app, config)
+    ticker_task = asyncio.create_task(_ticker(ticks, done))
+    try:
+        resp = await client.get("/api/vault/tags")
+    finally:
+        done.set()
+        await ticker_task
+        await client.aclose()
+
+    assert resp.status_code == 200
+    assert sample.get("advanced", 0) >= NEEDED_TICKS, (
+        f"event loop was starved: only {sample.get('advanced', 0)} tick(s) advanced during "
+        "the vault tag scan — collect_all_tags is back inline on the loop (#2326)"
+    )
+
+
+@pytest.mark.asyncio
+async def test_vault_recent_does_not_block_loop_during_vault_walk(config, monkeypatch):
+    """``GET /api/vault/recent`` must offload the recursive page walk (#2326).
+
+    Inline, ``rglob("*.md")`` plus a frontmatter read per page froze the
+    server on large vaults. Offloaded, the ticker keeps ticking.
+    """
+    app = _vault_app(config)
+    ticks: list = []
+    done = asyncio.Event()
+    sample: dict = {}
+    monkeypatch.setattr(
+        vault_routes,
+        "_scan_recent_pages",
+        _loop_probe(sample, ticks, result=[]),
+    )
+
+    client = await _authed_client(app, config)
+    ticker_task = asyncio.create_task(_ticker(ticks, done))
+    try:
+        resp = await client.get("/api/vault/recent")
+    finally:
+        done.set()
+        await ticker_task
+        await client.aclose()
+
+    assert resp.status_code == 200
+    assert sample.get("advanced", 0) >= NEEDED_TICKS, (
+        f"event loop was starved: only {sample.get('advanced', 0)} tick(s) advanced during "
+        "the vault walk — the recent-pages scan is back inline on the loop (#2326)"
+    )
+
+
+# -- 9. Vault skill tools: scans off the loop -------------------------------
+
+
+def _tool_ctx(config):
+    """Minimal Context stand-in for tool functions that only read ``config``."""
+    return SimpleNamespace(config=config)
+
+
+@pytest.mark.asyncio
+async def test_vault_read_suggestions_do_not_block_loop(config, monkeypatch):
+    """``vault_read`` must offload its ``resolve_page`` / ``suggest_pages`` scans (#2327).
+
+    When the page is missing, the tool falls back to ``suggest_pages``, which
+    walks the whole vault with ``rglob`` and runs ``difflib``. Inline, that
+    froze every other request while the model waited for a typo suggestion.
+    """
+    config.vault_root.mkdir(parents=True, exist_ok=True)
+    ticks: list = []
+    done = asyncio.Event()
+    sample: dict = {}
+    monkeypatch.setattr(vault_tools, "resolve_page", lambda *args, **kwargs: None)
+    monkeypatch.setattr(
+        vault_tools,
+        "suggest_pages",
+        _loop_probe(sample, ticks, result=["agent/pages/Alpha"]),
+    )
+
+    ticker_task = asyncio.create_task(_ticker(ticks, done))
+    try:
+        result = await vault_tools.tool_vault_read(_tool_ctx(config), "Missing Page")
+    finally:
+        done.set()
+        await ticker_task
+
+    assert "Did you mean: agent/pages/Alpha?" in result.text
+    assert sample.get("advanced", 0) >= NEEDED_TICKS, (
+        f"event loop was starved: only {sample.get('advanced', 0)} tick(s) advanced during "
+        "the missing-page suggestion scan — suggest_pages is back inline on the loop (#2327)"
+    )
+
+
+@pytest.mark.asyncio
+async def test_vault_search_substring_fallback_does_not_block_loop(config, monkeypatch):
+    """``vault_search``'s substring fallback must offload ``_substring_search`` (#2327).
+
+    The fallback walks the whole vault and reads every ``.md`` file; inline it
+    froze the server for seconds on a large vault.
+    """
+    config.vault_root.mkdir(parents=True, exist_ok=True)
+    ticks: list = []
+    done = asyncio.Event()
+    sample: dict = {}
+    monkeypatch.setattr(
+        vault_tools,
+        "_substring_search",
+        _loop_probe(sample, ticks, result=ToolResult(text="found it")),
+    )
+
+    ticker_task = asyncio.create_task(_ticker(ticks, done))
+    try:
+        result = await vault_tools.tool_vault_search(_tool_ctx(config), "needle")
+    finally:
+        done.set()
+        await ticker_task
+
+    assert result.text == "found it"
+    assert sample.get("advanced", 0) >= NEEDED_TICKS, (
+        f"event loop was starved: only {sample.get('advanced', 0)} tick(s) advanced during "
+        "the substring vault scan — _substring_search is back inline on the loop (#2327)"
+    )
+
+
+@pytest.mark.asyncio
+async def test_vault_list_does_not_block_loop_during_page_walk(config, monkeypatch):
+    """``vault_list`` must offload its recursive page walk and ``stat`` calls (#2327).
+
+    Inline, the ``rglob`` plus a ``stat`` per page froze the server while the
+    model listed a folder.
+    """
+    config.vault_root.mkdir(parents=True, exist_ok=True)
+    ticks: list = []
+    done = asyncio.Event()
+    sample: dict = {}
+    monkeypatch.setattr(
+        vault_tools,
+        "_list_vault_pages",
+        _loop_probe(sample, ticks, result="0 page(s)"),
+    )
+
+    ticker_task = asyncio.create_task(_ticker(ticks, done))
+    try:
+        result = await vault_tools.tool_vault_list(_tool_ctx(config))
+    finally:
+        done.set()
+        await ticker_task
+
+    assert result == "0 page(s)"
+    assert sample.get("advanced", 0) >= NEEDED_TICKS, (
+        f"event loop was starved: only {sample.get('advanced', 0)} tick(s) advanced during "
+        "the vault listing walk — _list_vault_pages is back inline on the loop (#2327)"
+    )
+
+
+@pytest.mark.asyncio
+async def test_vault_tags_tool_does_not_block_loop_during_vault_scan(config, monkeypatch):
+    """``vault_tags`` must offload ``collect_all_tags`` (#2327).
+
+    The scan reads frontmatter from every page and journal entry; inline it
+    froze the server while the tag vocabulary was assembled.
+    """
+    ticks: list = []
+    done = asyncio.Event()
+    sample: dict = {}
+    monkeypatch.setattr(
+        vault_tools,
+        "collect_all_tags",
+        _loop_probe(sample, ticks, result={}),
+    )
+
+    ticker_task = asyncio.create_task(_ticker(ticks, done))
+    try:
+        result = await vault_tools.tool_vault_tags(_tool_ctx(config))
+    finally:
+        done.set()
+        await ticker_task
+
+    assert result.data == {"tags": []}
+    assert sample.get("advanced", 0) >= NEEDED_TICKS, (
+        f"event loop was starved: only {sample.get('advanced', 0)} tick(s) advanced during "
+        "the vault tag scan — collect_all_tags is back inline on the loop (#2327)"
+    )
+
+
+# -- 10. Vault retrieval: sync SQLite/filesystem work off the loop -----------
 #
 # ``retrieve_memory_context`` / ``search_vault_content`` ran synchronous SQLite
 # queries, per-candidate file reads, and a ``vault.rglob("*.md")`` scan per

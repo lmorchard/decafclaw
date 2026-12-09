@@ -24,6 +24,8 @@ export class ChatMessage extends LitElement {
     usage: { type: Object, attribute: false },
     /** Last LLM call performance for the turn: {ttft_ms, completion_tps, model} (#2253). */
     lastCall: { type: Object, attribute: false },
+    /** Grounded-answer sources for an assistant turn: [{uri, title}] (#2255). */
+    citations: { type: Array, attribute: false },
     timestamp: { type: String },
     attachments: { type: Array, attribute: false },
     record: { type: Object, attribute: false },
@@ -39,6 +41,8 @@ export class ChatMessage extends LitElement {
     source: { type: String, attribute: false },
     sourceConvId: { type: String, attribute: false },
     sourceTitle: { type: String, attribute: false },
+    /** Parent conversation id for a side-question spawn provenance note (#2318). */
+    parentConvId: { type: String, attribute: false },
   };
 
   createRenderRoot() { return this; }
@@ -68,6 +72,8 @@ export class ChatMessage extends LitElement {
     this.usage = null;
     /** @type {object|null} */
     this.lastCall = null;
+    /** @type {Array<{uri: string, title: string}>|null} */
+    this.citations = null;
     this.timestamp = '';
     /** @type {Array|null} */
     this.attachments = null;
@@ -87,6 +93,7 @@ export class ChatMessage extends LitElement {
     this.source = '';
     this.sourceConvId = '';
     this.sourceTitle = '';
+    this.parentConvId = '';
   }
 
   connectedCallback() {
@@ -212,6 +219,27 @@ export class ChatMessage extends LitElement {
       return html`<tool-message .tool=${'mcp_references'} .content=${this.content} .icon=${'🔌'}></tool-message>`;
     }
 
+    if (this.role === 'system' && this.parentConvId) {
+      // Spawned from a side question (#2196, #2318): a visible provenance
+      // notice with a one-click return path to the parent conversation, so
+      // switching into the spawned session never strands the user. The link
+      // routes through the shared conversation-link router (app.js selects
+      // the parent conversation on a plain click); its href keeps modified
+      // clicks working as a deep link.
+      return html`
+        <div class="chat-event spawn-provenance">
+          <span class="icon">↩</span>
+          <span class="content">${this.content}</span>
+          <a
+            class="conversation-link"
+            data-conv-id=${this.parentConvId}
+            href="?conv=${encodeURIComponent(this.parentConvId)}"
+            title="Return to the conversation this one was spawned from"
+          >Return to the parent conversation</a>
+        </div>
+      `;
+    }
+
     if (this.role === 'tool_call') {
       return html`<tool-call-message variant="tool_call" .content=${this.content} .statusHistory=${this.statusHistory}></tool-call-message>`;
     }
@@ -272,7 +300,9 @@ export class ChatMessage extends LitElement {
           .streaming=${this.streaming}
           .usage=${this.usage}
           .lastCall=${this.lastCall}
+          .citations=${this.citations}
           .timestamp=${this.timestamp}
+          .isError=${this.isError}
         ></assistant-message>
         ${this.#branchButton()}
       </div>`;

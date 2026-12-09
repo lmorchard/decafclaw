@@ -3,7 +3,7 @@
    only makes the trigger fill its settings block the way the native <select>
    it replaced did. Tag-qualified so it applies wherever the consumer is
    mounted, and ties the popup's own class specificity per the cascade rule
-   in docs/web-ui-design.md. */
+   in docs/interfaces/web-ui-design.md. */
 
 model-select {
   display: block;

@@ -158,7 +158,7 @@ Be concise but don't lose critical details. Format as a brief narrative."""
 # Appended to the compaction prompt when decisions_enabled is true.
 # Asks the model to emit a fenced JSON block alongside its prose so a
 # structured slice can be threaded forward through future compactions.
-# See docs/context-composer.md and #302.
+# See docs/architecture/context-composer.md and #302.
 DECISIONS_PROMPT_ADDENDUM = """\
 
 After your prose summary, append a JSON block in this exact shape:
@@ -612,6 +612,7 @@ def _rebuild_history(
     conv_id: str,
     *,
     slice_prefix: str = "",
+    security_prefix: str = "",
 ) -> None:
     """Clear history and replace with summary + recent messages.
 
@@ -621,8 +622,12 @@ def _rebuild_history(
     prepended to the prose summary inside the same single user-role
     summary message. Empty string when the slice is empty or
     ``decisions_enabled`` is false.
+
+    ``security_prefix`` is a deterministic notice carrying tool-result
+    security flags across summarization (#2210). It is prepended alongside
+    the slice so a flagged result cannot be laundered away.
     """
-    body = f"{slice_prefix}{summary}" if slice_prefix else summary
+    body = f"{slice_prefix}{security_prefix}{summary}" if (slice_prefix or security_prefix) else summary
     summary_msg = {
         "role": "user",
         "content": f"{SUMMARY_PREFIX}{body}",
@@ -789,8 +794,21 @@ async def compact_history(ctx: "Context", history: list) -> bool:
             else:
                 log.debug("Compaction response had no parseable slice; prose-only fallback")
 
-        # Rebuild history with summary + recent
-        _rebuild_history(history, clean_summary, recent_messages, config, conv_id, slice_prefix=slice_prefix)
+        # Rebuild history with summary + recent. Security flags found in the
+        # turns about to be summarized are carried forward deterministically so
+        # summarization cannot launder them away (#2210).
+        from ..extensions.output_guard import retained_security_notice
+
+        security_prefix = retained_security_notice(mode.old_messages)
+        _rebuild_history(
+            history,
+            clean_summary,
+            recent_messages,
+            config,
+            conv_id,
+            slice_prefix=slice_prefix,
+            security_prefix=security_prefix,
+        )
 
         # #1005 — the meter shows the prompt size of the last LLM call, which
         # by definition exceeded the compaction threshold (>100%) and is not

@@ -1,0 +1,375 @@
+# Configuration Reference
+
+DecafClaw resolves configuration in priority order (first non-empty wins):
+
+1. **Environment variables** (or `.env`; set `DECACLAW_LOAD_DOTENV=0` to skip `.env` import)
+2. **Config file** (`data/{agent_id}/config.json`)
+3. **Dataclass defaults** (`src/decafclaw/config.py`, `src/decafclaw/config_types.py`)
+
+List fields accept comma-separated strings (`a,b`) or JSON arrays (`["a","b"]`) from env vars; dict fields accept JSON objects (`{"k": v}`).
+
+## CLI tool
+
+```bash
+decafclaw config show              # all resolved values (secrets masked); shortcut: make config
+decafclaw config show <group>      # filter by group or top-level scalar
+decafclaw config show --reveal     # unmask secret values
+decafclaw config get <dotted.key>  # single value
+decafclaw config set <dotted.key> <value>
+decafclaw config import [.env]     # migrate .env entries into config.json
+```
+
+## Top-level fields
+
+| Field | Type | Default | Env Var | Description |
+|-------|------|---------|---------|-------------|
+| `default_model` | str | `""` | `DECAFCLAW_DEFAULT_MODEL` / `DEFAULT_MODEL` | Default `model_configs` key |
+| `auxiliary_model` | str | `""` | `DECAFCLAW_AUXILIARY_MODEL` / `AUXILIARY_MODEL` | Background model for compaction, titling, judge fallback |
+| `extra_skill_paths` | list[str] | `[]` | `EXTRA_SKILL_PATHS` | Additional skill directories or direct skill paths |
+| `skills_always_loaded` | list[str] | `[]` | `SKILLS_ALWAYS_LOADED` | Trusted-tier skills to always load at startup |
+| `trusted_workspace_skills` | list[str] | `[]` | `TRUSTED_WORKSPACE_SKILLS` | Workspace skill names promoted for scheduled turns |
+| `max_tool_output_bytes` | int \| null | `51200` | `MAX_TOOL_OUTPUT_BYTES` | Tool output preview byte cap (`null` disables) |
+| `max_tool_output_lines` | int | `2000` | `MAX_TOOL_OUTPUT_LINES` | Tool output preview line cap |
+| `max_tool_output_disk_bytes` | int | `10485760` | `MAX_TOOL_OUTPUT_DISK_BYTES` | Disk cap (10 MB) for spilled `tool_outputs/` artifacts |
+| `max_file_share_bytes` | int | `26214400` | `MAX_FILE_SHARE_BYTES` | Max file size (25 MB) for `file_share` |
+
+## Config groups
+
+### `llm` (legacy)
+
+Prefer `providers` + `model_configs`. Auto-migrates in memory to a `"default"` `openai-compat` provider when `providers` is empty.
+
+| Field | Type | Default | Env Var | Secret |
+|-------|------|---------|---------|--------|
+| `url` | str | `""` | `LLM_URL` | |
+| `model` | str | `""` | `LLM_MODEL` | |
+| `api_key` | str | `""` | `LLM_API_KEY` | yes |
+| `streaming` | bool | `true` | `LLM_STREAMING` | |
+| `timeout` | int | `300` | `LLM_TIMEOUT` | |
+| `context_window_size` | int | `0` | `LLM_CONTEXT_WINDOW_SIZE` | |
+
+### `providers` & `model_configs`
+
+Named provider connections and model policies. See [LLM Providers](providers.md) and [Model Selection](model-selection.md).
+
+### `agent`
+
+`data_home` and `id` resolve from env only (bootstrap).
+
+| Field | Type | Default | Env Var |
+|-------|------|---------|---------|
+| `data_home` | str | `./data` | `DATA_HOME` |
+| `id` | str | `decafclaw` | `AGENT_ID` |
+| `user_id` | str | `user` | `AGENT_USER_ID` |
+| `max_tool_iterations` | int | `200` | `MAX_TOOL_ITERATIONS` |
+| `max_concurrent_tools` | int | `5` | `MAX_CONCURRENT_TOOLS` |
+| `max_message_length` | int | `50000` | `MAX_MESSAGE_LENGTH` |
+| `tool_context_budget_pct` | float | `0.10` | `TOOL_CONTEXT_BUDGET_PCT` |
+| `critical_tools` | list[str] | `[]` | `CRITICAL_TOOLS` |
+| `child_max_tool_iterations` | int | `10` | `CHILD_MAX_TOOL_ITERATIONS` |
+| `child_timeout_sec` | int | `300` | `CHILD_TIMEOUT_SEC` |
+| `max_parallel_delegates` | int | `3` | `MAX_PARALLEL_DELEGATES` |
+| `max_tasks_per_delegate_call` | int | `10` | `MAX_TASKS_PER_DELEGATE_CALL` |
+| `tool_timeout_sec` | int | `180` | `TOOL_TIMEOUT_SEC` |
+| `tool_error_budget` | int | `3` | `TOOL_ERROR_BUDGET` |
+| `confirmation_timeout_sec` | int \| null | `null` | `CONFIRMATION_TIMEOUT_SEC` |
+| `turn_on_new_message` | str | `queue` | `AGENT_TURN_ON_NEW_MESSAGE` |
+| `show_context_status` | bool | `true` | `SHOW_CONTEXT_STATUS` |
+| `auto_refresh_skills` | bool | `true` | `AUTO_REFRESH_SKILLS` |
+| `preemptive_search.enabled` | bool | `true` | *(no env var)* |
+| `preemptive_search.max_matches` | int | `10` | *(no env var)* |
+
+### `mattermost`
+
+Set `MATTERMOST_ENABLED=false` to run the web gateway without connecting to Mattermost.
+
+| Field | Type | Default | Env Var | Secret |
+|-------|------|---------|---------|--------|
+| `enabled` | bool | `true` | `MATTERMOST_ENABLED` | |
+| `url` | str | `""` | `MATTERMOST_URL` | |
+| `token` | str | `""` | `MATTERMOST_TOKEN` | yes |
+| `bot_username` | str | `""` | `MATTERMOST_BOT_USERNAME` | |
+| `ignore_bots` | bool | `true` | `MATTERMOST_IGNORE_BOTS` | |
+| `ignore_webhooks` | bool | `false` | `MATTERMOST_IGNORE_WEBHOOKS` | |
+| `debounce_ms` | int | `1000` | `MATTERMOST_DEBOUNCE_MS` | |
+| `cooldown_ms` | int | `1000` | `MATTERMOST_COOLDOWN_MS` | |
+| `require_mention` | bool | `true` | `MATTERMOST_REQUIRE_MENTION` | |
+| `user_rate_limit_ms` | int | `500` | `MATTERMOST_USER_RATE_LIMIT_MS` | |
+| `channel_blocklist` | list[str] | `[]` | `MATTERMOST_CHANNEL_BLOCKLIST` | |
+| `circuit_breaker_max` | int | `10` | `MATTERMOST_CIRCUIT_BREAKER_MAX` | |
+| `circuit_breaker_window_sec` | int | `30` | `MATTERMOST_CIRCUIT_BREAKER_WINDOW_SEC` | |
+| `circuit_breaker_pause_sec` | int | `60` | `MATTERMOST_CIRCUIT_BREAKER_PAUSE_SEC` | |
+| `enable_emoji_confirms` | bool | `true` | `MATTERMOST_ENABLE_EMOJI_CONFIRMS` | |
+| `stream_throttle_ms` | int | `200` | `MATTERMOST_STREAM_THROTTLE_MS` / `LLM_STREAM_THROTTLE_MS` | |
+
+### `http` & `terminal`
+
+| Group.Field | Type | Default | Env Var | Secret |
+|-------------|------|---------|---------|--------|
+| `http.enabled` | bool | `false` | `HTTP_ENABLED` | |
+| `http.host` | str | `0.0.0.0` | `HTTP_HOST` | |
+| `http.port` | int | `18880` | `HTTP_PORT` | |
+| `http.secret` | str | `""` | `HTTP_SECRET` | yes |
+| `http.base_url` | str | `""` | `HTTP_BASE_URL` | |
+| `http.max_upload_bytes` | int | `104857600` | `HTTP_MAX_UPLOAD_BYTES` | |
+| `terminal.enabled` | bool | `true` | `TERMINAL_ENABLED` | |
+| `terminal.buffer_bytes` | int | `10485760` | `TERMINAL_BUFFER_BYTES` | |
+| `terminal.default_cwd` | str \| null | `null` | `TERMINAL_DEFAULT_CWD` | |
+| `terminal.allowed_cwd_roots` | list[str] | `[]` | `TERMINAL_ALLOWED_CWD_ROOTS` | |
+| `terminal.shell_override` | str \| null | `null` | `TERMINAL_SHELL_OVERRIDE` | |
+| `terminal.max_sessions_per_conv` | int | `8` | `TERMINAL_MAX_SESSIONS_PER_CONV` | |
+
+See [Web UI](../interfaces/web-ui.md), [HTTP Server](../interfaces/http-server.md), and [Web Terminal](../interfaces/web-terminal.md).
+
+### `compaction`, `cleanup`, `image_budget`, `notes`
+
+See [Context Composer](../architecture/context-composer.md), [Conversations](../memory/conversations.md), and [Notes](../memory/notes.md).
+
+| Group.Field | Type | Default | Env Var | Secret |
+|-------------|------|---------|---------|--------|
+| `compaction.url` / `model` | str | `""` | `COMPACTION_LLM_URL` / `COMPACTION_LLM_MODEL` | |
+| `compaction.api_key` | str | `""` | `COMPACTION_LLM_API_KEY` | yes |
+| `compaction.max_tokens` | int | `100000` | `COMPACTION_MAX_TOKENS` | |
+| `compaction.llm_max_tokens` | int | `0` | `COMPACTION_LLM_MAX_TOKENS` | |
+| `compaction.threshold_ratio` | float \| null | `null` | `COMPACTION_THRESHOLD_RATIO` | |
+| `compaction.preserve_turns` | int | `2` | `COMPACTION_PRESERVE_TURNS` | |
+| `compaction.memory_sweep_enabled` | bool | `true` | `COMPACTION_MEMORY_SWEEP_ENABLED` | |
+| `compaction.decisions_enabled` | bool | `true` | `COMPACTION_DECISIONS_ENABLED` | |
+| `compaction.decisions_max_per_category` | int | `30` | `COMPACTION_DECISIONS_MAX_PER_CATEGORY` | |
+| `cleanup.enabled` | bool | `true` | `CLEANUP_ENABLED` | |
+| `cleanup.preserve_prompt_cache` | bool | `true` | `CLEANUP_PRESERVE_PROMPT_CACHE` | |
+| `cleanup.min_turn_age` | int | `2` | `CLEANUP_MIN_TURN_AGE` | |
+| `cleanup.min_size_bytes` | int | `1024` | `CLEANUP_MIN_SIZE_BYTES` | |
+| `cleanup.preserve_tools` | list[str] | `["activate_skill", "checklist_*"]` | `CLEANUP_PRESERVE_TOOLS` | |
+| `cleanup.prune_resolved_errors` | bool | `true` | `CLEANUP_PRUNE_RESOLVED_ERRORS` | |
+| `cleanup.prune_resolved_same_args_only` | bool | `false` | `CLEANUP_PRUNE_RESOLVED_SAME_ARGS_ONLY` | |
+| `cleanup.prune_superseded_reads` | bool | `true` | `CLEANUP_PRUNE_SUPERSEDED_READS` | |
+| `image_budget.providers` | dict | `{}` | `IMAGE_BUDGET_PROVIDERS` | |
+| `notes.enabled` | bool | `true` | `NOTES_ENABLED` | |
+| `notes.max_entry_chars` | int | `1024` | `NOTES_MAX_ENTRY_CHARS` | |
+| `notes.context_max_entries` | int | `20` | `NOTES_CONTEXT_MAX_ENTRIES` | |
+| `notes.context_max_chars` | int | `4096` | `NOTES_CONTEXT_MAX_CHARS` | |
+| `notes.max_total_entries` | int | `1000` | `NOTES_MAX_TOTAL_ENTRIES` | |
+
+### `vault`, `vault_guide`, `vault_retrieval`, `recent_journal`, `memory`, `relevance`, `importance`, `embedding`
+
+See [Vault](../memory/vault.md), [Semantic Search](../memory/semantic-search.md), and [Context Composer](../architecture/context-composer.md).
+
+| Group.Field | Type | Default | Env Var | Secret |
+|-------------|------|---------|---------|--------|
+| `vault.vault_path` | str | `workspace/vault/` | `VAULT_VAULT_PATH` | |
+| `vault.agent_folder` | str | `agent/` | `VAULT_AGENT_FOLDER` | |
+| `vault.recent_changes_limit` | int | `50` | `VAULT_RECENT_CHANGES_LIMIT` | |
+| `vault.user_writable_paths` | list[str] | `[]` | `VAULT_USER_WRITABLE_PATHS` | |
+| `vault_guide.enabled` | bool | `true` | `VAULT_GUIDE_ENABLED` | |
+| `vault_guide.path` | str | `AGENTS.md` | `VAULT_GUIDE_PATH` | |
+| `vault_guide.max_tokens` | int | `2000` | `VAULT_GUIDE_MAX_TOKENS` | |
+| `vault_retrieval.enabled` | bool | `true` | `VAULT_RETRIEVAL_ENABLED` / `MEMORY_CONTEXT_ENABLED` | |
+| `vault_retrieval.similarity_threshold` | float | `0.3` | `VAULT_RETRIEVAL_SIMILARITY_THRESHOLD` | |
+| `vault_retrieval.max_results` | int | `5` | `VAULT_RETRIEVAL_MAX_RESULTS` | |
+| `vault_retrieval.max_tokens` | int | `4000` | `VAULT_RETRIEVAL_MAX_TOKENS` | |
+| `vault_retrieval.show_in_ui` | bool | `true` | `VAULT_RETRIEVAL_SHOW_IN_UI` | |
+| `vault_retrieval.mode` | RetrievalMode | `always` | `VAULT_RETRIEVAL_MODE` | |
+| `vault_retrieval.headline_summary_max_chars` | int | `120` | `VAULT_RETRIEVAL_HEADLINE_SUMMARY_MAX_CHARS` | |
+| `vault_retrieval.tapered_top_n_detailed` | int | `1` | `VAULT_RETRIEVAL_TAPERED_TOP_N_DETAILED` | |
+| `vault_retrieval.tapered_summary_max_chars` | int | `140` | `VAULT_RETRIEVAL_TAPERED_SUMMARY_MAX_CHARS` | |
+| `vault_retrieval.hybrid_enabled` | bool | `true` | `VAULT_RETRIEVAL_HYBRID_ENABLED` | |
+| `vault_retrieval.rrf_k` | int | `60` | `VAULT_RETRIEVAL_RRF_K` | |
+| `vault_retrieval.fts_weight` | float | `1.0` | `VAULT_RETRIEVAL_FTS_WEIGHT` | |
+| `vault_retrieval.vector_weight` | float | `1.0` | `VAULT_RETRIEVAL_VECTOR_WEIGHT` | |
+| `vault_retrieval.hybrid_candidates` | int | `20` | `VAULT_RETRIEVAL_HYBRID_CANDIDATES` | |
+| `recent_journal.enabled` | bool | `true` | `RECENT_JOURNAL_ENABLED` | |
+| `recent_journal.max_hours` | int | `24` | `RECENT_JOURNAL_MAX_HOURS` | |
+| `recent_journal.max_entries` | int | `5` | `RECENT_JOURNAL_MAX_ENTRIES` | |
+| `recent_journal.max_tokens` | int | `1024` | `RECENT_JOURNAL_MAX_TOKENS` | |
+| `memory.standing_models` | list[str] | `[]` | `MEMORY_STANDING_MODELS` | |
+| `memory.standing_models_max_tokens` | int | `400` | `MEMORY_STANDING_MODELS_MAX_TOKENS` | |
+| `relevance.w_similarity` / `w_recency` / `w_importance` | float | `0.625` / `0.375` / `0.0` | `RELEVANCE_W_*` | |
+| `relevance.recency_decay_rate` | float | `0.99` | `RELEVANCE_RECENCY_DECAY_RATE` | |
+| `relevance.min_composite_score` | float | `0.65` | `RELEVANCE_MIN_COMPOSITE_SCORE` | |
+| `relevance.graph_expansion_enabled` | bool | `true` | `RELEVANCE_GRAPH_EXPANSION_ENABLED` | |
+| `relevance.graph_expansion_similarity_discount` | float | `0.7` | `RELEVANCE_GRAPH_EXPANSION_SIMILARITY_DISCOUNT` | |
+| `importance.w_retrieval` / `w_inbound` / `w_reference` | float | `0.0` / `1.0` / `0.0` | `IMPORTANCE_W_*` | |
+| `embedding.model` | str | `text-embedding-004` | `EMBEDDING_MODEL` | |
+| `embedding.provider` | str | `""` | `EMBEDDING_PROVIDER` | |
+| `embedding.url` | str | (from `llm`) | `EMBEDDING_URL` | |
+| `embedding.api_key` | str | (from `llm`) | `EMBEDDING_API_KEY` | yes |
+| `embedding.search_strategy` | str | `substring` | `EMBEDDING_SEARCH_STRATEGY` / `MEMORY_SEARCH_STRATEGY` | |
+| `embedding.dimensions` | int | `768` | `EMBEDDING_DIMENSIONS` | |
+| `embedding.fastembed_worker_idle_timeout_sec` | float | `300` | `EMBEDDING_FASTEMBED_WORKER_IDLE_TIMEOUT_SEC` | |
+| `embedding.fastembed_worker_max_rss_mb` | int | `0` (disabled) | `EMBEDDING_FASTEMBED_WORKER_MAX_RSS_MB` | |
+
+### `shell`
+
+See [Shell Execution & Approval](../tools/shell.md) and [Deployment](deployment.md#shell-command-limits).
+
+| Field | Type | Default | Env Var |
+|-------|------|---------|---------|
+| `aux_approval_enabled` | bool | `false` | `SHELL_AUX_APPROVAL_ENABLED` |
+| `aux_approval_model` | str | `""` | `SHELL_AUX_APPROVAL_MODEL` |
+| `scope_rules_enabled` | bool | `true` | `SHELL_SCOPE_RULES_ENABLED` |
+| `scope_rule_min_approvals` | int | `2` | `SHELL_SCOPE_RULE_MIN_APPROVALS` |
+| `scope_rule_max_denials` | int | `0` | `SHELL_SCOPE_RULE_MAX_DENIALS` |
+| `read_only_enabled` | bool | `true` | `SHELL_READ_ONLY_ENABLED` |
+| `activity_window` | int | `50` | `SHELL_ACTIVITY_WINDOW` |
+| `direction_shadow_mode` | bool | `false` | `SHELL_DIRECTION_SHADOW_MODE` |
+| `opaque_arg_commands` | list[str] | `[]` | `SHELL_OPAQUE_ARG_COMMANDS` |
+| `read_only_allowed_roots` | list[str] | `[]` | `SHELL_READ_ONLY_ALLOWED_ROOTS` |
+| `foreground_wait_budget_sec` | float \| null | `null` | `SHELL_FOREGROUND_WAIT_BUDGET_SEC` |
+| `max_runtime_sec` | float | `30.0` | `SHELL_MAX_RUNTIME_SEC` |
+| `resource_limits_enabled` | bool | `true` | `SHELL_RESOURCE_LIMITS_ENABLED` |
+| `memory_max` | str | `40%` | `SHELL_MEMORY_MAX` |
+| `memory_high` | str | `""` | `SHELL_MEMORY_HIGH` |
+| `memory_swap_max` | str | `0` | `SHELL_MEMORY_SWAP_MAX` |
+| `cpu_weight` | int \| null | `50` | `SHELL_CPU_WEIGHT` |
+| `tasks_max` | int \| null | `512` | `SHELL_TASKS_MAX` |
+
+`read_only_allowed_roots` is an operator-only allowlist of directories outside
+the workspace that provably read-only shell commands may inspect (#2290). `~`
+and environment variables are expanded and symlinks resolved at check time.
+Native `workspace_*` file tools stay confined to `workspace_path`. Built-in
+secret names (`.env`, `*.token`, `*.key`, `*.pem`, `.git/config`, `secrets/`,
+`keys/`, `identity.json`, ...) and `secret_policy.refuse_paths` still block
+reads inside an allowed root; mutating commands are not exempt from approval.
+
+### `reflection`, `loop_breaker`, `reminders`, `lifecycle`, `workflow`
+
+See [Self-Reflection](../behavior/reflection.md), [Loop Breaker](../behavior/loop-breaker.md), [Scoped Reminders](../behavior/reminders.md), [Extensions](../architecture/extensions.md), and [Workflow Replay Engine](../behavior/workflows.md).
+
+| Group.Field | Type | Default | Env Var | Secret |
+|-------------|------|---------|---------|--------|
+| `reflection.enabled` | bool | `true` | `REFLECTION_ENABLED` | |
+| `reflection.url` / `model` | str | `""` | `REFLECTION_URL` / `REFLECTION_MODEL` | |
+| `reflection.verifier_model` | str | `""` | `REFLECTION_VERIFIER_MODEL` | |
+| `reflection.api_key` | str | `""` | `REFLECTION_API_KEY` | yes |
+| `reflection.max_retries` | int | `2` | `REFLECTION_MAX_RETRIES` | |
+| `reflection.visibility` | str | `hidden` | `REFLECTION_VISIBILITY` | |
+| `reflection.max_tool_result_len` | int | `2000` | `REFLECTION_MAX_TOOL_RESULT_LEN` | |
+| `loop_breaker.enabled` | bool | `true` | `LOOP_BREAKER_ENABLED` | |
+| `loop_breaker.repeat_threshold` | int | `3` | `LOOP_BREAKER_REPEAT_THRESHOLD` | |
+| `loop_breaker.error_threshold` | int | `4` | `LOOP_BREAKER_ERROR_THRESHOLD` | |
+| `loop_breaker.error_window` | int | `6` | `LOOP_BREAKER_ERROR_WINDOW` | |
+| `loop_breaker.exempt_tools` | tuple[str, ...] | `("wait", "shell_background_status", "ssh_background_status")` | `LOOP_BREAKER_EXEMPT_TOOLS` | |
+| `reminders.enabled` | bool | `false` | `REMINDERS_ENABLED` | |
+| `reminders.max_matches_per_rule` | int | `3` | `REMINDERS_MAX_MATCHES_PER_RULE` | |
+| `reminders.max_per_turn` | int | `2` | `REMINDERS_MAX_PER_TURN` | |
+| `lifecycle.pre_compose_timeout` | float | `0.3` | `LIFECYCLE_PRE_COMPOSE_TIMEOUT` | |
+| `lifecycle.pre_compose_token_ceiling` | int | `300` | `LIFECYCLE_PRE_COMPOSE_TOKEN_CEILING` | |
+| `lifecycle.pre_compaction_timeout` | float | `2.0` | `LIFECYCLE_PRE_COMPACTION_TIMEOUT` | |
+| `workflow.max_resume_attempts` | int | `3` | `WORKFLOW_MAX_RESUME_ATTEMPTS` | |
+
+### `heartbeat`, `schedules`, `pre_script`, `restart`, `background`, `file_watch`
+
+See [Heartbeat](../behavior/heartbeat.md), [Scheduled Tasks](../behavior/schedules.md), [Deployment](deployment.md), and [Background Wake](../behavior/background-wake.md).
+
+| Group.Field | Type | Default | Env Var |
+|-------------|------|---------|---------|
+| `heartbeat.interval` | str | `30m` | `HEARTBEAT_INTERVAL` |
+| `heartbeat.user` / `channel` | str | `""` | `HEARTBEAT_USER` / `HEARTBEAT_CHANNEL` |
+| `heartbeat.suppress_ok` | bool | `true` | `HEARTBEAT_SUPPRESS_OK` |
+| `schedules.enabled` | bool | `true` | `SCHEDULES_ENABLED` |
+| `pre_script.enabled` | bool | `true` | `PRE_SCRIPT_ENABLED` |
+| `pre_script.timeout_sec` | float | `60.0` | `PRE_SCRIPT_TIMEOUT_SEC` |
+| `restart.on_idle_max_wait_sec` | float | `120.0` | `RESTART_ON_IDLE_MAX_WAIT_SEC` |
+| `background.default_max_lifetime_sec` | float | `3600` | `BACKGROUND_DEFAULT_MAX_LIFETIME_SEC` |
+| `background.default_completion_tail_lines` | int | `50` | `BACKGROUND_DEFAULT_COMPLETION_TAIL_LINES` |
+| `background.wake_max_per_window` | int | `20` | `BACKGROUND_WAKE_MAX_PER_WINDOW` |
+| `background.wake_window_sec` | int | `60` | `BACKGROUND_WAKE_WINDOW_SEC` |
+| `file_watch.enabled` | bool | `true` | `FILE_WATCH_ENABLED` |
+| `file_watch.poll_interval_sec` | float | `1.0` | `FILE_WATCH_POLL_INTERVAL_SEC` |
+| `file_watch.max_timeout_sec` | int | `86400` | `FILE_WATCH_MAX_TIMEOUT_SEC` |
+| `file_watch.max_watches_per_conversation` | int | `16` | `FILE_WATCH_MAX_WATCHES_PER_CONVERSATION` |
+| `file_watch.notify_on_timeout` | bool | `false` | `FILE_WATCH_NOTIFY_ON_TIMEOUT` |
+
+### `notifications` & `email`
+
+See [Notifications](../behavior/notifications.md) and [Email](../behavior/email.md).
+
+| Group.Field | Type | Default | Env Var | Secret |
+|-------------|------|---------|---------|--------|
+| `notifications.retention_days` | int | `30` | `NOTIFICATIONS_RETENTION_DAYS` | |
+| `notifications.channels.mattermost_dm.enabled` | bool | `false` | `NOTIFICATIONS_CHANNELS_MATTERMOST_DM_ENABLED` | |
+| `notifications.channels.mattermost_dm.recipient_username` | str | `""` | `NOTIFICATIONS_CHANNELS_MATTERMOST_DM_RECIPIENT_USERNAME` | |
+| `notifications.channels.mattermost_dm.min_priority` | str | `high` | `NOTIFICATIONS_CHANNELS_MATTERMOST_DM_MIN_PRIORITY` | |
+| `notifications.channels.mattermost_dm.delivery` | str | `deferred` | `NOTIFICATIONS_CHANNELS_MATTERMOST_DM_DELIVERY` | |
+| `notifications.channels.mattermost_dm.escalate_after_sec` | float | `60.0` | `NOTIFICATIONS_CHANNELS_MATTERMOST_DM_ESCALATE_AFTER_SEC` | |
+| `notifications.channels.email.enabled` | bool | `false` | `NOTIFICATIONS_CHANNELS_EMAIL_ENABLED` | |
+| `notifications.channels.email.recipient_addresses` | list[str] | `[]` | `NOTIFICATIONS_CHANNELS_EMAIL_RECIPIENT_ADDRESSES` | |
+| `notifications.channels.email.min_priority` | str | `high` | `NOTIFICATIONS_CHANNELS_EMAIL_MIN_PRIORITY` | |
+| `notifications.channels.email.delivery` | str | `deferred` | `NOTIFICATIONS_CHANNELS_EMAIL_DELIVERY` | |
+| `notifications.channels.email.escalate_after_sec` | float | `60.0` | `NOTIFICATIONS_CHANNELS_EMAIL_ESCALATE_AFTER_SEC` | |
+| `notifications.channels.ntfy.enabled` | bool | `false` | `NOTIFICATIONS_CHANNELS_NTFY_ENABLED` | |
+| `notifications.channels.ntfy.server_url` | str | `https://ntfy.sh` | `NOTIFICATIONS_CHANNELS_NTFY_SERVER_URL` | |
+| `notifications.channels.ntfy.topic` | str | `""` | `NOTIFICATIONS_CHANNELS_NTFY_TOPIC` | |
+| `notifications.channels.ntfy.access_token` | str | `""` | `NOTIFICATIONS_CHANNELS_NTFY_ACCESS_TOKEN` | yes |
+| `notifications.channels.ntfy.min_priority` | str | `low` | `NOTIFICATIONS_CHANNELS_NTFY_MIN_PRIORITY` | |
+| `notifications.channels.ntfy.notify_on_confirmation` | bool | `true` | `NOTIFICATIONS_CHANNELS_NTFY_NOTIFY_ON_CONFIRMATION` | |
+| `notifications.channels.ntfy.default_priority` | int | `1` | `NOTIFICATIONS_CHANNELS_NTFY_DEFAULT_PRIORITY` | |
+| `notifications.channels.ntfy.confirmation_priority` | int | `3` | `NOTIFICATIONS_CHANNELS_NTFY_CONFIRMATION_PRIORITY` | |
+| `notifications.channels.ntfy.delivery` | str | `deferred` | `NOTIFICATIONS_CHANNELS_NTFY_DELIVERY` | |
+| `notifications.channels.ntfy.escalate_after_sec` | float | `60.0` | `NOTIFICATIONS_CHANNELS_NTFY_ESCALATE_AFTER_SEC` | |
+| `notifications.channels.ntfy.confirmation_escalate_after_sec` | float | `60.0` | `NOTIFICATIONS_CHANNELS_NTFY_CONFIRMATION_ESCALATE_AFTER_SEC` | |
+| `notifications.channels.vault_page.enabled` | bool | `true` | `NOTIFICATIONS_CHANNELS_VAULT_PAGE_ENABLED` | |
+| `notifications.channels.vault_page.min_priority` | str | `low` | `NOTIFICATIONS_CHANNELS_VAULT_PAGE_MIN_PRIORITY` | |
+| `notifications.channels.vault_page.folder` | str | `agent/pages/notifications` | `NOTIFICATIONS_CHANNELS_VAULT_PAGE_FOLDER` | |
+| `email.enabled` | bool | `false` | `EMAIL_ENABLED` | |
+| `email.smtp_host` / `smtp_port` | str / int | `""` / `587` | `EMAIL_SMTP_HOST` / `EMAIL_SMTP_PORT` | |
+| `email.smtp_username` / `smtp_password` | str | `""` | `EMAIL_SMTP_USERNAME` / `EMAIL_SMTP_PASSWORD` | yes |
+| `email.use_tls` | bool | `true` | `EMAIL_USE_TLS` | |
+| `email.sender_address` | str | `""` | `EMAIL_SENDER_ADDRESS` | |
+| `email.allowed_recipients` | list[str] | `[]` | `EMAIL_ALLOWED_RECIPIENTS` | |
+| `email.max_attachment_bytes` | int | `10485760` | `EMAIL_MAX_ATTACHMENT_BYTES` | |
+
+Note: when ntfy confirmation pushes are enabled and `agent.confirmation_timeout_sec` is set, config load rejects `confirmation_escalate_after_sec >= confirmation_timeout_sec`.
+
+### `telemetry`, `audit_log`, `widgets`, `secret_policy`
+
+See [Observability](../architecture/observability.md), [Metrics](../architecture/metrics.md), [Widgets](../interfaces/widgets.md), and [Data Layout](data-layout.md#secret-files).
+
+| Group.Field | Type | Default | Env Var |
+|-------------|------|---------|---------|
+| `telemetry.retention_days` | int | `30` | `TELEMETRY_RETENTION_DAYS` |
+| `telemetry.tool_usage_enabled` / `path` | bool / str | `true` / `tool_usage.jsonl` | `TELEMETRY_TOOL_USAGE_*` |
+| `telemetry.reflection_metrics_enabled` / `path` | bool / str | `true` / `reflection/metrics.jsonl` | `TELEMETRY_REFLECTION_METRICS_*` |
+| `telemetry.retrieval_enabled` / `path` | bool / str | `true` / `telemetry/retrieval.jsonl` | `TELEMETRY_RETRIEVAL_*` |
+| `telemetry.loop_breaker_enabled` / `path` | bool / str | `true` / `telemetry/loop_breaker.jsonl` | `TELEMETRY_LOOP_BREAKER_*` |
+| `telemetry.metrics_enabled` | bool | `true` | `TELEMETRY_METRICS_ENABLED` |
+| `telemetry.otlp_endpoint` | str \| null | `null` | `TELEMETRY_OTLP_ENDPOINT` |
+| `telemetry.otlp_service_name` | str | `decafclaw` | `TELEMETRY_OTLP_SERVICE_NAME` |
+| `audit_log.enabled` | bool | `true` | `AUDIT_LOG_ENABLED` |
+| `audit_log.path` | str | `audit.jsonl` | `AUDIT_LOG_PATH` |
+| `audit_log.max_size_bytes` | int | `10485760` | `AUDIT_LOG_MAX_SIZE_BYTES` |
+| `audit_log.max_backups` | int | `5` | `AUDIT_LOG_MAX_BACKUPS` |
+| `widgets.map.tile_url` | str | OSM public tiles | `WIDGETS_MAP_TILE_URL` |
+| `widgets.map.tile_attribution` | str | OSM attribution | `WIDGETS_MAP_TILE_ATTRIBUTION` |
+| `widgets.map.max_zoom` | int | `19` | `WIDGETS_MAP_MAX_ZOOM` |
+| `widgets.web_frame.allowed_origins` | list[str] | `[]` | `WIDGETS_WEB_FRAME_ALLOWED_ORIGINS` |
+| `widgets.web_frame.allow_lan_and_tailnet` | bool | `true` | `WIDGETS_WEB_FRAME_ALLOW_LAN_AND_TAILNET` |
+| `secret_policy.refuse_paths` | list[str] | `[]` | `SECRET_POLICY_REFUSE_PATHS` |
+| `secret_policy.redact_paths` | list[str] | `[]` | `SECRET_POLICY_REDACT_PATHS` |
+
+### `skills`, `extensions`, `env`
+
+- **`skills`**: freeform dict keyed by skill name; fields resolve through each skill's `SkillConfig` (`SKILLS_{NAME}_{FIELD}`, field `env_alias`, `config.skills`, default). See [Skills Overview](../skills/overview.md#skill-owned-config-skillconfig).
+- **`extensions`**: `{enabled, type, options}` entries; default-on extensions are seeded automatically. See [Extensions](../architecture/extensions.md).
+- **`env`**: string map applied to `os.environ` at startup and hot-reload (only for variables not already set by real env / `.env`).
+
+## Config hot-reload
+
+`src/decafclaw/config_watcher.py` watches `data/{agent_id}/config.json` and `mcp_servers.json` (shared filter with `make dev` via `_dev_filter.py`):
+
+- **Requires restart** (`requires_restart: true` event + graceful exit): `http`, `mattermost`, `telemetry`, `schedules`, and `mcp_servers.json`.
+- **Applied in place**: all other sections (`env` updates config-owned vars, `providers` rebuilds the provider registry and clears negative model-info caches, `extra_skill_paths` / `skills_always_loaded` / `trusted_workspace_skills` re-runs `rediscover_skills`, `heartbeat.interval` is re-read on next tick). Malformed JSON writes are ignored until valid.
+
+## Secrets & secret references
+
+Store literal secrets in the external `.env` and reference them as `${VAR_NAME}` in `config.json` (`decafclaw.secrets`). Run `make migrate-secrets-dry` / `make migrate-secrets` to extract existing literals from `config.json` into `.env`.
+
+## Separate config files
+
+- `data/{agent_id}/mcp_servers.json` — MCP server definitions
+- `data/{agent_id}/skill_permissions.json` — per-skill activation permissions
+- `data/{agent_id}/shell_allow_patterns.json` — approved shell command patterns
+- `data/{agent_id}/shell_scope_rules.jsonl` — global scope-keyed shell rules
+- `data/{agent_id}/ssh_rules.jsonl` — SSH host rules
+- `data/{agent_id}/reminders.json` — scoped tool reminders

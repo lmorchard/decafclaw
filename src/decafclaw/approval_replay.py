@@ -62,6 +62,8 @@ class ReplaySettings:
     aux_approval_enabled: bool = False
     allow_patterns: tuple[str, ...] = ()
     opaque_arg_commands: tuple[str, ...] = ()
+    read_only_allowed_roots: tuple[str, ...] = ()
+    read_only_secret_patterns: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -410,6 +412,8 @@ def _replay_one(command: ReplayCommand, settings: ReplaySettings) -> ReplayResul
         workspace_path=settings.workspace,
         is_autonomous=False,
         opaque_arg_commands=list(settings.opaque_arg_commands),
+        read_only_allowed_roots=list(settings.read_only_allowed_roots),
+        read_only_secret_patterns=list(settings.read_only_secret_patterns),
     )
 
     def result(tier: str, decision: str, reason: str = "", activity: Activity | None = None) -> ReplayResult:
@@ -432,7 +436,13 @@ def _replay_one(command: ReplayCommand, settings: ReplaySettings) -> ReplayResul
     cwd, cwd_reason = _shell_cwd(command.cwd, settings.workspace)
     if cwd is None:
         return result("cwd_outside", "block", cwd_reason)
-    if settings.read_only_enabled and is_read_only_command(command.command, cwd=cwd, workspace=settings.workspace):
+    if settings.read_only_enabled and is_read_only_command(
+        command.command,
+        cwd=cwd,
+        workspace=settings.workspace,
+        read_only_allowed_roots=settings.read_only_allowed_roots,
+        read_only_secret_patterns=settings.read_only_secret_patterns,
+    ):
         return result("read_only", "allow")
     if tier1.status == SecurityStatus.ASK:
         return result("security_monitor_ask", "prompt", tier1.reason)
@@ -571,6 +581,8 @@ def settings_from_config(config, root: Path, workspace_override: Path | None = N
         aux_approval_enabled=bool(getattr(config.shell, "aux_approval_enabled", False)),
         allow_patterns=tuple(_load_allow_patterns(SimpleNamespace(agent_path=agent_path))),
         opaque_arg_commands=tuple(getattr(config.shell, "opaque_arg_commands", ()) or ()),
+        read_only_allowed_roots=tuple(getattr(config.shell, "read_only_allowed_roots", ()) or ()),
+        read_only_secret_patterns=tuple(getattr(config.secret_policy, "refuse_paths", ()) or ()),
     )
 
 

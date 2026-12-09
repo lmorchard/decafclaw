@@ -42,6 +42,7 @@ try:
         env_sync,
         execute_job,
         find_lease,
+        hold_host,
         home_shell_path,
         job_remote_script,
         load_env_vars,
@@ -54,7 +55,10 @@ try:
         probe_host,
         reconcile_leases,
         refresh_fleet_lease_metrics,
+        release_host,
         remote_argv,
+        resolve_gh_token,
+        resolve_provider_credentials,
         resolve_recipes_dir,
         run_ssh,
         save_env_vars,
@@ -78,6 +82,7 @@ except ImportError:
         env_sync,
         execute_job,
         find_lease,
+        hold_host,
         home_shell_path,
         job_remote_script,
         load_env_vars,
@@ -90,7 +95,10 @@ except ImportError:
         probe_host,
         reconcile_leases,
         refresh_fleet_lease_metrics,
+        release_host,
         remote_argv,
+        resolve_gh_token,
+        resolve_provider_credentials,
         resolve_recipes_dir,
         run_ssh,
         save_env_vars,
@@ -167,7 +175,7 @@ def scavenger_probe(ctx: Any, host: str = "") -> str:
             continue
         st = probe_host(cfg, try_wake=False)
         ac_str = "Yes" if st.on_ac_power is True else ("No" if st.on_ac_power is False else "N/A")
-        status_str = "ELIGIBLE" if st.eligible else "BUSY/OFF"
+        status_str = "ON HOLD" if st.held else ("ELIGIBLE" if st.eligible else "BUSY/OFF")
         lines.append(
             f"{st.name:<14} {str(st.online):<8} {st.arch:<8} {st.engine:<8} {ac_str:<6} {status_str:<10} {st.reason}"
         )
@@ -176,6 +184,45 @@ def scavenger_probe(ctx: Any, host: str = "") -> str:
         lines.append(f"Reaped {len(reaped)} expired environment(s): {', '.join(reaped)}")
 
     return "\n".join(lines)
+
+
+def scavenger_hold(ctx: Any, host: str, minutes: int = 0, reason: str = "") -> str:
+    """Place a temporary or indefinite hold flag on a scavenger host."""
+    fleet = load_fleet_config()
+    cfg = fleet.get(host)
+    if not cfg:
+        return f"Error: Unknown host '{host}'"
+
+    ttl_min: Optional[int] = minutes if minutes and minutes > 0 else None
+    try:
+        result = hold_host(cfg, minutes=ttl_min, reason=reason)
+    except Exception as e:
+        return f"Error: {e}"
+
+    try:
+        probe_host(cfg, try_wake=False)
+    except Exception as exc:
+        log.debug("scavenger hold probe failed for %s: %s", host, exc)
+    return result["message"]
+
+
+def scavenger_release(ctx: Any, host: str) -> str:
+    """Remove a hold flag from a scavenger host."""
+    fleet = load_fleet_config()
+    cfg = fleet.get(host)
+    if not cfg:
+        return f"Error: Unknown host '{host}'"
+
+    try:
+        result = release_host(cfg)
+    except Exception as e:
+        return f"Error: {e}"
+
+    try:
+        probe_host(cfg, try_wake=False)
+    except Exception as exc:
+        log.debug("scavenger release probe failed for %s: %s", host, exc)
+    return result["message"]
 
 
 def scavenger_wake(ctx: Any, host: str) -> str:
@@ -335,6 +382,37 @@ def scavenger_exec_native(ctx: Any, host: str, command: str) -> str:
 # =============================================================================
 
 
+def _resolve_seed_credentials(
+    ctx: Any, providers: Optional[List[str]], include_gh_token: bool
+) -> Tuple[Dict[str, str], Optional[str]]:
+    """Resolve controller-side credentials for env seeding (#2337).
+
+    Returns ``(creds, None)`` on success or ``({}, error)`` when a requested
+    provider is unknown/unconfigured or no GitHub token can be resolved. The
+    resolved values never leave the controller except through the 0600 store
+    or in-memory exec forwarding, and callers must not echo them.
+    """
+    creds: Dict[str, str] = {}
+    if providers:
+        if not isinstance(providers, (list, tuple)) or not all(isinstance(n, str) for n in providers):
+            return {}, "Error: providers must be a list of provider names."
+        cfg = getattr(ctx, "config", None) if ctx is not None else None
+        try:
+            creds.update(resolve_provider_credentials(list(providers), config=cfg))
+        except ValueError as e:
+            return {}, f"Error: {e}"
+    if include_gh_token:
+        token, _source = resolve_gh_token()
+        if not token:
+            return (
+                {},
+                "Error: include_gh_token requested, but no GitHub token could be resolved (GH_TOKEN env, ghflow identity token file, or `gh auth token`).",
+            )
+        creds["GH_TOKEN"] = token
+        creds["GITHUB_TOKEN"] = token
+    return creds, None
+
+
 def scavenger_env_create(
     ctx: Any,
     env_id: str,
@@ -350,6 +428,8 @@ def scavenger_env_create(
     ttl: str = "2h",
     arch: str = "",
     env_vars: Optional[Dict[str, str]] = None,
+    providers: Optional[List[str]] = None,
+    include_gh_token: bool = False,
 ) -> str:
     """Reserve a stateful environment (container or native workspace) on the fleet."""
     invalid = _env_id_error(env_id)
@@ -380,6 +460,14 @@ def scavenger_env_create(
         except ValueError as e:
             return f"Error: {e}"
 
+    seeded, seed_error = _resolve_seed_credentials(ctx, providers, include_gh_token)
+    if seed_error:
+        return seed_error
+    merged: Optional[Dict[str, str]] = None
+    if seeded or clean_env:
+        # Explicit env_vars win over controller-side seeding for the same key.
+        merged = {**seeded, **(clean_env or {})}
+
     try:
         res = env_create(
             fleet=fleet,
@@ -396,9 +484,9 @@ def scavenger_env_create(
             ttl=ttl,
             arch=arch or None,
             recipes_dir=recipes_dir,
-            env_vars=clean_env,
+            env_vars=merged,
         )
-        env_note = f"\nEnv vars: {', '.join(sorted(clean_env))}" if clean_env else ""
+        env_note = f"\nEnv vars: {', '.join(sorted(merged))}" if merged else ""
         return (
             f"Environment '{res.env_id}' reserved on {res.host} ({res.kind}).\n"
             f"TTL: {res.ttl_seconds}s (expires in {int(res.expires_at - time.time())}s)\n"
@@ -523,24 +611,39 @@ async def scavenger_env_exec(
 def scavenger_env_set(
     ctx: Any,
     env_id: str,
-    env_vars: Dict[str, str],
+    env_vars: Optional[Dict[str, str]] = None,
     clear: bool = False,
+    providers: Optional[List[str]] = None,
+    include_gh_token: bool = False,
 ) -> str:
-    """Set or update environment variables stored for a reserved environment."""
+    """Set or update environment variables stored for a reserved environment.
+
+    ``providers`` / ``include_gh_token`` seed controller-side credentials
+    (#2337) resolved from the controller's own config, so secret values never
+    travel through tool arguments. Explicit ``env_vars`` win over seeded
+    values for the same key.
+    """
     invalid = _env_id_error(env_id)
     if invalid:
         return invalid
-    if not isinstance(env_vars, dict):
+    if env_vars is not None and not isinstance(env_vars, dict):
         return "Error: env_vars must be an object mapping names to values."
-    try:
-        clean_env = parse_env_assignments([f"{k}={v}" for k, v in env_vars.items()])
-    except ValueError as e:
-        return f"Error: {e}"
+    clean_env: Optional[Dict[str, str]] = None
+    if env_vars:
+        try:
+            clean_env = parse_env_assignments([f"{k}={v}" for k, v in env_vars.items()])
+        except ValueError as e:
+            return f"Error: {e}"
+
+    seeded, seed_error = _resolve_seed_credentials(ctx, providers, include_gh_token)
+    if seed_error:
+        return seed_error
+    final: Dict[str, str] = {**seeded, **(clean_env or {})}
 
     if clear:
-        save_env_vars(env_id, clean_env if clean_env else None)
-    else:
-        merge_env_vars(env_id, clean_env)
+        save_env_vars(env_id, final if final else None)
+    elif final:
+        merge_env_vars(env_id, final)
 
     current = load_env_vars(env_id)
     return f"Updated environment variables for '{env_id}' ({len(current)} keys: {', '.join(sorted(current.keys()))})"
@@ -808,6 +911,8 @@ def scavenger_runner_path(ctx: Any) -> str:
 TOOLS = {
     "scavenger_probe": scavenger_probe,
     "scavenger_wake": scavenger_wake,
+    "scavenger_hold": scavenger_hold,
+    "scavenger_release": scavenger_release,
     "scavenger_run": scavenger_run,
     "scavenger_exec_native": scavenger_exec_native,
     "scavenger_env_create": scavenger_env_create,
@@ -852,6 +957,48 @@ TOOL_DEFINITIONS = [
                     "host": {
                         "type": "string",
                         "description": "Target host name to wake.",
+                    }
+                },
+                "required": ["host"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "scavenger_hold",
+            "description": "Place a temporary or indefinite hold flag on a scavenger host (~/.scavenger-hold) so probes skip scheduling work on it.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "host": {
+                        "type": "string",
+                        "description": "Target host name to hold.",
+                    },
+                    "minutes": {
+                        "type": "integer",
+                        "description": "Optional hold duration in minutes (0 or omit for indefinite).",
+                    },
+                    "reason": {
+                        "type": "string",
+                        "description": "Optional reason recorded in the hold file (e.g. 'gaming').",
+                    },
+                },
+                "required": ["host"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "scavenger_release",
+            "description": "Remove a hold flag from a scavenger host so probes treat it as eligible again.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "host": {
+                        "type": "string",
+                        "description": "Target host name to release.",
                     }
                 },
                 "required": ["host"],
@@ -987,8 +1134,20 @@ TOOL_DEFINITIONS = [
                     },
                     "env_vars": {
                         "type": "object",
-                        "description": "Environment variables passed to every later env-exec in this environment (e.g. API keys, model endpoints). Stored in a 0600 file on the controller and never written to container labels.",
+                        "description": "Environment variables passed to every later env-exec in this environment (e.g. API keys, model endpoints). Stored in a 0600 file on the controller and never written to container labels. Prefer 'providers'/'include_gh_token' for controller credentials so secret values never pass through tool arguments.",
                         "additionalProperties": {"type": "string"},
+                    },
+                    "providers": {
+                        "type": "array",
+                        "items": {
+                            "type": "string",
+                            "enum": ["otari-homelab", "openai", "portia-llamacpp", "anthropic"],
+                        },
+                        "description": "Controller-side provider names whose credentials (from the controller's config) should be seeded into the environment's 0600 env_vars store, without passing secret values through tool arguments. 'otari-homelab' and 'openai' seed OPENAI_API_KEY/OPENAI_BASE_URL, 'portia-llamacpp' seeds PORTIA_API_KEY/PORTIA_BASE_URL, 'anthropic' seeds ANTHROPIC_API_KEY/ANTHROPIC_BASE_URL. Explicit env_vars win over seeded values.",
+                    },
+                    "include_gh_token": {
+                        "type": "boolean",
+                        "description": "When true, seed GH_TOKEN/GITHUB_TOKEN from the controller (GH_TOKEN env, ghflow identity token file, or `gh auth token`) into the environment's 0600 env_vars store.",
                     },
                 },
                 "required": ["env_id"],
@@ -1037,7 +1196,7 @@ TOOL_DEFINITIONS = [
         "type": "function",
         "function": {
             "name": "scavenger_env_set",
-            "description": "Set or merge environment variables stored for a reserved environment.",
+            "description": "Set or merge environment variables stored for a reserved environment. Supports controller-side credential seeding by provider name so secret values never pass through tool arguments.",
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -1047,15 +1206,27 @@ TOOL_DEFINITIONS = [
                     },
                     "env_vars": {
                         "type": "object",
-                        "description": "Dictionary of environment variables to set or merge.",
+                        "description": "Dictionary of environment variables to set or merge. Optional when seeding via providers/include_gh_token.",
                         "additionalProperties": {"type": "string"},
                     },
                     "clear": {
                         "type": "boolean",
                         "description": "If true, clears existing stored variables before setting new ones. Default false merges.",
                     },
+                    "providers": {
+                        "type": "array",
+                        "items": {
+                            "type": "string",
+                            "enum": ["otari-homelab", "openai", "portia-llamacpp", "anthropic"],
+                        },
+                        "description": "Controller-side provider names whose credentials (from the controller's config) should be seeded into the environment's 0600 env_vars store, without passing secret values through tool arguments. Explicit env_vars win over seeded values.",
+                    },
+                    "include_gh_token": {
+                        "type": "boolean",
+                        "description": "When true, seed GH_TOKEN/GITHUB_TOKEN from the controller (GH_TOKEN env, ghflow identity token file, or `gh auth token`) into the environment's 0600 env_vars store.",
+                    },
                 },
-                "required": ["env_id", "env_vars"],
+                "required": ["env_id"],
             },
         },
     },

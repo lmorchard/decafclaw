@@ -310,6 +310,86 @@ def _search_snippet(entry_text: str, query: str) -> str:
     return snippet
 
 
+def _scan_vault_folder(vault_resolved: Path, target_dir: Path, folder_param: str) -> tuple[list[dict], list[dict]]:
+    """List pages and subfolders in one vault folder (#2326).
+
+    Synchronous by design: callers run it through ``asyncio.to_thread`` so
+    the ``iterdir``/``stat``/frontmatter reads stay off the event loop.
+    """
+    pages = []
+    for child in target_dir.iterdir():
+        if child.is_file() and child.suffix == ".md":
+            try:
+                resolve_contained(vault_resolved, child, label="vault")
+            except PathContainmentError:
+                continue
+            stat = child.stat()
+            rel = child.relative_to(vault_resolved)
+            pages.append(
+                {
+                    "title": child.stem,
+                    "path": str(rel.with_suffix("")),
+                    "folder": folder_param,
+                    "modified": stat.st_mtime,
+                    "summary": _page_summary(child),
+                }
+            )
+    pages.sort(key=lambda p: p["title"].lower())
+
+    folders = []
+    for child in sorted(target_dir.iterdir(), key=lambda c: c.name.lower()):
+        if child.is_dir() and not child.name.startswith("."):
+            rel = child.relative_to(vault_resolved)
+            folders.append({"name": child.name, "path": str(rel)})
+    return pages, folders
+
+
+def _scan_recent_pages(agent_resolved: Path, vault_resolved: Path) -> list[dict]:
+    """Walk the agent's vault folder for recently modified pages (#2326).
+
+    Synchronous by design: callers run it through ``asyncio.to_thread`` so
+    the recursive ``rglob`` and per-page frontmatter reads stay off the loop.
+    """
+    pages = []
+    for md_file in agent_resolved.rglob("*.md"):
+        if not md_file.is_file():
+            continue
+        try:
+            resolve_contained(agent_resolved, md_file, label="the agent vault folder")
+        except PathContainmentError:
+            continue
+        # Skip hidden directories (.obsidian, .git, .trash, etc.)
+        if any(part.startswith(".") for part in md_file.relative_to(agent_resolved).parts[:-1]):
+            continue
+        rel = md_file.relative_to(vault_resolved)
+        pages.append(
+            {
+                "title": md_file.stem,
+                "path": str(rel.with_suffix("")),
+                "folder": str(rel.parent) if str(rel.parent) != "." else "",
+                "modified": md_file.stat().st_mtime,
+                "summary": _page_summary(md_file),
+            }
+        )
+    return pages
+
+
+def _read_vault_page(config, page_name: str):
+    """Resolve, read, and stat one vault page (#2326).
+
+    Synchronous by design: callers run it through ``asyncio.to_thread`` so
+    the fallback ``rglob`` in ``resolve_page`` and the file read stay off
+    the event loop.
+    """
+    resolved = _resolve_vault_page(config, page_name)
+    if not resolved:
+        return None
+    content = resolved.read_text(encoding="utf-8")
+    stat = resolved.stat()
+    rel = resolved.relative_to(_vault_root(config).resolve())
+    return resolved, content, stat, rel
+
+
 # -- Handlers ------------------------------------------------------------------
 
 
@@ -341,31 +421,9 @@ async def vault_list(request: Request, username: str) -> JSONResponse:
         target_dir = vault.resolve()
 
     vault_resolved = vault.resolve()
-    pages = []
-    for child in target_dir.iterdir():
-        if child.is_file() and child.suffix == ".md":
-            try:
-                resolve_contained(vault_resolved, child, label="vault")
-            except PathContainmentError:
-                continue
-            stat = child.stat()
-            rel = child.relative_to(vault_resolved)
-            pages.append(
-                {
-                    "title": child.stem,
-                    "path": str(rel.with_suffix("")),
-                    "folder": folder_param,
-                    "modified": stat.st_mtime,
-                    "summary": _page_summary(child),
-                }
-            )
-    pages.sort(key=lambda p: p["title"].lower())
-
-    folders = []
-    for child in sorted(target_dir.iterdir(), key=lambda c: c.name.lower()):
-        if child.is_dir() and not child.name.startswith("."):
-            rel = child.relative_to(vault_resolved)
-            folders.append({"name": child.name, "path": str(rel)})
+    # Off the loop (#2326): the per-folder ``iterdir`` + ``stat`` + frontmatter
+    # reads added up on large vaults and stalled every other request.
+    pages, folders = await asyncio.to_thread(_scan_vault_folder, vault_resolved, target_dir, folder_param)
 
     return JSONResponse(
         {
@@ -402,27 +460,9 @@ async def vault_recent(request: Request, username: str) -> JSONResponse:
         pass
     limit = max(0, limit)
 
-    pages = []
-    for md_file in agent_resolved.rglob("*.md"):
-        if not md_file.is_file():
-            continue
-        try:
-            resolve_contained(agent_resolved, md_file, label="the agent vault folder")
-        except PathContainmentError:
-            continue
-        # Skip hidden directories (.obsidian, .git, .trash, etc.)
-        if any(part.startswith(".") for part in md_file.relative_to(agent_resolved).parts[:-1]):
-            continue
-        rel = md_file.relative_to(vault_resolved)
-        pages.append(
-            {
-                "title": md_file.stem,
-                "path": str(rel.with_suffix("")),
-                "folder": str(rel.parent) if str(rel.parent) != "." else "",
-                "modified": md_file.stat().st_mtime,
-                "summary": _page_summary(md_file),
-            }
-        )
+    # Off the loop (#2326): the recursive ``rglob`` plus a frontmatter read
+    # per page froze the server on large vaults.
+    pages = await asyncio.to_thread(_scan_recent_pages, agent_resolved, vault_resolved)
 
     pages.sort(key=lambda p: p["modified"], reverse=True)
     return JSONResponse({"pages": pages[:limit]})
@@ -436,7 +476,9 @@ async def vault_tags(request: Request, username: str) -> JSONResponse:
     ascending — same ordering as the ``vault_tags`` tool.
     """
     config = request.app.state.config
-    tag_map = collect_all_tags(config)
+    # Off the loop (#2326): ``collect_all_tags`` rglobs the vault and parses
+    # every page/journal frontmatter — inline, the tags panel froze the server.
+    tag_map = await asyncio.to_thread(collect_all_tags, config)
     ordered = sorted(tag_map.items(), key=lambda kv: (-kv[1]["count"], kv[0]))
     tags = [{"tag": info["display"], "count": info["count"], "pages": info["pages"]} for _, info in ordered]
     return JSONResponse({"tags": tags})
@@ -508,13 +550,12 @@ async def vault_read(request: Request, username: str) -> JSONResponse:
     page_name = request.path_params.get("page", "")
     if not page_name:
         return JSONResponse({"error": "page name required"}, status_code=400)
-    resolved = _resolve_vault_page(config, page_name)
-    if not resolved:
+    # Off the loop (#2326): ``_resolve_vault_page`` can fall back to a full
+    # vault ``rglob``, and the read/stat are disk I/O.
+    loaded = await asyncio.to_thread(_read_vault_page, config, page_name)
+    if loaded is None:
         return JSONResponse({"error": "not found"}, status_code=404)
-    content = resolved.read_text(encoding="utf-8")
-    stat = resolved.stat()
-    vault = _vault_root(config).resolve()
-    rel = resolved.relative_to(vault)
+    resolved, content, stat, rel = loaded
     raw_block, page_body = split_frontmatter(content)
     metadata, fm_error = parse_frontmatter_block(raw_block)
     payload = {

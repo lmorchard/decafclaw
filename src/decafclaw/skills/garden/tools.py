@@ -1,12 +1,14 @@
 # No `from __future__ import annotations` here: the skill loader execs this
 # module in a fresh object that can leave sys.modules, and postponed dataclass
-# annotations then crash loading (see docs/skills.md). Quote them instead.
+# annotations then crash loading (see docs/skills/overview.md). Quote them instead.
 
+import asyncio
 import bisect
 import difflib
 import json
 import logging
 import re
+from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -129,7 +131,7 @@ def compute_importance_scores(
 
 async def tool_vault_recompute_importance(ctx: "Context", dry_run: bool = False) -> ToolResult:
     log.info(f"[tool:vault_recompute_importance] dry_run={dry_run}")
-    signals = compute_importance_signals(ctx.config)
+    signals = await asyncio.to_thread(compute_importance_signals, ctx.config)
     scores = compute_importance_scores(ctx.config, signals)
 
     deltas: list[dict] = []
@@ -137,7 +139,7 @@ async def tool_vault_recompute_importance(ctx: "Context", dry_run: bool = False)
     for rel, new_score in sorted(scores.items()):
         path = ctx.config.vault_root / rel
         try:
-            text = path.read_text(encoding="utf-8")
+            text = await asyncio.to_thread(path.read_text, encoding="utf-8")
         except OSError as exc:
             log.debug(f"vault_recompute_importance: could not read {rel}: {exc}")
             continue
@@ -183,6 +185,11 @@ def _rel_to(base: Path, path: Path) -> str:
         return path.resolve().relative_to(base.resolve()).as_posix()
     except ValueError:
         return path.as_posix()
+
+
+def _sorted_vault_pages(vault: Path) -> list[Path]:
+    """Every ``.md`` file under the vault, sorted (vault-wide walk)."""
+    return sorted(vault.rglob("*.md"))
 
 
 def _ref_text(ref) -> str:
@@ -286,6 +293,25 @@ def _utc_stamp() -> str:
     return datetime.now(tz=timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
+def _collect_drift_candidates(config) -> list[tuple[str, list, str | None]]:
+    """Read every scoreable agent page and keep those declaring ``sources:``."""
+    candidates: list[tuple[str, list, str | None]] = []
+    for rel, path in _iter_importance_candidates(config):
+        try:
+            text = path.read_text(encoding="utf-8")
+        except OSError as exc:
+            log.debug("vault_drift_check: could not read %s: %s", rel, exc)
+            continue
+        metadata, _body = parse_frontmatter(text)
+        refs = cast(list, get_frontmatter_field(metadata, "sources", []))
+        if not refs:
+            continue  # nothing to check against
+        raw_validated = metadata.get("last_validated")
+        last_validated = str(raw_validated) if raw_validated is not None else None
+        candidates.append((rel, refs, last_validated))
+    return candidates
+
+
 async def tool_vault_drift_check(
     ctx: "Context",
     sample_size: int | None = None,
@@ -309,20 +335,7 @@ async def tool_vault_drift_check(
         dry_run = _skill_config.dry_run
     log.info(f"[tool:vault_drift_check] sample_size={limit} dry_run={dry_run}")
 
-    candidates: list[tuple[str, list, str | None]] = []
-    for rel, path in _iter_importance_candidates(ctx.config):
-        try:
-            text = path.read_text(encoding="utf-8")
-        except OSError as exc:
-            log.debug("vault_drift_check: could not read %s: %s", rel, exc)
-            continue
-        metadata, _body = parse_frontmatter(text)
-        refs = cast(list, get_frontmatter_field(metadata, "sources", []))
-        if not refs:
-            continue  # nothing to check against
-        raw_validated = metadata.get("last_validated")
-        last_validated = str(raw_validated) if raw_validated is not None else None
-        candidates.append((rel, refs, last_validated))
+    candidates = await asyncio.to_thread(_collect_drift_candidates, ctx.config)
 
     # Stale-first: never-validated pages (None -> "") sort ahead of any stamp,
     # then oldest stamp, then path for determinism.
@@ -334,7 +347,7 @@ async def tool_vault_drift_check(
     for rel, refs, last_validated in sampled:
         ref_entries = []
         for ref in refs:
-            resolution = _resolve_source_ref(ctx, ref)
+            resolution = await asyncio.to_thread(_resolve_source_ref, ctx, ref)
             ref_entries.append(resolution)
             if resolution["status"] in ("missing", "unresolved"):
                 unresolved.append({"page": rel, **resolution})
@@ -489,7 +502,7 @@ async def tool_vault_link_opportunities(
     model.
     """
     log.info(f"[tool:vault_link_opportunities] min_occurrences={min_occurrences} limit={limit}")
-    pages = dict(_iter_importance_candidates(ctx.config))
+    pages = dict(await asyncio.to_thread(_iter_importance_candidates, ctx.config))
     if not pages:
         return ToolResult(
             text="No link opportunities: no agent pages found.",
@@ -497,7 +510,7 @@ async def tool_vault_link_opportunities(
         )
 
     vault = ctx.config.vault_root
-    all_pages = sorted(vault.rglob("*.md"))
+    all_pages = await asyncio.to_thread(_sorted_vault_pages, vault)
     full_lower_map, stem_lower_map = backlinks._build_page_lookup(all_pages, vault)
 
     title_to_rel: dict[str, str | None] = {}
@@ -526,7 +539,7 @@ async def tool_vault_link_opportunities(
     opportunities: list[dict] = []
     for rel, path in sorted(pages.items()):
         try:
-            text = path.read_text(encoding="utf-8")
+            text = await asyncio.to_thread(path.read_text, encoding="utf-8")
         except OSError as exc:
             log.debug("vault_link_opportunities: could not read %s: %s", rel, exc)
             continue
@@ -620,7 +633,7 @@ async def tool_vault_apply_link_plan(
             )
             continue
 
-        path = resolve_page(ctx.config, page)
+        path = await asyncio.to_thread(resolve_page, ctx.config, page)
         if path is None:
             outcomes.append({"page": page, "ok": False, "error": "page not found"})
             continue
@@ -631,7 +644,7 @@ async def tool_vault_apply_link_plan(
             continue
 
         try:
-            content = path.read_text(encoding="utf-8")
+            content = await asyncio.to_thread(path.read_text, encoding="utf-8")
         except OSError as exc:
             outcomes.append({"page": page, "ok": False, "error": f"could not read page: {exc}"})
             continue
@@ -663,7 +676,7 @@ async def tool_vault_apply_link_plan(
             doc.append(target_section, text)
         else:
             doc.prepend(target_section, text)
-        path.write_text(doc.to_text(), encoding="utf-8")
+        await asyncio.to_thread(path.write_text, doc.to_text(), encoding="utf-8")
         await _reindex_page(ctx, path)
         await publish_vault_changed(ctx.event_bus, ctx.config, kind=KIND_UPDATE, path=path)
         outcomes.append({"page": page, "ok": True, "skipped": False, "text": f"inserted into '{target_section.title}'"})
@@ -729,30 +742,17 @@ def _weak_components(
     return components
 
 
-async def tool_vault_graph_report(
-    ctx: "Context",
-    sections: list[str] | None = None,
-    top_n: int = 50,
-) -> ToolResult:
-    """Report the agent-page link graph: totals, components, isolates, sinks,
-    toeholds, and a bounded degree/PageRank table. Pure arithmetic over the
-    persisted backlink index (#1714)."""
-    log.info(f"[tool:vault_graph_report] sections={sections} top_n={top_n}")
-    requested = list(_GRAPH_SECTIONS) if sections is None else list(sections)
-    unknown = sorted(set(requested) - set(_GRAPH_SECTIONS))
-    if unknown:
-        return ToolResult(
-            text=(
-                f"[error: unknown graph section(s): {', '.join(unknown)}. Valid sections: {', '.join(_GRAPH_SECTIONS)}]"
-            )
-        )
-    page_limit = max(0, min(int(top_n), 1000))
+def _build_graph_report(config, requested: Sequence[str], page_limit: int) -> tuple[dict, str]:
+    """Compute the agent-page graph report (vault walk, index, PageRank).
 
-    vault = ctx.config.vault_root
-    agent_pages = dict(_iter_importance_candidates(ctx.config))
+    Synchronous by design: callers run it through ``asyncio.to_thread`` so the
+    vault walk and PageRank arithmetic stay off the event loop.
+    """
+    vault = config.vault_root
+    agent_pages = dict(_iter_importance_candidates(config))
     if vault.is_dir():
         nodes = {path.relative_to(vault).as_posix() for path in vault.rglob("*.md")}
-        index = backlinks.load_index(ctx.config)
+        index = backlinks.load_index(config)
     else:
         nodes = set()
         index = {}
@@ -834,6 +834,28 @@ async def tool_vault_graph_report(
         f"{len(components)} component(s) (largest {largest_component}); "
         f"{len(sinks)} sink(s), {len(toeholds)} toehold(s)."
     )
+    return data, text
+
+
+async def tool_vault_graph_report(
+    ctx: "Context",
+    sections: list[str] | None = None,
+    top_n: int = 50,
+) -> ToolResult:
+    """Report the agent-page link graph: totals, components, isolates, sinks,
+    toeholds, and a bounded degree/PageRank table. Pure arithmetic over the
+    persisted backlink index (#1714)."""
+    log.info(f"[tool:vault_graph_report] sections={sections} top_n={top_n}")
+    requested = list(_GRAPH_SECTIONS) if sections is None else list(sections)
+    unknown = sorted(set(requested) - set(_GRAPH_SECTIONS))
+    if unknown:
+        return ToolResult(
+            text=(
+                f"[error: unknown graph section(s): {', '.join(unknown)}. Valid sections: {', '.join(_GRAPH_SECTIONS)}]"
+            )
+        )
+    page_limit = max(0, min(int(top_n), 1000))
+    data, text = await asyncio.to_thread(_build_graph_report, ctx.config, requested, page_limit)
     return ToolResult(text=text, data=data)
 
 
@@ -944,12 +966,11 @@ def _suggest_pages(
     return suggestions
 
 
-async def tool_vault_broken_links(ctx: "Context", limit: int = 50) -> ToolResult:
-    """List unresolved [[wiki-links]] in agent pages, with nearest-match
-    suggestions. Read-only and deterministic (#1716)."""
+def _scan_broken_links(config, limit: int) -> ToolResult:
+    """Synchronous broken-link scan behind ``tool_vault_broken_links``."""
     log.info(f"[tool:vault_broken_links] limit={limit}")
-    vault = ctx.config.vault_root
-    agent_pages = dict(_iter_importance_candidates(ctx.config))
+    vault = config.vault_root
+    agent_pages = dict(_iter_importance_candidates(config))
     if not vault.is_dir() or not agent_pages:
         return ToolResult(
             text="No broken links: no agent pages found.",
@@ -1031,11 +1052,16 @@ async def tool_vault_broken_links(ctx: "Context", limit: int = 50) -> ToolResult
     )
 
 
-async def tool_vault_frontmatter_audit(ctx: "Context", limit: int = 20) -> ToolResult:
-    """Report malformed/missing frontmatter, oversized pages, missing tl;dr,
-    and advisory stale summaries. Read-only and deterministic (#1716)."""
+async def tool_vault_broken_links(ctx: "Context", limit: int = 50) -> ToolResult:
+    """List unresolved [[wiki-links]] in agent pages, with nearest-match
+    suggestions. Read-only and deterministic (#1716)."""
+    return await asyncio.to_thread(_scan_broken_links, ctx.config, limit)
+
+
+def _scan_frontmatter_audit(config, limit: int) -> ToolResult:
+    """Synchronous frontmatter audit behind ``tool_vault_frontmatter_audit``."""
     log.info(f"[tool:vault_frontmatter_audit] limit={limit}")
-    agent_pages = dict(_iter_importance_candidates(ctx.config))
+    agent_pages = dict(_iter_importance_candidates(config))
     malformed: list[dict] = []
     missing: dict[str, list[str]] = {field: [] for field in _AUDIT_FIELDS}
     oversized: list[dict] = []
@@ -1107,6 +1133,12 @@ async def tool_vault_frontmatter_audit(ctx: "Context", limit: int = 20) -> ToolR
     return ToolResult(text=text, data=data)
 
 
+async def tool_vault_frontmatter_audit(ctx: "Context", limit: int = 20) -> ToolResult:
+    """Report malformed/missing frontmatter, oversized pages, missing tl;dr,
+    and advisory stale summaries. Read-only and deterministic (#1716)."""
+    return await asyncio.to_thread(_scan_frontmatter_audit, ctx.config, limit)
+
+
 async def tool_vault_find_duplicate_candidates(
     ctx: "Context",
     threshold: float = 0.9,
@@ -1118,7 +1150,8 @@ async def tool_vault_find_duplicate_candidates(
 
     bounded_threshold = max(0.0, min(1.0, float(threshold)))
     log.info(f"[tool:vault_find_duplicate_candidates] threshold={bounded_threshold} limit={limit}")
-    pairs, indexed_pages = find_similar_page_pairs(
+    pairs, indexed_pages = await asyncio.to_thread(
+        find_similar_page_pairs,
         ctx.config,
         threshold=bounded_threshold,
         limit=max(0, int(limit)),
@@ -1141,37 +1174,9 @@ async def tool_vault_find_duplicate_candidates(
     )
 
 
-async def tool_vault_reorganize_folders(ctx: "Context", dry_run: bool | None = None) -> ToolResult:
-    """Detect clusters of 3+ related agent pages and move them into dedicated folders."""
-    if dry_run is None:
-        dry_run = _skill_config.dry_run
-
-    log.info(f"[tool:vault_reorganize_folders] dry_run={dry_run}")
-
-    all_tags = tags.collect_all_tags(ctx.config)
-    vault = ctx.config.vault_root
-    agent_pages_prefix = "agent/pages/"
-
-    proposed_moves = []
-
-    for tag_name, tag_info in all_tags.items():
-        pages_to_move = []
-        for p in tag_info["pages"]:
-            if not p.startswith(agent_pages_prefix):
-                continue
-
-            rel_to_pages = p[len(agent_pages_prefix) :]
-            if "/" not in rel_to_pages:
-                pages_to_move.append(p)
-
-        if len(pages_to_move) >= 3:
-            dest_folder = agent_pages_prefix + tags.normalize_tag(tag_name) + "/"
-            for p in pages_to_move:
-                dest_path = dest_folder + Path(p).name
-                proposed_moves.append({"src": p, "dest": dest_path})
-
+def _apply_folder_moves(vault: Path, proposed_moves: list[dict], dry_run: bool) -> int:
+    """Move pages and rewrite wiki-links across the vault (worker thread)."""
     executed = 0
-
     for move in proposed_moves:
         src_path = vault / move["src"]
         dest_path = vault / move["dest"]
@@ -1206,6 +1211,40 @@ async def tool_vault_reorganize_folders(ctx: "Context", dry_run: bool | None = N
 
             if new_content != content:
                 md_file.write_text(new_content, encoding="utf-8")
+    return executed
+
+
+async def tool_vault_reorganize_folders(ctx: "Context", dry_run: bool | None = None) -> ToolResult:
+    """Detect clusters of 3+ related agent pages and move them into dedicated folders."""
+    if dry_run is None:
+        dry_run = _skill_config.dry_run
+    dry_run = bool(dry_run)
+
+    log.info(f"[tool:vault_reorganize_folders] dry_run={dry_run}")
+
+    all_tags = await asyncio.to_thread(tags.collect_all_tags, ctx.config)
+    vault = ctx.config.vault_root
+    agent_pages_prefix = "agent/pages/"
+
+    proposed_moves = []
+
+    for tag_name, tag_info in all_tags.items():
+        pages_to_move = []
+        for p in tag_info["pages"]:
+            if not p.startswith(agent_pages_prefix):
+                continue
+
+            rel_to_pages = p[len(agent_pages_prefix) :]
+            if "/" not in rel_to_pages:
+                pages_to_move.append(p)
+
+        if len(pages_to_move) >= 3:
+            dest_folder = agent_pages_prefix + tags.normalize_tag(tag_name) + "/"
+            for p in pages_to_move:
+                dest_path = dest_folder + Path(p).name
+                proposed_moves.append({"src": p, "dest": dest_path})
+
+    executed = await asyncio.to_thread(_apply_folder_moves, vault, proposed_moves, dry_run)
 
     if dry_run:
         return ToolResult(

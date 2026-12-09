@@ -1,6 +1,6 @@
 """Guards for the npm dependency install policy (#930).
 
-See docs/dependency-install-policy.md. These tests protect two invariants:
+See docs/setup/dependency-install-policy.md. These tests protect two invariants:
 
 - Every `npm install` / `npm ci` invocation in the Makefile carries
   `--ignore-scripts`, so the normal check/CI install path cannot run a

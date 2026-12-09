@@ -34,6 +34,7 @@ import { apiCall, apiErrorMessage } from './api.js';
  * @property {Array<{text: string, timestamp: string}>} [statusHistory]
  * @property {{prompt_tokens: number, completion_tokens: number, total_tokens: number}|null} [usage]
  * @property {{ttft_ms: number|null, completion_tps: number|null, model: string}|null} [last_call] last LLM call performance for the turn (#2253)
+ * @property {Array<{uri: string, title: string}>} [citations] grounded-answer sources (#2255)
  * @property {object} [record]
  * @property {object} [data]
  * @property {{widget_type: string, target: string, data: object}|null} [widget]
@@ -200,6 +201,13 @@ export class ConversationStore extends EventTarget {
   #pendingMessage = null;
   /** @type {Array<AttachmentResponse | PendingAttachment>} attachments queued with pending message */
   #pendingAttachments = [];
+  /** Conv id whose next `conv_selected` reply may navigate the sidebar (#2358):
+   * armed by `selectConversation()` (a user/server-initiated selection) and
+   * consumed by the reply, so a reconnect resubscribe — which re-sends
+   * `select_conv` without a new selection — cannot yank the sidebar back
+   * (#1503 lets the user browse another folder while a chat stays open).
+   * @type {string|null} */
+  #folderNavConvId = null;
   /** Outbound SEND frames buffered by the client while the socket was down,
    * with the text of their optimistic echo (#1416). */
   /** @type {Array<{frame: object, text: string, wasBusy: boolean}>} */
@@ -786,19 +794,24 @@ export class ConversationStore extends EventTarget {
   }
 
   /**
-   * Spawn a new top-level conversation seeded with one side-question
-   * exchange (#2196): the question, the answer, and a provenance note
-   * citing the parent conversation. Nothing is copied from the parent —
-   * cross-conversation read tools cover further context needs. Selects the
-   * new conversation, like create/fork/dissect.
-   * @param {{parentConvId: string, question: string, answer?: string}} options
+   * Spawn a new top-level conversation seeded with a side-question thread
+   * (#2196, #2318): every exchange up to the clicked answer, plus a
+   * provenance note citing the parent conversation with a visible return
+   * link. `sideHistory` carries the full thread; `question`/`answer` stay
+   * backward-compatible for callers with a single exchange. Nothing is
+   * copied from the parent — cross-conversation read tools cover further
+   * context needs. Selects the new conversation, like create/fork/dissect.
+   * @param {{parentConvId: string, question: string, answer?: string, sideHistory?: Array<{role: string, content: string}>|null}} options
    * @returns {Promise<ConversationMeta|null>}
    */
-  async spawnFromSideQuestion({ parentConvId, question, answer = '' }) {
-    if (!parentConvId || !question) return null;
+  async spawnFromSideQuestion({ parentConvId, question, answer = '', sideHistory = null }) {
+    if (!parentConvId || (!question && !(sideHistory && sideHistory.length))) return null;
+    /** @type {Record<string, unknown>} */
+    const body = { question, answer };
+    if (sideHistory && sideHistory.length) body.side_history = sideHistory;
     const result = await apiCall(() => DefaultService.handleSpawnSideQuestionApiConversationsIdSideQuestionSpawnPost(
       parentConvId,
-      { question, answer },
+      /** @type {any} */ (body),
     ));
     if (!result.ok) {
       if (!(result.error instanceof ApiError)) console.error('Failed to spawn conversation:', result.error);
@@ -980,6 +993,9 @@ export class ConversationStore extends EventTarget {
     // — don't wait for the server's CONV_SELECTED read_only echo, or the
     // input blinks enabled for the round-trip.
     this.#readOnly = Boolean(parentConvIdOf(convId));
+    // #2358 — arm the one-shot sidebar navigation: the next conv_selected for
+    // this conversation may move the sidebar to the chat's parent folder.
+    this.#folderNavConvId = convId;
     this.#ws.send({ type: MESSAGE_TYPES.SELECT_CONV, conv_id: convId });
     this.#ws.send({ type: MESSAGE_TYPES.LOAD_HISTORY, conv_id: convId, limit: 50 });
     // Not on socket `open`: #704's guard says a reconnect with nothing
@@ -1238,6 +1254,20 @@ export class ConversationStore extends EventTarget {
         // already left must not rename the current tab.
         if (msg.title && msg.conv_id === this.#currentConvId) {
           this.#currentConvTitle = msg.title;
+        }
+        // #2358 — the server names the conversation's sidebar home (folder +
+        // section). Announce it so the sidebar navigates to the chat's parent
+        // folder on selection, from any avenue (search, notification, deep
+        // link, another folder). One-shot per user selection: a reconnect
+        // resubscribe re-sends select_conv without a new selection, and its
+        // reply must not yank the sidebar the user browsed (#1503).
+        if (msg.conv_id && msg.conv_id === this.#folderNavConvId) {
+          this.#folderNavConvId = null;
+          if (msg.conv_id === this.#currentConvId && ('folder' in msg || 'section' in msg)) {
+            this.dispatchEvent(new CustomEvent('conv-folder', {
+              detail: { convId: msg.conv_id, folder: msg.folder || '', section: msg.section || '' },
+            }));
+          }
         }
         // Restore pending confirmation from server state (survives reload)
         if (msg.pending_confirmation) {

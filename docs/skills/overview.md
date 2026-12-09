@@ -1,0 +1,103 @@
+# Skills System
+
+DecafClaw implements the [Agent Skills](https://agentskills.io) standard for modular capability packages, extended with optional native Python tools (`tools.py`).
+
+## How skills work
+
+1. **Discovery**: startup scans skill directories for `SKILL.md` files and assigns a `trust_tier` based on location.
+2. **Catalog**: `<skill_catalog>` in the system prompt exposes only names and short summaries.
+3. **Activation**: the agent calls `activate_skill(name)`. Confirmation is required for `workspace` tier, and automatic for trusted tiers.
+4. **Loading**: activated skills register native tools in `ctx.tools.extra` and inject their `SKILL.md` bodies into the ephemeral `<activated_skills>` block ([Context Composer](../architecture/context-composer.md#activated-skills-block)).
+
+## Trust tiers
+
+| Tier | Location | Trust source | Activation |
+|---|---|---|---|
+| `bundled` | `src/decafclaw/skills/` | Project author | No confirmation |
+| `admin` | `data/{agent_id}/skills/` | Operator placed | No confirmation |
+| `extra` | `extra_skill_paths` config | Operator configured | No confirmation |
+| `workspace` | `data/{agent_id}/workspace/skills/` | Agent-writable | Confirmation required |
+
+Higher-precedence tiers override lower ones (`workspace > admin > bundled > extra`). `extra` cannot shadow `bundled`.
+
+### Capability gating (`grants_capability` and `grants_schedule_capability`)
+
+Every capability-granting consumer of `discovered_skills` must call `skills.grants_capability(info)` (`bundled`, `admin`, `extra`), pinned by `tests/test_discovered_skills_consumers.py`:
+- `workspace` skills cannot activate without confirmation, activate on unattended turns, honor `always-loaded` or `auto-approve` (stripped at discovery), pre-import `tools.py` before activation, pre-approve tools or patterns as `!command`, anchor `$SKILL_DIR` in schedules, or contribute `prompt_guidelines`.
+- **Scheduled-turn promotion (`config.trusted_workspace_skills`)**: workspace skill names listed here pass `skills.grants_schedule_capability(info)` so a schedule's `required-skills` can activate them and inject `<loaded_skills>`. Interactive confirmation, lazy `tools.py` import, `$SKILL_DIR` refusal, and `always-loaded`/`auto-approve` stripping remain unchanged.
+- `config.skills_always_loaded` (env `SKILLS_ALWAYS_LOADED`) marks trusted-tier skills as always-loaded without editing their `SKILL.md`.
+
+## Skill format
+
+```
+my-skill/
+  SKILL.md            # Required: YAML frontmatter + instructions
+  tools.py            # Optional: native Python tool functions
+  SCHEDULE.md         # Optional: cron schedule sidecar (see schedules.md)
+  scripts/            # Optional: CLI helpers for shell execution
+```
+
+### `SKILL.md` frontmatter
+
+| Field | Required | Description |
+|---|---|---|
+| `name` | Yes | Lowercase alphanumeric + hyphens, max 64 chars |
+| `description` | Yes | Full catalog description, max 1024 chars |
+| `summary` | No | Up to 15 words for `<skill_catalog>` (defaults to first sentence of `description`) |
+| `requires.env` | No | Required env vars; skill is hidden if unset |
+| `user-invocable` | No | Bool (default `true`): exposes `!name` / `/name` command ([Commands](commands.md)) |
+| `context` | No | `inline` (default) or `fork` (isolated child turn) |
+| `allowed-tools` | No | Comma-separated pre-approved tools (e.g. `shell(...)`) |
+| `model` | No | Named `model_configs` key (used only with `context: fork`) |
+| `argument-hint` | No | Shown in `!help` and Web UI command autocomplete |
+| `always-loaded` | No | Trusted-tier only; auto-activated at startup into `<loaded_skills>` |
+| `auto-approve` | No | Trusted-tier only |
+
+Use a `SCHEDULE.md` sidecar for scheduled execution. `schedule:` and `enabled:` in `SKILL.md` frontmatter are no longer used.
+
+### Native Python tools (`tools.py`)
+
+`tools.py` exports `TOOLS` (`dict[str, callable]`) and `TOOL_DEFINITIONS` (`list[dict]`), plus optional `get_tools(ctx) -> (dict, list)` (called per loop iteration), `init(config, skill_config)` (sync or async), `async def shutdown()`, and a `SkillConfig` dataclass.
+
+**Critical rules:**
+- **Every tool takes `ctx: "Context"` first**: quote the annotation and import `Context` under `if TYPE_CHECKING:`.
+- **Do not add `from __future__ import annotations`** to `tools.py`: postponed annotations break `typing.get_type_hints` on `SkillConfig` when executed outside `sys.modules` (`make check-skill-annotations` enforces this for bundled skills).
+- **Use absolute imports** (`from decafclaw.skills.my_skill.helpers import ...`), never relative imports.
+- **Shared module globals** across instances or static importers belong in a `_`-prefixed sibling module (for example `skills/background/_registry.py`), mutated in place rather than rebound.
+- **Do not collide with core tool names** unnecessarily (`execute_tool` gives `ctx.tools.extra` precedence and deduplicates definitions).
+- **Return `ToolResult(end_turn=True)`** or **`EndTurnConfirm(...)`** (`decafclaw.media`) for phase stops and review gates.
+
+### Skill-owned configuration (`SkillConfig` and `SkillState`)
+
+`SkillConfig` fields must have defaults. Resolution order: `SKILLS_{SKILLNAME}_{FIELD}` -> `metadata["env_alias"]` -> `config.skills.{skill_name}.{field}` -> default.
+
+Hold resolved configuration cleanly using `SkillState`:
+
+```python
+from decafclaw.skill_state import skill_state
+_skill_config = skill_state(SkillConfig())
+
+def init(config, skill_config: SkillConfig):
+    _skill_config.init(skill_config)
+```
+
+## Discovery, permissions, and validation
+
+- **`extra_skill_paths`**: accepts directories of skills (`~/.claude/skills`, `~/.agents/skills`) or direct skill directories (`$DECAFCLAW_REPO/contrib/skills/kindle`), supporting `~`, `$VAR` expansion, and `config.agent_path`-relative resolution.
+- **Permissions**: "Always" approvals persist in `data/{agent_id}/skill_permissions.json` (outside the workspace).
+- **Tools**: `activate_skill(name)` (also hot-reloads `tools.py` from source without `__pycache__`, keeping old tools on import failure), `refresh_skills` (re-scans catalog and flags misplaced directories like `workspace/skills/<name>/`), and `skill_validate('skills/<name>')` (checks discoverability, frontmatter, `tools.py` contract, and static phantom-tool-call detection).
+- **In-context guide**: activate `skill-creator` (`/skill-creator`) before authoring a new workspace skill.
+
+## Shell-based skill environment
+
+- `$SKILL_DIR` is text-substituted into the `SKILL.md` body (it is not an env var; scripts derive their own path from `$0`).
+- Subprocess env vars: `DECAFCLAW_WORKSPACE` (place skill state under `$DECAFCLAW_WORKSPACE/skill-state/<name>/`, never in the skill directory), `DECAFCLAW_REPO`, and `CONTRIB`.
+
+## Bundled skills
+
+- **Always-loaded**: `vault` ([Vault](../memory/vault.md)), `background` ([Background Wake](../behavior/background-wake.md)), `mcp` ([MCP Servers](../tools/mcp-servers.md))
+- **On-demand / user-invocable**: `claude_code`, `dream` ([Dream](../memory/dream-consolidation.md)), `garden` ([Dream & Garden](../memory/dream-consolidation.md)), `health`, `ingest` ([Ingest](ingest.md)), `marimo` ([Marimo](marimo.md)), `newsletter` ([Newsletter](../behavior/newsletter.md)), `postmortem` ([Postmortem](postmortem.md)), `project` ([Project](project.md)), `skill-creator`, `ssh` ([SSH](../tools/ssh.md)), `tabstack`, `toolsmith` ([Toolsmith](toolsmith.md))
+
+## Community and contrib skills
+
+Install third-party Agent Skills via `npx skills add <repo> -a claude-code -g` (or `-a universal -g`) and add `~/.claude/skills` or `~/.agents/skills` to `extra_skill_paths`. External `SCHEDULE.md` sidecars default to `enabled: false` until opted in via an admin overlay ([Schedules](../behavior/schedules.md)). See [Contrib Skills README](../../contrib/skills/README.md) for included opt-in skills.

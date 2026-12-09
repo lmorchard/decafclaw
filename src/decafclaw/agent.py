@@ -31,7 +31,7 @@ from .compaction.cleanup import clear_old_tool_results
 from .config_types import LoopBreakerConfig
 from .context import TaskMode, TurnLifecycle
 from .context_composer import ContextComposer
-from .context_types import TASK_MODE_TRAITS, UNWATCHED_TASK_MODES, ComposerMode
+from .context_types import UNWATCHED_TASK_MODES, ComposerMode, composer_mode_for
 from .iteration_budget import IterationBudget
 from .llm import call_llm
 from .llm.history import assistant_message
@@ -108,6 +108,27 @@ def _is_context_length_exceeded(exc: Exception) -> bool:
     return False
 
 
+def _llm_failure_summary(exc: Exception) -> str:
+    """Render a concise, one-line cause for a terminal LLM failure (#2336).
+
+    Provider errors can be generic exception text or an
+    ``LLMRetryExhaustedError`` whose structured ``status``/``body`` carry the
+    useful HTTP detail. Include whichever pieces the message does not already
+    name, then flatten and length-cap the result so it is safe to archive and
+    show in the transcript.
+    """
+    detail = summarize_error(str(exc)) or type(exc).__name__
+    status = getattr(exc, "status", None)
+    if status is not None and f"status {status}" not in detail.lower() and f"http {status}" not in detail.lower():
+        detail = f"HTTP {status}: {detail}"
+    body = getattr(exc, "body", None)
+    if body:
+        body_text = summarize_error(str(body))
+        if body_text and body_text not in detail:
+            detail = f"{detail}: {body_text}"
+    return summarize_error(detail)
+
+
 def _archive(ctx: "Context", msg) -> None:
     """Archive a message, logging errors but never raising."""
     if ctx.skip_archive:
@@ -140,13 +161,8 @@ def _archive(ctx: "Context", msg) -> None:
 
 
 def _composer_mode_for(ctx: "Context") -> ComposerMode:
-    """Map a runtime context to its composer mode, the single source of the
-    non-interactive classification. HEARTBEAT, SCHEDULED, and CHILD_AGENT are
-    the kinds that skip memory/wiki injection and resolved-error pruning;
-    everything else (interactive, background wake) is INTERACTIVE."""
-    if ctx.is_child:
-        return ComposerMode.CHILD_AGENT
-    return TASK_MODE_TRAITS[ctx.task_mode].composer_mode
+    """Delegate to the canonical mode resolver in ``context_types``."""
+    return composer_mode_for(ctx)
 
 
 async def _maybe_compact(ctx: "Context", config, history, prompt_tokens, lowered: int | None = None) -> bool:
@@ -159,7 +175,7 @@ async def _maybe_compact(ctx: "Context", config, history, prompt_tokens, lowered
 
     Returns True if compaction was performed, False otherwise.
     """
-    # Lightweight tier first — see #298 and docs/context-composer.md. The
+    # Lightweight tier first — see #298 and docs/architecture/context-composer.md. The
     # composer mode gates the resolved-error pruning pass (#540); the
     # size/age clear inside is mode-independent.
     try:
@@ -976,19 +992,41 @@ class TurnRunner:
                 retry_exhausted=isinstance(exc, LLMRetryExhaustedError),
             )
             if action == RECOVERY_STOP:
+                # A cancel that raced the failed call keeps the existing #491
+                # cancellation path rather than writing an error transcript
+                # row for a turn the user deliberately stopped.
+                cancelled = _check_cancelled(self.ctx, self.history)
+                if cancelled is not None:
+                    return _Final(result=cancelled)
+                summary = _llm_failure_summary(exc)
                 log.warning("Agent recovery stopping after LLM failure: %s", exc)
-                return _Final(result=ToolResult(text="[error: agent recovery stopped: unable to continue safely]"))
+                note = f"[error: agent recovery stopped after LLM failure: {summary}]"
+                return _Final(
+                    result=await self._finalize_with_note(
+                        note,
+                        termination_reason=TerminationReason.ERROR,
+                        is_error=True,
+                    )
+                )
             if action == RECOVERY_CONTINUE:
                 # Partial text committed — persist it once, then resume from it
                 # (bounded continuation; never a blind replay of a request whose
                 # output may already be committed).
                 if self.recovery_continuations >= MAX_RECOVERY_CONTINUATIONS:
+                    summary = _llm_failure_summary(exc)
                     log.warning(
                         "Agent recovery continuation budget exhausted (%d) after LLM failure: %s",
                         self.recovery_continuations,
                         exc,
                     )
-                    return _Final(result=ToolResult(text="[error: agent recovery continuation budget exhausted]"))
+                    note = f"[error: agent recovery continuation budget exhausted after LLM failure: {summary}]"
+                    return _Final(
+                        result=await self._finalize_with_note(
+                            note,
+                            termination_reason=TerminationReason.ERROR,
+                            is_error=True,
+                        )
+                    )
                 self.recovery_continuations += 1
                 partial_text = "".join(self.accumulated_text_parts)
                 if partial_text:
@@ -1314,7 +1352,21 @@ class TurnRunner:
                 self.budget.refund()
                 log.warning("LLM returned empty response, retrying")
                 return _Continue()
-            log.warning("LLM returned empty content with no tool calls (after retry)")
+            # A second unusable completion is a terminal LLM failure, not a
+            # normal empty answer. Archive an explicit error row (visible on
+            # live delivery and reload) and name the provider's finish_reason
+            # instead of persisting a blank assistant row (#2336).
+            finish_reason = response.get("finish_reason")
+            reason = f" (finish_reason: {finish_reason})" if finish_reason else ""
+            log.warning("LLM returned empty content with no tool calls (after retry)%s", reason)
+            note = f"[error: LLM returned no usable output after retry{reason}. Please retry or switch models.]"
+            return _Final(
+                result=await self._finalize_with_note(
+                    note,
+                    termination_reason=TerminationReason.ERROR,
+                    is_error=True,
+                )
+            )
 
         candidate = CandidateResponse(
             content=content,
@@ -1509,10 +1561,16 @@ class TurnRunner:
         )
         return await self._finalize_with_note("".join(parts), termination_reason=TerminationReason.LOOP_BREAKER)
 
-    async def _finalize_with_note(self, note: str, termination_reason: TerminationReason | None = None) -> "ToolResult":
-        """End an abnormally-terminated turn (iteration limit / loop-breaker)
-        by archiving only `note`, but choosing what to *deliver* based on
-        whether anyone is watching this turn live.
+    async def _finalize_with_note(
+        self,
+        note: str,
+        termination_reason: TerminationReason | None = None,
+        *,
+        is_error: bool = False,
+    ) -> "ToolResult":
+        """End an abnormally-terminated turn (iteration limit / loop-breaker /
+        LLM failure) by archiving only `note`, but choosing what to *deliver*
+        based on whether anyone is watching this turn live.
 
         Every iteration's preamble was already published as
         `text_before_tools` — rendered live by Mattermost
@@ -1581,7 +1639,9 @@ class TurnRunner:
             delivered = note + "\n\n" + accumulated if accumulated else note
         else:
             delivered = note
-        final_msg = {"role": "assistant", "content": note}
+        final_msg: dict[str, object] = {"role": "assistant", "content": note}
+        if is_error:
+            final_msg["is_error"] = True
         self._attach_turn_provenance(final_msg)
         self.history.append(final_msg)
         _archive(self.ctx, final_msg)
@@ -1614,6 +1674,10 @@ class TurnRunner:
         final_msg = assistant_message(response, silent_body if silent_body is not None else content)
         if silent_body is not None:
             final_msg["suppress_user_message"] = True
+        citations = response.get("citations")
+        if citations:
+            final_msg["citations"] = [dict(citation) for citation in citations]
+            result.citations = list(final_msg["citations"])
         self._attach_source_attribution(final_msg)
         return final_msg
 

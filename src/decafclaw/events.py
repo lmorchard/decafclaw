@@ -24,6 +24,12 @@ class TurnLifecycle(Enum):
     # first hook returning a CandidateVerdict settles it; see
     # decafclaw.candidate_response.
     CANDIDATE_RESPONSE = auto()
+    # Async collector run on each tool result before it enters context,
+    # truncation capture, or the archive. Hooks receive ``(ctx, ToolResult)``
+    # and may mutate it (redaction) or return a replacement (#2210).
+    TOOL_RESULT = auto()
+    # Alias kept for callers that read the hook as a post-execution stage.
+    POST_TOOL_RESULT = TOOL_RESULT
 
 
 class EventBus:

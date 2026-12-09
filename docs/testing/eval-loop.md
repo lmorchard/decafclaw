@@ -1,0 +1,112 @@
+# Eval Loop
+
+DecafClaw includes an eval harness for testing prompts and tools with real LLM calls.
+
+## Running evals
+
+```bash
+make eval                                            # Run all YAML suites (default model)
+make eval-history                                    # Print pass-rate trend
+make eval-inventory                                  # Print suite inventory table
+make eval-inventory-json                             # Print suite inventory as JSON
+uv run python -m decafclaw.eval evals/memory.yaml    # Run one file
+uv run python -m decafclaw.eval evals/ --model gemini-3.8-flash --verbose --concurrency 1
+```
+
+## System prompt
+
+Eval turns assemble the real system prompt via `load_system_prompt(config)` after applying the per-case sandbox. The sandbox redirects `agent.data_home` to a temporary directory and clears `extra_skill_paths` to `[]` so local `USER.md` overrides and personal skills do not leak into eval runs.
+
+## Test case format
+
+Eval suites are YAML files containing a list of test cases:
+
+```yaml
+- name: "saves to journal when asked"
+  input: "Remember that my favorite color is blue"
+  expect:
+    response_contains: "blue"
+    max_tool_calls: 5
+    max_tool_errors: 0
+```
+
+| Field | Description |
+|---|---|
+| `name` | Test name |
+| `input` | User message for a single-turn test |
+| `turns` | List of `{input, expect}` for multi-turn tests |
+| `setup` | Fixture setup (see [Setup fields](#setup-fields)) |
+| `expect` | Turn assertions (see [Expect assertions](#expect-assertions)) |
+| `allowed_tools` | Tool allowlist for the test |
+| `tests` | Failure-mode axis tag or list (`retrieval`, `routing`, `answer_quality`, `workflow_discipline`) |
+
+### Setup fields
+
+| Field | Description |
+|---|---|
+| `setup.skills` | List of skill names to pre-activate before the test case |
+| `setup.memories` | List of `{content, tags}` seeded as journal entries (and indexed if `semantic`) |
+| `setup.workspace_files` | Map of `{relative_path: content}` seeded into the test workspace |
+| `setup.admin_files` | Map of `{relative_path: content}` seeded into `config.agent_path` |
+| `setup.conversation_history` | List of message dicts (`{role, content, ...}`) written to `{workspace}/conversations/eval/archive.jsonl` and pre-loaded into history |
+| `setup.embeddings_fixture` | Path to a pre-built `embeddings.db` to copy into the workspace |
+| `setup.auto_confirm` | Default `true`. Auto-approve or deny tool confirmation requests |
+| `setup.config_overrides` | Map of dotted config paths to values applied for this test only |
+
+Unknown `setup.*` keys fail validation. `tests/test_eval_setup_overrides.py` checks `_KNOWN_SETUP_KEYS` in `eval/runner.py` against the table above.
+
+### Config overrides
+
+`setup.config_overrides` applies dotted paths via recursive `dataclasses.replace`. Typos and empty `config_overrides:` blocks raise errors. `agent.data_home` and `agent.id` are applied afterward so tests stay sandboxed.
+
+Common overrides:
+- `reflection.enabled: false`: required with `expect_no_tool` and tight `max_tool_calls` so reflection retries do not invoke tools.
+- `agent.max_tool_iterations`: test budget exhaustion and grace turns.
+- `vault_retrieval.mode`: test `always`, `headlines`, `tapered`, or `on_demand`.
+
+### Expect assertions
+
+| Field | Type | Semantics |
+|---|---|---|
+| `response_contains` | str / list / `re:pattern` | OR match (case-insensitive unless `re:`) |
+| `response_contains_all` | str / list / `re:pattern` | AND match |
+| `response_not_contains` | str / list | AND exclusion (case-insensitive) |
+| `max_tool_calls` | int | Max tool calls allowed in the turn |
+| `max_tool_errors` | int | Max `[error` tool results allowed in the turn |
+| `expect_tool` | str / list | OR match on parent-agent tool calls |
+| `expect_no_tool` | str / list | AND exclusion on parent-agent tool calls |
+| `expect_tool_count_by_name` | dict[str, int] | Exact call counts per named tool |
+| `expect_tool_args` | dict / list[{tool, args}] | Subset match on at least one call per spec |
+
+### Post-turn workspace assertions (`expect_workspace`)
+
+Run once after all turns complete:
+- `workspace_files`: `{rel_path: substring_or_regex}` (checks existence and content)
+- `workspace_file_exists`: list of workspace-relative paths
+- `workspace_file_absent`: list of workspace-relative paths
+
+### Semantic search and commands
+
+- For semantic search tests, supply `setup.embeddings_fixture` (for example `evals/fixtures/cat-facts-embeddings.db`, rebuilt via `make build-eval-fixtures`) so proactive retrieval does not answer before `vault_search` runs.
+- User-invokable `/foo` and `!foo` commands dispatch before the agent turn.
+
+## Result bundles, diagnostics, and scorecard
+
+Each run writes `evals/results/{timestamp}-{model}/results.json` and failure reflections under `reflections/` (`--judge-model <model>`).
+
+`decafclaw.eval.diagnostics.build_turn_diagnostics` attaches per-turn diagnostics from `context.json` (`tokens_by_section`, `total_tokens_estimated`, `total_tokens_actual`, `context_window_size`, `compaction_threshold`, `active_tools`, `deferred_tools`, `retrieved_candidates`) plus derived `files_read`, `files_cited`, and `tool_calls`.
+
+Cases tagged with `tests:` feed the axis scorecard (`retrieval`, `routing`, `answer_quality`, `workflow_discipline`, plus `untagged`). `make eval-history` prints pass-rate trends from `evals/history.jsonl`. `make eval-inventory` derives a read-only suite table across `evals/**/*.yaml`.
+
+## Tool-choice disambiguation eval
+
+`make eval-tools` (`python -m decafclaw.eval.tool_choice evals/tool_choice/`) sends one completion per case with all core and skill tool schemas loaded (plus `<tool_guidance>`) and records the first `tool_calls` pick against `expected` and `near_miss`.
+
+```yaml
+- name: vault-vs-conv-decisions
+  scenario: "What did we decide about the auth middleware rewrite last month?"
+  expected: vault_search
+  near_miss: [conversation_search]
+```
+
+Flags: `--model`, `--models`, `--matrix`, `--include-mcp`. Run `make eval-tools` whenever you edit tool descriptions.

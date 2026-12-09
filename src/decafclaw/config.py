@@ -38,6 +38,7 @@ from .config_types import (
     MapWidgetConfig,
     MattermostConfig,
     MemoryConfig,
+    MiseConfig,
     ModelConfig,
     NotesConfig,
     NotificationsConfig,
@@ -523,6 +524,9 @@ class Config:
     default_model: str = ""
     auxiliary_model: str = ""
     extra_skill_paths: list[str] = field(default_factory=list)
+    # External agent-profile directories (`agents/<name>.md`), lowest
+    # discovery precedence. Resolved like extra_skill_paths.
+    extra_agent_paths: list[str] = field(default_factory=list)
     max_tool_output_bytes: int | None = 51200
     # Tool-output preview line limit (#922) — paired with max_tool_output_bytes
     # in the shared truncation (output_truncation.py).
@@ -569,6 +573,7 @@ class Config:
     workflow: WorkflowConfig = field(default_factory=WorkflowConfig)
     loop_breaker: LoopBreakerConfig = field(default_factory=LoopBreakerConfig)
     lifecycle: LifecycleConfig = field(default_factory=LifecycleConfig)
+    mise: MiseConfig = field(default_factory=MiseConfig)
     extensions: dict[str, ExtensionConfig] = field(default_factory=dict)
     pre_script: PreScriptConfig = field(default_factory=PreScriptConfig)
     telemetry: TelemetryConfig = field(default_factory=TelemetryConfig)
@@ -913,6 +918,8 @@ def load_config() -> Config:
 
     lifecycle = load_sub_config(LifecycleConfig, file_data.get("lifecycle", {}), "LIFECYCLE")
 
+    mise = load_sub_config(MiseConfig, file_data.get("mise", {}), "MISE")
+
     extensions = _load_extensions(file_data)
 
     pre_script = load_sub_config(PreScriptConfig, file_data.get("pre_script", {}), "PRE_SCRIPT")
@@ -961,6 +968,10 @@ def load_config() -> Config:
     extra_skill_paths = _resolve_top_level_scalar(file_data, "extra_skill_paths", ("EXTRA_SKILL_PATHS",), [])
     if extra_skill_paths is None:
         extra_skill_paths = []
+
+    extra_agent_paths = _resolve_top_level_scalar(file_data, "extra_agent_paths", ("EXTRA_AGENT_PATHS",), [])
+    if extra_agent_paths is None:
+        extra_agent_paths = []
 
     skills_always_loaded = _resolve_top_level_scalar(file_data, "skills_always_loaded", ("SKILLS_ALWAYS_LOADED",), [])
     if skills_always_loaded is None:
@@ -1063,6 +1074,8 @@ def load_config() -> Config:
     # load_sub_config untouched (see vault.user_writable_paths precedent).
     if not isinstance(config.terminal.allowed_cwd_roots, list):
         config.terminal = dataclasses.replace(config.terminal, allowed_cwd_roots=[])
+    if not isinstance(config.shell.read_only_allowed_roots, list):
+        config.shell = dataclasses.replace(config.shell, read_only_allowed_roots=[])
 
     _validate_notification_delivery(config)
 

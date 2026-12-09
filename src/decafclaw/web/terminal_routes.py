@@ -22,7 +22,7 @@ Conventions for adding or editing a resource module:
 
 The terminal resource serves the canvas terminal tab: a dedicated WebSocket
 route, ``/ws/terminal/{conv_id}/{tab_id}``, that attaches a browser connection
-to a PTY session (see docs/web-terminal.md). The gateway itself lives in
+to a PTY session (see docs/interfaces/web-terminal.md). The gateway itself lives in
 ``web/websocket.py``; this module only hosts the route's thin entry point.
 """
 

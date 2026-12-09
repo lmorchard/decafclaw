@@ -293,3 +293,119 @@ def test_adversarial_bypasses_are_rejected(command, sandbox):
 )
 def test_safe_neighbours_stay_allowed(command, sandbox):
     assert _read_only(command, sandbox) is True
+
+
+# -- scoped read-only roots outside the workspace (#2290) --
+
+
+@pytest.fixture
+def external_root(tmp_path):
+    root = tmp_path / "external"
+    (root / "sub").mkdir(parents=True)
+    (root / "notes.txt").write_text("x")
+    (root / "sub" / "nested.txt").write_text("y")
+    return root
+
+
+def _read_only_external(command: str, sandbox, root, **kwargs) -> bool:
+    return is_read_only_command(
+        command,
+        cwd=sandbox,
+        workspace=sandbox,
+        read_only_allowed_roots=[root],
+        **kwargs,
+    )
+
+
+def test_read_only_allowed_roots_are_empty_by_default(sandbox, external_root):
+    assert _read_only(f"cat {external_root}/notes.txt", sandbox) is False
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "cat {root}/notes.txt",
+        "head -1 {root}/notes.txt",
+        "grep -n x {root}/notes.txt",
+        "ls -l {root}",
+        "find {root} -maxdepth 1 -name '*.txt'",
+        "git -C {root} log --oneline",
+        "git -C {root} rev-parse HEAD",
+        "git -C {root} --no-pager log -1",
+    ],
+)
+def test_configured_read_only_root_allows_inspection(command, sandbox, external_root):
+    assert _read_only_external(command.format(root=external_root), sandbox, external_root) is True
+
+
+def test_read_only_root_expands_tilde(tmp_path, monkeypatch, sandbox):
+    home = tmp_path / "home"
+    runtime = home / "runtime"
+    runtime.mkdir(parents=True)
+    (runtime / "state.json").write_text("{}")
+    monkeypatch.setenv("HOME", str(home))
+    for command in (f"cat {runtime}/state.json", "cat ~/runtime/state.json"):
+        assert _read_only_external(command, sandbox, "~/runtime") is True
+
+
+@pytest.mark.parametrize(
+    "relative",
+    [
+        ".env",
+        ".env.local",
+        "prod.env",
+        "api.token",
+        "id.key",
+        "cert.pem",
+        ".git/config",
+        "secrets/values.txt",
+        "identity.json",
+        "web_tokens.json",
+        "service_account.json",
+        "keys/id_rsa",
+    ],
+)
+def test_secret_files_inside_read_only_root_are_refused(relative, sandbox, external_root):
+    secret = external_root / relative
+    secret.parent.mkdir(parents=True, exist_ok=True)
+    secret.write_text("secret")
+    assert _read_only_external(f"cat {secret}", sandbox, external_root) is False
+
+
+def test_operator_secret_globs_apply_inside_read_only_root(sandbox, external_root):
+    assert _read_only_external(f"cat {external_root}/notes.txt", sandbox, external_root) is True
+    assert (
+        _read_only_external(
+            f"cat {external_root}/notes.txt",
+            sandbox,
+            external_root,
+            read_only_secret_patterns=["notes.txt"],
+        )
+        is False
+    )
+
+
+def test_read_only_root_rejects_symlink_and_traversal_escapes(sandbox, external_root, tmp_path):
+    outside = tmp_path / "outside.txt"
+    outside.write_text("secret")
+    (external_root / "link.txt").symlink_to(outside)
+    assert _read_only_external(f"cat {external_root}/link.txt", sandbox, external_root) is False
+    assert _read_only_external(f"cat {external_root}/../outside.txt", sandbox, external_root) is False
+    assert _read_only_external(f"cat {outside}", sandbox, external_root) is False
+
+
+def test_read_only_root_rejects_dynamic_and_mutating_commands(sandbox, external_root):
+    assert _read_only_external(f"cat $HOME/{external_root.name}/notes.txt", sandbox, external_root) is False
+    for command in (
+        f"rm {external_root}/notes.txt",
+        f"mv {external_root}/notes.txt {external_root}/moved.txt",
+        f"touch {external_root}/new.txt",
+        f"git -C {external_root} branch new-branch",
+    ):
+        assert _read_only_external(command, sandbox, external_root) is False
+
+
+def test_git_c_outside_read_only_root_is_rejected(sandbox, external_root, tmp_path):
+    other = tmp_path / "other-repo"
+    other.mkdir()
+    assert _read_only_external(f"git -C {other} log --oneline", sandbox, external_root) is False

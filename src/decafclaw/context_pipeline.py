@@ -38,13 +38,33 @@ _WORKING_MEMORY_TAG = re.compile(r"[^A-Za-z0-9_.-]+")
 RUNTIME_PROVENANCE_SOURCES = frozenset({"session_note", "session_wake"})
 
 
-def compose_system_prompt(config) -> tuple[str, SourceEntry]:
+def compose_system_prompt(config, ctx: "Context | None" = None) -> tuple[str, SourceEntry]:
     """Build the system prompt message content and track it as a source.
 
     Uses the pre-assembled config.system_prompt (set at startup, includes
     always-loaded skill bodies). Per-conversation activated skill bodies
     are delivered as tool results, not injected into the system prompt.
+
+    When ``ctx`` carries an active agent profile (#2299), the specialist base
+    prompt replaces the global one: the profile body plus its pinned skill
+    bodies, with ``AGENT.md``/``USER.md``/``CUSTOM.md``, the skill catalog,
+    and always-loaded bundled skills omitted.
     """
+    profile = getattr(ctx, "agent_profile", None) if ctx is not None else None
+    if profile is not None:
+        from .agents import render_specialist_system_prompt
+
+        text = render_specialist_system_prompt(config, profile)
+        tokens = estimate_tokens(text)
+        entry = SourceEntry(
+            source="agent_profile",
+            tokens_estimated=tokens,
+            items_included=1,
+            details={"name": profile.name, "trust_tier": profile.trust_tier},
+            slot=ContextSlot.HEAD.value,
+        )
+        return text, entry
+
     text = config.system_prompt
     tokens = estimate_tokens(text)
     entry = SourceEntry(
@@ -451,7 +471,8 @@ def _strip_archive_metadata(message: dict) -> dict:
     ``working_memory`` references ride on archived user rows for restart
     dedupe. ``suppress_user_message`` records a silent wake for replay.
     ``last_call`` records the turn's LLM performance for the web footer
-    (#2253). ``session_note`` / ``session_wake`` provenance (``source``/
+    (#2253). ``citations`` carries grounded-answer sources for the transcript
+    (#2255). ``session_note`` / ``session_wake`` provenance (``source``/
     ``source_conv_id``/``source_title``/``cross_session``) marks a
     runtime-injected peer message for the transcript and the turn counter;
     none of it belongs to a provider message, and stricter endpoints reject
@@ -461,6 +482,7 @@ def _strip_archive_metadata(message: dict) -> dict:
         "working_memory",
         "suppress_user_message",
         "last_call",
+        "citations",
         "source_conv_id",
         "source_title",
         "cross_session",

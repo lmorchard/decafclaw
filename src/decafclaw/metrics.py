@@ -173,7 +173,7 @@ def record_fleet_job(
     """Fold one ephemeral scavenger job outcome into the execution metrics.
 
     ``status`` is ``success``, ``failure``, or ``timeout``. The duration
-    histogram has no buckets (see docs/metrics.md), so only an average is
+    histogram has no buckets (see docs/architecture/metrics.md), so only an average is
     derivable. ``offloaded_memory_bytes`` is the container memory limit of the
     job — the memory this run moved off the controller VM.
     """

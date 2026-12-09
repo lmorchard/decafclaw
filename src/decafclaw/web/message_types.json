@@ -173,12 +173,14 @@
     },
     "conv_selected": {
       "direction": "server_to_client",
-      "description": "Confirmation that a select_conv subscribed this socket to the named conversation. May include initial conversation state.",
+      "description": "Confirmation that a select_conv subscribed this socket to the named conversation. May include initial conversation state. `folder`/`section` name the conversation's sidebar home so the client can navigate to its parent folder on selection (#2358): `section` is '' (active), '_archived', or '_system'; `folder` is the assigned folder path ('' = top level) or the system type folder.",
       "fields": {
         "conv_id": "string",
         "title": "string?",
         "read_only": "boolean?",
-        "pending_confirmation": "object?"
+        "pending_confirmation": "object?",
+        "folder": "string?",
+        "section": "string?"
       }
     },
     "conversation_status": {
@@ -214,7 +216,7 @@
     },
     "message_complete": {
       "direction": "server_to_client",
-      "description": "Final form of an assistant message after streaming completed (or when replayed from history). `context_usage` is the context meter's value: the post-compaction estimate when this turn compacted and no later LLM call recorded usage, else the turn's last LLM prompt size (#1005, #1054). `last_call` (#2253) carries the turn's last LLM call performance as `{ ttft_ms, completion_tps, model }`: `ttft_ms` is null for non-streaming calls, `completion_tps` is null when no completion tokens were reported.",
+      "description": "Final form of an assistant message after streaming completed (or when replayed from history). `context_usage` is the context meter's value: the post-compaction estimate when this turn compacted and no later LLM call recorded usage, else the turn's last LLM prompt size (#1005, #1054). `last_call` (#2253) carries the turn's last LLM call performance as `{ ttft_ms, completion_tps, model }`: `ttft_ms` is null for non-streaming calls, `completion_tps` is null when no completion tokens were reported. `citations` (#2255) carries grounded-answer sources as `[{ uri, title }]` when the model ran Google Search grounding.",
       "fields": {
         "conv_id": "string",
         "text": "string",
@@ -225,7 +227,8 @@
         "context_usage": "number?",
         "context_limit": "number?",
         "provenance": "object?",
-        "last_call": "object?"
+        "last_call": "object?",
+        "citations": "array of object?"
       }
     },
     "model_changed": {

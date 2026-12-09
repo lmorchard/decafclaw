@@ -25,6 +25,7 @@ import json
 import logging
 from typing import Any, cast
 
+from decafclaw.context_types import ALL_MODES
 from decafclaw.events import EventBus, TurnLifecycle
 from decafclaw.metrics import record_metric
 
@@ -80,6 +81,8 @@ def _write_snapshot(config: Any, conv_id: str, snapshot: dict[str, Any]) -> None
 
 class DiagnosticsAndTelemetryExtension(BaseExtension):
     """Observe the turn loop for the Context Inspector and Prometheus metrics."""
+
+    default_modes = ALL_MODES
 
     def __init__(self, options: dict[str, Any], config: Any):
         super().__init__(name="diagnostics_and_telemetry")
@@ -155,6 +158,14 @@ class DiagnosticsAndTelemetryExtension(BaseExtension):
             for kind, value in counters.items():
                 if value:
                     record_metric("llm_tokens_total", {"model": model, "kind": kind}, value, "counter")
+            # Cache-hit visibility (#2255): without this ratio nobody can tell
+            # whether the provider's implicit prefix cache is actually hitting.
+            # Gauge the latest call so a busted prefix (e.g. a tool-schema
+            # rewrite) shows up immediately instead of hiding in totals.
+            last_prompt = getattr(tokens, "last_prompt", 0)
+            if last_prompt:
+                ratio = getattr(tokens, "last_cached_prompt", 0) / last_prompt
+                record_metric("llm_cached_prompt_ratio", {"model": model}, ratio, "gauge")
         except Exception as exc:  # fail-open observer
             log.warning("Failed to record token metrics: %s", exc)
 

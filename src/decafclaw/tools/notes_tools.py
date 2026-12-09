@@ -3,7 +3,7 @@
 Always-loaded ``notes_append`` and ``notes_read`` tools backed by an
 append-only markdown file. Recent entries auto-inject into context
 at turn start so the model doesn't pay a tool call per turn to read
-them. See ``docs/notes.md``.
+them. See ``docs/memory/notes.md``.
 """
 
 from __future__ import annotations

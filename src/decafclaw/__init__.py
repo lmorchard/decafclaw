@@ -147,4 +147,10 @@ def main():
 
         raise SystemExit(approvals_main(sys.argv[2:]))
 
+    # CLI subcommand: python -m decafclaw mise [--json] [--section NAME]...
+    if len(sys.argv) > 1 and sys.argv[1] == "mise":
+        from .mise import main as mise_main
+
+        raise SystemExit(mise_main(sys.argv[2:]))
+
     start_app()

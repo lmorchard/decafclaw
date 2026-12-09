@@ -226,6 +226,17 @@ chat-message .message.assistant {
   border: 1px solid var(--pico-muted-border-color);
 }
 
+/* A terminal LLM failure is a transcript row, not a blank bubble (#2336). */
+chat-message .message.assistant.error {
+  border-color: var(--pico-del-color, #c0392b);
+  border-left-width: 3px;
+}
+
+chat-message .message.assistant.error .role {
+  color: var(--pico-del-color, #c0392b);
+  opacity: 1;
+}
+
 chat-message .message.tool {
   background: transparent;
   border: 1px solid var(--pico-muted-border-color);
@@ -551,6 +562,28 @@ chat-message .message .usage-info {
   color: var(--pico-muted-color);
   margin-top: 0.35rem;
   opacity: 0.6;
+}
+
+/* Grounded-answer sources (#2255). */
+chat-message .message.assistant .citations {
+  margin-top: 0.5rem;
+  font-size: 0.8rem;
+  color: var(--pico-muted-color);
+}
+
+chat-message .message.assistant .citations-label {
+  font-weight: 600;
+  margin-right: 0.35rem;
+}
+
+chat-message .message.assistant .citations ol {
+  margin: 0.25rem 0 0;
+  padding-left: 1.25rem;
+}
+
+chat-message .message.assistant .citations a {
+  color: inherit;
+  text-decoration: underline;
 }
 
 chat-message .message .tool-indicator {

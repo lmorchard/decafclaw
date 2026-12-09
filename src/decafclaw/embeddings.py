@@ -277,7 +277,13 @@ def _resolve_embedding_provider(config):
 
     from .llm.providers.fastembed import FastembedProvider
 
-    register_provider(PROVIDER_FASTEMBED, FastembedProvider())
+    register_provider(
+        PROVIDER_FASTEMBED,
+        FastembedProvider(
+            worker_idle_timeout_sec=config.embedding.fastembed_worker_idle_timeout_sec,
+            worker_max_rss_mb=config.embedding.fastembed_worker_max_rss_mb,
+        ),
+    )
     try:
         return provider_name, get_provider(provider_name)
     except KeyError:  # pragma: no cover - registration cannot fail

@@ -15,6 +15,7 @@ class TestComposerMode:
         assert ComposerMode.HEARTBEAT.value == "heartbeat"
         assert ComposerMode.SCHEDULED.value == "scheduled"
         assert ComposerMode.CHILD_AGENT.value == "child_agent"
+        assert ComposerMode.SPECIALIST.value == "specialist"
 
     def test_mode_count(self):
-        assert len(ComposerMode) == 4
+        assert len(ComposerMode) == 5

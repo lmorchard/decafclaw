@@ -10,10 +10,14 @@ import os
 import re
 import shlex
 import tempfile
+from collections.abc import Sequence
 from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
 from typing import TYPE_CHECKING
+
+from decafclaw.shell_readonly import is_read_only_command
+from decafclaw.shell_readonly.containment import matching_read_only_root, resolve_read_only_roots
 
 if TYPE_CHECKING:
     from decafclaw.context import Context
@@ -1375,6 +1379,8 @@ def evaluate_command(
     is_autonomous: bool = False,
     is_child_agent: bool = False,
     opaque_arg_commands: list[str] | None = None,
+    read_only_allowed_roots: Sequence[str] | None = None,
+    read_only_secret_patterns: Sequence[str] | None = None,
 ) -> SecurityDecision:
     """Evaluate a shell command using Tier 1 pattern matching and return a SecurityDecision.
 
@@ -1383,6 +1389,12 @@ def evaluate_command(
     #2038). It only ever removes a false-positive ASK from the containment
     check; it cannot relax a dangerous-pattern BLOCK or a SENSITIVE_PATTERNS
     ASK, both of which are evaluated independently of it.
+
+    ``read_only_allowed_roots`` names operator-approved directories outside
+    the workspace (``shell.read_only_allowed_roots``, #2290). A path inside one
+    is exempt from the outside-workspace ASK only when the whole command is
+    provably read-only; a mutating command still reaches the approval
+    pipeline. Secret files inside an allowed root remain outside the exemption.
     """
     if not command or not command.strip():
         return SecurityDecision(SecurityStatus.ALLOW, "Empty command")
@@ -1395,6 +1407,14 @@ def evaluate_command(
 
     # Tier 1: Check out-of-workspace file operations
     resolved_workspace = Path(workspace_path or Path.cwd()).resolve()
+    resolved_read_only_roots = resolve_read_only_roots(read_only_allowed_roots)
+    read_only_external_ok = bool(resolved_read_only_roots) and is_read_only_command(
+        command,
+        cwd=resolved_workspace,
+        workspace=resolved_workspace,
+        read_only_allowed_roots=resolved_read_only_roots,
+        read_only_secret_patterns=read_only_secret_patterns or (),
+    )
 
     masked_command = _mask_heredoc_bodies(command)
     tokens = _tokenize_command(masked_command)
@@ -1512,6 +1532,17 @@ def evaluate_command(
 
                 # Check if path is within workspace
                 if not token_path.is_relative_to(resolved_workspace):
+                    # A provably read-only command may inspect an operator-
+                    # approved external root (#2290). The classifier already
+                    # rejected secret files and symlink escapes; never exempt
+                    # the executable token itself, or an allowed directory
+                    # could become an arbitrary-code launch point.
+                    if (
+                        read_only_external_ok
+                        and idx not in executable_indices
+                        and matching_read_only_root(token_path, resolved_read_only_roots) is not None
+                    ):
+                        continue
                     log.info(
                         f"[security_monitor] ASK operation outside workspace "
                         f"(workspace: {resolved_workspace}, path: {token_path})"
@@ -1600,6 +1631,8 @@ async def evaluate_command_llm(
     force_llm: bool = False,
     purpose: str = "",
     opaque_arg_commands: list[str] | None = None,
+    read_only_allowed_roots: Sequence[str] | None = None,
+    read_only_secret_patterns: Sequence[str] | None = None,
 ) -> SecurityDecision:
     """Evaluate a command using Tier 1 pattern matching and Tier 2 LLM classification.
 
@@ -1616,6 +1649,8 @@ async def evaluate_command_llm(
         is_autonomous=is_autonomous,
         is_child_agent=is_child_agent,
         opaque_arg_commands=opaque_arg_commands,
+        read_only_allowed_roots=read_only_allowed_roots,
+        read_only_secret_patterns=read_only_secret_patterns,
     )
 
     if tier1_decision.status in (SecurityStatus.BLOCK, SecurityStatus.ASK):

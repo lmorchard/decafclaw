@@ -4,6 +4,7 @@ Replaces the separate wiki and memory tool systems with a single vault
 that supports curated pages, daily journal entries, and user content.
 """
 
+import asyncio
 import logging
 import re
 from datetime import datetime, timedelta, timezone
@@ -233,13 +234,13 @@ async def tool_vault_read(
     )
     if metadata_only and headings_only:
         return ToolResult(text="[error: metadata_only and headings_only are mutually exclusive]")
-    path = resolve_page(ctx.config, page)
+    path = await asyncio.to_thread(resolve_page, ctx.config, page)
     if path is None:
-        suggestions = suggest_pages(ctx.config, page)
+        suggestions = await asyncio.to_thread(suggest_pages, ctx.config, page)
         if suggestions:
             return ToolResult(text=f"[error: vault page '{page}' not found. Did you mean: {', '.join(suggestions)}?]")
         return ToolResult(text=f"[error: vault page '{page}' not found]")
-    content = path.read_text(encoding="utf-8")
+    content = await asyncio.to_thread(path.read_text, encoding="utf-8")
     # Structured metadata for programmatic callers (code_execution sandbox).
     # The body is never echoed in `data`, and neither is parsed frontmatter:
     # the raw YAML is already in `text`, so repeating tags/keywords/sources as
@@ -321,7 +322,7 @@ async def tool_vault_write(
     """
     log.info(f"[tool:vault_write] page={page}")
     page = sanitize_vault_page_name(page)
-    path = _safe_write_path(ctx.config, page)
+    path = await asyncio.to_thread(_safe_write_path, ctx.config, page)
     if path is None:
         return ToolResult(text=f"[error: invalid page name '{page}' — must be within vault directory]")
     if not content or not content.strip():
@@ -346,8 +347,11 @@ async def tool_vault_write(
         # its own (the page will exist). The check is fail-open: if the page
         # index cannot be built, the write proceeds as it did before.
         try:
-            unresolved, edits, resolved_links = _link_fix_edits(
-                ctx.config, content, extra_page=_page_rel(ctx.config, path)
+            unresolved, edits, resolved_links = await asyncio.to_thread(
+                _link_fix_edits,
+                ctx.config,
+                content,
+                extra_page=_page_rel(ctx.config, path),
             )
         except Exception as exc:
             log.debug("vault_write: pre-write link check failed for %r: %s", page, exc)
@@ -359,12 +363,13 @@ async def tool_vault_write(
                 log.info("vault_write: resolved %d link(s) for %r", len(edits), page)
 
     outcome = _check_user_write_allowed(ctx, path)
+    existed = await asyncio.to_thread(path.exists)  # capture before write so kind reflects pre-state
     gate_result = await _run_gate_or_confirm(
         ctx,
         [outcome],
         tool_name="vault_write",
         command=f"vault_write to '{page}'",
-        preview=_format_vault_write_preview(ctx.config, path, content, path.exists()),
+        preview=await asyncio.to_thread(_format_vault_write_preview, ctx.config, path, content, existed),
         non_interactive_error=(
             f"[error: vault_write to '{page}' outside agent folder "
             f"requires interactive confirmation; not available from this context]"
@@ -374,15 +379,14 @@ async def tool_vault_write(
     if gate_result is not None:
         return gate_result
 
-    existed = path.exists()  # capture before write so kind reflects pre-state
     previous = ""
     if existed:
         try:
-            previous = path.read_text(encoding="utf-8", newline="")
+            previous = await asyncio.to_thread(path.read_text, encoding="utf-8", newline="")
         except (OSError, UnicodeDecodeError) as exc:
             log.debug("vault_write: could not read previous %r: %s", page, exc)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(content, encoding="utf-8", newline="")
+    await asyncio.to_thread(path.parent.mkdir, parents=True, exist_ok=True)
+    await asyncio.to_thread(path.write_text, content, encoding="utf-8", newline="")
 
     # Update semantic search index with composite text (frontmatter-enriched)
     source_type = _source_type_for_path(ctx.config, path)
@@ -391,7 +395,7 @@ async def tool_vault_write(
         from decafclaw.frontmatter import build_composite_text, parse_frontmatter
 
         rel_path = str(path.resolve().relative_to(ctx.config.vault_root.resolve()))
-        delete_entries(ctx.config, rel_path, source_type=source_type)
+        await asyncio.to_thread(delete_entries, ctx.config, rel_path, source_type=source_type)
         metadata, body = parse_frontmatter(content)
         embed_text = build_composite_text(metadata, body)
         await index_entry(ctx.config, rel_path, embed_text, source_type=source_type)
@@ -417,7 +421,11 @@ async def tool_vault_write(
         )
         result_data["resolved_links"] = [{"from": raw, "to": fixed} for raw, fixed in resolved_links]
     try:
-        warnings = detect_write_regressions(None if not existed else previous, content)
+        warnings = await asyncio.to_thread(
+            detect_write_regressions,
+            None if not existed else previous,
+            content,
+        )
     except Exception as exc:  # pragma: no cover — advisory only, never fail a write
         log.debug("vault_write: integrity check failed for %r: %s", page, exc)
         warnings = []
@@ -430,7 +438,12 @@ async def tool_vault_write(
     # break_links=true, so this only fills data for that opt-out path.
     if break_links:
         try:
-            unresolved = _unresolved_link_targets(ctx.config, content, extra_page=_page_rel(ctx.config, path))
+            unresolved = await asyncio.to_thread(
+                _unresolved_link_targets,
+                ctx.config,
+                content,
+                extra_page=_page_rel(ctx.config, path),
+            )
         except Exception as exc:
             log.debug("vault_write: broken-link check failed for %r: %s", page, exc)
         else:
@@ -726,13 +739,13 @@ async def tool_vault_edit(
     log.info(f"[tool:vault_edit] page={page}")
     if old_text == new_text:
         return ToolResult(text="[error: old_text and new_text are identical; no changes were made]")
-    path = resolve_page(ctx.config, page)
+    path = await asyncio.to_thread(resolve_page, ctx.config, page)
     if path is None:
         return ToolResult(text=f"[error: vault page '{page}' not found]")
 
     try:
         # newline="" keeps the file's line endings (CRLF or LF) intact.
-        content = path.read_text(encoding="utf-8", newline="")
+        content = await asyncio.to_thread(path.read_text, encoding="utf-8", newline="")
     except (OSError, UnicodeDecodeError) as e:
         return ToolResult(text=f"[error: could not read vault page '{page}': {e}]")
 
@@ -781,7 +794,7 @@ async def tool_vault_edit(
     if gate_result is not None:
         return gate_result
 
-    path.write_text(new_content, encoding="utf-8", newline="")
+    await asyncio.to_thread(path.write_text, new_content, encoding="utf-8", newline="")
     await _reindex_page(ctx, path)
     await publish_vault_changed(ctx.event_bus, ctx.config, kind=KIND_UPDATE, path=path)
     return _diff_result(
@@ -792,7 +805,7 @@ async def tool_vault_edit(
         new_normalized,
         version=content_version(new_content),
         data={"replaced": count},
-        warnings=detect_write_regressions(content, new_content),
+        warnings=await asyncio.to_thread(detect_write_regressions, content, new_content),
     )
 
 
@@ -800,10 +813,10 @@ async def tool_vault_append(ctx: "Context", page: str, content: str) -> ToolResu
     """Append text to a vault page, creating it when it does not exist."""
     log.info(f"[tool:vault_append] page={page}")
     page = sanitize_vault_page_name(page)
-    path = resolve_page(ctx.config, page)
+    path = await asyncio.to_thread(resolve_page, ctx.config, page)
     created = path is None
     if path is None:
-        path = _safe_write_path(ctx.config, page)
+        path = await asyncio.to_thread(_safe_write_path, ctx.config, page)
         if path is None:
             return ToolResult(text=f"[error: invalid page name '{page}' — must be within vault directory]")
 
@@ -817,7 +830,7 @@ async def tool_vault_append(ctx: "Context", page: str, content: str) -> ToolResu
         preview = f"{page} (new page, {len(content)} characters)\n\n{content}"
     else:
         try:
-            existing = path.read_text(encoding="utf-8", newline="")
+            existing = await asyncio.to_thread(path.read_text, encoding="utf-8", newline="")
         except (OSError, UnicodeDecodeError) as e:
             return ToolResult(text=f"[error: could not read vault page '{page}': {e}]")
         preview = f"{page} (append, {len(content)} characters)\n\n{content}"
@@ -838,8 +851,8 @@ async def tool_vault_append(ctx: "Context", page: str, content: str) -> ToolResu
     if gate_result is not None:
         return gate_result
 
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(new_content, encoding="utf-8", newline="")
+    await asyncio.to_thread(path.parent.mkdir, parents=True, exist_ok=True)
+    await asyncio.to_thread(path.write_text, new_content, encoding="utf-8", newline="")
     await _reindex_page(ctx, path)
     await publish_vault_changed(
         ctx.event_bus,
@@ -856,7 +869,11 @@ async def tool_vault_append(ctx: "Context", page: str, content: str) -> ToolResu
         new_content.replace("\r\n", "\n"),
         version=content_version(new_content),
         data={"created": created, "bytes_appended": len(content.encode("utf-8"))},
-        warnings=detect_write_regressions(None if created else existing, new_content),
+        warnings=await asyncio.to_thread(
+            detect_write_regressions,
+            None if created else existing,
+            new_content,
+        ),
     )
 
 
@@ -899,12 +916,12 @@ async def tool_vault_replace_lines(
     if len(content) > MAX_VAULT_WRITE_CHARS:
         return _oversized_error(page, len(content))
 
-    path = resolve_page(ctx.config, page)
+    path = await asyncio.to_thread(resolve_page, ctx.config, page)
     if path is None:
         return ToolResult(text=f"[error: vault page '{page}' not found]")
 
     try:
-        existing = path.read_text(encoding="utf-8", newline="")
+        existing = await asyncio.to_thread(path.read_text, encoding="utf-8", newline="")
     except (OSError, UnicodeDecodeError) as e:
         return ToolResult(text=f"[error: could not read vault page '{page}': {e}]")
 
@@ -949,7 +966,7 @@ async def tool_vault_replace_lines(
     if gate_result is not None:
         return gate_result
 
-    path.write_text(new_content, encoding="utf-8", newline="")
+    await asyncio.to_thread(path.write_text, new_content, encoding="utf-8", newline="")
     await _reindex_page(ctx, path)
     await publish_vault_changed(ctx.event_bus, ctx.config, kind=KIND_UPDATE, path=path)
 
@@ -984,7 +1001,7 @@ async def tool_vault_replace_lines(
         new_content.replace("\r\n", "\n"),
         version=content_version(new_content),
         data=data,
-        warnings=detect_write_regressions(existing, new_content),
+        warnings=await asyncio.to_thread(detect_write_regressions, existing, new_content),
     )
 
 
@@ -1036,6 +1053,23 @@ def _dangling_referrers_after_delete(config, deleted_rel: str, referrers: list[s
     return sorted(set(dangling))
 
 
+def _prune_empty_parents(path: Path, vault_resolved: Path) -> None:
+    """Remove now-empty parent folders of ``path`` up to the vault root."""
+    parent = path.parent
+    while parent.resolve() != vault_resolved:
+        try:
+            parent.rmdir()  # only succeeds if empty
+        except OSError:
+            break
+        parent = parent.parent
+
+
+def _delete_page_file(path: Path, vault_resolved: Path) -> None:
+    """Unlink ``path`` and prune now-empty parent folders up to the vault root."""
+    path.unlink()
+    _prune_empty_parents(path, vault_resolved)
+
+
 async def tool_vault_delete(
     ctx: "Context",
     page: str,
@@ -1052,15 +1086,15 @@ async def tool_vault_delete(
     reporting rather than deleting (#1717).
     """
     log.info(f"[tool:vault_delete] page={page} allow_broken_links={allow_broken_links} dry_run={dry_run}")
-    path = _safe_write_path(ctx.config, page)
+    path = await asyncio.to_thread(_safe_write_path, ctx.config, page)
     if path is None:
         return ToolResult(text=f"[error: invalid page name '{page}' — must be within vault directory]")
-    if not path.exists():
+    if not await asyncio.to_thread(path.exists):
         return ToolResult(text=f"[error: vault page '{page}' not found]")
 
     vault_resolved = _vault_root(ctx.config).resolve()
     rel_path = str(path.resolve().relative_to(vault_resolved))
-    referrers = _inbound_referrers(ctx.config, rel_path)
+    referrers = await asyncio.to_thread(_inbound_referrers, ctx.config, rel_path)
     effective_dry_run = (ctx.request_confirmation is None) if dry_run is None else dry_run
 
     if effective_dry_run:
@@ -1102,7 +1136,7 @@ async def tool_vault_delete(
         [outcome],
         tool_name="vault_delete",
         command=f"vault_delete '{page}'",
-        preview=_format_vault_delete_preview(ctx.config, path),
+        preview=await asyncio.to_thread(_format_vault_delete_preview, ctx.config, path),
         non_interactive_error=(
             f"[error: vault_delete of '{page}' outside agent folder "
             f"requires interactive confirmation; not available from this context]"
@@ -1114,22 +1148,15 @@ async def tool_vault_delete(
 
     source_type = _source_type_for_path(ctx.config, path)
 
-    path.unlink()
-
-    # Clean up empty parent directories up to (but not including) the vault root.
-    parent = path.parent
-    while parent.resolve() != vault_resolved:
-        try:
-            parent.rmdir()  # only succeeds if empty
-        except OSError:
-            break
-        parent = parent.parent
+    # Unlink and prune empty parent directories up to (but not including) the
+    # vault root on a worker thread.
+    await asyncio.to_thread(_delete_page_file, path, vault_resolved)
 
     # Remove from embedding index
     try:
         from decafclaw.embeddings import delete_entries
 
-        delete_entries(ctx.config, rel_path, source_type=source_type)
+        await asyncio.to_thread(delete_entries, ctx.config, rel_path, source_type=source_type)
     except Exception as e:
         log.warning(f"Failed to remove embeddings for '{page}': {e}")
 
@@ -1142,7 +1169,7 @@ async def tool_vault_delete(
     result_text = f"Vault page '{page}' deleted."
     result_data = {"path": page, "inbound_links": referrers}
     if referrers and allow_broken_links:
-        dangling = _dangling_referrers_after_delete(ctx.config, rel_path, referrers)
+        dangling = await asyncio.to_thread(_dangling_referrers_after_delete, ctx.config, rel_path, referrers)
         result_data["dangling_pages"] = dangling
         if dangling:
             preview = ", ".join(dangling[:10]) + ("…" if len(dangling) > 10 else "")
@@ -1156,15 +1183,15 @@ async def tool_vault_rename(ctx: "Context", page: str, rename_to: str) -> ToolRe
     confirmation covers both source and target paths."""
     log.info(f"[tool:vault_rename] {page} -> {rename_to}")
     rename_to = sanitize_vault_page_name(rename_to)
-    old_path = _safe_write_path(ctx.config, page)
+    old_path = await asyncio.to_thread(_safe_write_path, ctx.config, page)
     if old_path is None:
         return ToolResult(text=f"[error: invalid page name '{page}' — must be within vault directory]")
-    new_path = _safe_write_path(ctx.config, rename_to)
+    new_path = await asyncio.to_thread(_safe_write_path, ctx.config, rename_to)
     if new_path is None:
         return ToolResult(text=f"[error: invalid target '{rename_to}' — must be within vault directory]")
-    if not old_path.exists():
+    if not await asyncio.to_thread(old_path.exists):
         return ToolResult(text=f"[error: vault page '{page}' not found]")
-    if new_path.exists():
+    if await asyncio.to_thread(new_path.exists):
         return ToolResult(text=f"[error: target '{rename_to}' already exists]")
 
     # Combined gate: a single confirmation must cover BOTH paths.
@@ -1177,7 +1204,7 @@ async def tool_vault_rename(ctx: "Context", page: str, rename_to: str) -> ToolRe
         [old_outcome, new_outcome],
         tool_name="vault_rename",
         command=f"vault_rename '{page}' -> '{rename_to}'",
-        preview=_format_vault_rename_preview(ctx.config, old_path, new_path),
+        preview=await asyncio.to_thread(_format_vault_rename_preview, ctx.config, old_path, new_path),
         non_interactive_error=(
             f"[error: vault_rename '{page}' -> '{rename_to}' touches a path "
             f"outside the agent folder and requires interactive confirmation; "
@@ -1192,27 +1219,20 @@ async def tool_vault_rename(ctx: "Context", page: str, rename_to: str) -> ToolRe
     old_rel = str(old_path.resolve().relative_to(vault_resolved))
     old_source_type = _source_type_for_path(ctx.config, old_path)
 
-    new_path.parent.mkdir(parents=True, exist_ok=True)
-    old_path.rename(new_path)
-
+    await asyncio.to_thread(new_path.parent.mkdir, parents=True, exist_ok=True)
+    await asyncio.to_thread(old_path.rename, new_path)
     # Clean up empty parent directories of the old path (up to vault root).
-    parent = old_path.parent
-    while parent.resolve() != vault_resolved:
-        try:
-            parent.rmdir()
-        except OSError:
-            break
-        parent = parent.parent
+    await asyncio.to_thread(_prune_empty_parents, old_path, vault_resolved)
 
     # Re-index: drop the old entry and index the new one.
     try:
         from decafclaw.embeddings import delete_entries, index_entry
         from decafclaw.frontmatter import build_composite_text, parse_frontmatter
 
-        delete_entries(ctx.config, old_rel, source_type=old_source_type)
+        await asyncio.to_thread(delete_entries, ctx.config, old_rel, source_type=old_source_type)
         new_rel = str(new_path.resolve().relative_to(vault_resolved))
         new_source_type = _source_type_for_path(ctx.config, new_path)
-        new_content = new_path.read_text()
+        new_content = await asyncio.to_thread(new_path.read_text)
         metadata, body = parse_frontmatter(new_content)
         embed_text = build_composite_text(metadata, body)
         await index_entry(ctx.config, new_rel, embed_text, source_type=new_source_type)
@@ -1299,12 +1319,17 @@ async def tool_vault_grant_folder(ctx: "Context", folder: str, reason: str) -> T
     return ToolResult(text=f"Folder '{rel}' trusted for this conversation.")
 
 
+def _append_journal_entry(filepath: Path, entry: str) -> None:
+    with open(filepath, "a", encoding="utf-8") as f:
+        f.write(entry)
+
+
 async def tool_vault_journal_append(ctx: "Context", tags: list[str], content: str) -> ToolResult:
     """Append a timestamped entry to today's journal file."""
     log.info(f"[tool:vault_journal_append] tags={tags}")
     now = datetime.now()
     journal_dir = ctx.config.vault_agent_journal_dir / str(now.year)
-    journal_dir.mkdir(parents=True, exist_ok=True)
+    await asyncio.to_thread(journal_dir.mkdir, parents=True, exist_ok=True)
 
     filepath = journal_dir / f"{now:%Y-%m-%d}.md"
     tag_str = ", ".join(tags) if tags else "untagged"
@@ -1329,8 +1354,7 @@ async def tool_vault_journal_append(ctx: "Context", tags: list[str], content: st
         entry += f"{inline_tag_line}\n"
     entry += f"\n{content}\n"
 
-    with open(filepath, "a", encoding="utf-8") as f:
-        f.write(entry)
+    await asyncio.to_thread(_append_journal_entry, filepath, entry)
 
     # Index for semantic search
     try:
@@ -1368,6 +1392,18 @@ async def tool_vault_journal_append(ctx: "Context", tags: list[str], content: st
             "entry_size": len(entry.encode("utf-8")),
         },
     )
+
+
+def _filter_results_by_mtime(vault: Path, results: list[dict], cutoff: datetime) -> list[dict]:
+    """Drop semantic results whose files are older than ``cutoff``."""
+    filtered = []
+    for r in results:
+        fp = vault / r.get("file_path", "")
+        if fp.exists():
+            mtime = datetime.fromtimestamp(fp.stat().st_mtime, tz=timezone.utc)
+            if mtime >= cutoff:
+                filtered.append(r)
+    return filtered
 
 
 async def tool_vault_search(
@@ -1413,7 +1449,7 @@ async def tool_vault_search(
         return ToolResult(text="Vault directory does not exist.", display_short_text="no vault")
 
     if folder:
-        safe = _safe_folder(ctx.config, folder)
+        safe = await asyncio.to_thread(_safe_folder, ctx.config, folder)
         if safe is None:
             return ToolResult(text=f"[error: invalid folder path '{folder}']")
 
@@ -1443,7 +1479,15 @@ async def tool_vault_search(
     # rather than falling through to a substring scan of the whole vault that
     # is then tag-filtered to the same answer, more expensively.
     if not query.strip() and req_tags:
-        return _tag_filter_search(ctx.config, req_tags, any_tag, source_type=source_type, folder=folder, days=days)
+        return await asyncio.to_thread(
+            _tag_filter_search,
+            ctx.config,
+            req_tags,
+            any_tag,
+            source_type=source_type,
+            folder=folder,
+            days=days,
+        )
 
     # Try semantic search first
     if ctx.config.embedding.search_strategy == "semantic":
@@ -1458,14 +1502,7 @@ async def tool_vault_search(
                 from datetime import timedelta
 
                 cutoff = datetime.now(tz=timezone.utc) - timedelta(days=days)
-                filtered = []
-                for r in results:
-                    fp = vault / r.get("file_path", "")
-                    if fp.exists():
-                        mtime = datetime.fromtimestamp(fp.stat().st_mtime, tz=timezone.utc)
-                        if mtime >= cutoff:
-                            filtered.append(r)
-                results = filtered
+                results = await asyncio.to_thread(_filter_results_by_mtime, vault, results, cutoff)
 
             # Apply folder filter
             if folder:
@@ -1511,38 +1548,32 @@ async def tool_vault_search(
             log.error(f"Semantic search failed, falling back to substring: {e}")
 
     # Substring search across vault
-    return _substring_search(
-        ctx.config, query, days=days, folder=folder, req_tags=req_tags, any_tag=any_tag, source_type=source_type
+    return await asyncio.to_thread(
+        _substring_search,
+        ctx.config,
+        query,
+        days=days,
+        folder=folder,
+        req_tags=req_tags,
+        any_tag=any_tag,
+        source_type=source_type,
     )
 
 
-async def tool_vault_list(
-    ctx: "Context",
-    folder: str = "",
-    pattern: str = "",
-    limit: int = 50,
-    offset: int = 0,
-    summary_only: bool = False,
+def _list_vault_pages(
+    config,
+    folder: str,
+    pattern: str,
+    limit: int,
+    offset: int,
+    summary_only: bool,
 ) -> str | ToolResult:
-    """List vault pages, optionally filtered by folder and pattern.
-
-    Results are paginated: at most ``limit`` pages per call (clamped to
-    ``[1, MAX_VAULT_LIST_LIMIT]``), starting at ``offset``. ``summary_only``
-    returns folder-grouped counts instead of page lines (#2288).
-    """
-    log.info(
-        f"[tool:vault_list] folder={folder} pattern={pattern} limit={limit} offset={offset} summary_only={summary_only}"
-    )
-    if limit <= 0:
-        return ToolResult(text="[error: limit must be a positive integer]")
-    if offset < 0:
-        return ToolResult(text="[error: offset must be non-negative]")
-    limit = min(limit, MAX_VAULT_LIST_LIMIT)
+    """Synchronous page walk behind ``vault_list`` (runs on a worker thread)."""
     if folder:
-        safe = _safe_folder(ctx.config, folder)
+        safe = _safe_folder(config, folder)
         if safe is None:
             return ToolResult(text=f"[error: invalid folder path '{folder}']")
-    vault = _vault_root(ctx.config)
+    vault = _vault_root(config)
     search_root = vault / folder if folder else vault
 
     if not search_root.is_dir():
@@ -1601,6 +1632,39 @@ async def tool_vault_list(
     return header + "\n".join(shown)
 
 
+async def tool_vault_list(
+    ctx: "Context",
+    folder: str = "",
+    pattern: str = "",
+    limit: int = 50,
+    offset: int = 0,
+    summary_only: bool = False,
+) -> str | ToolResult:
+    """List vault pages, optionally filtered by folder and pattern.
+
+    Results are paginated: at most ``limit`` pages per call (clamped to
+    ``[1, MAX_VAULT_LIST_LIMIT]``), starting at ``offset``. ``summary_only``
+    returns folder-grouped counts instead of page lines (#2288).
+    """
+    log.info(
+        f"[tool:vault_list] folder={folder} pattern={pattern} limit={limit} offset={offset} summary_only={summary_only}"
+    )
+    if limit <= 0:
+        return ToolResult(text="[error: limit must be a positive integer]")
+    if offset < 0:
+        return ToolResult(text="[error: offset must be non-negative]")
+    limit = min(limit, MAX_VAULT_LIST_LIMIT)
+    return await asyncio.to_thread(
+        _list_vault_pages,
+        ctx.config,
+        folder,
+        pattern,
+        limit,
+        offset,
+        summary_only,
+    )
+
+
 def collect_recent_pages(config, cutoff_ts: float, folder: str = "", source_type: str = "") -> list[dict]:
     """Vault ``.md`` pages modified at/after ``cutoff_ts`` (epoch seconds).
 
@@ -1648,15 +1712,21 @@ async def tool_vault_recent(ctx: "Context", days: int = 7, folder: str = "", sou
     log.info(f"[tool:vault_recent] days={days} folder={folder} source_type={source_type}")
     if days <= 0:
         return ToolResult(text="[error: days must be a positive integer]")
-    safe = _safe_folder(ctx.config, folder)
+    safe = await asyncio.to_thread(_safe_folder, ctx.config, folder)
     if safe is None:
         return ToolResult(text=f"[error: invalid folder path '{folder}']")
-    if not safe.is_dir():
+    if not await asyncio.to_thread(safe.is_dir):
         if folder:
             return ToolResult(text=f"[error: folder '{folder}' does not exist]")
         return "Vault directory does not exist."
     cutoff = (datetime.now(tz=timezone.utc) - timedelta(days=days)).timestamp()
-    rows = collect_recent_pages(ctx.config, cutoff, folder=folder, source_type=source_type)
+    rows = await asyncio.to_thread(
+        collect_recent_pages,
+        ctx.config,
+        cutoff,
+        folder=folder,
+        source_type=source_type,
+    )
     rows.sort(key=lambda r: r["mtime"], reverse=True)
 
     scope = f" in '{folder}'" if folder else ""
@@ -1698,7 +1768,7 @@ async def tool_vault_recent(ctx: "Context", days: int = 7, folder: str = "", sou
 async def tool_vault_tags(ctx: "Context") -> ToolResult:
     """List all tags currently in use across the vault, with usage counts."""
     log.info("[tool:vault_tags]")
-    tag_map = collect_all_tags(ctx.config)
+    tag_map = await asyncio.to_thread(collect_all_tags, ctx.config)
     if not tag_map:
         return ToolResult(text="No tags found in the vault.", data={"tags": []})
 
@@ -1715,10 +1785,17 @@ async def tool_vault_tags(ctx: "Context") -> ToolResult:
 _WIKI_LINK_RE = re.compile(r"\[\[([^\]]+)\]\]")
 
 
+def _vault_page_lookup(vault: Path):
+    """Build the full/stem page lookup over every vault page (vault-wide walk)."""
+    from decafclaw.backlinks import _build_page_lookup
+
+    return _build_page_lookup(sorted(vault.rglob("*.md")), vault)
+
+
 async def tool_vault_backlinks(ctx: "Context", page: str) -> str:
     """Find all vault pages that link to the given page via [[wiki-links]]."""
     log.info(f"[tool:vault_backlinks] page={page}")
-    from decafclaw.backlinks import _build_page_lookup, _resolve_link_target, load_index
+    from decafclaw.backlinks import _resolve_link_target, load_index
 
     vault = _vault_root(ctx.config)
     if not vault.is_dir():
@@ -1728,23 +1805,23 @@ async def tool_vault_backlinks(ctx: "Context", page: str) -> str:
     # component makes relative_to() raise (fail-open swallows it silently).
     vault = vault.resolve()
 
-    resolved = resolve_page(ctx.config, page)
+    resolved = await asyncio.to_thread(resolve_page, ctx.config, page)
     if resolved is None:
         return f"No pages link to '{page}'."
     target_rel = resolved.relative_to(vault).as_posix()
 
-    linkers = load_index(ctx.config).get(target_rel, [])
+    linkers = (await asyncio.to_thread(load_index, ctx.config)).get(target_rel, [])
     if not linkers:
         return f"No pages link to '{page}'."
 
     # Persisted index tells us WHICH pages link here; re-read just those
     # pages (not the whole vault) to pull a one-line quote for context.
-    full_lower_map, stem_lower_map = _build_page_lookup(sorted(vault.rglob("*.md")), vault)
+    full_lower_map, stem_lower_map = await asyncio.to_thread(_vault_page_lookup, vault)
 
     results = []
     for linker_rel in linkers:
         try:
-            text = (vault / linker_rel).read_text(encoding="utf-8")
+            text = await asyncio.to_thread((vault / linker_rel).read_text, encoding="utf-8")
         except OSError as exc:
             log.debug("vault_backlinks: failed reading %s: %s", linker_rel, exc)
             continue
@@ -1769,8 +1846,8 @@ async def _reindex_page(ctx: "Context", path: Path) -> None:
 
         rel = str(path.resolve().relative_to(ctx.config.vault_root.resolve()))
         source_type = _source_type_for_path(ctx.config, path)
-        content = path.read_text(encoding="utf-8")
-        delete_entries(ctx.config, rel, source_type=source_type)
+        content = await asyncio.to_thread(path.read_text, encoding="utf-8")
+        await asyncio.to_thread(delete_entries, ctx.config, rel, source_type=source_type)
         metadata, body = parse_frontmatter(content)
         embed_text = build_composite_text(metadata, body)
         await index_entry(ctx.config, rel, embed_text, source_type=source_type)
@@ -1793,7 +1870,7 @@ async def tool_vault_update_frontmatter(
     wide reach for scheduled maintenance is this tool's intended purpose.
     """
     log.info(f"[tool:vault_update_frontmatter] page={page!r} overwrite={overwrite}")
-    path = resolve_page(ctx.config, page)
+    path = await asyncio.to_thread(resolve_page, ctx.config, page)
     if path is None:
         return ToolResult(text=f"[error: vault page '{page}' not found]")
 
@@ -1804,7 +1881,12 @@ async def tool_vault_update_frontmatter(
             [outcome],
             tool_name="vault_update_frontmatter",
             command=f"vault_update_frontmatter on '{page}'",
-            preview=_format_vault_update_frontmatter_preview(ctx.config, path, fields),
+            preview=await asyncio.to_thread(
+                _format_vault_update_frontmatter_preview,
+                ctx.config,
+                path,
+                fields,
+            ),
             non_interactive_error=(
                 f"[error: vault_update_frontmatter on '{page}' outside agent "
                 f"folder requires interactive confirmation; not available "
@@ -1822,7 +1904,7 @@ async def tool_vault_update_frontmatter(
         serialize_frontmatter,
     )
 
-    content = path.read_text(encoding="utf-8")
+    content = await asyncio.to_thread(path.read_text, encoding="utf-8")
     metadata, body = parse_frontmatter(content)
     merged = merge_frontmatter(metadata, fields, overwrite)
     changed = sorted(field for field in fields if merged.get(field) != metadata.get(field))
@@ -1837,7 +1919,11 @@ async def tool_vault_update_frontmatter(
     # `importance` are not part of `build_composite_text`; reindexing for
     # them costs an embedding round trip and changes nothing (#1687).
     reindex_needed = build_composite_text(metadata, body) != build_composite_text(merged, body)
-    path.write_text(serialize_frontmatter(merged, body), encoding="utf-8")
+    await asyncio.to_thread(
+        path.write_text,
+        serialize_frontmatter(merged, body),
+        encoding="utf-8",
+    )
     if reindex_needed:
         await _reindex_page(ctx, path)
     await publish_vault_changed(

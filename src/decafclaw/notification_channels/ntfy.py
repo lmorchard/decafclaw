@@ -19,7 +19,7 @@ consumes the token and resolves the confirmation through the
 
 Delivery is fire-and-forget via ``asyncio.create_task``; failures log at
 warning level and are swallowed. The inbox record remains the source of
-truth. See ``docs/notifications.md``.
+truth. See ``docs/behavior/notifications.md``.
 """
 
 from __future__ import annotations

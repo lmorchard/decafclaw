@@ -62,7 +62,7 @@ class SkillInfo:
     always_loaded: bool = False
     auto_approve: bool = False  # bundled-only — skip activation confirmation
     # Scheduling: skills ship a SCHEDULE.md sidecar (not SKILL.md frontmatter).
-    # See docs/schedules.md for the sidecar layout and overlay precedence.
+    # See docs/behavior/schedules.md for the sidecar layout and overlay precedence.
     # Trust tier derived from placement at discovery time:
     #   "bundled" — src/decafclaw/skills/ (project author)
     #   "admin"   — data/{agent_id}/skills/ (user placed)
@@ -381,15 +381,15 @@ def _split_frontmatter(text: str) -> tuple[dict | None, str]:
     return parsed, body
 
 
-def _resolve_extra_skill_paths(config) -> list[Path]:
-    """Resolve user-configured external skill paths.
+def resolve_config_paths(config, entries: Iterable[str] | None) -> list[Path]:
+    """Resolve user-configured external paths (skills, agents).
 
     For each entry: expand $VARS and ~, then anchor relative paths to
     config.agent_path (matching vault_root). Order is preserved.
 
     Two variables are auto-populated from the detected source-checkout
-    root (see ``_detect_repo_root``) when unset, so `extra_skill_paths`
-    entries work out of the box:
+    root (see ``_detect_repo_root``) when unset, so entries work out of the
+    box:
 
     - ``$DECAFCLAW_REPO`` — the repo root.
     - ``$CONTRIB`` — shorthand for ``$DECAFCLAW_REPO/contrib``. Useful
@@ -405,13 +405,18 @@ def _resolve_extra_skill_paths(config) -> list[Path]:
         os.environ["CONTRIB"] = os.path.join(os.environ["DECAFCLAW_REPO"], "contrib")
 
     resolved: list[Path] = []
-    for raw in config.extra_skill_paths:
+    for raw in entries or []:
         expanded = os.path.expandvars(str(raw))
         p = Path(expanded).expanduser()
         if not p.is_absolute():
             p = config.agent_path / p
         resolved.append(p)
     return resolved
+
+
+def _resolve_extra_skill_paths(config) -> list[Path]:
+    """Resolve user-configured external skill paths."""
+    return resolve_config_paths(config, config.extra_skill_paths)
 
 
 def _iter_skill_dirs(base_path: Path) -> Iterator[Path]:

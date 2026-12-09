@@ -173,7 +173,7 @@ class Mem0Extension(BaseExtension):
 
     async def pre_compose_hook(self, ctx: Any, user_message: str, history: list | None = None) -> str | None:
         """Search memory store for relevant facts prior to composing the turn."""
-        if getattr(ctx, "skip_memory_extension", False):
+        if not self.is_enabled_for_turn(ctx):
             return None
         if not self.client:
             return None
@@ -217,7 +217,7 @@ class Mem0Extension(BaseExtension):
 
     async def on_turn_settle_hook(self, ctx: Any, transcript: list) -> None:
         """Extract and persist facts from the settled turn transcript slice."""
-        if getattr(ctx, "skip_memory_extension", False):
+        if not self.is_enabled_for_turn(ctx):
             return
         if not self.client:
             return

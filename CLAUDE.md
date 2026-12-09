@@ -1,6 +1,6 @@
 # DecafClaw — Development Conventions
 
-AI agent testbed with Mattermost, web, and terminal clients. Multi-provider LLMs (Vertex/Gemini, OpenAI, LiteLLM-compatible) and Tabstack web tools. Start with [architecture](docs/architecture.md) and the [doc index](docs/index.md).
+AI agent testbed with Mattermost, web, and terminal clients. Multi-provider LLMs (Vertex/Gemini, OpenAI, LiteLLM-compatible) and Tabstack web tools. Start with [architecture](docs/architecture/overview.md) and the [doc index](docs/index.md).
 
 `AGENTS.md` links to this file. Keep shared instructions below 28 KiB to leave room under Codex's 32 KiB project-instruction budget. Keep feature details in `docs/`; read the linked page before changing that subsystem.
 
@@ -38,7 +38,7 @@ AI agent testbed with Mattermost, web, and terminal clients. Multi-provider LLMs
 
 ### Evals
 
-See [eval loop](docs/eval-loop.md). Unit tests cover deterministic behavior; evals exercise LLM behavior with real model calls.
+See [eval loop](docs/testing/eval-loop.md). Unit tests cover deterministic behavior; evals exercise LLM behavior with real model calls.
 
 - New or sharpened tool description: add a disambiguation case in `evals/tool_choice/`, then run `make eval-tools`.
 - Behavior-affecting features (skills, always-loaded tools, routing prompts, commands): add a case in `evals/<theme>.yaml`. Use `expect_tool`, `expect_no_tool`, or `expect_tool_count_by_name`; bound every case with `max_tool_calls` and `max_tool_errors`.
@@ -64,7 +64,7 @@ See [eval loop](docs/eval-loop.md). Unit tests cover deterministic behavior; eva
 
 ## Tools
 
-Read [tools](docs/tools.md), [priority](docs/tool-priority.md), [search](docs/tool-search.md), and [pre-emptive search](docs/preemptive-tool-search.md).
+Read [tools](docs/tools/reference.md), [shell](docs/tools/shell.md), [priority](docs/tools/tool-priority.md), [search](docs/tools/tool-search.md), and [pre-emptive search](docs/tools/preemptive-tool-search.md).
 
 - **Every tool receives `ctx: "Context"` first**, even when unused. Import Context under `if TYPE_CHECKING:` to avoid the context/composer/skill import cycle. An untyped ctx prevents Pyright checking its calls.
 - **Quote the annotation. Do not add `from __future__ import annotations` to a skill's `tools.py`.** The loader executes modules outside `sys.modules`; postponed dataclass annotations can crash loading and silently remove the skill from the catalog. Enforced for bundled skills by `make check-skill-annotations` (part of `make check`).
@@ -76,14 +76,14 @@ Read [tools](docs/tools.md), [priority](docs/tool-priority.md), [search](docs/to
 - Non-MCP tools have a per-call timeout (default 180s, `TOOL_TIMEOUT_SEC`). Definitions override it with `timeout`; `None` opts out. Confirmation-gated/unbounded tools opt out; confirmation waits pause watchdogs. MCP uses per-server timeouts. See the tool docs for the exemption list.
 - `ToolResult(end_turn=True)` ends the turn after one final no-tools LLM call. Review gates use `EndTurnConfirm(message=..., on_approve=..., on_deny=...)`.
 - Input widgets (`accepts_input=true`) pair with `end_turn=True`. The loop promotes this to `WidgetInputPause`, pauses through confirmation infrastructure, and resumes with a synthetic user selection. Batch precedence: `WidgetInputPause` > `EndTurnConfirm` > `True`.
-- Always-loaded checklist tools iterate within one turn: step → `checklist_step_done` → next. Create/done/abort emit the sticky `progress_tracker` fail-open. See [widgets](docs/widgets.md#progress_tracker-widget).
+- Always-loaded checklist tools iterate within one turn: step → `checklist_step_done` → next. Create/done/abort emit the sticky `progress_tracker` fail-open. See [widgets](docs/interfaces/widgets.md#progress_tracker-widget--sticky-slot).
 - Publish progress with `ctx.publish("tool_status", ...)`.
 
 ## Web UI
 
-Read [web UI design](docs/web-ui-design.md), [web UI](docs/web-ui.md), and [mobile UI](docs/web-ui-mobile.md).
+Read [web UI design](docs/interfaces/web-ui-design.md), [web UI](docs/interfaces/web-ui.md), and [mobile UI](docs/interfaces/web-ui-mobile.md).
 
-- Per-resource route modules: one `web/<resource>_routes.py` holds a resource's models + handlers + router; `create_app` aggregates the routers (see [web UI](docs/web-ui.md#per-resource-route-modules)).
+- Per-resource route modules: one `web/<resource>_routes.py` holds a resource's models + handlers + router; `create_app` aggregates the routers (see [web UI](docs/interfaces/web-ui.md#backend--per-resource-route-modules)).
 - Use shared primitives in `primitives.css` before adding component-specific border, radius, shadow, or hover rules: `.dc-floating-btn`, `.dc-overlay-header`, `.dc-overlay-close-x`, `.dc-icon-btn`.
 - Pico v2 re-scopes `--pico-color` and `--pico-background-color` inside buttons to button colors. Use `color: inherit` or a non-aliased variable such as `--pico-card-background-color`.
 - `--pico-secondary-background` is a text color, not a panel background.
@@ -97,7 +97,7 @@ Read [web UI design](docs/web-ui-design.md), [web UI](docs/web-ui.md), and [mobi
 
 ## Skills and trust
 
-Read [skills](docs/skills.md) and [schedules](docs/schedules.md).
+Read [skills](docs/skills/overview.md) and [schedules](docs/behavior/schedules.md).
 
 - Skills are lazy-loaded: the system prompt holds their catalog; `activate_skill` loads bodies/tools. `always-loaded: true` opts out of deferral.
 - Bundled skills live at `src/decafclaw/skills/`, with required `SKILL.md` and optional `tools.py`. Discovery precedence: workspace > agent-level > bundled > `extra_skill_paths`.
@@ -113,7 +113,7 @@ Read [skills](docs/skills.md) and [schedules](docs/schedules.md).
 
 ## Configuration, data, and permissions
 
-Read [configuration](docs/config.md), [data layout](docs/data-layout.md), [providers](docs/providers.md), [model selection](docs/model-selection.md), and [MCP](docs/mcp-servers.md).
+Read [configuration](docs/setup/config.md), [data layout](docs/setup/data-layout.md), [providers](docs/setup/providers.md), [model selection](docs/setup/model-selection.md), and [MCP](docs/tools/mcp-servers.md).
 
 - Resolution: dataclass defaults → `data/{agent_id}/config.json` → environment (highest). Dataclasses live in `config.py`/`config_types.py`.
 - Admin files (AGENT.md, USER.md, COMPACTION.md, config.json) live at the agent root and are read-only to file tools. The agent can rewrite USER.md/CUSTOM.md through confirmation-gated `update_system_prompt`. Agent-writable files live in `workspace/`.
@@ -121,24 +121,24 @@ Read [configuration](docs/config.md), [data layout](docs/data-layout.md), [provi
 - Providers describe connections; `model_configs` name a model and provider reference. Users choose models; the agent cannot change its own model (cost control).
 - MCP servers are global, configured in `data/{agent_id}/mcp_servers.json`. Names use `mcp__<server>__<tool>`. Stdio servers restart with backoff.
 - **Use shared `secret_policy.py` for admin protection.** Its path-refusal rule covers all six admin tools. Redaction follows `secret` field annotations, never key-name matching. Admins can extend `secret_policy.refuse_paths`/`redact_paths`. Reject writes containing `<redacted>`. This is extensible harm reduction, not a watertight secret boundary.
-- [Vault](docs/vault.md): `vault_write` curates pages; `vault_journal_append` records episodes; `dream` distills journals into pages. Keep Obsidian compatibility.
-- [Schedules](docs/schedules.md): cron-style Markdown under admin `schedules/` or writable `workspace/schedules/`, polled every 60 seconds with `croniter`.
-- [Notifications](docs/notifications.md): append-only JSONL inbox under `workspace/notifications/`; producers fail-open. Delivery adapters subscribe to EventBus in `notification_channels/`. Adding a channel touches its module and `notification_channels/__init__.py`. See [background wakes](docs/background-wake.md) for job completion.
-- [Email](docs/email.md): `send_email` uses the configuration allowlist plus admin/bundled task `email-recipients`, otherwise confirmation. The notification channel's `recipient_addresses` configuration is its trust boundary.
+- [Vault](docs/memory/vault.md): `vault_write` curates pages; `vault_journal_append` records episodes; `dream` distills journals into pages. Keep Obsidian compatibility.
+- [Schedules](docs/behavior/schedules.md): cron-style Markdown under admin `schedules/` or writable `workspace/schedules/`, polled every 60 seconds with `croniter`.
+- [Notifications](docs/behavior/notifications.md): append-only JSONL inbox under `workspace/notifications/`; producers fail-open. Delivery adapters subscribe to EventBus in `notification_channels/`. Adding a channel touches its module and `notification_channels/__init__.py`. See [background wakes](docs/behavior/background-wake.md) for job completion.
+- [Email](docs/behavior/email.md): `send_email` uses the configuration allowlist plus admin/bundled task `email-recipients`, otherwise confirmation. The notification channel's `recipient_addresses` configuration is its trust boundary.
 - `LOG_LEVEL=DEBUG` enables verbose logs.
 
 ## Context and agent behavior
 
-Read [context composer](docs/context-composer.md), [semantic search](docs/semantic-search.md), [notes](docs/notes.md), [reflection](docs/reflection.md), and [loop breaker](docs/loop-breaker.md).
+Read [context composer](docs/architecture/context-composer.md), [semantic search](docs/memory/semantic-search.md), [notes](docs/memory/notes.md), [reflection](docs/behavior/reflection.md), and [loop breaker](docs/behavior/loop-breaker.md).
 
 - `ContextComposer.compose()` owns turn context (messages, tools, estimates, diagnostics), with per-conversation `ComposerState`. Modes: `INTERACTIVE`, `HEARTBEAT`, `SCHEDULED`, `CHILD_AGENT`. Iterations refresh tools through the shared `build_tool_list()` path.
-- Preserve prompt prefixes across ordinary turns. Archive hints/status in place; append new injections. Keyword matches suggest discovery without changing native schemas. Explicit capability/configuration changes can reset the prefix. See [cache stability](docs/context-composer.md#prompt-caching-prefix-stability).
-- Interactive history stays intact until compaction by default. `cleanup.preserve_prompt_cache: false` opts into in-memory tool-result clearing; original bodies remain archived. See [cleanup](docs/context-composer.md#tool-result-clearing-lightweight-tier).
+- Preserve prompt prefixes across ordinary turns. Archive hints/status in place; append new injections. Keyword matches suggest discovery without changing native schemas. Explicit capability/configuration changes can reset the prefix. See [cache stability](docs/architecture/context-composer.md#prompt-caching-prefix-stability).
+- Interactive history stays intact until compaction by default. `cleanup.preserve_prompt_cache: false` opts into in-memory tool-result clearing; original bodies remain archived. See [cleanup](docs/architecture/context-composer.md#tool-result-clearing-lightweight-tier).
 - Notes are transient conversation facts that survive turns/compaction without becoming vault knowledge. Notes and recent journals inject deltas after a baseline; their cursors reset on compaction. Skip automatic injection in heartbeat/scheduled/child modes. See the linked docs for budgets and switches.
 - Memory retrieval combines similarity, recency, and importance, follows wiki links one hop, and fills its budget by score. Embedding failures return empty; no embedding model disables retrieval. Skip it for heartbeat/scheduled/child modes.
 - `vault_retrieval.mode`: `always` injects bodies, `headlines` injects summaries for on-demand reads, `on_demand` skips automatic retrieval. Explicit `@[[PageName]]` references inject once per conversation regardless of retrieval mode.
 - Vault frontmatter (`summary`, `keywords`, `tags`, `importance`) is human-editable and contributes to embeddings.
-- Compaction carries forward a structured decision slice (`decisions`, `open_questions`, `artifacts`) in `decisions.json`. Retain applicable entries verbatim, remove obsolete ones, and add new ones. Parse failure preserves the existing slice. See [decision slices](docs/context-composer.md#decision-slice-through-compaction).
+- Compaction carries forward a structured decision slice (`decisions`, `open_questions`, `artifacts`) in `decisions.json`. Retain applicable entries verbatim, remove obsolete ones, and add new ones. Parse failure preserves the existing slice. See [decision slices](docs/architecture/context-composer.md#decision-slice--file-op-ledger-through-compaction).
 - Context diagnostics live beside the conversation at `context.json`, served by `GET /api/conversations/{id}/context`.
 - **One turn per conversation at a time.** Concurrent conversations are fine. Route all turn kinds through `ConversationManager.enqueue_turn(kind=...)`; `TurnKind` selects context, persistence, and circuit-breaker policy.
 - Confirmations are persistent `confirmation_request`/`confirmation_response` messages. Recover pending confirmations after reload/restart; typed `ConfirmationAction` handlers own approval/denial behavior.
@@ -149,7 +149,7 @@ Read [context composer](docs/context-composer.md), [semantic search](docs/semant
 
 ## Transports and Mattermost
 
-Read [conversations](docs/conversations.md), [files](docs/files-tab.md), [web UI](docs/web-ui.md), and [terminal](docs/web-terminal.md).
+Read [conversations](docs/memory/conversations.md), [files](docs/interfaces/files-tab.md), [web UI](docs/interfaces/web-ui.md), and [terminal](docs/interfaces/web-terminal.md).
 
 - Mattermost progress, placeholders, and threading stay in `mattermost.py`.
 - Web conversation management is REST-only. WebSocket handles chat streaming, history loading, model changes, and cancellation. Workspace files use `/api/workspace/*`. Folders are metadata only; archives stay in place.
@@ -165,16 +165,16 @@ Python modules below are under `src/decafclaw/`. Use [docs/index.md](docs/index.
 | Area | Entry points |
 | --- | --- |
 | Agent/runtime | `agent.py`, `conversation_manager.py`, `context.py`, `runner.py`, `events.py` |
-| Context | `context_composer.py` (orchestrator), `context_pipeline.py`, `context_types.py`, `context_tools.py`, `context_preempt.py`, `context_diagnostics.py`, `compaction/` (`__init__.py`, `decisions.py`, `cleanup.py`), `memory_context.py` |
+| Context | `context_composer.py` (orchestrator), `context_pipeline.py`, `context_types.py`, `context_tools.py`, `context_messages.py`, `context_sidecars.py`, `context_diagnostics.py`, `compaction/` (`__init__.py`, `decisions.py`, `cleanup.py`), `memory_context.py` |
 | Tools | `tool_definitions.py`, `tool_execution.py`, `tools/tool_registry.py`, `tools/search_tools.py`, `preempt_search.py` |
 | Configuration/models | `config.py`, `config_types.py`, `config_watcher.py`, `model_catalog.py`, `llm/` |
 | Persistence | `archive.py`, `conversation_paths.py`, `persistence.py`, `attachments.py`, `embeddings.py`, `frontmatter.py` |
 | UI/transports | `mattermost*.py`, `http_server.py`, `web/`, `terminals.py`, `canvas.py`, `sticky.py`, `widgets.py` |
-| Skills | `skills/` (vault/background/mcp always-loaded); opt-in skills under `contrib/skills/` |
-| Other subsystems | `notifications.py`, `notification_channels/`, `mail.py`, `schedules.py`, `scheduled_wakes.py`, `polling.py`, `heartbeat.py`, `extensions/` (see [docs/extensions.md](docs/extensions.md)) |
+| Skills | `skills/` (vault/background/mcp always-loaded); opt-in skills under `contrib/skills/`; `agents/` (`agents/<name>.md` specialist profiles, #2299) |
+| Other subsystems | `notifications.py`, `notification_channels/`, `mail.py`, `schedules.py`, `scheduled_wakes.py`, `polling.py`, `heartbeat.py`, `mise.py`, `extensions/` (see [docs/architecture/extensions.md](docs/architecture/extensions.md)) |
 | Telemetry | `metrics.py`, `tool_telemetry.py`, `reflection_metrics.py`, `eval/` |
 
-[Workflows](docs/workflows.md) use the durable replay engine in `workflow/` (`engine.py`, `journal.py`, `handle.py`, `resume.py`). The project skill emits a sticky progress tracker while EXECUTING and clears it on DONE or leaving EXECUTING.
+[Workflows](docs/behavior/workflows.md) use the durable replay engine in `workflow/` (`engine.py`, `journal.py`, `handle.py`, `resume.py`). The project skill emits a sticky progress tracker while EXECUTING and clears it on DONE or leaving EXECUTING.
 
 Common Make targets (see `Makefile` for the complete list):
 
@@ -219,5 +219,5 @@ These change the delivery path; keep `triage:*` for refinement state.
 - Session documents: `docs/dev-sessions/YYYY-MM-DD-HHMM-slug/` (`spec.md`, `plan.md`, `notes.md`). Protocol: brainstorm → review spec for gaps → plan → execute/commit per phase → retro.
 - `docs/` is the source of truth for feature explanations. This file holds conventions and gotchas, not a second feature manual.
 - Update the affected feature's documentation in the same PR. Keep README concise. Update this file for conventions or moved entry points; keep it below the size target.
-- System-prompt, tool-definition, and context-assembly changes also update `docs/context-composer.md`.
+- System-prompt, tool-definition, and context-assembly changes also update `docs/architecture/context-composer.md`.
 - At session end, check doc accuracy and update navigation if modules moved.

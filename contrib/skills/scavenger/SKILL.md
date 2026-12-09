@@ -59,7 +59,7 @@ Sends a Wake-on-LAN magic packet to a sleep-capable host (such as an S3 desktop 
 
 For multi-turn subagent sessions, full build pipelines, or dev environments where toolchains, `node_modules/`, Gradle caches, or virtualenvs must stay preserved across turns:
 
-### `scavenger_env_create(env_id, host="", kind="container", image="alpine:latest", recipe="", setup_script="", sync_dir="", mem="16g", cpus=8, network="default", ttl="2h", arch="")`
+### `scavenger_env_create(env_id, host="", kind="container", image="alpine:latest", recipe="", setup_script="", sync_dir="", mem="16g", cpus=8, network="default", ttl="2h", arch="", env_vars={}, providers=[], include_gh_token=False)`
 Reserves a warm, isolated environment across turns:
 - **`env_id`**: Must match `^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,62}$`. It becomes part of the container name, volume name, and remote workspace path, so an invalid id is refused before any remote command runs.
 - **`recipe`**: Pre-configured build recipe from the recipe directory (`recipes_dir` in `fleet.json`, else the workspace `dockerfiles/`) or the skill's bundled `dockerfiles/` (e.g. `"android-builder"`, `"node-dev"`, `"rust-builder"`). Automatically builds and caches the remote container image on the target host.
@@ -69,6 +69,7 @@ Reserves a warm, isolated environment across turns:
 - **`sync_dir`**: Optional local directory path initial-synced into the workspace via compressed tar stream.
 - **`network`**: Container network mode, `"none"` or `"default"` (default: `"default"`). Use `"none"` when the environment needs no downloads — it blocks all container network access, including the LAN.
 - **`ttl`**: Automatic expiry time (e.g. `"2h"`, `"30m"`). Expired environments are reaped automatically before the new reservation is made, so stale containers and native slots do not linger.
+- **`env_vars` / `providers` / `include_gh_token`**: Seed the environment's credential store (a 0600 file on the controller, forwarded to every later exec in memory — never container labels, never tool output values). Prefer `providers=["otari-homelab", ...]` and `include_gh_token=True` over hand-passing `env_vars` with secret values: the controller resolves the credentials itself, so keys never travel through tool arguments. Known provider names: `openai`/`otari-homelab` (seed `OPENAI_API_KEY`/`OPENAI_BASE_URL`), `portia-llamacpp` (`PORTIA_API_KEY`/`PORTIA_BASE_URL`), `anthropic` (`ANTHROPIC_API_KEY`/`ANTHROPIC_BASE_URL`). An unknown name or a provider without an `api_key` is a hard error. Explicit `env_vars` win over seeded values for the same key. `scavenger_env_set` accepts the same seeding parameters (merge by default, replace with `clear=True`).
 
 **Container security limits.** Every container is created with a real init as PID 1 (`--init`), a process-table cap (`--pids-limit`, default `16384`) and a bounded json-file log size (default `10m` × 3 files) so a fork bomb or runaway build cannot exhaust the host. Both limits are configurable per host in `fleet.json` under `limits` (`pids_limit`, `log_max_size`, `log_max_file`).
 
@@ -111,7 +112,7 @@ Scavenger provides an OpenCode CLI-compatible runner adapter at `contrib/skills/
 This adapter allows DecafClaw and external orchestrators like `ghflow` to offload resource-intensive coding agent sessions to a remote container:
 - Translates `opencode run --dir <dir> --model <model> --auto --format json "<prompt>"` into `podman exec` / `docker exec` over SSH into a reserved container (default `SCAVENGER_ENV_ID="ghflow-worker"`).
 - Injects provider credentials (`OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `GH_TOKEN`) dynamically into the remote container process without persisting secrets to remote storage.
-- Resolves credentials from the environment's `env_vars` store first, then the controller process environment, then provider keys in `~/.decafclaw/decafclaw/config.json`. A run satisfied entirely from `env_vars` is quiet.
+- Resolves credentials from the environment's `env_vars` store first, then the controller process environment, then provider keys in `~/.decafclaw/decafclaw/config.json` (with `otari-homelab` as an `OPENAI_API_KEY` fallback when no `openai` provider key exists). A run satisfied entirely from `env_vars` is quiet.
 - Logs every implicit fallback with its source and destination: a `gh auth token` fallback warns with the borrowed `gh` identity, and a provider key read from `config.json` warns with the file path and receiving host (plus its mode when group- or world-readable).
 - Streams real-time JSON events (`step_start`, `tool`, `step_finish`, `text`) back on standard output for live progress tracking.
 
@@ -136,6 +137,17 @@ Or via environment variable:
 export GHFLOW_WORKER_CMD="/path/to/decafclaw/contrib/skills/scavenger/runners/opencode_scavenger_runner.py"
 python3 projects/ghflow/scripts/run_queue.py --model openai/gpt-5.4
 ```
+
+### Smoke-testing a reserved environment
+
+Before dispatching worker sessions, verify the leased container end to end:
+
+```bash
+python3 contrib/skills/scavenger/runners/opencode_scavenger_runner.py --smoke-test \
+  --env-id ghflow-worker --models otari/deepseek-v4-pro,google/gemini-3.8-flash
+```
+
+The smoke test fails closed (non-zero exit, no partial success) when: the environment is not leased (exit 2), credentials are missing (`GH_TOKEN` plus at least one provider key), `ghflow identity` inside the container does not report `"ready": true`, a requested model is absent from `opencode models`, or a generation round-trip does not return the `SMOKE_OK` marker from the target model. `--models` defaults to `OPENCODE_MODEL` when omitted. Secret values are never echoed; failures name the check, not the credential.
 
 ---
 

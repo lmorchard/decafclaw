@@ -24,7 +24,7 @@
    cursor) come from .dc-icon-btn in primitives.css. Hover defaults
    from primitive (muted → --pico-color) — no per-site override.
    Tag-qualified to tie the primitive's 0,1,1 specificity per the
-   documented convention (see docs/web-ui-design.md cascade rule §1). */
+   documented convention (see docs/interfaces/web-ui-design.md cascade rule §1). */
 button.config-back-btn,
 button.config-close-btn {
   font-size: 1rem;

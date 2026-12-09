@@ -164,7 +164,7 @@ class CleanupConfig:
     short stub so the agent loop doesn't keep paying attention budget
     on raw tool output it has already synthesized. A second, more
     aggressive pass stubs tool errors that a later success of the same
-    tool has already resolved. See docs/context-composer.md, #298,
+    tool has already resolved. See docs/architecture/context-composer.md, #298,
     and #540.
     """
 
@@ -203,6 +203,11 @@ class EmbeddingConfig:
     api_key: str = field(default="", metadata={"secret": True})
     search_strategy: str = "substring"
     dimensions: int = 768
+    # Worker-process isolation for the local fastembed provider (#2353):
+    # recycle the worker child after this much idle time, and whenever its
+    # peak RSS exceeds fastembed_worker_max_rss_mb (0 disables RSS recycling).
+    fastembed_worker_idle_timeout_sec: float = 300.0
+    fastembed_worker_max_rss_mb: int = 0
 
     def resolved(self, config) -> EmbeddingConfig:
         """Return copy with empty fields filled from config.llm."""
@@ -338,6 +343,17 @@ class ShellConfig:
     # process it reviews).
     opaque_arg_commands: list[str] = field(default_factory=list)
 
+    # Read-only inspection roots outside the workspace (#2290). Each entry is
+    # an operator-owned directory whose non-secret files may be inspected by
+    # provably read-only shell commands, even on unattended turns. Empty by
+    # default: like ``opaque_arg_commands``, this is an operator assertion
+    # about what is safe to read, and the agent must not be able to grant it
+    # to itself (the security monitor must not be configurable by the process
+    # it reviews). ``~`` and environment variables are expanded, and symlinks
+    # are resolved before containment is checked. Native ``workspace_*`` file
+    # tools remain confined to ``workspace_path``.
+    read_only_allowed_roots: list[str] = field(default_factory=list)
+
     # --- Resource caps for spawned shell commands ---------------------------
     # Agent-authored shell commands are the least predictable child processes
     # in the system. Without caps, one runaway command can take the whole host
@@ -396,7 +412,7 @@ class TerminalConfig:
 class PreemptiveSearchConfig:
     """Pre-emptive keyword-match against the current user message to
     promote relevant deferred tools into the active set for the turn.
-    See docs/preemptive-tool-search.md.
+    See docs/tools/preemptive-tool-search.md.
     """
 
     enabled: bool = True
@@ -699,6 +715,10 @@ class ModelConfig:
     # ``None``/True budget normally. Discovered models may set this from the
     # gateway's capability report; hand-written configs leave it None.
     supports_vision: bool | None = None
+    # Google Search grounding for Vertex/Gemini (#2255). Adds a `googleSearch`
+    # tool to the request and carries the returned ``groundingMetadata``
+    # sources to the transcript. Vertex-only; other providers reject it.
+    google_search: bool = False
 
     def __post_init__(self):
         if self.reasoning_effort is not None and self.reasoning_effort not in (
@@ -755,7 +775,7 @@ class ImageBudgetConfig:
     """Whole-request image + serialized-payload budget (#1143).
 
     Applied to the outbound request view after attachment resolution, before a
-    provider call. See :mod:`decafclaw.image_budget` and docs/context-composer.md.
+    provider call. See :mod:`decafclaw.image_budget` and docs/architecture/context-composer.md.
 
     ``providers`` holds per-provider-type overrides as plain dicts (the generic
     config loader does not auto-build a dict-of-dataclass). Each value may set
@@ -874,7 +894,7 @@ class MattermostDMChannelConfig:
     """Mattermost direct-message channel for notifications.
 
     Delivery is skipped when ``recipient_username`` is empty or when the
-    Mattermost client isn't running. See docs/notifications.md.
+    Mattermost client isn't running. See docs/behavior/notifications.md.
     """
 
     enabled: bool = False
@@ -965,7 +985,7 @@ class NotificationsChannelsConfig:
 
 @dataclass
 class NotificationsConfig:
-    """Notification inbox settings. See docs/notifications.md."""
+    """Notification inbox settings. See docs/behavior/notifications.md."""
 
     retention_days: int = 30
     channels: NotificationsChannelsConfig = field(default_factory=NotificationsChannelsConfig)
@@ -1080,7 +1100,7 @@ class TelemetryConfig:
     point is a week of real data. Records older than ``retention_days`` are
     rotated into monthly archive files. ``metrics_enabled`` is the odd one
     out — it gates the Prometheus subscriber, which keeps no sidecar at all.
-    See docs/tools.md, docs/reflection.md, docs/vault.md, and docs/metrics.md.
+    See docs/tools/reference.md, docs/behavior/reflection.md, docs/memory/vault.md, and docs/architecture/metrics.md.
     """
 
     retention_days: int = 30
@@ -1115,11 +1135,26 @@ class SecretPolicyConfig:
       ``providers.*.api_key``. Applied on top of the annotation-derived set.
 
     This is harm reduction, not watertightness: best-effort, admin-extensible.
-    See docs/data-layout.md ("Secret files") and docs/tools.md (Admin Files).
+    See docs/setup/data-layout.md ("Secret files") and docs/tools/reference.md (Admin Files).
     """
 
     refuse_paths: list[str] = field(default_factory=list)
     redact_paths: list[str] = field(default_factory=list)
+
+
+@dataclass
+class MiseConfig:
+    """Bounds for the deterministic Mise en Place state collector (#2161).
+
+    ``probe_timeout_sec`` is the default per-probe budget; a probe that
+    exceeds it becomes a ``fault`` section without blocking the others.
+    ``max_concurrency`` caps how many probes run at once so a burst of
+    remote-API probes cannot starve local ones.
+    """
+
+    enabled: bool = True
+    probe_timeout_sec: float = 5.0
+    max_concurrency: int = 8
 
 
 def is_secret(dc_class: type, field_name: str) -> bool:

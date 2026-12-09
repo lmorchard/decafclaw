@@ -38,7 +38,7 @@ export class NotificationInbox extends LitElement {
     super.connectedCallback();
     // Seed once on mount; every subsequent update is pushed over the
     // WebSocket via app.js-dispatched window events. Reconnects re-seed
-    // via `ws-connected`. See docs/notifications.md.
+    // via `ws-connected`. See docs/behavior/notifications.md.
     this.#refreshCount();
     window.addEventListener('ws-connected', this._onWsConnected);
     window.addEventListener('notification-created', this._onNotifCreated);

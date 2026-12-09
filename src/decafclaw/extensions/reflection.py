@@ -28,6 +28,7 @@ from typing import TYPE_CHECKING, Any
 
 from decafclaw import reflection as reflection_engine
 from decafclaw.candidate_response import CandidateResponse, CandidateVerdict
+from decafclaw.context_types import facility_enabled
 from decafclaw.events import EventBus, TurnLifecycle
 from decafclaw.reflection import ReflectionResult
 from decafclaw.reflection_metrics import classify_outcome, response_delta
@@ -66,11 +67,11 @@ class ReflectionState:
 
 def should_reflect(ctx: "Context", config: Any, content: str, retries: int) -> bool:
     """Return True when this candidate is eligible for a judge call."""
+    if not facility_enabled(ctx, "reflection"):
+        return False
     if not config.reflection.enabled:
         return False
     if retries >= config.reflection.max_retries:
-        return False
-    if ctx.skip_reflection:
         return False
     if not content or not content.strip():
         return False
@@ -251,8 +252,8 @@ class ReflectionExtension(BaseExtension):
         Fail-open — measurement only, never affects the turn.
         """
         try:
-            if not config.reflection.enabled or ctx.skip_reflection:
-                return  # disabled or child agent — not a reflection turn
+            if not config.reflection.enabled or not self.is_enabled_for_turn(ctx):
+                return  # disabled or non-reflection turn mode
             if ctx.cancelled and ctx.cancelled.is_set():
                 return
             last_error = state.last_result.error if state.last_result else ""

@@ -8,9 +8,11 @@ from unittest.mock import AsyncMock, patch
 import pytest
 
 from decafclaw.agent import (
+    TurnRunner,
     _archive,
     _call_llm_with_events,
     _check_cancelled,
+    _Final,
     _handle_widget_input_pause,
     run_agent_turn,
 )
@@ -1584,17 +1586,60 @@ async def test_run_agent_turn_grace_turn_fallback_on_exception(ctx):
 
 
 @pytest.mark.asyncio
-async def test_run_agent_turn_empty_response(ctx):
-    """LLM returns empty content with no tool calls."""
+@pytest.mark.parametrize("finish_reason", ["malformed_response", "error"])
+async def test_run_agent_turn_empty_response_after_retry_surfaces_error(ctx, config, finish_reason):
+    """A second unusable completion archives and returns an explicit error naming
+    the provider's finish_reason instead of a blank assistant row (#2336)."""
+    from decafclaw.archive import read_archive
+
     ctx.config.llm.streaming = False
     ctx.config.system_prompt = "You are a test bot."
+    ctx.conv_id = f"test-empty-{finish_reason}"
 
     with patch("decafclaw.agent.call_llm", new_callable=AsyncMock) as mock_llm:
-        mock_llm.return_value = _mock_llm_response(content="")
+        mock_llm.return_value = _mock_llm_response(content="", finish_reason=finish_reason)
         history = []
         result = await run_agent_turn(ctx, "hi", history)
 
-    assert result.text == ""
+    assert mock_llm.call_count == 2
+    assert result.text.startswith("[error:")
+    assert finish_reason in result.text
+    assert "no usable output after retry" in result.text
+    assert history[-1]["content"] == result.text
+
+    archived = read_archive(config, ctx.conv_id)
+    assistant = next(m for m in archived if m.get("role") == "assistant")
+    assert assistant["content"] == result.text
+    assert finish_reason in assistant["content"]
+    assert assistant["is_error"] is True
+
+
+@pytest.mark.asyncio
+async def test_run_agent_turn_empty_response_after_cancel_keeps_cancel_path(ctx, config):
+    """Cancellation is checked before the empty-completion error path, so a
+    cancelled turn keeps the existing #491 behavior (no error row)."""
+    from decafclaw.archive import read_archive
+
+    ctx.config.llm.streaming = False
+    ctx.config.system_prompt = "You are a test bot."
+    ctx.conv_id = "test-empty-cancelled"
+    ctx.cancelled = asyncio.Event()
+    ctx.cancelled.set()
+
+    runner = TurnRunner(
+        ctx=ctx,
+        config=ctx.config,
+        history=[],
+        user_message="hi",
+        archive_text="",
+        attachments=None,
+    )
+
+    outcome = await runner._handle_no_tool_calls({"content": "", "finish_reason": "malformed_response"})
+
+    assert isinstance(outcome, _Final)
+    assert outcome.result.text == ""
+    assert not read_archive(config, ctx.conv_id)
 
 
 @pytest.mark.asyncio

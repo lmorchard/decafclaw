@@ -34,6 +34,7 @@ from contrib.skills.scavenger.tools import (
     scavenger_env_destroy,
     scavenger_env_info,
     scavenger_env_list,
+    scavenger_env_set,
     scavenger_exec_native,
     scavenger_probe,
     scavenger_reap,
@@ -233,6 +234,81 @@ def test_env_destroy_keeps_lease_when_host_unreachable(mock_fleet, cache):
     with patch.object(sc, "run_ssh", return_value=subprocess.CompletedProcess(["ssh"], 255, "", "No route to host")):
         assert env_destroy(mock_fleet, "e1") is False
     assert "e1" in sc.load_leases()
+
+
+def _exists_ssh(teardown_rc, container_present, volume_present, teardown_stderr=""):
+    """run_ssh stand-in: fails the teardown, then answers existence probes.
+
+    The teardown command (``rm -f``) returns ``teardown_rc``; the existence
+    probes (``exists``/``inspect``) return 0 when the resource is present and 1
+    when it is absent.
+    """
+
+    def ssh(alias, command, timeout=15, capture=True):
+        if " exists " in command or " inspect " in command:
+            if " volume " in command:
+                present = volume_present
+            else:
+                present = container_present
+            return subprocess.CompletedProcess(["ssh"], 0 if present else 1, "", "")
+        return subprocess.CompletedProcess(["ssh"], teardown_rc, "", teardown_stderr)
+
+    return ssh
+
+
+def test_env_destroy_releases_lease_when_teardown_fails_but_env_is_gone(mock_fleet, cache):
+    """A transport failure after a successful removal must not leave a stale lease.
+
+    Reproduces the 2026-12-08 incident: the remote `rm -f` removed the container
+    and volume, but the SSH call returned non-zero, so the old code kept the
+    lease and reported failure while the environment was already gone.
+    """
+    sc.save_leases({"e1": _expired_lease("e1", "desktop-linux")})
+    ssh = _exists_ssh(teardown_rc=255, container_present=False, volume_present=False)
+    with patch.object(sc, "run_ssh", ssh):
+        assert env_destroy(mock_fleet, "e1") is True
+    assert "e1" not in sc.load_leases()
+
+
+def test_env_destroy_keeps_lease_when_teardown_fails_and_container_remains(mock_fleet, cache):
+    """A genuinely failed teardown (container still present) retains the lease."""
+    sc.save_leases({"e1": _expired_lease("e1", "desktop-linux")})
+    ssh = _exists_ssh(teardown_rc=255, container_present=True, volume_present=True)
+    with patch.object(sc, "run_ssh", ssh):
+        assert env_destroy(mock_fleet, "e1") is False
+    assert "e1" in sc.load_leases()
+
+
+def test_env_destroy_keeps_lease_when_existence_probe_is_unreachable(mock_fleet, cache):
+    """If the teardown fails and the probe cannot reach the host, retain the lease."""
+    sc.save_leases({"e1": _expired_lease("e1", "desktop-linux")})
+    ssh = _exists_ssh(teardown_rc=255, container_present=False, volume_present=False)
+    original = ssh
+
+    def flaky(alias, command, timeout=15, capture=True):
+        # The teardown fails; the follow-up probe also cannot reach the host.
+        if " exists " in command or " inspect " in command:
+            return subprocess.CompletedProcess(["ssh"], 255, "", "No route to host")
+        return original(alias, command, timeout=timeout, capture=capture)
+
+    with patch.object(sc, "run_ssh", flaky):
+        assert env_destroy(mock_fleet, "e1") is False
+    assert "e1" in sc.load_leases()
+
+
+def test_env_destroy_releases_lease_when_teardown_raises_but_env_is_gone(mock_fleet, cache):
+    """A timeout/exception from the teardown must still verify before retaining."""
+    sc.save_leases({"e1": _expired_lease("e1", "desktop-linux")})
+    ssh = _exists_ssh(teardown_rc=0, container_present=False, volume_present=False)
+
+    def raising(alias, command, timeout=15, capture=True):
+        if " exists " in command or " inspect " in command:
+            return ssh(alias, command, timeout=timeout, capture=capture)
+        raise subprocess.TimeoutExpired(cmd="ssh", timeout=timeout)
+
+    with patch.object(sc, "run_ssh", raising):
+        assert env_destroy(mock_fleet, "e1") is True
+    assert "e1" not in sc.load_leases()
 
 
 def test_tools_report_retained_lease_after_failed_teardown(mock_fleet, cache):
@@ -565,12 +641,17 @@ def test_reap_skips_expired_envs_on_unreachable_host(mock_fleet, cache):
 
 
 def test_failed_teardown_keeps_cache_entry(mock_fleet, cache):
+    """A teardown that fails *and leaves the environment present* retains the lease.
+
+    The fake distinguishes a transport-failed teardown (`rm` exits non-zero) from
+    the follow-up existence probes, which report the container and volume still
+    present. Only then is retaining the lease correct; a teardown that left
+    nothing behind releases it (see the transport-failure tests above).
+    """
     sc.save_leases({"e1": EnvReservation("e1", "desktop-linux", "container", 1.0, 2.0, 1)})
+    ssh = _exists_ssh(teardown_rc=1, container_present=True, volume_present=True, teardown_stderr="boom")
 
-    def failing(alias, command, timeout=15, capture=True):
-        return subprocess.CompletedProcess(["ssh"], 1, "", "boom")
-
-    with patch.object(sc, "run_ssh", failing):
+    with patch.object(sc, "run_ssh", ssh):
         assert sc.env_destroy(mock_fleet, "e1") is False
     assert "e1" in sc.load_leases()
 
@@ -1194,3 +1275,134 @@ def test_env_create_tool_schema_declares_env_vars():
     props = spec["function"]["parameters"]["properties"]
     assert "env_vars" in props
     assert props["env_vars"]["type"] == "object"
+
+
+# =============================================================================
+# Controller-side credential seeding (#2337)
+# =============================================================================
+
+
+def _ctx_with_providers(providers: Any) -> Any:
+    """A ctx whose config carries a plain-dict providers section."""
+    import types
+
+    ctx = MagicMock()
+    ctx.config = types.SimpleNamespace(workspace_path="/tmp", providers=providers)
+    return ctx
+
+
+def _reservation(env_id: str) -> EnvReservation:
+    return EnvReservation(
+        env_id=env_id,
+        host="desktop-linux",
+        kind="container",
+        created_at=0.0,
+        expires_at=10**11,
+        ttl_seconds=60,
+        container_name=f"scavenger-env-{env_id}",
+    )
+
+
+def test_env_create_seeds_providers_into_store_without_echoing(mock_fleet, tool_env_store, monkeypatch):
+    """providers=['otari-homelab'] populates the 0600 store; the tool output names keys only."""
+    monkeypatch.setenv("GH_TOKEN", "tok-secret")
+    ctx = _ctx_with_providers({"otari-homelab": {"api_key": "sk-otari-secret", "url": "https://gw.example/v1"}})
+    ssh = FakeSSH({"scavenger-desktop": _listing(), "scavenger-laptop": _listing()})
+    with (
+        patch("contrib.skills.scavenger.tools.load_fleet_config", return_value=mock_fleet),
+        patch.object(sc, "env_reap", return_value=[]),
+        patch.object(sc, "probe_host", return_value=HostStatus(name="desktop-linux", eligible=True)),
+        patch.object(sc, "run_ssh", ssh),
+    ):
+        out = scavenger_env_create(ctx, "e1", providers=["otari-homelab"], include_gh_token=True)
+
+    store = sc.load_env_vars("e1")
+    assert store["OPENAI_API_KEY"] == "sk-otari-secret"
+    assert store["OPENAI_BASE_URL"] == "https://gw.example/v1"
+    assert store["GH_TOKEN"] == "tok-secret"
+    assert store["GITHUB_TOKEN"] == "tok-secret"
+    # The tool result carries names and statuses, never secret values.
+    assert "OPENAI_API_KEY" in out
+    assert "sk-otari-secret" not in out
+    assert "tok-secret" not in out
+
+
+def test_env_create_explicit_env_vars_beat_seeded_credentials(mock_fleet, tool_env_store):
+    ctx = _ctx_with_providers({"otari-homelab": {"api_key": "sk-otari-secret"}})
+    captured: dict = {}
+
+    def fake_create(**kwargs):
+        captured.update(kwargs)
+        return _reservation("e1")
+
+    with (
+        patch("contrib.skills.scavenger.tools.load_fleet_config", return_value=mock_fleet),
+        patch("contrib.skills.scavenger.tools.env_create", side_effect=fake_create),
+    ):
+        scavenger_env_create(ctx, "e1", providers=["otari-homelab"], env_vars={"OPENAI_API_KEY": "explicit-key"})
+
+    assert captured["env_vars"]["OPENAI_API_KEY"] == "explicit-key"
+
+
+def test_env_create_unknown_provider_is_an_error(mock_fleet, tool_env_store):
+    ctx = _ctx_with_providers({})
+    with patch("contrib.skills.scavenger.tools.load_fleet_config", return_value=mock_fleet):
+        out = scavenger_env_create(ctx, "e1", providers=["nope"])
+    assert out.startswith("Error:")
+
+
+def test_env_create_missing_gh_token_is_an_error(mock_fleet, tool_env_store, monkeypatch):
+    from pathlib import Path
+
+    monkeypatch.delenv("GH_TOKEN", raising=False)
+    monkeypatch.delenv("GITHUB_TOKEN", raising=False)
+    monkeypatch.setattr(Path, "home", lambda: Path("/nonexistent-home"))
+    with patch("subprocess.run", side_effect=OSError("no gh")):
+        out = scavenger_env_create(_ctx_with_providers({}), "e1", include_gh_token=True)
+    assert out.startswith("Error:")
+
+
+def test_env_set_seeds_providers_and_gh_token_by_merge(tool_env_store, monkeypatch):
+    monkeypatch.delenv("GITHUB_TOKEN", raising=False)
+    monkeypatch.setenv("GH_TOKEN", "tok-secret")
+    sc.save_env_vars("e1", {"ORIGINAL": "val"})
+    ctx = _ctx_with_providers({"openai": {"api_key": "sk-openai"}})
+
+    out = scavenger_env_set(ctx, "e1", providers=["openai"], include_gh_token=True)
+
+    assert sc.load_env_vars("e1") == {
+        "ORIGINAL": "val",
+        "OPENAI_API_KEY": "sk-openai",
+        "GH_TOKEN": "tok-secret",
+        "GITHUB_TOKEN": "tok-secret",
+    }
+    assert "sk-openai" not in out
+    assert "tok-secret" not in out
+    assert "OPENAI_API_KEY" in out
+
+
+def test_env_set_clear_replaces_with_seeded_credentials(tool_env_store, monkeypatch):
+    monkeypatch.delenv("GITHUB_TOKEN", raising=False)
+    monkeypatch.setenv("GH_TOKEN", "tok-secret")
+    sc.save_env_vars("e1", {"OLD": "gone"})
+    ctx = _ctx_with_providers({"anthropic": {"api_key": "sk-ant"}})
+
+    scavenger_env_set(ctx, "e1", clear=True, providers=["anthropic"], include_gh_token=True)
+
+    assert sc.load_env_vars("e1") == {
+        "ANTHROPIC_API_KEY": "sk-ant",
+        "GH_TOKEN": "tok-secret",
+        "GITHUB_TOKEN": "tok-secret",
+    }
+
+
+def test_env_tools_schemas_declare_seeding_params():
+    from contrib.skills.scavenger.tools import TOOL_DEFINITIONS
+
+    for name in ("scavenger_env_create", "scavenger_env_set"):
+        spec = next(d for d in TOOL_DEFINITIONS if d["function"]["name"] == name)
+        props = spec["function"]["parameters"]["properties"]
+        assert "providers" in props, f"{name} must declare providers"
+        assert props["providers"]["type"] == "array"
+        assert "include_gh_token" in props, f"{name} must declare include_gh_token"
+        assert props["include_gh_token"]["type"] == "boolean"

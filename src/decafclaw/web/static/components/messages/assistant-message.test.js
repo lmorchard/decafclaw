@@ -30,6 +30,13 @@ describe('assistant-message', () => {
     expect(msg.querySelector('.streaming-indicator')).toBeTruthy();
   });
 
+  it('renders a terminal LLM failure with error emphasis (#2336)', async () => {
+    const msg = await mount({ content: '[error: LLM returned no usable output after retry.]', isError: true });
+    const bubble = msg.querySelector('.message.assistant.error');
+    expect(bubble).toBeTruthy();
+    expect(bubble.textContent).toContain('[error: LLM returned no usable output after retry.]');
+  });
+
   it('renders the provenance capsule row above the response (#1563)', async () => {
     const msg = await mount({
       content: 'Final answer',
@@ -102,6 +109,27 @@ describe('assistant-message', () => {
     const msg = await mount({ content: 'Answer', usage: { prompt_tokens: 1, completion_tokens: 2 } });
     expect(msg.querySelector('.llm-perf')).toBeNull();
     expect(msg.querySelector('.usage-info').textContent).toContain('1 in / 2 out');
+  });
+
+  it('renders grounded sources as links (#2255)', async () => {
+    const msg = await mount({
+      content: 'Grounded answer',
+      citations: [
+        { uri: 'https://example.com/a', title: 'Example A' },
+        { uri: 'javascript:alert(1)', title: 'Bad' },
+      ],
+    });
+    const block = msg.querySelector('.citations');
+    expect(block).toBeTruthy();
+    const links = block.querySelectorAll('a');
+    expect(links).toHaveLength(1);
+    expect(links[0].getAttribute('href')).toBe('https://example.com/a');
+    expect(links[0].textContent).toBe('Example A');
+  });
+
+  it('renders no sources block without citations (#2255)', async () => {
+    const msg = await mount({ content: 'Plain answer' });
+    expect(msg.querySelector('.citations')).toBeNull();
   });
 
   it('shows the performance footer even when usage is absent (#2253)', async () => {

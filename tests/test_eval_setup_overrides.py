@@ -2,7 +2,7 @@
 
 ``setup.config_overrides`` is a generic dotted-path mechanism for tweaking
 any slice of the resolved ``Config`` for a single eval case. See
-``docs/eval-loop.md`` setup-fields table.
+``docs/testing/eval-loop.md`` setup-fields table.
 """
 
 import dataclasses
@@ -408,14 +408,14 @@ def test_all_known_keys_accepted(tmp_path):
 
 
 def test_known_setup_keys_match_docs():
-    """`_KNOWN_SETUP_KEYS` must match the docs/eval-loop.md setup table.
+    """`_KNOWN_SETUP_KEYS` must match the docs/testing/eval-loop.md setup table.
 
     The allowlist is hand-maintained — the keys are consumed by five
     different functions, so there's nothing to introspect. This is its
     keeper: adding a key requires touching both the code and the table,
     and forgetting either fails here rather than rotting silently.
     """
-    doc = (_REPO_ROOT / "docs" / "eval-loop.md").read_text()
+    doc = (_REPO_ROOT / "docs" / "testing" / "eval-loop.md").read_text()
     documented = set(re.findall(r"^\| `setup\.(\w+)`", doc, re.M))
     assert documented == set(_KNOWN_SETUP_KEYS), (
         f"docs-only: {sorted(documented - set(_KNOWN_SETUP_KEYS))}, "

@@ -77,6 +77,10 @@ REVIEWED_CONSUMERS: dict[tuple[str, str], str] = {
     "typed its name.",
     ("tool_definitions.py", "_preloaded_skill_defs"): "GATE (#744): grants_capability before _load_native_tools, which "
     "imports tools.py and therefore execs module-level code.",
+    ("mise.py", "_discover_skill_probes"): "GATE (#2161): tools_grant_capability before importing a skill's tools.py "
+    "to read MISE_PROBES / get_mise_probes. A workspace-tier skill is "
+    "agent-authorable, so its probe code never runs before activation; only "
+    "bundled/admin/extra placements contribute to mise.json.",
     ("__init__.py", "start_app"): "DELEGATES to skills.build_skill_tool_owners, which applies "
     "grants_capability before importing any tools.py (#744). This is the "
     "shared startup call site (decafclaw.main and the ephemeral test server "
@@ -133,6 +137,13 @@ REVIEWED_CONSUMERS: dict[tuple[str, str], str] = {
     "'always' grant plus a later rewrite of that skill's tools.py would "
     "re-import new code without a fresh confirmation. Pre-existing "
     "'always'-permission semantics, out of scope for #741.",
+    (
+        "agents/__init__.py",
+        "resolve_profile_skills",
+    ): "GATE (#2299): grants_capability filter on every skill a profile pins. "
+    "A specialist turn injects pinned bodies as instructions in force, and "
+    "workspace-tier skills are agent-writable, so their bodies are refused "
+    "regardless of the profile's own trust tier.",
     (
         "context_composer.py",
         "render_activated_skills",

@@ -1,0 +1,162 @@
+# Mise en Place
+
+Deterministic state collection for autonomous turns. `decafclaw.mise` compiles
+the current state of the house into one status board — no LLM calls, no raw
+payloads — so a scheduled turn can see whether there is work to do before
+spending model requests on exploratory tool calls.
+
+## Web UI inspector
+
+The sidebar footer carries a Mise en Place button next to the Notifications
+bell (`<mise-inspector>` in `web/static/components/mise-inspector.js`). Its
+badge shows the snapshot's `attention_count`; clicking it opens a
+body-portaled status board — per-section status chips (`ok` / `ripe` /
+`idle` / `waiting` / `fault`), one-line summaries, attention counts, and
+clickable pointers (URL pointers open in a new tab). A Refresh button
+triggers a live collection; the header shows the last-collected age.
+
+The board reads `GET /api/mise` (`web/mise_routes.py`):
+
+- default: serves the persisted `<workspace>/mise.json` when it exists and
+  parses, so opening the panel or loading the badge stays cheap;
+- `?refresh=1`: always collects live and persists the fresh snapshot;
+- with no usable persisted snapshot it collects live once and persists.
+
+## CLI
+
+```bash
+decafclaw mise                 # readable terminal board, writes workspace/mise.json
+decafclaw mise --json          # machine-readable snapshot on stdout
+decafclaw mise --section resources --section schedules
+decafclaw mise --json --no-write
+```
+
+`mise.json` lives at `<workspace>/mise.json` by default; `--output PATH`
+overrides it. The snapshot schema is stable:
+
+```json
+{
+  "schema_version": 1,
+  "generated_at": "2026-01-01T00:00:00+00:00",
+  "attention_count": 0,
+  "sections": [
+    {
+      "name": "resources",
+      "status": "ok",
+      "attention_count": 0,
+      "summary": "mem 24% · load 0.3/4 · disk 5% · 0 bg jobs",
+      "pointers": [],
+      "data": {},
+      "error": null,
+      "duration_ms": 12,
+      "collected_at": "2026-01-01T00:00:00+00:00"
+    }
+  ]
+}
+```
+
+## Section contract
+
+Every probe returns a `MiseSection` with a stable `name`, a `status` of
+`ok` / `ripe` / `idle` / `waiting` / `fault`, a non-negative
+`attention_count`, a one-line `summary`, optional `pointers` (vault or
+workspace paths, issue/PR URLs — never transcripts or email bodies), and a
+compact `data` dict. `error`, `duration_ms`, and `collected_at` are filled by
+the collector.
+
+## Core probes
+
+| Section | What it reports |
+| --- | --- |
+| `resources` | RAM, load vs. CPU count, root disk, active background jobs |
+| `temporal` | local time, timezone, quiet-hours setting, upcoming calendar wakes |
+| `vault_cadence` | last dream/garden timestamps, unprocessed journal depth, pages modified since the last dream |
+| `schedules` | enabled cron inventory, due tasks, degraded/failed runs in the last 24h |
+
+Core owns only these. External integrations (`people-scout`, `email-ingest`,
+`homelab-triage`, etc.) are not imported or named in core.
+
+## Skill-contributed probes
+
+A trusted skill's `tools.py` may export either a `MISE_PROBES` mapping or a
+`get_mise_probes(config)` factory:
+
+```python
+from decafclaw.mise import MiseSection
+
+
+async def unread_depth(ctx):
+    return MiseSection(
+        name="email",
+        status="ripe",
+        attention_count=3,
+        summary="3 unread messages",
+        pointers=["https://mail.example/inbox"],
+    )
+
+
+MISE_PROBES = {"email": unread_depth}
+```
+
+Discovery routes through `skills.tools_grant_capability`: only bundled,
+admin, and extra placements contribute. A workspace-tier skill's `tools.py`
+is never imported before activation, so an agent-authored skill cannot inject
+a probe. A skill module is only imported when its source advertises one of the
+two exports.
+
+Probes read their settings from `config` directly rather than from `init()`
+state, so they behave identically before and after activation. The bundled
+`newsletter` skill is the first contributor (#2322): its probe folds the
+latest edition's Tier-1 items and post-newsletter scheduled faults into the
+board — see [newsletter](newsletter.md).
+
+## Execution
+
+`MiseRegistry.collect(ctx, sections=...)`:
+
+- discovers skill probes, then runs the selected sections **concurrently**
+  with a bounded pool (`mise.max_concurrency`);
+- applies an independent per-probe timeout (`mise.probe_timeout_sec`, or a
+  per-probe override on `register`);
+- isolates failures — a raising or timed-out probe becomes
+  `status="fault"` with `error` attached while every other section still
+  reports;
+- keeps registration order in the output for deterministic diffs.
+
+`register_mise_probe(name, probe)` registers on the process-wide default
+registry; `MiseRegistry(include_core=False)` gives tests an isolated registry.
+
+## Wake injection
+
+`decafclaw.mise_context` hooks the snapshot into prompt assembly for
+unattended wakes (#2162). When `mise.enabled` is true:
+
+- Heartbeat, scheduled tasks, and ordinary background wakes collect the
+  lightweight core sections (`resources`, `vault_cadence`, `schedules`).
+- Calendar wakes, including Morning Briefing, collect every registered
+  section — core plus trusted skill probes.
+- Interactive and child-agent turns do not collect.
+
+The snapshot renders as a compact `<mise_en_place>` block inside the turn's
+`<working_memory>` envelope: each section contributes its status, attention
+count, one-line summary, and pointers, never the raw `data` payload. Working
+memory is transient, so the block is never archived or replayed. A clean
+Heartbeat snapshot also adds a prompt-level fast exit: reply `HEARTBEAT_OK`
+without opening exploratory tool loops. Calendar wakes and scheduled tasks
+still produce their own output.
+
+Collection fails open. A collector error logs and the wake turn continues
+without the block. Disabling `mise.enabled` skips both collection and
+injection.
+
+## Configuration
+
+```json
+{
+  "mise": {
+    "enabled": true,
+    "probe_timeout_sec": 5,
+    "max_concurrency": 8
+  }
+}
+```

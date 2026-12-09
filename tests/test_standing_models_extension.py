@@ -381,3 +381,50 @@ class TestComposeIntegration:
         )
         assert standing_idx < user_idx
         assert any(entry.source == "standing_models" for entry in composed.sources)
+
+
+class TestSpecialistStandingModels:
+    async def test_specialist_uses_profile_list_and_ignores_global(self, ctx):
+        """WHEN an agent profile is active, the extension SHALL inject the
+        profile's standing models and bypass the global config list (#2299)."""
+        from pathlib import Path as _Path
+
+        from decafclaw.agents import AgentProfile
+
+        vault = Path(ctx.config.vault_root)
+        _write_page(vault, "agent/pages/standing/global.md", "> tl;dr: GLOBAL FACT.\n")
+        _write_page(vault, "agent/pages/standing/special.md", "> tl;dr: SPECIAL FACT.\n")
+        ctx.config.standing_models = ["agent/pages/standing/global.md"]
+        ctx.agent_profile = AgentProfile(
+            name="specialist",
+            description="x",
+            location=_Path("/tmp/s.md"),
+            standing_models=["agent/pages/standing/special.md"],
+        )
+
+        contribution = await _hook(ctx)
+
+        assert contribution is not None
+        content = contribution.messages[0]["content"]
+        assert "SPECIAL FACT" in content
+        assert "GLOBAL FACT" not in content
+        assert contribution.source_entry.details["pages"] == ["agent/pages/standing/special.md"]
+
+    async def test_specialist_empty_list_does_not_fall_back_to_global(self, ctx):
+        """WHEN a specialist profile configures no standing models, the
+        global list SHALL NOT leak into the specialist turn."""
+        from pathlib import Path as _Path
+
+        from decafclaw.agents import AgentProfile
+
+        vault = Path(ctx.config.vault_root)
+        _write_page(vault, "agent/pages/standing/global.md", "> tl;dr: GLOBAL FACT.\n")
+        ctx.config.standing_models = ["agent/pages/standing/global.md"]
+        ctx.agent_profile = AgentProfile(
+            name="specialist",
+            description="x",
+            location=_Path("/tmp/s.md"),
+            standing_models=[],
+        )
+
+        assert await _hook(ctx) is None

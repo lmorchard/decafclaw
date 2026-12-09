@@ -260,3 +260,20 @@ def test_config_can_disable_default_extension(tmp_path, monkeypatch):
     config = load_config()
 
     assert config.extensions["diagnostics_and_telemetry"].enabled is False
+
+
+@pytest.mark.asyncio
+async def test_cached_prompt_ratio_gauge_recorded(ctx):
+    """#2255 — the latest call's cache-hit ratio is exposed for visibility."""
+    ext = _extension(ctx.config)
+    ext.enable(ctx.event_bus)
+    ctx.tokens.total_prompt = 120
+    ctx.tokens.last_prompt = 100
+    ctx.tokens.last_cached_prompt = 60
+    ext.on_before_llm_call(ctx, [{"role": "user", "content": "hi"}], [])
+
+    await ext.on_turn_settle_hook(ctx)
+
+    prom = format_prometheus_metrics()
+    model = ctx.config.llm.model
+    assert f'llm_cached_prompt_ratio{{model="{model}"}} 0.6' in prom

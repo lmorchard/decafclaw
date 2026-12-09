@@ -109,7 +109,7 @@
      typical button styling actually compresses; horizontal width usually
      takes care of itself from text + padding. Icon-only buttons that
      need the full 44×44 floor enforce min-width explicitly (see e.g.
-     `.hamburger-btn` above). See docs/web-ui-mobile.md. */
+     `.hamburger-btn` above). See docs/interfaces/web-ui-mobile.md. */
   button,
   [role="button"] {
     min-height: 44px;
@@ -145,7 +145,8 @@
      desktop they're tighter so the footer fits in a narrowed sidebar. */
   conversation-sidebar .sidebar-footer .theme-toggle .theme-btn,
   conversation-sidebar .sidebar-footer .config-btn,
-  conversation-sidebar .sidebar-footer notification-inbox .notification-bell {
+  conversation-sidebar .sidebar-footer notification-inbox .notification-bell,
+  conversation-sidebar .sidebar-footer mise-inspector .mise-btn {
     padding-left: 0.85rem;
     padding-right: 0.85rem;
   }

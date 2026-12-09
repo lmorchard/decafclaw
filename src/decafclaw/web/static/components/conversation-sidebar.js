@@ -1,6 +1,7 @@
 import { LitElement, html } from 'lit';
 import { getConvFromUrl } from '../lib/conversation-url.js';
 import './notification-inbox.js';
+import './mise-inspector.js';
 import './vault-sidebar.js';
 import './files-sidebar.js';
 import './schedules-sidebar.js';
@@ -374,6 +375,7 @@ export class ConversationSidebar extends LitElement {
             @navigate-conversation=${(e) => this.#onNotificationNavigate(e)}
             @navigate-vault=${(e) => this.#onNotificationNavigateVault(e)}
           ></notification-inbox>
+          <mise-inspector></mise-inspector>
           <button class="config-btn" title="Agent Config" aria-label="Agent Config" @click=${() => this.#openConfig()}>&#9881;</button>
         </div>
         <button class="logout-btn" @click=${() => this.authClient?.logout()} title="Sign out">Sign out</button>

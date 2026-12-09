@@ -962,6 +962,8 @@ async def _approve_by_security_monitor(
         workspace_path=ctx.config.workspace_path,
         is_autonomous=ctx.is_unattended,
         opaque_arg_commands=ctx.config.shell.opaque_arg_commands,
+        read_only_allowed_roots=getattr(ctx.config.shell, "read_only_allowed_roots", ()),
+        read_only_secret_patterns=getattr(getattr(ctx.config, "secret_policy", None), "refuse_paths", ()),
     )
     if tier1.status != SecurityStatus.BLOCK:
         return None
@@ -999,7 +1001,8 @@ async def _approve_by_patterns(
     Explicit allow patterns take precedence and bypass Tier 2 LLM latency
     (#966). The read-only tier runs before the security monitor's soft LLM
     classifier: a provably read-only command whose paths stay inside the
-    workspace never reaches a model. It is gated by ``shell.read_only_enabled``
+    workspace (or a configured ``shell.read_only_allowed_roots`` directory,
+    #2290) never reaches a model. It is gated by ``shell.read_only_enabled``
     (kill switch) — the only tier that executes with no human and no model.
     Returns an allow decision, or None when nothing matched and evaluation
     continues to the next tier.
@@ -1031,7 +1034,13 @@ async def _approve_by_patterns(
         )
         return {"approved": True, "decision": "allow", "tier": "persisted_pattern"}
 
-    if read_only_enabled and is_read_only_command(command, cwd=shell_cwd, workspace=ctx.config.workspace_path):
+    if read_only_enabled and is_read_only_command(
+        command,
+        cwd=shell_cwd,
+        workspace=ctx.config.workspace_path,
+        read_only_allowed_roots=getattr(ctx.config.shell, "read_only_allowed_roots", ()),
+        read_only_secret_patterns=getattr(getattr(ctx.config, "secret_policy", None), "refuse_paths", ()),
+    ):
         log.info(f"[{tool_name}] auto-approved as read-only: {command}")
         await _record_approval(
             ctx, command=command, cwd=cwd, decision="allow", tier="read_only", tool_name=tool_name, activity=activity
@@ -1066,6 +1075,8 @@ async def _tier2_llm(
         workspace_path=ctx.config.workspace_path,
         is_autonomous=ctx.is_unattended,
         purpose=purpose,
+        read_only_allowed_roots=getattr(ctx.config.shell, "read_only_allowed_roots", ()),
+        read_only_secret_patterns=getattr(getattr(ctx.config, "secret_policy", None), "refuse_paths", ()),
     )
     if decision.status == SecurityStatus.BLOCK:
         log.warning(f"[{tool_name}] blocked by security monitor: {command} (reason: {decision.reason})")
@@ -3229,7 +3240,7 @@ async def _execute_command(
     log.info(f"[tool:shell] executing command: {command}")
     # Expose the runtime workspace explicitly so skill scripts can place
     # state there rather than guessing from $0. The cwd is already the
-    # workspace (see docs/skills.md), but a named env var is unambiguous and
+    # workspace (see docs/skills/overview.md), but a named env var is unambiguous and
     # survives manual/out-of-cwd invocation. Sits alongside DECAFCLAW_REPO /
     # CONTRIB, which the skill loader sets the same way.
     env = {**os.environ, "DECAFCLAW_WORKSPACE": str(ctx.config.workspace_path)}

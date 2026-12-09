@@ -60,8 +60,6 @@ def split_segments(command: str) -> list[str] | None:
             continue
         if char in "$`":
             return None
-        if char == "~" and (not buffer or buffer[-1] in " \t"):
-            return None
         if char in "><()":
             return None
         if char == "&":

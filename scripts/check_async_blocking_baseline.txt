@@ -6,9 +6,34 @@
 # Run `uv run python scripts/check_async_blocking.py --show-baseline` to list them.
 #
 # To retire one: fix it, then delete its line here. Anything not listed is a new
-# instance and fails `make check`.
-#
-# EMPTY as of the gate's introduction: the scavenger violations that prompted it
-# (issue #2216) were fixed rather than baselined. Add an entry only when a hit is
-# genuinely reviewed and accepted as harmless — the bar is "cannot block for a
-# meaningful time", not "inconvenient to fix".
+# instance and fails `make check`. The bar is "cannot block for a meaningful
+# time", not "inconvenient to fix"; these entries predate the #2328 expansion of
+# the gate to core/web/tools/extensions and the broader filesystem/DB/HTTP leaves.
+
+src/decafclaw/backfill_frontmatter.py:run_backfill
+src/decafclaw/embeddings.py:_reindex_entries
+src/decafclaw/embeddings.py:index_entry
+src/decafclaw/embeddings.py:reindex_journal
+src/decafclaw/embeddings.py:reindex_vault
+src/decafclaw/embeddings.py:search_similar
+src/decafclaw/extensions/vault_references.py:_contribute
+src/decafclaw/http_server.py:health
+src/decafclaw/http_server.py:run_http_server
+src/decafclaw/memory_context.py:retrieve_memory_context
+src/decafclaw/memory_context.py:search_vault_content
+src/decafclaw/skills/garden/tools.py:tool_vault_recompute_importance
+src/decafclaw/skills/newsletter/tools.py:newsletter_list_vault_changes
+src/decafclaw/survey/pages.py:_load
+src/decafclaw/survey/pages.py:create_retriever
+src/decafclaw/survey/score.py:run_score
+src/decafclaw/survey/stage0.py:run_stage0
+src/decafclaw/tools/admin_tools.py:tool_admin_append
+src/decafclaw/tools/admin_tools.py:tool_admin_delete
+src/decafclaw/tools/admin_tools.py:tool_admin_edit
+src/decafclaw/tools/admin_tools.py:tool_admin_replace_lines
+src/decafclaw/tools/admin_tools.py:tool_admin_write
+src/decafclaw/tools/health.py:tool_health_status
+src/decafclaw/tools/prompt_tools.py:tool_update_system_prompt
+src/decafclaw/tools/shell_tools.py:tool_shell
+src/decafclaw/web/vault_routes.py:run
+src/decafclaw/web/vault_routes.py:vault_delete

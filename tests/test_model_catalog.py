@@ -109,6 +109,31 @@ OPENAI_BARE_PAYLOAD = {
     ],
 }
 
+OTARI_PAYLOAD = {
+    "object": "list",
+    "data": [
+        {
+            "id": "otari/chat-vision",
+            "type": "chat",
+            "architecture": {
+                "input_modalities": ["text", "image", "pdf", "audio", "video"],
+                "output_modalities": ["text"],
+            },
+            "context_window": 128000,
+        },
+        {
+            "id": "otari/embed",
+            "type": "embedding",
+            "architecture": {"input_modalities": ["text"], "output_modalities": ["embedding"]},
+        },
+        {
+            "id": "otari/video-gen",
+            "type": "video",
+            "architecture": {"input_modalities": ["text"], "output_modalities": ["video"]},
+        },
+    ],
+}
+
 
 def test_parse_litellm_payload_filters_non_chat():
     models = parse_models_payload(LITELLM_PAYLOAD)
@@ -135,6 +160,24 @@ def test_parse_openrouter_payload():
     assert by_id["openai/gpt-4o"].context_window_size == 128000
     assert by_id["openai/gpt-4o"].owned_by == "openai"
     assert by_id["openai/o1-mini"].tools is False
+
+
+def test_parse_otari_payload_keeps_chat_and_modalities():
+    models = parse_models_payload(OTARI_PAYLOAD)
+    by_id = {m.id: m for m in models}
+    # Embedding and video entries are positively non-chat and excluded.
+    assert set(by_id) == {"otari/chat-vision"}
+    chat = by_id["otari/chat-vision"]
+    assert chat.chat is True
+    assert chat.context_window_size == 128000
+    assert chat.input_modalities == ("text", "image", "pdf", "audio", "video")
+
+
+def test_parse_openrouter_modalities_feed_input_modalities():
+    models = parse_models_payload(OPENROUTER_PAYLOAD)
+    by_id = {m.id: m for m in models}
+    assert by_id["openai/gpt-4o"].input_modalities == ("text", "image")
+    assert by_id["openai/o1-mini"].input_modalities == ("text",)
 
 
 def test_parse_bare_openai_payload_keeps_unknown_candidates():
@@ -249,7 +292,14 @@ def test_catalog_round_trip(config):
                 error="",
                 models=[
                     CatalogModel(id="llama3.2", enabled=True, chat=None, tools=None, context_window_size=None),
-                    CatalogModel(id="qwen2.5", enabled=False, chat=True, tools=True, context_window_size=131072),
+                    CatalogModel(
+                        id="qwen2.5",
+                        enabled=False,
+                        chat=True,
+                        tools=True,
+                        context_window_size=131072,
+                        input_modalities=("text", "image", "pdf"),
+                    ),
                 ],
             )
         },
@@ -263,6 +313,9 @@ def test_catalog_round_trip(config):
     # api_key given to the provider never lands in the file.
     raw = json.loads(catalog_path(config).read_text())
     assert "api_key" not in json.dumps(raw)
+    # Modality lists survive serialization as JSON arrays and reload as tuples.
+    assert raw["providers"]["local"]["models"][1]["input_modalities"] == ["text", "image", "pdf"]
+    assert loaded.providers["local"].models[1].input_modalities == ("text", "image", "pdf")
 
 
 def test_load_missing_or_corrupt_catalog(config):

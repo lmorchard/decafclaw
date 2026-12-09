@@ -7,6 +7,7 @@ import logging
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Callable, Protocol, runtime_checkable
 
+from decafclaw.context_types import INTERACTIVE_ONLY_MODES, ComposerMode, facility_enabled
 from decafclaw.events import EventBus
 
 if TYPE_CHECKING:
@@ -156,6 +157,7 @@ def ensure_builtin_extension_types() -> None:
     from . import improvement_scout as _improvement_scout
     from . import mem0 as _mem0
     from . import mentions as _mentions
+    from . import output_guard as _output_guard
     from . import preempt_hints as _preempt_hints
     from . import recent_journal as _recent_journal
     from . import reflection as _reflection
@@ -193,6 +195,12 @@ def ensure_builtin_extension_types() -> None:
         register_extension_type(
             "reflection",
             _reflection.ReflectionExtension,
+            default_enabled=True,
+        )
+    if get_extension_type("output_guard") is None:
+        register_extension_type(
+            "output_guard",
+            _output_guard.OutputGuardExtension,
             default_enabled=True,
         )
     for _name, _cls in (
@@ -241,9 +249,22 @@ class BaseExtension:
     # (#1365).
     consumes_dynamic_budget: bool = False
 
+    # Turn modes in which this extension is active by default (#2299).
+    # Core extensions (telemetry, compaction, output_guard) declare
+    # ``ALL_MODES``; interactive-only observers and context contributors keep
+    # ``INTERACTIVE_ONLY_MODES`` so non-interactive turns (heartbeat, scheduled,
+    # child, specialist) skip them unless a specialist profile opts in.
+    default_modes: frozenset[ComposerMode] = INTERACTIVE_ONLY_MODES
+
     def __init__(self, name: str = ""):
         self.name = name
         self.subscription_ids: list[str] = []
+
+    def is_enabled_for_turn(self, ctx: Any, *, mode: ComposerMode | None = None) -> bool:
+        """Whether this extension should run for ``ctx`` under the turn's facility policy."""
+        if not self.name:
+            return True
+        return facility_enabled(ctx, self.name, default_modes=self.default_modes, mode=mode)
 
     def enable(self, bus: EventBus) -> list[str]:
         """Override to subscribe hooks and return subscription IDs."""

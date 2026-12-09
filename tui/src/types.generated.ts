@@ -128,6 +128,8 @@ export interface SrvConvSelected {
   title?: string;
   read_only?: boolean;
   pending_confirmation?: Record<string, unknown>;
+  folder?: string;
+  section?: string;
 }
 
 export interface SrvConversationStatus {
@@ -155,6 +157,7 @@ export interface SrvMessageComplete {
   context_limit?: number;
   provenance?: Record<string, unknown>;
   last_call?: Record<string, unknown>;
+  citations?: Array<Record<string, unknown>>;
 }
 
 export interface SrvModelChanged {

@@ -606,6 +606,35 @@ describe('chat-view context provenance preference (#1563)', () => {
     expect(row?.querySelector('.wake-status')).toBeTruthy();
   });
 
+  it('renders archived error assistant rows instead of dropping them (#2336)', async () => {
+    const store = Object.assign(new EventTarget(), {
+      currentConvId: 'conv-1',
+      currentMessages: [
+        { role: 'assistant', content: '[error: LLM returned no usable output after retry.]', is_error: true },
+        { role: 'assistant', content: '', is_error: true },
+      ],
+      streamingText: '',
+      streamingThinking: '',
+      streamingProvenance: {},
+      isBusy: false,
+      toolStatus: null,
+      pendingConfirms: [],
+      hasMore: false,
+    });
+    const el = await mount(store);
+
+    const rows = [...el.querySelectorAll('chat-message')];
+    expect(rows).toHaveLength(2);
+    expect(rows[0].isError).toBe(true);
+    expect(rows[1].isError).toBe(true);
+
+    await rows[0].updateComplete;
+    const assistant = rows[0].querySelector('assistant-message');
+    await assistant.updateComplete;
+    expect(assistant.querySelector('.message.assistant.error')).toBeTruthy();
+    expect(assistant.textContent).toContain('[error: LLM returned no usable output after retry.]');
+  });
+
   it('renders streaming provenance once text starts streaming (#1563)', async () => {
     const store = Object.assign(new EventTarget(), {
       currentConvId: 'conv-1',

@@ -4,6 +4,7 @@ import asyncio
 import json
 import logging
 import uuid
+from pathlib import Path
 from typing import Any, ClassVar
 
 import httpx
@@ -21,6 +22,7 @@ from ..types import (
     ModelInfo,
     StreamCallback,
 )
+from ..vertex_docs import VertexModelsCache, refresh_vertex_models_cache
 
 log = logging.getLogger(__name__)
 
@@ -87,11 +89,22 @@ class VertexProvider:
     # translation time rather than risking a rejected request.
     inline_document_mime_types: ClassVar[frozenset[str]] = INLINE_DOCUMENT_MIME_TYPES
 
-    def __init__(self, project: str, region: str = "us-central1", service_account_file: str = ""):
+    def __init__(
+        self,
+        project: str,
+        region: str = "us-central1",
+        service_account_file: str = "",
+        docs_cache_dir: Any = None,
+    ):
         self.project = project
         self.region = region
         self._service_account_file = service_account_file
         self._credentials = None
+        # Agent data directory (``data/{agent_id}``). When set, discovery
+        # prefers the docs-derived capability cache in this directory
+        # (``vertex_models_cache.json``, #2320) over the static list;
+        # None keeps the static-only behavior.
+        self._docs_cache_dir = Path(docs_cache_dir) if docs_cache_dir else None
 
     async def _get_token(self) -> str:
         """Get a valid access token, refreshing if needed.
@@ -150,6 +163,7 @@ class VertexProvider:
         top_p: float | None = None,
         max_tokens: int | None = None,
         stop: list[str] | None = None,
+        google_search: bool = False,
         **kwargs,
     ) -> dict:
         generation_config = _generation_config(temperature=temperature, top_p=top_p, max_tokens=max_tokens, stop=stop)
@@ -162,6 +176,7 @@ class VertexProvider:
                 cancel_event=cancel_event,
                 timeout=timeout,
                 generation_config=generation_config,
+                google_search=google_search,
             )
         return await self._complete_nonstreaming(
             model,
@@ -169,6 +184,7 @@ class VertexProvider:
             tools=tools,
             timeout=timeout,
             generation_config=generation_config,
+            google_search=google_search,
         )
 
     async def _complete_nonstreaming(
@@ -179,6 +195,7 @@ class VertexProvider:
         tools=None,
         timeout=300,
         generation_config: dict | None = None,
+        google_search: bool = False,
     ) -> dict:
         url = f"{self._base_url(model)}:generateContent"
         body = _build_request_body(
@@ -186,6 +203,7 @@ class VertexProvider:
             tools,
             generation_config=generation_config,
             inline_document_mime_types=self.inline_document_mime_types,
+            google_search=google_search,
         )
 
         log.debug("Vertex request: model=%s, messages=%d, tools=%d", model, len(messages), len(tools) if tools else 0)
@@ -214,6 +232,7 @@ class VertexProvider:
         cancel_event=None,
         timeout=300,
         generation_config: dict | None = None,
+        google_search: bool = False,
     ) -> dict:
         url = f"{self._base_url(model)}:streamGenerateContent?alt=sse"
         body = _build_request_body(
@@ -221,6 +240,7 @@ class VertexProvider:
             tools,
             generation_config=generation_config,
             inline_document_mime_types=self.inline_document_mime_types,
+            google_search=google_search,
         )
 
         log.debug(
@@ -326,23 +346,92 @@ class VertexProvider:
         return _vertex_default_context_window(model)
 
     async def discover_models(self, *, timeout: int = 30) -> list[DiscoveredModel]:
-        """Return the curated static Gemini list (#1211).
+        """Return models from the docs-derived cache when usable (#2320).
 
-        No practical Vertex REST endpoint lists Gemini models, so discovery
-        reports a small curated fallback (see ``_VERTEX_STATIC_MODELS``)
-        rather than failing or returning an untyped catalog.
+        Vertex has no practical REST endpoint that lists Gemini models, so
+        capability metadata is derived from Google's official ``.md.txt``
+        docs instead (see ``llm/vertex_docs.py``). The cache is TTL-gated
+        and fail-open: a fetch or parse failure keeps the previous cache,
+        and with no usable cache discovery reports the curated static
+        fallback (``_VERTEX_STATIC_MODELS``) rather than failing or
+        returning an untyped catalog.
         """
-        return [
+        cache: VertexModelsCache | None = None
+        if self._docs_cache_dir is not None:
+            cache = await refresh_vertex_models_cache(self._docs_cache_dir, timeout=timeout)
+        if cache is not None and cache.models:
+            return _discovered_from_docs_cache(cache)
+        return _static_discovered_models()
+
+
+def _static_discovered_models() -> list[DiscoveredModel]:
+    """The curated static Gemini list (#1211), the pre-#2320 discovery result."""
+    return [
+        DiscoveredModel(
+            id=model_id,
+            chat=True,
+            tools=True,
+            context_window_size=_GEMINI_CONTEXT_WINDOW,
+            owned_by=owned_by,
+            confirmed=confirmed,
+        )
+        for model_id, owned_by, confirmed in _VERTEX_STATIC_MODELS
+    ]
+
+
+def _context_window_for(cache: VertexModelsCache, model_id: str) -> int:
+    """Cached window first, then the family fallback, then the Gemini default."""
+    model = cache.models.get(model_id)
+    if model is not None and model.context_window:
+        return model.context_window
+    return _vertex_default_context_window(model_id) or _GEMINI_CONTEXT_WINDOW
+
+
+def _discovered_from_docs_cache(cache: VertexModelsCache) -> list[DiscoveredModel]:
+    """Build discovery results from the docs-derived cache.
+
+    Static-list ids keep their live-confirmed status (the project verified
+    them against its own endpoint) and gain cached capability metadata.
+    Docs-only models join the list unconfirmed, so they land disabled by
+    default and the user opts in — an official listing is not a live
+    confirmation that this project serves the id.
+    """
+    out: list[DiscoveredModel] = []
+    seen: set[str] = set()
+    for model_id, owned_by, confirmed in _VERTEX_STATIC_MODELS:
+        seen.add(model_id)
+        model = cache.models.get(model_id)
+        out.append(
             DiscoveredModel(
                 id=model_id,
                 chat=True,
                 tools=True,
-                context_window_size=_GEMINI_CONTEXT_WINDOW,
+                context_window_size=_context_window_for(cache, model_id),
                 owned_by=owned_by,
                 confirmed=confirmed,
+                input_modalities=model.input_modalities if model else (),
+                reasoning=model.supports_thinking if model else None,
+                thinking_levels=model.thinking_levels if model else (),
             )
-            for model_id, owned_by, confirmed in _VERTEX_STATIC_MODELS
-        ]
+        )
+    for model_id in sorted(cache.models):
+        if model_id in seen:
+            continue
+        model = cache.models[model_id]
+        out.append(
+            DiscoveredModel(
+                id=model_id,
+                chat=True,
+                tools=model.supports_function_calling,
+                context_window_size=_context_window_for(cache, model_id),
+                owned_by="Google",
+                confirmed=False,
+                input_modalities=model.input_modalities,
+                reasoning=model.supports_thinking,
+                thinking_levels=model.thinking_levels,
+            )
+        )
+    return out
 
 
 # ---------------------------------------------------------------------------
@@ -405,6 +494,40 @@ def _tool_call_from_fc(fc: dict) -> dict:
 
 
 # ---------------------------------------------------------------------------
+# Grounding citations
+# ---------------------------------------------------------------------------
+
+
+def _merge_grounding_citations(target: list[dict], metadata: dict | None) -> None:
+    """Append unique web/retrieved-context sources from ``groundingMetadata``.
+
+    Gemini reports sources per chunk while streaming, so callers accumulate
+    into one list. Entries are keyed by URI; the title falls back through the
+    provider's ``title``/``domain`` fields so a source always has a label.
+    """
+    if not isinstance(metadata, dict):
+        return
+    seen = {citation.get("uri") for citation in target}
+    for chunk in metadata.get("groundingChunks") or []:
+        if not isinstance(chunk, dict):
+            continue
+        for key in ("web", "retrievedContext"):
+            source = chunk.get(key)
+            if not isinstance(source, dict):
+                continue
+            uri = source.get("uri")
+            if not uri or uri in seen:
+                continue
+            seen.add(uri)
+            target.append(
+                {
+                    "uri": uri,
+                    "title": source.get("title") or source.get("domain") or uri,
+                }
+            )
+
+
+# ---------------------------------------------------------------------------
 # Streaming state
 # ---------------------------------------------------------------------------
 
@@ -423,6 +546,7 @@ class _VertexStreamState(StreamState):
         self.all_tool_calls: list[dict] = []
         self.tool_calls_seen = 0
         self.candidates_seen = 0
+        self.citations: list[dict] = []
 
     async def process_chunk(self, chunk: dict):
         """Process a single Gemini streaming chunk."""
@@ -438,7 +562,15 @@ class _VertexStreamState(StreamState):
                 "cached_tokens": chunk_usage.get("cachedContentTokenCount", 0),
             }
 
+        # Grounding metadata rides a candidate (or, defensively, the top-level
+        # response) when googleSearch is enabled; accumulate sources once per
+        # stream.
         candidates = chunk.get("candidates", [])
+        _merge_grounding_citations(self.citations, chunk.get("groundingMetadata"))
+        for candidate in candidates:
+            if isinstance(candidate, dict):
+                _merge_grounding_citations(self.citations, candidate.get("groundingMetadata"))
+
         if not candidates:
             return
         self.candidates_seen += 1
@@ -511,6 +643,7 @@ class _VertexStreamState(StreamState):
             "role": "assistant",
             "usage": self.usage,
             "finish_reason": finish_reason,
+            "citations": list(self.citations) or None,
         }
 
 
@@ -1066,6 +1199,7 @@ def _build_request_body(
     tools: list[dict] | None = None,
     generation_config: dict | None = None,
     inline_document_mime_types: frozenset[str] = INLINE_DOCUMENT_MIME_TYPES,
+    google_search: bool = False,
 ) -> dict:
     """Translate OpenAI-format messages to Gemini request body."""
     contents = []
@@ -1171,6 +1305,11 @@ def _build_request_body(
             func_decls.append(decl)
         body["tools"] = [{"functionDeclarations": func_decls}]
 
+    if google_search:
+        # Grounding composes with function calling: Vertex accepts googleSearch
+        # as its own Tool entry alongside the function declarations (#2255).
+        body.setdefault("tools", []).append({"googleSearch": {}})
+
     return body
 
 
@@ -1185,7 +1324,14 @@ def _extract_vertex_embedding(data: dict) -> list[float]:
 
 def _parse_response(data: dict) -> dict:
     """Translate Gemini response to internal format."""
+    citations: list[dict] = []
+    _merge_grounding_citations(citations, data.get("groundingMetadata"))
     candidates = data.get("candidates", [])
+    # Grounding metadata is a Candidate field in the REST schema; accept a
+    # top-level copy too so fixtures and future wire shapes keep working.
+    for candidate in candidates:
+        if isinstance(candidate, dict):
+            _merge_grounding_citations(citations, candidate.get("groundingMetadata"))
     if not candidates:
         return {
             "content": None,
@@ -1193,6 +1339,7 @@ def _parse_response(data: dict) -> dict:
             "role": "assistant",
             "usage": _parse_usage(data),
             "finish_reason": FINISH_REASON_ERROR,
+            "citations": citations or None,
         }
 
     finish_reason = _finish_reason(candidates[0].get("finishReason"))
@@ -1222,6 +1369,7 @@ def _parse_response(data: dict) -> dict:
         "role": "assistant",
         "usage": _parse_usage(data),
         "finish_reason": finish_reason,
+        "citations": citations or None,
     }
 
 

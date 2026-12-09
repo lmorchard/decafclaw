@@ -14,7 +14,7 @@ can never select the scripted provider — only this entry point registers it,
 in this process.
 
 The response file is a JSON array of response objects, one per scripted
-LLM call (see the scripted provider section of ``docs/testing.md``). Each
+LLM call (see the scripted provider section of ``docs/testing/testing.md``). Each
 object may use these keys (all optional): ``content``, ``thinking``,
 ``tool_calls``, ``usage``, ``finish_reason``, ``error`` (string). Streaming
 chunking and hold barriers are in-memory only and cannot be expressed in a
@@ -113,7 +113,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--responses",
         required=True,
-        help="JSON file of scripted responses (docs/testing.md, scripted provider).",
+        help="JSON file of scripted responses (docs/testing/testing.md, scripted provider).",
     )
     return parser
 

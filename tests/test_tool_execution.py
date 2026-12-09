@@ -349,3 +349,48 @@ async def test_repair_failure_logs_error(ctx, caplog):
         with patch("decafclaw.tool_execution.execute_tool", new_callable=AsyncMock):
             await execute_single_tool(ctx, tc, asyncio.Semaphore(1))
     assert any(r.levelno >= logging.ERROR and "test_tool" in r.getMessage() for r in caplog.records)
+
+
+@pytest.mark.asyncio
+async def test_tool_result_hook_runs_before_capture_and_archive(ctx):
+    """TOOL_RESULT redactions reach context, spill captures, and the archive."""
+    from decafclaw.archive import read_archive
+    from decafclaw.conversation_paths import conversation_dir
+    from decafclaw.events import TurnLifecycle
+
+    secret = "sk-abcdefghijklmnopqrstuvwxyz012345"
+    body = ("prefix " * 80) + secret
+
+    async def leaky(_ctx):
+        return body
+
+    _register_extra_tool(ctx, "leaky", leaky)
+    ctx.config.max_tool_output_bytes = 200
+
+    seen: list[str] = []
+
+    def redact(_ctx, result):
+        seen.append(result.text)
+        result.text = result.text.replace(secret, "<redacted>")
+        return result
+
+    ctx.add_interceptor(TurnLifecycle.TOOL_RESULT, redact)
+
+    tool_msg, _ = await execute_single_tool(
+        ctx.fork_for_tool_call("tc-guard"),
+        _tool_call("tc-guard", "leaky"),
+        asyncio.Semaphore(1),
+    )
+
+    assert seen and secret in seen[0]
+    assert secret not in tool_msg["content"]
+
+    artifact = conversation_dir(ctx.config, ctx.conv_id) / "tool_outputs" / "tc-guard.txt"
+    assert artifact.exists()
+    artifact_text = artifact.read_text()
+    assert secret not in artifact_text
+    assert "<redacted>" in artifact_text
+
+    archived = read_archive(ctx.config, ctx.conv_id)
+    assert archived
+    assert all(secret not in str(message.get("content", "")) for message in archived)
