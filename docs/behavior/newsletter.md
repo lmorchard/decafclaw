@@ -64,4 +64,16 @@ Behind the scenes this passes `force_delivery=True` to `newsletter_publish`, whi
 - **Notifications** are small, typed, per-event records. Newsletters are narrative multi-paragraph recaps. They share nothing in code — different subsystems, different semantics.
 - **Heartbeat** reports operational status ("is everything OK?"). Newsletters report on what the agent *did* on its own. Complementary.
 - **Dream consolidation** is itself an input to the newsletter — dream's own scheduled runs get summarized alongside other scheduled activity.
+- **Mise en Place** (#2322): the skill contributes a `newsletter` probe through the
+  trusted-skill discovery contract (`MISE_PROBES` in its `tools.py`), so a Morning
+  Briefing / calendar wake sees the latest edition's Tier-1 alerts without an LLM
+  turn. The probe reads settings from `config` directly (no `init()` state), locates
+  the newest edition in the vault folder or `workspace/newsletter/archive/`, and
+  reports: Tier-1 bullets under `## On the Bench` / `## Needs review` (bounds-capped
+  to 10 items, truncated to 160 chars — never full prose), scheduled-run faults
+  (errors or silent degradation) that started *after* the edition's timestamp, and
+  pointers to the edition plus fault conversation archives. Status: `fault` when
+  post-newsletter faults exist, `ripe` when Tier-1 items need attention, `ok` when
+  clean, `idle` when no archive exists yet. Core `mise.py` never imports or names
+  the newsletter.
 
