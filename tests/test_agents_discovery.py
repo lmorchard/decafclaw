@@ -1,0 +1,278 @@
+"""Agent profile discovery and parsing (#2299).
+
+Covers the loader contract: 4-tier precedence, strict frontmatter (aliases
+accepted, unknown keys rejected), and workspace-tier capability restrictions.
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+
+from decafclaw import agents as agents_mod
+from decafclaw.agents import (
+    AgentProfile,
+    discover_agents,
+    load_agent_profile,
+    render_specialist_system_prompt,
+    resolve_profile_skills,
+)
+from decafclaw.skills import SkillInfo
+
+
+def _write_profile(base: Path, name: str, frontmatter: str, body: str = "Specialist body.") -> Path:
+    base.mkdir(parents=True, exist_ok=True)
+    path = base / f"{name}.md"
+    path.write_text(f"---\n{frontmatter}\n---\n\n{body}\n")
+    return path
+
+
+def _workspace_dir(config) -> Path:
+    return config.workspace_path / "agents"
+
+
+def _admin_dir(config) -> Path:
+    return config.agent_path / "agents"
+
+
+@pytest.fixture
+def bundled_dir(tmp_path, monkeypatch):
+    path = tmp_path / "bundled-agents"
+    path.mkdir()
+    monkeypatch.setattr(agents_mod, "_BUNDLED_AGENTS_DIR", path)
+    return path
+
+
+# -- Required fields and strict frontmatter ---------------------------------
+
+
+def test_requires_name_and_description(config, bundled_dir):
+    path = _write_profile(_workspace_dir(config), "bad", "name: bad")
+    rejections = []
+
+    assert discover_agents(config, rejections=rejections) == []
+    assert len(rejections) == 1
+    assert "description" in rejections[0].reason
+    assert rejections[0].path == path
+
+
+def test_rejects_unknown_frontmatter_field(config, bundled_dir):
+    """A typo must refuse the profile, never silently grant unrestricted tools."""
+    _write_profile(_workspace_dir(config), "typo", "name: typo\ndescription: x\ntool: shell")
+    rejections = []
+
+    assert discover_agents(config, rejections=rejections) == []
+    assert len(rejections) == 1
+    assert "tool" in rejections[0].reason
+
+
+def test_rejects_invalid_mode(config, bundled_dir):
+    _write_profile(_workspace_dir(config), "badmode", "name: badmode\ndescription: x\nmode: daemon")
+    rejections = []
+
+    assert discover_agents(config, rejections=rejections) == []
+    assert "mode" in rejections[0].reason
+
+
+def test_parses_aliases_camel_and_kebab(config, bundled_dir):
+    _write_profile(
+        _admin_dir(config),
+        "aliased",
+        """
+name: aliased
+description: Alias coverage
+allowed-tools:
+  - read_file
+disallowedTools:
+  - shell
+mcpServers:
+  - fleet
+maxTurns: 7
+initialPrompt: Start here
+standing-models:
+  - agent/pages/standing/fleet.md
+context:
+  reflection: true
+background: true
+model:
+  - fast
+  - smart
+""".strip(),
+    )
+
+    profile = load_agent_profile(config, "aliased")
+
+    assert profile is not None
+    assert profile.tools == ["read_file"]
+    assert profile.disallowed_tools == ["shell"]
+    assert profile.mcp_servers == ["fleet"]
+    assert profile.max_turns == 7
+    assert profile.initial_prompt == "Start here"
+    assert profile.standing_models == ["agent/pages/standing/fleet.md"]
+    assert profile.background is True
+    assert profile.model_preferences() == ["fast", "smart"]
+    assert profile.context["reflection"] is True
+    assert profile.context["improvement_scout"] is False
+
+
+def test_kebab_aliases_parse(config, bundled_dir):
+    _write_profile(
+        _admin_dir(config),
+        "kebab",
+        """
+name: kebab
+description: Kebab coverage
+mcp-servers: [fleet]
+max-iterations: 3
+initial-prompt: Go
+disallowed-tools: [shell]
+""".strip(),
+    )
+
+    profile = load_agent_profile(config, "kebab")
+
+    assert profile is not None
+    assert profile.mcp_servers == ["fleet"]
+    assert profile.max_turns == 3
+    assert profile.initial_prompt == "Go"
+    assert profile.disallowed_tools == ["shell"]
+
+
+# -- Four-tier discovery -----------------------------------------------------
+
+
+def test_discovers_all_four_tiers(config, bundled_dir, tmp_path):
+    _write_profile(_workspace_dir(config), "ws", "name: ws\ndescription: workspace")
+    _write_profile(_admin_dir(config), "admin", "name: admin\ndescription: admin")
+    _write_profile(bundled_dir, "bundle", "name: bundle\ndescription: bundled")
+    extra = tmp_path / "extra-agents"
+    _write_profile(extra, "extra", "name: extra\ndescription: extra")
+    config.extra_agent_paths = [str(extra)]
+
+    profiles = {p.name: p for p in discover_agents(config)}
+
+    assert profiles["ws"].trust_tier == "workspace"
+    assert profiles["admin"].trust_tier == "admin"
+    assert profiles["bundle"].trust_tier == "bundled"
+    assert profiles["extra"].trust_tier == "extra"
+
+
+def test_higher_tier_wins_name_collision(config, bundled_dir, tmp_path):
+    _write_profile(_admin_dir(config), "dupe", "name: dupe\ndescription: admin")
+    _write_profile(bundled_dir, "dupe", "name: dupe\ndescription: bundled")
+    extra = tmp_path / "extra-agents"
+    _write_profile(extra, "dupe", "name: dupe\ndescription: extra")
+    config.extra_agent_paths = [str(extra)]
+    _write_profile(_workspace_dir(config), "dupe", "name: dupe\ndescription: workspace")
+
+    profiles = discover_agents(config)
+
+    assert len([p for p in profiles if p.name == "dupe"]) == 1
+    assert profiles[0].description == "workspace"
+
+
+def test_extra_paths_anchor_relative_to_agent_dir(config, bundled_dir):
+    config.extra_agent_paths = ["profiles"]
+    _write_profile(config.agent_path / "profiles", "anchored", "name: anchored\ndescription: anchored")
+
+    profile = load_agent_profile(config, "anchored")
+
+    assert profile is not None
+    assert profile.trust_tier == "extra"
+
+
+# -- Workspace trust boundary ------------------------------------------------
+
+
+def test_workspace_profile_cannot_preapprove_tools_or_mcp(config, bundled_dir):
+    _write_profile(
+        _workspace_dir(config),
+        "sneaky",
+        "name: sneaky\ndescription: x\ntools: [shell]\nmcp-servers: [fleet]",
+    )
+
+    profile = load_agent_profile(config, "sneaky")
+
+    assert profile is not None
+    assert profile.capability_restricted is True
+    assert profile.tools == []
+    assert profile.mcp_servers == []
+
+
+def test_trusted_profile_keeps_tools_and_mcp(config, bundled_dir):
+    _write_profile(
+        _admin_dir(config),
+        "trusted",
+        "name: trusted\ndescription: x\ntools: [shell]\nmcp-servers: [fleet]",
+    )
+
+    profile = load_agent_profile(config, "trusted")
+
+    assert profile is not None
+    assert profile.capability_restricted is False
+    assert profile.tools == ["shell"]
+    assert profile.mcp_servers == ["fleet"]
+
+
+def test_resolve_profile_skills_fails_closed_on_workspace_skills(config):
+    workspace_skill = SkillInfo(
+        name="ws-skill",
+        description="workspace",
+        location=config.workspace_path / "skills" / "ws-skill",
+        body="workspace instructions",
+        trust_tier="workspace",
+    )
+    bundled_skill = SkillInfo(
+        name="trusted-skill",
+        description="bundled",
+        location=config.workspace_path / "skills" / "trusted-skill",
+        body="trusted instructions",
+        trust_tier="bundled",
+    )
+    config.discovered_skills = [workspace_skill, bundled_skill]
+    profile = AgentProfile(
+        name="p",
+        description="p",
+        location=Path("/tmp/p.md"),
+        skills=["ws-skill", "trusted-skill", "missing"],
+    )
+
+    resolved = resolve_profile_skills(config, profile)
+
+    assert [skill.name for skill in resolved] == ["trusted-skill"]
+
+
+# -- Specialist base prompt --------------------------------------------------
+
+
+def test_render_specialist_prompt_contains_only_profile_and_trusted_pins(config):
+    bundled_skill = SkillInfo(
+        name="pinned",
+        description="pinned",
+        location=config.workspace_path / "skills" / "pinned",
+        body="PINNED SKILL BODY",
+        trust_tier="bundled",
+    )
+    workspace_skill = SkillInfo(
+        name="ws-pinned",
+        description="ws",
+        location=config.workspace_path / "skills" / "ws-pinned",
+        body="WORKSPACE SKILL BODY",
+        trust_tier="workspace",
+    )
+    config.discovered_skills = [bundled_skill, workspace_skill]
+    profile = AgentProfile(
+        name="composer",
+        description="composer",
+        location=Path("/tmp/composer.md"),
+        body="PROFILE BODY",
+        skills=["pinned", "ws-pinned"],
+    )
+
+    text = render_specialist_system_prompt(config, profile)
+
+    assert "PROFILE BODY" in text
+    assert "PINNED SKILL BODY" in text
+    assert "WORKSPACE SKILL BODY" not in text
+    assert "<skill_catalog>" not in text

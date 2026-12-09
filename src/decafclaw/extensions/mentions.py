@@ -46,11 +46,10 @@ class MentionsExtension(BaseExtension):
             return None
 
     async def _contribute(self, ctx: Any, user_message: str, history: list):
-        from decafclaw.context_types import ComposerMode, SourceEntry
+        from decafclaw.context_types import SourceEntry
 
         config = getattr(ctx, "config", None) or self.config
-        mode = getattr(getattr(ctx, "composer", None), "mode", ComposerMode.INTERACTIVE)
-        if mode.is_skip:
+        if not self.is_enabled_for_turn(ctx):
             return None
 
         mentions = parse_bare_mentions(user_message)
