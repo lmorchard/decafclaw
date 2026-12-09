@@ -93,6 +93,10 @@ def init_providers(config: Any) -> None:
                     project=pc.project,
                     region=pc.region or "us-central1",
                     service_account_file=pc.service_account_file,
+                    # Enables the docs-derived capability cache (#2320);
+                    # discovery falls back to the static list when the
+                    # cache is missing or unusable.
+                    docs_cache_dir=config.agent_path,
                 ),
             )
         else:

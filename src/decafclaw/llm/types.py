@@ -170,4 +170,6 @@ class DiscoveredModel:
     context_window_size: int | None = None
     owned_by: str = ""
     input_modalities: tuple[str, ...] = ()
+    reasoning: bool | None = None
+    thinking_levels: tuple[str, ...] = ()
     confirmed: bool = True

@@ -27,6 +27,7 @@ This provider connects directly to Google Gemini models through the native Gemin
 - Local development authentication (ADC): run `gcloud auth application-default login`, and re-run it when tokens expire.
 - Server authentication (service account): create a GCP service account with `roles/aiplatform.user`, download its JSON key, and set `"service_account_file": "/etc/decafclaw/vertex-sa.json"` on the provider or `GOOGLE_APPLICATION_CREDENTIALS` in the environment.
 - Regions: use `"region": "global"` (which dispatches to `aiplatform.googleapis.com`) unless you need regional data residency (`us-central1`, `us-east4`, `europe-west1`). Newer Gemini models are often available only on the global endpoint.
+- **Model capability metadata** (context window, modalities, reasoning/thinking levels) is derived from Google's official `.md.txt` docs pages and cached under `data/{agent_id}/vertex_models_cache.json`; discovery falls back to a curated static list when the cache is unusable. See [Model selection → Model discovery](model-selection.md#model-discovery).
 
 #### Grounding and caching
 

@@ -4,6 +4,7 @@ import asyncio
 import json
 import logging
 import uuid
+from pathlib import Path
 from typing import Any, ClassVar
 
 import httpx
@@ -21,6 +22,7 @@ from ..types import (
     ModelInfo,
     StreamCallback,
 )
+from ..vertex_docs import VertexModelsCache, refresh_vertex_models_cache
 
 log = logging.getLogger(__name__)
 
@@ -87,11 +89,22 @@ class VertexProvider:
     # translation time rather than risking a rejected request.
     inline_document_mime_types: ClassVar[frozenset[str]] = INLINE_DOCUMENT_MIME_TYPES
 
-    def __init__(self, project: str, region: str = "us-central1", service_account_file: str = ""):
+    def __init__(
+        self,
+        project: str,
+        region: str = "us-central1",
+        service_account_file: str = "",
+        docs_cache_dir: Any = None,
+    ):
         self.project = project
         self.region = region
         self._service_account_file = service_account_file
         self._credentials = None
+        # Agent data directory (``data/{agent_id}``). When set, discovery
+        # prefers the docs-derived capability cache in this directory
+        # (``vertex_models_cache.json``, #2320) over the static list;
+        # None keeps the static-only behavior.
+        self._docs_cache_dir = Path(docs_cache_dir) if docs_cache_dir else None
 
     async def _get_token(self) -> str:
         """Get a valid access token, refreshing if needed.
@@ -333,23 +346,92 @@ class VertexProvider:
         return _vertex_default_context_window(model)
 
     async def discover_models(self, *, timeout: int = 30) -> list[DiscoveredModel]:
-        """Return the curated static Gemini list (#1211).
+        """Return models from the docs-derived cache when usable (#2320).
 
-        No practical Vertex REST endpoint lists Gemini models, so discovery
-        reports a small curated fallback (see ``_VERTEX_STATIC_MODELS``)
-        rather than failing or returning an untyped catalog.
+        Vertex has no practical REST endpoint that lists Gemini models, so
+        capability metadata is derived from Google's official ``.md.txt``
+        docs instead (see ``llm/vertex_docs.py``). The cache is TTL-gated
+        and fail-open: a fetch or parse failure keeps the previous cache,
+        and with no usable cache discovery reports the curated static
+        fallback (``_VERTEX_STATIC_MODELS``) rather than failing or
+        returning an untyped catalog.
         """
-        return [
+        cache: VertexModelsCache | None = None
+        if self._docs_cache_dir is not None:
+            cache = await refresh_vertex_models_cache(self._docs_cache_dir, timeout=timeout)
+        if cache is not None and cache.models:
+            return _discovered_from_docs_cache(cache)
+        return _static_discovered_models()
+
+
+def _static_discovered_models() -> list[DiscoveredModel]:
+    """The curated static Gemini list (#1211), the pre-#2320 discovery result."""
+    return [
+        DiscoveredModel(
+            id=model_id,
+            chat=True,
+            tools=True,
+            context_window_size=_GEMINI_CONTEXT_WINDOW,
+            owned_by=owned_by,
+            confirmed=confirmed,
+        )
+        for model_id, owned_by, confirmed in _VERTEX_STATIC_MODELS
+    ]
+
+
+def _context_window_for(cache: VertexModelsCache, model_id: str) -> int:
+    """Cached window first, then the family fallback, then the Gemini default."""
+    model = cache.models.get(model_id)
+    if model is not None and model.context_window:
+        return model.context_window
+    return _vertex_default_context_window(model_id) or _GEMINI_CONTEXT_WINDOW
+
+
+def _discovered_from_docs_cache(cache: VertexModelsCache) -> list[DiscoveredModel]:
+    """Build discovery results from the docs-derived cache.
+
+    Static-list ids keep their live-confirmed status (the project verified
+    them against its own endpoint) and gain cached capability metadata.
+    Docs-only models join the list unconfirmed, so they land disabled by
+    default and the user opts in — an official listing is not a live
+    confirmation that this project serves the id.
+    """
+    out: list[DiscoveredModel] = []
+    seen: set[str] = set()
+    for model_id, owned_by, confirmed in _VERTEX_STATIC_MODELS:
+        seen.add(model_id)
+        model = cache.models.get(model_id)
+        out.append(
             DiscoveredModel(
                 id=model_id,
                 chat=True,
                 tools=True,
-                context_window_size=_GEMINI_CONTEXT_WINDOW,
+                context_window_size=_context_window_for(cache, model_id),
                 owned_by=owned_by,
                 confirmed=confirmed,
+                input_modalities=model.input_modalities if model else (),
+                reasoning=model.supports_thinking if model else None,
+                thinking_levels=model.thinking_levels if model else (),
             )
-            for model_id, owned_by, confirmed in _VERTEX_STATIC_MODELS
-        ]
+        )
+    for model_id in sorted(cache.models):
+        if model_id in seen:
+            continue
+        model = cache.models[model_id]
+        out.append(
+            DiscoveredModel(
+                id=model_id,
+                chat=True,
+                tools=model.supports_function_calling,
+                context_window_size=_context_window_for(cache, model_id),
+                owned_by="Google",
+                confirmed=False,
+                input_modalities=model.input_modalities,
+                reasoning=model.supports_thinking,
+                thinking_levels=model.thinking_levels,
+            )
+        )
+    return out
 
 
 # ---------------------------------------------------------------------------
