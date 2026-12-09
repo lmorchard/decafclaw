@@ -2376,6 +2376,22 @@ var DefaultService = class {
     });
   }
   /**
+   * Get Mise Snapshot
+   * Return the current Mise en Place snapshot for the inspector.
+   * @param refresh
+   * @returns MiseSnapshotResponse Successful Response
+   * @throws ApiError
+   */
+  static getMiseSnapshotApiMiseGet(refresh) {
+    return request2(OpenAPI, {
+      method: "GET",
+      url: "/api/mise",
+      query: {
+        "refresh": refresh
+      }
+    });
+  }
+  /**
    * Serve Index
    * @returns any Successful Response
    * @throws ApiError
