@@ -1229,6 +1229,20 @@ def image_exists_args(host: HostConfig, tag: str) -> List[str]:
     return [host.engine, "image", "inspect", tag]
 
 
+def container_exists_args(host: HostConfig, container: str) -> List[str]:
+    """Build argv that exits 0 when the container is present on the host."""
+    if host.engine == "podman":
+        return [host.engine, "container", "exists", container]
+    return [host.engine, "container", "inspect", container]
+
+
+def volume_exists_args(host: HostConfig, volume: str) -> List[str]:
+    """Build argv that exits 0 when the volume is present on the host."""
+    if host.engine == "podman":
+        return [host.engine, "volume", "exists", volume]
+    return [host.engine, "volume", "inspect", volume]
+
+
 def image_build_args(host: HostConfig, tag: str, build_context: str = EMPTY_BUILD_CONTEXT) -> List[str]:
     """Build argv that builds an image from a Dockerfile on stdin.
 
@@ -1920,10 +1934,43 @@ def env_sync(
             raise RuntimeError(f"Sync-down failed: {ssh_err.strip()}")
 
 
+def _env_still_present(host: HostConfig, res: EnvReservation) -> Optional[bool]:
+    """Return whether the environment's container/volume still exist on the host.
+
+    ``True`` — something is still there, ``False`` — confirmed absent, ``None`` —
+    undetermined (a check could not reach the host or answered ambiguously).
+
+    A native workspace is confirmed gone by the ``rm -rf`` itself, so it is not
+    probed here.
+    """
+    if res.kind == "native":
+        return None
+    c_name = res.container_name or f"scavenger-env-{res.env_id}"
+    v_name = res.volume_name or f"scavenger-vol-{res.env_id}"
+    try:
+        c_check = run_ssh(host.ssh_alias, remote_argv(container_exists_args(host, c_name)))
+        v_check = run_ssh(host.ssh_alias, remote_argv(volume_exists_args(host, v_name)))
+    except Exception:
+        return None
+    # A non-zero exit from an `exists`/`inspect` probe that could not reach the
+    # host is indistinguishable from "absent", so require the probe itself to
+    # have completed for a negative answer to count.
+    if c_check.returncode not in (0, 1) or v_check.returncode not in (0, 1):
+        return None
+    return (c_check.returncode == 0) or (v_check.returncode == 0)
+
+
 def env_destroy(fleet: Dict[str, HostConfig], env_id: str) -> bool:
     """Tear down a reserved environment on its host and drop it from the cache.
 
-    The cache entry is kept when the host teardown fails, so the environment is not orphaned.
+    The cache entry is kept when the host teardown fails, so the environment is
+    not orphaned. But a non-clean teardown result is *not* proof that the
+    environment survives: the remote remove command is ``|| true``, so a non-zero
+    exit means the SSH transport failed (or timed out), not that removal failed.
+    In that case the environment is re-checked directly, and the lease is dropped
+    when the container and volume are confirmed absent — otherwise a destroy that
+    actually removed the environment but failed in transit would leave a stale
+    lease on a container that is already gone.
     """
     res = find_lease(fleet, env_id)
     if not res:
@@ -1933,6 +1980,7 @@ def env_destroy(fleet: Dict[str, HostConfig], env_id: str) -> bool:
     if not host:
         return False
 
+    teardown_error: Optional[str] = None
     try:
         if res.kind == "native":
             ws = res.workspace_path or f"workspaces/{env_id}"
@@ -1946,16 +1994,34 @@ def env_destroy(fleet: Dict[str, HostConfig], env_id: str) -> bool:
                 f"{remote_argv(volume_rm_args(host, v_name))} 2>/dev/null || true",
             )
     except Exception as e:
-        print(f"⚠️ Failed to destroy {env_id} on {host.name}: {e}", file=sys.stderr)
-        return False
+        teardown_error = str(e)
+        destroy_res = None
 
-    if destroy_res.returncode != 0:
-        print(
-            f"⚠️ Destroy of {env_id} on {host.name} failed (rc={destroy_res.returncode}): "
-            f"{(destroy_res.stderr or '').strip()}",
-            file=sys.stderr,
-        )
-        return False
+    if destroy_res is None or destroy_res.returncode != 0:
+        # The teardown result is not clean. Before deciding the environment
+        # survives, verify what is actually on the host — a timeout or a
+        # non-zero transport result says nothing about whether the removal ran.
+        present = _env_still_present(host, res)
+        if present is False:
+            print(
+                f"⚠️ Destroy of {env_id} on {host.name} did not return cleanly"
+                f"{f' ({teardown_error})' if teardown_error else ''}, but the "
+                f"container and volume are both gone; releasing the lease.",
+                file=sys.stderr,
+            )
+        else:
+            if teardown_error is not None:
+                print(f"⚠️ Failed to destroy {env_id} on {host.name}: {teardown_error}", file=sys.stderr)
+            else:
+                # destroy_res is None only via the exception path above, which
+                # sets teardown_error; the guard keeps the access type-safe.
+                rc = destroy_res.returncode if destroy_res is not None else "n/a"
+                stderr_text = (destroy_res.stderr or "").strip() if destroy_res is not None else ""
+                print(
+                    f"⚠️ Destroy of {env_id} on {host.name} failed (rc={rc}): {stderr_text}",
+                    file=sys.stderr,
+                )
+            return False
 
     def drop(leases: Dict[str, EnvReservation]) -> None:
         leases.pop(env_id, None)
