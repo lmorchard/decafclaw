@@ -1907,9 +1907,12 @@ def env_destroy(fleet: Dict[str, HostConfig], env_id: str) -> bool:
             if teardown_error is not None:
                 print(f"⚠️ Failed to destroy {env_id} on {host.name}: {teardown_error}", file=sys.stderr)
             else:
+                # destroy_res is None only via the exception path above, which
+                # sets teardown_error; the guard keeps the access type-safe.
+                rc = destroy_res.returncode if destroy_res is not None else "n/a"
+                stderr_text = (destroy_res.stderr or "").strip() if destroy_res is not None else ""
                 print(
-                    f"⚠️ Destroy of {env_id} on {host.name} failed (rc={destroy_res.returncode}): "
-                    f"{(destroy_res.stderr or '').strip()}",
+                    f"⚠️ Destroy of {env_id} on {host.name} failed (rc={rc}): {stderr_text}",
                     file=sys.stderr,
                 )
             return False
