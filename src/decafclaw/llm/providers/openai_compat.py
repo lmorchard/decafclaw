@@ -106,20 +106,55 @@ def _parse_litellm_capabilities(entry: dict, caps: dict) -> None:
         caps["context_window_size"] = ctx
 
 
+def _modality_list(value: Any) -> tuple[str, ...]:
+    """Normalize a modality list to non-empty strings (tuple for the catalog)."""
+    if not isinstance(value, list):
+        return ()
+    return tuple(item for item in value if isinstance(item, str) and item)
+
+
 def _parse_openrouter_capabilities(entry: dict, caps: dict) -> None:
-    """OpenRouter fields: architecture.modality, supported_parameters, context_length."""
+    """OpenRouter/Otari fields: architecture, supported_parameters, context_length.
+
+    OpenRouter reports modalities as a single ``architecture.modality``
+    string (``text+image->text``); Otari reports them as
+    ``architecture.input_modalities`` / ``architecture.output_modalities``
+    lists. Both shapes feed the same normalized capability fields.
+    """
     arch = entry.get("architecture")
     modality = arch.get("modality") if isinstance(arch, dict) else None
     if isinstance(modality, str) and "->" in modality:
         inputs, _, outputs = modality.partition("->")
         # Chat models emit text; audio-input models are transcription/speech.
         caps["chat"] = "text" in outputs.split("+") and "audio" not in inputs.split("+")
+        caps["input_modalities"] = tuple(inputs.split("+"))
+        caps["output_modalities"] = tuple(outputs.split("+"))
+    elif isinstance(arch, dict):
+        input_modalities = _modality_list(arch.get("input_modalities"))
+        if input_modalities:
+            caps["input_modalities"] = input_modalities
+        output_modalities = _modality_list(arch.get("output_modalities"))
+        if output_modalities:
+            caps["output_modalities"] = output_modalities
     params = entry.get("supported_parameters")
     if isinstance(params, list):
         caps["tools"] = "tools" in params or "tool_choice" in params
     ctx = _as_positive_int(entry.get("context_length"))
     if ctx:
         caps["context_window_size"] = ctx
+
+
+def _parse_otari_capabilities(entry: dict, caps: dict) -> None:
+    """Otari's top-level ``type``: "chat", "embedding", "video", etc.
+
+    Otari reports the model family directly, unlike LiteLLM's ``mode`` or
+    OpenRouter's modality string. An explicit non-chat type must exclude
+    the entry from the chat catalog just like a positive chat type includes
+    it. ``setdefault`` keeps richer shapes authoritative when both appear.
+    """
+    model_type = entry.get("type")
+    if isinstance(model_type, str) and model_type:
+        caps.setdefault("chat", model_type == "chat")
 
 
 def _parse_context_window_field(entry: dict, caps: dict) -> None:
@@ -178,6 +213,7 @@ def parse_models_payload(payload: Any) -> list[DiscoveredModel]:
         caps: dict = {}
         _parse_litellm_capabilities(entry, caps)
         _parse_openrouter_capabilities(entry, caps)
+        _parse_otari_capabilities(entry, caps)
         _parse_context_window_field(entry, caps)
         _parse_azure_capabilities(entry, caps)
 
@@ -195,6 +231,7 @@ def parse_models_payload(payload: Any) -> list[DiscoveredModel]:
                 tools=caps.get("tools"),
                 context_window_size=caps.get("context_window_size"),
                 owned_by=owned_raw if isinstance(owned_raw, str) else "",
+                input_modalities=caps.get("input_modalities") or (),
             )
         )
     return result

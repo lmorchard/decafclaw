@@ -169,4 +169,5 @@ class DiscoveredModel:
     tools: bool | None = None
     context_window_size: int | None = None
     owned_by: str = ""
+    input_modalities: tuple[str, ...] = ()
     confirmed: bool = True

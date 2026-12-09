@@ -79,6 +79,7 @@ class CatalogModel:
     tools: bool | None = None
     context_window_size: int | None = None
     owned_by: str = ""
+    input_modalities: tuple[str, ...] = ()
 
 
 @dataclass
@@ -117,6 +118,15 @@ def catalog_path(config: "Config") -> Any:
     return config.agent_path / CATALOG_FILENAME
 
 
+def _coerce_modalities(raw: Any) -> tuple[str, ...]:
+    """Normalize a serialized modality list back to the tuple field type."""
+    if isinstance(raw, str):
+        return (raw,)
+    if isinstance(raw, (list, tuple)):
+        return tuple(item for item in raw if isinstance(item, str) and item)
+    return ()
+
+
 def _coerce_model(raw: Any) -> CatalogModel | None:
     if not isinstance(raw, dict):
         return None
@@ -127,6 +137,8 @@ def _coerce_model(raw: Any) -> CatalogModel | None:
         return None
     if not isinstance(kwargs.get("enabled"), bool):
         kwargs["enabled"] = False
+    if "input_modalities" in kwargs:
+        kwargs["input_modalities"] = _coerce_modalities(kwargs["input_modalities"])
     return CatalogModel(**kwargs)
 
 
@@ -261,6 +273,7 @@ def _merge_discovered(catalog: ModelCatalog, name: str, found: list[DiscoveredMo
             tools=d.tools,
             context_window_size=d.context_window_size,
             owned_by=d.owned_by,
+            input_modalities=d.input_modalities,
         )
         for d in found
     ]
