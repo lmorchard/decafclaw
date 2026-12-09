@@ -2174,3 +2174,246 @@ describe('conversation fork transport (#1581)', () => {
     });
   });
 });
+
+// #2321 — navigating the sidebar to another folder used to leave the previous
+// folder's rows on screen until the new listing arrived, presenting old
+// contents as the new folder's. Navigation now clears the target section and
+// flags it loading; same-folder background refreshes still never clear.
+describe('folder navigation clears stale listings (#2321)', () => {
+  /** @type {FakeWS} */
+  let ws;
+  /** @type {import('vitest').Mock} */
+  let fetchMock;
+  /**
+   * Resolve functions of the in-flight deferred fetches, in call order per
+   * endpoint. Overlapping requests resolve oldest-first to exercise #1443.
+   * @type {Record<string, Array<(response: Response) => void>>}
+   */
+  let pending;
+
+  const jsonResponse = (body) => new Response(JSON.stringify(body), {
+    headers: { 'Content-Type': 'application/json' },
+  });
+
+  beforeEach(() => {
+    ws = new FakeWS();
+    pending = {};
+    fetchMock = vi.fn((url) => {
+      const href = String(url);
+      const key = href.includes('/api/sessions')
+        ? 'sessions'
+        : href.includes('/api/conversations/archived')
+          ? 'archived'
+          : href.includes('/api/conversations/system')
+            ? 'system'
+            : 'conversations';
+      return new Promise((resolve) => {
+        (pending[key] ||= []).push(resolve);
+      });
+    });
+    vi.stubGlobal('fetch', fetchMock);
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  /**
+   * Resolve the oldest in-flight fetch for `endpoint` with `response`.
+   * @param {string} endpoint
+   * @param {Response} response
+   */
+  const resolveOldest = (endpoint, response) => {
+    const resolve = pending[endpoint]?.shift();
+    expect(resolve, `no in-flight ${endpoint} fetch to resolve`).toBeTruthy();
+    resolve(response);
+  };
+
+  it('clears the previous folder rows immediately and loads until the fetch resolves', async () => {
+    const store = makeStore(ws);
+    fetchMock.mockResolvedValueOnce(jsonResponse({
+      folder: '',
+      folders: [{ name: 'Work', path: 'Work' }],
+      conversations: [{ conv_id: 'c-old', title: 'Old chat' }],
+    }));
+    fetchMock.mockResolvedValueOnce(jsonResponse({ folder: '', sessions: [] }));
+    await store.listConversations();
+    await store.listSessions();
+    expect(store.conversations.map((c) => c.conv_id)).toEqual(['c-old']);
+
+    store.navigateToFolder('', 'Work');
+    // Cleared synchronously, before any response arrives.
+    expect(store.conversations).toEqual([]);
+    expect(store.folders).toEqual([]);
+    expect(store.sessions).toEqual([]);
+    expect(store.conversationsLoading).toBe(true);
+    expect(store.sessionsLoading).toBe(true);
+
+    // The generated client awaits header resolution before fetch, so yield
+    // once for the deferred requests to register.
+    await flush();
+    resolveOldest('conversations', jsonResponse({
+      folder: 'Work',
+      folders: [],
+      conversations: [{ conv_id: 'c-new', title: 'New chat' }],
+    }));
+    resolveOldest('sessions', jsonResponse({
+      folder: 'Work',
+      sessions: [{ session_id: 'c-new', title: 'New chat', conversations: [{ conv_id: 'c-new', title: 'New chat', kind: 'parent' }] }],
+    }));
+    await flush();
+
+    expect(store.conversationsLoading).toBe(false);
+    expect(store.sessionsLoading).toBe(false);
+    expect(store.conversations.map((c) => c.conv_id)).toEqual(['c-new']);
+  });
+
+  it('clears archived rows and flags loading while navigating a virtual section', async () => {
+    const store = makeStore(ws);
+    fetchMock.mockResolvedValueOnce(jsonResponse({
+      folder: '',
+      folders: [],
+      conversations: [{ conv_id: 'a-old', title: 'Old archived' }],
+    }));
+    await store.listArchivedConversations();
+    expect(store.archivedConversations.map((c) => c.conv_id)).toEqual(['a-old']);
+
+    store.navigateToFolder('_archived', 'Work');
+    expect(store.archivedConversations).toEqual([]);
+    expect(store.archivedFolders).toEqual([]);
+    expect(store.archivedLoading).toBe(true);
+
+    await flush();
+    resolveOldest('archived', jsonResponse({
+      folder: 'Work',
+      folders: [],
+      conversations: [{ conv_id: 'a-new', title: 'New archived' }],
+    }));
+    await flush();
+
+    expect(store.archivedLoading).toBe(false);
+    expect(store.archivedConversations.map((c) => c.conv_id)).toEqual(['a-new']);
+  });
+
+  it('clears system rows and flags loading while navigating the system section', async () => {
+    const store = makeStore(ws);
+    fetchMock.mockResolvedValueOnce(jsonResponse({
+      folder: '',
+      folders: [],
+      conversations: [{ conv_id: 's-old', title: 'Old system chat', conv_type: 'scheduler' }],
+    }));
+    await store.listSystemConversations();
+    expect(store.systemConversations.map((c) => c.conv_id)).toEqual(['s-old']);
+
+    store.navigateToFolder('_system', 'heartbeat');
+    expect(store.systemConversations).toEqual([]);
+    expect(store.systemFolders).toEqual([]);
+    expect(store.systemLoading).toBe(true);
+
+    await flush();
+    resolveOldest('system', jsonResponse({
+      folder: 'heartbeat',
+      folders: [],
+      conversations: [{ conv_id: 's-new', title: 'New system chat', conv_type: 'scheduler' }],
+    }));
+    await flush();
+
+    expect(store.systemLoading).toBe(false);
+    expect(store.systemConversations.map((c) => c.conv_id)).toEqual(['s-new']);
+  });
+
+  it('keeps pinned sessions when switching folders in the active section (#2144)', async () => {
+    const store = makeStore(ws);
+    const pinned = { session_id: 'p1', title: 'Pinned chat', conversations: [{ conv_id: 'p1', title: 'Pinned chat' }] };
+    fetchMock.mockResolvedValueOnce(jsonResponse({ folder: '', sessions: [], pinned: [pinned] }));
+    await store.listSessions();
+    expect(store.pinnedSessions).toHaveLength(1);
+
+    store.navigateToFolder('', 'Work');
+    expect(store.pinnedSessions).toHaveLength(1);
+    expect(store.pinnedSessions[0].session_id).toBe('p1');
+  });
+
+  it('keeps loading active until the latest overlapping navigation resolves (#1443)', async () => {
+    const store = makeStore(ws);
+    store.navigateToFolder('', 'Work');
+    store.navigateToFolder('', 'Plans');
+    expect(store.conversationsLoading).toBe(true);
+    await flush();
+    expect(pending.conversations).toHaveLength(2);
+
+    // The superseded first response must neither apply rows nor clear loading.
+    resolveOldest('conversations', jsonResponse({
+      folder: 'Work', folders: [], conversations: [{ conv_id: 'c-stale', title: 'Stale chat' }],
+    }));
+    resolveOldest('sessions', jsonResponse({ folder: 'Work', sessions: [] }));
+    await flush();
+    expect(store.conversationsLoading).toBe(true);
+    expect(store.sessionsLoading).toBe(true);
+    expect(store.conversations).toEqual([]);
+
+    resolveOldest('conversations', jsonResponse({
+      folder: 'Plans', folders: [], conversations: [{ conv_id: 'c-latest', title: 'Latest chat' }],
+    }));
+    resolveOldest('sessions', jsonResponse({ folder: 'Plans', sessions: [] }));
+    await flush();
+    expect(store.conversationsLoading).toBe(false);
+    expect(store.sessionsLoading).toBe(false);
+    expect(store.conversations.map((c) => c.conv_id)).toEqual(['c-latest']);
+  });
+
+  it('clears old rows and surfaces the error when navigation fails (#1415)', async () => {
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const store = makeStore(ws);
+    fetchMock.mockResolvedValueOnce(jsonResponse({
+      folder: '', folders: [], conversations: [{ conv_id: 'c-old', title: 'Old chat' }],
+    }));
+    await store.listConversations();
+    expect(store.conversations).toHaveLength(1);
+
+    store.navigateToFolder('', 'Work');
+    expect(store.conversations).toEqual([]);
+
+    await flush();
+    resolveOldest('conversations', new Response('{"error":"boom"}', {
+      status: 500,
+      headers: { 'Content-Type': 'application/json' },
+    }));
+    resolveOldest('sessions', new Response('{"error":"boom"}', {
+      status: 500,
+      headers: { 'Content-Type': 'application/json' },
+    }));
+    await flush();
+
+    expect(store.conversationsLoading).toBe(false);
+    expect(store.sessionsLoading).toBe(false);
+    // The generated client does not parse error bodies for listing GETs, so
+    // the wrapper's status wording is what surfaces.
+    expect(store.conversationsError).toBe('Request failed (HTTP 500)');
+    expect(store.conversations).toEqual([]);
+    log.mockRestore();
+  });
+
+  it('does not clear rows or flag loading on a same-folder background refresh', async () => {
+    const store = makeStore(ws);
+    fetchMock.mockResolvedValueOnce(jsonResponse({
+      folder: 'Work', folders: [], conversations: [{ conv_id: 'c1', title: 'Chat 1' }],
+    }));
+    await store.listConversations('Work');
+    expect(store.conversations.map((c) => c.conv_id)).toEqual(['c1']);
+
+    // A background refresh (turn_end, reconnect, mutation) refetches the same
+    // folder: rows stay on screen while it is in flight.
+    const refresh = store.listConversations('Work');
+    await flush();
+    expect(store.conversations.map((c) => c.conv_id)).toEqual(['c1']);
+    expect(store.conversationsLoading).toBe(false);
+
+    resolveOldest('conversations', jsonResponse({
+      folder: 'Work', folders: [], conversations: [{ conv_id: 'c1', title: 'Chat 1 renamed' }],
+    }));
+    await refresh;
+    expect(store.conversations.map((c) => c.conv_id)).toEqual(['c1']);
+    expect(store.conversations[0].title).toBe('Chat 1 renamed');
+  });
+});
