@@ -24,6 +24,7 @@ import logging
 import multiprocessing
 import threading
 import time
+from multiprocessing.process import BaseProcess
 from typing import Any, ClassVar, Protocol
 
 from ..types import ModelInfo
@@ -130,7 +131,7 @@ class _SubprocessWorker:
         self._idle_timeout_sec = idle_timeout_sec
         self._max_rss_bytes = max(0, max_rss_mb) * 1024 * 1024
         self._ctx = multiprocessing.get_context("spawn")
-        self._proc: multiprocessing.process.BaseProcess | None = None
+        self._proc: BaseProcess | None = None
         self._parent_conn: Any = None
         self._lock = threading.Lock()
         self._last_used = 0.0
