@@ -196,6 +196,8 @@ See [Vault](../memory/vault.md), [Semantic Search](../memory/semantic-search.md)
 | `embedding.api_key` | str | (from `llm`) | `EMBEDDING_API_KEY` | yes |
 | `embedding.search_strategy` | str | `substring` | `EMBEDDING_SEARCH_STRATEGY` / `MEMORY_SEARCH_STRATEGY` | |
 | `embedding.dimensions` | int | `768` | `EMBEDDING_DIMENSIONS` | |
+| `embedding.fastembed_worker_idle_timeout_sec` | float | `300` | `EMBEDDING_FASTEMBED_WORKER_IDLE_TIMEOUT_SEC` | |
+| `embedding.fastembed_worker_max_rss_mb` | int | `0` (disabled) | `EMBEDDING_FASTEMBED_WORKER_MAX_RSS_MB` | |
 
 ### `shell`
 
