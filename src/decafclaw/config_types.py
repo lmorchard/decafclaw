@@ -338,6 +338,17 @@ class ShellConfig:
     # process it reviews).
     opaque_arg_commands: list[str] = field(default_factory=list)
 
+    # Read-only inspection roots outside the workspace (#2290). Each entry is
+    # an operator-owned directory whose non-secret files may be inspected by
+    # provably read-only shell commands, even on unattended turns. Empty by
+    # default: like ``opaque_arg_commands``, this is an operator assertion
+    # about what is safe to read, and the agent must not be able to grant it
+    # to itself (the security monitor must not be configurable by the process
+    # it reviews). ``~`` and environment variables are expanded, and symlinks
+    # are resolved before containment is checked. Native ``workspace_*`` file
+    # tools remain confined to ``workspace_path``.
+    read_only_allowed_roots: list[str] = field(default_factory=list)
+
     # --- Resource caps for spawned shell commands ---------------------------
     # Agent-authored shell commands are the least predictable child processes
     # in the system. Without caps, one runaway command can take the whole host

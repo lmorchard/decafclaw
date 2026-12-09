@@ -9,6 +9,7 @@ explicit act here, and the ownership test pins the registered set to the
 pre-refactor vocabulary so a refactor cannot silently add or drop one.
 """
 
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Protocol, cast
 
@@ -20,7 +21,15 @@ class VerbModule(Protocol):
 
     VERBS: frozenset[str]
 
-    def allows(self, verb: str, args: list[str], cwd: Path, workspace: Path) -> bool: ...
+    def allows(
+        self,
+        verb: str,
+        args: list[str],
+        cwd: Path,
+        workspace: Path,
+        read_only_allowed_roots: Sequence[str | Path] | None = None,
+        read_only_secret_patterns: Sequence[str] = (),
+    ) -> bool: ...
 
 
 _VERB_MODULES = (filesystem, search, text, git, gh, curl, jq)
@@ -37,9 +46,16 @@ del _module, _owner, _verb
 READ_ONLY_VERBS = frozenset(VERB_OWNERS)
 
 
-def allows(verb: str, args: list[str], cwd: Path, workspace: Path) -> bool:
+def allows(
+    verb: str,
+    args: list[str],
+    cwd: Path,
+    workspace: Path,
+    read_only_allowed_roots: Sequence[str | Path] | None = None,
+    read_only_secret_patterns: Sequence[str] = (),
+) -> bool:
     """Dispatch one verb to its owner; an unregistered verb is not read-only."""
     owner = VERB_OWNERS.get(verb)
     if owner is None:
         return False
-    return owner.allows(verb, args, cwd, workspace)
+    return owner.allows(verb, args, cwd, workspace, read_only_allowed_roots, read_only_secret_patterns)

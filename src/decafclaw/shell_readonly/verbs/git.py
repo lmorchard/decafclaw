@@ -8,6 +8,7 @@ and patch-producing ``git log`` are deliberately excluded; they fall through
 to the judge, which can still allow them. Every escape flag is enumerated.
 """
 
+from collections.abc import Sequence
 from pathlib import Path
 
 from ..containment import paths_contained
@@ -113,6 +114,29 @@ _GIT_BRANCH_WRITE_PREFIXES = (
 
 _GIT_CONFIG_READ_ACTIONS = frozenset({"--get", "--get-all", "--list", "-l", "get"})
 
+# Global options safe to strip before the subcommand. ``-C <path>`` selects
+# another repository (its path is containment-checked with the rest of the
+# arguments), and ``--no-pager`` suppresses output paging. Anything that
+# selects an exec path or repository plumbing (``-c``, ``--git-dir``,
+# ``--work-tree``, ``--exec-path``) stays rejected.
+_GIT_SAFE_GLOBAL_FLAGS = frozenset({"--no-pager", "--literal-pathspecs", "--no-optional-locks"})
+
+
+def _git_subcommand(args: list[str]) -> list[str] | None:
+    """Arguments after safe global flags, or ``None`` for an unsafe prefix."""
+    rest = list(args)
+    while rest and (rest[0].startswith("-C") or rest[0] in _GIT_SAFE_GLOBAL_FLAGS):
+        if rest[0].startswith("-C"):
+            if len(rest[0]) > 2:
+                rest = rest[1:]
+            elif len(rest) >= 2:
+                rest = rest[2:]
+            else:
+                return None
+        else:
+            rest = rest[1:]
+    return rest
+
 
 def _git_log_read_only(args: list[str]) -> bool:
     """`git log` is safe only while it produces no patch and verifies nothing."""
@@ -133,7 +157,10 @@ def _git_read_only(args: list[str]) -> bool:
         return False
     if any(token == "-c" or token.startswith(_GIT_EXEC_FLAGS) for token in args):
         return False
-    subcommand, rest = args[0], args[1:]
+    stripped = _git_subcommand(args)
+    if not stripped:
+        return False
+    subcommand, rest = stripped[0], stripped[1:]
     if subcommand == "log":
         return _git_log_read_only(rest)
     if subcommand in _GIT_READ_ONLY_SUBCOMMANDS:
@@ -167,7 +194,14 @@ def _git_read_only(args: list[str]) -> bool:
     return False
 
 
-def allows(verb: str, args: list[str], cwd: Path, workspace: Path) -> bool:
+def allows(
+    verb: str,
+    args: list[str],
+    cwd: Path,
+    workspace: Path,
+    read_only_allowed_roots: Sequence[str | Path] | None = None,
+    read_only_secret_patterns: Sequence[str] = (),
+) -> bool:
     if not _git_read_only(args):
         return False
-    return paths_contained(args, cwd, workspace)
+    return paths_contained(args, cwd, workspace, read_only_allowed_roots, read_only_secret_patterns)

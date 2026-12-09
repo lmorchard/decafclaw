@@ -813,3 +813,118 @@ async def test_tier1_passes_config_opaque_commands_through(tmp_path: Path):
     unconfigured = evaluate_command(command, workspace_path=workspace, opaque_arg_commands=[])
     assert unconfigured.status == SecurityStatus.ASK
     assert "outside workspace path" in unconfigured.reason
+
+
+# ---------------------------------------------------------------------------
+# Scoped read-only roots outside the workspace (#2290)
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture
+def external_root(tmp_path: Path) -> Path:
+    root = tmp_path / "external"
+    (root / "sub").mkdir(parents=True)
+    (root / "notes.txt").write_text("x")
+    (root / "sub" / "nested.txt").write_text("y")
+    return root
+
+
+@pytest.fixture
+def workspace(tmp_path: Path) -> Path:
+    path = tmp_path / "workspace"
+    path.mkdir()
+    return path
+
+
+@pytest.fixture
+def isolated_temp_dirs(monkeypatch):
+    """Keep tmp_path from being exempt through the generic temp allowance."""
+    monkeypatch.setattr("decafclaw.security_monitor.ALLOWED_TEMP_DIRS", set())
+
+
+def test_read_only_allowed_roots_absent_by_default_keeps_ask(
+    tmp_path: Path, workspace, external_root, isolated_temp_dirs
+):
+    decision = evaluate_command(f"cat {external_root}/notes.txt", workspace_path=workspace)
+    assert decision.status == SecurityStatus.ASK
+    assert "outside workspace path" in decision.reason
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "cat {root}/notes.txt",
+        "head -1 {root}/notes.txt",
+        "grep -n x {root}/notes.txt",
+        "git -C {root} log --oneline",
+    ],
+)
+def test_read_only_allowed_roots_allow_read_only_commands(command, workspace, external_root, isolated_temp_dirs):
+    decision = evaluate_command(
+        command.format(root=external_root),
+        workspace_path=workspace,
+        read_only_allowed_roots=[str(external_root)],
+    )
+    assert decision.status == SecurityStatus.ALLOW, decision.reason
+
+
+def test_read_only_allowed_roots_expand_tilde(tmp_path: Path, monkeypatch, workspace, isolated_temp_dirs):
+    home = tmp_path / "home"
+    runtime = home / "runtime"
+    runtime.mkdir(parents=True)
+    (runtime / "state.json").write_text("{}")
+    monkeypatch.setenv("HOME", str(home))
+    for command in (f"cat {runtime}/state.json", "cat ~/runtime/state.json"):
+        decision = evaluate_command(
+            command,
+            workspace_path=workspace,
+            read_only_allowed_roots=["~/runtime"],
+        )
+        assert decision.status == SecurityStatus.ALLOW, decision.reason
+
+
+@pytest.mark.parametrize("relative", [".env", "api.token", ".git/config", "secrets/values.txt"])
+def test_read_only_allowed_roots_still_ask_on_secrets(relative, workspace, external_root, isolated_temp_dirs):
+    secret = external_root / relative
+    secret.parent.mkdir(parents=True, exist_ok=True)
+    secret.write_text("secret")
+    decision = evaluate_command(
+        f"cat {secret}",
+        workspace_path=workspace,
+        read_only_allowed_roots=[str(external_root)],
+    )
+    assert decision.status == SecurityStatus.ASK
+    assert "outside workspace path" in decision.reason
+
+
+def test_read_only_allowed_roots_do_not_exempt_mutating_commands(workspace, external_root, isolated_temp_dirs):
+    for command in (f"rm {external_root}/notes.txt", f"touch {external_root}/new.txt"):
+        decision = evaluate_command(
+            command,
+            workspace_path=workspace,
+            read_only_allowed_roots=[str(external_root)],
+        )
+        assert decision.status == SecurityStatus.ASK, decision.reason
+
+
+def test_read_only_allowed_roots_do_not_exempt_executables(workspace, external_root, isolated_temp_dirs):
+    binary = external_root / "run-me"
+    binary.write_text("#!/bin/sh\n")
+    decision = evaluate_command(
+        str(binary),
+        workspace_path=workspace,
+        read_only_allowed_roots=[str(external_root)],
+    )
+    assert decision.status == SecurityStatus.ASK, decision.reason
+
+
+def test_read_only_allowed_roots_reject_symlink_escape(workspace, external_root, tmp_path, isolated_temp_dirs):
+    outside = tmp_path / "outside.txt"
+    outside.write_text("secret")
+    (external_root / "link.txt").symlink_to(outside)
+    decision = evaluate_command(
+        f"cat {external_root}/link.txt",
+        workspace_path=workspace,
+        read_only_allowed_roots=[str(external_root)],
+    )
+    assert decision.status == SecurityStatus.ASK, decision.reason
