@@ -16,9 +16,10 @@ The Scavenger Compute Fleet provides on-demand, agentless ephemeral container ex
 3. **Containerized Containment:** Container workloads run inside rootless Podman or Docker containers with explicit `--memory`, `--cpus`, and `--pids-limit` limits, bounded json-file logs, and an explicit network mode (`--network=none` or `--network=default`). Native Darwin jobs (Track B) are not containerized.
 4. **Disposable Ephemeral Workspaces:** Source code is bundled as an in-memory `git bundle` over SSH into a throwaway `/tmp` directory, cloned, executed, and reaped immediately in a `trap ... EXIT` block.
 5. **Stateful Reservations on Demand:** Multi-step pipelines (such as Android builds, Node modules, or compiler caches) can reserve warm environments with named persistent volumes or scoped workspaces that expire automatically via hard TTLs. The controller reaps expired reservations on `probe` and `env-create`; a host that is unreachable keeps its lease for the next sweep rather than orphaning the container.
-6. **Courtesy Guards:**
+6. **Courtesy Guards & Host Holds:**
    - **Laptops:** Probes check `pmset -g batt` (macOS) or sysfs battery status (Linux). If running on battery power, the laptop is disqualified so the agent never drains battery.
    - **Workstations:** Probes can check game streaming or active foreground sessions before scheduling heavy jobs.
+   - **Host-Declared Hold Flag:** A host can opt itself out temporarily via `~/.scavenger-hold`, `/tmp/scavenger-hold`, or a configured `courtesy.hold_file` (empty for indefinite hold, or JSON `{"expires_at": <epoch>, "reason": "..."}` / `key=value` with optional TTL). Expired holds are ignored automatically. Operators can also toggle `~/.scavenger-hold` remotely via `scavenger hold` / `scavenger release`.
 7. **Controller-Side Observability:** Target boxen run no monitoring daemons. The controller (DecafClaw) records fleet health, active leases, and offloaded execution metrics during probes and job runs, and exposes them on its Prometheus `/metrics` endpoint as the `scavenger_*` metric family. See [docs/architecture/metrics.md](../../../docs/architecture/metrics.md).
 
 ---
