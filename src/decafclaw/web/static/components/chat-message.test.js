@@ -17,6 +17,35 @@ describe('chat-message role rendering', () => {
     el.remove();
   });
 
+  it('renders a side-question spawn provenance note with a visible return link (#2318)', async () => {
+    const el = document.createElement('chat-message');
+    el.role = 'system';
+    el.content = 'This conversation was spawned from a side question asked in conversation conv://conv-parent-1.';
+    el.parentConvId = 'conv-parent-1';
+    document.body.append(el);
+    await el.updateComplete;
+
+    // The provenance note is visible, not a user bubble.
+    expect(el.querySelector('user-message')).toBeNull();
+    const link = el.querySelector('a.conversation-link');
+    expect(link).not.toBeNull();
+    expect(link?.getAttribute('data-conv-id')).toBe('conv-parent-1');
+    expect(link?.textContent).toContain('parent conversation');
+    expect(el.textContent).toContain('conv://conv-parent-1');
+    el.remove();
+  });
+
+  it('keeps a system row without parent metadata as before (#2318)', async () => {
+    const el = document.createElement('chat-message');
+    el.role = 'system';
+    el.content = 'Some system note';
+    document.body.append(el);
+    await el.updateComplete;
+
+    expect(el.querySelector('a.conversation-link')).toBeNull();
+    el.remove();
+  });
+
   it('renders mcp_references as a tool message', async () => {
     const el = document.createElement('chat-message');
     el.role = 'mcp_references';

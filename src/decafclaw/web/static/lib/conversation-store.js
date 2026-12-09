@@ -168,6 +168,21 @@ export class ConversationStore extends EventTarget {
   /** @type {string} */
   #sessionsError = '';
 
+  // -- Folder navigation loading state (#2321) --
+  // True while a folder-navigation request for the section is in flight.
+  // Set by navigateToFolder() only: same-folder background refreshes never
+  // set it, and a superseded response never clears it (the seq check below
+  // gates every clear), so the sidebar's loading indicator stays up until
+  // the latest request resolves.
+  /** @type {boolean} */
+  #conversationsLoading = false;
+  /** @type {boolean} */
+  #sessionsLoading = false;
+  /** @type {boolean} */
+  #archivedLoading = false;
+  /** @type {boolean} */
+  #systemLoading = false;
+
   // -- Activity status state --
   /** @type {Map<string, 'idle' | 'busy' | 'waiting' | 'finished'>} */
   #conversationStatuses = new Map();
@@ -201,6 +216,13 @@ export class ConversationStore extends EventTarget {
   #pendingMessage = null;
   /** @type {Array<AttachmentResponse | PendingAttachment>} attachments queued with pending message */
   #pendingAttachments = [];
+  /** Conv id whose next `conv_selected` reply may navigate the sidebar (#2358):
+   * armed by `selectConversation()` (a user/server-initiated selection) and
+   * consumed by the reply, so a reconnect resubscribe — which re-sends
+   * `select_conv` without a new selection — cannot yank the sidebar back
+   * (#1503 lets the user browse another folder while a chat stays open).
+   * @type {string|null} */
+  #folderNavConvId = null;
   /** Outbound SEND frames buffered by the client while the socket was down,
    * with the text of their optimistic echo (#1416). */
   /** @type {Array<{frame: object, text: string, wasBusy: boolean}>} */
@@ -317,6 +339,14 @@ export class ConversationStore extends EventTarget {
   get systemConversationsError() { return this.#systemConversationsError; }
   /** @returns {string} last sessions-listing failure text ('' when healthy) */
   get sessionsError() { return this.#sessionsError; }
+  /** @returns {boolean} true while a folder-navigation fetch for the active flat listing is in flight (#2321) */
+  get conversationsLoading() { return this.#conversationsLoading; }
+  /** @returns {boolean} true while a folder-navigation fetch for the session hierarchy is in flight (#2321) */
+  get sessionsLoading() { return this.#sessionsLoading; }
+  /** @returns {boolean} true while a folder-navigation fetch for the archived section is in flight (#2321) */
+  get archivedLoading() { return this.#archivedLoading; }
+  /** @returns {boolean} true while a folder-navigation fetch for the system section is in flight (#2321) */
+  get systemLoading() { return this.#systemLoading; }
   /** @returns {boolean} */
   get isReadOnly() { return this.#readOnly; }
   /**
@@ -456,12 +486,50 @@ export class ConversationStore extends EventTarget {
 
   // -- REST-based conversation management ------------------------------------
 
+  /**
+   * Navigate the sidebar to a folder or virtual section (#2321). Clears the
+   * target section's rows immediately — so the previous folder's contents are
+   * not presented as the new folder's — flags the section loading, and fetches
+   * the new listing. Pinned sessions (#2144) are global and stay untouched.
+   * Same-folder background refreshes (reconnect, turn_end, mutations) keep
+   * calling the list* methods directly and never clear, preserving scroll
+   * position and #1415 refresh-error resilience.
+   * @param {string} section — '' (active), '_archived', '_system'
+   * @param {string} folder — folder path within the section
+   */
+  navigateToFolder(section, folder) {
+    if (section === '_archived') {
+      this.#archivedConversations = [];
+      this.#archivedFolders = [];
+      this.#archivedLoading = true;
+      void this.listArchivedConversations(folder);
+    } else if (section === '_system') {
+      this.#systemConversations = [];
+      this.#systemFolders = [];
+      this.#systemLoading = true;
+      void this.listSystemConversations(folder);
+    } else {
+      this.#conversations = [];
+      this.#folders = [];
+      this.#sessions = [];
+      this.#conversationsLoading = true;
+      this.#sessionsLoading = true;
+      void this.listConversations(folder);
+      void this.listSessions(folder);
+    }
+    this.#emitChange();
+  }
+
   /** @param {string} [folder] */
   async listConversations(folder = '') {
     const seq = ++this.#conversationsSeq;
     const reqSeq = this.#statusSequence;
     const result = await apiCall(() => DefaultService.listConversationsApiConversationsGet(folder || undefined));
     if (seq !== this.#conversationsSeq) return;
+    // The newest request may apply: release the navigation loading flag on
+    // every settle path (success, HTTP error, missing body). A superseded
+    // request returns above without touching it (#1443/#2321).
+    this.#conversationsLoading = false;
     if (!result.ok) {
       // An HTTP error status is expected and surfaced through the listing's
       // error state; only unexpected failures (transport, decode) are logged.
@@ -491,6 +559,7 @@ export class ConversationStore extends EventTarget {
     const reqSeq = this.#statusSequence;
     const result = await apiCall(() => DefaultService.listArchivedConversationsApiConversationsArchivedGet(folder || undefined));
     if (seq !== this.#archivedSeq) return;
+    this.#archivedLoading = false;
     if (!result.ok) {
       if (!(result.error instanceof ApiError)) console.error('Failed to list archived conversations:', result.error);
       this.#archivedConversationsError = apiErrorMessage(result.error);
@@ -516,6 +585,7 @@ export class ConversationStore extends EventTarget {
     const reqSeq = this.#statusSequence;
     const result = await apiCall(() => DefaultService.listSystemConversationsApiConversationsSystemGet(folder || undefined));
     if (seq !== this.#systemSeq) return;
+    this.#systemLoading = false;
     if (!result.ok) {
       if (!(result.error instanceof ApiError)) console.error('Failed to list system conversations:', result.error);
       this.#systemConversationsError = apiErrorMessage(result.error);
@@ -545,6 +615,7 @@ export class ConversationStore extends EventTarget {
     const reqSeq = this.#statusSequence;
     const result = await apiCall(() => DefaultService.listSessionsApiSessionsGet(folder || undefined));
     if (seq !== this.#sessionsSeq) return;
+    this.#sessionsLoading = false;
     if (!result.ok) {
       if (!(result.error instanceof ApiError)) console.error('Failed to list sessions:', result.error);
       this.#sessionsError = apiErrorMessage(result.error);
@@ -787,19 +858,24 @@ export class ConversationStore extends EventTarget {
   }
 
   /**
-   * Spawn a new top-level conversation seeded with one side-question
-   * exchange (#2196): the question, the answer, and a provenance note
-   * citing the parent conversation. Nothing is copied from the parent —
-   * cross-conversation read tools cover further context needs. Selects the
-   * new conversation, like create/fork/dissect.
-   * @param {{parentConvId: string, question: string, answer?: string}} options
+   * Spawn a new top-level conversation seeded with a side-question thread
+   * (#2196, #2318): every exchange up to the clicked answer, plus a
+   * provenance note citing the parent conversation with a visible return
+   * link. `sideHistory` carries the full thread; `question`/`answer` stay
+   * backward-compatible for callers with a single exchange. Nothing is
+   * copied from the parent — cross-conversation read tools cover further
+   * context needs. Selects the new conversation, like create/fork/dissect.
+   * @param {{parentConvId: string, question: string, answer?: string, sideHistory?: Array<{role: string, content: string}>|null}} options
    * @returns {Promise<ConversationMeta|null>}
    */
-  async spawnFromSideQuestion({ parentConvId, question, answer = '' }) {
-    if (!parentConvId || !question) return null;
+  async spawnFromSideQuestion({ parentConvId, question, answer = '', sideHistory = null }) {
+    if (!parentConvId || (!question && !(sideHistory && sideHistory.length))) return null;
+    /** @type {Record<string, unknown>} */
+    const body = { question, answer };
+    if (sideHistory && sideHistory.length) body.side_history = sideHistory;
     const result = await apiCall(() => DefaultService.handleSpawnSideQuestionApiConversationsIdSideQuestionSpawnPost(
       parentConvId,
-      { question, answer },
+      /** @type {any} */ (body),
     ));
     if (!result.ok) {
       if (!(result.error instanceof ApiError)) console.error('Failed to spawn conversation:', result.error);
@@ -981,6 +1057,9 @@ export class ConversationStore extends EventTarget {
     // — don't wait for the server's CONV_SELECTED read_only echo, or the
     // input blinks enabled for the round-trip.
     this.#readOnly = Boolean(parentConvIdOf(convId));
+    // #2358 — arm the one-shot sidebar navigation: the next conv_selected for
+    // this conversation may move the sidebar to the chat's parent folder.
+    this.#folderNavConvId = convId;
     this.#ws.send({ type: MESSAGE_TYPES.SELECT_CONV, conv_id: convId });
     this.#ws.send({ type: MESSAGE_TYPES.LOAD_HISTORY, conv_id: convId, limit: 50 });
     // Not on socket `open`: #704's guard says a reconnect with nothing
@@ -1239,6 +1318,20 @@ export class ConversationStore extends EventTarget {
         // already left must not rename the current tab.
         if (msg.title && msg.conv_id === this.#currentConvId) {
           this.#currentConvTitle = msg.title;
+        }
+        // #2358 — the server names the conversation's sidebar home (folder +
+        // section). Announce it so the sidebar navigates to the chat's parent
+        // folder on selection, from any avenue (search, notification, deep
+        // link, another folder). One-shot per user selection: a reconnect
+        // resubscribe re-sends select_conv without a new selection, and its
+        // reply must not yank the sidebar the user browsed (#1503).
+        if (msg.conv_id && msg.conv_id === this.#folderNavConvId) {
+          this.#folderNavConvId = null;
+          if (msg.conv_id === this.#currentConvId && ('folder' in msg || 'section' in msg)) {
+            this.dispatchEvent(new CustomEvent('conv-folder', {
+              detail: { convId: msg.conv_id, folder: msg.folder || '', section: msg.section || '' },
+            }));
+          }
         }
         // Restore pending confirmation from server state (survives reload)
         if (msg.pending_confirmation) {

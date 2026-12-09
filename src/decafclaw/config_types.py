@@ -203,6 +203,11 @@ class EmbeddingConfig:
     api_key: str = field(default="", metadata={"secret": True})
     search_strategy: str = "substring"
     dimensions: int = 768
+    # Worker-process isolation for the local fastembed provider (#2353):
+    # recycle the worker child after this much idle time, and whenever its
+    # peak RSS exceeds fastembed_worker_max_rss_mb (0 disables RSS recycling).
+    fastembed_worker_idle_timeout_sec: float = 300.0
+    fastembed_worker_max_rss_mb: int = 0
 
     def resolved(self, config) -> EmbeddingConfig:
         """Return copy with empty fields filled from config.llm."""

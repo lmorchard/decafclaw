@@ -1,5 +1,6 @@
 """Embedding index — SQLite storage and sqlite-vec cosine similarity search."""
 
+import asyncio
 import hashlib
 import logging
 import re
@@ -276,7 +277,13 @@ def _resolve_embedding_provider(config):
 
     from .llm.providers.fastembed import FastembedProvider
 
-    register_provider(PROVIDER_FASTEMBED, FastembedProvider())
+    register_provider(
+        PROVIDER_FASTEMBED,
+        FastembedProvider(
+            worker_idle_timeout_sec=config.embedding.fastembed_worker_idle_timeout_sec,
+            worker_max_rss_mb=config.embedding.fastembed_worker_max_rss_mb,
+        ),
+    )
     try:
         return provider_name, get_provider(provider_name)
     except KeyError:  # pragma: no cover - registration cannot fail
@@ -723,7 +730,8 @@ async def index_entry(
     """Embed and index an entry (async)."""
     embedding = await embed_text(config, entry_text)
     if embedding:
-        index_entry_sync(
+        await asyncio.to_thread(
+            index_entry_sync,
             config,
             file_path,
             entry_text,
@@ -735,6 +743,17 @@ async def index_entry(
         log.debug(f"Indexed {source_type} entry from {file_path}")
 
 
+def _count_indexed(config, source_type: str | None = None) -> int:
+    """Count indexed rows (sync; call through ``asyncio.to_thread``)."""
+    with _open_db(config) as conn:
+        if source_type:
+            return conn.execute(
+                "SELECT COUNT(*) FROM memory_embeddings WHERE source_type = ?",
+                (source_type,),
+            ).fetchone()[0]
+        return conn.execute("SELECT COUNT(*) FROM memory_embeddings").fetchone()[0]
+
+
 async def search_similar(config, query: str, top_k: int = 5, source_type: str | None = None) -> list[dict]:
     """Embed a query and find similar entries (async).
 
@@ -742,14 +761,7 @@ async def search_similar(config, query: str, top_k: int = 5, source_type: str | 
     If the memory index is empty but memory files exist, reindex first.
     """
     # Check if index needs building — auto-reindex on empty DB
-    with _open_db(config) as conn:
-        if source_type:
-            count = conn.execute(
-                "SELECT COUNT(*) FROM memory_embeddings WHERE source_type = ?",
-                (source_type,),
-            ).fetchone()[0]
-        else:
-            count = conn.execute("SELECT COUNT(*) FROM memory_embeddings").fetchone()[0]
+    count = await asyncio.to_thread(_count_indexed, config, source_type)
     if count == 0:
         log.info("Embedding index is empty, reindexing vault...")
         await reindex_vault(config)
@@ -758,7 +770,13 @@ async def search_similar(config, query: str, top_k: int = 5, source_type: str | 
     query_embedding = await embed_text(config, query)
     if not query_embedding:
         return []
-    return search_similar_sync(config, query_embedding, top_k, source_type=source_type)
+    return await asyncio.to_thread(
+        search_similar_sync,
+        config,
+        query_embedding,
+        top_k,
+        source_type=source_type,
+    )
 
 
 def _format_duration(seconds: float) -> str:
@@ -796,10 +814,9 @@ async def _reindex_entries(entries, label, config, concurrency: int = 4):
     Providers with a batch method (fastembed) embed 32 entries per ONNX pass;
     all others embed one entry per task with `concurrency` in flight.
     """
-    import asyncio
-
-    # Collect all entries upfront to know total count
-    all_entries = list(entries)
+    # Collect all entries upfront to know total count. The iterators walk the
+    # vault and read files, so keep that off the event loop (#2324).
+    all_entries = await asyncio.to_thread(lambda: list(entries))
     total = len(all_entries)
     if total == 0:
         print(f"  {label}: 0 entries")
@@ -815,7 +832,8 @@ async def _reindex_entries(entries, label, config, concurrency: int = 4):
             vectors = await embed_texts(config, texts, concurrency=concurrency)
             for (source_id, text, source_type, meta), vector in zip(chunk, vectors):
                 if vector:
-                    index_entry_sync(
+                    await asyncio.to_thread(
+                        index_entry_sync,
                         config,
                         source_id,
                         text,
@@ -947,12 +965,12 @@ async def reindex_journal(config, concurrency: int = 4):
         log.info("No journal directory found, nothing to index")
         return 0
 
-    if _index_incompatible(config):
+    if await asyncio.to_thread(_index_incompatible, config):
         log.error("Skipping journal reindex: the existing index has incompatible dimensions (see warning above).")
         return 0
 
     # Clear existing journal entries
-    deleted = delete_by_source_type(config, "journal")
+    deleted = await asyncio.to_thread(delete_by_source_type, config, "journal")
     if deleted:
         log.info(f"Cleared {deleted} existing journal embedding(s)")
 
@@ -968,13 +986,13 @@ async def reindex_vault(config, concurrency: int = 4):
         log.info("No vault directory found, nothing to index")
         return 0
 
-    if _index_incompatible(config):
+    if await asyncio.to_thread(_index_incompatible, config):
         log.error("Skipping vault reindex: the existing index has incompatible dimensions (see warning above).")
         return 0
 
     # Clear existing page and user entries
     for st in ("page", "user", "wiki"):
-        deleted = delete_by_source_type(config, st)
+        deleted = await asyncio.to_thread(delete_by_source_type, config, st)
         if deleted:
             log.info(f"Cleared {deleted} existing {st} embedding(s)")
 

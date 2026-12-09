@@ -39,6 +39,7 @@ import type { JsonValue } from '../models/JsonValue';
 import type { LoginResponse } from '../models/LoginResponse';
 import type { LogoutResponse } from '../models/LogoutResponse';
 import type { McpServerInfo } from '../models/McpServerInfo';
+import type { MiseSnapshotResponse } from '../models/MiseSnapshotResponse';
 import type { ModelCatalogResponse } from '../models/ModelCatalogResponse';
 import type { ModelListResponse } from '../models/ModelListResponse';
 import type { NotificationCountResponse } from '../models/NotificationCountResponse';
@@ -642,14 +643,16 @@ export class DefaultService {
     }
     /**
      * Handle Spawn Side Question
-     * Spawn a new top-level conversation seeded with one side exchange (#2196).
+     * Spawn a new top-level conversation seeded with a side-question thread (#2196, #2318).
      *
-     * Body: ``{"question": "...", "answer": "..."}``. The new conversation's
-     * archive receives a provenance system note citing the parent
-     * (``conv://<id>``), the question, and — when non-empty — the answer.
-     * Parent history is not copied; cross-conversation read tools cover any
-     * further context needs. The spawn inherits the parent's folder, like a
-     * fork.
+     * Body: ``{"side_history": [{"role": "user"|"assistant", "content": "..."}]}``
+     * seeds every exchange up to the clicked answer; the legacy
+     * ``{"question": "...", "answer": "..."}`` shape still works for direct API
+     * callers. The new conversation's archive receives a provenance system note
+     * citing the parent (``conv://<id>``, plus ``parent_conv_id`` metadata for
+     * the visible return link) and the seeded exchanges. Parent history is not
+     * copied; cross-conversation read tools cover any further context needs.
+     * The spawn inherits the parent's folder, like a fork.
      * @param id
      * @param requestBody
      * @returns ConversationSpawnResponse Successful Response
@@ -658,8 +661,9 @@ export class DefaultService {
     public static handleSpawnSideQuestionApiConversationsIdSideQuestionSpawnPost(
         id: string,
         requestBody: {
-            question: string;
+            question?: string;
             answer?: string;
+            side_history?: (Array<Record<string, string>> | null);
         },
     ): CancelablePromise<ConversationSpawnResponse> {
         return __request(OpenAPI, {
@@ -2671,6 +2675,24 @@ export class DefaultService {
             },
             body: requestBody,
             mediaType: 'application/json',
+        });
+    }
+    /**
+     * Get Mise Snapshot
+     * Return the current Mise en Place snapshot for the inspector.
+     * @param refresh
+     * @returns MiseSnapshotResponse Successful Response
+     * @throws ApiError
+     */
+    public static getMiseSnapshotApiMiseGet(
+        refresh?: string,
+    ): CancelablePromise<MiseSnapshotResponse> {
+        return __request(OpenAPI, {
+            method: 'GET',
+            url: '/api/mise',
+            query: {
+                'refresh': refresh,
+            },
         });
     }
     /**

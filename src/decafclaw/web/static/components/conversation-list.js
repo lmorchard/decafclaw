@@ -85,6 +85,10 @@ export class ConversationList extends LitElement {
     // The store is the single source of truth: render() reads its getters
     // directly, so this handler only asks Lit to re-render (#1408).
     this._onStoreChange = () => this.requestUpdate();
+    // #2358 — the store announces the selected conversation's sidebar home
+    // (folder + section) so selection from any avenue navigates the sidebar
+    // to the chat's parent folder.
+    this._onConvFolder = (/** @type {CustomEvent} */ e) => this.#handleConvFolder(e.detail);
     // Close any open per-row session menu on an outside click.
     this._onDocumentClick = (/** @type {MouseEvent} */ e) => this.#handleDocumentClick(e);
     document.addEventListener('click', this._onDocumentClick);
@@ -94,18 +98,38 @@ export class ConversationList extends LitElement {
     super.disconnectedCallback();
     document.removeEventListener('click', this._onDocumentClick);
     this.store?.removeEventListener('change', this._onStoreChange);
+    this.store?.removeEventListener('conv-folder', this._onConvFolder);
   }
 
   /** @param {Map} changedProps */
   updated(changedProps) {
     if (changedProps.has('store')) {
       const oldStore = changedProps.get('store');
-      if (oldStore) oldStore.removeEventListener('change', this._onStoreChange);
+      if (oldStore) {
+        oldStore.removeEventListener('change', this._onStoreChange);
+        oldStore.removeEventListener('conv-folder', this._onConvFolder);
+      }
       if (this.store) {
         this.store.addEventListener('change', this._onStoreChange);
+        this.store.addEventListener('conv-folder', this._onConvFolder);
         this._onStoreChange();
       }
     }
+  }
+
+  /**
+   * Navigate the sidebar to a selected conversation's parent folder (#2358),
+   * unless it is already showing that section/folder — a redundant refetch
+   * would blank the listing for nothing.
+   * @param {{convId?: string, folder?: string, section?: string}} detail
+   */
+  #handleConvFolder(detail) {
+    const convId = detail?.convId || '';
+    if (!convId || convId !== (this.store?.currentConvId || '')) return;
+    const folder = detail?.folder || '';
+    const section = detail?.section || '';
+    if (section === this._chatSection && folder === this._chatFolder) return;
+    this.#navigateChatFolder(section, folder);
   }
 
   /** Selected conversation id, read straight from the store ('' when none). */
@@ -937,22 +961,16 @@ export class ConversationList extends LitElement {
   }
 
   /**
-   * Navigate the chat sidebar to a section and folder.
+   * Navigate the chat sidebar to a section and folder. The store clears the
+   * previous folder's rows and flags the section loading before its fetch
+   * (#2321), so stale contents are never presented as the new folder's.
    * @param {string} section — '' (active), '_archived', '_system'
    * @param {string} folder — folder path within the section
    */
   #navigateChatFolder(section, folder) {
     this._chatSection = section;
     this._chatFolder = folder;
-    if (section === '_archived') {
-      this.store?.listArchivedConversations(folder);
-    } else if (section === '_system') {
-      this.store?.listSystemConversations(folder);
-    } else {
-      this.store?.listConversations(folder);
-      // Sessions drive the active section's hierarchy rendering (#1115).
-      this.store?.listSessions(folder);
-    }
+    this.store?.navigateToFolder?.(section, folder);
   }
 
   /**
@@ -985,6 +1003,21 @@ export class ConversationList extends LitElement {
   }
 
   /**
+   * Whether the active section is waiting on a folder-navigation fetch
+   * (#2321). The active section renders from two listings (flat list and
+   * session hierarchy), so either one in flight keeps the indicator up until
+   * both resolve. Same-folder background refreshes never set the flag.
+   * @returns {boolean}
+   */
+  get #sectionLoading() {
+    const store = this.store;
+    if (!store) return false;
+    if (this._chatSection === '_archived') return Boolean(store.archivedLoading);
+    if (this._chatSection === '_system') return Boolean(store.systemLoading);
+    return Boolean(store.conversationsLoading || store.sessionsLoading);
+  }
+
+  /**
    * The active section's listing failure text (#1415): '' while healthy or
    * when stale data still renders, otherwise the store's recorded error for
    * whichever listing feeds this section. A failed refresh keeps the previous
@@ -1003,10 +1036,15 @@ export class ConversationList extends LitElement {
 
   /**
    * The empty-listing placeholder, or the error node that replaces it when a
-   * listing failed with nothing to render (#1415).
+   * listing failed with nothing to render (#1415). While a folder navigation
+   * is in flight (#2321) the loading indicator replaces both, so the cleared
+   * section never flashes "No conversations".
    * @param {{conversations: Array, folders: Array}} lists
    */
   #renderEmptyOrError({ conversations, folders }) {
+    if (this.#sectionLoading) {
+      return html`<p class="conv-list-loading" role="status"><span class="conv-status-spinner" aria-hidden="true"></span> Loading…</p>`;
+    }
     const error = this.#sectionError({ conversations, folders });
     if (error) {
       return html`<p class="conv-list-error" role="alert">${error}</p>`;
@@ -1023,7 +1061,7 @@ export class ConversationList extends LitElement {
     const { conversations, folders } = this.#sectionLists();
 
     return html`
-      <div class="conv-list">
+      <div class="conv-list" aria-busy=${this.#sectionLoading ? 'true' : 'false'}>
         ${this.#renderSearchBox()}
         ${this._searchQuery.trim() ? this.#renderSearchResults() : html`
         ${this.#renderPinnedSection()}

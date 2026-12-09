@@ -16,12 +16,13 @@ afterEach(() => {
 /**
  * Mount an anchor and route its clicks through the handler.
  * @param {{className?: string, attrs?: Record<string, string>, href?: string, parent?: HTMLElement}} opts
- * @returns {{anchor: HTMLAnchorElement, handlers: {showWikiPage: ReturnType<typeof vi.fn>, showFilePage: ReturnType<typeof vi.fn>}, events: MouseEvent[]}}
+ * @returns {{anchor: HTMLAnchorElement, handlers: {showWikiPage: ReturnType<typeof vi.fn>, showFilePage: ReturnType<typeof vi.fn>, showConversation: ReturnType<typeof vi.fn>}, events: MouseEvent[]}}
  */
 function mount(opts = {}) {
   const handlers = {
     showWikiPage: vi.fn(),
     showFilePage: vi.fn(),
+    showConversation: vi.fn(),
   };
   const anchor = document.createElement('a');
   anchor.textContent = 'link';
@@ -119,6 +120,38 @@ describe('conversation link routing', () => {
     });
     click(anchor);
     expect(handlers.showWikiPage).not.toHaveBeenCalled();
+    expect(events[0].defaultPrevented).toBe(false);
+  });
+
+  it('selects the linked conversation in-session on a plain click (#2318)', () => {
+    const { anchor, handlers, events } = mount({
+      className: 'conversation-link',
+      attrs: { 'data-conv-id': 'conv-parent-1' },
+      href: '?conv=conv-parent-1',
+    });
+    click(anchor);
+    expect(handlers.showConversation).toHaveBeenCalledWith('conv-parent-1');
+    expect(handlers.showWikiPage).not.toHaveBeenCalled();
+    expect(handlers.showFilePage).not.toHaveBeenCalled();
+    expect(events[0].defaultPrevented).toBe(true);
+  });
+
+  it('leaves modified conversation-link clicks to the browser (#2318)', () => {
+    const { anchor, handlers, events } = mount({
+      className: 'conversation-link',
+      attrs: { 'data-conv-id': 'conv-parent-1' },
+    });
+    click(anchor, { metaKey: true });
+    expect(handlers.showConversation).not.toHaveBeenCalled();
+    expect(events[0].defaultPrevented).toBe(false);
+  });
+
+  it('ignores conversation links without an id or handler (#2318)', () => {
+    const { anchor, handlers, events } = mount({
+      className: 'conversation-link',
+    });
+    click(anchor);
+    expect(handlers.showConversation).not.toHaveBeenCalled();
     expect(events[0].defaultPrevented).toBe(false);
   });
 

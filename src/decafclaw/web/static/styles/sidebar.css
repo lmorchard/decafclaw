@@ -78,6 +78,20 @@ conversation-sidebar .conv-list-error {
   font-size: 0.85rem;
 }
 
+/* Folder navigation in flight (#2321): the indicator replaces the
+   "No conversations" placeholder while the cleared section awaits its
+   fetch. The spinner reuses .conv-status-spinner's sizing and the
+   prefers-reduced-motion rule already covers it. */
+conversation-sidebar .conv-list-loading {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  margin: 0;
+  padding: 0.5rem 0.75rem;
+  color: var(--pico-muted-color);
+  font-size: 0.85rem;
+}
+
 conversation-sidebar .conv-search-results {
   display: flex;
   flex-direction: column;

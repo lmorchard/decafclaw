@@ -18,19 +18,58 @@ def _vault_root(config) -> Path:
     return config.vault_root
 
 
+def build_page_index(config) -> dict[str, list[Path]]:
+    """Index every vault page by bare filename stem in one filesystem walk.
+
+    ``resolve_page`` otherwise scans ``vault.rglob("*.md")`` for every
+    unresolved link. Callers such as graph expansion resolve many names at
+    once and should build this map once per pass (#2324).
+    """
+    vault = _vault_root(config).resolve()
+    index: dict[str, list[Path]] = {}
+    if not vault.is_dir():
+        return index
+    for path in vault.rglob("*.md"):
+        try:
+            if not path.resolve().is_relative_to(vault):
+                continue
+        except OSError:
+            continue
+        index.setdefault(path.name[:-3], []).append(path)
+    for paths in index.values():
+        paths.sort(key=lambda p: str(p))
+    return index
+
+
 def _agent_dir(config) -> Path:
     return config.vault_agent_dir
 
 
-def resolve_page(config, page: str, from_page: str | None = None) -> Path | None:
+def resolve_page(
+    config,
+    page: str,
+    from_page: str | None = None,
+    *,
+    page_index: dict[str, list[Path]] | None = None,
+) -> Path | None:
     """Resolve a page name to a file path within the vault.
 
     Resolution order:
     1. Exact path match (relative to vault root)
     2. Search all subdirectories for stem match, preferring closest to from_page
     Returns None if the page doesn't exist or the name is invalid.
+
+    Pass ``page_index`` (from :func:`build_page_index`) to reuse one vault
+    scan across many resolutions instead of running ``rglob`` per call.
     """
-    if ".." in page or page.startswith("/"):
+    if not page or ".." in page or page.startswith("/"):
+        return None
+    # A wiki-link match or tool argument can carry a newline-spanning span or
+    # an unrepresentable component (ENAMETOOLONG). Reject it before touching
+    # the filesystem so one bad link cannot abort retrieval (#2324).
+    if "\n" in page or "\r" in page or "\x00" in page:
+        return None
+    if any(len(part.encode("utf-8")) > 255 for part in page.split("/")):
         return None
     # Strip .md suffix if the caller included it (prevents Foo.md.md)
     if page.endswith(".md"):
@@ -40,18 +79,26 @@ def resolve_page(config, page: str, from_page: str | None = None) -> Path | None
         return None
 
     # Try direct path first
-    direct = (vault / f"{page}.md").resolve()
-    if direct.is_relative_to(vault) and direct.exists():
-        return direct
+    try:
+        direct = (vault / f"{page}.md").resolve()
+        if direct.is_relative_to(vault) and direct.exists():
+            return direct
+    except OSError:
+        # Invalid/oversized filesystem path — fall through to a safe miss.
+        return None
 
     # Search subdirectories by comparing bare names. Do NOT use Path(...).stem
     # here: it truncates at the last dot, so a title containing a period
     # ("Consciousness vs. Collective Systems") would never match (#1748).
-    matches: list[Path] = []
     target_name = page.rsplit("/", 1)[-1]
-    for path in vault.rglob("*.md"):
-        if path.name[:-3] == target_name and path.resolve().is_relative_to(vault):
-            matches.append(path)
+    if page_index is not None:
+        matches = list(page_index.get(target_name, ()))
+    else:
+        matches = [
+            path
+            for path in vault.rglob("*.md")
+            if path.name[:-3] == target_name and path.resolve().is_relative_to(vault)
+        ]
 
     if not matches:
         return None

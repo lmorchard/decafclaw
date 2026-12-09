@@ -172,6 +172,61 @@ def _confirmation_to_dict(req) -> dict[str, object]:
 # -- WebSocket message handlers ------------------------------------------------
 
 
+async def _conv_sidebar_home(index, config, username: str, conv_id: str) -> dict[str, str] | None:
+    """Resolve the sidebar section and folder a conversation belongs to (#2358).
+
+    Returns ``{"folder": ..., "section": ...}`` for the `conv_selected` reply so
+    the client can navigate the sidebar to the selected chat's parent folder.
+    ``section`` is '' (active), '_archived', or '_system'; ``folder`` is the
+    assigned folder path ('' = top level) or, for system chats, the system type
+    folder ('heartbeat', 'schedule', 'delegated').
+
+    A delegated child ({root}--child-{hex}) has no index entry or assignment of
+    its own: it resolves through its root, mirroring how the sidebar hides a
+    session together with its root. Returns None when the conversation cannot
+    be placed (an archive with no recognized shape), so the reply omits both
+    fields and the client keeps its current sidebar position instead of
+    guessing.
+    """
+    from .conversation_folders import ConversationFolderIndex
+    from .conversations import _classify_conv_id, parent_conv_id_of
+
+    folder_index = ConversationFolderIndex(config, username)
+
+    conv = index.get(conv_id)
+    if conv is not None and conv.user_id == username:
+        # Owned conversation: the index records whether it is archived; the
+        # folder index holds the assignment ('' = top level).
+        folder = await folder_index.get_folder(conv_id)
+        if not folder:
+            parent = parent_conv_id_of(conv_id)
+            if parent:
+                folder = await folder_index.get_folder(parent)
+        return {
+            "folder": folder,
+            "section": "_archived" if conv.archived else "",
+        }
+
+    # Read-only branch: the conversation is archive-only (system chats,
+    # delegated children, legacy layouts). A child of an owned root follows
+    # the root's section and folder; anything else is classified by id shape.
+    parent = parent_conv_id_of(conv_id)
+    if parent:
+        parent_conv = index.get(parent)
+        if parent_conv is not None and parent_conv.user_id == username:
+            folder = await folder_index.get_folder(parent)
+            if not folder:
+                folder = await folder_index.get_folder(conv_id)
+            return {
+                "folder": folder,
+                "section": "_archived" if parent_conv.archived else "",
+            }
+    conv_type, _ = _classify_conv_id(conv_id)
+    if conv_type in ("schedule", "heartbeat", "delegated"):
+        return {"folder": conv_type, "section": "_system"}
+    return None
+
+
 async def _handle_select_conv(ws_send: WSSendCallable, index, username, msg, state) -> None:
     conv_id = msg.get("conv_id", "")
     if not _is_safe_conv_id(conv_id):
@@ -185,6 +240,14 @@ async def _handle_select_conv(ws_send: WSSendCallable, index, username, msg, sta
         # the sidebar moved to another folder while this conversation stays open.
         if conv.title:
             response["title"] = conv.title
+        # #2358 — name the conversation's sidebar home so selecting it from
+        # anywhere (search, notification, deep link, another folder) navigates
+        # the sidebar to the parent folder and keeps the chat visible.
+        home = await _conv_sidebar_home(index, state["config"], username, conv_id)
+        if home:
+            # TypedDict.update rejects a plain dict; assign the two keys.
+            response["folder"] = home["folder"]
+            response["section"] = home["section"]
         # Check for pending confirmation via the manager
         manager = state.get("manager")
         if manager:
@@ -202,7 +265,15 @@ async def _handle_select_conv(ws_send: WSSendCallable, index, username, msg, sta
         from ..archive import archive_path
 
         if archive_path(state["config"], conv_id).exists():
-            await ws_send({"type": WSMessageType.CONV_SELECTED, "conv_id": conv_id, "read_only": True})
+            response: SrvConvSelected = {"type": WSMessageType.CONV_SELECTED, "conv_id": conv_id, "read_only": True}
+            # #2358 — same sidebar-home navigation for read-only conversations
+            # (system chats, delegated children); omitted when unplaceable.
+            home = await _conv_sidebar_home(index, state["config"], username, conv_id)
+            if home:
+                # TypedDict.update rejects a plain dict; assign the two keys.
+                response["folder"] = home["folder"]
+                response["section"] = home["section"]
+            await ws_send(response)
             _subscribe_to_conv(state, conv_id)
         else:
             await ws_send({"type": WSMessageType.ERROR, "message": f"Conversation not found: {conv_id}"})
