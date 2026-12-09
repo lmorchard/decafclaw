@@ -7,6 +7,7 @@ mutate despite the read-only tier, so its method and field forms are
 enumerated.
 """
 
+from collections.abc import Sequence
 from pathlib import Path
 
 from ..containment import paths_contained
@@ -57,7 +58,14 @@ def _gh_read_only(args: list[str]) -> bool:
     return rest[0] in _GH_READ_ACTIONS
 
 
-def allows(verb: str, args: list[str], cwd: Path, workspace: Path) -> bool:
+def allows(
+    verb: str,
+    args: list[str],
+    cwd: Path,
+    workspace: Path,
+    read_only_allowed_roots: Sequence[str | Path] | None = None,
+    read_only_secret_patterns: Sequence[str] = (),
+) -> bool:
     if not _gh_read_only(args):
         return False
-    return paths_contained(args, cwd, workspace)
+    return paths_contained(args, cwd, workspace, read_only_allowed_roots, read_only_secret_patterns)

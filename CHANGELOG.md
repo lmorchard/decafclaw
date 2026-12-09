@@ -16,6 +16,7 @@ to the commit/PR. deploy_runner.py will refuse automated rollouts until acknowle
 -->
 
 ### Added
+- `shell.read_only_allowed_roots` scopes read-only shell inspection to operator-approved runtime/state directories outside the workspace, with built-in secret exclusions and symlink-resolved containment (#2290).
 - External deploy runner guard refusing auto-updates when commits carry `Deploy-Action: manual` (#1860 follow-up).
 - CLI flag `--ack-manual` on `deploy_runner.py` allowing manual overrides.
 - CLI flag `--hooks-manifest` on `deploy_runner.py`: declared pre-start/post-start deployment hooks run between `uv sync`/start and after `/health` verification, with slot validation, rollback on pre-start failure, and record-not-rollback on post-start failure (#1984).

@@ -1067,6 +1067,8 @@ def load_config() -> Config:
     # load_sub_config untouched (see vault.user_writable_paths precedent).
     if not isinstance(config.terminal.allowed_cwd_roots, list):
         config.terminal = dataclasses.replace(config.terminal, allowed_cwd_roots=[])
+    if not isinstance(config.shell.read_only_allowed_roots, list):
+        config.shell = dataclasses.replace(config.shell, read_only_allowed_roots=[])
 
     _validate_notification_delivery(config)
 

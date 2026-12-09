@@ -38,7 +38,9 @@ from __future__ import annotations
 import dataclasses
 import fnmatch
 import json
+from collections.abc import Sequence
 from dataclasses import fields
+from pathlib import Path
 from typing import Any, get_args, get_origin, get_type_hints
 
 # Fixed marker substituted for a redacted value, and refused in any write
@@ -67,6 +69,38 @@ DEFAULT_REFUSE_PATTERNS: tuple[str, ...] = (
 # Whole-subtree redact rules for raw-dict sections the annotation cannot reach
 # (dict[str, X] with no per-key field). Fixed and bounded. A single `*` segment
 # means "any one key/element"; these are applied on top of the annotation set.
+# Built-in secret exclusions for the shell read-only allowlist (#2290). That
+# allowlist admits operator-owned paths outside the workspace, so a credential
+# sitting inside an otherwise-readable runtime directory must not become
+# silently readable just because its parent was allowed. These mirror
+# ``DEFAULT_REFUSE_PATTERNS`` plus the web workspace's basename set, and add the
+# common credential containers called out by the issue. They are matched
+# relative to the allowlisted root (basenames against the file name, the rest
+# against the slash-relative path). Operator additions to
+# ``secret_policy.refuse_paths`` extend this set.
+READ_ONLY_SECRET_BASENAME_PATTERNS: tuple[str, ...] = (
+    ".env",  # literal dotenv file
+    ".env.*",  # dotenv variants (.env.local, .env.production, ...)
+    "*.env",
+    "*credentials*",
+    "*.key",
+    "*.pem",
+    "*.token",
+    "identity.json",
+    "web_tokens.json",
+    "browser_tokens.json",
+    "service_account*.json",
+)
+
+# Whole subtrees that are credential stores even when their parent root is
+# allowlisted. Segment names are compared case-insensitively.
+READ_ONLY_SECRET_DIR_NAMES: frozenset[str] = frozenset({"keys", "mcp_oauth", "secrets"})
+
+# Files below a ``.git`` directory that hold repository configuration and can
+# contain credentials (remote URLs, include paths, credential helpers).
+_READ_ONLY_SECRET_GIT_FILES: frozenset[str] = frozenset({"config", "config.worktree"})
+
+
 STRUCTURAL_REDACT_PATTERNS: tuple[str, ...] = (
     "env.*",  # every value in the config.json env section
     "skills.*.*",  # every skill-config value (credentials often live here)
@@ -132,24 +166,52 @@ def _refuse_match(pattern: str, candidate: str) -> bool:
     return False
 
 
-def is_refused(rel_path: str, config: Any) -> bool:
-    """True if the agent-root-relative path must be refused by every admin tool.
+def is_refused_by_patterns(rel_path: str, patterns: Sequence[str]) -> bool:
+    """True if a slash-relative path is covered by any refuse glob.
 
-    Matches the path itself and each of its ancestor prefixes against the
-    refuse set, so a pattern covering a store refuses the store, its files, and
-    listing into it — fail-safe (over-match is fine for refusal).
+    Matches the path itself and each of its ancestor prefixes, so a pattern
+    covering a store refuses the store, its files, and listing into it —
+    fail-safe (over-match is fine for refusal).
     """
-    parts = _normalize_rel(rel_path)
-    patterns = refuse_patterns(config)
-
     seen: list[str] = []
-    for part in parts:
+    for part in _normalize_rel(rel_path):
         seen.append(part)
         candidate = "/".join(seen)
         for pattern in patterns:
             if _refuse_match(pattern, candidate):
                 return True
     return False
+
+
+def is_refused(rel_path: str, config: Any) -> bool:
+    """True if the agent-root-relative path must be refused by every admin tool."""
+    return is_refused_by_patterns(rel_path, refuse_patterns(config))
+
+
+def is_read_only_external_secret(path: Path, root: Path, extra_patterns: Sequence[str] = ()) -> bool:
+    """True if ``path`` inside an allowlisted external ``root`` holds secrets.
+
+    The shell read-only tier may inspect operator-approved roots outside the
+    workspace, but built-in credential names and store directories stay
+    refused even there, as do operator additions in
+    ``secret_policy.refuse_paths``. The path and root are expected to be
+    already resolved by the caller; a path that cannot be expressed relative
+    to the root fails closed.
+    """
+    try:
+        rel = Path(path).relative_to(Path(root)).as_posix()
+    except (OSError, RuntimeError, ValueError):
+        return True
+    name = Path(path).name.lower()
+    if any(fnmatch.fnmatch(name, pattern.lower()) for pattern in READ_ONLY_SECRET_BASENAME_PATTERNS):
+        return True
+    segments = [segment.lower() for segment in rel.split("/") if segment]
+    if any(segment in READ_ONLY_SECRET_DIR_NAMES for segment in segments):
+        return True
+    if len(segments) >= 2 and segments[-2] == ".git" and segments[-1] in _READ_ONLY_SECRET_GIT_FILES:
+        return True
+    patterns = tuple(DEFAULT_REFUSE_PATTERNS) + tuple(extra_patterns)
+    return is_refused_by_patterns(rel, patterns)
 
 
 def _is_secret_field(cls: type, field: dataclasses.Field) -> bool:

@@ -212,6 +212,7 @@ See [Shell Execution & Approval](../tools/shell.md) and [Deployment](deployment.
 | `activity_window` | int | `50` | `SHELL_ACTIVITY_WINDOW` |
 | `direction_shadow_mode` | bool | `false` | `SHELL_DIRECTION_SHADOW_MODE` |
 | `opaque_arg_commands` | list[str] | `[]` | `SHELL_OPAQUE_ARG_COMMANDS` |
+| `read_only_allowed_roots` | list[str] | `[]` | `SHELL_READ_ONLY_ALLOWED_ROOTS` |
 | `foreground_wait_budget_sec` | float \| null | `null` | `SHELL_FOREGROUND_WAIT_BUDGET_SEC` |
 | `max_runtime_sec` | float | `30.0` | `SHELL_MAX_RUNTIME_SEC` |
 | `resource_limits_enabled` | bool | `true` | `SHELL_RESOURCE_LIMITS_ENABLED` |
@@ -220,6 +221,14 @@ See [Shell Execution & Approval](../tools/shell.md) and [Deployment](deployment.
 | `memory_swap_max` | str | `0` | `SHELL_MEMORY_SWAP_MAX` |
 | `cpu_weight` | int \| null | `50` | `SHELL_CPU_WEIGHT` |
 | `tasks_max` | int \| null | `512` | `SHELL_TASKS_MAX` |
+
+`read_only_allowed_roots` is an operator-only allowlist of directories outside
+the workspace that provably read-only shell commands may inspect (#2290). `~`
+and environment variables are expanded and symlinks resolved at check time.
+Native `workspace_*` file tools stay confined to `workspace_path`. Built-in
+secret names (`.env`, `*.token`, `*.key`, `*.pem`, `.git/config`, `secrets/`,
+`keys/`, `identity.json`, ...) and `secret_policy.refuse_paths` still block
+reads inside an allowed root; mutating commands are not exempt from approval.
 
 ### `reflection`, `loop_breaker`, `reminders`, `lifecycle`, `workflow`
 

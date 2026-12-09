@@ -1081,6 +1081,48 @@ class TestTerminalConfig:
         assert cfg.terminal.allowed_cwd_roots == []
 
 
+class TestShellReadOnlyAllowedRootsConfig:
+    """ShellConfig.read_only_allowed_roots — external read-only inspection (#2290)."""
+
+    def test_defaults_to_empty(self, tmp_path, monkeypatch):
+        from decafclaw.config import load_config
+
+        monkeypatch.setenv("DATA_HOME", str(tmp_path))
+        monkeypatch.delenv("SHELL_READ_ONLY_ALLOWED_ROOTS", raising=False)
+        cfg = load_config()
+        assert cfg.shell.read_only_allowed_roots == []
+
+    def test_env_override(self, tmp_path, monkeypatch):
+        from decafclaw.config import load_config
+
+        monkeypatch.setenv("DATA_HOME", str(tmp_path))
+        monkeypatch.setenv("SHELL_READ_ONLY_ALLOWED_ROOTS", "/srv/runtime,~/state")
+        cfg = load_config()
+        assert cfg.shell.read_only_allowed_roots == ["/srv/runtime", "~/state"]
+
+    def test_json_override(self, tmp_path, monkeypatch):
+        from decafclaw.config import load_config
+
+        agent_dir = tmp_path / "decafclaw"
+        agent_dir.mkdir()
+        (agent_dir / "config.json").write_text(json.dumps({"shell": {"read_only_allowed_roots": ["/var/lib/app"]}}))
+        monkeypatch.setenv("DATA_HOME", str(tmp_path))
+        monkeypatch.delenv("SHELL_READ_ONLY_ALLOWED_ROOTS", raising=False)
+        cfg = load_config()
+        assert cfg.shell.read_only_allowed_roots == ["/var/lib/app"]
+
+    def test_bad_list_falls_back(self, tmp_path, monkeypatch):
+        from decafclaw.config import load_config
+
+        agent_dir = tmp_path / "decafclaw"
+        agent_dir.mkdir()
+        (agent_dir / "config.json").write_text(json.dumps({"shell": {"read_only_allowed_roots": None}}))
+        monkeypatch.setenv("DATA_HOME", str(tmp_path))
+        monkeypatch.delenv("SHELL_READ_ONLY_ALLOWED_ROOTS", raising=False)
+        cfg = load_config()
+        assert cfg.shell.read_only_allowed_roots == []
+
+
 class TestLoopBreakerConfig:
     """LoopBreakerConfig — diagnostic guardrails for infinite loop detection (#598)."""
 

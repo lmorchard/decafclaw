@@ -9,6 +9,7 @@ of those is enumerated below; a path argument still has to resolve inside the
 workspace.
 """
 
+from collections.abc import Sequence
 from pathlib import Path
 
 from ..containment import paths_contained
@@ -34,7 +35,14 @@ VERBS = frozenset(
 _TREE_WRITE_FLAGS = frozenset({"-o", "--output"})
 
 
-def allows(verb: str, args: list[str], cwd: Path, workspace: Path) -> bool:
+def allows(
+    verb: str,
+    args: list[str],
+    cwd: Path,
+    workspace: Path,
+    read_only_allowed_roots: Sequence[str | Path] | None = None,
+    read_only_secret_patterns: Sequence[str] = (),
+) -> bool:
     if verb in ("du", "file", "stat", "ls") and (short_flag_present(args, "L") or "--dereference" in args):
         return False
     if verb == "tree":
@@ -48,4 +56,4 @@ def allows(verb: str, args: list[str], cwd: Path, workspace: Path) -> bool:
         return False
     if verb == "file" and (short_flag_present(args, "f") or has_files_from(args)):
         return False
-    return paths_contained(args, cwd, workspace)
+    return paths_contained(args, cwd, workspace, read_only_allowed_roots, read_only_secret_patterns)
