@@ -2174,3 +2174,83 @@ describe('conversation fork transport (#1581)', () => {
     });
   });
 });
+
+describe('ConversationStore sidebar-home announcement (#2358)', () => {
+  /** @type {FakeWS} */
+  let ws;
+
+  beforeEach(() => {
+    // The reconnect test fires `open`, whose handler fetches the folder
+    // listing; stub it so the handler neither throws nor hits the network.
+    vi.stubGlobal('fetch', vi.fn(async () => ({
+      ok: true,
+      json: async () => ({ conversations: [], folders: [], folder: '' }),
+    })));
+    ws = new FakeWS();
+  });
+
+  afterEach(() => { vi.unstubAllGlobals(); });
+
+  /** Collect the `conv-folder` details a store dispatches. @param {ConversationStore} store */
+  function announceEvents(store) {
+    /** @type {Array<object>} */
+    const events = [];
+    store.addEventListener('conv-folder', (/** @type {CustomEvent} */ e) => events.push(e.detail));
+    return events;
+  }
+
+  it('announces the selected conversation folder on conv_selected', () => {
+    const store = makeStore(ws);
+    store.selectConversation('c1');
+    const events = announceEvents(store);
+    ws.fireMessage({ type: MESSAGE_TYPES.CONV_SELECTED, conv_id: 'c1', title: 'Chat', folder: 'Work', section: '' });
+    expect(events).toHaveLength(1);
+    expect(events[0]).toEqual({ convId: 'c1', folder: 'Work', section: '' });
+  });
+
+  it('does not announce for a late conv_selected of a conversation we left', () => {
+    const store = makeStore(ws);
+    store.selectConversation('c1');
+    store.selectConversation('c2');
+    const events = announceEvents(store);
+    ws.fireMessage({ type: MESSAGE_TYPES.CONV_SELECTED, conv_id: 'c1', folder: 'Work', section: '' });
+    expect(events).toHaveLength(0);
+  });
+
+  it('stays silent when the server omits folder/section', () => {
+    const store = makeStore(ws);
+    store.selectConversation('c1');
+    const events = announceEvents(store);
+    ws.fireMessage({ type: MESSAGE_TYPES.CONV_SELECTED, conv_id: 'c1', title: 'Chat' });
+    expect(events).toHaveLength(0);
+  });
+
+  it('stays quiet on a reconnect resubscribe once the selection was answered', async () => {
+    const store = makeStore(ws);
+    store.selectConversation('c1');
+    const events = announceEvents(store);
+    ws.fireMessage({ type: MESSAGE_TYPES.CONV_SELECTED, conv_id: 'c1', folder: 'Work', section: '' });
+    expect(events).toHaveLength(1);
+    // A reconnect re-sends SELECT_CONV; its reply must not move the sidebar
+    // (#1503 lets the user browse another folder while a chat stays open).
+    ws.fireOpen();
+    await flush();
+    ws.fireMessage({ type: MESSAGE_TYPES.CONV_SELECTED, conv_id: 'c1', folder: 'Work', section: '' });
+    expect(events).toHaveLength(1);
+  });
+
+  it('announces once per user selection, not once per conv_selected ever', async () => {
+    const store = makeStore(ws);
+    store.selectConversation('c1');
+    const events = announceEvents(store);
+    ws.fireMessage({ type: MESSAGE_TYPES.CONV_SELECTED, conv_id: 'c1', folder: 'Work', section: '' });
+    // A second reply for the same conversation (e.g. a resubscribe) stays quiet.
+    ws.fireMessage({ type: MESSAGE_TYPES.CONV_SELECTED, conv_id: 'c1', folder: 'Work', section: '' });
+    expect(events).toHaveLength(1);
+    // A fresh user selection announces again.
+    store.selectConversation('c1');
+    ws.fireMessage({ type: MESSAGE_TYPES.CONV_SELECTED, conv_id: 'c1', folder: 'Research', section: '' });
+    expect(events).toHaveLength(2);
+    expect(events[1]).toEqual({ convId: 'c1', folder: 'Research', section: '' });
+  });
+});
