@@ -29,6 +29,10 @@ Runs sequentially when a no-tool assistant response is ready. Hooks receive `(ct
 
 Runs before `compact_history` summarizes history (`(ctx, history)`), bounded by `lifecycle.pre_compaction_timeout` (default 2 s) or `BaseExtension.pre_compaction_timeout`.
 
+### `TurnLifecycle.TOOL_RESULT`
+
+Runs inside `execute_single_tool` after the tool returns but before the result is published, truncated into a `tool_outputs` capture, added to context, or archived (`(ctx, ToolResult)`). Hooks may mutate the result (redaction/annotation) or return a replacement. Failures are logged and skipped; caller cancellation propagates. `POST_TOOL_RESULT` is an alias.
+
 ## Type registry & loading
 
 Register factories via `register_extension_type(name, factory, *, default_enabled=False)` (`Callable[[dict[str, Any], Config], Extension]`). `ensure_builtin_extension_types()` imports all built-in modules lazily.
@@ -46,6 +50,7 @@ Register factories via `register_extension_type(name, factory, *, default_enable
 | `compaction` | Direct manager service | Proactive + overflow compaction gating (`max_tokens`, `threshold_ratio` options) | [Context Composer](context-composer.md#token-budget--compaction-gating) |
 | `diagnostics_and_telemetry` | `BEFORE_LLM_CALL`, `ON_TURN_SETTLE` | Writes `last_request.json` and Prometheus `llm_tokens_total` | [Context Composer](context-composer.md#context-inspection) |
 | `mentions` | `PRE_COMPOSE` (`TAIL`) | `@path` workspace files and `@mcp:server/resource` mentions | [Context Composer](context-composer.md#what-the-agent-sees) |
+| `output_guard` | `TOOL_RESULT` | Scans/redacts tool results for injection and credentials before context and archive | [Output Guard](#output-guard) |
 | `preempt_hints` | `PRE_COMPOSE` (`EPILOGUE`) | Keyword-matched deferred tool & skill hints | [Pre-emptive Tool Search](../tools/preemptive-tool-search.md) |
 | `recent_journal` | `PRE_COMPOSE` (`WORKING_MEMORY`) | Unseen recent journal entries | [Context Composer](context-composer.md#vault-guide-standing-models-and-recent-journal) |
 | `reflection` | `CANDIDATE_RESPONSE` | Response judge + retry loop | [Self-Reflection](../behavior/reflection.md) |
@@ -54,6 +59,29 @@ Register factories via `register_extension_type(name, factory, *, default_enable
 | `vault_guide` | `PRE_COMPOSE` (`HEAD`) | Vault root `AGENTS.md` instructions | [Context Composer](context-composer.md#vault-guide-standing-models-and-recent-journal) |
 | `vault_references` | `PRE_COMPOSE` (`TAIL`) | Explicit `@[[Page]]` mentions and open UI wiki page | [Vault](../memory/vault.md) |
 | `vault_retrieval` | `PRE_COMPOSE` (`WORKING_MEMORY`, wave 2) | Hybrid dense + FTS5 proactive vault retrieval | [Context Composer](context-composer.md#vault-retrieval--scoring) |
+
+### Output Guard
+
+`output_guard` (`src/decafclaw/extensions/output_guard.py`) filters tool
+*results*. The deterministic regex tier detects instruction-override phrases,
+system-role injection, cloud-metadata URLs, suspicious encoded blobs, and
+credentials (API keys, JWTs, private-key blocks, credential-named URL query
+parameters). Credentials are redacted to placeholders before the result enters
+context, a spill capture, or the archive. Flagged results get a
+`[security-warning: ...]` marker but are never suppressed, and a clean success
+keeps `is_error` false.
+
+Options:
+
+| Option | Default | Meaning |
+|---|---|---|
+| `llm_tier` | `false` | Enable the optional LLM judge. Risk merges as `max(regex, llm)`, so the judge can raise but never lower a regex finding. |
+| `llm_enabled` | — | Alias for `llm_tier`. |
+
+Warnings survive `PRE_COMPACTION` summarization: `compact_history` scans the
+messages being summarized for the marker and prepends the unique flags to the
+rebuilt summary. Disable the extension with
+`extensions.output_guard.enabled: false`.
 
 ## Opt-in extensions
 

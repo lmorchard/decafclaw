@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import asyncio
 import functools
+import inspect
 import json
 import logging
 import re as _re
@@ -22,6 +23,7 @@ from typing import TYPE_CHECKING
 from .archive import append_message
 from .circuit_breaker import get_breaker
 from .conversation_paths import conversation_dir
+from .events import TurnLifecycle
 from .json_repair import JSONRepairError, repair_json
 from .media import EndTurnConfirm, ToolResult, ToolStatus, WidgetInputPause, derive_tool_status, media_render_kind
 from .telemetry import get_tracer
@@ -81,6 +83,30 @@ def _check_cancelled(ctx: "Context", history):
         _archive(ctx, final_msg)
         return ToolResult(text=msg)
     return None
+
+
+async def _dispatch_tool_result(ctx: "Context", result: ToolResult) -> ToolResult:
+    """Run ``TOOL_RESULT`` hooks before the result is captured or archived.
+
+    Hooks are output filters (redaction, annotation). They may mutate the
+    result in place or return a replacement. Ordering follows registration so
+    a deterministic redactor runs before an annotator; one raising hook is
+    logged and skipped rather than failing the tool call. Caller cancellation
+    still propagates.
+    """
+    hooks = ctx.get_interceptors(TurnLifecycle.TOOL_RESULT)
+    for hook in hooks:
+        try:
+            outcome = hook(ctx, result)
+            if inspect.iscoroutine(outcome):
+                outcome = await outcome
+            if isinstance(outcome, ToolResult):
+                result = outcome
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            log.exception("TOOL_RESULT hook failed")
+    return result
 
 
 async def _run_tool_call_isolated(call_ctx, fn_name: str, fn_args: dict) -> ToolResult:
@@ -432,6 +458,9 @@ async def _execute_single_tool_impl(call_ctx, tc, semaphore):
                     breaker.record_failure(fn_name)
                 elif result.status is ToolStatus.SUCCESS:
                     breaker.record_success(fn_name)
+            # Output filters run before the result is published, truncated into
+            # a spill capture, added to context, or archived (#2210).
+            result = await _dispatch_tool_result(call_ctx, result)
             widget_payload = resolve_widget(fn_name, result, tool_call_id)
             try:
                 input_bytes = len(json.dumps(fn_args, default=str).encode("utf-8"))

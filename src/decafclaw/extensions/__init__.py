@@ -156,6 +156,7 @@ def ensure_builtin_extension_types() -> None:
     from . import improvement_scout as _improvement_scout
     from . import mem0 as _mem0
     from . import mentions as _mentions
+    from . import output_guard as _output_guard
     from . import preempt_hints as _preempt_hints
     from . import recent_journal as _recent_journal
     from . import reflection as _reflection
@@ -193,6 +194,12 @@ def ensure_builtin_extension_types() -> None:
         register_extension_type(
             "reflection",
             _reflection.ReflectionExtension,
+            default_enabled=True,
+        )
+    if get_extension_type("output_guard") is None:
+        register_extension_type(
+            "output_guard",
+            _output_guard.OutputGuardExtension,
             default_enabled=True,
         )
     for _name, _cls in (
