@@ -87,6 +87,12 @@ is never imported before activation, so an agent-authored skill cannot inject
 a probe. A skill module is only imported when its source advertises one of the
 two exports.
 
+Probes read their settings from `config` directly rather than from `init()`
+state, so they behave identically before and after activation. The bundled
+`newsletter` skill is the first contributor (#2322): its probe folds the
+latest edition's Tier-1 items and post-newsletter scheduled faults into the
+board — see [newsletter](newsletter.md).
+
 ## Execution
 
 `MiseRegistry.collect(ctx, sections=...)`:
