@@ -3,6 +3,7 @@
 import html
 import json
 import logging
+import math
 import re
 import urllib.parse
 from dataclasses import dataclass, field
@@ -10,10 +11,12 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from decafclaw.config import load_sub_config
 from decafclaw.context import TaskMode
 from decafclaw.conversation_paths import iter_conversation_archives
 from decafclaw.mail import send_mail
 from decafclaw.media import ToolResult
+from decafclaw.mise import STATUS_FAULT, STATUS_IDLE, STATUS_OK, STATUS_RIPE, MiseSection
 from decafclaw.scheduled_activity import (
     collect_scheduled_activity,
     extract_activity,
@@ -753,3 +756,232 @@ TOOL_DEFINITIONS = [
         },
     },
 ]
+
+
+# ---------------------------------------------------------------------------
+# Mise en Place probe (#2322)
+# ---------------------------------------------------------------------------
+#
+# The nightly newsletter is the house's Tier-1 alert channel: its `## On the
+# Bench` / `## Needs review` sections carry the items a human should act on.
+# This probe folds that edition — plus any scheduled-run faults that appeared
+# *after* it was written — into the deterministic mise board, so a Morning
+# Briefing wake sees the alerts without an LLM turn. Core `mise.py` stays
+# decoupled: the probe is contributed through the trusted-skill discovery
+# contract (PR #2356) and reads its settings from `config` directly, never
+# from `init()` state.
+
+_TIER1_HEADINGS = ("on the bench", "needs review")
+_TIER1_MAX_ITEMS = 10
+_TIER1_ITEM_MAX_LEN = 160
+_FAULT_POINTER_LIMIT = 5
+
+_DATE_IN_NAME_RE = re.compile(r"(\d{4}-\d{2}-\d{2})")
+_H1_RE = re.compile(r"^#\s+(.+?)\s*$")
+_H2_RE = re.compile(r"^##\s+(.+?)\s*$")
+_TOP_BULLET_RE = re.compile(r"^[-*]\s+(?:\[[ xX]\]\s*)?(.+)$")
+
+
+def _resolve_probe_config(config) -> SkillConfig:
+    """Resolve ``SkillConfig`` straight from ``config`` — no ``init()`` state.
+
+    Mirrors the skill loader's resolution (``config.skills['newsletter']`` +
+    env vars) so the probe behaves identically before and after activation.
+    """
+    raw = config.skills.get(_SELF_SKILL_NAME, {}) if config is not None and config.skills else {}
+    return load_sub_config(SkillConfig, raw, "SKILLS_NEWSLETTER")
+
+
+def _newsletter_search_dirs(config, skill_config: SkillConfig) -> list[Path]:
+    """Candidate directories for newsletter editions: the configured vault
+    folder (default ``agent/journal/newsletters``) and the workspace archive."""
+    directories: list[Path] = []
+    vault_folder = (skill_config.vault_folder or "").strip()
+    if vault_folder and not Path(vault_folder).is_absolute() and ".." not in Path(vault_folder).parts:
+        directories.append(config.vault_root / vault_folder)
+    directories.append(Path(config.workspace_path) / "newsletter" / "archive")
+    return directories
+
+
+def _latest_newsletter_files(config, skill_config: SkillConfig) -> list[Path]:
+    """Newsletter edition files, newest first (date in name, then mtime)."""
+    candidates: list[tuple[str, float, Path]] = []
+    for directory in _newsletter_search_dirs(config, skill_config):
+        try:
+            for path in directory.glob("*.md"):
+                try:
+                    mtime = path.stat().st_mtime
+                except OSError:
+                    continue
+                match = _DATE_IN_NAME_RE.search(path.name)
+                candidates.append((match.group(1) if match else "", mtime, path))
+        except OSError:
+            continue
+    candidates.sort(key=lambda item: (item[0], item[1]), reverse=True)
+    return [path for _, _, path in candidates]
+
+
+def _extract_tier1_items(markdown: str) -> list[dict]:
+    """Pull Tier-1 bullets from ``## On the Bench`` / ``## Needs review`` sections.
+
+    Bounds-capped and truncated: the snapshot must carry pointers and short
+    summaries, never the full newsletter prose. Only top-level bullets count —
+    nested sub-bullets (refusal details, excerpts) stay in the edition itself.
+    """
+    items: list[dict] = []
+    section: str | None = None
+    for line in markdown.splitlines():
+        heading = _H2_RE.match(line)
+        if heading:
+            title = heading.group(1)
+            section = title if title.lower().startswith(_TIER1_HEADINGS) else None
+            continue
+        if line.startswith("# "):
+            section = None
+            continue
+        if section is None:
+            continue
+        bullet = _TOP_BULLET_RE.match(line)
+        if bullet:
+            text = bullet.group(1).strip()
+            if text:
+                items.append({"section": section, "item": text[:_TIER1_ITEM_MAX_LEN]})
+                if len(items) >= _TIER1_MAX_ITEMS:
+                    break
+    return items
+
+
+def _post_newsletter_faults(config, since: datetime) -> list[dict]:
+    """Scheduled-run faults (errors or silent degradation) whose runs started
+    at/after ``since`` — the newest edition's timestamp. Newsletter's own runs
+    are excluded, mirroring the delivery tools."""
+    elapsed_hours = (datetime.now(timezone.utc) - since).total_seconds() / 3600
+    hours = max(1, math.ceil(elapsed_hours))
+    records = collect_scheduled_activity(config, hours=hours, exclude_skill_name=_SELF_SKILL_NAME)
+    faults: list[dict] = []
+    for record in records:
+        started_raw = record.get("started_at") or ""
+        try:
+            started = datetime.fromisoformat(started_raw)
+        except ValueError:
+            continue
+        if started < since:
+            continue
+        if record.get("has_error") or record.get("degraded"):
+            faults.append(record)
+    return faults
+
+
+def newsletter_mise_probe(ctx: "Context") -> MiseSection:
+    """Mise en Place probe: the newest newsletter edition's Tier-1 items plus
+    any scheduled faults that surfaced after it was written (#2322).
+
+    Sync by design — the collector runs it in a worker thread. Fails open:
+    an unreadable archive degrades to ``idle`` rather than faulting the board.
+    """
+    config = ctx.config
+    skill_config = _resolve_probe_config(config)
+
+    latest: Path | None = None
+    markdown = ""
+    for path in _latest_newsletter_files(config, skill_config):
+        try:
+            markdown = path.read_text(encoding="utf-8")
+        except OSError as exc:
+            log.warning("newsletter mise probe: cannot read %s: %s", path, exc)
+            continue
+        latest = path
+        break
+    if latest is None:
+        return MiseSection(
+            name="newsletter",
+            status=STATUS_IDLE,
+            summary="no newsletter archive yet",
+            data={"date": None, "vault_path": None, "tier1_items": [], "post_newsletter_faults": []},
+        )
+
+    date_match = _DATE_IN_NAME_RE.search(latest.name)
+    date_str = (
+        date_match.group(1)
+        if date_match
+        else datetime.fromtimestamp(latest.stat().st_mtime, tz=timezone.utc).strftime("%Y-%m-%d")
+    )
+    title_match = _H1_RE.search(markdown)
+    title = title_match.group(1) if title_match else ""
+
+    tier1_items = _extract_tier1_items(markdown)
+
+    try:
+        since = datetime.fromtimestamp(latest.stat().st_mtime, tz=timezone.utc)
+    except OSError:
+        since = None
+    faults = _post_newsletter_faults(config, since) if since else []
+
+    if faults:
+        status = STATUS_FAULT
+    elif tier1_items:
+        status = STATUS_RIPE
+    else:
+        status = STATUS_OK
+
+    summary_parts = [date_str]
+    if tier1_items:
+        summary_parts.append(f"{len(tier1_items)} Tier-1 item{'s' if len(tier1_items) != 1 else ''}")
+    if faults:
+        summary_parts.append(f"{len(faults)} post-newsletter fault{'s' if len(faults) != 1 else ''}")
+
+    # Pointer to the edition itself: a vault wiki-link when the file lives in
+    # the vault, otherwise the workspace archive path.
+    pointers: list[str] = []
+    vault_rel: str | None = None
+    try:
+        vault_rel = str(latest.resolve().relative_to(config.vault_root.resolve()))
+    except (OSError, ValueError):
+        vault_rel = None
+    if vault_rel:
+        if vault_rel.endswith(".md"):
+            vault_rel = vault_rel[:-3]
+        pointers.append(f"[[{vault_rel}]]")
+    else:
+        pointers.append(str(latest))
+
+    if faults:
+        fault_conv_ids = {record.get("conv_id") for record in faults}
+        try:
+            for conv_id, path in iter_conversation_archives(config):
+                if conv_id in fault_conv_ids:
+                    pointers.append(str(path))
+                    if len(pointers) >= 1 + _FAULT_POINTER_LIMIT:
+                        break
+        except OSError:
+            pass
+
+    return MiseSection(
+        name="newsletter",
+        status=status,
+        attention_count=len(tier1_items) + len(faults),
+        summary=" · ".join(summary_parts),
+        pointers=pointers,
+        data={
+            "date": date_str,
+            "title": title or None,
+            "vault_path": vault_rel,
+            "newsletter_path": str(latest),
+            "tier1_items": tier1_items,
+            "post_newsletter_faults": [
+                {
+                    "skill_name": record.get("skill_name"),
+                    "conv_id": record.get("conv_id"),
+                    "started_at": record.get("started_at"),
+                    "has_error": bool(record.get("has_error")),
+                    "degraded": bool(record.get("degraded")),
+                }
+                for record in faults
+            ],
+        },
+    )
+
+
+#: Trusted-skill mise discovery contract (PR #2356): core finds this export
+#: when scanning discovered skills' ``tools.py`` sources.
+MISE_PROBES = {"newsletter": newsletter_mise_probe}
