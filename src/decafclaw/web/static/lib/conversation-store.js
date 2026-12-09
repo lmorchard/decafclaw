@@ -168,6 +168,21 @@ export class ConversationStore extends EventTarget {
   /** @type {string} */
   #sessionsError = '';
 
+  // -- Folder navigation loading state (#2321) --
+  // True while a folder-navigation request for the section is in flight.
+  // Set by navigateToFolder() only: same-folder background refreshes never
+  // set it, and a superseded response never clears it (the seq check below
+  // gates every clear), so the sidebar's loading indicator stays up until
+  // the latest request resolves.
+  /** @type {boolean} */
+  #conversationsLoading = false;
+  /** @type {boolean} */
+  #sessionsLoading = false;
+  /** @type {boolean} */
+  #archivedLoading = false;
+  /** @type {boolean} */
+  #systemLoading = false;
+
   // -- Activity status state --
   /** @type {Map<string, 'idle' | 'busy' | 'waiting' | 'finished'>} */
   #conversationStatuses = new Map();
@@ -324,6 +339,14 @@ export class ConversationStore extends EventTarget {
   get systemConversationsError() { return this.#systemConversationsError; }
   /** @returns {string} last sessions-listing failure text ('' when healthy) */
   get sessionsError() { return this.#sessionsError; }
+  /** @returns {boolean} true while a folder-navigation fetch for the active flat listing is in flight (#2321) */
+  get conversationsLoading() { return this.#conversationsLoading; }
+  /** @returns {boolean} true while a folder-navigation fetch for the session hierarchy is in flight (#2321) */
+  get sessionsLoading() { return this.#sessionsLoading; }
+  /** @returns {boolean} true while a folder-navigation fetch for the archived section is in flight (#2321) */
+  get archivedLoading() { return this.#archivedLoading; }
+  /** @returns {boolean} true while a folder-navigation fetch for the system section is in flight (#2321) */
+  get systemLoading() { return this.#systemLoading; }
   /** @returns {boolean} */
   get isReadOnly() { return this.#readOnly; }
   /**
@@ -463,12 +486,50 @@ export class ConversationStore extends EventTarget {
 
   // -- REST-based conversation management ------------------------------------
 
+  /**
+   * Navigate the sidebar to a folder or virtual section (#2321). Clears the
+   * target section's rows immediately — so the previous folder's contents are
+   * not presented as the new folder's — flags the section loading, and fetches
+   * the new listing. Pinned sessions (#2144) are global and stay untouched.
+   * Same-folder background refreshes (reconnect, turn_end, mutations) keep
+   * calling the list* methods directly and never clear, preserving scroll
+   * position and #1415 refresh-error resilience.
+   * @param {string} section — '' (active), '_archived', '_system'
+   * @param {string} folder — folder path within the section
+   */
+  navigateToFolder(section, folder) {
+    if (section === '_archived') {
+      this.#archivedConversations = [];
+      this.#archivedFolders = [];
+      this.#archivedLoading = true;
+      void this.listArchivedConversations(folder);
+    } else if (section === '_system') {
+      this.#systemConversations = [];
+      this.#systemFolders = [];
+      this.#systemLoading = true;
+      void this.listSystemConversations(folder);
+    } else {
+      this.#conversations = [];
+      this.#folders = [];
+      this.#sessions = [];
+      this.#conversationsLoading = true;
+      this.#sessionsLoading = true;
+      void this.listConversations(folder);
+      void this.listSessions(folder);
+    }
+    this.#emitChange();
+  }
+
   /** @param {string} [folder] */
   async listConversations(folder = '') {
     const seq = ++this.#conversationsSeq;
     const reqSeq = this.#statusSequence;
     const result = await apiCall(() => DefaultService.listConversationsApiConversationsGet(folder || undefined));
     if (seq !== this.#conversationsSeq) return;
+    // The newest request may apply: release the navigation loading flag on
+    // every settle path (success, HTTP error, missing body). A superseded
+    // request returns above without touching it (#1443/#2321).
+    this.#conversationsLoading = false;
     if (!result.ok) {
       // An HTTP error status is expected and surfaced through the listing's
       // error state; only unexpected failures (transport, decode) are logged.
@@ -498,6 +559,7 @@ export class ConversationStore extends EventTarget {
     const reqSeq = this.#statusSequence;
     const result = await apiCall(() => DefaultService.listArchivedConversationsApiConversationsArchivedGet(folder || undefined));
     if (seq !== this.#archivedSeq) return;
+    this.#archivedLoading = false;
     if (!result.ok) {
       if (!(result.error instanceof ApiError)) console.error('Failed to list archived conversations:', result.error);
       this.#archivedConversationsError = apiErrorMessage(result.error);
@@ -523,6 +585,7 @@ export class ConversationStore extends EventTarget {
     const reqSeq = this.#statusSequence;
     const result = await apiCall(() => DefaultService.listSystemConversationsApiConversationsSystemGet(folder || undefined));
     if (seq !== this.#systemSeq) return;
+    this.#systemLoading = false;
     if (!result.ok) {
       if (!(result.error instanceof ApiError)) console.error('Failed to list system conversations:', result.error);
       this.#systemConversationsError = apiErrorMessage(result.error);
@@ -552,6 +615,7 @@ export class ConversationStore extends EventTarget {
     const reqSeq = this.#statusSequence;
     const result = await apiCall(() => DefaultService.listSessionsApiSessionsGet(folder || undefined));
     if (seq !== this.#sessionsSeq) return;
+    this.#sessionsLoading = false;
     if (!result.ok) {
       if (!(result.error instanceof ApiError)) console.error('Failed to list sessions:', result.error);
       this.#sessionsError = apiErrorMessage(result.error);

@@ -7,6 +7,10 @@ import { DefaultService } from '../lib/api-client/index.js';
 import { showToast } from '../lib/toast.js';
 import { showPrompt } from '../lib/confirm.js';
 import { folderNameError } from './conversation-list.js';
+// The real store on a fake socket, for the folder-navigation loading tests
+// (#2321): the component's clear-and-flag behavior lives in the store, so a
+// mock store would only re-test the mock.
+import { FakeWS, flush, makeStore } from '../lib/test-utils.js';
 
 vi.mock('../lib/toast.js', () => ({ showToast: vi.fn() }));
 vi.mock('../lib/confirm.js', () => ({ showPrompt: vi.fn(), showConfirm: vi.fn() }));
@@ -56,6 +60,7 @@ async function mountSessionList(storeOverrides = {}) {
     cancelSubagent: vi.fn(),
     listConversations: vi.fn(),
     listSessions: vi.fn(),
+    navigateToFolder: vi.fn(),
     ...storeOverrides,
   });
   const shell = document.createElement('conversation-sidebar');
@@ -140,11 +145,12 @@ describe('conversation-list session hierarchy (#1115, #2013)', () => {
     expect(list.textContent).not.toContain('Subtask abcdef12');
   });
 
-  it('navigating chat folders refreshes the session listing', async () => {
+  it('navigating chat folders delegates to the store folder navigation (#2321)', async () => {
     const { list, store } = await mountSessions({ folders: [{ name: 'Work', path: 'Work' }] });
     /** @type {HTMLElement} */ (list.querySelector('.wiki-folder-item')).click();
     await list.updateComplete;
-    expect(store.listSessions).toHaveBeenCalledWith('Work');
+    expect(store.navigateToFolder).toHaveBeenCalledWith('', 'Work');
+    expect(store.listSessions).not.toHaveBeenCalled();
   });
 });
 
@@ -1142,6 +1148,212 @@ describe('conversation-list listing error state (#1415)', () => {
   });
 });
 
+// #2321 — navigating the sidebar to another folder used to leave the previous
+// folder's rows on screen until the new listing arrived. The list now shows a
+// loading indicator while the store's navigation fetch is in flight, and
+// same-folder background refreshes never blank the rows.
+describe('conversation-list folder navigation loading (#2321)', () => {
+  /** @type {any} */
+  let list;
+  /** @type {FakeWS} */
+  let ws;
+  /** @type {import('../lib/conversation-store.js').ConversationStore} */
+  let store;
+  /** @type {import('vitest').Mock} */
+  let fetchMock;
+  /**
+   * Resolve functions of the in-flight deferred fetches, in call order per
+   * endpoint, so overlapping requests resolve oldest-first (#1443).
+   * @type {Record<string, Array<(response: Response) => void>>}
+   */
+  let pending;
+
+  const jsonResponse = (body) => new Response(JSON.stringify(body), {
+    headers: { 'Content-Type': 'application/json' },
+  });
+  const errorResponse = (body, status) => new Response(JSON.stringify({ error: body }), {
+    status,
+    headers: { 'Content-Type': 'application/json' },
+  });
+
+  /**
+   * Resolve the oldest in-flight fetch for `endpoint` with `response`.
+   * @param {string} endpoint
+   * @param {Response} response
+   */
+  const resolveOldest = (endpoint, response) => {
+    const resolve = pending[endpoint]?.shift();
+    expect(resolve, `no in-flight ${endpoint} fetch to resolve`).toBeTruthy();
+    resolve(response);
+  };
+
+  beforeEach(() => {
+    ws = new FakeWS();
+    pending = {};
+    fetchMock = vi.fn((url) => {
+      const href = String(url);
+      const key = href.includes('/api/sessions')
+        ? 'sessions'
+        : href.includes('/api/conversations/archived')
+          ? 'archived'
+          : href.includes('/api/conversations/system')
+            ? 'system'
+            : 'conversations';
+      return new Promise((resolve) => {
+        (pending[key] ||= []).push(resolve);
+      });
+    });
+    vi.stubGlobal('fetch', fetchMock);
+  });
+
+  afterEach(() => {
+    list?.remove();
+    document.body.replaceChildren();
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+  });
+
+  /**
+   * Mount the list on the real store seeded with one resolved listing pair.
+   * @param {object} conversationsBody the `GET /api/conversations` body
+   * @param {object} [sessionsBody] the `GET /api/sessions` body
+   */
+  async function mountSeeded(conversationsBody, sessionsBody) {
+    store = makeStore(ws);
+    fetchMock.mockResolvedValueOnce(jsonResponse(conversationsBody));
+    if (sessionsBody !== undefined) fetchMock.mockResolvedValueOnce(jsonResponse(sessionsBody));
+    await store.listConversations();
+    if (sessionsBody !== undefined) await store.listSessions();
+    list = /** @type {any} */ (document.createElement('conversation-list'));
+    document.body.append(list);
+    list.store = store;
+    list.active = true;
+    await list.updateComplete;
+    await list.updateComplete;
+    return { list, store };
+  }
+
+  const loadingIndicator = () => list.querySelector('.conv-list-loading');
+  const listBusy = () => list.querySelector('.conv-list')?.getAttribute('aria-busy');
+
+  it('clears the old rows and shows a loading indicator until the navigation fetch resolves', async () => {
+    await mountSeeded(
+      { folder: '', folders: [{ name: 'Work', path: 'Work' }], conversations: [{ conv_id: 'c-old', title: 'Old chat' }] },
+      { folder: '', sessions: [] },
+    );
+    expect(list.querySelector('.conv-item[title="Old chat"]')).toBeTruthy();
+
+    /** @type {HTMLElement} */ (list.querySelector('.wiki-folder-item')).click();
+    await list.updateComplete;
+
+    // The old folder's rows are gone and the indicator stands in for the
+    // "No conversations" placeholder while the fetch is in flight.
+    expect(list.querySelector('.conv-item[title="Old chat"]')).toBeNull();
+    expect(loadingIndicator()).toBeTruthy();
+    expect(listBusy()).toBe('true');
+    expect(list.querySelector('.conv-list')?.textContent).not.toContain('No conversations');
+
+    // The generated client awaits header resolution before fetch; yield once
+    // for the deferred requests to register.
+    await flush();
+    resolveOldest('conversations', jsonResponse({
+      folder: 'Work', folders: [], conversations: [{ conv_id: 'c-new', title: 'New chat' }],
+    }));
+    resolveOldest('sessions', jsonResponse({
+      folder: 'Work',
+      sessions: [{ session_id: 'c-new', title: 'New chat', conversations: [{ conv_id: 'c-new', title: 'New chat', kind: 'parent' }] }],
+    }));
+    await flush();
+    await list.updateComplete;
+
+    expect(loadingIndicator()).toBeNull();
+    expect(listBusy()).toBe('false');
+    expect(list.querySelector('.conv-item[title="New chat"]')).toBeTruthy();
+  });
+
+  it('keeps the loading indicator up while a superseded click is still pending (#1443)', async () => {
+    await mountSeeded(
+      { folder: '', folders: [{ name: 'Work', path: 'Work' }], conversations: [] },
+      { folder: '', sessions: [] },
+    );
+    const row = /** @type {HTMLElement} */ (list.querySelector('.wiki-folder-item'));
+    // Two clicks before the re-render: the second supersedes the first.
+    row.click();
+    row.click();
+    await list.updateComplete;
+    await flush();
+    expect(pending.conversations).toHaveLength(2);
+    expect(loadingIndicator()).toBeTruthy();
+
+    // The superseded response must not clear the indicator or apply rows.
+    resolveOldest('conversations', jsonResponse({
+      folder: 'Work', folders: [], conversations: [{ conv_id: 'c-stale', title: 'Stale chat' }],
+    }));
+    resolveOldest('sessions', jsonResponse({ folder: 'Work', sessions: [] }));
+    await flush();
+    await list.updateComplete;
+    expect(loadingIndicator()).toBeTruthy();
+    expect(list.querySelector('.conv-item[title="Stale chat"]')).toBeNull();
+
+    resolveOldest('conversations', jsonResponse({
+      folder: 'Work', folders: [], conversations: [{ conv_id: 'c-latest', title: 'Latest chat' }],
+    }));
+    resolveOldest('sessions', jsonResponse({ folder: 'Work', sessions: [] }));
+    await flush();
+    await list.updateComplete;
+    expect(loadingIndicator()).toBeNull();
+    expect(list.querySelector('.conv-item[title="Latest chat"]')).toBeTruthy();
+  });
+
+  it('shows the error alert when a folder navigation fails (#1415)', async () => {
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+    await mountSeeded(
+      { folder: '', folders: [{ name: 'Work', path: 'Work' }], conversations: [{ conv_id: 'c-old', title: 'Old chat' }] },
+      { folder: '', sessions: [] },
+    );
+    /** @type {HTMLElement} */ (list.querySelector('.wiki-folder-item')).click();
+    await list.updateComplete;
+    expect(loadingIndicator()).toBeTruthy();
+
+    await flush();
+    resolveOldest('conversations', errorResponse('boom', 500));
+    resolveOldest('sessions', errorResponse('boom', 500));
+    await flush();
+    await list.updateComplete;
+
+    expect(loadingIndicator()).toBeNull();
+    const error = list.querySelector('.conv-list-error');
+    expect(error).toBeTruthy();
+    expect(error.getAttribute('role')).toBe('alert');
+    expect(error.textContent).toContain('500');
+    expect(list.querySelector('.conv-item[title="Old chat"]')).toBeNull();
+    log.mockRestore();
+  });
+
+  it('does not blank rows or show the indicator on a reconnect refresh', async () => {
+    await mountSeeded(
+      { folder: '', folders: [], conversations: [{ conv_id: 'c-old', title: 'Old chat' }] },
+      { folder: '', sessions: [] },
+    );
+    // The socket reopens: the store refetches the viewed folder in the
+    // background. Rows stay on screen and no loading indicator appears.
+    ws.fireOpen();
+    await flush();
+    await list.updateComplete;
+    expect(list.querySelector('.conv-item[title="Old chat"]')).toBeTruthy();
+    expect(loadingIndicator()).toBeNull();
+
+    resolveOldest('conversations', jsonResponse({
+      folder: '', folders: [], conversations: [{ conv_id: 'c-old', title: 'Old chat' }],
+    }));
+    resolveOldest('sessions', jsonResponse({ folder: '', sessions: [] }));
+    await flush();
+    await list.updateComplete;
+    expect(list.querySelector('.conv-item[title="Old chat"]')).toBeTruthy();
+    expect(loadingIndicator()).toBeNull();
+  });
+});
+
 describe('conversation-list sidebar navigation on selection (#2358)', () => {
   /** @type {any} */
   let list;
@@ -1167,9 +1379,10 @@ describe('conversation-list sidebar navigation on selection (#2358)', () => {
     await list.updateComplete;
     expect(list._chatFolder).toBe('Work');
     expect(list._chatSection).toBe('');
-    expect(store.listConversations).toHaveBeenCalledWith('Work');
-    // Sessions drive the active section's hierarchy rendering (#1115).
-    expect(store.listSessions).toHaveBeenCalledWith('Work');
+    // Navigation goes through the store's folder-navigation entry point, which
+    // clears stale rows and refetches the active listing and its hierarchy
+    // (#2321), instead of calling the listing methods directly.
+    expect(store.navigateToFolder).toHaveBeenCalledWith('', 'Work');
   });
 
   it('does not refetch when the selected conversation is already in view', async () => {
@@ -1179,36 +1392,28 @@ describe('conversation-list sidebar navigation on selection (#2358)', () => {
     }));
     await list.updateComplete;
     expect(list._chatFolder).toBe('');
-    expect(store.listConversations).not.toHaveBeenCalled();
-    expect(store.listSessions).not.toHaveBeenCalled();
+    expect(store.navigateToFolder).not.toHaveBeenCalled();
   });
 
   it('navigates to the archived section when the selection is archived', async () => {
-    const { list, store } = await mountNav({
-      listArchivedConversations: vi.fn(),
-      archivedConversations: [],
-    });
+    const { list, store } = await mountNav({ archivedConversations: [] });
     store.dispatchEvent(new CustomEvent('conv-folder', {
       detail: { convId: 'web-alice-r1', folder: '', section: '_archived' },
     }));
     await list.updateComplete;
     expect(list._chatSection).toBe('_archived');
-    expect(store.listArchivedConversations).toHaveBeenCalledWith('');
-    expect(store.listConversations).not.toHaveBeenCalled();
+    expect(store.navigateToFolder).toHaveBeenCalledWith('_archived', '');
   });
 
   it('navigates to the system section folder when the selection is a system chat', async () => {
-    const { list, store } = await mountNav({
-      listSystemConversations: vi.fn(),
-      systemConversations: [],
-    });
+    const { list, store } = await mountNav({ systemConversations: [] });
     store.dispatchEvent(new CustomEvent('conv-folder', {
       detail: { convId: 'web-alice-r1', folder: 'delegated', section: '_system' },
     }));
     await list.updateComplete;
     expect(list._chatSection).toBe('_system');
     expect(list._chatFolder).toBe('delegated');
-    expect(store.listSystemConversations).toHaveBeenCalledWith('delegated');
+    expect(store.navigateToFolder).toHaveBeenCalledWith('_system', 'delegated');
   });
 
   it('ignores a folder announcement for a conversation that is not selected', async () => {
@@ -1218,7 +1423,7 @@ describe('conversation-list sidebar navigation on selection (#2358)', () => {
     }));
     await list.updateComplete;
     expect(list._chatFolder).toBe('');
-    expect(store.listConversations).not.toHaveBeenCalled();
+    expect(store.navigateToFolder).not.toHaveBeenCalled();
   });
 
   it('renders the breadcrumbs for the folder it navigated to', async () => {

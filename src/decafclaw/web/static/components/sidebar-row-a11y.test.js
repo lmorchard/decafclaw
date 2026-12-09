@@ -251,6 +251,7 @@ describe('conversation-sidebar row keyboard access', () => {
       listSessions: vi.fn(),
       listArchivedConversations: vi.fn(),
       listSystemConversations: vi.fn(),
+      navigateToFolder: vi.fn(),
     });
     const sidebar = /** @type {any} */ (document.createElement('conversation-sidebar'));
     document.body.append(sidebar);
@@ -273,10 +274,13 @@ describe('conversation-sidebar row keyboard access', () => {
     const { sidebar, store } = await mount();
     await expectKeyboardRow(
       () => sidebar.querySelector('.conv-list .wiki-folder-item'),
-      () => store.listConversations.mock.calls.length,
+      () => store.navigateToFolder.mock.calls.length,
       'Open folder Work',
     );
-    expect(store.listConversations.mock.calls).toEqual([['Work'], ['Work'], ['Work']]);
+    expect(store.navigateToFolder.mock.calls).toEqual([['', 'Work'], ['', 'Work'], ['', 'Work']]);
+    // Navigation goes through the store's clearing entry point (#2321), not
+    // the plain listing refetchers.
+    expect(store.listConversations).not.toHaveBeenCalled();
   });
 
   it('does not open the conversation for keys pressed on its menu button', async () => {
