@@ -188,7 +188,9 @@ class TestConvSelectedSidebarHome:
         write_archive(config, "web-testuser-root1--child-abcd1234", [])
 
         reply = await _select_conv(
-            config, {"web-testuser-root1": _meta("web-testuser-root1", archived=True)}, "web-testuser-root1--child-abcd1234"
+            config,
+            {"web-testuser-root1": _meta("web-testuser-root1", archived=True)},
+            "web-testuser-root1--child-abcd1234",
         )
         assert reply["section"] == "_archived"
         assert reply["folder"] == "old"
