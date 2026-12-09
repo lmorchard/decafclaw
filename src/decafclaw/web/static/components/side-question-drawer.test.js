@@ -308,6 +308,10 @@ describe('SideQuestionDrawer (#1141)', () => {
       parentConvId: 'conv-test-1',
       question: 'What is this?',
       answer: 'This is a test explanation.',
+      sideHistory: [
+        { role: 'user', content: 'What is this?' },
+        { role: 'assistant', content: 'This is a test explanation.' },
+      ],
     });
     await drawer.updateComplete;
     expect(drawer._statusFeedback).toBe('New conversation started!');
@@ -327,13 +331,43 @@ describe('SideQuestionDrawer (#1141)', () => {
     const spawnButtons = drawer.querySelectorAll('.spawn-conversation-btn');
     expect(spawnButtons).toHaveLength(2);
 
-    // Spawn from the second answer seeds the second exchange only.
+    // Spawn from the second answer carries the whole thread up to and
+    // including that answer (#2318), not just the last exchange.
     await drawer.startNewConversation('Second answer', 3);
     expect(store.spawnFromSideQuestion).toHaveBeenCalledWith({
       parentConvId: 'conv-test-1',
       question: 'Second question',
       answer: 'Second answer',
+      sideHistory: [
+        { role: 'user', content: 'First question' },
+        { role: 'assistant', content: 'First answer' },
+        { role: 'user', content: 'Second question' },
+        { role: 'assistant', content: 'Second answer' },
+      ],
     });
+  });
+
+  it('spawn slices the thread at the clicked answer, dropping later turns (#2318)', async () => {
+    const store = wireStoreMock();
+    drawer.openDrawer();
+    drawer._thread = [
+      { role: 'user', content: 'First question' },
+      { role: 'assistant', content: 'First answer' },
+      { role: 'user', content: 'Second question' },
+      { role: 'assistant', content: 'Second answer' },
+    ];
+    await drawer.updateComplete;
+
+    // Spawn from the *first* answer: the later exchange must not leak in.
+    await drawer.startNewConversation('First answer', 1);
+    expect(store.spawnFromSideQuestion).toHaveBeenCalledWith(
+      expect.objectContaining({
+        sideHistory: [
+          { role: 'user', content: 'First question' },
+          { role: 'assistant', content: 'First answer' },
+        ],
+      })
+    );
   });
 
   it('spawn reports an error when no store is wired or no question precedes', async () => {

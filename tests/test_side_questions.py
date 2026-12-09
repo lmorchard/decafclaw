@@ -546,6 +546,107 @@ async def test_spawn_side_question_seeds_exchange_with_provenance(client, http_c
 
 
 @pytest.mark.asyncio
+async def test_spawn_side_question_seeds_full_side_history(client, http_config):
+    """#2318: a multi-turn side_history seeds every exchange, in order.
+
+    The drawer clicks "Start new conversation" on one assistant answer, but
+    the spawned conversation must carry the whole side thread up to that
+    answer — not just the last question/answer pair.
+    """
+    from decafclaw.web.conversation_spawn import side_question_provenance_note
+
+    index = ConversationIndex(http_config)
+    conv = index.create("testuser", title="Parent Conversation")
+    append_message(http_config, conv.conv_id, {"role": "user", "content": "parent question"})
+    append_message(http_config, conv.conv_id, {"role": "assistant", "content": "parent answer"})
+
+    resp = await client.post(
+        f"/api/conversations/{conv.conv_id}/side-question/spawn",
+        json={
+            "side_history": [
+                {"role": "user", "content": "Side Q1"},
+                {"role": "assistant", "content": "Side A1"},
+                {"role": "user", "content": "Side Q2"},
+                {"role": "assistant", "content": "Side A2"},
+            ]
+        },
+    )
+    assert resp.status_code == 201
+    new_id = resp.json()["conv_id"]
+
+    archive = read_archive(http_config, new_id)
+    assert [m["role"] for m in archive] == ["system", "user", "assistant", "user", "assistant"]
+    assert archive[0]["content"] == side_question_provenance_note(conv.conv_id)
+    assert [m["content"] for m in archive[1:]] == ["Side Q1", "Side A1", "Side Q2", "Side A2"]
+
+    # The lightweight #2196 boundary holds: parent archive messages are not copied.
+    parent_archive = read_archive(http_config, conv.conv_id)
+    assert [m["content"] for m in parent_archive] == ["parent question", "parent answer"]
+
+    # The title falls back to the latest user question in the seeded history.
+    meta = ConversationIndex(http_config).get(new_id)
+    assert meta is not None
+    assert meta.title == "Side Q2"
+
+
+@pytest.mark.asyncio
+async def test_spawn_side_question_records_parent_link_metadata(client, http_config):
+    """#2318: the provenance note carries parent_conv_id metadata so the
+    spawned conversation can render a visible, clickable return link."""
+    index = ConversationIndex(http_config)
+    conv = index.create("testuser", title="Parent")
+
+    resp = await client.post(
+        f"/api/conversations/{conv.conv_id}/side-question/spawn",
+        json={"question": "Seed me", "answer": "Done."},
+    )
+    assert resp.status_code == 201
+    archive = read_archive(http_config, resp.json()["conv_id"])
+    assert archive[0]["role"] == "system"
+    assert archive[0]["parent_conv_id"] == conv.conv_id
+    assert f"conv://{conv.conv_id}" in archive[0]["content"]
+
+
+@pytest.mark.asyncio
+async def test_spawn_side_question_question_and_answer_still_backward_compatible(client, http_config):
+    """#2318: direct API callers keeping the single {question, answer} shape
+    seed exactly the legacy exchange."""
+    from decafclaw.web.conversation_spawn import side_question_provenance_note
+
+    index = ConversationIndex(http_config)
+    conv = index.create("testuser", title="Parent")
+
+    resp = await client.post(
+        f"/api/conversations/{conv.conv_id}/side-question/spawn",
+        json={"question": "Legacy call", "answer": "Legacy answer"},
+    )
+    assert resp.status_code == 201
+    archive = read_archive(http_config, resp.json()["conv_id"])
+    assert [m["role"] for m in archive] == ["system", "user", "assistant"]
+    assert archive[0]["content"] == side_question_provenance_note(conv.conv_id)
+    assert archive[1]["content"] == "Legacy call"
+    assert archive[2]["content"] == "Legacy answer"
+
+
+@pytest.mark.asyncio
+async def test_spawn_side_question_rejects_history_without_question(client, http_config):
+    """#2318: neither a question nor a non-empty side_history is still a 400,
+    and malformed side_history entries are rejected like SideQuestionRequest's."""
+    index = ConversationIndex(http_config)
+    conv = index.create("testuser", title="Parent")
+    url = f"/api/conversations/{conv.conv_id}/side-question/spawn"
+
+    resp = await client.post(url, json={"side_history": []})
+    assert resp.status_code == 400
+
+    resp = await client.post(url, json={"side_history": [{"role": "tool", "content": "x"}], "question": ""})
+    assert resp.status_code == 400
+
+    resp = await client.post(url, json={"side_history": [123]})
+    assert resp.status_code == 400
+
+
+@pytest.mark.asyncio
 async def test_spawn_side_question_answer_optional(client, http_config):
     index = ConversationIndex(http_config)
     conv = index.create("testuser", title="Parent")

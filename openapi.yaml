@@ -638,13 +638,25 @@ paths:
   /api/conversations/{id}/side-question/spawn:
     post:
       summary: Handle Spawn Side Question
-      description: "Spawn a new top-level conversation seeded with one side exchange\
-        \ (#2196).\n\nBody: ``{\"question\": \"...\", \"answer\": \"...\"}``. The\
-        \ new conversation's\narchive receives a provenance system note citing the\
-        \ parent\n(``conv://<id>``), the question, and \u2014 when non-empty \u2014\
-        \ the answer.\nParent history is not copied; cross-conversation read tools\
-        \ cover any\nfurther context needs. The spawn inherits the parent's folder,\
-        \ like a\nfork."
+      description: 'Spawn a new top-level conversation seeded with a side-question
+        thread (#2196, #2318).
+
+
+        Body: ``{"side_history": [{"role": "user"|"assistant", "content": "..."}]}``
+
+        seeds every exchange up to the clicked answer; the legacy
+
+        ``{"question": "...", "answer": "..."}`` shape still works for direct API
+
+        callers. The new conversation''s archive receives a provenance system note
+
+        citing the parent (``conv://<id>``, plus ``parent_conv_id`` metadata for
+
+        the visible return link) and the seeded exchanges. Parent history is not
+
+        copied; cross-conversation read tools cover any further context needs.
+
+        The spawn inherits the parent''s folder, like a fork.'
       operationId: handle_spawn_side_question_api_conversations__id__side_question_spawn_post
       parameters:
       - name: id
@@ -673,14 +685,22 @@ paths:
             schema:
               properties:
                 question:
+                  default: ''
                   title: Question
                   type: string
                 answer:
                   default: ''
                   title: Answer
                   type: string
-              required:
-              - question
+                side_history:
+                  anyOf:
+                  - items:
+                      additionalProperties:
+                        type: string
+                      type: object
+                    type: array
+                  - type: 'null'
+                  title: Side History
               title: SideQuestionSpawnRequest
               type: object
   /api/conversations/{id}/context:

@@ -428,13 +428,14 @@ function hideConfigPanel() {
   hideWikiView();
 }
 
-// Intercept clicks on conversation links to vault pages and workspace files so
-// they open in the current session's side panel. Modified clicks fall through
-// to the link href (new tab).
+// Intercept clicks on conversation links to vault pages, workspace files,
+// and other conversations so they open in the current session. Modified
+// clicks fall through to the link href (new tab).
 document.addEventListener('click', (e) => {
   handleConversationLinkClick(e, {
     showWikiPage,
     showFilePage: (path) => showFilePage({ path }),
+    showConversation: (convId) => store.selectConversation(convId),
   });
 });
 
