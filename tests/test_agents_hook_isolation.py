@@ -117,3 +117,60 @@ async def test_settle_observer_opt_in_runs(ctx, monkeypatch):
     await ext._handle(ctx, [{"role": "tool", "content": "[error: boom]"}])
 
     evaluate.assert_awaited_once()
+
+
+def test_get_interceptors_filters_extensions_by_facility_policy(ctx):
+    from decafclaw.events import TurnLifecycle
+    from decafclaw.extensions.diagnostics_and_telemetry import DiagnosticsAndTelemetryExtension
+    from decafclaw.extensions.output_guard import OutputGuardExtension
+    from decafclaw.extensions.reflection import ReflectionExtension
+    from decafclaw.extensions.standing_models import StandingModelsExtension
+
+    diag = DiagnosticsAndTelemetryExtension({}, ctx.config)
+    guard = OutputGuardExtension({}, ctx.config)
+    refl = ReflectionExtension({}, ctx.config)
+    scout = ImprovementScoutExtension({}, ctx.config)
+    standing = StandingModelsExtension({}, ctx.config)
+    for ext in (diag, guard, refl, scout, standing):
+        ext.enable(ctx.event_bus)
+
+    # Interactive: everything registered runs.
+    assert refl.on_candidate_response in ctx.get_interceptors(TurnLifecycle.CANDIDATE_RESPONSE)
+    assert scout.on_turn_settle_hook in ctx.get_interceptors(TurnLifecycle.ON_TURN_SETTLE)
+    assert standing.pre_compose_hook in ctx.get_interceptors(TurnLifecycle.PRE_COMPOSE)
+
+    # Specialist (no opt-ins): interactive-only hooks are filtered out at dispatch,
+    # while ALL_MODES extensions and standing_models remain active.
+    _specialist_mode(ctx)
+    assert refl.on_candidate_response not in ctx.get_interceptors(TurnLifecycle.CANDIDATE_RESPONSE)
+    assert scout.on_turn_settle_hook not in ctx.get_interceptors(TurnLifecycle.ON_TURN_SETTLE)
+    assert diag.on_turn_settle_hook in ctx.get_interceptors(TurnLifecycle.ON_TURN_SETTLE)
+    assert guard.on_tool_result in ctx.get_interceptors(TurnLifecycle.TOOL_RESULT)
+    assert standing.pre_compose_hook in ctx.get_interceptors(TurnLifecycle.PRE_COMPOSE)
+
+    # Profile opt-in re-enables the hook; explicit facility_overrides take precedence.
+    _specialist_mode(ctx, _profile({"reflection": True, "standing_models": False}))
+    assert refl.on_candidate_response in ctx.get_interceptors(TurnLifecycle.CANDIDATE_RESPONSE)
+    assert standing.pre_compose_hook not in ctx.get_interceptors(TurnLifecycle.PRE_COMPOSE)
+
+    ctx.facility_overrides["reflection"] = False
+    assert refl.on_candidate_response not in ctx.get_interceptors(TurnLifecycle.CANDIDATE_RESPONSE)
+
+
+def test_composer_mode_for_recognizes_agent_profile(ctx):
+    from decafclaw.context_types import composer_mode_for
+
+    assert composer_mode_for(ctx) is ComposerMode.INTERACTIVE
+    ctx.agent_profile = _profile()
+    assert composer_mode_for(ctx) is ComposerMode.SPECIALIST
+
+
+def test_specialist_can_opt_into_any_context_facility(ctx):
+    from decafclaw.extensions.scratchpad_notes import ScratchpadNotesExtension
+
+    ext = ScratchpadNotesExtension({}, ctx.config)
+    _specialist_mode(ctx)
+    assert ext.is_enabled_for_turn(ctx) is False
+
+    _specialist_mode(ctx, _profile({"scratchpad_notes": True}))
+    assert ext.is_enabled_for_turn(ctx) is True

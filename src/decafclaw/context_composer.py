@@ -68,6 +68,7 @@ from .context_tools import (
     update_iteration_tools,
 )
 from .context_types import (
+    NON_SPECIALIST_MODES,
     ROLE_REMAP,
     ComposedContext,
     ComposerMode,
@@ -330,6 +331,8 @@ class ContextComposer:
         ctx.composer.last_recalled_facts = []
         ctx.composer.last_provenance = {}
         ctx.composer.injected_paths.clear()
+        ctx.tools.preempt_matches = set()
+        ctx.skills.preempt_matches = set()
 
         # -- PRE_COMPOSE fixed-cost wave (#1454, #1486, #1507, #1574) --
         # HEAD messages mount outside the archived history (see below); DELTA
@@ -554,10 +557,9 @@ class ContextComposer:
         # It rides in the ephemeral working-memory envelope: the line changes
         # every turn and would otherwise replay as a stale number in history.
         # Specialist turns skip it unless the profile opts in via `context`.
-        from .agents import is_specialist, specialist_hook_enabled
-
-        status_enabled = config.agent.show_context_status and (
-            not is_specialist(ctx) or specialist_hook_enabled(ctx, "context_status")
+        status_enabled = config.agent.show_context_status and ctx.facility_enabled(
+            "context_status",
+            default_modes=NON_SPECIALIST_MODES,
         )
         if status_enabled:
             effective_window = self._get_context_window_size(config, ctx)

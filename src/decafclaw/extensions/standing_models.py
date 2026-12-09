@@ -35,6 +35,7 @@ import logging
 from pathlib import Path, PurePath
 from typing import Any
 
+from decafclaw.context_types import INTERACTIVE_AND_SPECIALIST_MODES, SourceEntry
 from decafclaw.events import EventBus, TurnLifecycle
 from decafclaw.prompts import wrap_xml
 from decafclaw.util import estimate_tokens
@@ -57,6 +58,8 @@ _TRUNCATION_MARKER = "\n\n[standing models truncated — call vault_read for ful
 class StandingModelsExtension(BaseExtension):
     """Inject ambient standing model abstracts as a HEAD system message."""
 
+    default_modes = INTERACTIVE_AND_SPECIALIST_MODES
+
     def __init__(self, options: dict[str, Any], config: Any):
         super().__init__(name="standing_models")
         self.options = options or {}
@@ -75,20 +78,15 @@ class StandingModelsExtension(BaseExtension):
             return None
 
     def _contribute(self, ctx: Any):
-        from decafclaw.agents import is_specialist
-        from decafclaw.context_types import ComposerMode, SourceEntry
-
         config = getattr(ctx, "config", None) or self.config
-        mode = getattr(getattr(ctx, "composer", None), "mode", ComposerMode.INTERACTIVE)
-        profile = getattr(ctx, "agent_profile", None)
-        specialist = is_specialist(ctx)
-        if mode.is_skip and not specialist:
+        if not self.is_enabled_for_turn(ctx):
             return None
 
         # Specialist turns bypass the global config list (#2299): only the
         # profile's own standing models are ambient. An empty profile list
         # means no standing-model block at all, not a fallback to global.
-        if specialist:
+        profile = getattr(ctx, "agent_profile", None)
+        if profile is not None:
             patterns = list(getattr(profile, "standing_models", None) or [])
         else:
             patterns = list(config.standing_models or [])

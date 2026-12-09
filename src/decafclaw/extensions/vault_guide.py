@@ -50,11 +50,10 @@ class VaultGuideExtension(BaseExtension):
             return None
 
     def _contribute(self, ctx: Any):
-        from decafclaw.context_types import ComposerMode, SourceEntry
+        from decafclaw.context_types import SourceEntry
 
         config = getattr(ctx, "config", None) or self.config
-        mode = getattr(getattr(ctx, "composer", None), "mode", ComposerMode.INTERACTIVE)
-        if not config.vault_guide.enabled or mode.is_skip:
+        if not config.vault_guide.enabled or not self.is_enabled_for_turn(ctx):
             return None
 
         rel_path = config.vault_guide.path

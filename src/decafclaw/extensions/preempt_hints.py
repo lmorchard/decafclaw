@@ -21,7 +21,7 @@ import html
 import logging
 from typing import TYPE_CHECKING, Any
 
-from decafclaw.context_types import ComposerMode, SourceEntry
+from decafclaw.context_types import ComposerMode, SourceEntry, facility_enabled
 from decafclaw.events import EventBus, TurnLifecycle
 from decafclaw.preempt_search import match_tools, tokenize
 from decafclaw.tool_definitions import collect_all_tool_defs
@@ -66,15 +66,10 @@ class PreemptHintsExtension(BaseExtension):
             return None
 
     def _contribute(self, ctx: Any, user_message: str):
-        from decafclaw.agents import specialist_hook_enabled
-
         config = getattr(ctx, "config", None) or self.config
         mode = getattr(getattr(ctx, "composer", None), "mode", ComposerMode.INTERACTIVE)
 
-        # Non-interactive modes already skip pre-emptive hints (#1355). A
-        # specialist turn may opt back in through its profile's `context`
-        # block; every other skip mode stays off.
-        if mode.is_skip and not specialist_hook_enabled(ctx, "preempt_hints"):
+        if not self.is_enabled_for_turn(ctx, mode=mode):
             return None
 
         tool_entry = compose_preempt_matches(ctx, config, user_message, mode)
@@ -134,9 +129,7 @@ def compose_preempt_matches(ctx: "Context", config, user_message: str, mode: Com
     # but stable across agent iterations within the turn.
     ctx.tools.preempt_matches = set()
 
-    from decafclaw.agents import specialist_hook_enabled
-
-    if mode.is_skip and not specialist_hook_enabled(ctx, "preempt_hints"):
+    if not facility_enabled(ctx, "preempt_hints", mode=mode):
         return None
 
     cfg = config.agent.preemptive_search
@@ -230,9 +223,7 @@ def compose_preempt_skill_matches(
     """
     ctx.skills.preempt_matches = set()
 
-    from decafclaw.agents import specialist_hook_enabled
-
-    if mode.is_skip and not specialist_hook_enabled(ctx, "preempt_hints"):
+    if not facility_enabled(ctx, "preempt_hints", mode=mode):
         return None, None
 
     cfg = config.agent.preemptive_search

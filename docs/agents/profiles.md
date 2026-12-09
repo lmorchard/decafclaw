@@ -38,7 +38,11 @@ Optional:
 - `background` — boolean
 - `initialPrompt` / `initial-prompt` — opening prompt
 - `standing-models` — vault page paths/globs injected as L1 abstracts
-- `context` — hook opt-in map, all `false` by default
+- `context` — facility opt-in map (`false` by default for interactive-only
+  hooks/sources like `preempt_hints`, `reflection`, `improvement_scout`,
+  `aside_observer`, `context_status`, `vault_retrieval`, `vault_guide`,
+  `vault_references`, `mentions`, `recent_journal`, `scratchpad_notes`,
+  `mem0`; `standing_models` is active by default and may be opted out)
 
 **Unknown keys are a discovery rejection.** Claude Code silently ignores
 unrecognized fields; DecafClaw refuses to load the profile, so a typo like
@@ -60,13 +64,13 @@ A turn with `ctx.agent_profile` set switches to `ComposerMode.SPECIALIST`:
 - Base system prompt: profile Markdown body plus pinned skill bodies only.
   `AGENT.md`, `USER.md`, `CUSTOM.md`, `<skill_catalog>`, and always-loaded
   bundled skills are omitted.
-- Interactive-only context sources (memory retrieval, notes/journal, vault
-  guide, mentions, pre-empt hints) are skipped.
+- Interactive-only extensions and `context_status` stay off unless the
+  profile's `context` block opts in (enforced centrally through
+  `ctx.facility_enabled()` and `ctx.get_interceptors()`).
 - Global `standing_models` are bypassed; the profile's `standing-models` list
   is used instead (same L1 extraction and token budget).
-- `preempt_hints`, `reflection`, `improvement_scout`, `aside_observer`, and
-  `context_status` stay off unless the profile's `context` block opts in.
-- `diagnostics_and_telemetry` and compaction remain active unconditionally.
+- `diagnostics_and_telemetry`, `compaction`, and `output_guard` remain active
+  unconditionally.
 - Skill auto-rediscovery is skipped so it cannot overwrite the specialist
   prompt mid-conversation.
 

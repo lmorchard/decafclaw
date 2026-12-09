@@ -9,7 +9,14 @@ from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Any, Callable
 from uuid import uuid4
 
-from .context_types import UNATTENDED_TASK_MODES, ComposerState, TaskMode
+from .context_types import (
+    INTERACTIVE_ONLY_MODES,
+    UNATTENDED_TASK_MODES,
+    ComposerMode,
+    ComposerState,
+    TaskMode,
+    facility_enabled,
+)
 from .events import TurnLifecycle
 from .llm import call_llm, call_llm_streaming
 
@@ -262,6 +269,9 @@ class Context:
         self.skip_vault_retrieval: bool = False
         self.skip_memory_extension: bool = False
         self.skip_archive: bool = False
+        # Explicit per-turn facility overrides (extension/feature name -> bool),
+        # applied on top of turn mode and specialist profile policy (#2299).
+        self.facility_overrides: dict[str, bool] = {}
         self.wiki_page: str | None = None  # open wiki page from web UI
         self.active_model: str = ""  # named model config from config.model_configs
         # From TurnKind.task_mode_for() (conversation_manager.py): one of the
@@ -300,6 +310,24 @@ class Context:
         """
         return self.conv_id or self.channel_id or fallback
 
+    def facility_enabled(
+        self,
+        name: str,
+        *,
+        default_modes: frozenset[ComposerMode] = INTERACTIVE_ONLY_MODES,
+        mode: ComposerMode | None = None,
+    ) -> bool:
+        """Return whether a turn facility (extension or composer feature) is active."""
+        return facility_enabled(self, name, default_modes=default_modes, mode=mode)
+
+    def _is_hook_enabled(self, hook: Callable) -> bool:
+        """Return False when a hook's owning extension is gated off for this turn."""
+        owner = getattr(hook, "__self__", None)
+        check = getattr(owner, "is_enabled_for_turn", None)
+        if callable(check):
+            return bool(check(self))
+        return True
+
     def add_interceptor(self, phase: TurnLifecycle, hook: Callable) -> None:
         """Register a hook for a lifecycle phase."""
         if phase not in self._interceptors:
@@ -307,11 +335,11 @@ class Context:
         self._interceptors[phase].append(hook)
 
     def get_interceptors(self, phase: TurnLifecycle) -> list[Callable]:
-        """Get all registered hooks for a lifecycle phase in registration order."""
+        """Get active registered hooks for a lifecycle phase in registration order."""
         hooks = list(self._interceptors.get(phase, []))
         if self.event_bus and hasattr(self.event_bus, "get_lifecycle_hooks"):
             hooks.extend(self.event_bus.get_lifecycle_hooks(phase))
-        return hooks
+        return [hook for hook in hooks if self._is_hook_enabled(hook)]
 
     def llm(self) -> BoundLlmClient:
         """Return an LLM client configured with the primary model ID."""

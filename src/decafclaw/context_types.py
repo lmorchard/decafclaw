@@ -11,6 +11,7 @@ unwatched partitions.
 from __future__ import annotations
 
 import enum
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import TYPE_CHECKING, Any
@@ -123,6 +124,97 @@ UNATTENDED_TASK_MODES: frozenset[TaskMode] = frozenset(
 UNWATCHED_TASK_MODES: frozenset[TaskMode] = frozenset(
     mode for mode, traits in TASK_MODE_TRAITS.items() if not traits.watched
 )
+
+# Canonical ComposerMode sets for turn-facility gating (#2299).
+ALL_MODES: frozenset[ComposerMode] = frozenset(ComposerMode)
+INTERACTIVE_ONLY_MODES: frozenset[ComposerMode] = frozenset({ComposerMode.INTERACTIVE})
+NON_SPECIALIST_MODES: frozenset[ComposerMode] = frozenset(
+    mode for mode in ComposerMode if mode is not ComposerMode.SPECIALIST
+)
+INTERACTIVE_AND_SPECIALIST_MODES: frozenset[ComposerMode] = frozenset(
+    {ComposerMode.INTERACTIVE, ComposerMode.SPECIALIST}
+)
+
+_LEGACY_SKIP_ATTRS: dict[str, str] = {
+    "reflection": "skip_reflection",
+    "vault_retrieval": "skip_vault_retrieval",
+    "mem0": "skip_memory_extension",
+}
+
+
+def composer_mode_for(ctx: "Context | None") -> ComposerMode:
+    """Map a runtime context to its ``ComposerMode``.
+
+    Single source of the turn-mode classification across the runner, composer,
+    and facility policy: an active ``agent_profile`` selects ``SPECIALIST``,
+    ``is_child`` selects ``CHILD_AGENT``, and otherwise ``ctx.task_mode``
+    resolves through ``TASK_MODE_TRAITS``.
+    """
+    if ctx is None:
+        return ComposerMode.INTERACTIVE
+    if getattr(ctx, "agent_profile", None) is not None:
+        return ComposerMode.SPECIALIST
+    if getattr(ctx, "is_child", False):
+        return ComposerMode.CHILD_AGENT
+    task_mode = getattr(ctx, "task_mode", TaskMode.INTERACTIVE)
+    traits = TASK_MODE_TRAITS.get(task_mode)
+    return traits.composer_mode if traits is not None else ComposerMode.INTERACTIVE
+
+
+def effective_composer_mode(ctx: "Context | None") -> ComposerMode:
+    """Resolve the active ``ComposerMode`` for ``ctx``, including composed state.
+
+    Prefers ``ComposerMode.SPECIALIST`` when ``ctx.agent_profile`` is set,
+    otherwise honors an explicit non-interactive ``ctx.composer.mode`` (set by
+    ``ContextComposer.compose`` or unit tests) before falling back to
+    :func:`composer_mode_for`.
+    """
+    if ctx is None:
+        return ComposerMode.INTERACTIVE
+    if getattr(ctx, "agent_profile", None) is not None:
+        return ComposerMode.SPECIALIST
+    composer_mode = getattr(getattr(ctx, "composer", None), "mode", None)
+    if isinstance(composer_mode, ComposerMode) and composer_mode is not ComposerMode.INTERACTIVE:
+        return composer_mode
+    return composer_mode_for(ctx)
+
+
+def facility_enabled(
+    ctx: "Context | None",
+    name: str,
+    *,
+    default_modes: frozenset[ComposerMode] = INTERACTIVE_ONLY_MODES,
+    mode: ComposerMode | None = None,
+) -> bool:
+    """Return whether a turn facility (extension or composer feature) is active.
+
+    Precedence (highest to lowest):
+    1. Per-context legacy skip flags (``skip_reflection``, ``skip_vault_retrieval``,
+       ``skip_memory_extension``) when ``True``, and explicit entries in
+       ``ctx.facility_overrides``.
+    2. Specialist profile ``context`` opt-in/opt-out map when the turn is in
+       ``ComposerMode.SPECIALIST`` and ``profile.context`` contains ``name``.
+    3. ``effective_mode in default_modes``.
+    """
+    if ctx is not None:
+        legacy_attr = _LEGACY_SKIP_ATTRS.get(name)
+        if legacy_attr and getattr(ctx, legacy_attr, False):
+            return False
+
+        overrides = getattr(ctx, "facility_overrides", None)
+        if isinstance(overrides, Mapping) and name in overrides:
+            return bool(overrides[name])
+
+    effective_mode = mode if mode is not None else effective_composer_mode(ctx)
+
+    if effective_mode is ComposerMode.SPECIALIST and ctx is not None:
+        profile = getattr(ctx, "agent_profile", None)
+        if profile is not None:
+            profile_context = getattr(profile, "context", None)
+            if isinstance(profile_context, Mapping) and name in profile_context:
+                return bool(profile_context[name])
+
+    return effective_mode in default_modes
 
 
 # -- Diagnostics --------------------------------------------------------------

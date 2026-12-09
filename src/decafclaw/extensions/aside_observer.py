@@ -279,9 +279,7 @@ class AsideObserverExtension(BaseExtension):
             log.warning("Aside observer failed to evaluate settled turn: %s", e)
 
     async def _handle(self, ctx: Any, transcript: list[dict[str, Any]]) -> None:
-        from decafclaw.agents import is_specialist, specialist_hook_enabled
-
-        if is_specialist(ctx) and not specialist_hook_enabled(ctx, "aside_observer"):
+        if not self.is_enabled_for_turn(ctx):
             return
         # Suppress during high-tempo tool runs: a settled transcript dominated
         # by tool chatter means an active build/test/git loop.

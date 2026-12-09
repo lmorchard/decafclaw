@@ -42,15 +42,26 @@ _BUNDLED_AGENTS_DIR = Path(__file__).parent
 
 AGENT_TIERS = ("workspace", "admin", "bundled", "extra")
 
-#: Context hooks a profile may opt into. All default to ``False`` so a
-#: specialist turn carries the profile body and pinned skills only.
+#: Context facilities a specialist profile may opt into. All default to
+#: ``False`` so a specialist turn carries the profile body and pinned skills only.
 CONTEXT_HOOK_KEYS = (
     "context_status",
     "preempt_hints",
     "reflection",
     "improvement_scout",
     "aside_observer",
+    "vault_retrieval",
+    "vault_guide",
+    "vault_references",
+    "mentions",
+    "recent_journal",
+    "scratchpad_notes",
+    "mem0",
 )
+
+# Facilities configurable via `context:` in frontmatter (`standing_models` stays
+# active by default in specialist mode and may be explicitly opted out).
+_ALLOWED_CONTEXT_KEYS = frozenset(CONTEXT_HOOK_KEYS) | {"standing_models"}
 
 _AGENT_MODES = frozenset({"subagent", "session", "all"})
 
@@ -250,7 +261,7 @@ def _validate_types(meta: dict) -> str | None:
         context = {}
     if not isinstance(context, dict):
         return "field 'context' must be a mapping of hook names to booleans"
-    unknown_hooks = sorted(set(context) - set(CONTEXT_HOOK_KEYS))
+    unknown_hooks = sorted(set(context) - _ALLOWED_CONTEXT_KEYS)
     if unknown_hooks:
         return f"unrecognized context hook(s): {', '.join(unknown_hooks)}"
     merged = {key: False for key in CONTEXT_HOOK_KEYS}
@@ -498,27 +509,3 @@ def render_specialist_system_prompt(config, profile: AgentProfile) -> str:
         sections.append("<loaded_skills>\n" + "\n".join(skill_blocks) + "\n</loaded_skills>")
 
     return "\n\n".join(sections)
-
-
-def is_specialist(ctx: "Context | None") -> bool:
-    """True when ``ctx`` is running a specialist profile turn."""
-    if ctx is None:
-        return False
-    if getattr(ctx, "agent_profile", None) is not None:
-        return True
-    mode = getattr(getattr(ctx, "composer", None), "mode", None)
-    from decafclaw.context_types import ComposerMode
-
-    return mode is ComposerMode.SPECIALIST
-
-
-def specialist_hook_enabled(ctx: "Context | None", name: str) -> bool:
-    """True when a specialist turn opted into context hook ``name``.
-
-    Returns False for non-specialist turns; callers use this only to decide
-    whether to override a normal skip, not as the normal-turn policy.
-    """
-    if not is_specialist(ctx):
-        return False
-    profile = getattr(ctx, "agent_profile", None)
-    return bool(profile is not None and profile.hook_enabled(name))

@@ -47,15 +47,6 @@ def _notes_enabled(config: Any) -> bool:
     return bool(getattr(notes_cfg, "enabled", True))
 
 
-def _is_interactive(ctx: Any) -> bool:
-    """Only interactive turns surface scratchpad notes (#299)."""
-    mode = getattr(getattr(ctx, "composer", None), "mode", None)
-    if mode is None:
-        # Direct hook calls (and older callers) default to the interactive path.
-        return True
-    return not mode.is_skip
-
-
 class ScratchpadNotesExtension(BaseExtension):
     """Inject unseen conversation notes as a WORKING_MEMORY contribution."""
 
@@ -86,7 +77,7 @@ class ScratchpadNotesExtension(BaseExtension):
         config = getattr(ctx, "config", None) or self.config
         if not _notes_enabled(config):
             return None
-        if not _is_interactive(ctx):
+        if not self.is_enabled_for_turn(ctx):
             return None
 
         notes_cfg = getattr(config, "notes", None)

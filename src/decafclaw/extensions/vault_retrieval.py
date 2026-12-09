@@ -184,10 +184,7 @@ class VaultRetrievalExtension(BaseExtension):
         config = getattr(ctx, "config", None) or self.config
         self._clear_turn_state(ctx)
 
-        from decafclaw.context_types import ComposerMode
-
-        mode = getattr(getattr(ctx, "composer", None), "mode", ComposerMode.INTERACTIVE)
-        if getattr(ctx, "skip_vault_retrieval", False) or mode.is_skip:
+        if not self.is_enabled_for_turn(ctx):
             return None
 
         retrieval_mode = resolve_retrieval_mode(config, self._option(config, "mode", RetrievalMode.ALWAYS))
