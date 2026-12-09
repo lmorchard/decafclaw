@@ -9,11 +9,13 @@ from __future__ import annotations
 
 import asyncio
 import importlib.util
+import json
 from pathlib import Path
 from unittest.mock import MagicMock
 
 import pytest
 
+from decafclaw import state
 from decafclaw.config import Config, load_config
 from decafclaw.restart import DEFAULT_MAX_WAIT_SECONDS, RestartCoordinator
 from decafclaw.stop_budget import (
@@ -195,10 +197,17 @@ async def test_request_restart_defaults_to_coordinator_budget():
 
 
 @pytest.mark.asyncio
-async def test_request_restart_honours_explicit_override():
+async def test_request_restart_honours_explicit_override(tmp_path):
     shutdown = asyncio.Event()
     coord = RestartCoordinator(shutdown, manager=_busy_manager(), max_wait_seconds=999.0)
     await coord.request_restart(reason="config", on_idle=True, max_wait_seconds=0.01, poll_interval=0.01)
     assert coord._drain_task is not None
     await coord._drain_task
     assert shutdown.is_set() is True
+    # The timeout announces `stopping`. It must land in the scratch file, never
+    # the operator's state log where the watchdog would read it as a freeze (#2329).
+    records = [
+        json.loads(line) for line in state.default_path().read_text(encoding="utf-8").splitlines() if line.strip()
+    ]
+    assert [r["reason"] for r in records if r["state"] == "stopping"] == ["restart:config:timeout"]
+    assert state.default_path().is_relative_to(tmp_path)

@@ -44,7 +44,7 @@ The daemon asserts; the watchdog checks. Neither addresses the other.
 
 **Rotation:** cap at **1 MB**. On exceed, rename to `state.jsonl.1` (replacing any prior), start fresh. Arbitrary by admission — we cannot predict what proves useful, so we choose "probably everything, but bounded."
 
-**Path override:** `DECAFCLAW_STATE_FILE`, mirroring `DECAFCLAW_WATCHDOG_EVIDENCE_DIR` from #2240. Tests must never write production state — that mistake already occurred twice.
+**Path override:** `DECAFCLAW_STATE_FILE`, mirroring `DECAFCLAW_WATCHDOG_EVIDENCE_DIR` from #2240. Tests must never write production state — that mistake already occurred twice. An autouse fixture in `tests/conftest.py` redirects the file to `tmp_path` for every test, so a module-local fixture cannot leave an uncovered announce path writing the operator's log.
 
 ## 4. Claims
 
