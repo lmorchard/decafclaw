@@ -53,7 +53,7 @@ Auxiliary prompt surfaces (`REFLECTION.md`, memory sweep, compaction full/increm
 │ WORKING MEMORY (this turn only)         │
 │ - vault retrieval, recent journal,      │
 │   scratchpad notes, recalled facts,     │
-│   [Context: ...] status line            │
+│   mise en place, [Context: ...]         │
 └─────────────────────────────────────────┘
 ```
 
@@ -69,7 +69,7 @@ Auxiliary prompt surfaces (`REFLECTION.md`, memory sweep, compaction full/increm
 | `EPILOGUE` | Directly after current user message | Yes (replays in place) |
 | `WORKING_MEMORY` | Bundled into one `<working_memory>` message at the end | No (this turn only) |
 
-`WORKING_MEMORY` holds ephemeral discovery (proactive vault retrieval, recent journal entries, scratchpad notes, recalled facts, and `[Context: ...]`). Leaving it unarchived keeps the historical prefix byte-identical for provider prompt caches and avoids feeding retrieved blobs into compaction. Surfaced vault paths travel as `working_memory.vault_paths` metadata on the archived user row (stripped by `assemble_provider_history` before provider calls) and drive Context Inspector provenance capsules.
+`WORKING_MEMORY` holds ephemeral discovery (proactive vault retrieval, recent journal entries, scratchpad notes, recalled facts, the Mise en Place wake snapshot, and `[Context: ...]`). Leaving it unarchived keeps the historical prefix byte-identical for provider prompt caches and avoids feeding retrieved blobs into compaction. Wake turns mount a scoped `<mise_en_place>` block here, gated by `mise.enabled`; see [Mise en Place](../behavior/mise.md#wake-injection). Surfaced vault paths travel as `working_memory.vault_paths` metadata on the archived user row (stripped by `assemble_provider_history` before provider calls) and drive Context Inspector provenance capsules.
 
 #### Activated skills block
 
@@ -92,7 +92,7 @@ On-demand skills in `ctx.skills.activated` render into one ephemeral `<activated
 1. Truncate oversized user messages
 2. Assemble system prompt
 3. Prepare memory budget
-4. Run `PRE_COMPOSE` hooks in two waves (fixed-cost hooks first; `consumes_dynamic_budget=True` hooks second after publishing `ComposerState.dynamic_token_budget`)
+4. Run `PRE_COMPOSE` hooks in two waves (fixed-cost hooks first; `consumes_dynamic_budget=True` hooks second after publishing `ComposerState.dynamic_token_budget`), then collect a scoped Mise en Place snapshot for unattended wakes
 5. Archive user message with provenance metadata
 6. Filter/remap history roles
 7. Classify tools into active vs. deferred (`agent.tool_context_budget_pct` × effective window, clamped to at least the critical-tier sum)

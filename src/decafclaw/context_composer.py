@@ -25,6 +25,7 @@ from .archive import LLM_ROLES
 from .attachments import resolve_attachments
 from .conversation_paths import sidecar_path
 from .image_budget import apply_image_budget
+from .mise_context import compose_mise_context
 from .preempt_search import match_tools, tokenize
 from .telemetry import get_tracer
 from .tool_definitions import (
@@ -345,6 +346,17 @@ class ContextComposer:
             budget_consumers=False,
         )
         sources.extend(hook_sources)
+
+        # -- Mise en Place wake snapshot (#2162) --
+        # Wake turns get a transient <mise_en_place> block assembled from the
+        # deterministic collector. Computed before the fixed-token phase so
+        # its tokens are charged before the dynamic retrieval pool publishes
+        # its budget. The block rides in working memory and is never archived.
+        mise_msgs, mise_entry = await compose_mise_context(ctx)
+        if mise_msgs:
+            working_memory_msgs.extend(mise_msgs)
+        if mise_entry is not None:
+            sources.append(mise_entry)
 
         # -- Activated skill bodies (#1823) --
         # Render before the fixed-token phase so the dynamic retrieval pool
