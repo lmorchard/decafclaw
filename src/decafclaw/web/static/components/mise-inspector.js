@@ -16,7 +16,6 @@ const STATUS_LABELS = {
 export class MiseInspector extends LitElement {
   static properties = {
     _open: { type: Boolean, state: true },
-    /** @type {MiseSnapshot|null} */
     _snapshot: { type: Object, state: true },
     _loading: { type: Boolean, state: true },
     _refreshing: { type: Boolean, state: true },
@@ -176,7 +175,7 @@ export class MiseInspector extends LitElement {
     return html`<span class="mise-badge">${label}</span>`;
   }
 
-  /** @param {MiseSection} section */
+  /** @param {string} pointer */
   #renderPointer(pointer) {
     if (/^https?:\/\//i.test(pointer)) {
       return html`<a class="mise-pointer" href=${pointer} target="_blank" rel="noopener">${pointer}</a>`;
