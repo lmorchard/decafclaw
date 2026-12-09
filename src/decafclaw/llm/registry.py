@@ -55,7 +55,14 @@ def clear_providers() -> None:
 
     ``init_providers`` (the config-reload point) calls this, so a reload
     resets both the registry and the negative cache in one step (#1304).
+    Providers that hold external resources (FastembedProvider's worker child
+    process) expose ``close()``; closing them here keeps a reload from
+    leaking the replaced instance's resources.
     """
+    for provider in _providers.values():
+        close = getattr(provider, "close", None)
+        if callable(close):
+            close()
     _providers.clear()
     _failed_model_info.clear()
 
@@ -75,8 +82,15 @@ def init_providers(config: Any) -> None:
     clear_providers()
 
     # Built-in local embedding provider. Always available, no config entry
-    # needed; the fastembed package is imported lazily on first use.
-    register_provider(PROVIDER_FASTEMBED, FastembedProvider())
+    # needed; the fastembed package is imported lazily on first use. Its
+    # worker child process starts on the first embedding request, never here.
+    register_provider(
+        PROVIDER_FASTEMBED,
+        FastembedProvider(
+            worker_idle_timeout_sec=config.embedding.fastembed_worker_idle_timeout_sec,
+            worker_max_rss_mb=config.embedding.fastembed_worker_max_rss_mb,
+        ),
+    )
 
     for name, pc in config.providers.items():
         provider_type = pc.type
