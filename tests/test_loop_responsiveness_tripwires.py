@@ -1,4 +1,4 @@
-"""Loop-responsiveness tripwires for the async handlers in #2251/#2325.
+"""Loop-responsiveness tripwires for the async handlers in #2251/#2324/#2325.
 
 Handlers that ran synchronous disk/JSON/SSL/``rglob`` work directly on the
 event loop stalled the whole server — the ``/ping`` liveness canary went
@@ -16,6 +16,9 @@ deaf while the blocking call ran:
    inline ``append_record`` → ``rotate_if_needed`` pattern (#2325).
 5. The backlinks subscriber walked the vault with ``rglob`` and rewrote
    ``backlinks.json`` inline on every ``vault_changed`` event (#2325).
+6. Vault retrieval ran synchronous SQLite queries, per-candidate file
+   reads, and a ``vault.rglob("*.md")`` scan per unresolved wiki-link
+   inline on the turn path (#2324).
 
 The pattern follows ``contrib/skills/scavenger/test_env_exec_event_loop.py``
 (#2216): a ticker task counts event-loop iterations while a fake blocking
@@ -34,9 +37,10 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 from httpx import ASGITransport, AsyncClient
 
-from decafclaw import backlinks, reflection_metrics, retrieval_telemetry, tool_telemetry
+from decafclaw import backlinks, memory_context, reflection_metrics, retrieval_telemetry, tool_telemetry
 from decafclaw.conversation_manager import ConversationManager
 from decafclaw.events import EventBus
+from decafclaw.extensions.vault_retrieval import VaultRetrievalExtension
 from decafclaw.http_server import create_app
 from decafclaw.media import ToolResult
 from decafclaw.notification_channels import ntfy as ntfy_mod
@@ -591,3 +595,172 @@ async def test_vault_tags_tool_does_not_block_loop_during_vault_scan(config, mon
         f"event loop was starved: only {sample.get('advanced', 0)} tick(s) advanced during "
         "the vault tag scan — collect_all_tags is back inline on the loop (#2327)"
     )
+
+
+# -- 10. Vault retrieval: sync SQLite/filesystem work off the loop -----------
+#
+# ``retrieve_memory_context`` / ``search_vault_content`` ran synchronous SQLite
+# queries, per-candidate file reads, and a ``vault.rglob("*.md")`` scan per
+# unresolved wiki-link inline on the turn path (#2324). Each probe below stands
+# in for one of those blocking steps and only returns once the loop has ticked.
+
+
+def _retrieval_hit(**extra):
+    hit = {
+        "id": 1,
+        "entry_text": "retrieved body",
+        "source_type": "page",
+        "similarity": 0.9,
+        "file_path": "",
+    }
+    hit.update(extra)
+    return hit
+
+
+async def _run_while_ticking(call, ticks, done):
+    """Run ``call()`` with the event-loop ticker live."""
+    ticker_task = asyncio.create_task(_ticker(ticks, done))
+    try:
+        return await call()
+    finally:
+        done.set()
+        await ticker_task
+
+
+def _assert_advanced(label, sample):
+    assert sample.get("advanced", 0) >= NEEDED_TICKS, (
+        f"event loop was starved: only {sample.get('advanced', 0)} tick(s) advanced during "
+        f"{label} — it is back inline on the loop (#2324)"
+    )
+
+
+@pytest.mark.asyncio
+async def test_retrieve_memory_context_offloads_search_and_expansion(config, monkeypatch):
+    ticks: list = []
+    done = asyncio.Event()
+    dense_sample: dict = {}
+    lexical_sample: dict = {}
+    expansion_sample: dict = {}
+
+    monkeypatch.setattr(
+        memory_context,
+        "search_similar_sync",
+        _loop_probe(dense_sample, ticks, result=[_retrieval_hit()]),
+    )
+    monkeypatch.setattr(
+        memory_context,
+        "search_fts_sync",
+        _loop_probe(lexical_sample, ticks, result=[]),
+    )
+
+    def fake_expand(config, results, similarity_discount=0.7):
+        _loop_probe(expansion_sample, ticks)()
+        return results
+
+    monkeypatch.setattr(memory_context, "_expand_graph_links", fake_expand)
+
+    results = await _run_while_ticking(
+        lambda: memory_context.retrieve_memory_context(config, "hello"),
+        ticks,
+        done,
+    )
+
+    assert len(results) == 1
+    _assert_advanced("dense search", dense_sample)
+    _assert_advanced("lexical search", lexical_sample)
+    _assert_advanced("graph expansion", expansion_sample)
+
+
+@pytest.mark.asyncio
+async def test_retrieve_memory_context_offloads_enrichment(config, monkeypatch):
+    ticks: list = []
+    done = asyncio.Event()
+    enrich_sample: dict = {}
+
+    monkeypatch.setattr(memory_context, "search_similar_sync", lambda *args, **kwargs: [_retrieval_hit()])
+    monkeypatch.setattr(memory_context, "search_fts_sync", lambda *args, **kwargs: [])
+
+    def fake_enrich(config, results):
+        _loop_probe(enrich_sample, ticks)()
+        return results
+
+    monkeypatch.setattr(memory_context, "_enrich_results", fake_enrich)
+    monkeypatch.setattr(
+        memory_context,
+        "_expand_graph_links",
+        lambda config, results, similarity_discount=0.7: results,
+    )
+
+    results = await _run_while_ticking(
+        lambda: memory_context.retrieve_memory_context(config, "hello"),
+        ticks,
+        done,
+    )
+
+    assert len(results) == 1
+    _assert_advanced("result enrichment", enrich_sample)
+
+
+@pytest.mark.asyncio
+async def test_search_vault_content_offloads_sync_branches(config, monkeypatch):
+    ticks: list = []
+    done = asyncio.Event()
+    dense_sample: dict = {}
+    lexical_sample: dict = {}
+
+    monkeypatch.setattr(
+        memory_context,
+        "search_similar_sync",
+        _loop_probe(dense_sample, ticks, result=[_retrieval_hit()]),
+    )
+    monkeypatch.setattr(
+        memory_context,
+        "search_fts_sync",
+        _loop_probe(lexical_sample, ticks, result=[]),
+    )
+
+    results = await _run_while_ticking(
+        lambda: memory_context.search_vault_content(config, "hello"),
+        ticks,
+        done,
+    )
+
+    assert len(results) == 1
+    _assert_advanced("vault search dense branch", dense_sample)
+    _assert_advanced("vault search lexical branch", lexical_sample)
+
+
+@pytest.mark.asyncio
+async def test_vault_retrieval_pre_compose_offloads_retrieval(config, ctx, monkeypatch):
+    """The PRE_COMPOSE hook keeps the loop responsive end to end (#2324)."""
+    ticks: list = []
+    done = asyncio.Event()
+    dense_sample: dict = {}
+    lexical_sample: dict = {}
+
+    monkeypatch.setattr(
+        memory_context,
+        "search_similar_sync",
+        _loop_probe(dense_sample, ticks, result=[_retrieval_hit()]),
+    )
+    monkeypatch.setattr(
+        memory_context,
+        "search_fts_sync",
+        _loop_probe(lexical_sample, ticks, result=[]),
+    )
+    monkeypatch.setattr(
+        memory_context,
+        "_expand_graph_links",
+        lambda config, results, similarity_discount=0.7: results,
+    )
+
+    extension = VaultRetrievalExtension({}, config)
+    contribution = await _run_while_ticking(
+        lambda: extension.pre_compose_hook(ctx, "hello", []),
+        ticks,
+        done,
+    )
+
+    assert contribution is not None
+    _assert_advanced("pre-compose retrieval", dense_sample)
+    _assert_advanced("pre-compose lexical search", lexical_sample)

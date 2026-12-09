@@ -523,6 +523,15 @@ class TestWikiLinkRegex:
         # Should not match malformed syntax
         assert _WIKI_LINK_RE.findall("Not a [[link") == []
 
+    def test_rejects_newline_spanning_match(self):
+        """An unclosed bracket must not swallow following lines (#2324)."""
+        assert _WIKI_LINK_RE.findall("[[line one\nline two]]") == []
+
+    def test_rejects_oversized_match(self):
+        """An ANSI/PTY span must not become a 300-char page name (#2324)."""
+        assert _WIKI_LINK_RE.findall("[[" + "x" * 300 + "]]") == []
+        assert _WIKI_LINK_RE.findall("[[" + "x" * 300 + "|display]]") == []
+
 
 # -- Enrich results ------------------------------------------------------------
 
@@ -636,3 +645,40 @@ class TestExpandGraphLinks:
     def test_empty_results(self, config):
         expanded = _expand_graph_links(config, [])
         assert expanded == []
+
+    def test_scans_vault_once_for_many_dangling_links(self, config, tmp_path, monkeypatch):
+        """One page map per expansion pass, not one rglob per unresolved link (#2324)."""
+        from pathlib import Path
+
+        vault_dir = tmp_path / "vault"
+        vault_dir.mkdir()
+        source = vault_dir / "source.md"
+        source.write_text("See [[missing-one]], [[missing-two]], and [[missing-three]].")
+        config.vault.vault_path = str(vault_dir)
+
+        real_rglob = Path.rglob
+        calls: list[str] = []
+
+        def counting_rglob(self, pattern):
+            if pattern == "*.md":
+                calls.append(str(self))
+            return real_rglob(self, pattern)
+
+        monkeypatch.setattr(Path, "rglob", counting_rglob)
+        results = [{"entry_text": "source", "file_path": "source.md", "similarity": 0.8, "source_type": "page"}]
+        expanded = _expand_graph_links(config, results)
+
+        assert len(expanded) == 1  # dangling links add nothing
+        assert len(calls) == 1, f"vault scanned {len(calls)} times for three links; expected one index build"
+
+    def test_skips_oversized_and_newline_links(self, config, tmp_path):
+        vault_dir = tmp_path / "vault"
+        vault_dir.mkdir()
+        source = vault_dir / "source.md"
+        source.write_text("[[" + "x" * 300 + "]]\n[[a\nb]]\n")
+        config.vault.vault_path = str(vault_dir)
+        results = [{"entry_text": "source", "file_path": "source.md", "similarity": 0.8, "source_type": "page"}]
+
+        expanded = _expand_graph_links(config, results)
+
+        assert len(expanded) == 1
