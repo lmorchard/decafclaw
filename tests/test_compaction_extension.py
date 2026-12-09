@@ -126,6 +126,37 @@ class TestPreCompactionDispatch:
                 await compact_history(ctx, history)
 
 
+class TestSecurityFlagPreservation:
+    async def test_flagged_tool_result_marker_survives_compaction(self, config, ctx):
+        from decafclaw.extensions.output_guard import SECURITY_WARNING_PREFIX
+
+        ctx.config.compaction.memory_sweep_enabled = False
+        ctx.config.compaction.preserve_turns = 2
+        marker = f"{SECURITY_WARNING_PREFIX} risk=high; credential: API key redacted.]"
+
+        for i in range(6):
+            append_message(config, "test-conv", {"role": "user", "content": f"message {i}"})
+            append_message(config, "test-conv", {"role": "assistant", "content": f"response {i}"})
+            if i == 0:
+                append_message(
+                    config,
+                    "test-conv",
+                    {
+                        "role": "tool",
+                        "tool_call_id": "tc-flagged",
+                        "content": f"{marker}\nredacted body",
+                    },
+                )
+
+        history: list = []
+        with patch(LIFECYCLE, new_callable=AsyncMock, return_value=_summary_response()):
+            assert await compact_history(ctx, history) is True
+
+        assert history
+        assert marker in history[0]["content"]
+        assert "Security flags retained across compaction" in history[0]["content"]
+
+
 class TestPolicy:
     async def test_compacts_when_prompt_exceeds_threshold(self, ctx):
         ctx.config.compaction.max_tokens = 1000
