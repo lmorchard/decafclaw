@@ -3071,6 +3071,24 @@ paths:
               - suppressed
               title: McpSuppressionRequest
               type: object
+  /api/mise:
+    get:
+      summary: Get Mise Snapshot
+      description: Return the current Mise en Place snapshot for the inspector.
+      operationId: get_mise_snapshot_api_mise_get
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MiseSnapshotResponse'
+      parameters:
+      - name: refresh
+        in: query
+        required: false
+        schema:
+          type: string
   /:
     get:
       summary: Serve Index
@@ -4422,6 +4440,74 @@ components:
       - tool_count
       - schema_bytes
       title: McpServerInfo
+    MiseSectionResponse:
+      properties:
+        name:
+          type: string
+          title: Name
+        status:
+          type: string
+          title: Status
+        attention_count:
+          type: integer
+          title: Attention Count
+        summary:
+          type: string
+          title: Summary
+          default: ''
+        pointers:
+          items:
+            type: string
+          type: array
+          title: Pointers
+          default: []
+        data:
+          additionalProperties: true
+          type: object
+          title: Data
+          default: {}
+        error:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Error
+        duration_ms:
+          type: integer
+          title: Duration Ms
+          default: 0
+        collected_at:
+          type: string
+          title: Collected At
+          default: ''
+      type: object
+      required:
+      - name
+      - status
+      - attention_count
+      title: MiseSectionResponse
+    MiseSnapshotResponse:
+      properties:
+        schema_version:
+          type: integer
+          title: Schema Version
+        generated_at:
+          type: string
+          title: Generated At
+        attention_count:
+          type: integer
+          title: Attention Count
+        sections:
+          items:
+            $ref: '#/components/schemas/MiseSectionResponse'
+          type: array
+          title: Sections
+      type: object
+      required:
+      - schema_version
+      - generated_at
+      - attention_count
+      - sections
+      title: MiseSnapshotResponse
     ModelCatalogResponse:
       properties:
         default_model:

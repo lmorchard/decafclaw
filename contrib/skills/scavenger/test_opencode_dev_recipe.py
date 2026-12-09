@@ -96,6 +96,23 @@ def test_opencode_dev_deepens_shallow_checkouts_via_a_hook() -> None:
     assert "safe.directory" in code
 
 
+def test_opencode_dev_declares_flex_and_gemini_models_under_otari() -> None:
+    """The otari provider block must declare the two newer models (#2337).
+
+    A worker asked for `deepseek-v4.1-flash-1017-flex` or `gemini-3.8-flash`
+    got "model not found" because the baked opencode.json only knew the two
+    original models.
+    """
+    code = _strip_comments(_recipe_body())
+    # The otari block precedes the portia-llamacpp block in the printf body.
+    otari_block = code.split('"portia-llamacpp"')[0]
+    assert '"id": "deepseek/deepseek-v4.1-flash-1017-flex"' in otari_block
+    assert '"id": "google/gemini-3.8-flash"' in otari_block
+    # The originally declared models stay declared.
+    assert '"id": "deepseek/deepseek-v4.1-flash-1017"' in otari_block
+    assert '"id": "deepseek/deepseek-v4-pro"' in otari_block
+
+
 # --- Behavior against real git ----------------------------------------------
 
 

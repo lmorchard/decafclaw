@@ -192,6 +192,112 @@ BUILD_CONTEXT_TOKEN = "SCAVENGER_BUILD_CONTEXT_SENTINEL"
 # because it holds credentials.
 ENV_VARS_FILE = os.path.expanduser("~/.config/scavenger/env-vars.json")
 
+# Controller-side credential seeding (#2337): the plaintext provider config
+# file used when no live Config is attached (standalone engine use). Inside
+# the server, callers pass the live Config's providers instead.
+PROVIDERS_CONFIG_FILE = os.path.expanduser("~/.decafclaw/decafclaw/config.json")
+
+# Controller-side credential seeding (#2337): accepted provider names mapped
+# to the (api-key, base-url) environment variables they populate. Seeding by
+# provider name keeps secret values out of LLM tool arguments: the values are
+# resolved here, on the controller, and stored in the 0600 env_vars store.
+PROVIDER_ENV_MAP: Dict[str, Tuple[str, str]] = {
+    "openai": ("OPENAI_API_KEY", "OPENAI_BASE_URL"),
+    "otari-homelab": ("OPENAI_API_KEY", "OPENAI_BASE_URL"),
+    "portia-llamacpp": ("PORTIA_API_KEY", "PORTIA_BASE_URL"),
+    "anthropic": ("ANTHROPIC_API_KEY", "ANTHROPIC_BASE_URL"),
+}
+
+
+def _provider_key_and_url(entry: Any) -> Tuple[str, str]:
+    """Return (api_key, url) from a ProviderConfig dataclass or a plain config.json dict."""
+    if isinstance(entry, dict):
+        return str(entry.get("api_key") or ""), str(entry.get("url") or "")
+    return str(getattr(entry, "api_key", "") or ""), str(getattr(entry, "url", "") or "")
+
+
+def _provider_base_url(url_env: str, url: str) -> str:
+    """Normalize a seeded base URL for its target variable.
+
+    OpenAI-style providers may publish a ``/responses`` endpoint; the standard
+    v1 base is what OpenAI-compatible clients expect (same normalization the
+    runner applies when forwarding).
+    """
+    if url_env == "OPENAI_BASE_URL":
+        return url.replace("/responses", "")
+    return url
+
+
+def resolve_provider_credentials(
+    names: List[str], config: Any = None, config_file: Optional[str] = None
+) -> Dict[str, str]:
+    """Resolve named controller-side provider credentials into an env mapping (#2337).
+
+    Provider entries come from ``config.providers`` (a live Config's
+    ``dict[str, ProviderConfig]``) when it holds one, else from ``config_file``
+    (default ``PROVIDERS_CONFIG_FILE``; plain dicts). Raises ValueError when a
+    requested provider name is unknown or its entry holds no api_key, so a
+    typo or an unconfigured provider fails closed instead of seeding nothing.
+    """
+    providers: Any = getattr(config, "providers", None) if config is not None else None
+    source = "the live config"
+    if not isinstance(providers, dict) or not providers:
+        source = config_file or PROVIDERS_CONFIG_FILE
+        try:
+            with open(source, "r", encoding="utf-8") as f:
+                providers = json.load(f).get("providers", {})
+        except (OSError, ValueError) as e:
+            raise ValueError(f"Could not read provider config from {source}: {e}") from e
+    if not isinstance(providers, dict):
+        providers = {}
+
+    creds: Dict[str, str] = {}
+    for name in names or []:
+        if name not in PROVIDER_ENV_MAP:
+            raise ValueError(f"Unknown provider {name!r}; known providers: {', '.join(sorted(PROVIDER_ENV_MAP))}")
+        api_key, url = _provider_key_and_url(providers.get(name) or {})
+        key_env, url_env = PROVIDER_ENV_MAP[name]
+        if not api_key:
+            raise ValueError(f"Provider {name!r} has no api_key in {source}")
+        creds[key_env] = api_key
+        if url:
+            creds[url_env] = _provider_base_url(url_env, url)
+    return creds
+
+
+def resolve_gh_token() -> Tuple[Optional[str], str]:
+    """Resolve a GitHub token controller-side (#2337).
+
+    Returns ``(token, source)`` with source one of ``"env"``, ``"identity"``
+    (the ghflow machine-identity token file), or ``"gh-auth"`` (the active
+    ``gh auth token`` user). ``token`` is None when nothing is configured.
+    """
+    token = os.environ.get("GH_TOKEN") or os.environ.get("GITHUB_TOKEN")
+    if token:
+        return token, "env"
+
+    ghflow_id_file = Path.home() / ".config/ghflow/identity.json"
+    if ghflow_id_file.is_file():
+        try:
+            id_data = json.loads(ghflow_id_file.read_text(encoding="utf-8"))
+            tok_file_ref = id_data.get("token_file")
+            if tok_file_ref:
+                tok_path = Path(tok_file_ref).expanduser()
+                if tok_path.is_file():
+                    tok_val = tok_path.read_text(encoding="utf-8").strip()
+                    if tok_val:
+                        return tok_val, "identity"
+        except Exception as e:
+            log.debug("Could not read ghflow identity token: %s", e)
+
+    try:
+        res = subprocess.run(["gh", "auth", "token"], capture_output=True, text=True, check=True)
+        token = res.stdout.strip()
+    except Exception:
+        token = None
+    return (token, "gh-auth") if token else (None, "gh-auth")
+
+
 # Container labels. Readers accept the previous decafclaw.* names so existing
 # environments remain visible after the engine is made standalone.
 LABEL_ENV_ID = "scavenger.env_id"
@@ -1123,6 +1229,20 @@ def image_exists_args(host: HostConfig, tag: str) -> List[str]:
     return [host.engine, "image", "inspect", tag]
 
 
+def container_exists_args(host: HostConfig, container: str) -> List[str]:
+    """Build argv that exits 0 when the container is present on the host."""
+    if host.engine == "podman":
+        return [host.engine, "container", "exists", container]
+    return [host.engine, "container", "inspect", container]
+
+
+def volume_exists_args(host: HostConfig, volume: str) -> List[str]:
+    """Build argv that exits 0 when the volume is present on the host."""
+    if host.engine == "podman":
+        return [host.engine, "volume", "exists", volume]
+    return [host.engine, "volume", "inspect", volume]
+
+
 def image_build_args(host: HostConfig, tag: str, build_context: str = EMPTY_BUILD_CONTEXT) -> List[str]:
     """Build argv that builds an image from a Dockerfile on stdin.
 
@@ -1814,10 +1934,43 @@ def env_sync(
             raise RuntimeError(f"Sync-down failed: {ssh_err.strip()}")
 
 
+def _env_still_present(host: HostConfig, res: EnvReservation) -> Optional[bool]:
+    """Return whether the environment's container/volume still exist on the host.
+
+    ``True`` — something is still there, ``False`` — confirmed absent, ``None`` —
+    undetermined (a check could not reach the host or answered ambiguously).
+
+    A native workspace is confirmed gone by the ``rm -rf`` itself, so it is not
+    probed here.
+    """
+    if res.kind == "native":
+        return None
+    c_name = res.container_name or f"scavenger-env-{res.env_id}"
+    v_name = res.volume_name or f"scavenger-vol-{res.env_id}"
+    try:
+        c_check = run_ssh(host.ssh_alias, remote_argv(container_exists_args(host, c_name)))
+        v_check = run_ssh(host.ssh_alias, remote_argv(volume_exists_args(host, v_name)))
+    except Exception:
+        return None
+    # A non-zero exit from an `exists`/`inspect` probe that could not reach the
+    # host is indistinguishable from "absent", so require the probe itself to
+    # have completed for a negative answer to count.
+    if c_check.returncode not in (0, 1) or v_check.returncode not in (0, 1):
+        return None
+    return (c_check.returncode == 0) or (v_check.returncode == 0)
+
+
 def env_destroy(fleet: Dict[str, HostConfig], env_id: str) -> bool:
     """Tear down a reserved environment on its host and drop it from the cache.
 
-    The cache entry is kept when the host teardown fails, so the environment is not orphaned.
+    The cache entry is kept when the host teardown fails, so the environment is
+    not orphaned. But a non-clean teardown result is *not* proof that the
+    environment survives: the remote remove command is ``|| true``, so a non-zero
+    exit means the SSH transport failed (or timed out), not that removal failed.
+    In that case the environment is re-checked directly, and the lease is dropped
+    when the container and volume are confirmed absent — otherwise a destroy that
+    actually removed the environment but failed in transit would leave a stale
+    lease on a container that is already gone.
     """
     res = find_lease(fleet, env_id)
     if not res:
@@ -1827,6 +1980,7 @@ def env_destroy(fleet: Dict[str, HostConfig], env_id: str) -> bool:
     if not host:
         return False
 
+    teardown_error: Optional[str] = None
     try:
         if res.kind == "native":
             ws = res.workspace_path or f"workspaces/{env_id}"
@@ -1840,16 +1994,34 @@ def env_destroy(fleet: Dict[str, HostConfig], env_id: str) -> bool:
                 f"{remote_argv(volume_rm_args(host, v_name))} 2>/dev/null || true",
             )
     except Exception as e:
-        print(f"⚠️ Failed to destroy {env_id} on {host.name}: {e}", file=sys.stderr)
-        return False
+        teardown_error = str(e)
+        destroy_res = None
 
-    if destroy_res.returncode != 0:
-        print(
-            f"⚠️ Destroy of {env_id} on {host.name} failed (rc={destroy_res.returncode}): "
-            f"{(destroy_res.stderr or '').strip()}",
-            file=sys.stderr,
-        )
-        return False
+    if destroy_res is None or destroy_res.returncode != 0:
+        # The teardown result is not clean. Before deciding the environment
+        # survives, verify what is actually on the host — a timeout or a
+        # non-zero transport result says nothing about whether the removal ran.
+        present = _env_still_present(host, res)
+        if present is False:
+            print(
+                f"⚠️ Destroy of {env_id} on {host.name} did not return cleanly"
+                f"{f' ({teardown_error})' if teardown_error else ''}, but the "
+                f"container and volume are both gone; releasing the lease.",
+                file=sys.stderr,
+            )
+        else:
+            if teardown_error is not None:
+                print(f"⚠️ Failed to destroy {env_id} on {host.name}: {teardown_error}", file=sys.stderr)
+            else:
+                # destroy_res is None only via the exception path above, which
+                # sets teardown_error; the guard keeps the access type-safe.
+                rc = destroy_res.returncode if destroy_res is not None else "n/a"
+                stderr_text = (destroy_res.stderr or "").strip() if destroy_res is not None else ""
+                print(
+                    f"⚠️ Destroy of {env_id} on {host.name} failed (rc={rc}): {stderr_text}",
+                    file=sys.stderr,
+                )
+            return False
 
     def drop(leases: Dict[str, EnvReservation]) -> None:
         leases.pop(env_id, None)

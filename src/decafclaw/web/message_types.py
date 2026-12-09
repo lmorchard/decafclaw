@@ -254,6 +254,8 @@ class SrvConvSelected(TypedDict):
     title: NotRequired[str]
     read_only: NotRequired[bool]
     pending_confirmation: NotRequired[dict[str, object]]
+    folder: NotRequired[str]
+    section: NotRequired[str]
 
 
 class SrvConversationStatus(TypedDict):
