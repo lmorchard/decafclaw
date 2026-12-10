@@ -10,6 +10,7 @@ from decafclaw.tools.tool_registry import (
     Priority,
     add_fetched_tools,
     build_deferred_list_text,
+    build_mcp_catalog_text,
     build_tool_guidance_text,
     classify_tools,
     estimate_tool_tokens,
@@ -299,6 +300,8 @@ class TestClassifyTools:
 
         config.compaction.max_tokens = 300000
         config.agent.tool_context_budget_pct = 0.10
+        # Ceiling off: this test covers the window math in isolation (#2381).
+        config.agent.tool_context_budget_max_tokens = 0
         config.model_configs["small"] = ModelConfig(provider="local", model="tiny", context_window_size=32000)
 
         assert config.tool_context_budget_for("small") == 3200
@@ -326,6 +329,65 @@ class TestClassifyTools:
         assert len(active_big) == 10
         assert deferred_big == []
         assert effective_big == config.tool_context_budget_for("big")
+
+    def test_suppressed_mcp_tools_stay_deferred_with_huge_budget(self, config):
+        """Tools of a server in ``suppressed_mcp_servers`` never enter the
+        active set even when the budget would afford them; they remain in
+        the deferred pool so tool_search can match against them (#2381)."""
+        config.compaction.max_tokens = 1000000
+        tools = [
+            _make_tool_def("mcp__big_srv__one", priority="normal"),
+            _make_tool_def("mcp__big_srv__two", priority="normal"),
+            _make_tool_def("norm_other", priority="normal"),
+        ]
+        active, deferred, _ = classify_tools(tools, config, suppressed_mcp_servers={"big_srv"})
+        active_names = {td["function"]["name"] for td in active}
+        deferred_names = {td["function"]["name"] for td in deferred}
+        assert "mcp__big_srv__one" not in active_names
+        assert "mcp__big_srv__two" not in active_names
+        assert {"mcp__big_srv__one", "mcp__big_srv__two"} <= deferred_names
+        assert "norm_other" in active_names
+
+    def test_fetched_mcp_tool_bypasses_server_suppression(self, config):
+        """tool_search fetch promotion (fetched_names ⊆ force_critical) is the
+        explicit request that loads a matching tool from an on-demand server
+        (#2381) — only the matching tool, not the whole server."""
+        config.compaction.max_tokens = 1000000
+        tools = [
+            _make_tool_def("mcp__big_srv__one", priority="normal"),
+            _make_tool_def("mcp__big_srv__two", priority="normal"),
+        ]
+        active, deferred, _ = classify_tools(
+            tools, config, fetched_names={"mcp__big_srv__one"}, suppressed_mcp_servers={"big_srv"}
+        )
+        assert {td["function"]["name"] for td in active} == {"mcp__big_srv__one"}
+        assert {td["function"]["name"] for td in deferred} == {"mcp__big_srv__two"}
+
+    def test_budget_ceiling_defers_tools_on_large_window(self, config):
+        """The absolute ceiling keeps a 1M-token window from affording every
+        tool eagerly (#2381): past the ceiling, tools stay deferred for
+        tool_search instead of loading on turn zero."""
+        from decafclaw.config_types import ModelConfig
+
+        config.compaction.max_tokens = 1_048_576
+        config.agent.tool_context_budget_pct = 0.10
+        config.model_configs["huge"] = ModelConfig(provider="local", model="huge", context_window_size=1_048_576)
+        tools = [_make_tool_def(f"norm_{i}", "x" * 4000, priority="normal") for i in range(3)]
+        per_tool = estimate_tool_tokens([tools[0]])
+
+        # Uncapped, the 1M window affords ~104k tokens: all three tools load.
+        config.agent.tool_context_budget_max_tokens = 0
+        active_all, deferred_all, _ = classify_tools(tools, config, model_name="huge")
+        assert len(active_all) == 3
+        assert deferred_all == []
+
+        # Capped below the tools' combined cost: some stay deferred even
+        # though the 1M window alone would afford all of them.
+        config.agent.tool_context_budget_max_tokens = per_tool + per_tool // 2
+        active_capped, deferred_capped, effective = classify_tools(tools, config, model_name="huge")
+        assert effective == per_tool + per_tool // 2
+        assert 0 < len(active_capped) < 3
+        assert len(deferred_capped) == 3 - len(active_capped)
 
 
 def test_build_tool_list_uses_active_model_window(ctx):
@@ -549,6 +611,20 @@ class TestBuildDeferredListText:
         assert "### Tools from MCP server `playwright`" in text
         assert "### Tools from MCP server `slack`" in text
 
+    def test_hidden_mcp_servers_get_no_catalog_section(self):
+        """Suppressed on-demand servers are advertised via the compact
+        <mcp_catalog> block instead of per-tool catalogue sections, so the
+        deferred list does not re-spend the tokens the suppression saved
+        (#2381)."""
+        tools = [
+            _make_tool_def("mcp__playwright__click", "Click element"),
+            _make_tool_def("mcp__slack__send", "Send a message"),
+        ]
+        text = build_deferred_list_text(tools, core_names=set(), hidden_mcp_servers={"playwright"})
+        assert "### Tools from MCP server `playwright`" not in text
+        assert "mcp__playwright__click" not in text
+        assert "### Tools from MCP server `slack`" in text
+
     def test_skill_tools_hidden(self):
         """Skill tools never render to the visible catalog. They stay in
         the deferred pool so tool_search can match against them and
@@ -713,6 +789,55 @@ class TestBuildDeferredListText:
         assert "```" not in text
         assert "SELECT" not in text
         assert "- mcp__sqlite__query — Query records from SQLite database." in text
+
+
+class TestBuildMcpCatalogText:
+    """The compact <mcp_catalog> block for suppressed on-demand servers (#2381).
+
+    One line per server replaces the per-tool catalogue sections that would
+    otherwise cost tens of thousands of tokens on 1M-window models.
+    """
+
+    def test_empty_entries_returns_none(self):
+        """Nothing suppressed → no block: healthy conversations pay no prompt
+        tokens for it."""
+        assert build_mcp_catalog_text([]) is None
+
+    def test_entries_render_compact_lines(self):
+        text = build_mcp_catalog_text(
+            [{"name": "playwright", "tool_count": 25, "description": "Browser automation for tests"}]
+        )
+        assert text is not None
+        assert text.startswith("<mcp_catalog>\n")
+        assert text.endswith("\n</mcp_catalog>")
+        assert "- playwright: Browser automation for tests (25 tools)" in text
+        # The block must tell the model how to pull a server in.
+        assert "tool_search" in text
+        assert "unsuppress" in text
+
+    def test_missing_description_renders_name_and_count(self):
+        text = build_mcp_catalog_text([{"name": "fx4a", "tool_count": 42, "description": ""}])
+        assert text is not None
+        assert "- fx4a (42 tools)" in text
+
+    def test_entries_sorted_by_name(self):
+        text = build_mcp_catalog_text(
+            [
+                {"name": "zed-srv", "tool_count": 1, "description": ""},
+                {"name": "alpha-srv", "tool_count": 1, "description": ""},
+            ]
+        )
+        assert text is not None
+        assert text.index("alpha-srv") < text.index("zed-srv")
+
+    def test_whitespace_collapsed_in_description(self):
+        text = build_mcp_catalog_text([{"name": "srv", "tool_count": 2, "description": "multi\n   line   description"}])
+        assert text is not None
+        assert "- srv: multi line description (2 tools)" in text
+
+    def test_blank_names_render_nothing(self):
+        """Every entry blank → None rather than a bare wrapper."""
+        assert build_mcp_catalog_text([{"name": "   ", "tool_count": 3, "description": ""}]) is None
 
 
 class TestNormalizeDeferredDescription:

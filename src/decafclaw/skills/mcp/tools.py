@@ -31,9 +31,16 @@ async def tool_mcp_status(ctx: "Context", action: str = "status", server: str = 
     if not registry or not registry.servers:
         return "No MCP servers configured."
 
-    from decafclaw.mcp_suppression import load_suppressed_servers
+    from decafclaw.mcp_suppression import effective_suppressed_servers, load_suppressed_servers
 
-    suppressed = load_suppressed_servers(ctx.config, ctx.key(""))
+    conv_id = ctx.key("")
+    suppressed = load_suppressed_servers(ctx.config, conv_id)
+    effective = effective_suppressed_servers(
+        ctx.config,
+        conv_id,
+        registry=registry,
+        agent_profile=getattr(ctx, "agent_profile", None),
+    )
 
     lines = ["MCP Server Status:\n"]
     for name, state in registry.servers.items():
@@ -54,6 +61,9 @@ async def tool_mcp_status(ctx: "Context", action: str = "status", server: str = 
         status = state.status.value
         if name in suppressed and state.config.enabled:
             status = "suppressed (this conversation)"
+        elif name in effective and state.config.enabled:
+            # On-demand server this conversation has not activated (#2381).
+            status = "on-demand (tools not loaded; use tool_search or unsuppress)"
         lines.append(f"- **{name}** ({state.config.type}, {status}): {counts_str}")
 
     return "\n".join(lines)
@@ -359,6 +369,7 @@ TOOL_DEFINITIONS = [
                 "Use 'status' (default) to see servers and their tools, resources, and prompts. "
                 "Use 'disable'/'enable' with a server to persist and apply the change live without a restart. "
                 "Use 'suppress'/'unsuppress' with a server to hide its tools from this conversation only. "
+                "Servers with mode on_demand load no tools until unsuppressed or fetched via tool_search. "
                 "Use 'restart' to reconnect a specific server or reload all config. "
                 "Restart also re-reads the MCP config file to pick up changes."
             ),

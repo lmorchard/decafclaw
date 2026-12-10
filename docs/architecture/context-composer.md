@@ -27,6 +27,7 @@ Each section is wrapped in XML delimiters during assembly (`load_system_prompt` 
 | `<deferred_tools>` | `build_deferred_list_text` (marks tripped tools `[degraded: repeated errors]`) | At least one deferred tool |
 | `<tool_guidance>` | Active tools' `prompt_guidelines` | At least one active tool declares guidelines |
 | `<tool_degradation>` | Tripped tool circuit breakers (`ctx.tools.tripped_tools`) | At least one tripped tool |
+| `<mcp_catalog>` | `build_mcp_catalog_text` (one line per suppressed on-demand MCP server: name, description, tool count) | At least one suppressed `on_demand` MCP server has tools (#2381) |
 
 Auxiliary prompt surfaces (`REFLECTION.md`, memory sweep, compaction full/incremental inputs) use the same `wrap_xml(tag, body)` convention (`<retrieved_context>`, `<prior_turn_tools>`, `<user_request>`, `<tool_results>`, `<assistant_response>`, `<messages_to_compact>`, `<decision_slice>`, `<previous_summary>`, `<new_messages>`).
 
@@ -96,10 +97,10 @@ On-demand skills in `ctx.skills.activated` render into one ephemeral `<activated
 4. Run `PRE_COMPOSE` hooks in two waves (fixed-cost hooks first; `consumes_dynamic_budget=True` hooks second after publishing `ComposerState.dynamic_token_budget`), then collect a scoped Mise en Place snapshot for unattended wakes
 5. Archive user message with provenance metadata
 6. Filter/remap history roles
-7. Classify tools into active vs. deferred (`agent.tool_context_budget_pct` × effective window, clamped to at least the critical-tier sum)
+7. Classify tools into active vs. deferred (`agent.tool_context_budget_pct` × effective window, capped by `agent.tool_context_budget_max_tokens` when positive, clamped to at least the critical-tier sum). Tools of suppressed on-demand MCP servers (#2381) never enter the active set on their own; they stay in the deferred pool for `tool_search` while the `<mcp_catalog>` block advertises the servers.
 8. Return `ComposedContext(messages, tools, deferred_tools, total_tokens_estimated, sources, retrieved_context_text)`
 
-Iteration tool changes (`tool_search`, dynamic `get_tools(ctx)`) refresh `<deferred_tools>` and `<tool_guidance>` via `ContextComposer.update_iteration_tools()`.
+Iteration tool changes (`tool_search`, dynamic `get_tools(ctx)`) refresh `<deferred_tools>`, `<tool_guidance>`, and `<mcp_catalog>` via `ContextComposer.update_iteration_tools()`.
 
 `ComposerMode` (`TaskMode` → `TurnKind.task_mode_for()`):
 

@@ -24,8 +24,20 @@ Configure servers in `data/{agent_id}/mcp_servers.json` (Claude Code compatible 
 ```
 
 - **Types**: `stdio` (`command`, `args`, `env`, `cwd`) and `http` (`url`, `headers`).
-- **Optional fields**: `timeout` (ms, default `30000`), `enabled` (`true`), `required` (`false`), `env`, `cwd` (relative paths resolve inside the workspace), and `protocol` (`"auto"` | `"2024-11-05"` | `"2026-07-28"`).
+- **Optional fields**: `timeout` (ms, default `30000`), `enabled` (`true`), `required` (`false`), `env`, `cwd` (relative paths resolve inside the workspace), `protocol` (`"auto"` | `"2024-11-05"` | `"2026-07-28"`), and `mode`/`description` (see [On-demand servers](#on-demand-servers)).
 - **`required`** declares a server reliable enough to gate a deploy — see [Deploy gating](#deploy-gating) below. Omitted means `false`.
+
+### On-demand servers
+
+A server with `"mode": "on_demand"` (or the equivalent `"default_suppressed": true`) keeps its tools out of the active tool payload until the conversation asks for them. This matters on large-window models: the percentage tool budget (`agent.tool_context_budget_pct`, capped by `agent.tool_context_budget_max_tokens`) would otherwise afford nearly every MCP server eagerly on turn zero, spending tens of thousands of schema tokens per turn on tools a conversation never calls.
+
+An on-demand server is advertised compactly instead: suppressed servers appear in a one-line-per-server `<mcp_catalog>` system block (server name, `description`, tool count) so the model knows the capability exists. The conversation pulls a server in three ways:
+
+- **`tool_search`** — a match fetches only the matching tools, not the whole server.
+- **`mcp_status(action="unsuppress", server=...)`** — activates the whole server for the conversation (persisted as an `activated` entry in the per-conversation `mcp_suppression.json` sidecar, so later turns keep the tools).
+- **Specialist profiles** (`agents/<name>.md`, see [agent profiles](../agents/profiles.md)) declaring the server in `mcpServers` bypass default suppression at turn zero.
+
+Suppression is per conversation: activating a server in one conversation leaves every other conversation's payload untouched. A direct call to a non-activated server's tool is refused with guidance toward `tool_search`/`unsuppress`. Unknown `mode` values fall back to `"always"` with a warning; a non-boolean `default_suppressed` is read as `false`.
 
 ### Deploy gating
 

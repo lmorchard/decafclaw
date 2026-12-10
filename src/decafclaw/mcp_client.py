@@ -80,6 +80,16 @@ PROTOCOL_LEGACY = "2024-11-05"
 PROTOCOL_MODERN = "2026-07-28"
 _VALID_PROTOCOLS = frozenset({PROTOCOL_AUTO, PROTOCOL_LEGACY, PROTOCOL_MODERN})
 
+# Tool-load mode (#2381). "always" loads the server's tools into the active
+# set like any other tool source. "on_demand" keeps them out of the active
+# payload until the conversation asks for them: tool_search fetches matching
+# tools, mcp_status(action="unsuppress") activates the whole server, and a
+# specialist profile declaring the server in `mcpServers` bypasses the
+# default suppression at turn zero.
+MCP_MODE_ALWAYS = "always"
+MCP_MODE_ON_DEMAND = "on_demand"
+_VALID_MODES = frozenset({MCP_MODE_ALWAYS, MCP_MODE_ON_DEMAND})
+
 
 @dataclass
 class MCPServerConfig:
@@ -108,6 +118,16 @@ class MCPServerConfig:
     # mcp_servers.json means NOT required, so a new server never silently
     # acquires the power to roll back a release.
     required: bool = False
+    # Tool-load mode (#2381). "always" (default) loads the server's tools into
+    # the active set; "on_demand" keeps them out of the active payload until
+    # the conversation activates the server (tool_search fetch,
+    # mcp_status(action="unsuppress"), or a specialist profile that declares
+    # it). Omitted in mcp_servers.json means "always".
+    mode: str = MCP_MODE_ALWAYS
+    # One-line description used by the compact <mcp_catalog> block that
+    # advertises suppressed on-demand servers (#2381). Empty means the
+    # catalog line carries just the server name and tool count.
+    description: str = ""
 
 
 def _expand_env(value: str) -> str:
@@ -225,6 +245,30 @@ def load_mcp_config(config) -> list[MCPServerConfig]:
             log.warning(f"MCP server {name!r}: required must be a boolean; treating as not required")
             required = False
 
+        # Tool-load mode (#2381). ``mode: "on_demand"`` (or the equivalent
+        # ``default_suppressed: true``) keeps the server's tools out of the
+        # active payload until the conversation activates it. Unknown mode
+        # values fall back to "always" with a warning; a non-bool
+        # ``default_suppressed`` fails closed to not-suppressed.
+        mode = server_data.get("mode", MCP_MODE_ALWAYS)
+        if not isinstance(mode, str) or mode not in _VALID_MODES:
+            log.warning(
+                f"MCP server {name!r}: unknown mode {mode!r}; "
+                f"expected one of {sorted(_VALID_MODES)}. Using {MCP_MODE_ALWAYS!r}."
+            )
+            mode = MCP_MODE_ALWAYS
+        default_suppressed = server_data.get("default_suppressed", False)
+        if not isinstance(default_suppressed, bool):
+            log.warning(f"MCP server {name!r}: default_suppressed must be a boolean; treating as not suppressed")
+            default_suppressed = False
+        if default_suppressed:
+            mode = MCP_MODE_ON_DEMAND
+
+        description = server_data.get("description", "")
+        if not isinstance(description, str):
+            log.warning(f"MCP server {name!r}: description must be a string; ignoring")
+            description = ""
+
         configs.append(
             MCPServerConfig(
                 name=name,
@@ -239,6 +283,8 @@ def load_mcp_config(config) -> list[MCPServerConfig]:
                 protocol=protocol,
                 enabled=enabled,
                 required=required,
+                mode=mode,
+                description=description,
             )
         )
 

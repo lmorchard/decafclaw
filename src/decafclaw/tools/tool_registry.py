@@ -6,7 +6,7 @@ import re
 from enum import Enum
 from typing import TYPE_CHECKING
 
-from ..mcp_client import parse_mcp_tool_name
+from ..mcp_client import _normalize_server_segment, parse_mcp_tool_name
 from ..model_catalog import effective_context_window
 from ..util import estimate_tokens
 from .native_tools import _load_native_tools
@@ -123,6 +123,7 @@ def classify_tools(
     *,
     model_name: str = "",
     tripped_names: set[str] | None = None,
+    suppressed_mcp_servers: set[str] | None = None,
 ) -> tuple[list[dict], list[dict], int]:
     """Split tool definitions into active and deferred sets by priority.
 
@@ -140,10 +141,22 @@ def classify_tools(
     failing tool. They land in the deferred pool, where the catalogue renders
     them with the :data:`DEGRADED_NOTICE` label.
 
+    Tools owned by a server in ``suppressed_mcp_servers`` (#2381) likewise
+    never enter the active set on their own: an ``on_demand`` MCP server
+    stays out of the payload until the conversation asks for it. The
+    exception is explicit fetch promotion — ``tool_search`` matches land in
+    ``fetched_names`` (force-critical) and load only the matching tools.
+    Their definitions stay in the deferred pool so ``tool_search`` can
+    match against them; callers rendering the deferred catalogue should
+    hide those servers' sections (``hidden_mcp_servers``) and advertise the
+    servers compactly via :func:`build_mcp_catalog_text` instead.
+
     The token budget is the only limit on the active set; there is no
     tool-count cap (#1692). The budget scales with the context window of
     ``model_name`` (the active conversation model, #1718) rather than the
-    global ``compaction.max_tokens`` proxy.
+    global ``compaction.max_tokens`` proxy, and is capped by
+    ``agent.tool_context_budget_max_tokens`` (#2381) so large windows do
+    not defeat incremental disclosure.
 
     The critical tier is the floor, so the fill allowance is clamped to
     ``max(configured budget, critical tokens)`` (#1741). Without the clamp a
@@ -167,6 +180,10 @@ def classify_tools(
     fetched_names = set(fetched_names or ())
     skill_tool_names = set(skill_tool_names or ())
     tripped_names = set(tripped_names or ())
+    # Registry server names may contain hyphens, but namespaced tool names
+    # carry the underscore-normalized segment (_normalize_server_segment).
+    # Normalize both sides so the comparison matches either spelling.
+    suppressed_mcp_servers = {_normalize_server_segment(name) for name in (suppressed_mcp_servers or ())}
     skill_tool_owners = getattr(config, "skill_tool_owners", {}) or {}
 
     always_loaded_tools = get_always_loaded_tool_names(config)
@@ -201,6 +218,7 @@ def classify_tools(
     # directly, skipping the skill body that documents how to use it.
     hidden_skill_tools: list[dict] = []
     tripped_tool_defs: list[dict] = []
+    suppressed_mcp_tool_defs: list[dict] = []
     critical: list[dict] = []
     normal: list[dict] = []
     low: list[dict] = []
@@ -217,6 +235,17 @@ def classify_tools(
         if name in skill_tool_owners and name not in skill_tool_names and name not in always_loaded_tools:
             hidden_skill_tools.append(td)
             continue
+        if suppressed_mcp_servers and name not in force_critical:
+            parsed = parse_mcp_tool_name(name)
+            server = parsed[0] if parsed is not None else None
+            if server and server in suppressed_mcp_servers:
+                # On-demand server this conversation has not activated
+                # (#2381): stays in the deferred pool for tool_search, but
+                # never enters the active set on its own. Fetch promotion
+                # (fetched_names ⊆ force_critical) is the explicit request
+                # that loads a matching tool.
+                suppressed_mcp_tool_defs.append(td)
+                continue
         prio = get_priority(td, config, force_critical)
         if prio == Priority.CRITICAL.value:
             critical.append(td)
@@ -266,18 +295,22 @@ def classify_tools(
     # deferred regardless of budget — they're for tool_search lookup,
     # never for direct callability via the active set. Tripped tools
     # (#326) join them in the deferred pool, labelled with
-    # DEGRADED_NOTICE when the catalogue renders them.
+    # DEGRADED_NOTICE when the catalogue renders them. Suppressed
+    # on-demand MCP tools (#2381) join too: searchable, never active
+    # until fetched.
     deferred.extend(hidden_skill_tools)
     deferred.extend(tripped_tool_defs)
+    deferred.extend(suppressed_mcp_tool_defs)
 
     if deferred:
         log.info(
-            "Tool classification: %d active (%d tokens), %d deferred (%d hidden skill tools, %d tripped)",
+            "Tool classification: %d active (%d tokens), %d deferred (%d hidden skill tools, %d tripped, %d suppressed MCP)",
             len(active),
             active_tokens,
             len(deferred),
             len(hidden_skill_tools),
             len(tripped_tool_defs),
+            len(suppressed_mcp_tool_defs),
         )
     return active, deferred, effective_budget
 
@@ -451,6 +484,7 @@ def build_deferred_list_text(
     core_names: set[str],
     *,
     degraded_names: set[str] | None = None,
+    hidden_mcp_servers: set[str] | None = None,
 ) -> str:
     """Build the deferred tool list block for system prompt injection.
 
@@ -464,6 +498,11 @@ def build_deferred_list_text(
     suffix, so the model sees the tool exists without receiving an
     active schema for it.
 
+    Servers in ``hidden_mcp_servers`` (#2381) get no per-tool section at
+    all: their tools stay in the deferred pool for ``tool_search``, while
+    the compact ``<mcp_catalog>`` block (:func:`build_mcp_catalog_text`)
+    advertises the servers instead of dozens of catalogue lines.
+
     ``core_names`` is required: the caller owns the built-in catalogue and
     passes its names. Reading them here used to import the ``tools`` package
     __init__, which made this module part of the registry cycle (#1339).
@@ -472,6 +511,9 @@ def build_deferred_list_text(
         return ""
 
     degraded_names = set(degraded_names or ())
+    # Same normalization as classify_tools: parsed tool names carry the
+    # underscore-normalized server segment.
+    hidden_mcp_servers = {_normalize_server_segment(name) for name in (hidden_mcp_servers or ())}
     core_tools: list[dict] = []
     mcp_tools: dict[str, list[dict]] = {}
 
@@ -481,6 +523,8 @@ def build_deferred_list_text(
         if name.startswith("mcp__"):
             parsed = parse_mcp_tool_name(name)
             server = parsed[0] if parsed is not None else "unknown"
+            if server in hidden_mcp_servers:
+                continue
             mcp_tools.setdefault(server, []).append(td)
         elif name in core_names:
             core_tools.append(td)
@@ -524,6 +568,39 @@ def build_deferred_list_text(
     # the main system prompt. The empty-input early-return above still
     # yields "" (no dangling wrapper). See docs/architecture/context-composer.md.
     return "<deferred_tools>\n" + "\n".join(lines) + "\n</deferred_tools>"
+
+
+def build_mcp_catalog_text(entries: list[dict]) -> str | None:
+    """Build the <mcp_catalog> block advertising suppressed on-demand servers (#2381).
+
+    ``entries`` carries one dict per server with ``name``, ``tool_count``,
+    and ``description`` keys. One compact line per server (~150 tokens for
+    a whole fleet) replaces the per-tool catalogue sections that would
+    otherwise cost tens of thousands of tokens on 1M-window models.
+
+    Returns None when ``entries`` is empty, so healthy conversations pay
+    no prompt tokens for the block.
+    """
+    if not entries:
+        return None
+    lines = [
+        "<mcp_catalog>",
+        "These MCP servers are available on demand; their tools are NOT loaded yet.",
+        'To use one, call tool_search to load its matching tools, or mcp_status(action="unsuppress", server="<name>") to load all of its tools.',
+    ]
+    for entry in sorted(entries, key=lambda e: str(e.get("name", ""))):
+        name = " ".join(str(entry.get("name", "")).split())
+        if not name:
+            continue
+        description = " ".join(str(entry.get("description", "")).split())
+        tool_count = int(entry.get("tool_count", 0))
+        suffix = f": {description}" if description else ""
+        lines.append(f"- {name}{suffix} ({tool_count} tools)")
+    if len(lines) == 3:
+        # Every entry was blank — render nothing rather than a bare wrapper.
+        return None
+    lines.append("</mcp_catalog>")
+    return "\n".join(lines)
 
 
 def build_degradation_guidance_text(degraded_names: set[str] | None) -> str | None:
