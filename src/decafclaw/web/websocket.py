@@ -17,6 +17,7 @@ from typing import TYPE_CHECKING, Any, Awaitable, Callable, cast
 from starlette.websockets import WebSocket, WebSocketDisconnect
 
 from decafclaw.commands import list_invokable_commands
+from decafclaw.config_types import REASONING_EFFORT_LEVELS
 from decafclaw.confirmations import ConfirmationRequest
 from decafclaw.conversation_manager import TurnKind
 from decafclaw.llm import ensure_model_context_window
@@ -25,9 +26,11 @@ from decafclaw.model_catalog import (
     MODELS_CHANGED_EVENT_TYPE,
     effective_default_model,
     effective_turn_model,
+    picker_model_capabilities,
     picker_model_groups,
     picker_models,
 )
+from decafclaw.model_resolution import resolve_model
 from decafclaw.skills.vault._events import VAULT_CHANGED_EVENT_TYPE
 from decafclaw.terminals import VISOR_TAB_ID, default_terminal_target
 from decafclaw.web.auto_titling import maybe_auto_title
@@ -559,6 +562,11 @@ async def _handle_load_history(ws_send: WSSendCallable, index, username, msg, st
         response["context_usage"] = context_usage
     if current_model is not None:
         response["active_model"] = current_model
+    # Capability map so the UI's thinking picker knows what each model
+    # accepts (#2319).
+    caps = picker_model_capabilities(config)
+    if caps:
+        response["model_capabilities"] = caps
     # Send available model configs so the UI can offer a picker
     # (hand-authored + enabled discovered models, #1211)
     picker = picker_models(config)
@@ -573,6 +581,10 @@ async def _handle_load_history(ws_send: WSSendCallable, index, username, msg, st
         from ..inbox import _read_inbox
 
         conv_state = manager.get_state(conv_id)
+        # Thinking-level override persists across turns (#2319); echo it so
+        # a reload/reselect restores the picker state.
+        if conv_state is not None and conv_state.persisted.thinking_level:
+            response["thinking_level"] = conv_state.persisted.thinking_level
         # Off the loop (#2326): the pending-inbox check re-reads the JSONL.
         has_pending_inbox = bool(await asyncio.to_thread(_read_inbox, config, conv_id))
         if conv_state and (conv_state.busy or has_pending_inbox):
@@ -1061,11 +1073,96 @@ async def _handle_set_model(ws_send: WSSendCallable, index, username, msg, state
     if manager:
         manager.set_flag(conv_id, "active_model", model_name)
 
+    # A thinking-level override that the new model cannot honor is cleared
+    # (#2319) — the echo carries the surviving value so every client's
+    # picker agrees with the server state.
+    thinking_level = ""
+    if manager:
+        conv_state = manager.get_state(conv_id)
+        current = conv_state.persisted.thinking_level if conv_state else None
+        if current:
+            if _thinking_level_error(config, model_name, current) is None:
+                thinking_level = current
+            else:
+                manager.set_flag(conv_id, "thinking_level", None)
+
     await ws_send(
         {
             "type": WSMessageType.MODEL_CHANGED,
             "conv_id": conv_id,
             "model": model_name,
+            "thinking_level": thinking_level,
+            "model_capabilities": picker_model_capabilities(config),
+        }
+    )
+
+
+def _thinking_level_error(config, model_name: str, level: str) -> str | None:
+    """Error message when ``level`` cannot apply to ``model_name``, else None.
+
+    Validation rules (#2319): the level must be on the standard effort
+    ladder; the model must reason (``reasoning_supported`` is not False);
+    and when the model enumerates ``thinking_levels``, the level must be
+    among them (an empty/None list means "not enumerated" — any ladder
+    level is accepted best-effort).
+    """
+    if level not in REASONING_EFFORT_LEVELS:
+        return f"Unknown thinking level: {level}"
+    try:
+        _pc, mc = resolve_model(config, model_name)
+    except KeyError:
+        return f"Unknown model: {model_name}"
+    if mc.reasoning_supported is False:
+        return f"Model {model_name!r} does not support reasoning"
+    levels = mc.thinking_levels or []
+    if levels and level not in levels:
+        return f"Model {model_name!r} does not accept thinking level {level!r} (accepts: {', '.join(levels)})"
+    return None
+
+
+async def _handle_set_thinking_level(ws_send: WSSendCallable, index, username, msg, state) -> None:
+    """Set or clear the per-conversation thinking/reasoning level override (#2319).
+
+    An empty ``thinking_level`` clears the override ("Default": the model
+    config's ``reasoning_effort`` or the provider's native default applies).
+    The override is validated against the conversation's active model and
+    persisted through ``PersistedTurnState``; the agent loop reads it off
+    ``ctx.thinking_level`` each turn.
+    """
+    conv_id = msg.get("conv_id", "")
+    conv = index.get(conv_id)
+    if not conv or conv.user_id != username:
+        await ws_send({"type": WSMessageType.ERROR, "message": "Conversation not found"})
+        return
+
+    config = state["config"]
+    manager = state.get("manager")
+
+    # Resolve the conversation's active model through the same ladder the
+    # turn resolver uses, so validation checks the model that will run.
+    active_model = ""
+    if manager:
+        conv_state = manager.get_state(conv_id)
+        if conv_state:
+            active_model = conv_state.persisted.active_model
+    model_name = effective_turn_model(config, active_model)
+
+    level = (msg.get("thinking_level") or "").strip().lower()
+    if level:
+        error = _thinking_level_error(config, model_name, level)
+        if error:
+            await ws_send({"type": WSMessageType.ERROR, "message": error})
+            return
+
+    if manager:
+        manager.set_flag(conv_id, "thinking_level", level or None)
+
+    await ws_send(
+        {
+            "type": WSMessageType.THINKING_LEVEL_CHANGED,
+            "conv_id": conv_id,
+            "thinking_level": level,
+            "model_capabilities": picker_model_capabilities(config),
         }
     )
 
@@ -1679,6 +1776,7 @@ _HANDLERS = {
     WSMessageType.CANCEL_TURN: _handle_cancel_turn,
     WSMessageType.SET_EFFORT: _handle_set_model,  # backward compat for old web UI
     WSMessageType.SET_MODEL: _handle_set_model,
+    WSMessageType.SET_THINKING_LEVEL: _handle_set_thinking_level,
     WSMessageType.CONFIRM_RESPONSE: _handle_confirm_response,
     WSMessageType.WIDGET_RESPONSE: _handle_widget_response,
     WSMessageType.LIST_COMMANDS: _handle_list_commands,
@@ -1807,6 +1905,7 @@ def _make_models_available_forwarder(ws_send: WSSendCallable, config):
                 "available_models": picker_models(config),
                 "default_model": effective_default_model(config),
                 "model_groups": picker_model_groups(config),
+                "model_capabilities": picker_model_capabilities(config),
             }
         )
 
@@ -1922,6 +2021,7 @@ async def websocket_chat(websocket: WebSocket, config, event_bus, app_ctx, manag
                 "available_models": picker,
                 "default_model": effective_default_model(config),
                 "model_groups": picker_model_groups(config),
+                "model_capabilities": picker_model_capabilities(config),
             }
         )
 

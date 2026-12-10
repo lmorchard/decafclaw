@@ -62,6 +62,77 @@ _VERTEX_CONTEXT_WINDOWS: dict[str, int] = {
     "gemini-2.5": 1_048_576,
 }
 
+# Curated thinking_level values per Google's verified model docs (#2319,
+# fixtures in tests/fixtures/vertex_docs/). Exact model-id match — the docs
+# enumerate levels per model, not per family. Only ids whose docs are
+# committed as fixtures appear here; unknown ids stay () ("not enumerated"),
+# which the UI renders as the standard effort ladder on a best-effort basis.
+# Gemini 2.5-era ids are deliberately absent: they use ``thinking_budget``
+# and reject ``thinking_level`` (HTTP 400). The docs-derived cache (#2320)
+# supersedes this table when a usable scrape exists.
+_VERTEX_THINKING_LEVELS: dict[str, tuple[str, ...]] = {
+    "gemini-4-hydrogen": ("low", "medium", "high", "xhigh"),
+    "gemini-4-argon": ("low", "medium", "high"),
+    "gemini-3.8-flash": ("low", "medium", "high"),
+}
+
+# Wire casing of the Vertex v1 ThinkingLevel enum: the docs publish the
+# enum values as uppercase names (``MINIMAL``/``LOW``/``MEDIUM``/``HIGH``/
+# ``XHIGH``), so the internal lowercase levels map onto those (#2319).
+# ``max`` rides XHIGH (Vertex's ceiling); ``none`` has no Vertex equivalent
+# — Gemini 3/4 cannot disable thinking — so it maps to None and sends
+# nothing rather than risking a 400.
+_VERTEX_THINKING_LEVEL_WIRE: dict[str, str] = {
+    "minimal": "MINIMAL",
+    "low": "LOW",
+    "medium": "MEDIUM",
+    "high": "HIGH",
+    "xhigh": "XHIGH",
+    "max": "XHIGH",
+}
+
+
+def _vertex_thinking_levels(model: str) -> tuple[str, ...]:
+    """Curated thinking_level tuple for a Vertex model id, or () when unknown.
+
+    Unknown does not mean "cannot think": ``_vertex_supports_thinking``
+    reports the tri-state support separately. An empty tuple means "the
+    provider does not enumerate levels for this id", so capability-aware
+    UIs fall back to the standard effort ladder as best effort.
+    """
+    return _VERTEX_THINKING_LEVELS.get(model, ())
+
+
+def _vertex_supports_thinking(model: str) -> bool | None:
+    """Tri-state thinking support for a Vertex model id (#2319).
+
+    True for the Gemini 3/4 families (every id thinks; levels may be
+    enumerated per model) and for Gemini 2.5-era ids (thinking_budget);
+    None for anything else, so an unknown id never blocks a capability.
+    """
+    if model.startswith(("gemini-4", "gemini-3", "gemini-2.5")):
+        return True
+    return None
+
+
+def _vertex_thinking_wire_level(model: str, level: str | None) -> str | None:
+    """Resolve an internal level to the Vertex wire enum value, or None.
+
+    None (send nothing → native default) when: no level, a level Vertex
+    has no equivalent for (``none``), or a model family that rejects
+    ``thinkingLevel`` (Gemini 2.5-era uses ``thinking_budget``; passing
+    ``thinking_level`` there returns 400). ``thinking_budget`` is never
+    sent for Gemini 3/4 — Vertex rejects it on Gemini 4 (#2319).
+    """
+    if not level:
+        return None
+    wire = _VERTEX_THINKING_LEVEL_WIRE.get(level.lower())
+    if wire is None:
+        return None
+    if not model.startswith(("gemini-3", "gemini-4")):
+        return None
+    return wire
+
 
 def _vertex_default_context_window(model: str) -> int | None:
     """Longest-prefix match on the model id.
@@ -164,9 +235,16 @@ class VertexProvider:
         max_tokens: int | None = None,
         stop: list[str] | None = None,
         google_search: bool = False,
+        reasoning_effort: str | None = None,
         **kwargs,
     ) -> dict:
-        generation_config = _generation_config(temperature=temperature, top_p=top_p, max_tokens=max_tokens, stop=stop)
+        generation_config = _generation_config(
+            temperature=temperature,
+            top_p=top_p,
+            max_tokens=max_tokens,
+            stop=stop,
+            thinking_level=_vertex_thinking_wire_level(model, reasoning_effort),
+        )
         if streaming:
             return await self._complete_streaming(
                 model,
@@ -365,7 +443,11 @@ class VertexProvider:
 
 
 def _static_discovered_models() -> list[DiscoveredModel]:
-    """The curated static Gemini list (#1211), the pre-#2320 discovery result."""
+    """The curated static Gemini list (#1211), the pre-#2320 discovery result.
+
+    Carries curated thinking capability from ``_VERTEX_THINKING_LEVELS``
+    (#2319) so the capability-aware UI works without a docs-cache scrape.
+    """
     return [
         DiscoveredModel(
             id=model_id,
@@ -374,6 +456,8 @@ def _static_discovered_models() -> list[DiscoveredModel]:
             context_window_size=_GEMINI_CONTEXT_WINDOW,
             owned_by=owned_by,
             confirmed=confirmed,
+            reasoning=_vertex_supports_thinking(model_id),
+            thinking_levels=_vertex_thinking_levels(model_id),
         )
         for model_id, owned_by, confirmed in _VERTEX_STATIC_MODELS
     ]
@@ -1180,8 +1264,17 @@ def _generation_config(
     top_p: float | None = None,
     max_tokens: int | None = None,
     stop: list[str] | None = None,
+    thinking_level: str | None = None,
 ) -> dict:
-    """Map per-call sampler overrides to Gemini generationConfig fields."""
+    """Map per-call sampler overrides to Gemini generationConfig fields.
+
+    ``thinking_level`` is the already-wire-cased enum value (see
+    ``_vertex_thinking_wire_level``); None means "Default" — the field is
+    omitted entirely so Vertex applies its native per-model default. Gemini
+    3/4 only: ``thinking_budget`` is never sent (Vertex rejects it there),
+    and Gemini 2.5-era models reject ``thinkingLevel`` with a 400, so
+    ``_vertex_thinking_wire_level`` returns None for those families (#2319).
+    """
     config: dict = {}
     if temperature is not None:
         config["temperature"] = temperature
@@ -1191,6 +1284,8 @@ def _generation_config(
         config["maxOutputTokens"] = max_tokens
     if stop is not None:
         config["stopSequences"] = list(stop)
+    if thinking_level is not None:
+        config["thinkingConfig"] = {"thinkingLevel": thinking_level}
     return config
 
 

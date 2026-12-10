@@ -225,6 +225,11 @@ export function dispatch(s: State, m: ServerMessage): State {
       return s;
     case "turn_provenance":
       return s;
+    case "thinking_level_changed":
+      // #2319 — capability-aware thinking level is controlled from the web
+      // UI; the TUI has no thinking-level surface yet, so this is an
+      // acknowledged no-op.
+      return s;
     case "switch_conversation":
       // #1609 — client redirection; the TUI does not switch conversations via wire event yet
       return s;

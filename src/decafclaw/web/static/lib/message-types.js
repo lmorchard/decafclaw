@@ -32,6 +32,7 @@ export const MESSAGE_TYPES = Object.freeze({
   STICKY_SET: 'sticky_set',
   STREAM_STATE: 'stream_state',
   SWITCH_CONVERSATION: 'switch_conversation',
+  THINKING_LEVEL_CHANGED: 'thinking_level_changed',
   TOOL_END: 'tool_end',
   TOOL_START: 'tool_start',
   TOOL_STATUS: 'tool_status',
@@ -48,6 +49,7 @@ export const MESSAGE_TYPES = Object.freeze({
   SEND: 'send',
   SET_EFFORT: 'set_effort',
   SET_MODEL: 'set_model',
+  SET_THINKING_LEVEL: 'set_thinking_level',
   WIDGET_RESPONSE: 'widget_response',
 });
 

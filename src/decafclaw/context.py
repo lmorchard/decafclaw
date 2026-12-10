@@ -274,6 +274,12 @@ class Context:
         self.facility_overrides: dict[str, bool] = {}
         self.wiki_page: str | None = None  # open wiki page from web UI
         self.active_model: str = ""  # named model config from config.model_configs
+        # Per-conversation thinking/reasoning level override (#2319). Set
+        # externally (web/Mattermost handlers via ``set_flag``); the agent
+        # loop passes it to the LLM call, overriding ``ModelConfig.
+        # reasoning_effort``. None/empty = "Default" (config or provider
+        # native default). Restored from PersistedTurnState each turn.
+        self.thinking_level: str | None = None
         # From TurnKind.task_mode_for() (conversation_manager.py): one of the
         # TaskMode members, or INTERACTIVE for an attended user/workflow turn.
         # The canonical partitions are derived from context_types'

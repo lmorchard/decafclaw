@@ -374,8 +374,10 @@ def materialize_model_config(provider_name: str, entry: CatalogModel) -> ModelCo
 
     ``context_window_size`` from the gateway when reported, else 0 (the
     existing compaction default); ``timeout`` 300; ``streaming`` true;
-    ``reasoning_effort`` never guessed. After materialization the model
-    resolves through the normal single ModelConfig path.
+    ``reasoning_effort`` never guessed. Capability fields (``supports_
+    reasoning``, ``thinking_levels``) carry through so capability-aware
+    consumers see what discovery reported (#2319). After materialization
+    the model resolves through the normal single ModelConfig path.
     """
     return ModelConfig(
         provider=provider_name,
@@ -384,6 +386,8 @@ def materialize_model_config(provider_name: str, entry: CatalogModel) -> ModelCo
         timeout=300,
         streaming=True,
         reasoning_effort=None,
+        supports_reasoning=entry.reasoning,
+        thinking_levels=list(entry.thinking_levels) if entry.thinking_levels else None,
     )
 
 
@@ -504,6 +508,29 @@ def picker_model_groups(config: "Config") -> list[dict[str, object]]:
     if custom:
         groups.append({"name": "Custom", "models": custom})
     return groups
+
+
+def picker_model_capabilities(config: "Config") -> dict[str, object]:
+    """Per-model reasoning capability map for capability-aware UIs (#2319).
+
+    Keys match :func:`picker_models`; each value is
+    ``{"reasoning": bool | None, "thinking_levels": [...]}`` read from the
+    resolved ``ModelConfig`` — ``reasoning`` is the tri-state capability
+    (explicit ``supports_reasoning`` wins; a configured ``reasoning_effort``
+    implies True), and ``thinking_levels`` is the model's enumerated level
+    list (empty when the gateway/provider does not enumerate, in which case
+    clients fall back to the standard effort ladder).
+    """
+    caps: dict[str, object] = {}
+    for name in picker_models(config):
+        mc = config.model_configs.get(name)
+        if mc is None:
+            continue
+        caps[name] = {
+            "reasoning": mc.reasoning_supported,
+            "thinking_levels": list(mc.thinking_levels) if mc.thinking_levels else [],
+        }
+    return caps
 
 
 # ``effective_default_model`` and ``effective_context_window`` now live in the
