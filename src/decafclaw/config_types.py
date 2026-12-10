@@ -489,6 +489,11 @@ class AgentConfig:
     # `<= 0` disables the breaker. State is in-memory per conversation (not
     # persisted across restarts); see circuit_breaker.py.
     tool_error_budget: int = 3
+    # Half-open recovery window for the per-tool breaker (#2395). Once a tool
+    # has been open for this many seconds, one call is let through as a probe:
+    # a success closes the circuit, another failure re-opens it and restarts
+    # the window. `<= 0` keeps the old permanent latch (open until a success).
+    tool_breaker_cooldown_sec: int = 60
     # Wall-clock timeout for user confirmation prompts. `<= 0` or `None`
     # disables the timeout so the agent waits indefinitely.
     confirmation_timeout_sec: int | None = None

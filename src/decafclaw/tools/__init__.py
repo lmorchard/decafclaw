@@ -91,7 +91,9 @@ _LINK_TOOLS = {
 def _attach_links(result: ToolResult, name: str, arguments: dict) -> None:
     spec = _LINK_TOOLS.get(name)
     # Read the structured outcome rather than re-parsing the text prefix (#1331).
-    if spec is None or result.status is ToolStatus.ERROR:
+    # Only a SUCCESS produced the artefact the link points at: an error, a
+    # cancellation, or a denial (#2395) all leave links off.
+    if spec is None or result.status is not ToolStatus.SUCCESS:
         return
     kind, key = spec
     value = arguments.get(key)

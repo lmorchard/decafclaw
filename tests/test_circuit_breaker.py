@@ -363,3 +363,194 @@ async def test_execute_disabled_budget_never_trips(ctx):
             content = await _run_tool(ctx, "flaky")
             assert "temporarily unavailable" not in content
         assert executed["count"] == 5
+
+
+# -- Denial classification (#2395): a security denial must not move the count --
+#
+# A command denied by the guard is the guard working, not the tool breaking.
+# Denials are classified ``ToolStatus.DENIED`` (media.derive_tool_status), which
+# is neither ERROR nor SUCCESS, so the breaker's accounting (which counts ERROR
+# and resets on SUCCESS) leaves the count untouched. Before this, three denied
+# calls latched the tool for the life of the process.
+
+
+def _set_tool_breaker_cooldown(ctx, cooldown: int) -> None:
+    """Set AgentConfig.tool_breaker_cooldown_sec on ctx via dataclasses.replace."""
+    ctx.config = dataclasses.replace(
+        ctx.config,
+        agent=dataclasses.replace(ctx.config.agent, tool_breaker_cooldown_sec=cooldown),
+    )
+
+
+@pytest.mark.asyncio
+async def test_denied_call_does_not_move_breaker_count(ctx):
+    """A denial leaves the consecutive-failure count alone (#2395)."""
+    _set_tool_error_budget(ctx, 3)
+
+    async def denied(ctx):
+        return ToolResult(text="[error: command denied: chained commands are refused]")
+
+    ctx.tools.extra["denied"] = denied
+    breaker = get_breaker(ctx.key())
+    for _ in range(10):
+        content = await _run_tool(ctx, "denied")
+        assert "temporarily unavailable" not in content  # never latches
+    assert breaker.count("denied") == 0
+
+
+@pytest.mark.asyncio
+async def test_three_denials_do_not_open_the_breaker(ctx):
+    """The reported bug: three consecutive denials used to latch the tool for
+    the life of the process (#2395)."""
+    _set_tool_error_budget(ctx, 3)
+    executed = {"count": 0}
+
+    async def denied(ctx):
+        executed["count"] += 1
+        return ToolResult(text="[error: command denied: path outside the workspace]")
+
+    ctx.tools.extra["denied"] = denied
+    for _ in range(3):
+        await _run_tool(ctx, "denied")
+    assert not get_breaker(ctx.key()).is_open("denied", 3)
+    # ...and the tool still executes afterwards, rather than fast-failing.
+    content = await _run_tool(ctx, "denied")
+    assert "temporarily unavailable" not in content
+    assert executed["count"] == 4
+
+
+@pytest.mark.asyncio
+async def test_denial_does_not_reset_the_count(ctx):
+    """A denial is neither a failure nor a success: it must not reset a partial
+    run of genuine failures either, which would mask them (#2395)."""
+    _set_tool_error_budget(ctx, 3)
+    mode = {"kind": "fail"}
+
+    async def mixed(ctx):
+        if mode["kind"] == "fail":
+            return ToolResult(text="[error: simulated failure]")
+        if mode["kind"] == "deny":
+            return ToolResult(text="[error: approval was denied by user]")
+        return ToolResult(text="ok")
+
+    ctx.tools.extra["mixed"] = mixed
+    await _run_tool(ctx, "mixed")  # failure 1
+    assert get_breaker(ctx.key()).count("mixed") == 1
+    mode["kind"] = "deny"
+    await _run_tool(ctx, "mixed")  # denial: neither failure nor success
+    assert get_breaker(ctx.key()).count("mixed") == 1  # unchanged
+    mode["kind"] = "fail"
+    await _run_tool(ctx, "mixed")  # failure 2
+    assert get_breaker(ctx.key()).count("mixed") == 2
+
+
+@pytest.mark.asyncio
+async def test_genuine_failures_still_open_after_a_denial(ctx):
+    """Denials must not mask real failures: after a denial leaves the count
+    alone, a fresh run of genuine errors still trips the breaker normally."""
+    _set_tool_error_budget(ctx, 2)
+    mode = {"kind": "deny"}
+
+    async def alternating(ctx):
+        if mode["kind"] == "deny":
+            return ToolResult(text="[error: command denied: refused by request]")
+        return ToolResult(text="[error: simulated failure]")
+
+    ctx.tools.extra["alternating"] = alternating
+    await _run_tool(ctx, "alternating")  # denial moves nothing
+    assert get_breaker(ctx.key()).count("alternating") == 0
+    mode["kind"] = "fail"
+    await _run_tool(ctx, "alternating")  # failure 1
+    await _run_tool(ctx, "alternating")  # failure 2 → open
+    assert get_breaker(ctx.key()).is_open("alternating", 2)
+
+
+# -- Half-open recovery (#2395): the latch must break without a restart --------
+#
+# Independently of classification, ANY `budget` genuine failures latched a tool
+# for the life of the process: a fast-fail is not an execution, so it never
+# moves the count and only a success resets it — and nothing can succeed while
+# the breaker is open. After a cooldown the breaker lets one call through as a
+# probe; a success closes it, another failure re-opens and restarts the clock.
+
+
+def test_half_open_lets_one_probe_through_after_cooldown():
+    breaker = ToolCircuitBreaker()
+    for _ in range(3):
+        breaker.record_failure("search")
+    # First check after opening: the cooldown starts here.
+    assert breaker.is_open("search", 3, cooldown=60, now=1000.0)
+    # Still inside the cooldown → keeps failing fast.
+    assert breaker.is_open("search", 3, cooldown=60, now=1030.0)
+    # Cooldown elapsed → closed, so exactly one probe executes.
+    assert not breaker.is_open("search", 3, cooldown=60, now=1061.0)
+
+
+def test_failed_probe_reopens_and_restarts_the_cooldown():
+    breaker = ToolCircuitBreaker()
+    for _ in range(3):
+        breaker.record_failure("search")
+    assert breaker.is_open("search", 3, cooldown=60, now=1000.0)  # opens, clock starts
+    assert not breaker.is_open("search", 3, cooldown=60, now=1061.0)  # probe runs
+    breaker.record_failure("search")  # ...and fails
+    # Count is still >= budget: open again, and a fresh cooldown has started.
+    assert breaker.is_open("search", 3, cooldown=60, now=1062.0)
+    assert breaker.is_open("search", 3, cooldown=60, now=1120.0)
+    assert not breaker.is_open("search", 3, cooldown=60, now=1123.0)
+
+
+def test_successful_probe_closes_the_breaker():
+    breaker = ToolCircuitBreaker()
+    for _ in range(3):
+        breaker.record_failure("search")
+    assert breaker.is_open("search", 3, cooldown=60, now=1000.0)
+    assert not breaker.is_open("search", 3, cooldown=60, now=1061.0)  # probe
+    breaker.record_success("search")
+    assert not breaker.is_open("search", 3, cooldown=60, now=2000.0)
+
+
+def test_cooldown_zero_latches_forever():
+    """cooldown <= 0 keeps the old permanent-latch behaviour (opt-out)."""
+    breaker = ToolCircuitBreaker()
+    for _ in range(3):
+        breaker.record_failure("search")
+    assert breaker.is_open("search", 3, cooldown=0, now=1e12)
+    assert breaker.is_open("search", 3, cooldown=-1, now=1e12)
+
+
+def test_budget_zero_disables_even_with_cooldown():
+    breaker = ToolCircuitBreaker()
+    for _ in range(5):
+        breaker.record_failure("search")
+    assert not breaker.is_open("search", 0, cooldown=60, now=1e12)
+
+
+@pytest.mark.asyncio
+async def test_breaker_recovers_after_cooldown_without_restart(ctx, monkeypatch):
+    """The latch fix (#2395): once the breaker has been open for the cooldown,
+    a call is allowed through again — no daemon restart required."""
+    import decafclaw.circuit_breaker as cb
+
+    clock = {"now": 5000.0}
+    monkeypatch.setattr(cb.time, "monotonic", lambda: clock["now"])
+    _set_tool_error_budget(ctx, 2)
+    _set_tool_breaker_cooldown(ctx, 60)
+    mode = {"fail": True}
+
+    async def flaky(ctx):
+        if mode["fail"]:
+            return ToolResult(text="[error: simulated failure]")
+        return ToolResult(text="ok")
+
+    ctx.tools.extra["flaky"] = flaky
+    # Trip the breaker with two genuine failures.
+    await _run_tool(ctx, "flaky")
+    await _run_tool(ctx, "flaky")
+    # The next call fails fast (and starts the cooldown at t=5000).
+    assert "temporarily unavailable" in await _run_tool(ctx, "flaky")
+
+    # Advance past the cooldown: the next call runs as a probe and succeeds.
+    clock["now"] = 5061.0
+    mode["fail"] = False
+    assert await _run_tool(ctx, "flaky") == "ok"
+    assert not get_breaker(ctx.key()).is_open("flaky", 2)
