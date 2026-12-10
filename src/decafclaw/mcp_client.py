@@ -101,6 +101,13 @@ class MCPServerConfig:
     # Runtime/global enablement (#2263). Omitted in mcp_servers.json means
     # enabled; disabled servers keep their config but are never connected.
     enabled: bool = True
+    # Reliability tier (#2385). An MCP server is an *external* resource: it can
+    # be unreachable for reasons that say nothing about the code being deployed
+    # (a laptop that slept, a dropped SSH tunnel, an app that was quit). Only a
+    # server that declares itself required may fail a deploy gate. Omitted in
+    # mcp_servers.json means NOT required, so a new server never silently
+    # acquires the power to roll back a release.
+    required: bool = False
 
 
 def _expand_env(value: str) -> str:
@@ -210,6 +217,14 @@ def load_mcp_config(config) -> list[MCPServerConfig]:
             log.warning(f"MCP server {name!r}: enabled must be a boolean; treating as enabled")
             enabled = True
 
+        # A non-bool ``required`` must never grant gate authority: fail closed to
+        # "not required" so a typo cannot turn an external dependency into a
+        # deploy-blocking one (#2385).
+        required = server_data.get("required", False)
+        if not isinstance(required, bool):
+            log.warning(f"MCP server {name!r}: required must be a boolean; treating as not required")
+            required = False
+
         configs.append(
             MCPServerConfig(
                 name=name,
@@ -223,6 +238,7 @@ def load_mcp_config(config) -> list[MCPServerConfig]:
                 timeout=server_data.get("timeout", 30000),
                 protocol=protocol,
                 enabled=enabled,
+                required=required,
             )
         )
 

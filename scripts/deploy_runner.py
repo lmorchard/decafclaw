@@ -603,6 +603,12 @@ class DeployRunner:
         A ``None`` answer here is the *post-deploy* no-answer path: the caller
         rolls back. ``require_commit`` is true for the forward deploy; a
         rollback target that predates the commit field may answer without it.
+
+        ``baseline`` is the pre-stop health payload used for the MCP regression
+        comparison. Pass ``None`` to skip that comparison entirely — a rollback
+        does, because a restart drops every external MCP connection by
+        definition and the baseline it captured can never be matched again
+        (#2385).
         """
         deadline = self._clock() + self.config.verify_timeout
         last_reason = "no answer after deploy"
@@ -632,17 +638,45 @@ class DeployRunner:
 
     @staticmethod
     def _mcp_regression(baseline: dict | None, payload: dict) -> str:
+        """Report an MCP regression *only* for servers that claimed reliability.
+
+        An MCP server is an external resource (#2385): mordecai's lid may be
+        shut, an SSH tunnel may have dropped, an app may have been quit. None of
+        that says the released code is bad, so a configured server has no
+        standing to fail a deploy unless it declares ``required: true``.
+
+        The candidate set is therefore the intersection of two things observed in
+        the *baseline*: the server is required, and it was actually connected
+        then. A required server that was already down before the deploy has no
+        new regression to report and must not block the deploy that might fix
+        it. Servers outside that set are ignored, connected or not.
+        """
         before = (baseline or {}).get("mcp_servers") or {}
         after = payload.get("mcp_servers") or {}
-        if "connected_servers" not in after or "tool_count" not in after:
+        # No baseline (a rollback), or a payload too old to name required
+        # servers: nothing has standing to gate, so there is no regression.
+        if "required_servers" not in before or "connected_servers" not in after:
             return ""
-        lost = sorted(set(before.get("connected_servers") or []) - set(after.get("connected_servers") or []))
+        gated = set(before.get("required_servers") or []) & set(before.get("connected_servers") or [])
+        if not gated:
+            return ""
+        lost = sorted(gated - set(after.get("connected_servers") or []))
         if lost:
-            return f"MCP servers no longer connected: {', '.join(lost)}"
-        before_tools = int(before.get("tool_count") or 0)
-        after_tools = int(after.get("tool_count") or 0)
-        if after_tools < before_tools:
-            return f"MCP tool count regressed: {before_tools} -> {after_tools}"
+            return f"required MCP servers no longer connected: {', '.join(lost)}"
+
+        # Tool-count parity, compared only across the gated servers. The
+        # aggregate ``tool_count`` is useless here: an unrelated flaky server
+        # dropping would drag it down and read as our regression.
+        before_tools = before.get("servers") or {}
+        after_tools = after.get("servers") or {}
+        lost_tools: list[str] = []
+        for name in sorted(gated):
+            was = (before_tools.get(name) or {}).get("tools")
+            now = (after_tools.get(name) or {}).get("tools")
+            if isinstance(was, int) and isinstance(now, int) and now < was:
+                lost_tools.append(f"{name} ({was} -> {now})")
+        if lost_tools:
+            return f"MCP tool count regressed: {', '.join(lost_tools)}"
         return ""
 
     # -- steps --------------------------------------------------------------
@@ -718,7 +752,16 @@ class DeployRunner:
         start = self._systemctl("start", "--no-block")
         if start.returncode != 0:
             return False, f"systemctl start failed during rollback: {start.stderr.strip()}"
-        verified = self.verify(target, baseline, require_commit=False)
+        # A rollback restores known-good code, so it is judged on its own bar:
+        # the right commit is serving and health says ok. It is deliberately NOT
+        # compared against ``baseline`` (#2385). The restart that precedes it
+        # drops every external MCP connection, so parity with a pre-restart
+        # baseline is unreachable -- and worse, the very condition that
+        # triggered the rollback would fail the rollback for the same cause,
+        # reporting "deploy and rollback both failed" for a service that is
+        # healthy. The forward deploy keeps the regression gate; the rollback
+        # only has to prove it put the good code back.
+        verified = self.verify(target, None, require_commit=False)
         if not verified.ok:
             return False, f"rollback target did not become healthy: {verified.reason}"
         return True, ""

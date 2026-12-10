@@ -191,10 +191,12 @@ def test_mcp_data_reports_disconnected_server():
     connected.status = ConnState.CONNECTED
     connected.tools = {"mcp__alpha__one": None, "mcp__alpha__two": None}
     connected.retry_count = 0
+    connected.config.required = False
     disconnected = MagicMock()
     disconnected.status = ConnState.DISCONNECTED
     disconnected.tools = {}
     disconnected.retry_count = 0
+    disconnected.config.required = False
     registry = MagicMock()
     registry.servers = {"alpha": connected, "beta": disconnected}
 
@@ -205,8 +207,47 @@ def test_mcp_data_reports_disconnected_server():
     assert data["connected"] == 1
     assert data["disconnected"] == 1
     assert data["connected_servers"] == ["alpha"]
+    assert data["required_servers"] == []
     assert data["tool_count"] == 2
     assert data["servers"]["beta"]["status"] == "disconnected"
+
+
+def test_mcp_data_reports_required_servers_independently_of_connection():
+    """``required_servers`` reports configured intent, not connection (#2385).
+
+    The deploy gate needs a required server that is *already down* to be visible
+    as required-but-absent; if the list were filtered to connected servers it
+    could not tell "was never up" from "did not come back".
+    """
+    from decafclaw.tools.health import get_mcp_data
+
+    up = MagicMock()
+    up.status = ConnState.CONNECTED
+    up.tools = {"mcp__autofile__one": None}
+    up.retry_count = 0
+    up.config.required = True
+    down = MagicMock()
+    down.status = ConnState.FAILED
+    down.tools = {}
+    down.retry_count = 1
+    down.config.required = True
+    flaky = MagicMock()
+    flaky.status = ConnState.CONNECTED
+    flaky.tools = {"mcp__solidcraft__one": None}
+    flaky.retry_count = 0
+    flaky.config.required = False
+    registry = MagicMock()
+    registry.servers = {"autofile": up, "homeassistant": down, "solidcraft": flaky}
+
+    with patch("decafclaw.mcp_client.get_registry", return_value=registry):
+        data = get_mcp_data()
+
+    # Both required servers are listed, connected or not.
+    assert data["required_servers"] == ["autofile", "homeassistant"]
+    assert data["servers"]["homeassistant"]["required"] is True
+    assert data["servers"]["solidcraft"]["required"] is False
+    # The connected set is unchanged: it stays observation, not assertion.
+    assert data["connected_servers"] == ["autofile", "solidcraft"]
 
 
 def test_health_data_includes_commit_and_busy(config, monkeypatch):

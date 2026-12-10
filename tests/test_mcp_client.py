@@ -754,6 +754,43 @@ def test_enabled_defaults_true_and_false_is_loaded(config):
     assert configs["off-srv"].enabled is False
 
 
+def test_required_defaults_false_and_true_is_loaded(config):
+    """An MCP server is an external resource (#2385): it only gains deploy-gate
+    authority by declaring ``required: true``. Omitted means not required, so a
+    newly added server can never silently roll back a release."""
+    from decafclaw.mcp_client import load_mcp_config
+
+    _write_mcp_servers(
+        config,
+        {
+            "undeclared-srv": {"type": "stdio", "command": "a"},
+            "gated-srv": {"type": "stdio", "command": "b", "required": True},
+            "opt-out-srv": {"type": "stdio", "command": "c", "required": False},
+        },
+    )
+    configs = {cfg.name: cfg for cfg in load_mcp_config(config)}
+    assert configs["undeclared-srv"].required is False
+    assert configs["gated-srv"].required is True
+    assert configs["opt-out-srv"].required is False
+
+
+def test_non_bool_required_fails_closed(config):
+    """A typo must not grant gate authority: a non-bool ``required`` reads as
+    not required, never as truthy (#2385)."""
+    from decafclaw.mcp_client import load_mcp_config
+
+    _write_mcp_servers(
+        config,
+        {
+            "stringy-srv": {"type": "stdio", "command": "a", "required": "yes"},
+            "nullish-srv": {"type": "stdio", "command": "b", "required": None},
+        },
+    )
+    configs = {cfg.name: cfg for cfg in load_mcp_config(config)}
+    assert configs["stringy-srv"].required is False
+    assert configs["nullish-srv"].required is False
+
+
 @pytest.mark.asyncio
 async def test_start_connect_all_skips_disabled_and_reports_disabled(config):
     """Disabled entries are listed as disabled and never handed to a transport."""

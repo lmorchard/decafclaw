@@ -283,6 +283,12 @@ def get_mcp_data() -> dict:
     failed. The payload reports the configured total, the connected set by
     name, and the total tool count so a deploy gate can compare sets before
     and after a restart instead of asserting ``failed == 0``.
+
+    ``required_servers`` names the servers declared ``required: true`` (#2385).
+    An MCP server is an external resource, so a deploy gate consults this list
+    rather than the connected set: only a server that claimed reliability may
+    turn "unreachable" into "the release is bad". The connected set stays in
+    the payload as observation, not as an assertion.
     """
     from ..mcp_client import ConnState, get_registry
 
@@ -295,6 +301,7 @@ def get_mcp_data() -> dict:
             "connecting": 0,
             "disconnected": 0,
             "connected_servers": [],
+            "required_servers": [],
             "tool_count": 0,
             "servers": {},
         }
@@ -304,6 +311,7 @@ def get_mcp_data() -> dict:
     connecting = 0
     disconnected = 0
     connected_servers: list[str] = []
+    required_servers: list[str] = []
     tool_count = 0
     servers = {}
     for name, state in registry.servers.items():
@@ -319,10 +327,14 @@ def get_mcp_data() -> dict:
             failed += 1
         else:
             disconnected += 1
+        is_required = bool(getattr(state.config, "required", False))
+        if is_required:
+            required_servers.append(name)
         servers[name] = {
             "status": status.value,
             "tools": tools,
             "retries": state.retry_count,
+            "required": is_required,
         }
 
     return {
@@ -332,6 +344,7 @@ def get_mcp_data() -> dict:
         "connecting": connecting,
         "disconnected": disconnected,
         "connected_servers": sorted(connected_servers),
+        "required_servers": sorted(required_servers),
         "tool_count": tool_count,
         "servers": servers,
     }
