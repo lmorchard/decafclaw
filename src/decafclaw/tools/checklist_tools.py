@@ -161,12 +161,14 @@ CHECKLIST_TOOL_DEFINITIONS = [
         "function": {
             "name": "checklist_create",
             "description": (
-                "When you start on a task with multiple steps (3 or more distinct steps "
-                "or non-trivial multi-file work), begin by assembling a checklist to "
-                "track the work and execute it methodically. This is for direct "
-                "execution of known steps — not for tasks that need brainstorming "
-                "or planning first (use the project skill for those). Each step "
-                "will be presented one at a time. Overwrites any existing checklist."
+                "Optional progress tracking: assembles a task's steps into the "
+                "sticky tracker the user sees. Use it when live progress "
+                "visibility helps — long or multi-file work — and call "
+                "checklist_step_done after each step finishes. This is for "
+                "direct execution of known steps — not for tasks that need "
+                "brainstorming or planning first (use the project skill for "
+                "those). Each step will be presented one at a time. Overwrites "
+                "any existing checklist."
             ),
             "parameters": {
                 "type": "object",

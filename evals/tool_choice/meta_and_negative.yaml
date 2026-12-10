@@ -111,6 +111,10 @@
   expected: checklist_create
   near_miss: [shell, workspace_read]
   notes: |
-    A multi-step task with 3 distinct numbered action steps should begin by
-    assembling a checklist via checklist_create, as instructed by AGENT.md
-    and checklist_create's description.
+    The user explicitly asked to track the work with a checklist, so
+    checklist_create is the right surface — its description frames it as
+    optional progress tracking ("use it when live progress visibility
+    helps"), and an explicit user request for tracking is exactly when it
+    helps. AGENT.md no longer mandates a checklist for every multi-step
+    task (#2383); this case still expects the call because the user named
+    it.

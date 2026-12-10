@@ -14,6 +14,13 @@ Assembled from markdown files at startup (admin files under `data/{agent_id}/` o
 | 2 | `USER.md` | Agent dir only | User-specific context (agent-updatable via `update_system_prompt`) |
 | 3 | `CUSTOM.md` | Agent dir only | Custom standing instructions (agent-updatable via `update_system_prompt`) |
 
+The bundled `AGENT.md` stays lean (#2383): it carries identity and behavioral
+constraints with their reasons, but not tool mechanics — those live where they
+are enforced (tool schemas, `<tool_guidance>` from `prompt_guidelines`, skill
+bodies, the deferred-tool catalog) and are not restated in prose.
+`checklist_create` is optional progress tracking for the sticky tracker, not a
+mandated first move for multi-step tasks.
+
 Each section is wrapped in XML delimiters during assembly (`load_system_prompt` in `prompts/__init__.py`, `build_deferred_list_text` in `tools/tool_registry.py`); empty sections emit no wrapper:
 
 | Tag | Source | Gating |
