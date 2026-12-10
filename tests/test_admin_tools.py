@@ -728,7 +728,13 @@ async def test_delegate_excludes_admin_write_tools(ctx):
     async def fake_enqueue_turn(conv_id, kind, prompt, history, context_setup, user_id=None):
         nonlocal captured_child_ctx
         child = Context(config=parent_ctx.config, event_bus=parent_ctx.event_bus)
-        context_setup(child)
+        # Mirror ConversationManager._start_turn: await coroutine setups,
+        # call sync ones directly. run_child_turn's setup is async since
+        # #2302 (it awaits pinned-skill activation).
+        if asyncio.iscoroutinefunction(context_setup):
+            await context_setup(child)
+        else:
+            context_setup(child)
         captured_child_ctx = child
         loop = asyncio.get_running_loop()
         fut = loop.create_future()
