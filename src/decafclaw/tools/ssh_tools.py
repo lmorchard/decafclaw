@@ -32,7 +32,7 @@ _SSH_OPTIONS = ("-o", "BatchMode=yes", "-o", "ConnectTimeout=5")
 # Mirrors the wire values of background.tools.JobStatus. That module imports
 # shell_tools, so importing it at module load closes a cycle through the tool
 # registry; keep this string in sync instead (tests assert the match, #2171).
-_BACKGROUND_STATUS_VALUES = "running/completed/error/expired/stopped"
+_BACKGROUND_STATUS_VALUES = "running/completed/error/expired/stopped/unknown"
 
 
 def _ssh_config_hosts(path: Path | None = None) -> set[str]:
@@ -454,16 +454,22 @@ async def tool_ssh_background_list(ctx: "Context") -> ToolResult:
     # See tool_ssh_background_start: _registry is the shared, non-reloaded
     # home of the job registry (#2271).
     from decafclaw.skills.background._registry import get_job_manager
+    from decafclaw.skills.background.tools import JobStatus, _unresolved_intent_jobs
 
     log.info("[tool:ssh_background_list]")
     manager = get_job_manager(ctx)
     await manager.cleanup_expired()
     jobs = [job for job in manager.list_jobs() if job.kind == "ssh"]
-    if not jobs:
+    # Unresolved pre-dispatch intents (#2212): ssh jobs dispatched before a
+    # daemon restart/crash. The manager cannot know about them; the archive
+    # can. Jobs the manager still tracks are excluded.
+    live_ids = {job.job_id for job in jobs}
+    unknown_jobs = [j for j in _unresolved_intent_jobs(ctx, kind="ssh") if j["job_id"] not in live_ids]
+    if not jobs and not unknown_jobs:
         return ToolResult(text="No SSH background jobs.", data={"jobs": []})
 
     now = time.monotonic()
-    lines = [f"**SSH background jobs:** ({len(jobs)})\n"]
+    lines = [f"**SSH background jobs:** ({len(jobs) + len(unknown_jobs)})\n"]
     job_list = []
     for job in jobs:
         elapsed = now - job.started_at
@@ -475,6 +481,20 @@ async def tool_ssh_background_list(ctx: "Context") -> ToolResult:
                 "status": job.status,
                 "pid": job.pid,
                 "elapsed_ms": int(elapsed * 1000),
+            }
+        )
+    for entry in unknown_jobs:
+        lines.append(
+            f"- `{entry['job_id']}` — {JobStatus.UNKNOWN} | `{entry['command'][:80]}` | "
+            "dispatched before a daemon restart; outcome unknown — do not blindly re-run"
+        )
+        job_list.append(
+            {
+                "job_id": entry["job_id"],
+                "command": entry["command"],
+                "status": JobStatus.UNKNOWN,
+                "pid": 0,
+                "elapsed_ms": None,
             }
         )
     return ToolResult(text="\n".join(lines), data={"jobs": job_list})

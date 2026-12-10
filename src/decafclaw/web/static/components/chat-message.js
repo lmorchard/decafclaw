@@ -120,7 +120,9 @@ export class ChatMessage extends LitElement {
       const command = rec.command || '';
       const stdoutTail = rec.stdout_tail || '';
       const stderrTail = rec.stderr_tail || '';
-      const icon = status === 'completed' ? '✅' : '❌';
+      // 'unknown' is a pre-dispatch intent whose outcome was lost to a daemon
+      // restart (#2212) — not a failure, so it must not render as ❌.
+      const icon = status === 'completed' ? '✅' : status === 'unknown' ? '❓' : '❌';
       const exitLabel = exitCode !== '' ? ` (exit ${exitCode})` : '';
       return html`
         <div class="chat-event background-event">

@@ -13,7 +13,7 @@ import logging
 import re
 from typing import TYPE_CHECKING, Any
 
-from .archive import LLM_ROLES
+from .archive import LLM_ROLES, latest_background_event_indices
 from .attachments import resolve_attachments
 from .context_messages import _expand_background_event, _reorder_tool_results
 from .context_types import ROLE_REMAP, SourceEntry
@@ -448,14 +448,20 @@ def account_history_tokens(history: list) -> tuple[int, int]:
 
     Counts roles sent directly (``LLM_ROLES``), after remap (``ROLE_REMAP``), or
     after expansion (``background_event`` -> synthetic tool-call pair). Other
-    archive-only roles are skipped.
+    archive-only roles are skipped. A job's pre-dispatch intent record
+    (#2212) is superseded by its terminal record, so only the latest record
+    per job_id counts — otherwise a normally completed job would be
+    accounted twice.
     """
     countable_roles = LLM_ROLES | ROLE_REMAP.keys()
+    latest_bg = latest_background_event_indices(history)
     history_tokens = 0
     history_msg_count = 0
-    for message in history:
+    for i, message in enumerate(history):
         role = message.get("role")
         if role == "background_event":
+            if message.get("job_id") and i not in latest_bg:
+                continue  # superseded by a later record for the same job (#2212)
             expanded = _expand_background_event(message)
             history_tokens += sum(estimate_tokens(str(m.get("content", ""))) for m in expanded)
             history_msg_count += len(expanded)
@@ -497,9 +503,17 @@ def _strip_archive_metadata(message: dict) -> dict:
 def assemble_provider_history(combined: list, config: Any, ctx: "Context", active_tools: list[dict]):
     """Filter, remap, reorder, resolve attachments, and apply the image budget."""
     llm_history = []
-    for message in combined:
+    # A job's pre-dispatch intent record (#2212) is superseded by the terminal
+    # record _finalize_job appends on exit; expanding both would put two
+    # status cards for the same job into every subsequent turn. Keep only the
+    # latest record per job_id (terminal on normal completion, the unresolved
+    # intent when the daemon died mid-job).
+    latest_bg = latest_background_event_indices(combined)
+    for i, message in enumerate(combined):
         role = message.get("role")
         if role == "background_event":
+            if message.get("job_id") and i not in latest_bg:
+                continue  # superseded by a later record for the same job (#2212)
             llm_history.extend(_expand_background_event(message))
         elif role in LLM_ROLES:
             llm_history.append(_strip_archive_metadata(message))

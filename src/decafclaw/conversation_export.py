@@ -20,6 +20,7 @@ import json
 import re
 from datetime import datetime
 
+from .archive import latest_background_event_indices
 from .wake_replay import SILENT_WAKE_TITLE, normalize_suppressed_wakes
 
 # Roles we render. Everything else is silently skipped.
@@ -43,7 +44,12 @@ def render_markdown(messages: list[dict], conv_id: str) -> str:
     # tool_call_id → function name, populated as we walk assistant turns
     tool_names: dict[str, str] = {}
 
-    for msg in messages:
+    # A normally completed job has two background_event rows (#2212): the
+    # pre-dispatch intent and the terminal record. Render only the latest per
+    # job_id; an unresolved intent (daemon died mid-job) renders as unknown.
+    latest_bg = latest_background_event_indices(messages)
+
+    for i, msg in enumerate(messages):
         role = msg.get("role")
         if role not in EXPORTED_ROLES:
             continue
@@ -57,6 +63,8 @@ def render_markdown(messages: list[dict], conv_id: str) -> str:
         elif role == "tool":
             parts.extend(_render_tool(msg, tool_names))
         elif role == "background_event":
+            if msg.get("job_id") and i not in latest_bg:
+                continue  # superseded by a later record for the same job (#2212)
             parts.extend(_render_background_event(msg))
         parts.append("")
 
@@ -127,6 +135,13 @@ def _render_tool(msg: dict, tool_names: dict[str, str]) -> list[str]:
 
 
 def _render_background_event(msg: dict) -> list[str]:
+    if msg.get("intent"):
+        # Pre-dispatch intent whose job never recorded an outcome (#2212):
+        # the daemon died mid-job. Show the dispatch so the export does not
+        # read as "never ran".
+        command = msg.get("command") or ""
+        note = "> [background job dispatched — outcome unknown (daemon restarted or crashed?)]"
+        return [f"{note} `{command}`" if command else note]
     kind = msg.get("kind") or msg.get("event_type") or "wake"
     text = _content_text(msg)
     summary = text.splitlines()[0] if text else kind

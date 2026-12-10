@@ -3475,6 +3475,11 @@ async def _execute_command_with_handoff(ctx: "Context", command: str, cwd: str |
             completion_tail_lines=ctx.config.background.default_completion_tail_lines,
             manager=ctx.manager,
             env=env,
+            # No pre-dispatch journal (#2212): this command is claimed as
+            # foreground and may be aborted before it ever runs as a
+            # background job (#1136). Journaling it would leave a dangling
+            # "unknown" intent for work that never happened.
+            journal=False,
         )
     except Exception as e:  # noqa: BLE001 - spawn failure must not escape
         return ToolResult(text=f"[error: failed to start command: {e}]")

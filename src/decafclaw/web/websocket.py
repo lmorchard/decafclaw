@@ -386,6 +386,7 @@ async def _handle_load_history(ws_send: WSSendCallable, index, username, msg, st
     _BUDGET_EXEMPT_ROLES = {"shell_approval", "background_event"}
 
     # Read archive once and reuse for history, token estimation, and model scan
+    from ..archive import latest_background_event_indices as _latest_bg
     from ..archive import parse_timestamp as _parse_ts
     from ..archive import read_archive as _read_archive
     from ..archive import read_compacted_history
@@ -436,6 +437,18 @@ async def _handle_load_history(ws_send: WSSendCallable, index, username, msg, st
     # only the error widget — the generic aborted banner next to it is
     # duplicate noise in the transcript.
     display_msgs = _drop_paired_turn_aborted(display_msgs)
+
+    # A normally completed job has two archive rows (#2212): the pre-dispatch
+    # intent and the terminal record. Rendering both shows two job cards for
+    # one job; keep only the latest record per job_id. An unresolved intent
+    # (daemon died mid-job) is the latest record and still renders — as
+    # "unknown" rather than vanishing.
+    _latest_bg_idx = _latest_bg(display_msgs)
+    display_msgs = [
+        m
+        for i, m in enumerate(display_msgs)
+        if not (m.get("role") == "background_event" and m.get("job_id") and i not in _latest_bg_idx)
+    ]
 
     # Paginate: filter by timestamp, take last N. The cursor is an opaque
     # string handed back by the client from a row it already rendered, so a
