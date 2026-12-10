@@ -9,7 +9,7 @@ from dataclasses import asdict
 from typing import TYPE_CHECKING
 
 from .context_types import ComposerState, SourceEntry
-from .tool_definitions import build_tool_list, collect_all_tool_defs, refresh_dynamic_tools
+from .tool_definitions import build_tool_list, collect_all_tool_defs, collect_mcp_catalog_text, refresh_dynamic_tools
 from .tools.tool_registry import build_degradation_guidance_text, estimate_tool_tokens
 from .util import estimate_tokens
 
@@ -55,7 +55,10 @@ def update_iteration_tools(ctx: "Context", messages: list[dict], state: Composer
     # A breaker that trips mid-turn (#326) must update the prompt on the
     # next iteration, exactly like a deferred/guidance change.
     degradation_text = build_degradation_guidance_text(ctx.tools.tripped_tools)
-    sync_tool_messages(messages, deferred_text, guidance_text, degradation_text)
+    # Compact <mcp_catalog> advertisement for suppressed on_demand MCP
+    # servers (#2381): one line per server instead of dozens of tool schemas.
+    mcp_catalog_text = collect_mcp_catalog_text(ctx)
+    sync_tool_messages(messages, deferred_text, guidance_text, degradation_text, mcp_catalog_text)
     record_prefix(ctx, messages, all_tools, state)
     return all_tools
 
@@ -92,8 +95,10 @@ def sync_tool_messages(
     deferred_text: str | None,
     guidance_text: str | None,
     degradation_text: str | None = None,
+    mcp_catalog_text: str | None = None,
 ) -> None:
-    """Synchronize <deferred_tools>, <tool_guidance>, and <tool_degradation> system messages in-place.
+    """Synchronize <deferred_tools>, <tool_guidance>, <tool_degradation>, and
+    <mcp_catalog> system messages in-place.
 
     Maintains the invariant:
     - If deferred_text is present, a <deferred_tools> message exists.
@@ -101,6 +106,9 @@ def sync_tool_messages(
       immediately after <deferred_tools> (or where <deferred_tools> would be).
     - If degradation_text is present, a <tool_degradation> message exists,
       placed immediately after <tool_guidance> (or <deferred_tools>).
+    - If mcp_catalog_text is present, an <mcp_catalog> message exists, placed
+      immediately after the base system prompt(s) and before <deferred_tools>
+      (#2381).
     - If any is None, any corresponding existing message is removed.
     """
 
@@ -121,7 +129,7 @@ def sync_tool_messages(
     base_target = 1
     if len(messages) > 1 and messages[1].get("role") == "system":
         content = messages[1].get("content", "")
-        if not content.startswith(("<deferred_tools>", "<tool_guidance>", "<tool_degradation>")):
+        if not content.startswith(("<deferred_tools>", "<tool_guidance>", "<tool_degradation>", "<mcp_catalog>")):
             base_target = 2
 
     # 1. Sync deferred_tools
@@ -168,3 +176,16 @@ def sync_tool_messages(
             messages.insert(target, deg_msg)
     elif deg_idx is not None:
         messages.pop(deg_idx)
+
+    # 4. Sync mcp_catalog (#2381). Inserted at base_target — after the base
+    # system prompt(s) and before <deferred_tools> — so a fresh insert lands
+    # ahead of whatever steps 1-3 placed there.
+    cat_idx = _find("<mcp_catalog>")
+    if mcp_catalog_text:
+        cat_msg = {"role": "system", "content": mcp_catalog_text}
+        if cat_idx is not None:
+            messages[cat_idx] = cat_msg
+        else:
+            messages.insert(base_target, cat_msg)
+    elif cat_idx is not None:
+        messages.pop(cat_idx)

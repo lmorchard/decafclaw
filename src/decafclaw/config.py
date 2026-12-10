@@ -643,7 +643,7 @@ class Config:
         return self.vault_agent_dir / "journal"
 
     def tool_context_budget_for(self, model_name: str = "") -> int:
-        """Token budget for active tool definitions on the selected model (#1718).
+        """Token budget for active tool definitions on the selected model (#1718, #2381).
 
         ``agent.tool_context_budget_pct`` is a fraction of the model's
         effective context window, not the global ``compaction.max_tokens``
@@ -651,8 +651,17 @@ class Config:
         ``config.default_model``. When no window is declared,
         :func:`effective_context_window` falls back to
         ``compaction.max_tokens`` and the result matches the old proxy.
+
+        The result is capped by ``agent.tool_context_budget_max_tokens``
+        when positive (#2381): percentage budgets on 1M-window models would
+        otherwise afford nearly every tool eagerly, defeating incremental
+        disclosure. Tools past the ceiling stay deferred for ``tool_search``.
         """
-        return int(effective_context_window(self, model_name) * self.agent.tool_context_budget_pct)
+        budget = int(effective_context_window(self, model_name) * self.agent.tool_context_budget_pct)
+        ceiling = self.agent.tool_context_budget_max_tokens
+        if ceiling and ceiling > 0:
+            budget = min(budget, ceiling)
+        return budget
 
     @property
     def compaction_context_budget(self) -> int:
@@ -822,6 +831,7 @@ def load_config() -> Config:
             "max_concurrent_tools": "MAX_CONCURRENT_TOOLS",
             "max_message_length": "MAX_MESSAGE_LENGTH",
             "tool_context_budget_pct": "TOOL_CONTEXT_BUDGET_PCT",
+            "tool_context_budget_max_tokens": "TOOL_CONTEXT_BUDGET_MAX_TOKENS",
             "critical_tools": "CRITICAL_TOOLS",
             "child_max_tool_iterations": "CHILD_MAX_TOOL_ITERATIONS",
             "child_timeout_sec": "CHILD_TIMEOUT_SEC",

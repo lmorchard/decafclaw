@@ -269,6 +269,8 @@ async def test_discovered_window_flows_to_effective_window_and_tool_budget(confi
         config.model_configs["haiku"] = ModelConfig(provider="gateway", model="anthropic/claude-haiku-4.5")
         config.compaction.max_tokens = 300000
         config.agent.tool_context_budget_pct = 0.10
+        # Ceiling off: this test covers window flow-through, not the cap.
+        config.agent.tool_context_budget_max_tokens = 0
         config.default_model = "haiku"
 
         from decafclaw.model_catalog import effective_context_window
@@ -293,6 +295,8 @@ async def test_window_above_the_proxy_grows_the_tool_budget(config):
         config.model_configs["wide"] = ModelConfig(provider="gateway", model="gemini-4-argon")
         config.compaction.max_tokens = 300000
         config.agent.tool_context_budget_pct = 0.10
+        # Ceiling off: this test covers window flow-through, not the cap.
+        config.agent.tool_context_budget_max_tokens = 0
         config.default_model = "wide"
 
         from decafclaw.model_catalog import effective_context_window

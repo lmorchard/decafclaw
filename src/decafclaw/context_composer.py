@@ -31,6 +31,7 @@ from .telemetry import get_tracer
 from .tool_definitions import (
     build_tool_list,
     collect_all_tool_defs,
+    collect_mcp_catalog_text,
     refresh_dynamic_tools,
 )
 from .tools.tool_registry import (
@@ -307,6 +308,22 @@ class ContextComposer:
                 )
             )
 
+        # -- MCP catalog advertisement (#2381) --
+        # Compact one-line-per-server block for suppressed on_demand MCP
+        # servers, so the model knows the capability exists and how to pull
+        # it in without receiving dozens of tool schemas. Computed before the
+        # fixed-cost phase so its tokens are charged and diagnostics can
+        # attribute the block.
+        mcp_catalog_text = collect_mcp_catalog_text(ctx)
+        if mcp_catalog_text:
+            sources.append(
+                SourceEntry(
+                    source="mcp_catalog",
+                    tokens_estimated=estimate_tokens(mcp_catalog_text),
+                    items_included=1,
+                )
+            )
+
         # -- Compute fixed costs for dynamic budget allocation --
         # Archived prior-turn content only: fresh injections are appended after
         # all token accounting. Counts match the LLM-visible message list.
@@ -503,6 +520,8 @@ class ContextComposer:
 
         # -- Assemble final messages --
         messages = [{"role": "system", "content": system_text}]
+        if mcp_catalog_text:
+            messages.append({"role": "system", "content": mcp_catalog_text})
         if deferred_text:
             messages.append({"role": "system", "content": deferred_text})
         if guidance_text:

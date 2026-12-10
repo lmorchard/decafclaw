@@ -65,6 +65,7 @@ Named provider connections and model policies. See [LLM Providers](providers.md)
 | `max_concurrent_tools` | int | `5` | `MAX_CONCURRENT_TOOLS` |
 | `max_message_length` | int | `50000` | `MAX_MESSAGE_LENGTH` |
 | `tool_context_budget_pct` | float | `0.10` | `TOOL_CONTEXT_BUDGET_PCT` |
+| `tool_context_budget_max_tokens` | int | `20000` | `TOOL_CONTEXT_BUDGET_MAX_TOKENS` |
 | `critical_tools` | list[str] | `[]` | `CRITICAL_TOOLS` |
 | `child_max_tool_iterations` | int | `10` | `CHILD_MAX_TOOL_ITERATIONS` |
 | `child_timeout_sec` | int | `300` | `CHILD_TIMEOUT_SEC` |

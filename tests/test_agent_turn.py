@@ -161,6 +161,9 @@ def test_tool_search_absent_from_unrestricted_undeferred_turn(ctx):
     assert ctx.tools.allowed is None
     ctx.config.compaction.max_tokens = 300000
     ctx.config.agent.tool_context_budget_pct = 0.99
+    # Ceiling off (#2381): this test needs a budget large enough to defer
+    # nothing, and the default ceiling would cap it at 20k tokens.
+    ctx.config.agent.tool_context_budget_max_tokens = 0
 
     tools, deferred_text, _ = build_tool_list(ctx)
 

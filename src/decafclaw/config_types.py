@@ -456,6 +456,13 @@ class AgentConfig:
     max_concurrent_tools: int = 5
     max_message_length: int = 50000
     tool_context_budget_pct: float = 0.10
+    # Absolute token ceiling on the active tool payload (#2381). The
+    # percentage budget scales with the model's context window, so a 1M-window
+    # model would otherwise afford nearly every tool eagerly. The ceiling
+    # keeps large windows from defeating incremental disclosure: tools beyond
+    # it stay deferred for tool_search. `<= 0` disables the ceiling (the
+    # percentage budget alone decides).
+    tool_context_budget_max_tokens: int = 20000
     critical_tools: list[str] = field(default_factory=list)
     child_max_tool_iterations: int = 10
     child_timeout_sec: int = 300
