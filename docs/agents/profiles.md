@@ -133,3 +133,37 @@ context:
 You are a fleet auditor. Read the standing model, compare it with the
 requested inventory, and report only discrepancies.
 ```
+
+## Bundled starter profiles
+
+The bundled tier ships starter profiles encoding the empirical audit
+(#2303): 78k+ tool calls across 250 interactive sessions showed the
+dominant context cost is 141–351 active tool schemas (~38k tokens of fixed
+prefix rent per call), and scoping a specialist to its empirical 8–14
+tools cuts that by ~85–90%. Each starter pins exactly the tool set its
+session cluster actually used:
+
+| Profile | Specialist shape |
+|---|---|
+| `decafclaw-dev` | DecafClaw bugfix/PR burndown (repo + fleet execution) |
+| `homelab-ops` | SSH fleet operations, triage, backups, deploys |
+| `publishing` | Blog/prose editing from vault + blog workspace |
+| `research-ingest` | Web research and ingestion into the vault |
+| `browser-qa` | Playwright browser QA (isolates MCP schema bloat) |
+| `cad-television` | build123d CAD and television artifact drafts |
+
+Pinned skills that are not installed on an instance are skipped with a
+warning (`resolve_profile_skills`), so starters degrade gracefully; add
+fleet-specific `standing-models` and hooks through a higher-trust tier
+(workspace/admin/extra) rather than editing the bundled bodies.
+
+## Auditing conversation history
+
+`make audit-conversation-history` (or
+`uv run python scripts/audit_conversation_history.py`) repeats the audit
+read-only over the live data home: per-conversation message/skill/context
+sidecars from `sessions/`, plus `workspace/tool_usage.jsonl` for per-tool
+call and error rates, pure tool-footprint clusters (specialist candidates),
+unused-tool consolidation candidates, and fixed-prefix rent estimates.
+`--json` prints machine-readable findings; `--top N` sizes the ranked
+sections.
