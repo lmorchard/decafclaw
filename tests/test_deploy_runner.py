@@ -30,7 +30,34 @@ CANDIDATE = "b" * 40
 HEAD = "a" * 40
 
 
-def _health(*, commit: str, status: str = "ok", servers=("alpha",), tools: int = 2, busy: bool = False):
+def _health(
+    *,
+    commit: str,
+    status: str = "ok",
+    servers=("alpha",),
+    tools: int = 2,
+    busy: bool = False,
+    required=(),
+    tools_by_server: dict[str, int] | None = None,
+):
+    """Build a ``/health`` payload.
+
+    ``servers`` is the CONNECTED set. ``required`` is the configured
+    ``required: true`` set, reported independently of connection the way
+    production does (#2385) — so a test can show a required server that was
+    already down before the deploy. ``tools_by_server`` overrides the per-server
+    tool count when the aggregate is not the point.
+    """
+    overrides = tools_by_server or {}
+    server_map = {
+        name: {
+            "status": "connected",
+            "tools": overrides.get(name, tools),
+            "retries": 0,
+            "required": name in required,
+        }
+        for name in servers
+    }
     return {
         "status": status,
         "commit": commit,
@@ -43,8 +70,9 @@ def _health(*, commit: str, status: str = "ok", servers=("alpha",), tools: int =
             "configured": 2,
             "connected": len(servers),
             "connected_servers": list(servers),
-            "tool_count": tools,
-            "servers": {},
+            "required_servers": list(required),
+            "tool_count": sum(overrides.get(name, tools) for name in servers),
+            "servers": server_map,
         },
     }
 
@@ -290,19 +318,163 @@ def test_post_deploy_no_answer_rolls_back(tmp_path):
 
 
 def test_mcp_regression_rolls_back(tmp_path):
+    """A *required* server that was up in the baseline and is gone after the
+    forward deploy is a real regression and must roll back."""
     world = FakeWorld(
         health_script=[
-            _health(commit=HEAD, servers=("alpha", "playwright"), tools=30),
-            _health(commit=CANDIDATE, servers=("alpha",), tools=5),
-            _health(commit=CANDIDATE, servers=("alpha",), tools=5),
-            _health(commit=HEAD, servers=("alpha", "playwright"), tools=30),
+            _health(commit=HEAD, servers=("alpha", "playwright"), tools=30, required=("playwright",)),
+            _health(commit=CANDIDATE, servers=("alpha",), tools=30, required=("playwright",)),
+            _health(commit=CANDIDATE, servers=("alpha",), tools=30, required=("playwright",)),
+            _health(commit=HEAD, servers=("alpha", "playwright"), tools=30, required=("playwright",)),
         ]
     )
     runner = make_runner(tmp_path, world)
 
     assert runner.run() == dr.EXIT_ROLLED_BACK
 
-    assert "MCP servers no longer connected: playwright" in world.notifications[-1]["body"]
+    assert "required MCP servers no longer connected: playwright" in world.notifications[-1]["body"]
+
+
+# -- MCP servers are external resources (#2385) ------------------------------
+
+
+def test_unrequired_mcp_server_dropping_does_not_fail_deploy(tmp_path):
+    """The 2026-12-09 case: `solidcraft` lives on a laptop reached over SSH and
+    drops when that laptop sleeps. Losing it across the deploy restart says
+    nothing about the released code, so an undeclared server must not gate."""
+    world = FakeWorld(
+        health_script=[
+            # Baseline: solidcraft happened to be up when the deploy started.
+            _health(commit=HEAD, servers=("autofile", "solidcraft"), required=("autofile",)),
+            # After the restart solidcraft has not reconnected yet.
+            _health(commit=CANDIDATE, servers=("autofile",), required=("autofile",)),
+        ]
+    )
+    runner = make_runner(tmp_path, world)
+
+    assert runner.run() == dr.EXIT_OK
+
+    commands = _commands(world)
+    assert f"git reset --hard {HEAD}" not in commands
+    state = dr.DeployState.load(tmp_path / "state.json")
+    assert state.last_good == CANDIDATE
+
+
+def test_required_server_already_down_does_not_fail_deploy(tmp_path):
+    """A required server that was already down before the deploy is not a *new*
+    regression, and must not block the deploy that might fix it."""
+    world = FakeWorld(
+        health_script=[
+            # autofile is required but was already failed when the deploy began.
+            _health(commit=HEAD, servers=("alpha",), required=("alpha", "autofile")),
+            _health(commit=CANDIDATE, servers=("alpha",), required=("alpha", "autofile")),
+        ]
+    )
+    runner = make_runner(tmp_path, world)
+
+    assert runner.run() == dr.EXIT_OK
+
+
+def test_unrequired_tool_count_drop_does_not_fail_deploy(tmp_path):
+    """Tool-count parity is scoped to gated servers. An unrelated server coming
+    back with fewer tools must not read as our regression."""
+    world = FakeWorld(
+        health_script=[
+            _health(
+                commit=HEAD,
+                servers=("autofile", "solidcraft"),
+                required=("autofile",),
+                tools_by_server={"autofile": 11, "solidcraft": 14},
+            ),
+            _health(
+                commit=CANDIDATE,
+                servers=("autofile", "solidcraft"),
+                required=("autofile",),
+                tools_by_server={"autofile": 11, "solidcraft": 3},
+            ),
+        ]
+    )
+    runner = make_runner(tmp_path, world)
+
+    assert runner.run() == dr.EXIT_OK
+
+
+def test_required_server_tool_count_drop_rolls_back(tmp_path):
+    """A required server that reconnects with fewer tools *is* our regression."""
+    world = FakeWorld(
+        health_script=[
+            _health(
+                commit=HEAD,
+                servers=("autofile",),
+                required=("autofile",),
+                tools_by_server={"autofile": 11},
+            ),
+            _health(
+                commit=CANDIDATE,
+                servers=("autofile",),
+                required=("autofile",),
+                tools_by_server={"autofile": 4},
+            ),
+            _health(
+                commit=CANDIDATE,
+                servers=("autofile",),
+                required=("autofile",),
+                tools_by_server={"autofile": 4},
+            ),
+            _health(
+                commit=HEAD,
+                servers=("autofile",),
+                required=("autofile",),
+                tools_by_server={"autofile": 11},
+            ),
+        ]
+    )
+    runner = make_runner(tmp_path, world)
+
+    assert runner.run() == dr.EXIT_ROLLED_BACK
+
+    assert "MCP tool count regressed: autofile (11 -> 4)" in world.notifications[-1]["body"]
+
+
+def test_mcp_gate_fails_open_when_baseline_predates_required(tmp_path):
+    """A daemon from before this change reports no ``required_servers``. Nothing
+    has standing to gate, so the deploy must not roll back on a stale shape."""
+    baseline = _health(commit=HEAD, servers=("alpha",))
+    del baseline["mcp_servers"]["required_servers"]
+    world = FakeWorld(
+        health_script=[
+            baseline,
+            _health(commit=CANDIDATE, servers=()),
+        ]
+    )
+    runner = make_runner(tmp_path, world)
+
+    assert runner.run() == dr.EXIT_OK
+
+
+def test_rollback_passes_when_external_mcp_server_stays_down(tmp_path):
+    """The second half of 2026-12-09: a deploy fails for its own reason, and a
+    non-required server is *still* down when the rollback is verified. The
+    rollback restored known-good code, so it must report success — not
+    "deploy and rollback both failed"."""
+    world = FakeWorld(
+        health_script=[
+            _health(commit=HEAD, servers=("autofile", "solidcraft"), required=("autofile",)),
+            # Forward verify fails on its own merits (health degraded).
+            _health(commit=CANDIDATE, status="degraded", servers=("autofile",), required=("autofile",)),
+            _health(commit=CANDIDATE, status="degraded", servers=("autofile",), required=("autofile",)),
+            # Rollback verify: right commit, ok status, solidcraft still absent.
+            _health(commit=HEAD, servers=("autofile",), required=("autofile",)),
+        ]
+    )
+    runner = make_runner(tmp_path, world)
+
+    assert runner.run() == dr.EXIT_ROLLED_BACK
+
+    assert world.notifications[-1]["title"] == "Deploy failed and rolled back"
+    # The failed candidate must not have been recorded as the last good deploy.
+    state = dr.DeployState.load(tmp_path / "state.json")
+    assert state.last_good != CANDIDATE
 
 
 def test_repeated_failures_quarantine_the_sha(tmp_path):
