@@ -61,6 +61,18 @@
     with no tool access; it cannot do this work at all, whatever model is
     named.
 
+- name: delegate-specialist-vs-activate-skill
+  scenario: "Use the fleet-auditor specialist from the agent catalog to check the homelab service inventory against the vault — I want its report back here, not its tools loaded into this conversation."
+  expected: delegate_task
+  near_miss: [activate_skill]
+  notes: |
+    A named specialist profile is still delegate_task — the `agent=`
+    parameter spawns a minimal-context child that carries only that
+    profile's prompt, pinned skills, and declared tools. activate_skill
+    loads skill tools into the current conversation, which is the wrong
+    shape when the user wants an isolated specialist's report, not new
+    capabilities here.
+
 # -- llm_models vs llm_query vs delegate_task (#1444) ------------------------
 
 - name: models-vs-llm-query-discovery

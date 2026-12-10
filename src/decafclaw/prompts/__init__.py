@@ -100,6 +100,17 @@ def load_system_prompt(config, rejections: list | None = None):
     if wrapped:
         sections.append(wrapped)
 
+    # Delegation-eligible specialist profiles (#2302): a one-line catalog
+    # of names + descriptions the orchestrator can target via
+    # delegate_task(agent=...). Only names/descriptions ride in the prompt
+    # prefix; profile bodies load when a child is spawned.
+    from ..agents import render_agent_catalog  # deferred: breaks prompts→agents import cycle
+
+    agent_catalog = render_agent_catalog(config)
+    wrapped = wrap_xml("agent_catalog", agent_catalog)
+    if wrapped:
+        sections.append(wrapped)
+
     # Append always-loaded skill bodies to system prompt. Trusted
     # tiers (bundled / admin / extra) are eligible; workspace skills
     # already had the always-loaded flag stripped at discovery, but

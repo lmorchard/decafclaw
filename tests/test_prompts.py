@@ -78,6 +78,37 @@ class TestDefaultLoad:
 # -- USER.md gating ------------------------------------------------------------
 
 
+class TestAgentCatalog:
+    """Delegation-eligible specialist profiles ride in the prompt prefix
+    (#2302): names + one-line descriptions only, never profile bodies."""
+
+    @staticmethod
+    def _write_profile(config, name: str, frontmatter: str) -> None:
+        base = config.agent_path / "agents"
+        base.mkdir(parents=True, exist_ok=True)
+        (base / f"{name}.md").write_text(f"---\n{frontmatter}\n---\n\nBody text.\n")
+
+    def test_catalog_lists_delegatable_profiles(self, config):
+        self._write_profile(config, "worker", "name: worker\ndescription: Does worker things")
+        self._write_profile(config, "interactive", "name: interactive\ndescription: Session only\nmode: session")
+
+        prompt, _ = load_system_prompt(config)
+
+        assert "<agent_catalog>" in prompt
+        assert "- worker: Does worker things" in prompt
+        # session-only profiles cannot be delegated to and stay out of the catalog
+        assert "interactive" not in prompt.split("<agent_catalog>")[1].split("</agent_catalog>")[0]
+
+    def test_catalog_absent_without_profiles(self, config):
+        prompt, _ = load_system_prompt(config)
+        assert "<agent_catalog>" not in prompt
+
+    def test_catalog_position_after_skill_catalog(self, config):
+        self._write_profile(config, "worker", "name: worker\ndescription: Does worker things")
+        prompt, _ = load_system_prompt(config)
+        assert prompt.index("<skill_catalog>") < prompt.index("<agent_catalog>") < prompt.index("<loaded_skills>")
+
+
 class TestUserContext:
     def test_user_md_wrapped_when_present(self, config):
         config.agent_path.mkdir(parents=True, exist_ok=True)
