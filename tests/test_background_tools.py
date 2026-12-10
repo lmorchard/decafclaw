@@ -595,7 +595,9 @@ async def test_job_exit_appends_background_event(ctx, monkeypatch):
     await job.reader_task
 
     history = restore_history(ctx.config, ctx.conv_id) or []
-    events = [m for m in history if m.get("role") == "background_event"]
+    # The pre-dispatch intent (#2212) precedes the terminal record; this test
+    # pins the terminal one.
+    events = [m for m in history if m.get("role") == "background_event" and not m.get("intent")]
     assert len(events) == 1
     assert events[0]["job_id"] == result.data["job_id"]
     assert events[0]["status"] == "completed"
@@ -790,7 +792,7 @@ async def test_job_exit_skips_wake_when_no_manager(ctx, monkeypatch):
     # No crash means success.
     # Archive still has the event.
     history = restore_history(ctx.config, "c1") or []
-    events = [m for m in history if m.get("role") == "background_event"]
+    events = [m for m in history if m.get("role") == "background_event" and not m.get("intent")]
     assert len(events) == 1
 
     await mgr.cleanup_all()
@@ -835,7 +837,7 @@ async def test_run_reader_error_path_still_finalizes(ctx, monkeypatch):
 
     # _finalize_job ran → archive has event.
     history = restore_history(ctx.config, "c-err-1") or []
-    events = [m for m in history if m.get("role") == "background_event"]
+    events = [m for m in history if m.get("role") == "background_event" and not m.get("intent")]
     assert len(events) == 1
     assert events[0]["status"] == "error"
 
@@ -3203,3 +3205,321 @@ async def test_from_start_rereads_followed_file(ctx, monkeypatch):
     assert status.data["follow"][0]["cursor"] == 3
 
     await _get_job_manager(ctx).cleanup_all()
+
+
+# ---------------------------------------------------------------------------
+# #2212 — pre-dispatch journaling: a killed job reads "unknown", not "not found"
+# ---------------------------------------------------------------------------
+
+
+def _read_bg_records(config, conv_id):
+    from decafclaw.archive import read_archive
+
+    return [m for m in read_archive(config, conv_id) if m.get("role") == "background_event"]
+
+
+async def _kill_quietly(job):
+    """Tear down a job's reader without finalizing — the test-side
+    equivalent of the daemon dying mid-job (#2212). The process itself is
+    killed by the caller via tools._kill_process."""
+    if job.reader_task is not None and not job.reader_task.done():
+        job.reader_task.cancel()
+        try:
+            await job.reader_task
+        except asyncio.CancelledError:
+            pass
+
+
+@pytest.mark.asyncio
+async def test_start_journals_intent_before_spawn(ctx, monkeypatch):
+    """start() writes the intent record to the archive BEFORE spawning, so a
+    crash between journal and exit still leaves the dispatch on record."""
+    ctx.config.workspace_path.mkdir(parents=True, exist_ok=True)
+    real_exec = asyncio.create_subprocess_exec
+    archive_at_spawn: list[list] = []
+
+    async def spy_exec(*args, **kwargs):
+        archive_at_spawn.append(_read_bg_records(ctx.config, ctx.conv_id))
+        return await real_exec(*args, **kwargs)
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", spy_exec)
+
+    manager = BackgroundJobManager()
+    job = await manager.start("true", cwd=str(ctx.config.workspace_path), config=ctx.config, conv_id=ctx.conv_id)
+    try:
+        assert archive_at_spawn, "create_subprocess_exec was never called"
+        intents = [m for m in archive_at_spawn[0] if m.get("intent")]
+        assert len(intents) == 1
+        assert intents[0]["job_id"] == job.job_id
+        assert intents[0]["command"] == "true"
+        assert intents[0]["kind"] == "shell"
+        assert intents[0]["status"] == JobStatus.UNKNOWN
+        # append_message stamps the dispatch timestamp.
+        assert intents[0].get("timestamp")
+    finally:
+        await manager.cleanup_all()
+
+
+@pytest.mark.asyncio
+async def test_status_reports_unknown_after_simulated_restart(ctx):
+    """After the in-memory registry is lost (daemon restart/crash), a job
+    whose only archive record is the unresolved intent reports unknown —
+    not 'not found', which reads as 'never ran' (#2212)."""
+    ctx.config.workspace_path.mkdir(parents=True, exist_ok=True)
+
+    manager = BackgroundJobManager()
+    job = await manager.start("sleep 30", cwd=str(ctx.config.workspace_path), config=ctx.config, conv_id=ctx.conv_id)
+    job_id = job.job_id
+
+    # Simulate the daemon dying: no reader finalization, no terminal record.
+    await _kill_quietly(job)
+    await tools._kill_process(job.process)
+    manager.jobs.clear()
+
+    from decafclaw.skills.background.tools import tool_shell_background_status
+
+    status = await tool_shell_background_status(ctx, job_id)
+
+    assert "not found" not in status.text
+    assert status.data["status"] == JobStatus.UNKNOWN
+    assert status.data["source"] == "archive"
+    assert "daemon restarted or crashed" in status.text
+    # The status must not imply the job ran and produced nothing.
+    assert "none captured before termination" not in status.text
+
+
+@pytest.mark.asyncio
+async def test_terminal_record_wins_over_intent_after_normal_completion(ctx):
+    """A job that completes through _finalize_job leaves the terminal record
+    last; after manager eviction, status reports the terminal state, not
+    unknown (#2212)."""
+    ctx.config.workspace_path.mkdir(parents=True, exist_ok=True)
+
+    manager = BackgroundJobManager()
+    job = await manager.start("true", cwd=str(ctx.config.workspace_path), config=ctx.config, conv_id=ctx.conv_id)
+    job_id = job.job_id
+    await job.reader_task
+    manager.jobs.clear()
+
+    from decafclaw.skills.background.tools import tool_shell_background_status
+
+    status = await tool_shell_background_status(ctx, job_id)
+
+    assert status.data["status"] == JobStatus.COMPLETED
+    assert "unknown" not in status.text.lower()
+
+
+@pytest.mark.asyncio
+async def test_spawn_failure_records_terminal_error_not_unknown(ctx, monkeypatch):
+    """When create_subprocess_exec fails before launch, the journal settles
+    with a terminal error record — status must not claim unknown for a
+    process that definitively never started (#2212)."""
+    ctx.config.workspace_path.mkdir(parents=True, exist_ok=True)
+
+    async def boom(*args, **kwargs):
+        raise OSError("simulated spawn failure")
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", boom)
+
+    manager = BackgroundJobManager()
+    with pytest.raises(OSError):
+        await manager.start("true", cwd=str(ctx.config.workspace_path), config=ctx.config, conv_id=ctx.conv_id)
+
+    records = _read_bg_records(ctx.config, ctx.conv_id)
+    # Intent first, then the terminal settle: the archive must not end on the
+    # dangling intent.
+    assert len(records) == 2
+    assert records[0].get("intent") is True
+    assert records[1]["status"] == JobStatus.ERROR
+    assert records[1]["spawn_error"] == "simulated spawn failure"
+    assert not records[1].get("intent")
+
+    from decafclaw.skills.background.tools import tool_shell_background_status
+
+    status = await tool_shell_background_status(ctx, records[1]["job_id"])
+    assert status.data["status"] == JobStatus.ERROR
+    assert "spawn failed before launch" in status.text
+
+
+@pytest.mark.asyncio
+async def test_journal_false_writes_no_intent(ctx):
+    """journal=False (the #1136 foreground-claim path) leaves no intent
+    behind — aborted foreground commands must not read as unknown jobs."""
+    ctx.config.workspace_path.mkdir(parents=True, exist_ok=True)
+
+    manager = BackgroundJobManager()
+    job = await manager.start(
+        "true",
+        cwd=str(ctx.config.workspace_path),
+        config=ctx.config,
+        conv_id=ctx.conv_id,
+        journal=False,
+    )
+    try:
+        assert _read_bg_records(ctx.config, ctx.conv_id) == []
+        await job.reader_task
+        # The terminal record still fires on normal completion.
+        records = _read_bg_records(ctx.config, ctx.conv_id)
+        assert len(records) == 1
+        assert records[0]["status"] == JobStatus.COMPLETED
+    finally:
+        await manager.cleanup_all()
+
+
+@pytest.mark.asyncio
+async def test_shell_background_list_surfaces_unresolved_intents(ctx):
+    """After manager eviction, shell_background_list shows the unresolved
+    intent as unknown instead of reporting no jobs (#2212)."""
+    ctx.config.workspace_path.mkdir(parents=True, exist_ok=True)
+
+    manager = BackgroundJobManager()
+    job = await manager.start("sleep 30", cwd=str(ctx.config.workspace_path), config=ctx.config, conv_id=ctx.conv_id)
+    job_id = job.job_id
+    await _kill_quietly(job)
+    await tools._kill_process(job.process)
+    manager.jobs.clear()
+
+    from decafclaw.skills.background.tools import tool_shell_background_list
+
+    listing = await tool_shell_background_list(ctx)
+
+    assert job_id in [entry["job_id"] for entry in listing.data["jobs"]]
+    entry = next(e for e in listing.data["jobs"] if e["job_id"] == job_id)
+    assert entry["status"] == JobStatus.UNKNOWN
+    assert entry["command"] == "sleep 30"
+    assert "unknown" in listing.text
+
+
+@pytest.mark.asyncio
+async def test_list_excludes_live_jobs_from_intent_scan(ctx):
+    """A job the manager still tracks is not double-listed as unknown: its
+    intent is superseded by live state (#2212)."""
+    ctx.config.workspace_path.mkdir(parents=True, exist_ok=True)
+
+    manager = tools._get_job_manager(ctx)
+    job = await manager.start("sleep 30", cwd=str(ctx.config.workspace_path), config=ctx.config, conv_id=ctx.conv_id)
+    try:
+        from decafclaw.skills.background.tools import tool_shell_background_list
+
+        listing = await tool_shell_background_list(ctx)
+        entries = [e for e in listing.data["jobs"] if e["job_id"] == job.job_id]
+        assert len(entries) == 1
+        assert entries[0]["status"] == JobStatus.RUNNING
+    finally:
+        await manager.cleanup_all()
+
+
+@pytest.mark.asyncio
+async def test_intent_scan_survives_unreadable_archive(ctx, monkeypatch):
+    """A failing archive scan is fail-open: the list still serves live jobs
+    and never crashes the tool (#2212)."""
+    ctx.config.workspace_path.mkdir(parents=True, exist_ok=True)
+
+    def boom(*a, **k):
+        raise OSError("archive unreadable")
+
+    monkeypatch.setattr("decafclaw.archive.iter_archive_messages", boom)
+
+    from decafclaw.skills.background.tools import tool_shell_background_list
+
+    listing = await tool_shell_background_list(ctx)
+    assert listing.data["jobs"] == []
+    assert "No background jobs" in listing.text
+
+
+@pytest.mark.asyncio
+async def test_provider_history_expands_latest_record_per_job(ctx, config):
+    """assemble_provider_history expands only the latest background_event
+    record per job_id: a normally completed job contributes its terminal
+    card, not intent + terminal (#2212)."""
+    from decafclaw.context_pipeline import assemble_provider_history
+
+    intent = {
+        "role": "background_event",
+        "job_id": "job-2212",
+        "command": "make test",
+        "kind": "shell",
+        "status": JobStatus.UNKNOWN.value,
+        "intent": True,
+        "timestamp": "2026-12-10T00:00:00+00:00",
+    }
+    terminal = {
+        "role": "background_event",
+        "job_id": "job-2212",
+        "command": "make test",
+        "status": JobStatus.COMPLETED.value,
+        "exit_code": 0,
+        "stdout_tail": "all green",
+        "stderr_tail": "",
+        "elapsed_ms": 5000,
+        "completion_tail_lines": 50,
+        "timestamp": "2026-12-10T00:00:05+00:00",
+    }
+    history = [
+        {"role": "user", "content": "run the tests"},
+        intent,
+        terminal,
+    ]
+
+    llm_history, _ = assemble_provider_history(history, config, ctx, [])
+
+    tool_results = [m for m in llm_history if m.get("role") == "tool"]
+    assert len(tool_results) == 1
+    assert "completed" in tool_results[0]["content"]
+    assert "unknown" not in tool_results[0]["content"]
+
+
+@pytest.mark.asyncio
+async def test_provider_history_expands_unresolved_intent_as_unknown(ctx, config):
+    """An unresolved intent (the daemon died mid-job) expands into an
+    unknown-status card explaining the situation (#2212)."""
+    from decafclaw.context_pipeline import assemble_provider_history
+
+    intent = {
+        "role": "background_event",
+        "job_id": "job-lost",
+        "command": "sleep 30",
+        "kind": "shell",
+        "status": JobStatus.UNKNOWN.value,
+        "intent": True,
+        "timestamp": "2026-12-10T00:00:00+00:00",
+    }
+
+    llm_history, _ = assemble_provider_history([intent], config, ctx, [])
+
+    tool_results = [m for m in llm_history if m.get("role") == "tool"]
+    assert len(tool_results) == 1
+    content = tool_results[0]["content"]
+    assert "unknown" in content
+    assert "daemon restarted or crashed" in content
+
+
+@pytest.mark.asyncio
+async def test_account_history_tokens_counts_latest_record_only(ctx, config):
+    """Token accounting skips superseded intents, so a completed job is not
+    counted twice (#2212)."""
+    from decafclaw.context_pipeline import account_history_tokens
+
+    intent = {
+        "role": "background_event",
+        "job_id": "job-2212",
+        "command": "make test",
+        "status": JobStatus.UNKNOWN.value,
+        "intent": True,
+    }
+    terminal = {
+        "role": "background_event",
+        "job_id": "job-2212",
+        "command": "make test",
+        "status": JobStatus.COMPLETED.value,
+        "exit_code": 0,
+        "stdout_tail": "x" * 4000,
+        "stderr_tail": "",
+        "elapsed_ms": 1,
+    }
+
+    tokens_deduped, msgs_deduped = account_history_tokens([intent, terminal])
+    assert msgs_deduped == 2  # one expanded pair, not two
+
+    tokens_alone, _ = account_history_tokens([terminal])
+    assert tokens_deduped == tokens_alone

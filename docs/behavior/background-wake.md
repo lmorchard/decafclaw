@@ -9,7 +9,18 @@ When a background process exits, a wake timer fires, a watched file changes, a c
 2. **Archive record:** Appends `role: "background_event"` (`job_id`, `command`, `status` ∈ `completed | error | expired | stopped`, `exit_code`, `stdout_tail`, `stderr_tail`, `elapsed_ms`, `completion_tail_lines`) to `archive.jsonl`.
 3. **Enqueue wake:** Calls `manager.enqueue_turn(conv_id=..., kind=TurnKind.WAKE)` (rate-limited per conversation; queues behind active turns).
 
-At LLM assembly, `ContextComposer` expands `background_event` records into synthetic `shell_background_status` assistant/tool message pairs so process output always carries untrusted tool-role framing.
+At LLM assembly, `ContextComposer` expands `background_event` records into synthetic `shell_background_status` assistant/tool message pairs so process output always carries untrusted tool-role framing. Only the **latest** record per `job_id` is expanded/rendered (see below).
+
+## Pre-dispatch journaling (#2212)
+
+`BackgroundJobManager.start` appends a pre-dispatch **intent** record (`background_event` with `intent: true`, `status: "unknown"`, plus `job_id`, `command`, `kind`, and the dispatch timestamp) to the archive **before** spawning the subprocess, so a daemon crash/restart/kill while a job runs leaves the dispatch on record instead of vanishing:
+
+- **Status:** after the in-memory registry is lost, `shell_background_status`/`ssh_background_status` serve the unresolved intent as `status: "unknown"` (`source: "archive"`) — not `"not found"`, which reads as "never ran" and can re-fire side-effecting work.
+- **List:** `shell_background_list`/`ssh_background_list` scan the archive for unresolved intents (last record per `job_id` is an intent, job not in the manager) and surface them as `unknown`.
+- **Composer/UI/export:** consumers keep only the latest record per `job_id` — a normally completed job shows just its terminal record (no duplicate cards); a killed job's intent renders as `unknown` (web UI ❓, export blockquote).
+- **Spawn failure:** if `create_subprocess_exec` raises before launch, a terminal `error` record (with `spawn_error`) settles the journal — status never claims `unknown` for a process that never started.
+- **Foreground handoff (#1136):** the budgeted `shell` path starts with `journal=False`; commands claimed as foreground and aborted quietly leave no misleading `unknown`.
+- Journaling is fail-open: an unwritable archive logs a warning and the job still starts.
 
 ## Other wake sources
 
@@ -22,7 +33,7 @@ At LLM assembly, `ContextComposer` expands `background_event` records into synth
 
 - **`completion_tail_lines`:** Stored lines per stream on exit (default `background.default_completion_tail_lines: 50`, clamped `0–500`, 4 KB cap per tail).
 - **`follow_files`:** Workspace-contained file paths/globs (max 5 files, re-resolved on poll for late-created logs, per-file cursors, rotation detection, 500-line per-read cap).
-- **Archive fallback after reap:** Finished jobs stay in memory for 1 hour (max 100); after reap or restart, `shell_background_status` falls back to the archived `background_event` record (`source: "archive"`).
+- **Archive fallback after reap:** Finished jobs stay in memory for 1 hour (max 100); after reap or restart, `shell_background_status` falls back to the archived `background_event` record (`source: "archive"`) — or reports `unknown` when the only record is an unresolved pre-dispatch intent (#2212).
 - **`pin_sticky` & `progress_parser`:** Streams `progress_tracker` updates (`auto` | `step` | `percent` | `pytest` | `none` via `skills/background/parsers.py`) into the [sticky slot](../interfaces/widgets.md#progress_tracker-widget--sticky-slot) (fail-open, throttled 0.5s) and attaches structured `progress` metadata to `shell_background_status`.
 
 ## `BACKGROUND_WAKE_OK` sentinel & rate limiting

@@ -10,7 +10,7 @@ from __future__ import annotations
 import json
 import logging
 
-from decafclaw.skills.background.tools import format_status_text
+from decafclaw.skills.background.tools import archive_record_source_note, format_status_text
 
 log = logging.getLogger(__name__)
 
@@ -80,6 +80,10 @@ def _expand_background_event(rec: dict) -> list[dict]:
     job_id = rec.get("job_id", "")
     call_id = f"bg-wake-{job_id}"
     args = json.dumps({"job_id": job_id})
+    # Unresolved pre-dispatch intents (#2212) and spawn-failure records carry
+    # no tails by design; the shared helper explains them and suppresses the
+    # "none captured before termination" fallback that would imply a run.
+    source_note, captured = archive_record_source_note(rec)
     tool_text = format_status_text(
         job_id=job_id,
         status=rec.get("status", "?"),
@@ -93,6 +97,8 @@ def _expand_background_event(rec: dict) -> list[dict]:
         # Records written since #1825 persist the note. Older rows have none,
         # and format_status_text re-derives it from exit_code for those.
         kill_note=rec.get("kill_note"),
+        captured_output=captured,
+        source_note=source_note,
     )
     return [
         {

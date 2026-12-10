@@ -171,6 +171,27 @@ def iter_archive_messages(config, conv_id: str) -> Iterator[dict]:
                 log.warning("Skipping corrupt JSONL line %d in %s", lineno, path)
 
 
+def latest_background_event_indices(messages: list[dict]) -> set[int]:
+    """Indices of the newest ``background_event`` record per job_id (#2212).
+
+    ``BackgroundJobManager.start`` journals a pre-dispatch intent record and
+    ``_finalize_job`` appends a terminal record on exit, so a normally
+    completed job has BOTH rows in the archive. Consumers that expand or
+    render background_event records (provider history assembly, token
+    accounting, web history, export) should keep only the latest record per
+    job_id: the terminal record on normal completion, the unresolved intent
+    when the daemon died mid-job. Rows without a job_id are never superseded
+    and stay out of the index.
+    """
+    latest: dict[str, int] = {}
+    for i, msg in enumerate(messages):
+        if msg.get("role") == "background_event":
+            job_id = str(msg.get("job_id") or "")
+            if job_id:
+                latest[job_id] = i
+    return set(latest.values())
+
+
 def restore_history(config, conv_id: str) -> list[dict] | None:
     """Load history from compacted sidecar + newer archive entries, or full archive.
 

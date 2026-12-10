@@ -81,7 +81,9 @@ async def test_user_conv_wake_fires_after_background_job_completes(ctx, config, 
     from decafclaw.archive import restore_history
 
     history = restore_history(config, "c-wake-user-1") or []
-    bg_events = [m for m in history if m.get("role") == "background_event"]
+    # The pre-dispatch intent (#2212) shares the job_id; this test pins the
+    # terminal record.
+    bg_events = [m for m in history if m.get("role") == "background_event" and not m.get("intent")]
     assert len(bg_events) == 1
     assert bg_events[0]["job_id"] == job.job_id
     assert bg_events[0]["status"] == "completed"
@@ -100,7 +102,7 @@ async def test_user_conv_wake_fires_after_background_job_completes(ctx, config, 
 
     # 4. Wake turn's raw history includes the background_event record.
     wake_history = wake_calls[0]["history"]
-    wake_bg_events = [m for m in wake_history if m.get("role") == "background_event"]
+    wake_bg_events = [m for m in wake_history if m.get("role") == "background_event" and not m.get("intent")]
     assert len(wake_bg_events) == 1
     assert wake_bg_events[0]["job_id"] == job.job_id
 

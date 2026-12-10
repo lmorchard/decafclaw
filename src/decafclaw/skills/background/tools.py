@@ -78,6 +78,14 @@ class JobStatus(StrEnum):
     status impossible to construct. Transitions: ``RUNNING`` →
     ``COMPLETED``/``ERROR`` (process exit), ``STOPPED`` (user stop), or
     ``EXPIRED`` (max lifetime, via ``cleanup_expired``).
+
+    ``UNKNOWN`` is not an in-memory state — a live job is always one of
+    the five above. It is the archive-only status of a pre-dispatch intent
+    record (#2212) whose job never recorded an outcome: the daemon died
+    (restart/crash/kill) while the job ran, so its fate cannot be
+    confirmed. Serving it as ``unknown`` keeps a restarted daemon from
+    reporting "not found" — which reads as "never ran" and can re-fire
+    side-effecting work.
     """
 
     RUNNING = "running"  # process alive and being monitored
@@ -85,6 +93,7 @@ class JobStatus(StrEnum):
     ERROR = "error"  # non-zero exit, or the reader failed before exit
     EXPIRED = "expired"  # killed after max_lifetime elapsed
     STOPPED = "stopped"  # user-stopped via shell_background_stop
+    UNKNOWN = "unknown"  # archive-only: dispatched, outcome lost to a daemon restart (#2212)
 
 
 @dataclass
@@ -987,6 +996,78 @@ def _poll_followed_file(
     return lines[-_FOLLOW_MAX_LINES:], None, 0, total
 
 
+def append_job_intent_record(config: Any, conv_id: str, job_id: str, command: str, kind: str = "shell") -> None:
+    """Journal a pre-dispatch intent record for a background job (#2212).
+
+    Written BEFORE the subprocess spawn so a daemon crash/restart leaves the
+    archive stating the job was dispatched: after eviction,
+    :func:`_find_archived_job_record` finds this unresolved intent and the
+    status tools report ``unknown`` instead of "not found" (which reads as
+    "never ran" and can re-fire side-effecting work).
+
+    The record carries ``intent: True`` so consumers can tell it apart from
+    the terminal record ``_finalize_job`` appends on exit; the terminal
+    record supersedes it (same job_id, later timestamp). Fail-open: a job
+    must not fail to start because the archive is unwritable.
+    """
+    if config is None or not conv_id:
+        return
+    try:
+        from decafclaw.archive import append_message
+
+        # append_message stamps the dispatch timestamp (now_iso()).
+        append_message(
+            config,
+            conv_id,
+            {
+                "role": "background_event",
+                "job_id": job_id,
+                "command": command,
+                "kind": kind,
+                "status": JobStatus.UNKNOWN.value,
+                "intent": True,
+            },
+        )
+    except Exception as exc:  # noqa: BLE001 - journaling is best-effort
+        log.warning(f"Failed to journal background job intent for {job_id}: {exc}")
+
+
+def append_job_spawn_failure_record(
+    config: Any, conv_id: str, job_id: str, command: str, kind: str, error: str
+) -> None:
+    """Record a terminal error state when the spawn itself failed (#2212).
+
+    Without this, a failed ``create_subprocess_exec`` would leave the archive
+    ending on the dangling intent, and status would report ``unknown`` for a
+    process that definitively never launched. Fail-open, like the intent.
+    """
+    if config is None or not conv_id:
+        return
+    try:
+        from decafclaw.archive import append_message
+
+        append_message(
+            config,
+            conv_id,
+            {
+                "role": "background_event",
+                "job_id": job_id,
+                "command": command,
+                "kind": kind,
+                "status": JobStatus.ERROR.value,
+                "exit_code": None,
+                "kill_note": None,
+                "stdout_tail": "",
+                "stderr_tail": "",
+                "elapsed_ms": 0,
+                "completion_tail_lines": 0,
+                "spawn_error": error,
+            },
+        )
+    except Exception as exc:  # noqa: BLE001 - journaling is best-effort
+        log.warning(f"Failed to journal spawn failure for background job {job_id}: {exc}")
+
+
 def build_background_event_record(
     *,
     job_id: str,
@@ -1196,6 +1277,7 @@ class BackgroundJobManager:
         progress_parser: str | ProgressParserPreset = ProgressParserPreset.AUTO,
         env: dict | None = None,
         kind: str = "shell",
+        journal: bool = True,
     ) -> BackgroundJob:
         """Start a background process. Returns immediately.
 
@@ -1209,6 +1291,14 @@ class BackgroundJobManager:
         budgeted foreground shell path (#1136) uses it to expose
         DECAFCLAW_WORKSPACE like the legacy foreground runner did. ``kind``
         records the originating tool family ("shell" or "ssh", #2171).
+
+        ``journal`` writes a pre-dispatch intent record to the conversation
+        archive BEFORE the spawn (#2212), so a daemon restart leaves the
+        job readable as ``unknown`` instead of "not found". Pass
+        ``journal=False`` for commands the caller claims as foreground and
+        may abort without a completion record (#1136) — journaling those
+        would leave a misleading ``unknown`` for work that never ran as a
+        background job.
         """
         # Same cgroup caps as the foreground shell path: a long-running command
         # is more likely to grow, not less, so a background job that outgrows
@@ -1234,19 +1324,35 @@ class BackgroundJobManager:
         else:
             spawn_args = ["/bin/sh", "-c", command]
 
-        process = await asyncio.create_subprocess_exec(
-            *spawn_args,
-            cwd=cwd,
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.PIPE,
-            start_new_session=True,
-            env=child_env,
-        )
+        # The job_id exists before the spawn so the intent record can carry
+        # it (#2212). Journaling is fail-open inside the helper: an
+        # unwritable archive must not prevent the job from starting.
+        job_id = uuid4().hex[:12]
+        if journal:
+            append_job_intent_record(config, conv_id, job_id, command, kind)
+
+        try:
+            process = await asyncio.create_subprocess_exec(
+                *spawn_args,
+                cwd=cwd,
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.PIPE,
+                start_new_session=True,
+                env=child_env,
+            )
+        except Exception as exc:
+            # The spawn failed before launch: settle the journal with a
+            # terminal error record so the archive does not end on a dangling
+            # intent that would read as "outcome unknown" for a process that
+            # definitively never started (#2212).
+            if journal:
+                append_job_spawn_failure_record(config, conv_id, job_id, command, kind, str(exc))
+            raise
 
         preset = parse_progress_preset(progress_parser)
         parser = get_progress_parser(preset) if pin_sticky else None
         job = BackgroundJob(
-            job_id=uuid4().hex[:12],
+            job_id=job_id,
             command=command,
             process=process,
             pid=process.pid,
@@ -1422,6 +1528,66 @@ def _find_archived_job_record(ctx: "Context", job_id: str) -> dict | None:
     return found
 
 
+def _unresolved_intent_jobs(ctx: "Context", *, kind: str | None = None) -> list[dict]:
+    """Unresolved pre-dispatch intents in the conversation archive (#2212).
+
+    A job whose LAST background_event record is an intent was dispatched but
+    lost its supervisor (daemon restart/crash/kill): no terminal record ever
+    arrived. The in-memory manager cannot know about those jobs, so the list
+    tools scan the archive to surface them as ``unknown`` instead of letting
+    them vanish. Fail-open: an unreadable archive simply contributes nothing.
+
+    ``kind`` filters by originating tool family ("shell"/"ssh", #2171);
+    None keeps both.
+    """
+    conv_id = ctx.conv_id or ctx.context_id
+    if not conv_id or ctx.config is None:
+        return []
+    from decafclaw.archive import iter_archive_messages
+
+    latest: dict[str, dict] = {}
+    try:
+        for rec in iter_archive_messages(ctx.config, conv_id):
+            if rec.get("role") == "background_event" and rec.get("job_id"):
+                latest[rec["job_id"]] = rec  # keep scanning: the last record is the freshest
+    except Exception as exc:  # noqa: BLE001 - the scan is best-effort
+        log.warning(f"background job list: archive intent scan failed: {exc}")
+        return []
+
+    out: list[dict] = []
+    for job_id, rec in latest.items():
+        if not rec.get("intent"):
+            continue  # a terminal record settled this job; nothing unresolved
+        rec_kind = str(rec.get("kind") or "shell")
+        if kind is not None and rec_kind != kind:
+            continue
+        out.append({"job_id": job_id, "command": str(rec.get("command") or ""), "kind": rec_kind})
+    return out
+
+
+def archive_record_source_note(rec: dict) -> tuple[str | None, bool]:
+    """(source_note, captured_output) for a persisted background_event record.
+
+    Shared by the status tool's archive fallback and the composer's
+    background_event expansion so both explain an unresolved pre-dispatch
+    intent (#2212) or a spawn failure identically. ``captured_output`` is
+    True when the "none captured before termination" fallback must not fire —
+    those records carry no tails by design, and the fallback would wrongly
+    imply the job ran and produced nothing.
+    """
+    if rec.get("intent"):
+        return (
+            "the job was dispatched but the daemon restarted or crashed before "
+            "it could record an outcome; its state is unknown — do not assume "
+            "it never ran, and do not blindly re-run it",
+            True,
+        )
+    spawn_error = rec.get("spawn_error")
+    if spawn_error:
+        return f"spawn failed before launch: {spawn_error}", True
+    return None, False
+
+
 def _status_from_archive_record(rec: dict) -> ToolResult:
     """Render a reaped job's status from its persisted background_event (#2114)."""
     elapsed_ms = int(rec.get("elapsed_ms") or 0)
@@ -1429,6 +1595,10 @@ def _status_from_archive_record(rec: dict) -> ToolResult:
     stderr = rec.get("stderr_tail") or ""
     command = rec.get("command") or ""
     exit_code = rec.get("exit_code")
+    source_note, captured = archive_record_source_note(rec)
+    if source_note is None:
+        source_note = "conversation archive; the in-memory job was reaped, and output is the persisted tail"
+        captured = bool(stdout or stderr)
     text = format_status_text(
         job_id=rec.get("job_id", ""),
         status=rec.get("status", "?"),
@@ -1439,8 +1609,8 @@ def _status_from_archive_record(rec: dict) -> ToolResult:
         exit_code=exit_code,
         stdout=stdout,
         stderr=stderr,
-        captured_output=bool(stdout or stderr),
-        source_note="conversation archive; the in-memory job was reaped, and output is the persisted tail",
+        captured_output=captured,
+        source_note=source_note,
     )
     return ToolResult(
         text=text,
@@ -1943,11 +2113,18 @@ async def tool_shell_background_list(ctx: "Context") -> ToolResult:
     await manager.cleanup_expired()
 
     jobs = manager.list_jobs()
-    if not jobs:
+    # Unresolved pre-dispatch intents (#2212): jobs dispatched before a daemon
+    # restart/crash that lost their supervisor. The in-memory manager cannot
+    # know about them; the archive can. Jobs the manager still tracks are
+    # excluded — their intent is superseded by live state.
+    live_ids = {job.job_id for job in jobs}
+    unknown_jobs = [j for j in _unresolved_intent_jobs(ctx) if j["job_id"] not in live_ids]
+
+    if not jobs and not unknown_jobs:
         return ToolResult(text="No background jobs.", data={"jobs": []})
 
     now = time.monotonic()
-    lines = [f"**Background jobs:** ({len(jobs)})\n"]
+    lines = [f"**Background jobs:** ({len(jobs) + len(unknown_jobs)})\n"]
     job_list = []
     for job in jobs:
         elapsed = now - job.started_at
@@ -1961,13 +2138,27 @@ async def tool_shell_background_list(ctx: "Context") -> ToolResult:
                 "elapsed_ms": int(elapsed * 1000),
             }
         )
+    for entry in unknown_jobs:
+        lines.append(
+            f"- `{entry['job_id']}` — {JobStatus.UNKNOWN} | `{entry['command'][:50]}` | "
+            "dispatched before a daemon restart; outcome unknown — do not blindly re-run"
+        )
+        job_list.append(
+            {
+                "job_id": entry["job_id"],
+                "command": entry["command"],
+                "status": JobStatus.UNKNOWN,
+                "pid": 0,
+                "elapsed_ms": None,
+            }
+        )
 
     widget = None
-    if jobs:
+    if job_list:
         widget = WidgetRequest(
             widget_type="data_table",
             data={
-                "caption": f"shell_background_list: {len(jobs)} job(s)",
+                "caption": f"shell_background_list: {len(job_list)} job(s)",
                 "columns": [
                     {"key": "job_id", "label": "Job ID"},
                     {"key": "status", "label": "Status"},

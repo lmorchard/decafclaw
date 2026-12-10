@@ -1,5 +1,6 @@
 """Native SSH tool tests (#1750)."""
 
+import asyncio
 import os
 import sys
 from pathlib import Path
@@ -403,3 +404,95 @@ def test_background_status_schema_lists_job_status_values():
     definition = next(d for d in ssh_tools.SSH_TOOL_DEFINITIONS if d["function"]["name"] == "ssh_background_status")
     expected = "/".join(status.value for status in JobStatus)
     assert f"Returns {expected} status" in definition["function"]["description"]
+
+
+# ---------------------------------------------------------------------------
+# #2212 — pre-dispatch journaling for ssh jobs (shared manager)
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_ssh_background_status_unknown_after_restart(ctx):
+    """ssh jobs journal through the shared manager too: after a simulated
+    daemon restart, ssh_background_status reports unknown — not 'not found'
+    (#2212)."""
+    from decafclaw.skills.background.tools import JobStatus, _kill_process, _managers
+
+    workspace = str(ctx.config.workspace_path)
+    Path(workspace).mkdir(parents=True, exist_ok=True)
+    manager = _job_manager(ctx)
+    job = await manager.start(
+        "sleep 30",
+        cwd=workspace,
+        config=ctx.config,
+        conv_id=ctx.conv_id,
+        kind="ssh",
+    )
+    job_id = job.job_id
+
+    # Simulate the daemon dying: cancel the reader (no finalize, no terminal
+    # record), kill the process, drop the in-memory registry.
+    if job.reader_task is not None and not job.reader_task.done():
+        job.reader_task.cancel()
+        try:
+            await job.reader_task
+        except asyncio.CancelledError:
+            pass
+    await _kill_process(job.process)
+    manager.jobs.clear()
+    _managers.pop(ctx.conv_id, None)
+
+    status = await ssh_tools.tool_ssh_background_status(ctx, job_id)
+
+    assert "not found" not in status.text
+    assert status.data["status"] == JobStatus.UNKNOWN
+    assert "daemon restarted or crashed" in status.text
+
+
+@pytest.mark.asyncio
+async def test_ssh_background_list_surfaces_unresolved_intents(ctx):
+    """After manager eviction, ssh_background_list shows unresolved ssh
+    intents as unknown and does not leak shell-kind intents into the ssh
+    listing (#2212)."""
+    from decafclaw.skills.background.tools import JobStatus
+
+    workspace = str(ctx.config.workspace_path)
+    Path(workspace).mkdir(parents=True, exist_ok=True)
+    manager = _job_manager(ctx)
+    ssh_job = await manager.start("sleep 30", cwd=workspace, config=ctx.config, conv_id=ctx.conv_id, kind="ssh")
+    shell_job = await manager.start("sleep 30", cwd=workspace, config=ctx.config, conv_id=ctx.conv_id)
+    ssh_id, shell_id = ssh_job.job_id, shell_job.job_id
+
+    # Evict everything: both jobs become archive-only records.
+    from decafclaw.skills.background.tools import _kill_process
+
+    for job in (ssh_job, shell_job):
+        if job.reader_task is not None and not job.reader_task.done():
+            job.reader_task.cancel()
+            try:
+                await job.reader_task
+            except asyncio.CancelledError:
+                pass
+        await _kill_process(job.process)
+    manager.jobs.clear()
+
+    listing = await ssh_tools.tool_ssh_background_list(ctx)
+
+    ids = [entry["job_id"] for entry in listing.data["jobs"]]
+    assert ssh_id in ids
+    assert shell_id not in ids
+    entry = next(e for e in listing.data["jobs"] if e["job_id"] == ssh_id)
+    assert entry["status"] == JobStatus.UNKNOWN
+    assert "unknown" in listing.text
+
+
+@pytest.mark.asyncio
+async def test_ssh_status_schema_includes_unknown(ctx):
+    """The ssh_background_status schema lists every JobStatus wire value,
+    including unknown (#2212)."""
+    from decafclaw.skills.background.tools import JobStatus
+
+    definition = next(d for d in ssh_tools.SSH_TOOL_DEFINITIONS if d["function"]["name"] == "ssh_background_status")
+    expected = "/".join(status.value for status in JobStatus)
+    assert f"Returns {expected} status" in definition["function"]["description"]
+    assert JobStatus.UNKNOWN.value in expected
