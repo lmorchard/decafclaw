@@ -163,6 +163,16 @@ describe("dispatcher", () => {
     expect(s1).toBe(s0); // referential equality — no copy
   });
 
+  it("thinking_level_changed is a no-op in the TUI (#2319 — thinking level is web-UI-controlled)", () => {
+    const s0 = { ...initialState, conv_id: CONV };
+    const s1 = dispatch(s0, {
+      type: "thinking_level_changed",
+      conv_id: CONV,
+      thinking_level: "high",
+    });
+    expect(s1).toBe(s0); // referential equality — no copy
+  });
+
   it("compaction_done appends a system line with before/after counts (#1005)", () => {
     const s0 = { ...initialState, conv_id: CONV };
     const s1 = dispatch(s0, {

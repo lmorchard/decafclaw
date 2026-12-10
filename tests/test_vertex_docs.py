@@ -6,6 +6,7 @@ the network. The refresh orchestration and provider integration are
 covered with an injected fetch callable.
 """
 
+import dataclasses
 import json
 from datetime import datetime, timezone
 from pathlib import Path
@@ -288,7 +289,11 @@ async def test_refresh_stale_cache_served_when_fetch_fails(tmp_path):
 
 
 def test_discover_models_uses_cached_metadata(tmp_path):
-    write_cache(tmp_path, seed_cache())
+    # discover_models() reads the real clock (no `now` injection), so the
+    # seeded cache must be fresh relative to now — a fixed timestamp would
+    # age past the 24h TTL and turn this into a live-network test.
+    fresh = dataclasses.replace(seed_cache(), fetched_at=datetime.now(timezone.utc).isoformat())
+    write_cache(tmp_path, fresh)
     provider = VertexProvider(project="p", docs_cache_dir=tmp_path)
 
     import asyncio
