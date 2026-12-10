@@ -139,6 +139,20 @@ disallowed-tools: [shell]
     assert profile.disallowed_tools == ["shell"]
 
 
+def test_max_turns_kebab_alias_parses(config, bundled_dir):
+    """The issue's `max-turns` spelling is accepted like maxTurns/max-iterations."""
+    _write_profile(
+        _admin_dir(config),
+        "max-turns-kebab",
+        "name: max-turns-kebab\ndescription: kebab max-turns\nmax-turns: 4",
+    )
+
+    profile = load_agent_profile(config, "max-turns-kebab")
+
+    assert profile is not None
+    assert profile.max_turns == 4
+
+
 # -- Four-tier discovery -----------------------------------------------------
 
 

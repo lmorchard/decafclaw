@@ -22,6 +22,7 @@ Each section is wrapped in XML delimiters during assembly (`load_system_prompt` 
 | `<user_context>` | `USER.md` | Non-empty file in agent dir |
 | `<custom_context>` | `CUSTOM.md` | Non-empty file in agent dir |
 | `<skill_catalog>` | `build_catalog_text` (single-line `- **name**: summary`) | At least one discovered skill |
+| `<agent_catalog>` | `render_agent_catalog` (single-line `- name: description`) | At least one delegation-eligible (`subagent`/`all`) agent profile |
 | `<loaded_skills>` | Always-loaded trusted skill bodies (`<skill name="…">`) | At least one always-loaded skill |
 | `<deferred_tools>` | `build_deferred_list_text` (marks tripped tools `[degraded: repeated errors]`) | At least one deferred tool |
 | `<tool_guidance>` | Active tools' `prompt_guidelines` | At least one active tool declares guidelines |

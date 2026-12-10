@@ -122,7 +122,7 @@ See [SSH Tools](ssh.md).
 
 | Tool | Always | What it does |
 |------|:------:|--------------|
-| `delegate_task` | ✓ | Fork one or more child agents (`model`, `max_iterations`, `read_only`, `background`, `return_schema`, `allow_vault_*`) ([Delegation](../behavior/delegation.md)) |
+| `delegate_task` | ✓ | Fork one or more child agents (`model`, `max_iterations`, `agent`, `read_only`, `background`, `return_schema`, `allow_vault_*`) ([Delegation](../behavior/delegation.md)) |
 | `subagent_list` / `subagent_cancel` | | List or cancel background delegated child conversations |
 | `session_send` | | Send a `wake` turn or passive `note` within the session (or `cross_session=true`) |
 | `session_list` / `session_search` / `session_switch` / `session_home` / `session_create` | | List, search, create, or switch Web UI sessions |

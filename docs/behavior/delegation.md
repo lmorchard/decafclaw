@@ -9,8 +9,9 @@ Each child starts with an empty history, focused system prompt, inherited parent
 | Parameter | Description |
 |---|---|
 | `task` | Task string or list of task strings (parallel dispatch) |
-| `model` | Named `model_configs` key (omit to inherit parent) |
+| `model` | Named `model_configs` key (omit to inherit parent; with `agent`, resolves the profile's ordered preferences) |
 | `max_iterations` | Tool-iteration cap (default `agent.child_max_tool_iterations`, 10; clamped to `agent.max_tool_iterations`) |
+| `agent` | Name of an `agents/<name>.md` specialist profile ([Agent Profiles](../agents/profiles.md)); the child runs with only that profile's prompt, pinned skills, and declared tool/MCP/model/iteration policy |
 | `read_only` | `true` strips write-capable tools (`writes != false`, fail-closed) and adds read-only instructions |
 | `allow_vault_retrieval` | Opt child into proactive turn-start memory retrieval (default `false`) |
 | `allow_vault_read` | Opt child into `vault_read`, `vault_search`, `vault_list`, `vault_backlinks` (default `false`) |
@@ -18,6 +19,17 @@ Each child starts with an empty history, focused system prompt, inherited parent
 | `background` | `true` returns `[subagent spawned: {child_conv_id}]` immediately; manage via `subagent_list` / `subagent_cancel` (cannot combine with `return_schema`) |
 
 **Vault writes** (`vault_write`, `vault_edit`, `vault_append`, `vault_replace_lines`, `vault_journal_append`, `vault_delete`, `vault_rename`) are categorically blocked for children regardless of flags.
+
+## Specialist profiles
+
+`agent="<name>"` runs the child as an `agents/<name>.md` profile instead of a
+generic fork: stripped prompt (profile body + trusted pinned skill bodies
+only), profile-only skill activation, and the profile's declared tool/MCP/model/
+iteration policy. The child's tool set is intersected with the caller's
+`tools.allowed`, so a specialist cannot escalate past its caller's bounds;
+`mode: session` profiles are rejected. Available profiles are listed in the
+orchestrator's system prompt (`<agent_catalog>`) with one-line descriptions.
+See [Agent Profiles](../agents/profiles.md) for the full scoping rules.
 
 ## Parallel dispatch
 

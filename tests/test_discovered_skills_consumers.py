@@ -193,10 +193,13 @@ REVIEWED_CONSUMERS: dict[tuple[str, str], str] = {
     "again in activate_always_loaded — so this cannot see one.",
     ("tools/__init__.py", "execute_tool"): "NO GRANT: reads trust_tier to phrase an error message, and refuses "
     "workspace-skill tools that lack an 'always' grant.",
-    ("tools/delegate.py", "run_child_turn"): "NO GRANT beyond the parent's: copies bodies of skills already in "
-    "parent_ctx.skills.activated into the child prompt, so activation "
-    "already made the decision. The child's own discovered_skills is set "
-    "to [] (a write, so not a listed read) — children discover nothing.",
+    ("tools/delegate.py", "run_child_turn"): "NO GRANT beyond the parent's: generic children copy bodies of "
+    "skills already in parent_ctx.skills.activated into the child prompt, so "
+    "activation already made the decision, and the child's own "
+    "discovered_skills is set to [] (a write, so not a listed read). "
+    "Specialist children (#2302) set discovered_skills to the profile's "
+    "pinned skills resolved through resolve_profile_skills, which applies "
+    "grants_capability — the tier decision is made there, not here.",
     # -- test/eval harness -----------------------------------------------------
     ("eval/runner.py", "run_test"): "HARNESS: populates the catalog for an eval run and delegates to "
     "build_skill_tool_owners, which applies grants_capability (#744). Not "

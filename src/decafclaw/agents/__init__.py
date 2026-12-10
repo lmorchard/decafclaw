@@ -93,6 +93,7 @@ _ALIASES = {
     "mcp-servers": "mcp_servers",
     "maxTurns": "max_turns",
     "max-iterations": "max_turns",
+    "max-turns": "max_turns",
     "initialPrompt": "initial_prompt",
     "initial-prompt": "initial_prompt",
     "standing-models": "standing_models",
@@ -453,6 +454,25 @@ def find_agent(index: Mapping[str, AgentProfile], name: str) -> AgentProfile | N
 def load_agent_profile(config, name: str, rejections: list | None = None) -> AgentProfile | None:
     """Discover profiles and return the one named ``name`` (or None)."""
     return find_agent(index_agents(discover_agents(config, rejections=rejections)), name)
+
+
+def render_agent_catalog(config) -> str:
+    """One-line catalog of delegation-eligible specialist profiles (#2302).
+
+    Profiles whose ``mode`` is ``subagent`` or ``all`` may be targeted by
+    ``delegate_task(agent=...)``; ``session``-only profiles are excluded
+    because delegation cannot run them. Only the name and description ride
+    in the orchestrator's prompt prefix (``prompts.load_system_prompt``
+    wraps this as ``<agent_catalog>``) — the profile body itself loads only
+    when a child is spawned, so prefix rent stays bounded. Returns "" when
+    no delegation-eligible profiles exist.
+    """
+    profiles = [p for p in discover_agents(config) if p.mode in ("subagent", "all")]
+    if not profiles:
+        return ""
+    lines = ["Specialist profiles available to delegate_task(agent=...):"]
+    lines.extend(f"- {p.name}: {p.description}" for p in sorted(profiles, key=lambda p: p.name))
+    return "\n".join(lines)
 
 
 def resolve_profile_skills(config, profile: AgentProfile) -> list["SkillInfo"]:

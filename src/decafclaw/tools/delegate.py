@@ -238,12 +238,131 @@ def _resolve_child_max_iterations(config, max_iterations: int) -> int:
     return config.agent.child_max_tool_iterations
 
 
+def _resolve_child_model(config, profile, parent_model: str, explicit: str) -> str:
+    """Resolve the child's active model (#2302).
+
+    An explicit ``model=`` on the caller wins. Otherwise a specialist
+    profile's ordered ``model`` preferences resolve to the first entry
+    present in ``config.model_configs``; the sentinel ``inherit`` means
+    the parent's active model. Anything that resolves to nothing (no
+    preferences, or only stale names) falls back to the parent's model —
+    a stale preference must not hard-fail the child, mirroring
+    ``model_catalog.effective_turn_model``'s stale-name behavior.
+    """
+    if explicit:
+        return explicit
+    if profile is not None:
+        for pref in profile.model_preferences():
+            if pref == "inherit":
+                return parent_model
+            if pref in config.model_configs:
+                return pref
+        return parent_model
+    return parent_model
+
+
+def _mcp_entry_covers(name: str, entry: str) -> bool:
+    """True when a profile ``mcp__…`` tool entry admits MCP tool ``name``.
+
+    Supported entry forms: an exact ``mcp__<server>__<tool>`` name, the
+    server wildcard ``mcp__<server>__*``, and ``mcp__*`` (every MCP
+    tool). The wildcard segment matches the normalized server segment
+    from :func:`decafclaw.mcp_client.parse_mcp_tool_name`.
+    """
+    if not entry.startswith("mcp__"):
+        return False
+    pattern = entry[len("mcp__") :]
+    if pattern == "*":
+        return True
+    if pattern.endswith("__*"):
+        from ..mcp_client import parse_mcp_tool_name  # deferred: matches tools/ convention
+
+        parsed = parse_mcp_tool_name(name)
+        return parsed is not None and parsed[0] == pattern[: -len("__*")]
+    return entry == name
+
+
+def _mcp_server_covers(name: str, server: str, registry) -> bool:
+    """True when a profile ``mcp-servers`` entry admits MCP tool ``name``.
+
+    Matches the registry's raw owner name or the normalized tool-name
+    segment (hyphens → underscores), so either spelling of a server name
+    in frontmatter works.
+    """
+    from ..mcp_client import parse_mcp_tool_name  # deferred: matches tools/ convention
+
+    parsed = parse_mcp_tool_name(name)
+    if parsed is None:
+        return False
+    segment = parsed[0]
+    if server == segment or server.replace("-", "_") == segment:
+        return True
+    return (registry.server_for_tool(name) or "") == server
+
+
+def _resolve_profile_mcp_names(profile, registry) -> set[str] | None:
+    """The MCP tool names a specialist profile may call (#2302).
+
+    ``None`` when the profile declares no MCP access at all (no
+    ``mcp-servers`` and no ``mcp__…`` tool entries) — the child then gets
+    no MCP tools, matching the historical child behavior. A set
+    (possibly empty) when the profile declares access: ``mcp-servers``
+    names and ``mcp__<server>__*`` / ``mcp__*`` wildcards each admit
+    their server's tools; exact ``mcp__<server>__<tool>`` entries admit
+    one tool.
+    """
+    entries = [t for t in profile.tools if t.startswith("mcp__")]
+    servers = [s for s in profile.mcp_servers if s]
+    if not entries and not servers:
+        return None
+    if registry is None:
+        return set()
+    allowed: set[str] = set()
+    for name in registry.get_tools():
+        if any(_mcp_entry_covers(name, entry) for entry in entries):
+            allowed.add(name)
+        elif any(_mcp_server_covers(name, server, registry) for server in servers):
+            allowed.add(name)
+    return allowed
+
+
+def _apply_parent_mcp_suppression(config, conv_id: str, mcp_names: set[str], registry) -> set[str]:
+    """Drop MCP tool names whose server the parent conversation suppressed (#2263).
+
+    Suppression is a per-conversation user intent; a delegated child
+    inherits it so a specialist cannot reach a server the user hid from
+    the conversation that spawned it.
+    """
+    from ..mcp_suppression import load_suppressed_servers
+
+    suppressed = load_suppressed_servers(config, conv_id)
+    if not suppressed or registry is None:
+        return mcp_names
+    return {name for name in mcp_names if (registry.server_for_tool(name) or "") not in suppressed}
+
+
+def _filter_read_only_tools(child_ctx, defs_ctx) -> None:
+    """Read-only delegation (#87): keep only tools whose definition declares ``writes: False``.
+
+    Fail-closed on missing/unknown defs. ``shell`` is the one exception:
+    it declares writes=True because a single flag cannot describe a tool
+    that both reads and mutates, and stripping it removed ``gh``/``git``
+    access from every read-only child. It is kept here and gated per
+    command by ``tool_shell`` via ``ctx.tools.read_only``.
+    """
+    child_ctx.tools.allowed = {
+        name for name in (child_ctx.tools.allowed or set()) if _tool_is_read_only(name, defs_ctx) or name == "shell"
+    }
+    child_ctx.tools.read_only = True
+
+
 async def run_child_turn(
     parent_ctx: "Context",
     task,
     model: str = "",
     max_iterations: int = 0,
     *,
+    agent: str = "",
     allowed_tools: list[str] | None = None,
     allow_vault_retrieval: bool = False,
     allow_vault_read: bool = False,
@@ -264,6 +383,17 @@ async def run_child_turn(
             child_max_tool_iterations. Positive values are clamped to the
             parent's ``agent.max_tool_iterations`` so a child cannot cost
             more than a parent turn (#1827).
+        agent: Name of an ``agents/<name>.md`` specialist profile to run
+            the child as (#2302). The child gets ONLY that profile's
+            prompt (``render_specialist_system_prompt``), its trusted
+            pinned skills (pre-activated on the child context), and the
+            profile's declared tool/MCP/model/iteration policy — never
+            the parent's activated skills or ``tools.extra``, and nothing
+            leaks back into the parent. Profiles with ``mode: session``
+            are rejected (delegation cannot run a session turn). The
+            profile's ordered ``model`` preferences resolve when the
+            caller omits ``model``; ``max-turns`` applies when the caller
+            omits ``max_iterations``.
         allowed_tools: Optional explicit allowlist for the child. When
             provided, the child sees ONLY these tools (still minus the
             categorical excludes: ``delegate_task``,
@@ -338,20 +468,54 @@ async def run_child_turn(
           the error path via the shared structured status classifier
           (``derive_tool_status``, #1332), not an ad-hoc prefix check.
     """
+    from ..agents import (  # deferred: circular dep
+        load_agent_profile,
+        render_specialist_system_prompt,
+        resolve_profile_skills,
+    )
     from ..conversation_manager import TurnKind  # deferred: circular dep
     from . import TOOLS  # deferred: circular dep
 
     config = parent_ctx.config
 
-    # Build child system prompt: base + activated skill bodies + optional
-    # structured-output addendum.
-    activated = parent_ctx.skills.activated
-    skill_map = {s.name: s for s in config.discovered_skills}
-    prompt_parts = [DEFAULT_CHILD_SYSTEM_PROMPT]
-    for name in sorted(activated):
-        skill = skill_map.get(name)
-        if skill and skill.body:
-            prompt_parts.append(f"\n\n--- Skill: {name} ---\n{skill.body}")
+    # Specialist profile resolution (#2302): `agent=` names an
+    # `agents/<name>.md` profile. The child runs with only that profile's
+    # prompt, trusted pinned skills, and declared policy — session-only
+    # profiles cannot be delegated to.
+    profile = None
+    resolved_skills: list = []
+    if agent:
+        profile = load_agent_profile(config, agent)
+        if profile is None:
+            return (
+                f"[error: unknown agent profile '{agent}'; no agents/{agent}.md was discovered]",
+                None,
+            )
+        if profile.mode == "session":
+            return (
+                f"[error: agent profile '{profile.name}' is session-only (mode: session) and cannot be delegated to]",
+                None,
+            )
+        resolved_skills = resolve_profile_skills(config, profile)
+
+    # Build child system prompt. Generic children get the shared base
+    # prompt plus the parent's activated skill bodies; specialist children
+    # (#2302) get the stripped profile prompt (profile body + pinned skill
+    # bodies only — no AGENT.md/USER.md/skill catalog). Both paths may
+    # append the structured-output addendum and read-only instructions.
+    prompt_parts: list[str] = []
+    if profile is not None:
+        specialist_prompt = render_specialist_system_prompt(config, profile)
+        if specialist_prompt.strip():
+            prompt_parts.append(specialist_prompt)
+    else:
+        activated = parent_ctx.skills.activated
+        skill_map = {s.name: s for s in config.discovered_skills}
+        prompt_parts.append(DEFAULT_CHILD_SYSTEM_PROMPT)
+        for name in sorted(activated):
+            skill = skill_map.get(name)
+            if skill and skill.body:
+                prompt_parts.append(f"\n\n--- Skill: {name} ---\n{skill.body}")
     if return_schema is not None:
         addendum = _render_schema_addendum(return_schema)
         if addendum:
@@ -360,16 +524,46 @@ async def run_child_turn(
         prompt_parts.append(_READ_ONLY_INSTRUCTION)
     child_system_prompt = "\n".join(prompt_parts)
 
+    # Iteration budget: an explicit caller value wins; otherwise a
+    # profile's max-turns applies (#2302). Both clamp to the parent's
+    # ceiling (#1827).
+    requested_iterations = max_iterations
+    if (
+        profile is not None
+        and not (max_iterations and max_iterations > 0)
+        and profile.max_turns
+        and profile.max_turns > 0
+    ):
+        requested_iterations = profile.max_turns
+
     child_config = replace(
         config,
         agent=replace(
             config.agent,
-            max_tool_iterations=_resolve_child_max_iterations(config, max_iterations),
+            max_tool_iterations=_resolve_child_max_iterations(config, requested_iterations),
         ),
         system_prompt=child_system_prompt,
     )
-    # Children don't discover or activate skills — they inherit parent's
-    child_config.discovered_skills = []
+    # Children don't discover skills. Generic children inherit nothing
+    # ([]); specialist children carry exactly the profile's trusted pinned
+    # skills so the composer's tool budget and activation bookkeeping see
+    # only those (#2302). This is a write, not a `discovered_skills` read.
+    child_config.discovered_skills = resolved_skills if profile is not None else []
+
+    # MCP access (#2302): None = the profile declared no MCP access (the
+    # child gets no MCP tools, as historical children did); a set = the
+    # tool names its declared servers/wildcards admit, minus any server
+    # the parent conversation suppressed (#2263).
+    profile_mcp_names: set[str] | None = None
+    if profile is not None:
+        from ..mcp_client import get_registry  # deferred: matches tools/ convention
+
+        registry = get_registry()
+        profile_mcp_names = _resolve_profile_mcp_names(profile, registry)
+        if profile_mcp_names is not None:
+            profile_mcp_names = _apply_parent_mcp_suppression(
+                config, parent_ctx.conv_id or parent_ctx.channel_id, profile_mcp_names, registry
+            )
 
     parent_conv = parent_ctx.conv_id or parent_ctx.channel_id
     # Per-call unique conv_id; short random suffix to avoid collisions.
@@ -379,7 +573,7 @@ async def run_child_turn(
     child_conv_id = child_conv_id_override or f"{parent_conv}--child-{secrets.token_hex(4)}"
     parent_event_id = parent_ctx.event_context_id or parent_ctx.context_id
 
-    def setup(child_ctx: "Context"):
+    async def setup(child_ctx: "Context"):
         # Swap in the child-specific config (smaller iteration budget + child
         # system prompt). Context was already built with parent's config by
         # Context.for_task, so we overwrite here.
@@ -423,37 +617,82 @@ async def run_child_turn(
             excluded -= {"vault_write", "vault_journal_append"}
         if not allow_vault_read:
             excluded |= _VAULT_READ_TOOLS
-        all_tools = set(TOOLS) | set(parent_ctx.tools.extra)
         parent_allowed = parent_ctx.tools.allowed
-        if parent_allowed is not None:
-            all_tools = all_tools & parent_allowed
-        if allowed_tools is not None:
-            all_tools = all_tools & set(allowed_tools)
-        child_ctx.tools.allowed = all_tools - excluded
-        if read_only:
-            # Read-only delegation (#87): keep only tools whose definition
-            # declares `writes: False`; fail-closed on missing/unknown defs.
-            #
-            # `shell` is the one exception. It declares writes=True because a
-            # single flag cannot describe a tool that both reads and mutates,
-            # and stripping it removed `gh`/`git` access from every read-only
-            # child — which sent them to unauthenticated endpoints instead.
-            # It is kept here and gated per command by `tool_shell` via
-            # `ctx.tools.read_only`.
-            child_ctx.tools.allowed = {
-                name
-                for name in (child_ctx.tools.allowed or set())
-                if _tool_is_read_only(name, parent_ctx) or name == "shell"
-            }
-            child_ctx.tools.read_only = True
+        if profile is not None:
+            # Specialist scoping (#2302): the core tool surface only — the
+            # child does NOT inherit the parent's activated skill tools.
+            # A declared non-MCP `tools` list narrows the core surface;
+            # MCP names come solely from the profile's declared
+            # servers/wildcards (#2263 gating applied above). Pinned
+            # skill tools join afterwards, from activation.
+            all_tools = set(TOOLS)
+            core_entries = {t for t in profile.tools if not t.startswith("mcp__")}
+            if profile.tools and not core_entries:
+                # The profile declared only MCP access: no core tools.
+                all_tools = set()
+            elif core_entries:
+                all_tools &= core_entries
+            if profile_mcp_names is not None:
+                all_tools |= profile_mcp_names
+            if allowed_tools is not None:
+                all_tools &= set(allowed_tools)
+            if parent_allowed is not None:
+                # A specialist cannot escalate past its caller's bounds.
+                all_tools &= parent_allowed
+            # The profile's own deny list wins over everything it (or a
+            # pinned skill) granted.
+            profile_denied = set(profile.disallowed_tools)
+            child_ctx.tools.allowed = all_tools - excluded - profile_denied
+            from .skill_tools import SkillActivationResult, activate_skill_internal  # deferred: circular dep
 
-        # Carry over parent's activated skill tools and data
-        child_ctx.tools.extra = parent_ctx.tools.extra
-        child_ctx.tools.extra_definitions = parent_ctx.tools.extra_definitions
+            # Pre-activate the profile's pinned skills on the child context
+            # only — trusted tiers already passed grants_capability in
+            # resolve_profile_skills, so workspace-tier bodies are absent.
+            for skill in resolved_skills:
+                result = await activate_skill_internal(child_ctx, skill)
+                if isinstance(result, SkillActivationResult):
+                    log.warning(
+                        "delegate_task(agent=%s): pinned skill '%s' failed to load: %s",
+                        agent,
+                        skill.name,
+                        result.text,
+                    )
+                contributions = child_ctx.tools.skill_contributions.get(skill.name)
+                if contributions and contributions[0]:
+                    # Pinning a skill brings its tools; the bodies already
+                    # ride in the child's system prompt.
+                    child_ctx.tools.allowed = (child_ctx.tools.allowed or set()) | set(contributions[0])
+            # Categorical exclusions and the profile deny list still win
+            # over pinned skill tools, and the child's `activated` stays
+            # empty so the composer doesn't inject the pinned bodies a
+            # second time.
+            child_ctx.tools.allowed = (child_ctx.tools.allowed or set()) - excluded - profile_denied
+            child_ctx.skills.activated = dict()
+            if read_only:
+                # Resolve write flags against the child's own definitions
+                # so pinned skill tools are judged, not fail-closed.
+                _filter_read_only_tools(child_ctx, child_ctx)
+        else:
+            all_tools = set(TOOLS) | set(parent_ctx.tools.extra)
+            if parent_allowed is not None:
+                all_tools = all_tools & parent_allowed
+            if allowed_tools is not None:
+                all_tools = all_tools & set(allowed_tools)
+            child_ctx.tools.allowed = all_tools - excluded
+            if read_only:
+                # Read-only delegation (#87): keep only tools whose
+                # definition declares `writes: False`; fail-closed on
+                # missing/unknown defs. `shell` is kept and gated per
+                # command by `tool_shell` (see _filter_read_only_tools).
+                _filter_read_only_tools(child_ctx, parent_ctx)
+
+            # Carry over parent's activated skill tools and data
+            child_ctx.tools.extra = parent_ctx.tools.extra
+            child_ctx.tools.extra_definitions = parent_ctx.tools.extra_definitions
+            # Clear skill state so children can't activate new skills
+            child_ctx.skills.activated = dict()
+
         child_ctx.skills.data = parent_ctx.skills.data
-
-        # Clear skill state so children can't activate new skills
-        child_ctx.skills.activated = dict()
         # Propagate command pre-approved tools and scoped shell patterns to child
         child_ctx.tools.preapproved = parent_ctx.tools.preapproved
         child_ctx.tools.preapproved_shell_patterns = parent_ctx.tools.preapproved_shell_patterns
@@ -470,8 +709,8 @@ async def run_child_turn(
         # (#1113): subagent_list reports status + task per spawned child.
         manager.set_subagent_task(child_conv_id, task if isinstance(task, str) else str(task))
 
-        # Set active model: explicit override > parent's model
-        effective_child_model = model if model else parent_ctx.active_model
+        # Set active model: explicit override > profile preference > parent's model
+        effective_child_model = _resolve_child_model(config, profile, parent_ctx.active_model, model)
         child_ctx.active_model = effective_child_model
         if effective_child_model:
             manager.set_flag(child_conv_id, "active_model", effective_child_model)
@@ -576,6 +815,7 @@ async def tool_delegate_task(
     background: bool = False,
     read_only: bool = False,
     strict: bool = False,
+    agent: str = "",
 ) -> ToolResult:
     """Delegate a subtask (or a list of subtasks in parallel) to child agents.
 
@@ -627,6 +867,15 @@ async def tool_delegate_task(
     truncates work mid-stream. Values above the parent's
     ``agent.max_tool_iterations`` are clamped to that ceiling so a batch
     cannot authorize runaway fan-out (#1827).
+
+    Use ``agent=<profile name>`` to run the child as an
+    ``agents/<name>.md`` specialist profile: the child gets ONLY that
+    profile's prompt, its trusted pinned skills, and its declared
+    tool/MCP/model/iteration policy — not the parent's activated skills or
+    extra tools, and nothing leaks back into the parent. Profiles whose
+    ``mode`` is ``session`` cannot be delegated to; the
+    ``<agent_catalog>`` in the orchestrator's system prompt lists the
+    delegation-eligible names.
     """
     if tasks is not None:
         batch = tasks
@@ -656,6 +905,7 @@ async def tool_delegate_task(
             return_schema=return_schema,
             read_only=read_only,
             strict=strict,
+            agent=agent,
         )
 
     if not task or not isinstance(task, str) or not task.strip():
@@ -697,6 +947,7 @@ async def tool_delegate_task(
         await_child=not background,
         read_only=read_only,
         strict=strict,
+        agent=agent,
     )
     # `run_child_turn` returns the error string in `text` (prefixed
     # with "[error: ...]") and data=None for failures. Pass it through
@@ -725,6 +976,7 @@ async def _run_one_delegated(
     return_schema: dict | None,
     read_only: bool = False,
     strict: bool = False,
+    agent: str = "",
 ) -> dict:
     """Run one child of a `delegate_tasks` batch.
 
@@ -748,6 +1000,7 @@ async def _run_one_delegated(
             event_context_id_override=f"delegate-tasks-child-{idx}",
             read_only=read_only,
             strict=strict,
+            agent=agent,
         )
     except Exception as exc:
         log.warning(
@@ -794,6 +1047,7 @@ async def tool_delegate_tasks(
     return_schema: dict | None = None,
     read_only: bool = False,
     strict: bool = False,
+    agent: str = "",
 ) -> ToolResult:
     """Delegate a batch of subtasks to child agents in parallel (#397).
 
@@ -868,6 +1122,7 @@ async def tool_delegate_tasks(
             return_schema=return_schema,
             read_only=read_only,
             strict=strict,
+            agent=agent,
         )
 
     results, summary = await run_concurrent(
@@ -918,7 +1173,11 @@ DELEGATE_TOOL_DEFINITIONS = [
                 "{'summary': {'total': N, 'ok': M, 'failed': K}, 'results': [{'index': 0, 'ok': True, 'text': ..., 'data': ...}, ...}].\n\n"
                 "For analysis, review, search, or planning subtasks that must not "
                 "change anything, pass read_only=true to strip write-capable tools "
-                "and add read-only instructions to the child."
+                "and add read-only instructions to the child. To run the child as a "
+                "minimal-context specialist, pass agent=<profile name> from your "
+                "system prompt's <agent_catalog> — the child then gets only that "
+                "profile's prompt, pinned skills, and declared tools/model instead of "
+                "yours."
             ),
             "parameters": {
                 "type": "object",
@@ -1015,6 +1274,19 @@ DELEGATE_TOOL_DEFINITIONS = [
                             "prompt gains read-only instructions. Use for analysis, "
                             "review, search, and planning subtasks that must not change "
                             "anything. Default false."
+                        ),
+                    },
+                    "agent": {
+                        "type": "string",
+                        "description": (
+                            "Name of a specialist profile (agents/<name>.md, listed in "
+                            "the <agent_catalog> of your system prompt) to run the child "
+                            "as. The child then gets ONLY that profile's prompt, its "
+                            "trusted pinned skills, and its declared tool/MCP/model/iteration "
+                            "policy — not the parent's activated skills or extra tools. Use "
+                            "this to spawn a minimal-context specialist instead of a "
+                            "general child. Omit for a general child with the parent's "
+                            "tools and skills."
                         ),
                     },
                 },
