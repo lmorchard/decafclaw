@@ -159,6 +159,8 @@ Page of historical messages for a conversation.
 - `available_models` — array of string?
 - `model_groups` — array of object?
 - `default_model` — string?
+- `thinking_level` — string?
+- `model_capabilities` — object?
 - `turn_active` — boolean?
 - `pending_confirmation` — object?
 
@@ -224,22 +226,25 @@ Final form of an assistant message after streaming completed (or when replayed f
 
 ### `model_changed`
 
-The active model for a conversation changed (echoed back to all subscribers of that conversation).
+The active model for a conversation changed (echoed back to all subscribers of that conversation). `thinking_level` carries the override that survives the switch (cleared to '' when the new model cannot honor it); `model_capabilities` maps each selectable model to `{ reasoning, thinking_levels }` so capability-aware UIs can refresh their pickers (#2319).
 
 **Fields:**
 
 - `conv_id` — string
 - `model` — string
+- `thinking_level` — string?
+- `model_capabilities` — object?
 
 ### `models_available`
 
-List of model identifiers the user can select in the UI, optionally grouped by provider for the conversation model picker.
+List of model identifiers the user can select in the UI, optionally grouped by provider for the conversation model picker. `model_capabilities` maps each selectable model to `{ reasoning: bool|null, thinking_levels: string[] }` — `reasoning` false hides thinking controls, a non-empty `thinking_levels` enumerates the accepted levels, null/empty means best-effort standard ladder (#2319).
 
 **Fields:**
 
 - `available_models` — array of string
 - `model_groups` — array of object?
 - `default_model` — string
+- `model_capabilities` — object?
 
 ### `notification_created`
 
@@ -347,6 +352,16 @@ Instructs the client (web UI, voice companion, mobile app) to redirect its activ
 - `target_conv_id` — string
 - `title` — string
 - `reason` — string
+
+### `thinking_level_changed`
+
+The per-conversation thinking/reasoning level override changed (#2319). `thinking_level` is '' for Default (no override — the model config's `reasoning_effort` or the provider's native default applies); otherwise one of the standard effort levels. `model_capabilities` optionally carries the refreshed capability map.
+
+**Fields:**
+
+- `conv_id` — string
+- `thinking_level` — string
+- `model_capabilities` — object?
 
 ### `tool_end`
 
@@ -510,6 +525,15 @@ Change the active model for a conversation.
 
 - `conv_id` — string
 - `model` — string
+
+### `set_thinking_level`
+
+Set (or clear, with an empty `thinking_level`) the per-conversation thinking/reasoning level override (#2319). Validated server-side against the active model's reasoning capability: rejected when the model does not reason or when it enumerates thinking levels and the requested one is not among them. Persisted across turns; wins over the model config's `reasoning_effort`.
+
+**Fields:**
+
+- `conv_id` — string
+- `thinking_level` — string
 
 ### `widget_response`
 

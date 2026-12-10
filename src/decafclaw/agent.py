@@ -444,6 +444,10 @@ async def _call_llm_with_events(
         llm_kwargs["llm_model"] = llm_model
     if llm_api_key:
         llm_kwargs["llm_api_key"] = llm_api_key
+    if ctx.thinking_level:
+        # Per-conversation override restored from PersistedTurnState (#2319);
+        # wins over ModelConfig.reasoning_effort inside _resolve.
+        llm_kwargs["thinking_level"] = ctx.thinking_level
 
     conv_id = ctx.conv_id or ctx.channel_id
     iteration = ctx._current_iteration

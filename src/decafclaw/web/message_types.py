@@ -43,6 +43,7 @@ class WSMessageType(StrEnum):
     STICKY_SET = "sticky_set"
     STREAM_STATE = "stream_state"
     SWITCH_CONVERSATION = "switch_conversation"
+    THINKING_LEVEL_CHANGED = "thinking_level_changed"
     TOOL_END = "tool_end"
     TOOL_START = "tool_start"
     TOOL_STATUS = "tool_status"
@@ -59,6 +60,7 @@ class WSMessageType(StrEnum):
     SEND = "send"
     SET_EFFORT = "set_effort"
     SET_MODEL = "set_model"
+    SET_THINKING_LEVEL = "set_thinking_level"
     WIDGET_RESPONSE = "widget_response"
 
 
@@ -96,6 +98,7 @@ S2C_MESSAGE_TYPES: frozenset[WSMessageType] = frozenset(
         WSMessageType.STICKY_SET,
         WSMessageType.STREAM_STATE,
         WSMessageType.SWITCH_CONVERSATION,
+        WSMessageType.THINKING_LEVEL_CHANGED,
         WSMessageType.TOOL_END,
         WSMessageType.TOOL_START,
         WSMessageType.TOOL_STATUS,
@@ -117,6 +120,7 @@ C2S_MESSAGE_TYPES: frozenset[WSMessageType] = frozenset(
         WSMessageType.SEND,
         WSMessageType.SET_EFFORT,
         WSMessageType.SET_MODEL,
+        WSMessageType.SET_THINKING_LEVEL,
         WSMessageType.WIDGET_RESPONSE,
     }
 )
@@ -237,6 +241,8 @@ class SrvConvHistory(TypedDict):
     available_models: NotRequired[list[str]]
     model_groups: NotRequired[list[dict[str, object]]]
     default_model: NotRequired[str]
+    thinking_level: NotRequired[str]
+    model_capabilities: NotRequired[dict[str, object]]
     turn_active: NotRequired[bool]
     pending_confirmation: NotRequired[dict[str, object]]
 
@@ -290,6 +296,8 @@ class SrvModelChanged(TypedDict):
     type: Literal[WSMessageType.MODEL_CHANGED]
     conv_id: str
     model: str
+    thinking_level: NotRequired[str]
+    model_capabilities: NotRequired[dict[str, object]]
 
 
 class SrvModelsAvailable(TypedDict):
@@ -297,6 +305,7 @@ class SrvModelsAvailable(TypedDict):
     available_models: list[str]
     model_groups: NotRequired[list[dict[str, object]]]
     default_model: str
+    model_capabilities: NotRequired[dict[str, object]]
 
 
 class SrvNotificationCreated(TypedDict):
@@ -374,6 +383,13 @@ class SrvSwitchConversation(TypedDict):
     target_conv_id: str
     title: str
     reason: str
+
+
+class SrvThinkingLevelChanged(TypedDict):
+    type: Literal[WSMessageType.THINKING_LEVEL_CHANGED]
+    conv_id: str
+    thinking_level: str
+    model_capabilities: NotRequired[dict[str, object]]
 
 
 class SrvToolEnd(TypedDict):
@@ -490,6 +506,12 @@ class CliSetModel(TypedDict):
     model: str
 
 
+class CliSetThinkingLevel(TypedDict):
+    type: Literal[WSMessageType.SET_THINKING_LEVEL]
+    conv_id: str
+    thinking_level: str
+
+
 class CliWidgetResponse(TypedDict):
     type: Literal[WSMessageType.WIDGET_RESPONSE]
     conv_id: str
@@ -530,6 +552,7 @@ ServerMessage = (
     | SrvStickySet
     | SrvStreamState
     | SrvSwitchConversation
+    | SrvThinkingLevelChanged
     | SrvToolEnd
     | SrvToolStart
     | SrvToolStatus
@@ -549,6 +572,7 @@ ClientMessage = (
     | CliSend
     | CliSetEffort
     | CliSetModel
+    | CliSetThinkingLevel
     | CliWidgetResponse
 )
 

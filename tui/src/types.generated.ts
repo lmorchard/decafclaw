@@ -111,6 +111,8 @@ export interface SrvConvHistory {
   available_models?: string[];
   model_groups?: Array<Record<string, unknown>>;
   default_model?: string;
+  thinking_level?: string;
+  model_capabilities?: Record<string, unknown>;
   turn_active?: boolean;
   pending_confirmation?: Record<string, unknown>;
 }
@@ -164,6 +166,8 @@ export interface SrvModelChanged {
   type: "model_changed";
   conv_id: string;
   model: string;
+  thinking_level?: string;
+  model_capabilities?: Record<string, unknown>;
 }
 
 export interface SrvModelsAvailable {
@@ -171,6 +175,7 @@ export interface SrvModelsAvailable {
   available_models: string[];
   model_groups?: Array<Record<string, unknown>>;
   default_model: string;
+  model_capabilities?: Record<string, unknown>;
 }
 
 export interface SrvNotificationCreated {
@@ -248,6 +253,13 @@ export interface SrvSwitchConversation {
   target_conv_id: string;
   title: string;
   reason: string;
+}
+
+export interface SrvThinkingLevelChanged {
+  type: "thinking_level_changed";
+  conv_id: string;
+  thinking_level: string;
+  model_capabilities?: Record<string, unknown>;
 }
 
 export interface SrvToolEnd {
@@ -364,6 +376,12 @@ export interface CliSetModel {
   model: string;
 }
 
+export interface CliSetThinkingLevel {
+  type: "set_thinking_level";
+  conv_id: string;
+  thinking_level: string;
+}
+
 export interface CliWidgetResponse {
   type: "widget_response";
   conv_id: string;
@@ -402,6 +420,7 @@ export type ServerMessage =
   | SrvStickySet
   | SrvStreamState
   | SrvSwitchConversation
+  | SrvThinkingLevelChanged
   | SrvToolEnd
   | SrvToolStart
   | SrvToolStatus
@@ -420,4 +439,5 @@ export type ClientMessage =
   | CliSend
   | CliSetEffort
   | CliSetModel
+  | CliSetThinkingLevel
   | CliWidgetResponse;
