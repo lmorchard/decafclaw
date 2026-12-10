@@ -7,6 +7,14 @@ agent retry loop against a broken tool stops wasting tokens, network capacity,
 and user time. A successful call resets that tool's consecutive failure count
 to zero.
 
+Once open, the breaker does not latch forever: after
+``AgentConfig.tool_breaker_cooldown_sec`` (a "half-open" window) one call is let
+through as a probe. If it succeeds the circuit closes; if it fails the breaker
+re-opens and the cooldown restarts. ``cooldown <= 0`` restores the original
+permanent latch (#2395). A security denial is classified
+``ToolStatus.DENIED`` by :func:`decafclaw.media.derive_tool_status`, so it moves
+neither counter — the guard fired, the tool did not break.
+
 This is distinct from the two other breakers that sound similar:
 
 - ``conversation_manager``'s turn-rate breaker (``_circuit_breaker_*``,
@@ -25,6 +33,7 @@ See https://github.com/lmorchard/decafclaw/issues/325.
 from __future__ import annotations
 
 import dataclasses
+import time
 
 
 @dataclasses.dataclass
@@ -36,18 +45,49 @@ class ToolCircuitBreaker:
     breaker: every check reports closed. An executed call that errors
     increments the count; one that succeeds resets it to zero. A fast-fail
     while open is not an execution, so it leaves the count untouched.
+
+    An open breaker recovers through a half-open window: once it has been open
+    for the cooldown, :meth:`is_open` reports closed so a single probe call runs.
+    A success resets the count and closes it; another failure re-opens it and
+    restarts the cooldown. ``cooldown <= 0`` keeps the breaker latched until a
+    success (the pre-#2395 behaviour).
     """
 
     _counts: dict[str, int] = dataclasses.field(default_factory=dict)
+    # Monotonic timestamp when each tool was first observed open while a
+    # cooldown was in force, i.e. when the half-open window started. Set lazily
+    # by `is_open` (which is the only place that runs on every call), so it
+    # survives across turns and is forgotten by `reset`/`record_success`.
+    _opened_at: dict[str, float] = dataclasses.field(default_factory=dict)
 
-    def is_open(self, name: str, budget: int) -> bool:
-        """True when ``name`` has failed ``budget`` or more times consecutively.
+    def is_open(self, name: str, budget: int, *, cooldown: float = 0, now: float | None = None) -> bool:
+        """True when ``name`` should fail fast *right now*.
 
-        ``budget <= 0`` disables the breaker (always closed).
+        A tool whose consecutive failure count has reached ``budget`` is open,
+        except during the half-open window: once it has been open for
+        ``cooldown`` seconds, this reports closed so exactly one probe call is
+        allowed through. ``budget <= 0`` disables the breaker (always closed);
+        ``cooldown <= 0`` disables recovery (open stays open until a success).
+
+        ``now`` defaults to the wall clock; callers pass a value mainly in
+        tests. The open instant is recorded lazily on the first check that finds
+        the count at or above budget, so a breaker opened by a direct
+        ``record_failure`` still gets a well-defined cooldown start.
         """
         if budget <= 0:
             return False
-        return self._counts.get(name, 0) >= budget
+        if self._counts.get(name, 0) < budget:
+            self._opened_at.pop(name, None)
+            return False
+        if cooldown <= 0:
+            return True
+        if now is None:
+            now = time.monotonic()
+        opened = self._opened_at.get(name)
+        if opened is None:
+            self._opened_at[name] = now
+            return True
+        return (now - opened) < cooldown
 
     def count(self, name: str) -> int:
         """Current consecutive failure count for ``name`` (0 if never seen)."""
@@ -56,14 +96,18 @@ class ToolCircuitBreaker:
     def record_failure(self, name: str) -> None:
         """Increment ``name``'s consecutive failure count after an errored call."""
         self._counts[name] = self._counts.get(name, 0) + 1
+        # A fresh failure re-opens the tool: restart its half-open window.
+        self._opened_at.pop(name, None)
 
     def record_success(self, name: str) -> None:
         """Reset ``name``'s consecutive failure count to zero."""
         self._counts[name] = 0
+        self._opened_at.pop(name, None)
 
     def reset(self, name: str) -> None:
         """Forget ``name``'s count entirely."""
         self._counts.pop(name, None)
+        self._opened_at.pop(name, None)
 
 
 # In-memory registry of per-conversation breakers, keyed by conversation key

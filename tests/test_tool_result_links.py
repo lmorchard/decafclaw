@@ -53,3 +53,21 @@ async def test_execute_tool_attaches_the_link(ctx):
 
     result = await execute_tool(ctx, "workspace_write", {"path": "linked.txt", "content": "hello"})
     assert result.links == [{"kind": "workspace", "path": "linked.txt", "label": "linked.txt"}]
+
+
+def test_denied_result_suppresses_links():
+    # A denial keeps the ``[error:`` prefix but is classified DENIED, not ERROR;
+    # links must still be withheld — the tool did not produce the artefact
+    # (#2395). This is what the positive SUCCESS check in _attach_links buys.
+    result = ToolResult(text="[error: vault_write to 'agent/pages/X' was denied by user]")
+    assert result.status is ToolStatus.DENIED
+    _attach_links(result, "workspace_write", {"path": "x", "content": "y"})
+    assert result.links == []
+
+
+def test_cancelled_result_suppresses_links():
+    # Same reasoning for a cancelled call: nothing was written.
+    result = ToolResult(text="[cancelled: workspace_write]")
+    assert result.status is ToolStatus.CANCELLED
+    _attach_links(result, "workspace_write", {"path": "x", "content": "y"})
+    assert result.links == []

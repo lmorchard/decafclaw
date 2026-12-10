@@ -251,3 +251,66 @@ def test_embedded_section_error_stays_success_by_design():
     (the #2050 bug). 5.2/5.3 move tools that care onto explicit status.
     """
     assert ToolResult(text="### Process\n- [error: database locked]").status is ToolStatus.SUCCESS
+
+
+# -- Denial classification (#2395) --------------------------------------------
+#
+# A denial is the guard working, not the tool breaking. It keeps the ``[error:``
+# text prefix (pinned for LoopBreaker / cleanup / scheduled-activity refusal
+# markers — see #2289), but carries ``ToolStatus.DENIED`` so the tool circuit
+# breaker does not count it as a failure. Denials are recognized by their
+# leading marker, never by a substring, so ordinary tool output cannot be
+# mistaken for a refusal.
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "[error: command denied: chained commands are refused]",
+        "[error: command denied: path outside the workspace. Feedback: use cwd]",
+        "[error: host 'scavenger-1' is denied by the SSH rulebook]",
+        "[error: activation of skill 'cad' was denied by user]",
+        "[error: activation of skill 'cad' was denied on an unattended turn: it requires confirmation]",
+        "[error: HTTP request was denied by user]",
+        "[error: email send was denied by user]",
+        "[error: vault_write to 'agent/pages/X' was denied by user]",
+        "[error: vault_delete was denied on an unattended turn: requires confirmation]",
+        "[error: denied]",
+        "[error: denied on unattended turn: modifying approval rules requires user confirmation]",
+    ],
+)
+def test_derive_tool_status_classifies_denials(text):
+    assert derive_tool_status(text) is ToolStatus.DENIED
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        # Operating-system permission bit — the tool broke, it was not denied.
+        "[error: permission denied: /etc/shadow]",
+        # Ordinary argument/validation errors.
+        "[error: invalid action. Use 'list', 'add', or 'remove'.]",
+        "[error: simulated failure]",
+        # The breaker's own fast-fail is an error, not a denial.
+        "[error: Tool shell is temporarily unavailable due to repeated failures.]",
+        # A redirect is an invitation to revise, not a denial (#2289).
+        "[error: command not run — no approval requested yet. Feedback: x]",
+        "[error: structured return validation failed: bad shape]",
+        "[error: malformed JSON arguments for tool shell: boom]",
+    ],
+)
+def test_derive_tool_status_leaves_real_errors_as_errors(text):
+    assert derive_tool_status(text) is ToolStatus.ERROR
+
+
+def test_denial_marker_only_counts_at_the_leading_edge():
+    # Only the leading marker decides. Text that merely *contains* a denial
+    # phrase — here after a newline, so the result does not lead with ``[error``
+    # — is not an error at all, and certainly not a denial.
+    assert derive_tool_status("result follows\n[error: command denied: nope]") is ToolStatus.SUCCESS
+
+
+def test_denial_result_carries_denied_status():
+    assert ToolResult(text="[error: command denied: nope]").status is ToolStatus.DENIED
+    # An explicit status still wins over the text derivation.
+    assert ToolResult(text="[error: command denied: nope]", status=ToolStatus.ERROR).status is ToolStatus.ERROR

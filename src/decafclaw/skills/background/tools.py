@@ -18,7 +18,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Awaitable, Callable
 from uuid import uuid4
 
-from decafclaw.media import ToolResult, WidgetRequest
+from decafclaw.media import ToolResult, ToolStatus, WidgetRequest
 from decafclaw.progress_tracker import progress_payload, progress_step
 from decafclaw.skills.background._registry import (  # noqa: F401 — re-exported; the registry itself lives in _registry (#2271)
     _get_job_manager,
@@ -1722,6 +1722,11 @@ async def tool_shell_background_start(
             text = f"[error: {reason}. Feedback: {feedback}]"
         return ToolResult(
             text=text,
+            # A refusal is the guard working, not a failure: classify it DENIED
+            # so the per-tool breaker does not count it (#2395). The reason is
+            # free-form, so it cannot be recognized from the text; the status is
+            # set explicitly here. The text keeps its legacy ``[error:`` prefix.
+            status=ToolStatus.DENIED,
             data={"status": "error"},
         )
 

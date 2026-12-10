@@ -102,6 +102,12 @@ class ToolStatus(StrEnum):
     SUCCESS = "success"
     ERROR = "error"
     CANCELLED = "cancelled"
+    # A denial is the guard working, not the tool breaking (#2395): the request
+    # was refused rather than attempted, so it must not count as a failure for
+    # the per-tool circuit breaker. Denials keep the legacy ``[error:`` text
+    # prefix (pinned for LoopBreaker / cleanup / scheduled-activity refusal
+    # markers, #2289) but classify to this distinct outcome.
+    DENIED = "denied"
 
 
 # Legacy cancellation markers, matched case-insensitively against the result's
@@ -116,27 +122,49 @@ _CANCELLED_PREFIXES = (
     "[subagent cancelled",
 )
 
+# Refusal markers: the guard declined the request rather than the tool failing
+# (#2395). Checked before the generic ``[error`` marker so a denial classifies
+# to :attr:`ToolStatus.DENIED` and never counts as a breaker failure.
+_DENIAL_MARKERS = (
+    "[error: command denied",  # shell / shell_background_start approval gate
+    "[error: denied",  # shell_patterns / shell_guidance (denied on unattended turn)
+    "denied by user",  # skill / email / vault / http approval declines
+    "denied on an unattended turn",  # the same gates, unattended path
+    "denied by the ssh rulebook",  # ssh rulebook
+    "requires explicit confirmation",  # unattended writes that need a human
+)
+
 
 def derive_tool_status(text: str | None) -> ToolStatus:
     """Map a tool result's text prefix to a structured :class:`ToolStatus`.
 
     The single source of truth for the legacy text conventions: a
-    ``[cancelled...]`` / ``[tool interrupted...]`` prefix is a cancellation,
-    an ``[error...`` prefix is an error (case-insensitive — extensions/mentions
-    capitalizes the marker), and anything else succeeded. Used to populate
+    ``[cancelled...]`` / ``[tool interrupted...]`` prefix is a cancellation, a
+    refusal marker is a denial (:attr:`ToolStatus.DENIED`), an ``[error...``
+    prefix is an error (case-insensitive — extensions/mentions capitalizes the
+    marker), and anything else succeeded. Used to populate
     :attr:`ToolResult.status`; consumers should read that field rather than
     re-parsing text.
+
+    A denial keeps its legacy ``[error:`` text prefix — that marker is pinned
+    for ``LoopBreaker``, cleanup, and scheduled-activity refusal detection
+    (#2289) — but classifies distinctly so the per-tool circuit breaker does not
+    count a working guard as a tool failure (#2395).
 
     The derivation is a pure function of the result text (status is not
     persisted with archived tool messages), so it must recognize every legacy
     phrasing, including those in pre-existing conversation history.
     """
     # Only the leading marker can decide; slice before lowercasing so large
-    # outputs (e.g. shell results) don't pay for a full-string copy.
-    t = (text or "").lstrip()[:32].lower()
+    # outputs (e.g. shell results) don't pay for a full-string copy. The window
+    # is wide enough to reach a refusal marker that sits mid-message, such as
+    # ``[error: vault_write to 'x' was denied by user]``.
+    t = (text or "").lstrip()[:160].lower()
     if t.startswith(_CANCELLED_PREFIXES):
         return ToolStatus.CANCELLED
     if t.startswith("[error"):
+        if any(marker in t for marker in _DENIAL_MARKERS):
+            return ToolStatus.DENIED
         return ToolStatus.ERROR
     return ToolStatus.SUCCESS
 
@@ -180,10 +208,11 @@ class ToolResult:
     # watchdog failure without parsing `text`.
     timed_out: bool = False
     timeout_sec: float | None = None
-    # Structured call outcome (#1331): success / error / cancelled. Derived from
-    # the text prefix at construction (see __post_init__) so consumers read this
-    # instead of re-parsing [error: ...] / [cancelled...] text. Set explicitly to
-    # override the derivation (e.g. a tool that knows its own outcome).
+    # Structured call outcome (#1331): success / error / cancelled / denied.
+    # Derived from the text prefix at construction (see __post_init__) so
+    # consumers read this instead of re-parsing [error: ...] / [cancelled...]
+    # text. Set explicitly to override the derivation (e.g. a tool that knows
+    # its own outcome).
     status: ToolStatus | None = None
 
     def __post_init__(self) -> None:

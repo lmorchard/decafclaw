@@ -400,10 +400,12 @@ async def _execute_single_tool_impl(call_ctx, tc, semaphore):
     async with semaphore:
         started = time.perf_counter()
         heartbeat_task: asyncio.Task | None = None
-        # Per-tool circuit breaker (#325). The budget is read fresh from config
-        # on every call; the failure counts live in the in-memory registry keyed
-        # by conversation (they survive across turns, not process restarts).
+        # Per-tool circuit breaker (#325). The budget and the half-open cooldown
+        # are read fresh from config on every call; the failure counts live in
+        # the in-memory registry keyed by conversation (they survive across
+        # turns, not process restarts).
         budget = call_ctx.config.agent.tool_error_budget
+        cooldown = call_ctx.config.agent.tool_breaker_cooldown_sec
         breaker = get_breaker(call_ctx.key())
         attempted = False
         try:
@@ -412,10 +414,12 @@ async def _execute_single_tool_impl(call_ctx, tc, semaphore):
             )
             if arg_error is not None:
                 result = ToolResult(text=f"[error: malformed JSON arguments for tool {fn_name}: {arg_error}]")
-            elif breaker.is_open(fn_name, budget):
+            elif breaker.is_open(fn_name, budget, cooldown=cooldown):
                 # Breaker open: fail fast without executing the tool function.
                 # The fast-fail is not an execution, so it leaves the count
-                # untouched (the breaker is already open).
+                # untouched (the breaker is already open). Once the half-open
+                # cooldown elapses this reports closed again, letting one probe
+                # call through (#2395).
                 result = ToolResult(
                     text=f"[error: Tool {fn_name} is temporarily unavailable due to repeated failures.]"
                 )
@@ -451,8 +455,10 @@ async def _execute_single_tool_impl(call_ctx, tc, semaphore):
                     # Progress is best-effort; never fail the tool result for it.
                     log.debug("Tool progress heartbeat failed: %s", exc)
             # Circuit breaker accounting (#325): only calls that actually ran
-            # the tool move the count. Cancellation is neither a success nor a
-            # failure, so it also leaves the count alone.
+            # the tool move the count. A cancellation moves neither counter, and
+            # neither does a denial (#2395): the guard refused the request, so
+            # the tool did not fail. Only a genuine ERROR counts, and only a
+            # SUCCESS resets.
             if attempted and budget > 0:
                 if result.status is ToolStatus.ERROR:
                     breaker.record_failure(fn_name)

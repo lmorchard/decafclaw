@@ -73,6 +73,7 @@ Named provider connections and model policies. See [LLM Providers](providers.md)
 | `max_tasks_per_delegate_call` | int | `10` | `MAX_TASKS_PER_DELEGATE_CALL` |
 | `tool_timeout_sec` | int | `180` | `TOOL_TIMEOUT_SEC` |
 | `tool_error_budget` | int | `3` | `TOOL_ERROR_BUDGET` |
+| `tool_breaker_cooldown_sec` | int | `60` | `TOOL_BREAKER_COOLDOWN_SEC` |
 | `confirmation_timeout_sec` | int \| null | `null` | `CONFIRMATION_TIMEOUT_SEC` |
 | `turn_on_new_message` | str | `queue` | `AGENT_TURN_ON_NEW_MESSAGE` |
 | `show_context_status` | bool | `true` | `SHOW_CONTEXT_STATUS` |
