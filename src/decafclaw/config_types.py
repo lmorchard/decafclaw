@@ -27,6 +27,12 @@ from .restart import DEFAULT_MAX_WAIT_SECONDS
 
 log = logging.getLogger(__name__)
 
+# Valid thinking/reasoning effort levels (#2319). ``none`` disables reasoning
+# on providers that support it (openai-responses); the rest escalate. Models
+# may accept a subset (``ModelConfig.thinking_levels``); this is the full
+# ladder a capability-aware UI falls back to when a model's levels are unknown.
+REASONING_EFFORT_LEVELS: tuple[str, ...] = ("none", "minimal", "low", "medium", "high", "xhigh", "max")
+
 
 @dataclass
 class LlmConfig:
@@ -456,6 +462,13 @@ class AgentConfig:
     max_concurrent_tools: int = 5
     max_message_length: int = 50000
     tool_context_budget_pct: float = 0.10
+    # Absolute token ceiling on the active tool payload (#2381). The
+    # percentage budget scales with the model's context window, so a 1M-window
+    # model would otherwise afford nearly every tool eagerly. The ceiling
+    # keeps large windows from defeating incremental disclosure: tools beyond
+    # it stay deferred for tool_search. `<= 0` disables the ceiling (the
+    # percentage budget alone decides).
+    tool_context_budget_max_tokens: int = 20000
     critical_tools: list[str] = field(default_factory=list)
     child_max_tool_iterations: int = 10
     child_timeout_sec: int = 300
@@ -709,6 +722,14 @@ class ModelConfig:
     timeout: int = 300
     streaming: bool = True
     reasoning_effort: str | None = None
+    # Tri-state reasoning capability (#2319): True/False when known, None =
+    # unknown. A configured ``reasoning_effort`` implies True unless
+    # ``supports_reasoning`` says otherwise (see ``reasoning_supported``).
+    supports_reasoning: bool | None = None
+    # Ordered thinking/reasoning levels this model accepts, when explicitly
+    # known (``[]``/None = "not enumerated" — the standard effort ladder
+    # applies best-effort). Validated against per-conversation overrides.
+    thinking_levels: list[str] | None = None
     # Tri-state vision capability (#1143): True/False when known, None = unknown.
     # ``False`` makes the image budget turn every inbound image into an omission
     # notice (the model cannot see images, so sending them is wasted bytes).
@@ -721,16 +742,25 @@ class ModelConfig:
     google_search: bool = False
 
     def __post_init__(self):
-        if self.reasoning_effort is not None and self.reasoning_effort not in (
-            "none",
-            "minimal",
-            "low",
-            "medium",
-            "high",
-            "xhigh",
-            "max",
-        ):
+        if self.reasoning_effort is not None and self.reasoning_effort not in REASONING_EFFORT_LEVELS:
             raise ValueError(f"Invalid reasoning_effort: {self.reasoning_effort!r}")
+        if self.thinking_levels is not None:
+            invalid = [lvl for lvl in self.thinking_levels if not isinstance(lvl, str) or not lvl]
+            if invalid:
+                raise ValueError(f"Invalid thinking_levels entries: {invalid!r}")
+
+    @property
+    def reasoning_supported(self) -> bool | None:
+        """Effective tri-state reasoning capability for this model config.
+
+        An explicit ``supports_reasoning`` wins; otherwise a configured
+        ``reasoning_effort`` implies True; otherwise unknown (None).
+        """
+        if self.supports_reasoning is not None:
+            return self.supports_reasoning
+        if self.reasoning_effort is not None:
+            return True
+        return None
 
 
 # Verified per-provider-type image/request limits, from the providers' own docs.

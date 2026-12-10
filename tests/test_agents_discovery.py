@@ -15,8 +15,10 @@ from decafclaw.agents import (
     AgentProfile,
     discover_agents,
     load_agent_profile,
+    parse_agent_md,
     render_specialist_system_prompt,
     resolve_profile_skills,
+    validate_agent_md,
 )
 from decafclaw.skills import SkillInfo
 
@@ -290,3 +292,52 @@ def test_render_specialist_prompt_contains_only_profile_and_trusted_pins(config)
     assert "PINNED SKILL BODY" in text
     assert "WORKSPACE SKILL BODY" not in text
     assert "<skill_catalog>" not in text
+
+
+# -- Bundled starter profiles (#2303) ------------------------------------------
+
+
+def _bundled_profiles_dir() -> Path:
+    return Path(agents_mod.__file__).parent
+
+
+def test_bundled_starter_profiles_validate():
+    """Every shipped ``src/decafclaw/agents/*.md`` starter must pass discovery validation."""
+    paths = sorted(_bundled_profiles_dir().glob("*.md"))
+
+    assert paths, "expected bundled starter agent profiles"
+    for path in paths:
+        result = validate_agent_md(path)
+        assert result.ok, f"{path.name} failed validation: {result.first_failure}"
+
+
+def test_bundled_starter_profiles_encode_audit_candidates():
+    """The starters encode the #2303 audit's ranked specialist toolsets."""
+    bundled = _bundled_profiles_dir()
+
+    dev = parse_agent_md(bundled / "decafclaw-dev.md")
+    assert dev is not None
+    assert {"shell", "scavenger_env_exec", "ssh_exec", "workspace_read", "wait"} <= set(dev.tools)
+    assert dev.model_preferences() == ["qwen4-35b-a3b-256k"]
+
+    ops = parse_agent_md(bundled / "homelab-ops.md")
+    assert ops is not None
+    assert {"ssh_exec", "ssh_background_start", "ssh_background_status", "admin_read", "wait"} <= set(ops.tools)
+    assert "ssh" in ops.skills
+
+    browser = parse_agent_md(bundled / "browser-qa.md")
+    assert browser is not None
+    # Playwright stays isolated to this specialist (reinforces #2263).
+    assert browser.mcp_servers == ["playwright"]
+
+    research = parse_agent_md(bundled / "research-ingest.md")
+    assert research is not None
+    assert {"tabstack_automate", "web_fetch", "vault_write", "vault_journal_append"} <= set(research.tools)
+
+    publishing = parse_agent_md(bundled / "publishing.md")
+    assert publishing is not None
+    assert {"vault_search", "vault_read", "web_fetch", "http_request"} <= set(publishing.tools)
+
+    cad = parse_agent_md(bundled / "cad-television.md")
+    assert cad is not None
+    assert {"canvas_new_tab", "canvas_update", "workspace_copy", "workspace_delete"} <= set(cad.tools)

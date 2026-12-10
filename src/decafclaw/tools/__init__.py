@@ -17,7 +17,7 @@ from .dispatch import (
 )
 from .search_tools import SEARCH_TOOLS
 from .skill_tools import SKILL_TOOL_DEFINITIONS, SKILL_TOOLS, _load_permissions
-from .tool_registry import add_fetched_tools
+from .tool_registry import add_fetched_tools, get_fetched_tools
 from .tool_sources import compose_tool_sources
 
 if TYPE_CHECKING:
@@ -132,19 +132,42 @@ async def execute_tool(ctx: "Context", name: str, arguments: dict) -> ToolResult
     # Route MCP tools to the MCP registry (different call signature — no ctx)
     if name.startswith("mcp__"):
         from ..mcp_client import get_registry
-        from ..mcp_suppression import load_suppressed_servers
+        from ..mcp_suppression import effective_suppressed_servers, load_suppressed_servers
 
         registry = get_registry()
         if registry:
             server_for_tool = getattr(registry, "server_for_tool", None)
             owner = server_for_tool(name) if server_for_tool else None
-            if owner and owner in load_suppressed_servers(ctx.config, ctx.key("")):
-                return ToolResult(
-                    text=(
-                        f"[error: MCP tool '{name}' belongs to server '{owner}', "
-                        f"which is suppressed in this conversation]"
+            if owner:
+                # Explicit per-conversation suppression (#2263) is absolute:
+                # even a fetched tool of an explicitly suppressed server stays
+                # blocked.
+                if owner in load_suppressed_servers(ctx.config, ctx.key("")):
+                    return ToolResult(
+                        text=(
+                            f"[error: MCP tool '{name}' belongs to server '{owner}', "
+                            f"which is suppressed in this conversation]"
+                        )
                     )
+                # On-demand servers the conversation has not activated
+                # (#2381): callable only after tool_search fetched the
+                # matching tool (or mcp_status unsuppressed the server).
+                agent_profile = getattr(ctx, "agent_profile", None)
+                effective = effective_suppressed_servers(
+                    ctx.config,
+                    ctx.key(""),
+                    registry=registry,
+                    agent_profile=agent_profile,
                 )
+                if owner in effective and name not in get_fetched_tools(ctx):
+                    return ToolResult(
+                        text=(
+                            f"[error: MCP tool '{name}' belongs to on-demand server '{owner}', "
+                            f"which is not loaded in this conversation. Call tool_search to load "
+                            f'its tools, or mcp_status(action="unsuppress", server="{owner}") '
+                            f"to load the whole server]"
+                        )
+                    )
         mcp_tools = registry.get_tools() if registry else {}
         fn = mcp_tools.get(name)
         if fn:

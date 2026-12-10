@@ -56,10 +56,13 @@ async def call_llm(
     llm_model: str | None = None,
     llm_api_key: str | None = None,
     model_name: str | None = None,
+    thinking_level: str | None = None,
 ) -> dict:
     with _tracer.start_as_current_span("call_llm") as span:
         span.set_attribute("llm.model_name", model_name or "")
-        return await _call_llm_impl(config, messages, tools, llm_url, llm_model, llm_api_key, model_name)
+        return await _call_llm_impl(
+            config, messages, tools, llm_url, llm_model, llm_api_key, model_name, thinking_level
+        )
 
 
 async def _call_llm_impl(
@@ -70,11 +73,14 @@ async def _call_llm_impl(
     llm_model: str | None = None,
     llm_api_key: str | None = None,
     model_name: str | None = None,
+    thinking_level: str | None = None,
 ) -> dict:
     """Call the LLM and return the response message.
 
     Use model_name to resolve through the provider/model config system.
     Or use llm_url/llm_model/llm_api_key for legacy override behavior.
+    ``thinking_level`` is a per-call override that wins over the model
+    config's ``reasoning_effort`` (#2319).
     """
     resolved = _resolve(
         config,
@@ -82,6 +88,7 @@ async def _call_llm_impl(
         llm_url=llm_url,
         llm_model=llm_model,
         llm_api_key=llm_api_key,
+        thinking_level=thinking_level,
     )
     return await resolved.provider.complete(
         resolved.model,
@@ -103,11 +110,12 @@ async def call_llm_streaming(
     llm_model: str | None = None,
     llm_api_key: str | None = None,
     model_name: str | None = None,
+    thinking_level: str | None = None,
 ) -> dict:
     with _tracer.start_as_current_span("call_llm_streaming") as span:
         span.set_attribute("llm.model_name", model_name or "")
         return await _call_llm_streaming_impl(
-            config, messages, tools, on_chunk, cancel_event, llm_url, llm_model, llm_api_key, model_name
+            config, messages, tools, on_chunk, cancel_event, llm_url, llm_model, llm_api_key, model_name, thinking_level
         )
 
 
@@ -121,11 +129,14 @@ async def _call_llm_streaming_impl(
     llm_model: str | None = None,
     llm_api_key: str | None = None,
     model_name: str | None = None,
+    thinking_level: str | None = None,
 ) -> dict:
     """Call the LLM with streaming.
 
     Use model_name to resolve through the provider/model config system.
     Or use llm_url/llm_model/llm_api_key for legacy override behavior.
+    ``thinking_level`` is a per-call override that wins over the model
+    config's ``reasoning_effort`` (#2319).
     """
     resolved = _resolve(
         config,
@@ -133,6 +144,7 @@ async def _call_llm_streaming_impl(
         llm_url=llm_url,
         llm_model=llm_model,
         llm_api_key=llm_api_key,
+        thinking_level=thinking_level,
     )
     return await resolved.provider.complete(
         resolved.model,
@@ -160,6 +172,9 @@ class ResolvedModel:
     provider: Provider
     model: str
     timeout: int
+    # The effective thinking/reasoning level: the per-call ``thinking_level``
+    # override when set, else ``ModelConfig.reasoning_effort``, else None
+    # ("Default" — providers omit the field entirely) (#2319).
     reasoning_effort: str | None = None
     google_search: bool = False
 
@@ -175,8 +190,11 @@ class ResolvedModel:
 def _check_model_options(config: Any, mc: Any) -> None:
     """Reject provider/model option combinations the adapter cannot honor."""
     provider_type = config.providers[mc.provider].type
-    if mc.reasoning_effort is not None and provider_type != PROVIDER_OPENAI_RESPONSES:
-        raise ValueError("reasoning_effort requires an openai-responses provider")
+    # reasoning_effort/thinking_level is forwarded by every completion
+    # provider that declares support (openai-responses ``reasoning.effort``,
+    # vertex ``thinkingConfig.thinkingLevel``, openai-compat
+    # ``reasoning_effort``); providers without a reasoning knob ignore the
+    # kwarg, so no provider-type restriction remains (#2319).
     if mc.google_search and provider_type != PROVIDER_VERTEX:
         raise ValueError("google_search requires a vertex provider")
 
@@ -187,6 +205,7 @@ def _resolve(
     llm_url: str | None = None,
     llm_model: str | None = None,
     llm_api_key: str | None = None,
+    thinking_level: str | None = None,
 ) -> ResolvedModel:
     """Resolve a provider, model name, and timeout.
 
@@ -194,6 +213,10 @@ def _resolve(
     1. model_name — resolve through config.model_configs/providers
     2. llm_url/llm_model/llm_api_key — legacy overrides (one-off provider)
     3. Default provider from registry
+
+    ``thinking_level`` is a per-call override: when non-empty it wins over
+    the resolved ``ModelConfig.reasoning_effort``; when empty the config
+    value (or None → "send nothing") applies (#2319).
     """
     from .providers.openai_compat import OpenAICompatProvider
 
@@ -203,7 +226,8 @@ def _resolve(
             pc, mc = resolve_model(config, model_name)
             provider = get_provider(mc.provider)
             _check_model_options(config, mc)
-            return ResolvedModel(provider, mc.model, mc.timeout, mc.reasoning_effort, mc.google_search)
+            effort = thinking_level or mc.reasoning_effort
+            return ResolvedModel(provider, mc.model, mc.timeout, effort, mc.google_search)
         except KeyError as e:
             log.warning("Model resolution failed: %s; falling back to default", e)
 
@@ -213,7 +237,7 @@ def _resolve(
         model = llm_model or config.llm.model
         api_key = llm_api_key or config.llm.api_key
         timeout = getattr(config.llm, "timeout", 300)
-        return ResolvedModel(OpenAICompatProvider(url=url, api_key=api_key), model, timeout)
+        return ResolvedModel(OpenAICompatProvider(url=url, api_key=api_key), model, timeout, thinking_level or None)
 
     # Path 3: Default from registry (model from config.llm or default_model)
     model = llm_model or config.llm.model
@@ -226,7 +250,8 @@ def _resolve(
             mc = config.model_configs[default_name]
             provider = get_provider(mc.provider)
             _check_model_options(config, mc)
-            return ResolvedModel(provider, mc.model, mc.timeout, mc.reasoning_effort, mc.google_search)
+            effort = thinking_level or mc.reasoning_effort
+            return ResolvedModel(provider, mc.model, mc.timeout, effort, mc.google_search)
         except KeyError as exc:
             log.debug("default model %r not in provider registry: %s; falling through", default_name, exc)
 
@@ -236,7 +261,7 @@ def _resolve(
     except KeyError:
         provider = OpenAICompatProvider(url=config.llm.url, api_key=config.llm.api_key)
 
-    return ResolvedModel(provider, model, timeout)
+    return ResolvedModel(provider, model, timeout, thinking_level or None)
 
 
 def _warn_no_context_window(config: Any, mc: Any) -> None:

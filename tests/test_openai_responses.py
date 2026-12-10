@@ -14,6 +14,7 @@ from decafclaw.config_types import ModelConfig, ProviderConfig
 from decafclaw.llm import call_llm, call_llm_streaming, init_providers
 from decafclaw.llm.history import assistant_message
 from decafclaw.llm.providers.openai_responses import OpenAIResponsesProvider, _ResponsesState
+from decafclaw.llm.providers.vertex import VertexProvider
 from decafclaw.llm.stream_state import MAX_DIAGNOSTIC_EVENTS
 from decafclaw.llm.types import LLMRetryExhaustedError
 
@@ -516,16 +517,30 @@ def test_model_effort_loader_and_validation():
         _load_model_configs({"luna": {"reasoning_effort": "bogus"}})
 
 
-async def test_effort_on_other_provider_is_rejected(config):
+async def test_effort_on_vertex_provider_is_forwarded(config):
+    # Pre-#2319 this combination raised ValueError("requires an
+    # openai-responses provider"); the restriction is gone and the effort is
+    # forwarded as Vertex's wire-cased thinkingConfig (#2319).
     config = dataclasses.replace(
         config,
         providers={"vertex": ProviderConfig(type="vertex")},
-        model_configs={"luna": ModelConfig(provider="vertex", model=MODEL, reasoning_effort="low")},
+        model_configs={"luna": ModelConfig(provider="vertex", model="gemini-4-hydrogen", reasoning_effort="low")},
         default_model="luna",
     )
     init_providers(config)
-    with pytest.raises(ValueError, match="requires an openai-responses provider"):
-        await call_llm(config, [])
+    client = mock_http(
+        {
+            "candidates": [{"content": {"parts": [{"text": "ok"}]}, "finishReason": "STOP"}],
+            "usageMetadata": {"promptTokenCount": 1, "candidatesTokenCount": 1},
+        }
+    )
+    with (
+        patch("httpx.AsyncClient", return_value=client),
+        patch.object(VertexProvider, "_get_token", new=AsyncMock(return_value="fake-token")),
+    ):
+        await call_llm(config, [{"role": "user", "content": "hi"}])
+    body = client.post.call_args.kwargs["json"]
+    assert body["generationConfig"]["thinkingConfig"] == {"thinkingLevel": "LOW"}
 
 
 async def test_stream_error_before_output_surfaces_message():

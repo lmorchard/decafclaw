@@ -2,7 +2,9 @@
 
 import asyncio
 import contextlib
+import dataclasses
 import json
+from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -899,6 +901,183 @@ async def test_conversation_suppression_filters_tools_per_conversation(ctx, monk
     reconcile_mcp_tools(ctx)
     names = {td["function"]["name"] for td in collect_all_tool_defs(ctx)}
     assert namespaced in names
+
+
+# -- on-demand (opt-in) MCP servers (#2381) --
+
+
+def _on_demand_server(tool_name: str = "fat_tool", description: str = "Heavy lifting on request"):
+    """Build a connected registry state whose server declares on_demand mode."""
+    state, namespaced = _server_with_tool("lazy-srv", tool_name)
+    state.config = dataclasses.replace(state.config, mode="on_demand", description=description)
+    # A deterministic callable result, so success assertions do not depend on
+    # MagicMock's repr.
+    state.tools[namespaced] = AsyncMock(return_value=ToolResult(text="done"))
+    return state, namespaced
+
+
+@pytest.mark.asyncio
+async def test_on_demand_server_out_of_active_payload_until_activated(ctx, monkeypatch):
+    """An on_demand server's tools stay out of the turn-zero payload, are
+    advertised compactly in <mcp_catalog>, and load only when the
+    conversation unsuppresses the server (#2381)."""
+    from decafclaw import mcp_client
+    from decafclaw.mcp_suppression import load_activated_servers, load_suppressed_servers
+    from decafclaw.skills.mcp.tools import tool_mcp_status
+    from decafclaw.tool_definitions import build_tool_list, collect_mcp_catalog_text
+    from decafclaw.tools import execute_tool
+
+    state, namespaced = _on_demand_server()
+    registry = MCPRegistry()
+    registry.servers["lazy-srv"] = state
+    monkeypatch.setattr(mcp_client, "_registry", registry)
+
+    ctx.conv_id = "conv-a"
+    # A budget that would afford every tool: suppression — not the budget —
+    # must be what keeps the on-demand server out.
+    ctx.config.compaction.max_tokens = 1000000
+    ctx.config.agent.tool_context_budget_max_tokens = 0
+
+    # Turn zero: the server's tool is not in the active payload ...
+    active, deferred_text, _ = build_tool_list(ctx)
+    active_names = {td["function"]["name"] for td in active}
+    assert namespaced not in active_names
+    # ... and the deferred catalogue does not re-spend its schemas either.
+    assert deferred_text is None or namespaced not in deferred_text
+
+    # ... but the compact catalog advertises the capability and how to pull it.
+    catalog = collect_mcp_catalog_text(ctx)
+    assert catalog is not None
+    assert "<mcp_catalog>" in catalog
+    assert "- lazy-srv: Heavy lifting on request (1 tools)" in catalog
+
+    # A direct call is refused with guidance to the activation paths.
+    blocked = await execute_tool(ctx, namespaced, {})
+    assert blocked.status == "error"
+    assert "on-demand server" in blocked.text
+    assert "tool_search" in blocked.text
+
+    # unsuppress records the activation (not just removing a suppression the
+    # server never had), and the next turn loads the tool.
+    result = await tool_mcp_status(ctx, action="unsuppress", server="lazy-srv")
+    assert "restored" in str(result)
+    assert load_suppressed_servers(ctx.config, "conv-a") == set()
+    assert load_activated_servers(ctx.config, "conv-a") == {"lazy-srv"}
+
+    active, _, _ = build_tool_list(ctx)
+    assert namespaced in {td["function"]["name"] for td in active}
+    # The catalog block drops out once nothing is suppressed.
+    assert collect_mcp_catalog_text(ctx) is None
+
+    result = await execute_tool(ctx, namespaced, {})
+    assert result.status == "success"
+    assert result.text == "done"
+
+
+@pytest.mark.asyncio
+async def test_tool_search_fetch_activates_single_on_demand_tool(ctx, monkeypatch):
+    """tool_search fetch promotion loads only the matching tool of an
+    on-demand server; the rest of the server stays out of the payload
+    (#2381)."""
+    from decafclaw import mcp_client
+    from decafclaw.tool_definitions import build_tool_list
+    from decafclaw.tools import add_fetched_tools, execute_tool
+
+    state, namespaced = _on_demand_server("alpha_tool")
+    # A second tool on the same server must NOT ride along.
+    sibling = _namespace_tool("lazy-srv", "beta_tool")
+    state.tools[sibling] = AsyncMock(return_value=ToolResult(text="done"))
+    state.tool_definitions.append(_convert_tool_definition("lazy-srv", _make_fake_tool("beta_tool")))
+    registry = MCPRegistry()
+    registry.servers["lazy-srv"] = state
+    monkeypatch.setattr(mcp_client, "_registry", registry)
+
+    ctx.conv_id = "conv-a"
+    # A budget that would afford every tool: only the fetch promotion, not
+    # the budget, decides what loads.
+    ctx.config.compaction.max_tokens = 1000000
+    ctx.config.agent.tool_context_budget_max_tokens = 0
+
+    blocked = await execute_tool(ctx, namespaced, {})
+    assert blocked.status == "error"
+
+    # tool_search's fetch: the matching tool is promoted, callable, and the
+    # unmatched sibling remains suppressed.
+    add_fetched_tools(ctx, {namespaced})
+    active, _, _ = build_tool_list(ctx)
+    active_names = {td["function"]["name"] for td in active}
+    assert namespaced in active_names
+    assert sibling not in active_names
+
+    result = await execute_tool(ctx, namespaced, {})
+    assert result.status == "success"
+    blocked_sibling = await execute_tool(ctx, sibling, {})
+    assert blocked_sibling.status == "error"
+    assert "on-demand server" in blocked_sibling.text
+
+
+@pytest.mark.asyncio
+async def test_specialist_profile_declared_servers_bypass_on_demand_suppression(ctx, monkeypatch):
+    """A specialist profile declaring the server in ``mcpServers`` (#2298)
+    bypasses default suppression at turn zero (#2381)."""
+    from decafclaw import mcp_client
+    from decafclaw.agents import AgentProfile
+    from decafclaw.tool_definitions import build_tool_list, collect_mcp_catalog_text
+
+    state, namespaced = _on_demand_server()
+    registry = MCPRegistry()
+    registry.servers["lazy-srv"] = state
+    monkeypatch.setattr(mcp_client, "_registry", registry)
+
+    ctx.conv_id = "conv-a"
+    # A budget that would afford every tool: the profile bypass, not the
+    # budget, is what puts the tool in the payload.
+    ctx.config.compaction.max_tokens = 1000000
+    ctx.config.agent.tool_context_budget_max_tokens = 0
+    ctx.agent_profile = AgentProfile(
+        name="browser",
+        description="Web specialist",
+        location=Path("/agents/browser.md"),
+        mcp_servers=["lazy-srv"],
+    )
+
+    active, _, _ = build_tool_list(ctx)
+    assert namespaced in {td["function"]["name"] for td in active}
+    # Nothing suppressed for this conversation → no catalog block.
+    assert collect_mcp_catalog_text(ctx) is None
+
+
+@pytest.mark.asyncio
+async def test_on_demand_activation_is_per_conversation(ctx, monkeypatch):
+    """Activating an on-demand server in one conversation does not activate
+    it in another; both start suppressed by default (#2381)."""
+    from decafclaw import mcp_client
+    from decafclaw.mcp_suppression import load_activated_servers
+    from decafclaw.tool_definitions import build_tool_list
+
+    state, namespaced = _on_demand_server()
+    registry = MCPRegistry()
+    registry.servers["lazy-srv"] = state
+    monkeypatch.setattr(mcp_client, "_registry", registry)
+
+    # A budget that would afford every tool: activation state — not the
+    # budget — decides which conversations load the server.
+    ctx.config.compaction.max_tokens = 1000000
+    ctx.config.agent.tool_context_budget_max_tokens = 0
+
+    # conv-b explicitly activates; conv-a never asked.
+    from decafclaw.mcp_suppression import set_server_suppressed
+
+    set_server_suppressed(ctx.config, "conv-b", "lazy-srv", False)
+    assert load_activated_servers(ctx.config, "conv-b") == {"lazy-srv"}
+
+    ctx.conv_id = "conv-a"
+    active, _, _ = build_tool_list(ctx)
+    assert namespaced not in {td["function"]["name"] for td in active}
+
+    ctx.conv_id = "conv-b"
+    active, _, _ = build_tool_list(ctx)
+    assert namespaced in {td["function"]["name"] for td in active}
 
 
 # -- capability-aware discovery tests --

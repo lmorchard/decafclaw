@@ -791,6 +791,73 @@ def test_non_bool_required_fails_closed(config):
     assert configs["nullish-srv"].required is False
 
 
+def test_mode_defaults_always_and_on_demand_is_loaded(config):
+    """Omitted mode means "always"; ``mode: "on_demand"`` opts the server's
+    tools out of the active payload until the conversation asks (#2381)."""
+    from decafclaw.mcp_client import load_mcp_config
+
+    _write_mcp_servers(
+        config,
+        {
+            "plain-srv": {"type": "stdio", "command": "a"},
+            "lazy-srv": {"type": "stdio", "command": "b", "mode": "on_demand"},
+        },
+    )
+    configs = {cfg.name: cfg for cfg in load_mcp_config(config)}
+    assert configs["plain-srv"].mode == "always"
+    assert configs["lazy-srv"].mode == "on_demand"
+
+
+def test_unknown_mode_falls_back_to_always(config, caplog):
+    """A typo'd mode must not break loading: warn and keep tools eager (#2381)."""
+    from decafclaw.mcp_client import load_mcp_config
+
+    _write_mcp_servers(
+        config,
+        {"typo-srv": {"type": "stdio", "command": "a", "mode": "On-Demand!"}},
+    )
+    with caplog.at_level("WARNING"):
+        configs = {cfg.name: cfg for cfg in load_mcp_config(config)}
+    assert configs["typo-srv"].mode == "always"
+    assert "unknown mode" in caplog.text
+
+
+def test_default_suppressed_maps_to_on_demand_and_fails_closed(config):
+    """``default_suppressed: true`` is the equivalent of ``mode: "on_demand"``;
+    a non-bool value fails closed to not-suppressed (#2381)."""
+    from decafclaw.mcp_client import load_mcp_config
+
+    _write_mcp_servers(
+        config,
+        {
+            "hidden-srv": {"type": "stdio", "command": "a", "default_suppressed": True},
+            "shown-srv": {"type": "stdio", "command": "b", "default_suppressed": False},
+            "weird-srv": {"type": "stdio", "command": "c", "default_suppressed": "yes"},
+        },
+    )
+    configs = {cfg.name: cfg for cfg in load_mcp_config(config)}
+    assert configs["hidden-srv"].mode == "on_demand"
+    assert configs["shown-srv"].mode == "always"
+    assert configs["weird-srv"].mode == "always"
+
+
+def test_description_loaded_and_non_string_ignored(config):
+    """The one-line description feeds the <mcp_catalog> block; a non-string
+    value is ignored rather than crashing the load (#2381)."""
+    from decafclaw.mcp_client import load_mcp_config
+
+    _write_mcp_servers(
+        config,
+        {
+            "desc-srv": {"type": "stdio", "command": "a", "description": "Browser automation"},
+            "bad-srv": {"type": "stdio", "command": "b", "description": 42},
+        },
+    )
+    configs = {cfg.name: cfg for cfg in load_mcp_config(config)}
+    assert configs["desc-srv"].description == "Browser automation"
+    assert configs["bad-srv"].description == ""
+
+
 @pytest.mark.asyncio
 async def test_start_connect_all_skips_disabled_and_reports_disabled(config):
     """Disabled entries are listed as disabled and never handed to a transport."""

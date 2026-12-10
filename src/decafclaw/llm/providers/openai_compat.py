@@ -157,6 +157,30 @@ def _parse_otari_capabilities(entry: dict, caps: dict) -> None:
         caps.setdefault("chat", model_type == "chat")
 
 
+def _parse_reasoning_capabilities(entry: dict, caps: dict) -> None:
+    """Reasoning support from aggregators that publish it (#2319).
+
+    Two shapes, in priority order:
+
+    - ``supported_parameters`` list: ``"reasoning"`` present means the model
+      reasons (True); the list published without it means it does not
+      (False) — e.g. Otari's ``qwen3-coder`` omits the key.
+    - top-level ``reasoning`` dict (e.g. ``{"default_enabled": true}``):
+      presence means True.
+
+    Neither shape enumerates which effort levels are accepted, so
+    ``thinking_levels`` stays empty ("not enumerated by the gateway").
+    Entries without either shape keep ``reasoning`` unset (None = unknown).
+    """
+    params = entry.get("supported_parameters")
+    if isinstance(params, list):
+        caps["reasoning"] = "reasoning" in params
+        return
+    reasoning = entry.get("reasoning")
+    if isinstance(reasoning, dict):
+        caps["reasoning"] = True
+
+
 def _parse_context_window_field(entry: dict, caps: dict) -> None:
     """Bare ``context_window`` shape emitted by some LiteLLM gateways.
 
@@ -214,6 +238,7 @@ def parse_models_payload(payload: Any) -> list[DiscoveredModel]:
         _parse_litellm_capabilities(entry, caps)
         _parse_openrouter_capabilities(entry, caps)
         _parse_otari_capabilities(entry, caps)
+        _parse_reasoning_capabilities(entry, caps)
         _parse_context_window_field(entry, caps)
         _parse_azure_capabilities(entry, caps)
 
@@ -232,6 +257,7 @@ def parse_models_payload(payload: Any) -> list[DiscoveredModel]:
                 context_window_size=caps.get("context_window_size"),
                 owned_by=owned_raw if isinstance(owned_raw, str) else "",
                 input_modalities=caps.get("input_modalities") or (),
+                reasoning=caps.get("reasoning"),
             )
         )
     return result
@@ -358,6 +384,7 @@ class OpenAICompatProvider:
         top_p: float | None = None,
         max_tokens: int | None = None,
         stop: list[str] | None = None,
+        reasoning_effort: str | None = None,
         **kwargs,
     ) -> dict:
         sampler = _sampler_body(temperature=temperature, top_p=top_p, max_tokens=max_tokens, stop=stop)
@@ -370,6 +397,7 @@ class OpenAICompatProvider:
                 cancel_event=cancel_event,
                 timeout=timeout,
                 sampler=sampler,
+                reasoning_effort=reasoning_effort,
             )
         return await self._complete_nonstreaming(
             model,
@@ -377,6 +405,7 @@ class OpenAICompatProvider:
             tools=tools,
             timeout=timeout,
             sampler=sampler,
+            reasoning_effort=reasoning_effort,
         )
 
     async def _complete_nonstreaming(
@@ -387,6 +416,7 @@ class OpenAICompatProvider:
         tools=None,
         timeout=300,
         sampler: dict[str, Any] | None = None,
+        reasoning_effort: str | None = None,
     ) -> dict:
         url = self._completions_url()
         body: dict = {
@@ -395,6 +425,10 @@ class OpenAICompatProvider:
         }
         if sampler:
             body.update(sampler)
+        if reasoning_effort is not None:
+            # Only an explicit level is sent; None means "Default" and the
+            # endpoint applies its own native default (#2319).
+            body["reasoning_effort"] = reasoning_effort
         if tools:
             body["tools"] = canonicalize_tools(tools)
 
@@ -460,6 +494,7 @@ class OpenAICompatProvider:
         cancel_event=None,
         timeout=300,
         sampler: dict[str, Any] | None = None,
+        reasoning_effort: str | None = None,
     ) -> dict:
         url = self._completions_url()
         body: dict = {
@@ -470,6 +505,8 @@ class OpenAICompatProvider:
         }
         if sampler:
             body.update(sampler)
+        if reasoning_effort is not None:
+            body["reasoning_effort"] = reasoning_effort
         if tools:
             body["tools"] = canonicalize_tools(tools)
 

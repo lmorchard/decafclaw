@@ -285,6 +285,11 @@ migrate-sidecars:
 tool-usage-report:
 	uv run python -m decafclaw.tool_telemetry
 
+# Read-only audit of conversation history + tool usage for specialist
+# agent-profile candidates (#2303)
+audit-conversation-history:
+	uv run python scripts/audit_conversation_history.py
+
 # Reflection cost/effectiveness stats from workspace/reflection/metrics.jsonl (#409)
 reflection-stats:
 	uv run python -m decafclaw.reflection_metrics

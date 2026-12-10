@@ -371,6 +371,12 @@ class PersistedTurnState:
     # context window (e.g. 0.4 = compact at 40% capacity).
     compaction_threshold: int | None = None
     compaction_threshold_ratio: float | None = None
+    # Per-conversation thinking/reasoning level override (#2319). Externally
+    # driven: web/Mattermost handlers set it via ``ConversationManager.
+    # set_flag``; the agent loop reads ``ctx.thinking_level`` when calling
+    # the LLM (per-call override over ``ModelConfig.reasoning_effort``).
+    # Empty/None = "Default" (model config or provider native default).
+    thinking_level: str | None = None
 
 
 # Per-field reader/writer bindings between PersistedTurnState and the
@@ -422,6 +428,12 @@ _PERSISTED_BINDINGS: dict[str, tuple[Callable[[Any], Any], Callable[[Any, Any], 
     "compaction_threshold_ratio": (
         lambda ctx: getattr(ctx, "compaction_threshold_ratio_override", None),
         lambda ctx, v: setattr(ctx, "compaction_threshold_ratio_override", v),
+    ),
+    # #2319 — per-conversation thinking level override. Declared on Context,
+    # so the binding reads/writes the attribute directly (no getattr fallback).
+    "thinking_level": (
+        lambda ctx: ctx.thinking_level,
+        lambda ctx, v: setattr(ctx, "thinking_level", v),
     ),
 }
 

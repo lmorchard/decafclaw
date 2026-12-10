@@ -22,6 +22,7 @@ from .tools.native_tools import _load_native_tools, _skill_def_cache
 from .tools.search_tools import SEARCH_TOOL_DEFINITIONS
 from .tools.tool_registry import (
     build_deferred_list_text,
+    build_mcp_catalog_text,
     build_tool_guidance_text,
     classify_tools,
     get_fetched_tools,
@@ -31,6 +32,50 @@ if TYPE_CHECKING:
     from decafclaw.context import Context
 
 log = logging.getLogger(__name__)
+
+
+def _effective_suppressed_servers(ctx: "Context") -> set[str]:
+    """Servers this conversation must keep out of the active tool payload.
+
+    Explicit per-conversation suppression (#2263) plus every ``on_demand``
+    server the conversation has not activated and no specialist profile
+    declares (#2381). Fail-open empty when no registry exists.
+    """
+    from .mcp_client import get_registry
+    from .mcp_suppression import effective_suppressed_servers
+
+    return effective_suppressed_servers(
+        ctx.config,
+        ctx.key(""),
+        registry=get_registry(),
+        agent_profile=getattr(ctx, "agent_profile", None),
+    )
+
+
+def collect_mcp_catalog_text(ctx: "Context") -> str | None:
+    """Render the <mcp_catalog> block for this conversation's suppressed servers (#2381).
+
+    Advertises each suppressed ``on_demand`` server that has tools — name,
+    one-line description, tool count — as one compact line per server, so
+    the model knows the capability exists and how to pull it in without
+    receiving dozens of tool schemas. None when nothing is suppressed or no
+    on-demand server has tools to advertise.
+    """
+    from .mcp_client import get_registry
+
+    registry = get_registry()
+    if registry is None:
+        return None
+    suppressed = _effective_suppressed_servers(ctx)
+    entries = []
+    for name, state in registry.servers.items():
+        if name not in suppressed or state.config.mode != "on_demand":
+            continue
+        if not state.tools:
+            # Nothing to advertise yet (connecting, failed, or disabled).
+            continue
+        entries.append({"name": name, "tool_count": len(state.tools), "description": state.config.description})
+    return build_mcp_catalog_text(entries)
 
 
 def reconcile_mcp_tools(ctx: "Context") -> None:
@@ -268,6 +313,11 @@ def build_tool_list(ctx: "Context", *, all_defs: list | None = None) -> tuple[li
     fetched = get_fetched_tools(ctx)
     # Skill tools (from activated skills) should never be deferred
     skill_tool_names = {td.get("function", {}).get("name", "") for td in ctx.tools.extra_definitions}
+    # Effective MCP suppression: explicit per-conversation suppression (#2263)
+    # plus every un-activated on_demand server (#2381). Suppressed servers'
+    # tools stay in the deferred pool for tool_search, but never enter the
+    # active payload on their own.
+    suppressed = _effective_suppressed_servers(ctx)
 
     active, deferred, _ = classify_tools(
         all_defs,
@@ -276,6 +326,7 @@ def build_tool_list(ctx: "Context", *, all_defs: list | None = None) -> tuple[li
         skill_tool_names,
         model_name=ctx.active_model,
         tripped_names=ctx.tools.tripped_tools,
+        suppressed_mcp_servers=suppressed,
     )
 
     # Apply allowed_tools / disallowed_tools filters
@@ -327,7 +378,10 @@ def build_tool_list(ctx: "Context", *, all_defs: list | None = None) -> tuple[li
     if search_permitted:
         core_names = {td.get("function", {}).get("name", "") for td in TOOL_DEFINITIONS}
         deferred_text = build_deferred_list_text(
-            deferred, core_names=core_names, degraded_names=ctx.tools.tripped_tools
+            deferred,
+            core_names=core_names,
+            degraded_names=ctx.tools.tripped_tools,
+            hidden_mcp_servers=suppressed,
         )
     else:
         deferred_text = None

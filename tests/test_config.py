@@ -124,7 +124,8 @@ class TestDefaults:
     def test_tool_context_budget_tracks_model_window(self):
         c = Config(
             compaction=CompactionConfig(max_tokens=300000),
-            agent=AgentConfig(tool_context_budget_pct=0.10),
+            # Ceiling off: this test covers the percentage math in isolation.
+            agent=AgentConfig(tool_context_budget_pct=0.10, tool_context_budget_max_tokens=0),
         )
         c.model_configs["small"] = ModelConfig(provider="local", model="tiny", context_window_size=32000)
         c.model_configs["measured"] = ModelConfig(provider="local", model="wide", context_window_size=128000)
@@ -140,6 +141,29 @@ class TestDefaults:
         # No declared window (or an unknown name) keeps the old proxy.
         assert c.tool_context_budget_for("unmeasured") == 30000
         assert c.tool_context_budget_for("no-such-model") == 30000
+
+    def test_tool_context_budget_ceiling_caps_large_windows(self):
+        """A positive ceiling caps the percentage budget (#2381)."""
+        c = Config(
+            compaction=CompactionConfig(max_tokens=300000),
+            agent=AgentConfig(tool_context_budget_pct=0.10, tool_context_budget_max_tokens=20000),
+        )
+        c.model_configs["wide"] = ModelConfig(provider="local", model="wide", context_window_size=1_048_576)
+        c.model_configs["small"] = ModelConfig(provider="local", model="tiny", context_window_size=32000)
+
+        # 1M window * 10% = 104857, capped to the ceiling.
+        assert c.tool_context_budget_for("wide") == 20000
+        # Budgets already below the ceiling are unchanged.
+        assert c.tool_context_budget_for("small") == 3200
+
+    def test_tool_context_budget_ceiling_non_positive_disables(self):
+        """Zero or negative ceilings disable the cap (#2381)."""
+        c = Config(
+            compaction=CompactionConfig(max_tokens=300000),
+            agent=AgentConfig(tool_context_budget_pct=0.10, tool_context_budget_max_tokens=0),
+        )
+        c.model_configs["wide"] = ModelConfig(provider="local", model="wide", context_window_size=1_048_576)
+        assert c.tool_context_budget_for("wide") == 104857
 
     def test_compaction_context_budget(self):
         c = Config(compaction=CompactionConfig(max_tokens=100000, llm_max_tokens=50000))

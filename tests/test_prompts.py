@@ -82,6 +82,23 @@ class TestAgentCatalog:
     """Delegation-eligible specialist profiles ride in the prompt prefix
     (#2302): names + one-line descriptions only, never profile bodies."""
 
+    @pytest.fixture(autouse=True)
+    def _isolate_bundled_agents(self, tmp_path, monkeypatch):
+        """Keep these tests hermetic against bundled profiles.
+
+        ``discover_agents`` always scans ``_BUNDLED_AGENTS_DIR``
+        (``src/decafclaw/agents/*.md``), so once starter profiles are shipped
+        in the repo the catalog renders even with no profiles written to the
+        fixture's temp paths. Point the bundled dir at an empty temp dir so
+        the catalog reflects only what each test writes. Mirrors the
+        ``bundled_dir`` fixture in ``test_agents_discovery.py``.
+        """
+        from decafclaw import agents as agents_mod
+
+        empty = tmp_path / "bundled-agents"
+        empty.mkdir()
+        monkeypatch.setattr(agents_mod, "_BUNDLED_AGENTS_DIR", empty)
+
     @staticmethod
     def _write_profile(config, name: str, frontmatter: str) -> None:
         base = config.agent_path / "agents"
