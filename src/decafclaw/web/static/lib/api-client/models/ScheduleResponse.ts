@@ -21,6 +21,7 @@ export type ScheduleResponse = {
     pre_script: string;
     heavy?: boolean;
     requires_capacity?: string;
+    trigger?: Record<string, string>;
     unknown_keys: Array<string>;
     frontmatter_raw: string;
     body: string;

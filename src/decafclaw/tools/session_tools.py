@@ -278,6 +278,19 @@ async def tool_session_send(
 
     # Both flags are declared on the manager's TurnFuture (#1352); see
     # scheduled_wakes.py for the established read idiom.
+    if future.sibling_dropped is True:
+        # Sibling ping-pong guard (#2300): the target child already handled
+        # too many sibling wakes in the window — two specialists replying to
+        # each other would otherwise loop indefinitely.
+        return ToolResult(
+            text=(
+                f"[error: session message to {target_conv_id} was dropped by the sibling "
+                "ping-pong guard — that child has already handled too many sibling wake "
+                "messages in the current window, so it looks like two children are "
+                "replying to each other in a loop. Let the conversation finish, or "
+                "coordinate through the session root instead.]"
+            )
+        )
     if future.rate_limited is True:
         return ToolResult(
             text=(

@@ -53,6 +53,39 @@ async function open(el) {
   await vi.waitFor(() => expect(document.querySelector('.mise-panel')).toBeTruthy());
 }
 
+async function mountWithPointers(pointers) {
+  fetchMock.mockResolvedValue(json(snapshot({
+    sections: [{ ...snapshot().sections[0], name: 'probe', pointers }],
+  })));
+  return mount();
+}
+
+// Collect `wiki-open` / `file-open` dispatches at both the element and
+// document level: app.js consumes those events from document, so a test
+// that only hears them on the element would miss a non-bubbling event.
+function listenNavigation(el) {
+  const seen = { element: { wiki: [], file: [] }, document: { wiki: [], file: [] } };
+  const refs = {
+    elWiki: (e) => seen.element.wiki.push(e.detail),
+    elFile: (e) => seen.element.file.push(e.detail),
+    docWiki: (e) => seen.document.wiki.push(e.detail),
+    docFile: (e) => seen.document.file.push(e.detail),
+  };
+  el.addEventListener('wiki-open', refs.elWiki);
+  el.addEventListener('file-open', refs.elFile);
+  document.addEventListener('wiki-open', refs.docWiki);
+  document.addEventListener('file-open', refs.docFile);
+  return {
+    seen,
+    stop() {
+      el.removeEventListener('wiki-open', refs.elWiki);
+      el.removeEventListener('file-open', refs.elFile);
+      document.removeEventListener('wiki-open', refs.docWiki);
+      document.removeEventListener('file-open', refs.docFile);
+    },
+  };
+}
+
 it('seeds the badge from the snapshot attention_count on mount', async () => {
   const el = await mount();
   expect(fetchMock).toHaveBeenCalledWith('/api/mise', expect.objectContaining({ method: 'GET' }));
@@ -134,4 +167,96 @@ it('keeps a cached snapshot visible when a refresh fails', async () => {
   const panel = document.querySelector('.mise-panel');
   expect(panel.textContent).toContain('Refresh failed');
   expect(panel.textContent).toContain('vault_cadence');
+});
+
+it('renders [[vault/path]] wiki-link pointers as wiki-open dispatches that close the panel', async () => {
+  const el = await mountWithPointers(['[[agent/journal/newsletters/2026-12-10]]']);
+  await open(el);
+  const link = document.querySelector('.mise-pointer');
+  expect(link.tagName).toBe('A');
+  // The href serves modified clicks (new tab); a plain click is handled
+  // in-session, like conversation links.
+  expect(link.getAttribute('href')).toBe('/vault/agent/journal/newsletters/2026-12-10');
+  const nav = listenNavigation(el);
+  link.click();
+  nav.stop();
+  await el.updateComplete;
+  // app.js consumes wiki-open from document; conversation-sidebar hears it
+  // on the element to close the mobile drawer. Both levels must see it.
+  expect(nav.seen.element.wiki).toEqual([{ page: 'agent/journal/newsletters/2026-12-10' }]);
+  expect(nav.seen.document.wiki).toEqual([{ page: 'agent/journal/newsletters/2026-12-10' }]);
+  expect(nav.seen.element.file).toEqual([]);
+  expect(el._open).toBe(false);
+  expect(document.querySelector('.mise-panel')).toBeNull();
+});
+
+it('renders vault:// pointers as wiki links with decoded page names', async () => {
+  const el = await mountWithPointers(['vault://Notes/My%20Page']);
+  await open(el);
+  const link = document.querySelector('.mise-pointer');
+  expect(link.tagName).toBe('A');
+  expect(link.getAttribute('href')).toBe('/vault/Notes/My%20Page');
+  const nav = listenNavigation(el);
+  link.click();
+  nav.stop();
+  expect(nav.seen.document.wiki).toEqual([{ page: 'Notes/My Page' }]);
+});
+
+it('renders workspace:// pointers as file-open dispatches that close the panel', async () => {
+  const el = await mountWithPointers(['workspace://notes/todo.md']);
+  await open(el);
+  const link = document.querySelector('.mise-pointer');
+  expect(link.tagName).toBe('A');
+  expect(link.getAttribute('href')).toBe('/api/workspace/notes/todo.md');
+  const nav = listenNavigation(el);
+  link.click();
+  nav.stop();
+  await el.updateComplete;
+  expect(nav.seen.element.file).toEqual([{ path: 'notes/todo.md' }]);
+  expect(nav.seen.document.file).toEqual([{ path: 'notes/todo.md' }]);
+  expect(nav.seen.element.wiki).toEqual([]);
+  expect(el._open).toBe(false);
+  expect(document.querySelector('.mise-panel')).toBeNull();
+});
+
+it('renders workspace-relative paths as file-open dispatches', async () => {
+  const el = await mountWithPointers(['notes/todo.md']);
+  await open(el);
+  const link = document.querySelector('.mise-pointer');
+  expect(link.tagName).toBe('A');
+  expect(link.getAttribute('href')).toBe('/api/workspace/notes/todo.md');
+  const nav = listenNavigation(el);
+  link.click();
+  nav.stop();
+  expect(nav.seen.document.file).toEqual([{ path: 'notes/todo.md' }]);
+});
+
+it('falls back to plain spans for raw absolute paths, unknown schemes, and prose', async () => {
+  const el = await mountWithPointers([
+    '/Users/lmorchard/data/agent/workspace/mise.json',
+    'mm://board/42',
+    'see the README for details',
+  ]);
+  await open(el);
+  const pointers = [...document.querySelectorAll('.mise-pointer')];
+  expect(pointers).toHaveLength(3);
+  for (const pointer of pointers) {
+    expect(pointer.tagName).toBe('SPAN');
+    expect(pointer.classList.contains('mise-pointer-plain')).toBe(true);
+  }
+});
+
+it('leaves modified clicks to the browser, keeping the panel open', async () => {
+  const el = await mountWithPointers(['[[agent/journal/newsletters/2026-12-10]]']);
+  await open(el);
+  const link = document.querySelector('.mise-pointer');
+  // jsdom cannot navigate, and an unprevented click on an href'd anchor logs
+  // "Not implemented: navigation"; drop the href so the test observes the
+  // panel's behavior (it leaves modified clicks alone) without that noise.
+  // The href itself is asserted in the wiki-link test above.
+  link.removeAttribute('href');
+  link.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, metaKey: true }));
+  await el.updateComplete;
+  expect(el._open).toBe(true);
+  expect(document.querySelector('.mise-panel')).toBeTruthy();
 });

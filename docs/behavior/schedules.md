@@ -32,7 +32,8 @@ Summarize workspace changes from the last 24 hours.
 
 | Field | Required | Default | Description |
 |---|---|---|---|
-| `schedule` | yes | — | 5-field cron expression |
+| `schedule` | yes* | — | 5-field cron expression — or a natural-language condition string (advisory only; see [Declarative triggers](#declarative-triggers)) |
+| `trigger` | no | — | Declarative preconditions evaluated against the Mise en Place snapshot, plus `cooldown` ([Declarative triggers](#declarative-triggers)) |
 | `channel` | no | — | Mattermost channel ID for output (omit for log/inbox only) |
 | `enabled` | no | `true` | Enable/disable flag |
 | `model` | no | — | Named `model_configs` key (`effort` accepted as legacy alias) |
@@ -44,7 +45,74 @@ Summarize workspace changes from the last 24 hours.
 | `heavy` | no | `false` | Serialize this task against other heavy tasks; one heavy turn runs at a time ([Capacity-aware dispatch](#capacity-aware-dispatch)) |
 | `requires-capacity` | no | — | Name of a [Mise en Place](mise.md) section whose status gates this task; the task defers unless the section reports `ok`/`ripe` |
 
+\* A file needs `schedule:`, `trigger:`, or both; a file with neither is skipped with a warning.
+
 Unrecognized frontmatter keys log a warning and are dropped on the next UI/API save.
+
+## Declarative triggers
+
+A schedule can declare *when it is worth running* instead of *when the clock
+says so* (`src/decafclaw/schedule_triggers.py`, #2163). `trigger:` frontmatter
+carries structured predicates evaluated deterministically against the
+[Mise en Place](mise.md) snapshot — a task whose preconditions are not
+satisfied is skipped without spending an LLM turn.
+
+```markdown
+---
+trigger:
+  gh.untriaged_issues: ">0"
+  vault_cadence: "ripe"
+  cooldown: "4h"
+---
+```
+
+Predicate key forms:
+
+- `section` — the section the snapshot resolves by that name: a status-word
+  operand (`ripe`, `idle`, …) compares `status`; a numeric operand compares
+  `attention_count`.
+- `section.data_key` — a value inside that section's `data` dict
+  (e.g. `vault_cadence.unprocessed_journal_entries: ">0"`).
+- `data_key` (no dot, no such section) — scanned across every section's
+  `data`; satisfied when any section reports a matching value (this is how
+  skill-contributed probes like `untriaged_issues` are addressed without
+  naming the contributing skill).
+
+Operand forms: `>`, `>=`, `<`, `<=`, `==`, `!=` with a number or a status
+word, or a bare status word / number (equality). Relational operators on
+statuses have no defined meaning and never fire. A `fault` section, a
+missing section, a missing data key, or an absent snapshot never satisfies
+a predicate — an unverifiable precondition is an unmet one, so the task is
+skipped (fail closed). All predicates must hold (AND).
+
+`cooldown` (`90s`/`30m`/`4h`/`2d`/`1w`, or a bare number of seconds) is the
+minimum interval between runs, enforced from the same
+`workspace/.schedule_last_run/` timestamps the clock uses. Last-run is
+written when the turn launches, and the overlap guard still prevents a task
+running twice at once — together they stop rapid re-triggering.
+
+Composition rules in the 60-second timer:
+
+- `trigger:` only — runs when cooldown has elapsed and all predicates hold;
+  a cooldown-only trigger (no predicates) needs no snapshot at all.
+- `schedule:` cron + `trigger:` — both gates must pass (AND): cron sets the
+  earliest fire time, the trigger the readiness.
+- `schedule:` cron only — unchanged clock behavior.
+- `schedule:` natural-language string only — advisory: the timer never fires
+  it on its own; the text rides the prompt (`Activation condition: …`) of
+  any run it does get (manual run, cron, or trigger). A typo'd cron
+  expression is interpreted as this kind of string, so a demand-driven task
+  that must fire needs `trigger:`.
+
+`schedules.find_ripe_tasks(config, tasks, snapshot)` exposes the same
+readiness check as a matcher for other dispatchers: it filters
+trigger-declaring tasks to those ripe right now. Skill-facing schedules
+(`SCHEDULE.md` sidecars) are ordinary tasks in that list, so it answers
+"which skills are ripe for execution right now?" without an LLM call.
+
+Trigger collection respects `mise.enabled`: when mise is disabled, tasks
+with predicates stay skipped (no snapshot to evaluate against) while
+cooldown-only triggers still fire.
 
 ## Permissions are tier-dependent
 

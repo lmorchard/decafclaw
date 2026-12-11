@@ -68,6 +68,7 @@ SAMPLES = {
     str: "sample-value",
     list[str]: ["sample-value"],
     float: 15.0,
+    dict[str, str]: {"untriaged_issues": ">0", "cooldown": "4h"},
 }
 
 
@@ -117,6 +118,7 @@ DISTINCT_VALUES = {
     "email_recipients": ["distinct@example.com"],
     "pre_script": "distinct-pre-script.py",
     "requires_capacity": "distinct-capacity",
+    "trigger": {"distinct-predicate": ">1", "cooldown": "2h"},
 }
 
 

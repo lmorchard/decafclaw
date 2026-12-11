@@ -528,3 +528,93 @@ def test_extract_degradations_clean_run(tmp_path):
     path = tmp_path / "archive.jsonl"
     _write_jsonl(path, [{"role": "assistant", "content": "All good."}])
     assert extract_degradations(path) == []
+
+
+def test_collection_cache_serves_one_parse_per_archive(tmp_path, monkeypatch):
+    """#2401: readers inside one collection pass share parsed records."""
+    import decafclaw.scheduled_activity as scheduled_activity
+
+    path = tmp_path / "archive.jsonl"
+    _write_jsonl(path, [{"role": "assistant", "content": "All good."}])
+
+    real_read = scheduled_activity.read_archive_records
+    calls: list[str] = []
+
+    def counting_read(p):
+        calls.append(str(p))
+        return real_read(p)
+
+    monkeypatch.setattr(scheduled_activity, "read_archive_records", counting_read)
+
+    with scheduled_activity.collection_cache() as cache:
+        first = cache.get_or_parse(path, lambda: scheduled_activity.run_record(path))
+        second = cache.get_or_parse(path, lambda: scheduled_activity.run_record(path))
+
+    assert first == second
+    assert first["final_message"] == "All good."
+    assert calls == [str(path)], f"archive parsed more than once: {calls}"
+    assert cache.parses == 1
+    assert cache.hits == 1
+
+
+def test_collection_cache_rereparses_changed_archive(tmp_path):
+    """A fingerprint change (append) invalidates the cached record."""
+    from decafclaw.scheduled_activity import ScheduledActivityCache
+
+    cache = ScheduledActivityCache()
+    path = tmp_path / "archive.jsonl"
+    _write_jsonl(path, [{"role": "assistant", "content": "one"}])
+
+    parses: list[int] = []
+
+    def parse():
+        parses.append(1)
+        return {"size": path.stat().st_size}
+
+    before = path.stat().st_size
+    assert cache.get_or_parse(path, parse) == {"size": before}
+    assert cache.get_or_parse(path, parse) == {"size": before}
+    assert len(parses) == 1
+
+    with path.open("a", encoding="utf-8") as fh:
+        fh.write(json.dumps({"role": "assistant", "content": "two"}) + "\n")
+
+    after = path.stat().st_size
+    assert after != before
+    assert cache.get_or_parse(path, parse) == {"size": after}
+    assert len(parses) == 2
+
+
+def test_collect_scheduled_activity_uses_active_collection_cache(config, monkeypatch):
+    """#2401: collect_scheduled_activity reads through the installed cache."""
+    import decafclaw.scheduled_activity as scheduled_activity
+
+    conv_id = f"schedule-dream-{(datetime.now() - timedelta(hours=1)).strftime('%Y%m%d-%H%M%S')}"
+    append_message(config, conv_id, {"role": "assistant", "content": "Dreamed of electric sheep."})
+
+    real_read = scheduled_activity.read_archive_records
+    calls: list[str] = []
+
+    def counting_read(p):
+        calls.append(str(p))
+        return real_read(p)
+
+    monkeypatch.setattr(scheduled_activity, "read_archive_records", counting_read)
+
+    with scheduled_activity.collection_cache():
+        first = collect_scheduled_activity(config, hours=24)
+        second = collect_scheduled_activity(config, hours=24)
+
+    assert len(first) == 1
+    assert first == second
+    assert len(calls) == 1, f"archive parsed more than once inside one cache: {calls}"
+
+
+def test_collect_scheduled_activity_without_cache_parses_directly(config):
+    """Outside a collection pass, behavior is unchanged (no cache needed)."""
+    conv_id = f"schedule-dream-{(datetime.now() - timedelta(hours=1)).strftime('%Y%m%d-%H%M%S')}"
+    append_message(config, conv_id, {"role": "assistant", "content": "Dreamed of electric sheep."})
+
+    records = collect_scheduled_activity(config, hours=24)
+    assert len(records) == 1
+    assert records[0]["final_message"] == "Dreamed of electric sheep."

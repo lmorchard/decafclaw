@@ -16,7 +16,9 @@ const jsonResponse = (body, status = 200) => ({
   ok: status >= 200 && status < 300,
   status,
   statusText: status === 503 ? 'Unavailable' : 'OK',
+  headers: new Headers({ 'Content-Type': 'application/json' }),
   json: async () => body,
+  text: async () => JSON.stringify(body),
 });
 
 const file = {
@@ -26,6 +28,16 @@ const file = {
   scope: 'workspace',
   modified: null,
   exists: false,
+};
+
+const mcpRow = {
+  name: 'docs',
+  type: 'stdio',
+  enabled: true,
+  status: 'connected',
+  suppressed: false,
+  tool_count: 12,
+  schema_bytes: 4096,
 };
 
 async function mountPanel() {
@@ -106,5 +118,23 @@ describe('config-panel generated reads', () => {
     expect(panel._selectedFile).toBeNull();
     expect(panel._fileContent).toBe('');
     expect(panel.querySelector('.config-file-list')).not.toBeNull();
+  });
+
+  it('renders the MCP tab with global server toggles (#2351)', async () => {
+    const fetchMock = vi.mocked(fetch)
+      .mockResolvedValueOnce(jsonResponse([])) // config files list
+      .mockResolvedValueOnce(jsonResponse([mcpRow])); // MCP servers list
+    const panel = await mountPanel();
+    await vi.waitFor(() => expect(panel._files).toEqual([]));
+
+    const tabs = [...panel.querySelectorAll('.config-tab-btn')];
+    expect(tabs.map((tab) => tab.textContent?.trim())).toEqual(['Config Files', 'Models', 'MCP']);
+    const mcpTab = tabs[2];
+    mcpTab.click();
+    await vi.waitFor(() => expect(panel.querySelector('mcp-settings')).toBeTruthy());
+    await vi.waitFor(() => {
+      expect(fetchMock.mock.calls.some(([url]) => String(url) === '/api/mcp/servers')).toBe(true);
+    });
+    expect(panel.querySelector('.mcp-global-toggle')).toBeTruthy();
   });
 });

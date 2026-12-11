@@ -3338,6 +3338,20 @@
                       }
                     ],
                     "title": "Requires Capacity"
+                  },
+                  "trigger": {
+                    "anyOf": [
+                      {
+                        "additionalProperties": {
+                          "type": "string"
+                        },
+                        "type": "object"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "title": "Trigger"
                   }
                 },
                 "title": "ScheduleUpdateRequest",
@@ -7351,6 +7365,14 @@
             "type": "string",
             "title": "Requires Capacity",
             "default": ""
+          },
+          "trigger": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": "object",
+            "title": "Trigger",
+            "default": {}
           },
           "unknown_keys": {
             "items": {

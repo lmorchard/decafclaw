@@ -1190,11 +1190,18 @@ class MiseConfig:
     exceeds it becomes a ``fault`` section without blocking the others.
     ``max_concurrency`` caps how many probes run at once so a burst of
     remote-API probes cannot starve local ones.
+
+    ``cache_ttl_sec`` bounds how old the persisted ``workspace/mise.json``
+    snapshot may be before ``GET /api/mise`` re-collects live (#2399): a
+    snapshot older than the TTL — judged by its ``generated_at``, falling
+    back to the file mtime — triggers a fresh collection. Values ``<= 0``
+    expire the cache on every read.
     """
 
     enabled: bool = True
     probe_timeout_sec: float = 5.0
     max_concurrency: int = 8
+    cache_ttl_sec: float = 60.0
 
 
 def is_secret(dc_class: type, field_name: str) -> bool:
