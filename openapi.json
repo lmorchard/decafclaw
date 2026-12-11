@@ -3316,6 +3316,28 @@
                       }
                     ],
                     "title": "Pre Script"
+                  },
+                  "heavy": {
+                    "anyOf": [
+                      {
+                        "type": "boolean"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "title": "Heavy"
+                  },
+                  "requires_capacity": {
+                    "anyOf": [
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "title": "Requires Capacity"
                   }
                 },
                 "title": "ScheduleUpdateRequest",
@@ -7319,6 +7341,16 @@
           "pre_script": {
             "type": "string",
             "title": "Pre Script"
+          },
+          "heavy": {
+            "type": "boolean",
+            "title": "Heavy",
+            "default": false
+          },
+          "requires_capacity": {
+            "type": "string",
+            "title": "Requires Capacity",
+            "default": ""
           },
           "unknown_keys": {
             "items": {

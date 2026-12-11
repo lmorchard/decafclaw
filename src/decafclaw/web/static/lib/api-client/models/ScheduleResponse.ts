@@ -19,6 +19,8 @@ export type ScheduleResponse = {
     shell_patterns: Array<string>;
     email_recipients: Array<string>;
     pre_script: string;
+    heavy?: boolean;
+    requires_capacity?: string;
     unknown_keys: Array<string>;
     frontmatter_raw: string;
     body: string;

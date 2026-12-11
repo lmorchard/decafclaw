@@ -1829,6 +1829,8 @@ export class DefaultService {
             shell_patterns?: (Array<string> | null);
             email_recipients?: (Array<string> | null);
             pre_script?: (string | null);
+            heavy?: (boolean | null);
+            requires_capacity?: (string | null);
         },
     ): CancelablePromise<ScheduleUpdateResponse>;
     public static schedulesUpdateApiSchedulesNamePut(
@@ -1849,6 +1851,8 @@ export class DefaultService {
             shell_patterns?: (Array<string> | null);
             email_recipients?: (Array<string> | null);
             pre_script?: (string | null);
+            heavy?: (boolean | null);
+            requires_capacity?: (string | null);
         },
         discardResponse: true,
     ): CancelablePromise<void>;
@@ -1870,6 +1874,8 @@ export class DefaultService {
             shell_patterns?: (Array<string> | null);
             email_recipients?: (Array<string> | null);
             pre_script?: (string | null);
+            heavy?: (boolean | null);
+            requires_capacity?: (string | null);
         },
         discardResponse = false,
     ): CancelablePromise<ScheduleUpdateResponse | void> {

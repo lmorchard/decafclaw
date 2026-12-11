@@ -140,6 +140,8 @@ def _schedule_to_dict(config, task, skill_schedule_names: set | None = None) -> 
         "shell_patterns": list(task.shell_patterns),
         "email_recipients": list(task.email_recipients),
         "pre_script": task.pre_script,
+        "heavy": task.heavy,
+        "requires_capacity": task.requires_capacity,
         "unknown_keys": list(task.unknown_keys),
         "frontmatter_raw": _read_frontmatter_raw(task),
         "body": task.body,
@@ -169,6 +171,8 @@ class ScheduleResponse(BaseModel):
     shell_patterns: list[str]
     email_recipients: list[str]
     pre_script: str
+    heavy: bool = False
+    requires_capacity: str = ""
     unknown_keys: list[str]
     frontmatter_raw: str
     body: str
@@ -207,6 +211,8 @@ class ScheduleUpdateRequest(BaseModel):
     shell_patterns: list[str] | None = None
     email_recipients: list[str] | None = None
     pre_script: str | None = None
+    heavy: bool | None = None
+    requires_capacity: str | None = None
 
     @field_validator("server_timeout")
     @classmethod
