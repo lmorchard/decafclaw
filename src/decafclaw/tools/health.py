@@ -4,6 +4,7 @@ Provides both structured data (dicts for JSON API) and markdown formatting
 (for the agent tool). The HTTP health endpoint uses the data functions directly.
 """
 
+import asyncio
 import json
 import logging
 import os
@@ -733,7 +734,9 @@ async def tool_host_resources(ctx: "Context") -> str:
     """Report live host capacity: memory, swap, disk, tmpfs, load, CPU."""
     log.info("[tool:host_resources]")
     try:
-        data = get_host_resources_data()
+        # get_host_resources_data() reads /proc and statvfs synchronously;
+        # off the loop or the tool call stalls the whole server (#2366).
+        data = await asyncio.to_thread(get_host_resources_data)
     except Exception as e:
         return f"[error: host metrics unavailable: {e}]"
     return "\n".join(_host_resources_section(data)).rstrip()

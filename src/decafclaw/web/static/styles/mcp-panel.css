@@ -1,14 +1,20 @@
 /* MCP server panel (#2263) — light DOM styles, scoped to the body-level
    `.mcp-panel-mount` portal (see mcp-panel.js). Shares the floating-card frame
-   with the files panel, context inspector, and subagent panel. */
+   with the files panel, context inspector, and subagent panel. Position and
+   size come from `--mcp-*` variables so the component can anchor the panel
+   near its trigger button (#2351, mirroring #2202's files-modified panel);
+   the fallbacks below keep the default bottom-right placement when no anchor
+   is published. */
 
 .mcp-panel-mount .mcp-panel {
   position: fixed;
   z-index: 1000;
-  right: 1.5rem;
-  bottom: 7.25rem;
-  width: min(680px, calc(100vw - 3rem));
-  max-height: 460px;
+  left: var(--mcp-left, auto);
+  right: var(--mcp-right, 1.5rem);
+  top: var(--mcp-top, auto);
+  bottom: var(--mcp-bottom, 7.25rem);
+  width: var(--mcp-width, min(680px, calc(100vw - 3rem)));
+  max-height: var(--mcp-max, 460px);
   display: flex;
   flex-direction: column;
   background: var(--pico-card-background-color, #fff);

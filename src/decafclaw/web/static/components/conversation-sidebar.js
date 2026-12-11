@@ -375,7 +375,10 @@ export class ConversationSidebar extends LitElement {
             @navigate-conversation=${(e) => this.#onNotificationNavigate(e)}
             @navigate-vault=${(e) => this.#onNotificationNavigateVault(e)}
           ></notification-inbox>
-          <mise-inspector></mise-inspector>
+          <mise-inspector
+            @wiki-open=${(e) => this.#handleWikiOpen(e)}
+            @file-open=${(e) => this.#handleFileOpen(e)}
+          ></mise-inspector>
           <button class="config-btn" title="Agent Config" aria-label="Agent Config" @click=${() => this.#openConfig()}>&#9881;</button>
         </div>
         <button class="logout-btn" @click=${() => this.authClient?.logout()} title="Sign out">Sign out</button>

@@ -1,11 +1,15 @@
-"""Tests for /api/mise REST endpoints (#2165).
+"""Tests for /api/mise REST endpoints (#2165, #2399).
 
 The Web UI's Mise en Place inspector reads a ``GET /api/mise`` snapshot:
-the persisted ``workspace/mise.json`` when one exists, a live collection
-when it does not, and always a live collection on ``?refresh=1``.
+the persisted ``workspace/mise.json`` when one exists and is fresh enough
+(``mise.cache_ttl_sec``), a live collection when it does not or is stale,
+and always a live collection on ``?refresh=1``.
 """
 
 import json
+import os
+import time
+from datetime import datetime, timedelta, timezone
 
 import pytest
 from httpx import ASGITransport, AsyncClient
@@ -89,20 +93,79 @@ async def test_mise_collects_and_persists_when_no_snapshot_exists(client, http_c
 
 
 @pytest.mark.asyncio
-async def test_mise_serves_persisted_snapshot_without_collecting(client, http_config, demo_registry):
+async def test_mise_serves_fresh_persisted_snapshot_without_collecting(client, http_config, demo_registry):
+    fresh = MiseSnapshot(
+        sections=[MiseSection(name="persisted", status="idle", summary="from disk")],
+        generated_at=datetime.now(timezone.utc).isoformat(),
+    )
+    write_snapshot(fresh, http_config.workspace_path / "mise.json")
+
+    resp = await client.get("/api/mise")
+    assert resp.status_code == 200, resp.text
+    data = resp.json()
+    assert [section["name"] for section in data["sections"]] == ["persisted"]
+    # No probe ran: the fresh persisted snapshot answered the request.
+    assert demo_registry == []
+
+
+@pytest.mark.asyncio
+async def test_mise_expires_stale_persisted_snapshot(client, http_config, demo_registry):
+    """#2399: once ``generated_at`` exceeds ``cache_ttl_sec``, collect live."""
     stale = MiseSnapshot(
         sections=[MiseSection(name="stale", status="idle", summary="from disk")],
-        generated_at="2026-01-01T00:00:00+00:00",
+        generated_at=(datetime.now(timezone.utc) - timedelta(hours=1)).isoformat(),
     )
     write_snapshot(stale, http_config.workspace_path / "mise.json")
 
     resp = await client.get("/api/mise")
     assert resp.status_code == 200, resp.text
     data = resp.json()
-    assert [section["name"] for section in data["sections"]] == ["stale"]
-    assert data["generated_at"] == "2026-01-01T00:00:00+00:00"
-    # No probe ran: the persisted snapshot answered the request.
-    assert demo_registry == []
+    # The stale snapshot expired, so the probe ran and answered live.
+    assert [section["name"] for section in data["sections"]] == ["demo"]
+    assert len(demo_registry) == 1
+    # The refreshed snapshot replaced the persisted one.
+    persisted = json.loads((http_config.workspace_path / "mise.json").read_text())
+    assert persisted["sections"][0]["name"] == "demo"
+
+
+@pytest.mark.asyncio
+async def test_mise_honors_configured_ttl_zero(client, http_config, demo_registry):
+    """``mise.cache_ttl_sec`` comes from config: 0 disables the cache."""
+    http_config.mise.cache_ttl_sec = 0.0
+    snapshot = MiseSnapshot(
+        sections=[MiseSection(name="one-second-old", status="idle")],
+        generated_at=(datetime.now(timezone.utc) - timedelta(seconds=1)).isoformat(),
+    )
+    write_snapshot(snapshot, http_config.workspace_path / "mise.json")
+
+    resp = await client.get("/api/mise")
+    assert resp.status_code == 200, resp.text
+    # With the default 60s TTL this snapshot would be fresh; ttl=0 expires it.
+    assert [section["name"] for section in resp.json()["sections"]] == ["demo"]
+    assert len(demo_registry) == 1
+
+
+@pytest.mark.asyncio
+async def test_mise_stale_snapshot_without_timestamp_falls_back_to_mtime(client, http_config, demo_registry):
+    """A payload missing ``generated_at`` is aged by file mtime instead."""
+    path = http_config.workspace_path / "mise.json"
+    path.write_text(
+        json.dumps(
+            {
+                "schema_version": 1,
+                "attention_count": 0,
+                "sections": [{"name": "stale", "status": "idle"}],
+            }
+        ),
+        encoding="utf-8",
+    )
+    old = time.time() - 3600
+    os.utime(path, (old, old))
+
+    resp = await client.get("/api/mise")
+    assert resp.status_code == 200, resp.text
+    assert [section["name"] for section in resp.json()["sections"]] == ["demo"]
+    assert len(demo_registry) == 1
 
 
 @pytest.mark.asyncio
