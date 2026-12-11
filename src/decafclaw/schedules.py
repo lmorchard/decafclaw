@@ -16,6 +16,15 @@ from typing import TYPE_CHECKING
 import yaml
 from croniter import croniter
 
+from .mise import MiseSnapshot, collect_mise
+from .schedule_triggers import (
+    TriggerDecision,
+    cooldown_elapsed,
+    evaluate_trigger,
+    is_cron_expression,
+    parse_trigger,
+    semantic_condition,
+)
 from .skills import (
     _BUNDLED_SKILLS_DIR,
     _iter_skill_dirs,
@@ -96,6 +105,14 @@ class ScheduleTask:
     # Path to a Python script run before the turn; its stdout is injected into
     # the prompt. Relative to workspace/ or data/{agent_id}/ (#450).
     pre_script: str = ""
+    # Declarative activation preconditions evaluated against the Mise en
+    # Place snapshot (#2163): a mapping of predicate expressions plus an
+    # optional `cooldown` duration. Empty dict = pure clock scheduling.
+    # `schedule:` also accepts a natural-language condition string (stored
+    # here as the schedule text when it is not a valid cron expression);
+    # that text is advisory prompt content, the deterministic gate is
+    # `trigger`. See decafclaw/schedule_triggers.py.
+    trigger: dict[str, str] = field(default_factory=dict)
     # Frontmatter keys the parser does not recognize. Diagnostic only —
     # never serialized back, never patchable. Exists so a typo'd key is
     # visible in the UI instead of being silently dropped (#729).
@@ -107,6 +124,7 @@ class ScheduleTask:
 _KNOWN_FRONTMATTER_KEYS = frozenset(
     {
         "schedule",
+        "trigger",
         "enabled",
         "channel",
         "model",
@@ -131,6 +149,7 @@ VALID_PATCH_KEYS = frozenset(
         "disallowed_tools",
         "enabled",
         "schedule",
+        "trigger",
         "body",
         "channel",
         "allowed_tools",
@@ -159,13 +178,41 @@ def parse_schedule_file(path: Path) -> ScheduleTask | None:
         return None
 
     schedule = meta.get("schedule", "")
-    if not schedule:
+    if not isinstance(schedule, str):
+        schedule = str(schedule) if schedule is not None else ""
+    schedule = schedule.strip()
+
+    # `trigger:` is a declarative precondition mapping (#2163). An invalid
+    # declaration rejects the file the same way an invalid cron does — a
+    # typo'd gate must fail closed, not silently become "always ripe".
+    trigger: dict[str, str] = {}
+    trigger_raw = meta.get("trigger")
+    if trigger_raw is not None:
+        if not isinstance(trigger_raw, dict):
+            log.warning(f"trigger in {path.name} must be a mapping, skipping")
+            return None
+        # Canonicalize scalar values so YAML ints/floats survive the
+        # serialize → reparse round-trip; parse_trigger validates semantics.
+        canonical_trigger = {str(k): str(v) for k, v in trigger_raw.items() if not isinstance(v, (dict, list))}
+        if parse_trigger(canonical_trigger) is None:
+            log.warning(f"Invalid trigger declaration in {path.name}, skipping")
+            return None
+        trigger = canonical_trigger
+
+    if not schedule and not trigger:
         log.warning(f"No schedule field in {path.name}, skipping")
         return None
 
-    if not croniter.is_valid(schedule):
-        log.warning(f"Invalid cron expression in {path.name}: {schedule!r}")
-        return None
+    if schedule and not croniter.is_valid(schedule):
+        # Not a cron expression: a semantic condition string ("When untriaged
+        # issues exist..."). Advisory text — it rides the prompt of any run,
+        # but only `trigger:` gates execution deterministically.
+        log.warning(
+            "schedule in %s is not a cron expression (%r) — treating it as a "
+            "semantic condition; add 'trigger:' for deterministic gating",
+            path.name,
+            schedule,
+        )
 
     # Type coercion — YAML can produce unexpected types (e.g. 'false' as string)
     enabled = meta.get("enabled", True)
@@ -231,6 +278,7 @@ def parse_schedule_file(path: Path) -> ScheduleTask | None:
         required_servers=[str(s) for s in required_servers],
         server_timeout=server_timeout,
         email_recipients=[str(r) for r in email_recipients],
+        trigger=trigger,
         unknown_keys=unknown_keys,
     )
 
@@ -327,6 +375,8 @@ def serialize_to_markdown(task: ScheduleTask) -> str:
     pre_script, required-skills, email-recipients.
     """
     fm: dict = {"schedule": task.schedule}
+    if task.trigger:
+        fm["trigger"] = dict(task.trigger)
     if not task.enabled:
         fm["enabled"] = False
     if task.channel:
@@ -365,10 +415,10 @@ def write_overlay(config, name: str, patch: dict) -> ScheduleTask:
     """Apply patch to current effective state and write full resolved
     task to disk. Returns the newly resolved task.
 
-    Patch keys (all optional): enabled (bool), schedule (str), body (str),
-    channel (str), allowed_tools (list[str]), required_skills (list[str]),
-    shell_patterns (list[str]), email_recipients (list[str]), model (str),
-    pre_script (str).
+    Patch keys (all optional): enabled (bool), schedule (str), trigger (dict),
+    body (str), channel (str), allowed_tools (list[str]), required_skills
+    (list[str]), shell_patterns (list[str]), email_recipients (list[str]),
+    model (str), pre_script (str).
 
     Write targets:
     - workspace source → workspace/schedules/{name}.md (in-place edit)
@@ -399,6 +449,18 @@ def write_overlay(config, name: str, patch: dict) -> ScheduleTask:
         if not croniter.is_valid(patch["schedule"]):
             raise ValueError(f"invalid cron expression: {patch['schedule']!r}")
 
+    # Validate the declarative trigger (#2163) before touching disk: a
+    # mapping of predicate expressions, same grammar as frontmatter. An
+    # empty mapping clears the trigger (back to clock-only scheduling).
+    if "trigger" in patch:
+        raw = patch["trigger"]
+        if not isinstance(raw, dict):
+            raise ValueError(f"trigger must be a mapping, got {type(raw).__name__}")
+        canonical = {str(k): str(v) for k, v in raw.items() if not isinstance(v, (dict, list))}
+        if canonical and parse_trigger(canonical) is None:
+            raise ValueError(f"invalid trigger declaration: {raw!r}")
+        patch["trigger"] = canonical
+
     # Validate list fields — reject non-list values (e.g. comma-separated strings)
     # rather than silently iterating characters.
     for list_field in (
@@ -424,6 +486,7 @@ def write_overlay(config, name: str, patch: dict) -> ScheduleTask:
         base,
         enabled=patch.get("enabled", base.enabled),
         schedule=patch.get("schedule", base.schedule),
+        trigger=dict(patch.get("trigger", base.trigger)),
         body=patch.get("body", base.body),
         channel=patch.get("channel", base.channel),
         allowed_tools=list(patch.get("allowed_tools", base.allowed_tools)),
@@ -508,7 +571,14 @@ def write_last_run(config, task_name: str, timestamp: float | None = None) -> No
 
 
 def is_due(config, task: ScheduleTask) -> bool:
-    """Check if a scheduled task is due to run."""
+    """Check if a clock-scheduled task is due to run.
+
+    Only cron expressions schedule by clock. A semantic condition string or
+    an empty schedule (condition-driven task) is never clock-due — the timer
+    loop evaluates those through :func:`trigger_decision` instead.
+    """
+    if not is_cron_expression(task.schedule):
+        return False
     last_run = read_last_run(config, task.name)
     if last_run == 0:
         return True  # never run before
@@ -516,6 +586,66 @@ def is_due(config, task: ScheduleTask) -> bool:
     cron = croniter(task.schedule, datetime.fromtimestamp(last_run, tz=timezone.utc))
     next_fire = cron.get_next(float)
     return time.time() >= next_fire
+
+
+# -- Declarative triggers ------------------------------------------------------
+
+
+def trigger_decision(
+    config,
+    task: ScheduleTask,
+    snapshot: MiseSnapshot | None,
+    *,
+    now: float | None = None,
+) -> TriggerDecision:
+    """Evaluate a trigger-declaring task's preconditions (cooldown + predicates)
+    against a Mise en Place snapshot (#2163).
+
+    Returns an unripe decision with reasons when the task declares an invalid
+    trigger, so callers can log why nothing fired.
+    """
+    spec = parse_trigger(task.trigger)
+    if spec is None:
+        return TriggerDecision(ripe=False, reasons=(f"invalid trigger declaration: {task.trigger!r}",))
+    return evaluate_trigger(spec, snapshot, read_last_run(config, task.name), now=now)
+
+
+def find_ripe_tasks(
+    config,
+    tasks: list[ScheduleTask],
+    snapshot: MiseSnapshot | None = None,
+    *,
+    now: float | None = None,
+) -> list[ScheduleTask]:
+    """Matcher (#2163): filter trigger-declaring tasks to those ripe now.
+
+    Tasks without a ``trigger:`` declaration are clock-driven and are not
+    reported here — use :func:`is_due` for those. Skill-facing schedules
+    (SCHEDULE.md sidecars) are ordinary tasks in this list, so filtering
+    them answers "which skills are ripe for execution right now?".
+    """
+    now_ts = time.time() if now is None else now
+    return [task for task in tasks if task.trigger and trigger_decision(config, task, snapshot, now=now_ts).ripe]
+
+
+async def _snapshot_for_triggers(config, event_bus) -> MiseSnapshot | None:
+    """Collect the Mise en Place snapshot trigger predicates evaluate against.
+
+    Returns None when mise is disabled or collection fails — callers then
+    treat predicates as unverifiable (tasks with predicates stay skipped;
+    cooldown-only triggers still fire, since they need no snapshot).
+    """
+    from .context import Context
+
+    mise_config = getattr(config, "mise", None)
+    if mise_config is not None and not getattr(mise_config, "enabled", True):
+        return None
+    try:
+        ctx = Context(config=config, event_bus=event_bus)
+        return await collect_mise(ctx)
+    except Exception as e:  # noqa: BLE001 - a broken collector must not break the timer
+        log.warning("Mise collection for schedule triggers failed: %s", e)
+        return None
 
 
 # -- Task execution -----------------------------------------------------------
@@ -926,12 +1056,18 @@ async def run_schedule_task(config, event_bus, manager, task: ScheduleTask, conv
         from .polling import build_task_preamble
 
         preamble = build_task_preamble("scheduled task", task.name)
+        # A semantic (non-cron) `schedule:` string is advisory: carry it into
+        # the prompt so the turn can honour or deliberately decline it
+        # (e.g. via [SILENT]). Cron schedules and condition-driven tasks
+        # without a semantic string add nothing here.
+        condition = semantic_condition(task.schedule)
+        condition_block = f"Activation condition: {condition}\n\n" if condition else ""
         # No user arguments on a scheduled turn; the shared helper expands them.
         body = substitute_skill_placeholders(task.body, skill_dir=skill_dir)
         loaded_skills = _render_required_skill_bodies(config, required_skills)
         pre_output = await _run_pre_script(config, task)
         pre_block = f"<pre_script_output>\n{pre_output.rstrip()}\n</pre_script_output>\n\n" if pre_output else ""
-        prompt = preamble + (f"{loaded_skills}\n\n" if loaded_skills else "") + pre_block + body
+        prompt = preamble + condition_block + (f"{loaded_skills}\n\n" if loaded_skills else "") + pre_block + body
         future = await manager.enqueue_turn(
             conv_id=conv_id,
             kind=TurnKind.SCHEDULED_TASK,
@@ -1040,13 +1176,40 @@ async def run_schedule_timer(config, event_bus, manager, shutdown_event, on_resu
         if not tasks:
             return
 
-        for task in tasks:
-            if not task.enabled:
+        pending = [t for t in tasks if t.enabled and t.name not in running_tasks]
+
+        # Condition-driven tasks evaluate against a fresh snapshot (#2163).
+        # Collect at most once per tick, and only when a predicate-bearing
+        # task can actually use it (cooldown elapsed) — cooldown-only and
+        # clock-driven setups pay nothing.
+        snapshot: MiseSnapshot | None = None
+        now = time.time()
+        needs_board = False
+        for t in pending:
+            if not t.trigger:
                 continue
-            if task.name in running_tasks:
-                log.debug(f"Schedule '{task.name}' still running, skipping")
+            spec = parse_trigger(t.trigger)
+            if spec is None or not spec.has_predicates:
                 continue
-            if not is_due(config, task):
+            if cooldown_elapsed(read_last_run(config, t.name), spec.cooldown_sec, now):
+                needs_board = True
+                break
+        if needs_board:
+            snapshot = await _snapshot_for_triggers(config, event_bus)
+
+        for task in pending:
+            if task.trigger:
+                # A trigger task may still carry a cron expression; when it
+                # does, both gates must pass (AND) — cron sets the earliest
+                # fire time, the trigger the readiness.
+                if is_cron_expression(task.schedule) and not is_due(config, task):
+                    continue
+                decision = trigger_decision(config, task, snapshot, now=now)
+                if not decision.ripe:
+                    if decision.reasons:
+                        log.debug("Trigger for '%s' not met: %s", task.name, "; ".join(decision.reasons))
+                    continue
+            elif not is_due(config, task):
                 continue
 
             log.info(f"Schedule '{task.name}' is due, executing")

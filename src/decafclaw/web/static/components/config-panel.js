@@ -8,6 +8,7 @@ import { LitElement, html, nothing } from 'lit';
 import { DefaultService } from '../lib/api-client/index.js';
 import './wiki-editor.js';
 import './model-catalog.js';
+import './mcp-settings.js';
 export class ConfigPanel extends LitElement {
   static properties = {
     _tab: { state: true },
@@ -21,7 +22,7 @@ export class ConfigPanel extends LitElement {
 
   constructor() {
     super();
-    /** @type {'files'|'presets'|'models'} */
+    /** @type {'files'|'presets'|'models'|'mcp'} */
     this._tab = 'files';
     /** @type {import('../lib/api-client/index.js').ConfigFileEntry[]} */
     this._files = [];
@@ -118,10 +119,19 @@ export class ConfigPanel extends LitElement {
             class="config-tab-btn ${this._tab === 'models' ? 'active' : ''}"
             @click=${() => { this._tab = 'models'; }}
           >Models</button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected=${this._tab === 'mcp'}
+            class="config-tab-btn ${this._tab === 'mcp' ? 'active' : ''}"
+            @click=${() => { this._tab = 'mcp'; }}
+          >MCP</button>
         </div>
 
         ${this._tab === 'models' ? html`
           <model-catalog></model-catalog>
+        ` : this._tab === 'mcp' ? html`
+          <mcp-settings></mcp-settings>
         ` : html`
           ${this._loading ? html`<p style="padding: 1rem; color: var(--pico-muted-color);">Loading...</p>` : html`
             <div class="config-file-list">
