@@ -76,6 +76,47 @@ paths:
           content:
             application/json:
               schema: {}
+  /actions/answer:
+    get:
+      summary: Handle Answer
+      description: "Resolve a generic ask, or render the page that would resolve it.\n\
+        \n**POST resolves. GET only reports.** This asymmetry is the security\nproperty,\
+        \ not a style choice: link-preview crawlers and chat unfurlers\nissue GETs,\
+        \ so a generic ask -- which can carry \"delete the branch\" as an\noption\
+        \ -- must not be answerable by a bot that merely previews a URL.\n\nThe two\
+        \ response shapes serve different clients from the same route:\n\n* A browser\
+        \ on a phone POSTs a form and wants an HTML result page.\n* An ntfy ``action=http``\
+        \ button wants the JSON ``update`` shape used by\n  the confirm route.\n\n\
+        They are told apart by the ``Accept`` header rather than a query\nparameter,\
+        \ so the URL a notification carries has exactly one form and\nnothing about\
+        \ the caller has to be encoded in it."
+      operationId: answer_action_get
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema: {}
+    post:
+      summary: Handle Answer
+      description: "Resolve a generic ask, or render the page that would resolve it.\n\
+        \n**POST resolves. GET only reports.** This asymmetry is the security\nproperty,\
+        \ not a style choice: link-preview crawlers and chat unfurlers\nissue GETs,\
+        \ so a generic ask -- which can carry \"delete the branch\" as an\noption\
+        \ -- must not be answerable by a bot that merely previews a URL.\n\nThe two\
+        \ response shapes serve different clients from the same route:\n\n* A browser\
+        \ on a phone POSTs a form and wants an HTML result page.\n* An ntfy ``action=http``\
+        \ button wants the JSON ``update`` shape used by\n  the confirm route.\n\n\
+        They are told apart by the ``Accept`` header rather than a query\nparameter,\
+        \ so the URL a notification carries has exactly one form and\nnothing about\
+        \ the caller has to be encoded in it."
+      operationId: answer_action_post
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema: {}
   /api/auth/login:
     post:
       summary: Auth Login

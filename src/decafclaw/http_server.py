@@ -431,6 +431,122 @@ async def handle_cancel(request: Request) -> Response:
     )
 
 
+# -- Ask answer callback -----------------------------------------------------
+
+
+async def handle_answer(request: Request) -> Response:
+    """Resolve a generic ask, or render the page that would resolve it.
+
+    **POST resolves. GET only reports.** This asymmetry is the security
+    property, not a style choice: link-preview crawlers and chat unfurlers
+    issue GETs, so a generic ask -- which can carry "delete the branch" as an
+    option -- must not be answerable by a bot that merely previews a URL.
+
+    The two response shapes serve different clients from the same route:
+
+    * A browser on a phone POSTs a form and wants an HTML result page.
+    * An ntfy ``action=http`` button wants the JSON ``update`` shape used by
+      the confirm route.
+
+    They are told apart by the ``Accept`` header rather than a query
+    parameter, so the URL a notification carries has exactly one form and
+    nothing about the caller has to be encoded in it.
+    """
+    from .asks import (
+        get_ask_registry,
+        render_ask_page,
+        render_result_page,
+    )
+
+    registry = get_ask_registry()
+    token = request.query_params.get("token", "")
+    wants_html = "text/html" in (request.headers.get("accept") or "")
+
+    ask, option = registry.peek(token)
+    if ask is None:
+        if wants_html:
+            body = (
+                "<div class='card'><h1>Unknown or expired</h1>"
+                "<p class='sub'>This question is no longer open. It may have "
+                "already been answered, or the process that asked it has "
+                "restarted.</p></div>"
+            )
+            from .asks import _page
+
+            page, status = _page("Unknown question", body, 403)
+            return HTMLResponse(page, status_code=status)
+        return JSONResponse({"error": "unknown_token"}, status_code=403)
+
+    if request.method == "GET":
+        # Read-only. Offer the choices as POST buttons; decide nothing.
+        page, status = render_ask_page(ask, str(request.url).split("?")[0])
+        return HTMLResponse(page, status_code=status)
+
+    # POST: this is the only path that resolves.
+    result = registry.resolve(token, option)
+    if result["status"] == "unknown":
+        if wants_html:
+            page, status = render_ask_page(ask, str(request.url).split("?")[0])
+            return HTMLResponse(page, status_code=409)
+        return JSONResponse({"error": "unknown_option"}, status_code=400)
+
+    duplicated = result["status"] == "duplicate"
+    chosen = result["option"]
+    log.info(
+        "Ask answer: %s -> %s%s",
+        result["ask_id"],
+        chosen,
+        " (duplicate)" if duplicated else "",
+    )
+
+    # Hand the answer to the executor, if the asker registered one. A failure
+    # here must not turn a recorded answer into an error page: the human's
+    # decision already counts, and the executor can be retried separately.
+    executor_name = (ask.executor or "").strip()
+    if executor_name and not duplicated:
+        await _run_ask_executor(request, ask, chosen)
+
+    if wants_html:
+        page, status = render_result_page(ask, chosen, duplicated=duplicated)
+        return HTMLResponse(page, status_code=status)
+
+    label = ask.option(chosen)
+    return JSONResponse(
+        {
+            "update": {
+                "message": f"{ask.question}\n\n**Answer:** {label.label if label else chosen}",
+                "props": {"attachments": []},
+            }
+        }
+    )
+
+
+async def _run_ask_executor(request: Request, ask, option):
+    """Run the ask's registered executor, swallowing failures.
+
+    Deliberately no LLM in this path. The executor is a plain function that
+    applies a decision a human already made; routing it through a model turn
+    would make a keystroke slow and non-deterministic, and would put a model
+    in the position of deciding what the human meant.
+    """
+    from .asks import get_ask_executor
+
+    fn = get_ask_executor(ask.executor)
+    if fn is None:
+        log.warning(
+            "Ask %s named executor %r but none is registered; answer recorded only",
+            ask.ask_id,
+            ask.executor,
+        )
+        return
+    try:
+        result = fn(ask, option)
+        if asyncio.iscoroutine(result):
+            await result
+    except Exception:
+        log.exception("Ask %s executor %r failed", ask.ask_id, ask.executor)
+
+
 # -- Auth routes -------------------------------------------------------------
 
 
@@ -829,6 +945,10 @@ def create_app(config, event_bus, app_ctx=None, manager=None) -> FastAPI:
         APIRoute("/actions/confirm", handle_confirm, methods=["POST"], operation_id="confirm_action_post"),
         APIRoute("/actions/cancel", handle_cancel, methods=["GET"], operation_id="cancel_action_get"),
         APIRoute("/actions/cancel", handle_cancel, methods=["POST"], operation_id="cancel_action_post"),
+        # Asks (#2386). POST resolves; GET renders the page that would.
+        # Same one-route-per-method shape for the same operation-ID reason.
+        APIRoute("/actions/answer", handle_answer, methods=["GET"], operation_id="answer_action_get"),
+        APIRoute("/actions/answer", handle_answer, methods=["POST"], operation_id="answer_action_post"),
         APIRoute(
             "/api/auth/login",
             auth_login,

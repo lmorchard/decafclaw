@@ -632,6 +632,60 @@ var DefaultService = class {
     });
   }
   /**
+   * Handle Answer
+   * Resolve a generic ask, or render the page that would resolve it.
+   *
+   * **POST resolves. GET only reports.** This asymmetry is the security
+   * property, not a style choice: link-preview crawlers and chat unfurlers
+   * issue GETs, so a generic ask -- which can carry "delete the branch" as an
+   * option -- must not be answerable by a bot that merely previews a URL.
+   *
+   * The two response shapes serve different clients from the same route:
+   *
+   * * A browser on a phone POSTs a form and wants an HTML result page.
+   * * An ntfy ``action=http`` button wants the JSON ``update`` shape used by
+   * the confirm route.
+   *
+   * They are told apart by the ``Accept`` header rather than a query
+   * parameter, so the URL a notification carries has exactly one form and
+   * nothing about the caller has to be encoded in it.
+   * @returns any Successful Response
+   * @throws ApiError
+   */
+  static answerActionGet() {
+    return request2(OpenAPI, {
+      method: "GET",
+      url: "/actions/answer"
+    });
+  }
+  /**
+   * Handle Answer
+   * Resolve a generic ask, or render the page that would resolve it.
+   *
+   * **POST resolves. GET only reports.** This asymmetry is the security
+   * property, not a style choice: link-preview crawlers and chat unfurlers
+   * issue GETs, so a generic ask -- which can carry "delete the branch" as an
+   * option -- must not be answerable by a bot that merely previews a URL.
+   *
+   * The two response shapes serve different clients from the same route:
+   *
+   * * A browser on a phone POSTs a form and wants an HTML result page.
+   * * An ntfy ``action=http`` button wants the JSON ``update`` shape used by
+   * the confirm route.
+   *
+   * They are told apart by the ``Accept`` header rather than a query
+   * parameter, so the URL a notification carries has exactly one form and
+   * nothing about the caller has to be encoded in it.
+   * @returns any Successful Response
+   * @throws ApiError
+   */
+  static answerActionPost() {
+    return request2(OpenAPI, {
+      method: "POST",
+      url: "/actions/answer"
+    });
+  }
+  /**
    * Auth Login
    * Validate a one-time login token, then set the session cookie.
    * @param requestBody
