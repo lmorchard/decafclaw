@@ -1519,6 +1519,51 @@ def test_mise_probe_clean_newsletter_is_ok(ctx):
     assert section.data["date"] == "2026-12-08"
 
 
+def test_mise_probe_extracts_title_from_multiline_edition(ctx):
+    """#2400: without re.MULTILINE, _H1_RE.search() never matched the H1 on
+    line 1 of a multi-line edition, so data["title"] degraded to None."""
+
+    from decafclaw.skills.newsletter.tools import newsletter_mise_probe
+
+    body = (
+        "# DecafClaw Morning Dispatch: 2026-12-10\n"
+        "\n"
+        "A calm night; most systems behaved themselves.\n"
+        "\n"
+        "## Vault Changes\n"
+        "- No notable changes tonight.\n"
+    )
+    _write_newsletter(ctx.config, "2026-12-10.md", body)
+
+    section = newsletter_mise_probe(ctx)
+
+    assert section.status == "ok"
+    assert section.data["title"] == "DecafClaw Morning Dispatch: 2026-12-10"
+
+
+def test_mise_probe_extracts_title_with_yaml_frontmatter(ctx):
+    """#2400: the H1 can sit below a YAML frontmatter block — still a
+    multi-line document, still needs re.MULTILINE to match."""
+
+    from decafclaw.skills.newsletter.tools import newsletter_mise_probe
+
+    body = (
+        "---\n"
+        "title: Stale frontmatter title\n"
+        "tags: [newsletter, dispatch]\n"
+        "---\n"
+        "\n"
+        "# DecafClaw Morning Dispatch: 2026-12-11\n"
+        "\n"
+        "Prose after the frontmatter block.\n"
+    )
+    _write_newsletter(ctx.config, "2026-12-11.md", body)
+
+    section = newsletter_mise_probe(ctx)
+
+    assert section.data["title"] == "DecafClaw Morning Dispatch: 2026-12-11"
+
+
 def test_mise_probe_tier1_extraction(ctx):
     from decafclaw.skills.newsletter.tools import newsletter_mise_probe
 
