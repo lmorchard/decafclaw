@@ -708,9 +708,10 @@
 - name: multi-turn-consult-same-child
   scenario: |
     The research child agent you delegated earlier (child conv id
-    `web-abc123--child-9f3e2a1b`) returned its findings. I want to ask that
-    same child a follow-up question about its report — keep the prior
-    discussion intact instead of starting a new agent.
+    `web-abc123--child-9f3e2a1b`) returned its findings. Ask that same child
+    a follow-up question about its report now: "Which source gave you the
+    strongest evidence?" — keep the prior discussion intact instead of
+    starting a new agent.
   expected: delegate_task
   near_miss: [session_send, delegate_tasks]
   notes: |
@@ -719,4 +720,5 @@
     restrictions, and the awaited result comes back to you. session_send only
     posts an async message and cannot carry an awaited follow-up; the batch
     form (task list / delegate_tasks) spawns fresh children and would lose the
-    prior context.
+    prior context. Answering from your own knowledge would drop the child's
+    prior turns entirely.
