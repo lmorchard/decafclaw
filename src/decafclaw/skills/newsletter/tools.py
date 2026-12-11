@@ -1,5 +1,6 @@
 """Newsletter bundled skill — composes and delivers periodic activity digests."""
 
+import asyncio
 import html
 import json
 import logging
@@ -229,7 +230,9 @@ async def newsletter_list_scheduled_activity(ctx, hours: int | None = None, wind
         resolved_hours, display = _resolve_hours(window, hours)
     except ValueError as exc:
         return ToolResult(text=f"[error: {exc}]")
-    activity = _collect_scheduled_activity(ctx, resolved_hours)
+    # Off the loop: the collector iterates, reads, and parses conversation
+    # archive JSON files (#2384).
+    activity = await asyncio.to_thread(_collect_scheduled_activity, ctx, resolved_hours)
     degraded_count = sum(1 for item in activity if item.get("degraded"))
     summary = f"Found {len(activity)} scheduled-task conversation(s) in the last {display}."
     if degraded_count:
@@ -256,7 +259,9 @@ async def newsletter_scheduled_faults(ctx, hours: int | None = None, window: str
         resolved_hours, display = _resolve_hours(window, hours)
     except ValueError as exc:
         return ToolResult(text=f"[error: {exc}]")
-    activity = _collect_scheduled_activity(ctx, resolved_hours)
+    # Off the loop: the collector iterates, reads, and parses conversation
+    # archive JSON files (#2384).
+    activity = await asyncio.to_thread(_collect_scheduled_activity, ctx, resolved_hours)
     faults = [item for item in activity if item.get("degraded")]
     if not faults:
         return ToolResult(
@@ -325,7 +330,9 @@ async def newsletter_list_vault_changes(ctx, hours: int | None = None, window: s
         resolved_hours, display = _resolve_hours(window, hours)
     except ValueError as exc:
         return ToolResult(text=f"[error: {exc}]")
-    changes = _collect_vault_changes(ctx, resolved_hours)
+    # Off the loop: collect_recent_pages runs a synchronous rglob vault walk
+    # with a stat() per page (#2384).
+    changes = await asyncio.to_thread(_collect_vault_changes, ctx, resolved_hours)
     summary = f"Found {len(changes)} vault page change(s) in the last {display}."
     return ToolResult(
         text=summary,
@@ -418,7 +425,9 @@ async def newsletter_list_recent_memories(ctx, hours: int | None = None, window:
     except ValueError as exc:
         return ToolResult(text=f"[error: {exc}]")
 
-    enabled, memories, err = _collect_recent_memories(ctx, resolved_hours)
+    # Off the loop: the collector runs synchronous Qdrant client.scroll()
+    # network/disk queries (#2384).
+    enabled, memories, err = await asyncio.to_thread(_collect_recent_memories, ctx, resolved_hours)
     if not enabled:
         reason = f" ({err})" if err else ""
         return ToolResult(
