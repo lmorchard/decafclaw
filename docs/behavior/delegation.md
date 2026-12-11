@@ -4,7 +4,8 @@
 
 ## Usage & Parameters
 
-Each child starts with an empty history, focused system prompt, inherited parent tools/activated skills (minus `delegate_task`), shared cancel event, and parent `skill_data`.
+Each child starts with an empty history (a `conv_id` follow-up continues with
+the child's prior turns), a focused system prompt, inherited parent tools/activated skills (minus `delegate_task`), shared cancel event, and parent `skill_data`.
 
 | Parameter | Description |
 |---|---|
@@ -17,8 +18,26 @@ Each child starts with an empty history, focused system prompt, inherited parent
 | `allow_vault_read` | Opt child into `vault_read`, `vault_search`, `vault_list`, `vault_backlinks` (default `false`) |
 | `return_schema` | JSON-schema hint; child emits prose + fenced JSON parsed onto `ToolResult.data` (silent fallback on parse failure) |
 | `background` | `true` returns `[subagent spawned: {child_conv_id}]` immediately; manage via `subagent_list` / `subagent_cancel` (cannot combine with `return_schema`) |
+| `conv_id` | Continue an existing child conversation (multi-turn consultation, #2300): pass the `child_conv_id` from an earlier result. The child keeps its prior turns, profile, pinned skills, and tool restrictions. Must be a child of this conversation; unrelated ids are refused. Cannot combine with a task list |
 
 **Vault writes** (`vault_write`, `vault_edit`, `vault_append`, `vault_replace_lines`, `vault_journal_append`, `vault_delete`, `vault_rename`) are categorically blocked for children regardless of flags.
+
+## Multi-turn consultation and the profile sidecar
+
+Every `delegate_task` result (awaited or background) carries the
+`child_conv_id` on `ToolResult.data`. Passing it back as `conv_id` consults
+the same child again: the follow-up loads the child's archive history
+instead of starting amnesic, and restores the child's persisted binding.
+
+The binding lives in a per-conversation sidecar (`agent_profile.json`, next
+to the skills sidecar; `src/decafclaw/persistence.py`), written when the
+child spawns: profile name, `is_child`, parent conv id, the spawn-resolved
+tool allowlist, and the resolved model. `_setup_turn_state` (`src/decafclaw/agent.py`)
+applies it on **every** turn targeting that conversation — including turns
+that arrive without the delegate setup closure, like a `session_send` WAKE
+or a resume. A woken child therefore keeps `is_child=True`, its
+`ComposerMode.SPECIALIST` prompt (no global `AGENT.md`/`USER.md`), its
+intersected tools, and its archive history.
 
 ## Specialist profiles
 
@@ -43,6 +62,7 @@ See [Agent Profiles](../agents/profiles.md) for the full scoping rules.
 - **Session-scoped by default** (`cross_session=true` reaches other conversations owned by the same user, attributed and guarded against ping-pong replies).
 - **`mode="wake"`** (default): queues a rate-limited `TurnKind.WAKE` turn without interrupting in-flight turns.
 - **`mode="note"`**: appends a passive message to the target archive without triggering a turn.
+- **Sibling wakes** (child → sibling child of the same root) restore the target's profile sidecar (#2300) and carry a ping-pong guard: a child that already handled `SIBLING_WAKE_MAX_PER_WINDOW` (6) sibling wakes inside `SIBLING_WAKE_WINDOW_SEC` (300s) drops the excess (`sibling_dropped` on the returned future) so two specialists cannot reply-loop indefinitely. The general wake rate limiter still applies on top.
 - **`home`/`lobby` targets** resolve to the user's canonical Home conversation (`web-<user>-home`), lazily creating it when it has never been opened (#2341).
 - **`expects_decision=true`** marks a wake as an attention/decision request (#2341): the target presents the question to the user and relays the human's answer back to `reply_to` (default: the sending conversation) via `session_send`. When no client is subscribed to the target, a high-priority `decision` notification deep-links it (`conv://<id>`). See [Mise en Place](mise.md) for the Home attention desk's state context.
 

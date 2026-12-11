@@ -2,6 +2,9 @@
 
 import asyncio
 import json
+import os
+import time
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -247,6 +250,76 @@ MISE_PROBES = {{"workspace_probe": lambda ctx: MiseSection(name="workspace_probe
         )
         assert snapshot.section("workspace_probe") is None
         assert not marker.exists(), "workspace-tier tools.py must not be imported during collection"
+
+
+class TestScheduledActivityDedup:
+    """#2401: probes that need scheduled activity share one parse per archive.
+
+    ``probe_schedules`` and the newsletter probe both call
+    ``collect_scheduled_activity``; before the per-collection cache each one
+    re-read and re-parsed every in-window ``sessions/*/archive.jsonl``.
+    """
+
+    @pytest.mark.asyncio
+    async def test_schedules_and_newsletter_parse_each_archive_once(self, ctx, monkeypatch):
+        import decafclaw.scheduled_activity as scheduled_activity
+
+        def _naive_local(hours_ago: float) -> datetime:
+            """Naive local datetime `hours_ago` before now — the conv_id format."""
+            return (datetime.now(timezone.utc) - timedelta(hours=hours_ago)).astimezone().replace(tzinfo=None)
+
+        def _write_archive(conv_dir: Path, records: list[dict]) -> Path:
+            conv_dir.mkdir(parents=True, exist_ok=True)
+            path = conv_dir / "archive.jsonl"
+            path.write_text("".join(json.dumps(rec) + "\n" for rec in records), encoding="utf-8")
+            return path
+
+        ws = ctx.config.workspace_path
+        # A newsletter edition aged 2h: the newsletter probe scans for faults
+        # that surfaced after it was written, so it needs scheduled activity.
+        edition_dir = ws / "newsletter" / "archive"
+        edition_dir.mkdir(parents=True, exist_ok=True)
+        edition = edition_dir / "2026-12-08.md"
+        edition.write_text("# 2026-12-08\n\nclean\n", encoding="utf-8")
+        aged = time.time() - 2 * 3600
+        os.utime(edition, (aged, aged))
+
+        # Kindle errored 1h ago: inside both probes' windows — the shared case.
+        kindle_path = _write_archive(
+            ws / "conversations" / f"schedule-kindle-{_naive_local(1).strftime('%Y%m%d-%H%M%S')}",
+            [{"role": "tool", "content": "[error: Kindle session expired]"}],
+        )
+        # Dream ran cleanly 3h ago: only the schedules probe's 24h window sees it.
+        dream_path = _write_archive(
+            ws / "conversations" / f"schedule-dream-{_naive_local(3).strftime('%Y%m%d-%H%M%S')}",
+            [{"role": "assistant", "content": "Dreamed of electric sheep."}],
+        )
+
+        real_read = scheduled_activity.read_archive_records
+        parsed: list[str] = []
+
+        def counting_read(path):
+            parsed.append(str(path))
+            return real_read(path)
+
+        monkeypatch.setattr(scheduled_activity, "read_archive_records", counting_read)
+
+        snapshot = await MiseRegistry().collect(ctx, sections=["schedules", "newsletter"])
+
+        schedules = snapshot.section("schedules")
+        newsletter = snapshot.section("newsletter")
+        assert schedules is not None, "schedules section missing"
+        assert newsletter is not None, "newsletter probe must be discovered from the bundled skill"
+
+        # Both probes actually consumed the shared fault run.
+        assert any("kindle" in fault["conv_id"] for fault in schedules.data.get("recent_faults", []))
+        assert any("kindle" in fault["conv_id"] for fault in newsletter.data.get("post_newsletter_faults", []))
+
+        # Each in-window scheduled archive was parsed exactly once: without
+        # the per-collection cache the two probes each parse the shared run.
+        assert parsed.count(str(kindle_path)) == 1, f"shared archive parsed more than once: {parsed}"
+        assert parsed.count(str(dream_path)) == 1
+        assert len(parsed) == len(set(parsed)), f"archive parsed more than once: {parsed}"
 
 
 class TestSnapshot:

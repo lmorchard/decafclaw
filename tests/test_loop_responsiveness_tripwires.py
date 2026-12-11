@@ -19,6 +19,10 @@ deaf while the blocking call ran:
 6. Vault retrieval ran synchronous SQLite queries, per-candidate file
    reads, and a ``vault.rglob("*.md")`` scan per unresolved wiki-link
    inline on the turn path (#2324).
+7. ``HostSampler._run`` and the ``/api/host`` endpoint ran synchronous
+   ``/proc`` reads, ``os.statvfs``, and ``os.listdir`` directly on the
+   loop — the watchdog caught ``_read_text`` on ``MainThread`` mid-freeze
+   (#2366).
 
 The pattern follows ``contrib/skills/scavenger/test_env_exec_event_loop.py``
 (#2216): a ticker task counts event-loop iterations while a fake blocking
@@ -37,7 +41,7 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 from httpx import ASGITransport, AsyncClient
 
-from decafclaw import backlinks, memory_context, reflection_metrics, retrieval_telemetry, tool_telemetry
+from decafclaw import backlinks, host_metrics, memory_context, reflection_metrics, retrieval_telemetry, tool_telemetry
 from decafclaw.conversation_manager import ConversationManager
 from decafclaw.events import EventBus
 from decafclaw.extensions.vault_retrieval import VaultRetrievalExtension
@@ -764,3 +768,104 @@ async def test_vault_retrieval_pre_compose_offloads_retrieval(config, ctx, monke
     assert contribution is not None
     _assert_advanced("pre-compose retrieval", dense_sample)
     _assert_advanced("pre-compose lexical search", lexical_sample)
+
+
+# -- 11. Host metrics: /proc reads, statvfs, and listdir off the loop --------
+#
+# ``HostSampler._run`` called ``sample_once`` directly on the event loop at
+# every interval, and ``/api/host`` called ``get_sampler().snapshot()``
+# inline on every UI poll. The synchronous ``/proc`` reads, ``os.statvfs``,
+# and ``os.listdir`` froze the whole server mid-read: the watchdog capture
+# ``freeze-20261208T195532Z.txt`` shows ``_read_text`` on ``MainThread``
+# while ``/ping`` missed three probes (#2366). Each probe below stands in
+# for that blocking work and only returns once the loop has ticked.
+
+
+async def _wait_until(predicate, timeout: float = 5.0) -> None:
+    """Await ``predicate()`` becoming true, bounded by ``timeout``."""
+    deadline = time.monotonic() + timeout
+    while not predicate():
+        if time.monotonic() >= deadline:
+            raise AssertionError("timed out waiting for the condition")
+        await asyncio.sleep(0.005)
+
+
+@pytest.mark.asyncio
+async def test_host_sampler_run_offloads_sampling_off_loop(monkeypatch):
+    """``HostSampler._run`` must sample on a worker thread (#2366).
+
+    The fake ``collect_static`` (the /proc reads, ``statvfs``, and listdir)
+    waits for the loop to prove it is still turning. Run inline on the loop,
+    the ticker freezes, the probe times out, and ``advanced`` stays below
+    ``NEEDED_TICKS`` — the production freeze.
+    """
+    ticks: list = []
+    done = asyncio.Event()
+    sample: dict = {}
+    monkeypatch.setattr(
+        host_metrics,
+        "collect_static",
+        _loop_probe(sample, ticks, result={"timestamp": time.time()}),
+    )
+
+    sampler = host_metrics.HostSampler(interval=0.01)
+    ticker_task = asyncio.create_task(_ticker(ticks, done))
+    try:
+        sampler.start()
+        await _wait_until(lambda: bool(sampler.history()))
+    finally:
+        done.set()
+        await ticker_task
+        await sampler.stop()
+
+    assert sample.get("advanced", 0) >= NEEDED_TICKS, (
+        f"event loop was starved: only {sample.get('advanced', 0)} tick(s) advanced during "
+        "host sampling — sample_once is back inline on the loop (#2366)"
+    )
+
+
+@pytest.mark.asyncio
+async def test_api_host_endpoint_offloads_snapshot_off_loop(config, monkeypatch):
+    """``GET /api/host`` must not run /proc work on the loop (#2366).
+
+    The UI strip polls this endpoint; an inline ``snapshot()`` meant every
+    poll ran synchronous ``/proc`` reads, ``os.statvfs``, and ``os.listdir``
+    on the event loop. The fake ``collect_static`` waits for loop liveness;
+    inline, the sample is 0 and the whole server freezes for the duration.
+    """
+    config.http.enabled = True
+    config.http.secret = "test-secret"
+    config.http.host = "127.0.0.1"
+    config.http.port = 18880
+    config.http.base_url = ""
+    config.agent_path.mkdir(parents=True, exist_ok=True)
+    app = create_app(config, EventBus())
+
+    ticks: list = []
+    done = asyncio.Event()
+    sample: dict = {}
+    # A fresh cold sampler so the endpoint exercises the sampling path.
+    monkeypatch.setattr(host_metrics, "_sampler", None)
+    monkeypatch.setattr(
+        host_metrics,
+        "collect_static",
+        _loop_probe(sample, ticks, result={"timestamp": time.time()}),
+    )
+
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as client:
+        token = create_token(config, "testuser")
+        resp = await client.post("/api/auth/login", json={"token": token})
+        client.cookies = resp.cookies
+        ticker_task = asyncio.create_task(_ticker(ticks, done))
+        try:
+            resp = await client.get("/api/host")
+        finally:
+            done.set()
+            await ticker_task
+
+    assert resp.status_code == 200
+    assert sample.get("advanced", 0) >= NEEDED_TICKS, (
+        f"event loop was starved: only {sample.get('advanced', 0)} tick(s) advanced during "
+        "the /api/host snapshot — collect_static is back inline on the loop (#2366)"
+    )

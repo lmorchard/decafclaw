@@ -2,11 +2,20 @@
 
 Shared by skills like `newsletter` and `dream` that inspect recent scheduled runs
 to summarize activity or avoid repeating recently performed work.
+
+A single mise collection pass runs several probes concurrently; probes that
+need scheduled activity (``schedules``, ``newsletter``, ...) share one parsed
+record per archive through :func:`collection_cache` (#2401) instead of each
+re-reading and re-parsing every ``sessions/*/archive.jsonl``.
 """
 
 import json
 import logging
 import re
+import threading
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Literal, overload
@@ -115,16 +124,14 @@ def _is_error_result(content: str) -> bool:
     return stripped.startswith("[error") or stripped.startswith("[cancelled:")
 
 
-def extract_activity(
-    path: Path,
-    include_workspace_files: bool = False,
-    include_errors: bool = False,
-) -> tuple[str, list[str]] | tuple[str, list[str], list[str]] | tuple[str, list[str], list[str], bool, list[str]]:
-    """Read a conversation JSONL; return (final_assistant_text, vault_pages_touched[, workspace_files_touched][, has_error, errors])."""
-    final_text = ""
-    vault_touched: list[str] = []
-    workspace_touched: list[str] = []
-    errors: list[str] = []
+def read_archive_records(path: Path) -> list[dict]:
+    """Read one conversation archive JSONL into decoded records.
+
+    The single I/O seam for this module: every archive read funnels through
+    here, so instrumentation and tests can observe or replace reads in one
+    place. An unreadable file yields no records (fail open).
+    """
+    records: list[dict] = []
     try:
         with path.open() as fh:
             for line in fh:
@@ -132,57 +139,77 @@ def extract_activity(
                 if not line:
                     continue
                 try:
-                    rec = json.loads(line)
+                    records.append(json.loads(line))
                 except json.JSONDecodeError:
                     continue
-                role = rec.get("role")
-                if role == "tool":
-                    tool_content = str(rec.get("content") or "")
-                    if _is_error_result(tool_content):
-                        err_line = next(
-                            (line_item.strip() for line_item in tool_content.splitlines() if "[error:" in line_item),
-                            tool_content.strip(),
-                        )
-                        errors.append(err_line[:200])
-                elif role == "assistant":
-                    content = rec.get("content") or ""
-                    if content and not is_status_token(content):
-                        final_text = content
-                    if content.startswith("[error:"):
-                        errors.append(content.strip()[:200])
-                    for call in rec.get("tool_calls") or []:
-                        fn = (call.get("function") or {}).get("name")
-                        if fn in VAULT_WRITE_TOOLS:
-                            try:
-                                args = json.loads((call.get("function") or {}).get("arguments") or "{}")
-                            except json.JSONDecodeError:
-                                continue
-                            page = args.get("page")
-                            if page:
-                                vault_touched.append(page)
-                        elif fn in WORKSPACE_WRITE_TOOLS:
-                            try:
-                                args = json.loads((call.get("function") or {}).get("arguments") or "{}")
-                            except json.JSONDecodeError:
-                                continue
-                            ws_path = args.get("path")
-                            if ws_path:
-                                workspace_touched.append(ws_path)
-                        elif fn == "send_notification":
-                            try:
-                                args = json.loads((call.get("function") or {}).get("arguments") or "{}")
-                                if args.get("priority") in ("high", "urgent"):
-                                    err_msg = args.get("message") or args.get("title") or "High-priority alert"
-                                    errors.append(err_msg[:200])
-                            except json.JSONDecodeError:
-                                pass
     except OSError as exc:
         log.debug("Failed to read %s: %s", path, exc)
+    return records
+
+
+def _activity_from_records(records: list[dict]) -> tuple[str, list[str], list[str], bool, list[str]]:
+    """Derive the activity fields from decoded archive records."""
+    final_text = ""
+    vault_touched: list[str] = []
+    workspace_touched: list[str] = []
+    errors: list[str] = []
+    for rec in records:
+        role = rec.get("role")
+        if role == "tool":
+            tool_content = str(rec.get("content") or "")
+            if _is_error_result(tool_content):
+                err_line = next(
+                    (line_item.strip() for line_item in tool_content.splitlines() if "[error:" in line_item),
+                    tool_content.strip(),
+                )
+                errors.append(err_line[:200])
+        elif role == "assistant":
+            content = rec.get("content") or ""
+            if content and not is_status_token(content):
+                final_text = content
+            if content.startswith("[error:"):
+                errors.append(content.strip()[:200])
+            for call in rec.get("tool_calls") or []:
+                fn = (call.get("function") or {}).get("name")
+                if fn in VAULT_WRITE_TOOLS:
+                    try:
+                        args = json.loads((call.get("function") or {}).get("arguments") or "{}")
+                    except json.JSONDecodeError:
+                        continue
+                    page = args.get("page")
+                    if page:
+                        vault_touched.append(page)
+                elif fn in WORKSPACE_WRITE_TOOLS:
+                    try:
+                        args = json.loads((call.get("function") or {}).get("arguments") or "{}")
+                    except json.JSONDecodeError:
+                        continue
+                    ws_path = args.get("path")
+                    if ws_path:
+                        workspace_touched.append(ws_path)
+                elif fn == "send_notification":
+                    try:
+                        args = json.loads((call.get("function") or {}).get("arguments") or "{}")
+                        if args.get("priority") in ("high", "urgent"):
+                            err_msg = args.get("message") or args.get("title") or "High-priority alert"
+                            errors.append(err_msg[:200])
+                    except json.JSONDecodeError:
+                        pass
     # Deduplicate while preserving insertion order
     vault_touched = list(dict.fromkeys(vault_touched))
     workspace_touched = list(dict.fromkeys(workspace_touched))
     errors = list(dict.fromkeys(errors))
     has_error = bool(errors)
+    return final_text, vault_touched, workspace_touched, has_error, errors
+
+
+def extract_activity(
+    path: Path,
+    include_workspace_files: bool = False,
+    include_errors: bool = False,
+) -> tuple[str, list[str]] | tuple[str, list[str], list[str]] | tuple[str, list[str], list[str], bool, list[str]]:
+    """Read a conversation JSONL; return (final_assistant_text, vault_pages_touched[, workspace_files_touched][, has_error, errors])."""
+    final_text, vault_touched, workspace_touched, has_error, errors = _activity_from_records(read_archive_records(path))
     if include_errors:
         return final_text, vault_touched, workspace_touched, has_error, errors
     if include_workspace_files:
@@ -200,33 +227,8 @@ REFUSAL_MARKERS = (
 )
 
 
-def extract_degradations(path: Path) -> list[dict]:
-    """Return silent-degradation evidence from one scheduled-run archive.
-
-    A run is degraded when an *error* tool result contains a refusal marker and
-    a later tool result in the same run does not contain ``[error:`` — the agent
-    hit a refusal, worked around it, and continued. A refusal followed only by a
-    final message is a visible failure, not silent degradation. Final prose is
-    never consulted (#1651).
-
-    The error gate is load-bearing: without it a successful result that merely
-    quotes a refusal phrase reads as a refusal (#2050). See ``_is_error_result``.
-    """
-    records: list[dict] = []
-    try:
-        with path.open() as fh:
-            for line in fh:
-                line = line.strip()
-                if not line:
-                    continue
-                try:
-                    records.append(json.loads(line))
-                except json.JSONDecodeError:
-                    continue
-    except OSError as exc:
-        log.debug("Failed to read %s for degradations: %s", path, exc)
-        return []
-
+def _degradations_from_records(records: list[dict]) -> list[dict]:
+    """Derive silent-degradation evidence from decoded archive records."""
     tool_names: dict[str, str] = {}
     for rec in records:
         if rec.get("role") != "assistant":
@@ -271,6 +273,113 @@ def extract_degradations(path: Path) -> list[dict]:
     return degradations
 
 
+def extract_degradations(path: Path) -> list[dict]:
+    """Return silent-degradation evidence from one scheduled-run archive.
+
+    A run is degraded when an *error* tool result contains a refusal marker and
+    a later tool result in the same run does not contain ``[error:`` — the agent
+    hit a refusal, worked around it, and continued. A refusal followed only by a
+    final message is a visible failure, not silent degradation. Final prose is
+    never consulted (#1651).
+
+    The error gate is load-bearing: without it a successful result that merely
+    quotes a refusal phrase reads as a refusal (#2050). See ``_is_error_result``.
+    """
+    return _degradations_from_records(read_archive_records(path))
+
+
+def run_record(path: Path) -> dict:
+    """Complete activity record for one scheduled-run archive, parsed once.
+
+    :func:`collect_scheduled_activity` needs everything :func:`extract_activity`
+    and :func:`extract_degradations` return; deriving both from a single read
+    of the archive halves the per-run I/O and JSON parsing (#2401).
+    """
+    records = read_archive_records(path)
+    final, vault_touched, workspace_touched, has_error, errors = _activity_from_records(records)
+    degradations = _degradations_from_records(records)
+    return {
+        "final_message": final,
+        "vault_pages_touched": vault_touched,
+        "workspace_files_touched": workspace_touched,
+        "has_error": has_error,
+        "errors": errors,
+        "degraded": bool(degradations),
+        "degradations": degradations,
+    }
+
+
+class ScheduledActivityCache:
+    """Parsed-record cache scoped to one collection pass (#2401).
+
+    A single :meth:`decafclaw.mise.MiseRegistry.collect` runs probes
+    concurrently; probes that need scheduled activity (``schedules``,
+    ``newsletter``, ...) would each re-read and re-parse the same
+    ``sessions/*/archive.jsonl`` files. The collector installs one cache per
+    pass via :func:`collection_cache`; readers go through
+    :meth:`get_or_parse`, so every archive is parsed at most once per pass no
+    matter how many probes ask for it.
+
+    Entries are keyed by archive path with an ``(mtime_ns, size)``
+    fingerprint, so an archive that changes mid-pass is re-parsed instead of
+    served stale. The lock is held across the parse: JSON parsing is
+    GIL-bound anyway, and holding it guarantees that concurrent readers of
+    the same archive wait for one parse instead of duplicating it.
+    """
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._entries: dict[str, tuple[tuple[int, int], dict]] = {}
+        #: Archives actually parsed during this pass.
+        self.parses = 0
+        #: Reads served from a previously parsed record.
+        self.hits = 0
+
+    def get_or_parse(self, path: Path, parse: Callable[[], dict]) -> dict:
+        """Return the cached record for ``path``, parsing (and caching) once."""
+        key = str(path)
+        fingerprint = _archive_fingerprint(path)
+        with self._lock:
+            entry = self._entries.get(key)
+            if entry is not None and entry[0] == fingerprint:
+                self.hits += 1
+                return entry[1]
+            record = parse()
+            self._entries[key] = (fingerprint, record)
+            self.parses += 1
+            return record
+
+
+def _archive_fingerprint(path: Path) -> tuple[int, int]:
+    try:
+        stat = path.stat()
+    except OSError:
+        return (0, 0)
+    return (stat.st_mtime_ns, stat.st_size)
+
+
+_collection_cache: ContextVar[ScheduledActivityCache | None] = ContextVar(
+    "scheduled_activity_collection_cache", default=None
+)
+
+
+@contextmanager
+def collection_cache() -> Iterator[ScheduledActivityCache]:
+    """Install a per-collection parsed-record cache for the current context.
+
+    :meth:`decafclaw.mise.MiseRegistry.collect` wraps its concurrent probe
+    gather in this; every :func:`collect_scheduled_activity` call inside the
+    block reads through the same cache. Calls outside any block parse
+    directly, unchanged.
+    """
+    cache = ScheduledActivityCache()
+    token = _collection_cache.set(cache)
+    try:
+        yield cache
+    finally:
+        _collection_cache.reset(token)
+
+
 def collect_scheduled_activity(
     config,
     hours: int = 24,
@@ -292,6 +401,7 @@ def collect_scheduled_activity(
       - degradations: list[dict] (refusal, tool, later_tools, message_index)
     """
     cutoff = datetime.now(timezone.utc) - timedelta(hours=hours)
+    cache = _collection_cache.get()
     out: list[dict] = []
     archives = sorted(iter_conversation_archives(config), key=lambda t: t[0])
     for conv_id, path in archives:
@@ -307,22 +417,16 @@ def collect_scheduled_activity(
             continue
         if ts < cutoff:
             continue
-        final, touched_vault, touched_workspace, has_error, errors = extract_activity(
-            path, include_workspace_files=True, include_errors=True
-        )
-        degradations = extract_degradations(path)
+        if cache is not None:
+            record = cache.get_or_parse(path, lambda: run_record(path))
+        else:
+            record = run_record(path)
         out.append(
             {
                 "skill_name": name,
                 "conv_id": conv_id,
                 "started_at": ts.isoformat(),
-                "final_message": final,
-                "vault_pages_touched": touched_vault,
-                "workspace_files_touched": touched_workspace,
-                "has_error": has_error,
-                "errors": errors,
-                "degraded": bool(degradations),
-                "degradations": degradations,
+                **record,
             }
         )
     return out
