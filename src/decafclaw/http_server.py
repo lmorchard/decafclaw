@@ -199,7 +199,9 @@ async def host_metrics(request: Request, username: str) -> JSONResponse:
     from .host_metrics import get_sampler
 
     try:
-        snapshot = get_sampler().snapshot()
+        # snapshot() reads /proc and statvfs synchronously; inline on the
+        # loop, every UI poll stalled the whole server (#2366).
+        snapshot = await asyncio.to_thread(get_sampler().snapshot)
     except Exception:  # fail-open: the strip renders dashes, not an error page
         log.exception("host_metrics: snapshot failed")
         return JSONResponse({"error": "host metrics unavailable"}, status_code=503)

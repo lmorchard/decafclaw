@@ -23,6 +23,7 @@ to the commit/PR. deploy_runner.py will refuse automated rollouts until acknowle
 - `required` field on MCP server config (`mcp_servers.json`, default `false`) and `required_servers` in the `/health` MCP payload. An MCP server is an external resource, so only a server that declares itself required may fail a deploy gate; a non-boolean value reads as `false`.
 
 ### Fixed
+- The MCP servers popover no longer floats at a hardcoded corner: it anchors near the control-strip plug button that summons it (#2351), and its "This chat" checkbox now reads as availability — checked means the server's tools are usable in this conversation, unchecked means suppressed. Global enable/disable moved to the settings surface (sidebar gear → Agent Config → MCP tab) (#2351).
 - Deploy and rollback no longer fail on an unreachable MCP server (#2385). The forward gate now considers only servers that are `required` **and** were connected in the pre-deploy baseline — a server that was already down, or one that never claimed reliability, has no standing. Rollback verification skips the MCP comparison entirely: a restart drops every external connection by definition, so the condition that triggered a rollback previously also failed the rollback, reporting "deploy and rollback both failed" for a service that was actually healthy. Tool-count parity is now compared per gated server rather than on the aggregate, so an unrelated server returning fewer tools no longer reads as a release regression.
 
 ---

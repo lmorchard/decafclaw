@@ -20,9 +20,14 @@ triggers a live collection; the header shows the last-collected age.
 
 The board reads `GET /api/mise` (`web/mise_routes.py`):
 
-- default: serves the persisted `<workspace>/mise.json` when it exists and
-  parses, so opening the panel or loading the badge stays cheap;
-- `?refresh=1`: always collects live and persists the fresh snapshot;
+- default: serves the persisted `<workspace>/mise.json` when it exists,
+  parses, and is fresh — its `generated_at` (falling back to the file mtime)
+  is within `mise.cache_ttl_sec` of now — so opening the panel or loading
+  the badge stays cheap;
+- a persisted snapshot older than `cache_ttl_sec` expires the cache: the
+  endpoint collects live and persists the fresh snapshot (#2399);
+- `?refresh=1`: always collects live and persists the fresh snapshot,
+  regardless of TTL;
 - with no usable persisted snapshot it collects live once and persists.
 
 ## CLI
@@ -119,6 +124,11 @@ board — see [newsletter](newsletter.md).
 
 - discovers skill probes, then runs the selected sections **concurrently**
   with a bounded pool (`mise.max_concurrency`);
+- installs one per-collection parsed-record cache
+  (`scheduled_activity.collection_cache`) around the concurrent gather, so
+  probes that need scheduled activity — `schedules`, `newsletter`, and any
+  future contributor — parse each `sessions/*/archive.jsonl` at most once
+  per pass instead of once per probe (#2401);
 - applies an independent per-probe timeout (`mise.probe_timeout_sec`, or a
   per-probe override on `register`);
 - isolates failures — a raising or timed-out probe becomes
@@ -152,6 +162,18 @@ Collection fails open. A collector error logs and the wake turn continues
 without the block. Disabling `mise.enabled` skips both collection and
 injection.
 
+## Trigger matching
+
+The schedule timer consumes the same board as a deterministic gate (#2163):
+a schedule's `trigger:` frontmatter declares predicates plus a `cooldown`,
+and the timer collects a snapshot (at most once per 60s tick, only when a
+predicate-bearing task can use it) and runs a task only when every
+predicate holds and the cooldown has elapsed. Unmet preconditions skip the
+task without an LLM turn; a `fault` section or a missing snapshot never
+satisfies a predicate. `schedules.find_ripe_tasks(config, tasks, snapshot)`
+is the reusable matcher; `decafclaw/schedule_triggers.py` holds the pure
+parsing/evaluation layer. See [Schedules → Declarative triggers](schedules.md#declarative-triggers).
+
 ## Configuration
 
 ```json
@@ -159,7 +181,12 @@ injection.
   "mise": {
     "enabled": true,
     "probe_timeout_sec": 5,
-    "max_concurrency": 8
+    "max_concurrency": 8,
+    "cache_ttl_sec": 60
   }
 }
 ```
+
+`cache_ttl_sec` bounds how old the persisted `workspace/mise.json` may be
+before `GET /api/mise` re-collects live (#2399). Values `<= 0` disable the
+cache: every read collects live.
