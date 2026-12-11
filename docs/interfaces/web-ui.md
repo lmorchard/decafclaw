@@ -20,3 +20,23 @@ The frontend is a zero-build-step ES module application (`src/decafclaw/web/stat
 ## Route modules
 
 REST endpoints live under `src/decafclaw/web/<resource>_routes.py` and are mounted by `create_app()` in `web/app.py`. TypeScript types and `static/lib/api-client/` are generated via `make gen-api-client` and checked by `make check-js`.
+
+## Floating panels anchor to their trigger
+
+Conversation-scoped popovers (files-modified, subagent, MCP servers, context
+inspector) portal to body-level mounts so a transformed mobile sidebar cannot
+clip them, and they anchor near the control-strip button that summons them:
+the component reads the trigger's viewport rect and publishes it as `--<prefix>-*`
+CSS variables (`--mfp-*`, `--sp-*`, `--mcp-*`) that the panel's fixed layout
+consumes, flipping above the trigger when the space below is too small and
+re-anchoring on viewport changes. Never hardcode a detached corner position
+(e.g. `right: 1.5rem; bottom: 7.25rem`) on a summon-button popover — when no
+trigger is in view (the mobile conversation-actions menu hides the strip) the
+panel falls back to its default bottom-right placement, and mobile widths still
+present it as a bottom sheet.
+
+The MCP servers popover is conversation-scoped only: its "This chat" checkbox
+is an availability toggle (checked = the server's tools are usable in this
+conversation, unchecked = suppressed for this conversation). Global
+enable/disable lives on the settings surface — the config panel's MCP tab,
+reached from the sidebar gear — not in the popover.

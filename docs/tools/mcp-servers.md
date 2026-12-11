@@ -72,7 +72,7 @@ Tool names are namespaced `mcp__<server>__<tool>` with hyphens in server names n
 The bundled `mcp` skill (always-loaded) exposes:
 - `mcp_list_resources`, `mcp_read_resource(server, uri)`
 - `mcp_list_prompts`, `mcp_get_prompt(server, name, arguments)`
-- `mcp_status`: inspect status, `restart` (re-reads `mcp_servers.json`), global `disable`/`enable` (persists `enabled` in `mcp_servers.json`), and per-conversation `suppress`/`unsuppress` (`mcp_suppression.json` sidecar; global `enabled: false` wins). Also manageable from the Web UI plug panel.
+- `mcp_status`: inspect status, `restart` (re-reads `mcp_servers.json`), global `disable`/`enable` (persists `enabled` in `mcp_servers.json`), and per-conversation `suppress`/`unsuppress` (`mcp_suppression.json` sidecar; global `enabled: false` wins). In the Web UI, global enable/disable lives on the settings surface (sidebar gear → Agent Config → MCP tab), while the conversation-scoped plug popover offers a per-chat availability toggle (checked = tools usable in this conversation) anchored near its trigger button.
 
 MCP prompts also register as `!mcp__<server>__<prompt>` and `/mcp__<server>__<prompt>` commands.
 
