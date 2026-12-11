@@ -4,6 +4,7 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 
+from decafclaw import mise_context
 from decafclaw.context_composer import ContextComposer
 from decafclaw.context_types import ComposerMode, TaskMode
 from decafclaw.mise import (
@@ -24,6 +25,14 @@ from decafclaw.mise_context import (
     scope_for_ctx,
     sections_for_scope,
 )
+
+
+@pytest.fixture(autouse=True)
+def _reset_home_mise_cache():
+    """Isolate the process-wide Home snapshot cache between tests (#2341)."""
+    mise_context.reset_home_mise_cache()
+    yield
+    mise_context.reset_home_mise_cache()
 
 
 def _snapshot(*sections: MiseSection) -> MiseSnapshot:
@@ -47,11 +56,34 @@ class TestScope:
         ctx.turn_metadata = metadata
         assert scope_for_ctx(ctx) is expected
 
+    def test_home_interactive_turn_gets_home_scope(self, ctx):
+        """Attended turns on the user's Home conversation get the desk board (#2341)."""
+        ctx.conv_id = "web-testuser-home"
+        ctx.task_mode = TaskMode.INTERACTIVE
+        assert scope_for_ctx(ctx) is MiseScope.HOME
+
+    def test_non_home_interactive_turn_still_skips(self, ctx):
+        ctx.conv_id = "test-conv"
+        ctx.task_mode = TaskMode.INTERACTIVE
+        assert scope_for_ctx(ctx) is MiseScope.SKIP
+
+    def test_home_conv_id_convention(self):
+        from decafclaw.web.conversations import is_home_conv_id
+
+        assert is_home_conv_id("web-testuser-home") is True
+        assert is_home_conv_id("web-testuser") is False
+        assert is_home_conv_id("web-testuser-home--child-abc123") is False
+        assert is_home_conv_id("mattermost-channel-home") is False
+        assert is_home_conv_id("") is False
+
     def test_lightweight_scope_is_core_sections_without_temporal(self):
         assert sections_for_scope(MiseScope.LIGHTWEIGHT) == list(LIGHTWEIGHT_SECTIONS)
         assert "temporal" not in sections_for_scope(MiseScope.LIGHTWEIGHT)
         assert sections_for_scope(MiseScope.ALL) is None
         assert sections_for_scope(MiseScope.SKIP) == []
+
+    def test_home_scope_collects_lightweight_sections(self):
+        assert sections_for_scope(MiseScope.HOME) == list(LIGHTWEIGHT_SECTIONS)
 
 
 class TestRender:
@@ -169,6 +201,63 @@ class TestComposeMiseContext:
         assert entry is None
 
 
+class TestHomeSnapshotCache:
+    """Home turns reuse a short-TTL cached snapshot so rapid check-ins stay cheap (#2341)."""
+
+    @pytest.mark.asyncio
+    async def test_home_turn_collects_lightweight_sections(self, ctx):
+        ctx.conv_id = "web-testuser-home"
+        ctx.task_mode = TaskMode.INTERACTIVE
+        snapshot = _snapshot(MiseSection(name="resources", status=STATUS_OK, summary="quiet"))
+        collect = AsyncMock(return_value=snapshot)
+        with patch("decafclaw.mise_context.collect_mise", collect):
+            messages, entry = await compose_mise_context(ctx)
+        collect.assert_awaited_once_with(ctx, sections=list(LIGHTWEIGHT_SECTIONS))
+        assert messages[0]["role"] == "mise_en_place"
+        assert "resources: ok" in messages[0]["content"]
+        assert entry is not None
+        assert entry.slot == "working_memory"
+
+    @pytest.mark.asyncio
+    async def test_second_home_turn_reuses_cached_snapshot(self, ctx):
+        ctx.conv_id = "web-testuser-home"
+        ctx.task_mode = TaskMode.INTERACTIVE
+        snapshot = _snapshot(MiseSection(name="resources", status=STATUS_IDLE, summary="quiet"))
+        collect = AsyncMock(return_value=snapshot)
+        with patch("decafclaw.mise_context.collect_mise", collect):
+            first, _ = await compose_mise_context(ctx)
+            second, _ = await compose_mise_context(ctx)
+        collect.assert_awaited_once()  # the second turn was served from cache
+        assert first and second
+        assert first[0]["content"] == second[0]["content"]
+
+    @pytest.mark.asyncio
+    async def test_cache_expires_after_ttl(self, ctx, monkeypatch):
+        ctx.conv_id = "web-testuser-home"
+        ctx.task_mode = TaskMode.INTERACTIVE
+        # A non-positive TTL makes every entry stale immediately.
+        monkeypatch.setattr(mise_context, "HOME_MISE_TTL_SEC", -1.0)
+        snapshot = _snapshot(MiseSection(name="resources", status=STATUS_OK, summary="quiet"))
+        collect = AsyncMock(return_value=snapshot)
+        with patch("decafclaw.mise_context.collect_mise", collect):
+            await compose_mise_context(ctx)
+            await compose_mise_context(ctx)
+        assert collect.await_count == 2
+
+    @pytest.mark.asyncio
+    async def test_wake_turns_do_not_use_the_home_cache(self, ctx):
+        """The cache is Home-only: an unattended wake always collects fresh."""
+        ctx.conv_id = "web-testuser-home"
+        ctx.task_mode = TaskMode.INTERACTIVE
+        snapshot = _snapshot(MiseSection(name="resources", status=STATUS_OK, summary="quiet"))
+        collect = AsyncMock(return_value=snapshot)
+        with patch("decafclaw.mise_context.collect_mise", collect):
+            await compose_mise_context(ctx)  # populates the Home cache
+            ctx.task_mode = TaskMode.HEARTBEAT
+            await compose_mise_context(ctx)  # heartbeat collects, not cached
+        assert collect.await_count == 2
+
+
 class TestComposerInjection:
     @pytest.mark.asyncio
     async def test_wake_turn_mounts_transient_mise_block(self, ctx):
@@ -194,3 +283,19 @@ class TestComposerInjection:
             result = await ContextComposer().compose(ctx, "hello", [], mode=ComposerMode.INTERACTIVE)
         collect.assert_not_awaited()
         assert not any("<mise_en_place>" in str(m.get("content", "")) for m in result.messages)
+
+    @pytest.mark.asyncio
+    async def test_home_turn_mounts_transient_mise_block(self, ctx):
+        """A voice/PTT check-in on Home answers in one turn from cached state (#2341)."""
+        ctx.conv_id = "web-testuser-home"
+        ctx.task_mode = TaskMode.INTERACTIVE
+        snapshot = _snapshot(MiseSection(name="resources", status=STATUS_OK, attention_count=0, summary="mem 24%"))
+        with patch("decafclaw.mise_context.collect_mise", AsyncMock(return_value=snapshot)):
+            result = await ContextComposer().compose(ctx, "anything need me?", [], mode=ComposerMode.INTERACTIVE)
+
+        working_messages = [m for m in result.messages if "<mise_en_place>" in str(m.get("content", ""))]
+        assert len(working_messages) == 1
+        assert "resources: ok" in working_messages[0]["content"]
+        assert any(source.source == "mise_en_place" for source in result.sources)
+        # Transient only: the snapshot must never fossilize into history.
+        assert not any(msg.get("role") == "mise_en_place" for msg in result.messages_to_archive)

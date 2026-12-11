@@ -78,7 +78,7 @@ Auxiliary prompt surfaces (`REFLECTION.md`, memory sweep, compaction full/increm
 | `EPILOGUE` | Directly after current user message | Yes (replays in place) |
 | `WORKING_MEMORY` | Bundled into one `<working_memory>` message at the end | No (this turn only) |
 
-`WORKING_MEMORY` holds ephemeral discovery (proactive vault retrieval, recent journal entries, scratchpad notes, recalled facts, the Mise en Place wake snapshot, and `[Context: ...]`). Leaving it unarchived keeps the historical prefix byte-identical for provider prompt caches and avoids feeding retrieved blobs into compaction. Wake turns mount a scoped `<mise_en_place>` block here, gated by `mise.enabled`; see [Mise en Place](../behavior/mise.md#wake-injection). Surfaced vault paths travel as `working_memory.vault_paths` metadata on the archived user row (stripped by `assemble_provider_history` before provider calls) and drive Context Inspector provenance capsules.
+`WORKING_MEMORY` holds ephemeral discovery (proactive vault retrieval, recent journal entries, scratchpad notes, recalled facts, the Mise en Place wake snapshot, and `[Context: ...]`). Leaving it unarchived keeps the historical prefix byte-identical for provider prompt caches and avoids feeding retrieved blobs into compaction. Wake turns mount a scoped `<mise_en_place>` block here, gated by `mise.enabled`; attended Home turns (`web-<user>-home`) mount the same block from a short-TTL cache so rapid check-ins stay one-turn (#2341); see [Mise en Place](../behavior/mise.md#wake-injection). Surfaced vault paths travel as `working_memory.vault_paths` metadata on the archived user row (stripped by `assemble_provider_history` before provider calls) and drive Context Inspector provenance capsules.
 
 #### Activated skills block
 

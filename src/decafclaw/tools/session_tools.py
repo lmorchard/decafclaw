@@ -18,6 +18,13 @@ Two delivery modes: ``mode="wake"`` (default) queues a WAKE turn behind
 any in-flight work; ``mode="note"`` appends the message to the target's
 transcript archive as a passive note, present on the next resume without
 triggering a turn.
+
+``home``/``lobby`` targets resolve to the user's canonical Home
+conversation (``web-<user>-home``), lazily creating it — the same alias
+handling :func:`tool_session_switch` applies (#2341). ``expects_decision=True``
+marks a wake as an attention/decision request: the target presents the
+question to the user and relays the human's answer back to ``reply_to``,
+and an unwatched target receives a high-priority ``conv://`` notification.
 """
 
 import asyncio
@@ -28,11 +35,17 @@ from ..events import emit_for_ctx
 from ..media import ToolResult
 from ..session_messaging import deliver_session_message, is_child_conv_id, parent_conv_id_of
 from ..web.conversation_search import search_sessions
+from ..web.conversations import is_home_conv_id
 
 if TYPE_CHECKING:
     from decafclaw.context import Context
 
 log = logging.getLogger(__name__)
+
+#: Target aliases that resolve to the user's canonical Home conversation
+#: (``web-<user>-home``), lazily creating it when missing (#2341). Kept as
+#: backwards-compatible spellings: ``lobby`` is the historical name.
+HOME_ALIASES = ("home", "lobby", "default")
 
 
 def _resolve_conv_id(ctx: "Context") -> str:
@@ -113,12 +126,45 @@ async def _emit_note_event(ctx: "Context", target_conv_id: str, message: dict) -
             log.warning("Failed to publish session_note to event bus: %s", exc)
 
 
+async def _notify_decision_request(ctx: "Context", target_conv_id: str, source_label: str, text: str) -> None:
+    """Push a high-priority notification when a decision wake lands somewhere unwatched.
+
+    A decision request needs a human. When no client is subscribed to the
+    target conversation (nobody is focused on it), the queued wake alone is
+    invisible, so emit an immediate high-priority record deep-linking the
+    target (``conv://<id>``). Fail-open: the wake is already durably queued,
+    so a broken inbox must not turn the send into an error.
+    """
+    manager = ctx.manager
+    if manager is not None and manager.has_subscribers(target_conv_id):
+        return
+    try:
+        await ctx.notify(
+            category="decision",
+            title=f"Decision needed: {_preview_title(text)}",
+            body=(
+                f"{source_label} is waiting on a decision. Open the conversation "
+                "to answer; your answer will be relayed back via session_send."
+            ),
+            priority="high",
+            link=f"conv://{target_conv_id}",
+            conv_id=target_conv_id,
+            # Nobody is watching the target — that is why this fires — so the
+            # record must bypass deferred delivery (#1664 semantics).
+            attended=False,
+        )
+    except Exception as exc:
+        log.warning("decision-request notification for %s failed: %s", target_conv_id, exc)
+
+
 async def tool_session_send(
     ctx: "Context",
     target_conv_id: str,
     text: str,
     cross_session: bool = False,
     mode: str = "wake",
+    expects_decision: bool = False,
+    reply_to: str = "",
 ) -> ToolResult:
     """Post an asynchronous message to the session root, a child, or (with
     ``cross_session=True``) any conversation owned by the same user."""
@@ -129,6 +175,42 @@ async def tool_session_send(
         return ToolResult(text="[error: session_send needs a non-empty target_conv_id and text]")
     if mode not in ("wake", "note"):
         return ToolResult(text=f"[error: session_send mode must be 'wake' or 'note', got '{mode}']")
+
+    username = _resolve_username(ctx)
+
+    # `home`/`lobby`/`default` resolve to the user's canonical Home
+    # conversation, lazily creating it when it has never been opened (#2341).
+    # Mirrors tool_session_switch, so a decision request can name "home"
+    # without knowing the literal `web-<user>-home` id.
+    if target_conv_id.strip().lower() in HOME_ALIASES:
+        from ..web.conversations import ConversationIndex
+
+        target_conv_id = ConversationIndex(ctx.config).get_or_create_home(username).conv_id
+
+    # Resolve and validate an explicit decision-reply target (#2341): the
+    # alias resolves like the send target; any other id must name a real
+    # conversation owned by the same user.
+    reply_target = reply_to.strip()
+    if expects_decision:
+        from ..web.conversations import ConversationIndex
+
+        index = ConversationIndex(ctx.config)
+        if reply_target:
+            if reply_target.lower() in HOME_ALIASES:
+                reply_target = index.get_or_create_home(username).conv_id
+            else:
+                reply_meta = index.get(reply_target)
+                if reply_meta is None or reply_meta.user_id != username:
+                    return ToolResult(
+                        text=(
+                            f"[error: reply_to '{reply_to}' is not a conversation owned by "
+                            f"user '{username}'. Use session_list or session_search to find "
+                            "a valid target, or 'home' for the canonical Home conversation.]"
+                        )
+                    )
+        else:
+            reply_target = sender_conv_id
+
     if target_conv_id == sender_conv_id:
         return ToolResult(
             text=f"[error: session_send cannot target the sending conversation itself ({target_conv_id})]"
@@ -155,7 +237,6 @@ async def tool_session_send(
         # session_search surface).
         from ..web.conversations import ConversationIndex
 
-        username = _resolve_username(ctx)
         target_meta = ConversationIndex(ctx.config).get(target_conv_id)
         if target_meta is None or target_meta.user_id != username:
             return ToolResult(
@@ -244,7 +325,23 @@ async def tool_session_send(
 
     # The delivered turn runs from a bare prompt with no history, so the
     # handling agent needs the sender's identity to route a reply.
-    if cross_session:
+    if expects_decision:
+        # Decision-request semantics (#2341): unlike the generic wrappers
+        # below, this invites a reply — a human-relayed one. The target
+        # presents the question to the user and relays the answer back to
+        # the waiting session; that relay is expected, not a loop.
+        prompt = (
+            f"[Decision request from {source_label}]\n\n"
+            f"{text}\n\n"
+            "(This turn was triggered by an out-of-band decision request from "
+            "another of the user's sessions, not a user message. Present this "
+            "question to the user and ask for their decision. When the user "
+            f"answers, relay the answer back by calling "
+            f"`session_send(target_conv_id='{reply_target}', text=<the user's "
+            "answer>)`. A human-answered relay like this is expected; do not "
+            "send any other automatic response.)"
+        )
+    elif cross_session:
         # Loop guard (#2177): cross-session messages must not invite an
         # automatic reply, or two sessions can ping-pong wake turns.
         prompt = (
@@ -263,6 +360,15 @@ async def tool_session_send(
             "user message. Reply via `session_send` to the sending conversation "
             "if one is needed, or answer BACKGROUND_WAKE_OK to end silently.)"
         )
+
+    meta_extra: dict = {}
+    if cross_session:
+        meta_extra["cross_session"] = True
+        meta_extra["source_title"] = source_title
+    if expects_decision:
+        meta_extra["expects_decision"] = True
+        meta_extra["reply_to"] = reply_target
+
     try:
         future = await deliver_session_message(
             manager,
@@ -270,7 +376,7 @@ async def tool_session_send(
             sender_conv_id,
             prompt,
             user_id=ctx.user_id,
-            metadata_extra={"cross_session": True, "source_title": source_title} if cross_session else None,
+            metadata_extra=meta_extra or None,
         )
     except Exception as exc:
         log.warning("session_send from %s to %s failed: %s", sender_conv_id, target_conv_id, exc)
@@ -298,6 +404,10 @@ async def tool_session_send(
                 "limiter — too many wakes in the current window; retry later.]"
             )
         )
+    if expects_decision:
+        # The wake is durably queued; pushing the attention notification is
+        # best-effort on top of it (#2341).
+        await _notify_decision_request(ctx, target_conv_id, source_label, text)
     queued = future.queued is True
     detail = " (will run after the conversation's current turn)" if queued else ""
     return ToolResult(
@@ -307,6 +417,8 @@ async def tool_session_send(
             "source_conv_id": sender_conv_id,
             "mode": "wake",
             "cross_session": cross_session,
+            "expects_decision": expects_decision,
+            "reply_to": reply_target if expects_decision else "",
             "queued": queued,
         },
     )
@@ -340,10 +452,10 @@ async def tool_session_list(ctx: "Context", limit: int = 10, include_archived: b
     lines = [f"Found {len(selected)} recent session(s):"]
     results_data = []
     for c in selected:
-        is_home = c.conv_id.endswith("-home")
+        is_home = is_home_conv_id(c.conv_id)
         tags = []
         if is_home:
-            tags.append("Home/Lobby")
+            tags.append("Home")
         if c.archived:
             tags.append("Archived")
         tag = f" [{' / '.join(tags)}]" if tags else ""
@@ -384,10 +496,10 @@ async def tool_session_search(ctx: "Context", query: str, limit: int = 5, includ
     results_data = []
     for hit in hits:
         c = hit.meta
-        is_home = c.conv_id.endswith("-home")
+        is_home = is_home_conv_id(c.conv_id)
         tags = []
         if is_home:
-            tags.append("Home/Lobby")
+            tags.append("Home")
         if c.archived:
             tags.append("Archived")
         tag = f" [{' / '.join(tags)}]" if tags else ""
@@ -420,7 +532,7 @@ async def tool_session_switch(ctx: "Context", conv_id: str, reason: str = "") ->
     index = ConversationIndex(ctx.config)
 
     target_conv_id = conv_id.strip()
-    if target_conv_id.lower() in ("home", "lobby", "default"):
+    if target_conv_id.lower() in HOME_ALIASES:
         home_conv = index.get_or_create_home(username)
         target_conv_id = home_conv.conv_id
         target_title = home_conv.title
@@ -448,8 +560,8 @@ async def tool_session_switch(ctx: "Context", conv_id: str, reason: str = "") ->
 
 
 async def tool_session_home(ctx: "Context", reason: str = "") -> ToolResult:
-    """Switch the client to the canonical Home/Lobby conversation."""
-    return await tool_session_switch(ctx, "home", reason=reason or "Returning to home lobby")
+    """Switch the client to the canonical Home conversation."""
+    return await tool_session_switch(ctx, "home", reason=reason or "Returning to Home")
 
 
 async def tool_session_create(
@@ -589,13 +701,20 @@ SESSION_TOOL_DEFINITIONS = [
                 "conversation owned by the user (find ids with "
                 "session_list or session_search); the delivered message is "
                 "attributed to the sending session and must not be "
-                "auto-replied to. Delivered as a wake turn: it queues "
+                "auto-replied to. Pass 'home' (or 'lobby') as the target to "
+                "deliver to the user's canonical Home conversation, creating "
+                "it if needed. Delivered as a wake turn: it queues "
                 "behind any in-flight turn in the target conversation and "
                 "never interrupts it. This does NOT return the target's "
                 "reply — a reply, if any, arrives later as a session "
                 "message back to you. Use mode='note' for a passive "
                 "dispatch that is appended to the target's transcript "
-                "without triggering a wake turn. Use this for "
+                "without triggering a wake turn. Use "
+                "expects_decision=true for an attention request: the "
+                "target presents the question to the user and relays the "
+                "human's answer back to reply_to (default: this "
+                "conversation) via session_send; an unwatched target also "
+                "gets a high-priority notification. Use this for "
                 "fire-and-forget progress reports or non-blocking requests "
                 "while you keep working; use `delegate_task` instead when "
                 "you need a sub-agent's result back synchronously."
@@ -610,7 +729,9 @@ SESSION_TOOL_DEFINITIONS = [
                             "root, or a child of it (``{root}--child-...``). "
                             "With cross_session=true, any conversation id "
                             "owned by the user (see session_list / "
-                            "session_search); other targets are refused."
+                            "session_search); other targets are refused. "
+                            "'home' (or 'lobby') resolves to the user's "
+                            "canonical Home conversation."
                         ),
                     },
                     "text": {
@@ -636,6 +757,28 @@ SESSION_TOOL_DEFINITIONS = [
                             "its in-flight work; 'note' appends the message "
                             "to the target's transcript as a passive note, "
                             "present when it next runs, with no wake turn."
+                        ),
+                    },
+                    "expects_decision": {
+                        "type": "boolean",
+                        "description": (
+                            "Mark this wake as an attention/decision request "
+                            "(default false). The target presents the "
+                            "question to the user and relays the human's "
+                            "answer back to reply_to via session_send; if "
+                            "no client is watching the target, a "
+                            "high-priority notification deep-links it. "
+                            "Only meaningful with mode='wake'."
+                        ),
+                    },
+                    "reply_to": {
+                        "type": "string",
+                        "description": (
+                            "Conversation id the target should relay the "
+                            "user's answer back to (used with "
+                            "expects_decision=true). Defaults to the "
+                            "sending conversation. Accepts 'home'/'lobby' "
+                            "for the canonical Home conversation."
                         ),
                     },
                 },
@@ -742,7 +885,8 @@ SESSION_TOOL_DEFINITIONS = [
             "name": "session_home",
             "description": (
                 "Instruct the connected client (voice companion, web UI, mobile app) "
-                "to return to the canonical global Home / Lobby conversation."
+                "to return to the canonical global Home conversation — the "
+                "user's interactive attention desk."
             ),
             "parameters": {
                 "type": "object",

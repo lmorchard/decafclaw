@@ -1119,7 +1119,7 @@ export class ConversationList extends LitElement {
       </div>
       ${this.active && this._chatSection === '' && !this._searchQuery.trim() ? html`
         <div class="vault-action-btns">
-          <button class="home-lobby-btn outline" @click=${() => this.#handleHome()} title="Home Lobby" aria-label="Home Lobby">⌂ Lobby</button>
+          <button class="home-lobby-btn outline" @click=${() => this.#handleHome()} title="Home" aria-label="Home">⌂ Home</button>
           <button class="new-conv-btn outline" @click=${this.#handleNew} title="New chat (⌘K)" aria-label="New chat">+ Chat</button>
           <button class="wiki-new-folder-btn outline" @click=${() => this.#createChatFolder()} aria-label="New chat folder">+ Folder</button>
         </div>
