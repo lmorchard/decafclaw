@@ -12,15 +12,22 @@ function formatBytes(bytes) {
 }
 
 /**
- * MCP server panel (#2263): global enable/disable and per-conversation
- * suppression, with tool count and schema payload size.
+ * MCP server panel (#2263): per-conversation tool availability for the active
+ * chat, with tool count and schema payload size (#2351).
  *
  * `chat-controls` hosts the plug button that dispatches `toggle-mcp-panel`;
  * `conversation-controls` owns this panel and toggles its `open` property.
- * Global toggles persist in `mcp_servers.json` and apply live; conversation
- * toggles write the session sidecar and hide the server's tools only for this
- * conversation. The panel portals to a body-level mount like the context
- * inspector so a transformed mobile sidebar cannot clip it.
+ * The "This chat" checkbox is an availability toggle: checked means the
+ * server's tools are usable in this conversation, unchecked means suppressed
+ * for this conversation only (the session sidecar). Global enable/disable
+ * lives on the settings surface (config panel's MCP tab), not here.
+ *
+ * The panel portals to a body-level mount like the context inspector so a
+ * transformed mobile sidebar cannot clip it, and anchors near the plug
+ * button (#2351, mirroring #2202): the trigger's viewport rect is published
+ * as `--mcp-*` CSS variables the fixed layout consumes. With no trigger in
+ * view (the mobile conversation-actions menu hides the strip) the panel
+ * keeps its default bottom-right placement.
  */
 export class McpPanel extends LitElement {
   static properties = {
@@ -45,6 +52,10 @@ export class McpPanel extends LitElement {
     this._panelMount = null;
     /** @type {(() => void)|null} */
     this._onDocClick = null;
+    /** @type {(() => void)|null} */
+    this._onViewportChange = null;
+    /** Inline `--mcp-*` variables anchoring the panel near the trigger (#2351). */
+    this._anchorStyle = '';
   }
 
   connectedCallback() {
@@ -58,7 +69,7 @@ export class McpPanel extends LitElement {
 
   disconnectedCallback() {
     super.disconnectedCallback();
-    this.#removeDocClick();
+    this.#cleanupListeners();
     if (this._panelMount) {
       render(nothing, this._panelMount);
       this._panelMount.remove();
@@ -72,6 +83,16 @@ export class McpPanel extends LitElement {
     }
     if (changed.has('open')) {
       if (this.open) {
+        // Anchor near the trigger button before the first paint (#2351), then
+        // follow it across viewport changes while the panel is open — the
+        // same resize/scroll tracking the files-modified panel (#2202) uses.
+        this.#positionPanel();
+        this._onViewportChange = () => {
+          this.#positionPanel();
+          this.requestUpdate();
+        };
+        window.addEventListener('resize', this._onViewportChange);
+        window.addEventListener('scroll', this._onViewportChange, true);
         // Defer so the click that opened the panel does not close it again.
         requestAnimationFrame(() => {
           if (!this.open) return;
@@ -85,16 +106,58 @@ export class McpPanel extends LitElement {
           document.addEventListener('click', this._onDocClick, true);
         });
       } else {
-        this.#removeDocClick();
+        this.#cleanupListeners();
+        this._anchorStyle = '';
       }
     }
     if (this._panelMount) render(this.#panel(), this._panelMount, { host: this });
   }
 
-  #removeDocClick() {
+  #cleanupListeners() {
     if (this._onDocClick) {
       document.removeEventListener('click', this._onDocClick, true);
       this._onDocClick = null;
+    }
+    if (this._onViewportChange) {
+      window.removeEventListener('resize', this._onViewportChange);
+      window.removeEventListener('scroll', this._onViewportChange, true);
+      this._onViewportChange = null;
+    }
+  }
+
+  /**
+   * Popover-style proximity anchoring (#2351), mirroring the files-modified
+   * panel (#2202): read the plug button's viewport rect and publish the
+   * position as `--mcp-*` variables the panel's fixed layout consumes, so
+   * the panel opens beside the button that summoned it instead of a detached
+   * corner. The control strip hugs the viewport bottom, so the panel flips
+   * above the trigger when the space below is too small for a usable table.
+   * With no trigger in view, the panel keeps its default bottom-right
+   * placement.
+   */
+  #positionPanel() {
+    const trigger = document.querySelector('.mcp-open-btn');
+    if (!trigger) {
+      this._anchorStyle = '';
+      return;
+    }
+    const rect = trigger.getBoundingClientRect();
+    const viewportWidth = window.innerWidth || 1024;
+    const viewportHeight = window.innerHeight || 768;
+    const width = Math.min(680, viewportWidth - 16);
+    const left = Math.min(Math.max(8, rect.left), Math.max(8, viewportWidth - width - 8));
+    const spaceBelow = viewportHeight - rect.bottom - 8;
+    const spaceAbove = rect.top - 8;
+    if (spaceBelow < 200 && spaceAbove > spaceBelow) {
+      const bottom = viewportHeight - rect.top + 4;
+      const maxHeight = Math.max(160, Math.min(460, spaceAbove));
+      this._anchorStyle = `--mcp-left:${left}px;--mcp-right:auto;--mcp-top:auto;`
+        + `--mcp-bottom:${bottom}px;--mcp-width:${width}px;--mcp-max:${maxHeight}px;`;
+    } else {
+      const top = rect.bottom + 4;
+      const maxHeight = Math.max(160, Math.min(460, spaceBelow));
+      this._anchorStyle = `--mcp-left:${left}px;--mcp-right:auto;--mcp-top:${top}px;`
+        + `--mcp-bottom:auto;--mcp-width:${width}px;--mcp-max:${maxHeight}px;`;
     }
   }
 
@@ -111,16 +174,6 @@ export class McpPanel extends LitElement {
     }
   }
 
-  /** @param {string} name @param {boolean} enabled */
-  async #toggleGlobal(name, enabled) {
-    try {
-      await DefaultService.mcpSetServerEnabled(name, { enabled });
-      await this.#fetchRows();
-    } catch (err) {
-      showToast(`MCP toggle failed: ${err instanceof Error ? err.message : err}`);
-    }
-  }
-
   /** @param {string} name @param {boolean} suppressed */
   async #toggleSuppressed(name, suppressed) {
     try {
@@ -134,7 +187,8 @@ export class McpPanel extends LitElement {
   #panel() {
     if (!this.open) return nothing;
     return html`
-      <div class="mcp-panel" role="dialog" aria-modal="true" aria-label="MCP servers">
+      <div class="mcp-panel" role="dialog" aria-modal="true" aria-label="MCP servers"
+           style=${this._anchorStyle}>
         <div class="mcp-panel-header">
           <h3>MCP servers</h3>
           <button
@@ -166,7 +220,6 @@ export class McpPanel extends LitElement {
               <th scope="col">Status</th>
               <th scope="col">Tools</th>
               <th scope="col">Payload</th>
-              <th scope="col">Global</th>
               <th scope="col">This chat</th>
             </tr>
           </thead>
@@ -180,20 +233,11 @@ export class McpPanel extends LitElement {
                 <td>
                   <input
                     type="checkbox"
-                    class="mcp-global-toggle"
-                    aria-label=${`Enable ${row.name} globally`}
-                    .checked=${row.enabled}
-                    @change=${(e) => this.#toggleGlobal(row.name, e.target.checked)}
-                  >
-                </td>
-                <td>
-                  <input
-                    type="checkbox"
-                    class="mcp-suppress-toggle"
-                    aria-label=${`Suppress ${row.name} in this conversation`}
-                    .checked=${row.suppressed}
+                    class="mcp-chat-toggle"
+                    aria-label=${`Use ${row.name} in this chat`}
+                    .checked=${!row.suppressed}
                     ?disabled=${!row.enabled}
-                    @change=${(e) => this.#toggleSuppressed(row.name, e.target.checked)}
+                    @change=${(e) => this.#toggleSuppressed(row.name, !e.target.checked)}
                   >
                 </td>
               </tr>

@@ -1,0 +1,83 @@
+/* MCP settings surface (#2351) — global enable/disable rows hosted as a tab
+   in the config panel (the gear's settings entry point). Compact list rows,
+   one per server: name, live status, tool count and payload size, and the
+   global toggle. */
+
+.mcp-settings-list {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+  padding: 0.5rem;
+  overflow-y: auto;
+}
+
+.mcp-settings-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  padding: 0.5rem 0.6rem;
+  border-radius: 6px;
+}
+
+.mcp-settings-row:hover {
+  background: var(--pico-primary-focus);
+}
+
+.mcp-settings-info {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  min-width: 0;
+  flex-wrap: wrap;
+}
+
+.mcp-settings-name code {
+  font-size: 0.85rem;
+}
+
+.mcp-settings-status {
+  font-size: 0.7rem;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  padding: 0.1rem 0.35rem;
+  border-radius: 3px;
+  background: var(--pico-muted-border-color);
+  color: var(--pico-muted-color);
+}
+
+.mcp-settings-status[data-status='connected'] {
+  background: var(--pico-ins-color, #2e7d32);
+  color: var(--pico-primary-inverse);
+}
+
+.mcp-settings-meta {
+  font-size: 0.75rem;
+  color: var(--pico-muted-color);
+  font-variant-numeric: tabular-nums;
+}
+
+.mcp-settings-enable {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  margin: 0;
+  font-size: 0.8rem;
+  white-space: nowrap;
+}
+
+.mcp-settings-enable input[type='checkbox'] {
+  margin: 0;
+}
+
+.mcp-settings-error {
+  padding: 0.75rem 1rem;
+  margin: 0;
+  color: var(--pico-del-color, #c0392b);
+}
+
+.mcp-settings-empty {
+  padding: 1rem 0.75rem;
+  margin: 0;
+  color: var(--pico-muted-color);
+}
