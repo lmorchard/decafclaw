@@ -722,7 +722,6 @@ def _iso_from_ts(timestamp: float) -> str | None:
 async def probe_schedules(ctx: "Context") -> MiseSection:
     """Cron inventory plus degraded/failed runs in the last 24 hours."""
     from . import schedules
-    from .conversation_paths import iter_conversation_archives
 
     config = ctx.config
     tasks = await asyncio.to_thread(schedules.discover_schedules, config)
@@ -754,12 +753,6 @@ async def probe_schedules(ctx: "Context") -> MiseSection:
         )
 
     faults = [record for record in activity if record.get("has_error") or record.get("degraded")]
-    archive_paths = {}
-    if faults:
-        try:
-            archive_paths = {conv_id: str(path) for conv_id, path in iter_conversation_archives(config)}
-        except OSError:
-            archive_paths = {}
 
     if faults:
         status = STATUS_FAULT
@@ -777,7 +770,7 @@ async def probe_schedules(ctx: "Context") -> MiseSection:
         summary=(
             f"{enabled_count} enabled · {len(due)} due · {len(faults)} fault run{'s' if len(faults) != 1 else ''}/24h"
         ),
-        pointers=[archive_paths[record["conv_id"]] for record in faults if record["conv_id"] in archive_paths][:5],
+        pointers=[record["archive_path"] for record in faults if record.get("archive_path")][:5],
         data={
             "enabled_count": enabled_count,
             "due": due,

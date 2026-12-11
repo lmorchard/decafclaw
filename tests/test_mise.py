@@ -321,6 +321,30 @@ class TestScheduledActivityDedup:
         assert parsed.count(str(dream_path)) == 1
         assert len(parsed) == len(set(parsed)), f"archive parsed more than once: {parsed}"
 
+    @pytest.mark.asyncio
+    async def test_fault_pointers_do_not_rescan_all_conversation_archives(self, ctx, monkeypatch):
+        """#2424: probes must reuse archive_path from collect_scheduled_activity
+        instead of walking iter_conversation_archives when building fault pointers.
+        """
+        import decafclaw.conversation_paths as conversation_paths
+
+        ts = (datetime.now(timezone.utc) - timedelta(hours=1)).astimezone().replace(tzinfo=None)
+        conv_dir = ctx.config.workspace_path / "sessions" / f"schedule-kindle-{ts.strftime('%Y%m%d-%H%M%S')}"
+        conv_dir.mkdir(parents=True, exist_ok=True)
+        archive_path = conv_dir / "archive.jsonl"
+        archive_path.write_text(json.dumps({"role": "tool", "content": "[error: boom]"}) + "\n", encoding="utf-8")
+
+        def _forbid_full_walk(_config):
+            raise AssertionError("probe_schedules must not call iter_conversation_archives")
+
+        monkeypatch.setattr(conversation_paths, "iter_conversation_archives", _forbid_full_walk)
+
+        snapshot = await MiseRegistry().collect(ctx, sections=["schedules"])
+        schedules = snapshot.section("schedules")
+        assert schedules is not None
+        assert schedules.status == "fault"
+        assert str(archive_path) in schedules.pointers
+
 
 class TestSnapshot:
     def test_json_and_summary(self):
