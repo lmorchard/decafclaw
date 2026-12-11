@@ -121,6 +121,11 @@ board — see [newsletter](newsletter.md).
 
 - discovers skill probes, then runs the selected sections **concurrently**
   with a bounded pool (`mise.max_concurrency`);
+- installs one per-collection parsed-record cache
+  (`scheduled_activity.collection_cache`) around the concurrent gather, so
+  probes that need scheduled activity — `schedules`, `newsletter`, and any
+  future contributor — parse each `sessions/*/archive.jsonl` at most once
+  per pass instead of once per probe (#2401);
 - applies an independent per-probe timeout (`mise.probe_timeout_sec`, or a
   per-probe override on `register`);
 - isolates failures — a raising or timed-out probe becomes

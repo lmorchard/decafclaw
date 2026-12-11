@@ -46,6 +46,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
 
+from .scheduled_activity import collect_scheduled_activity, collection_cache
+
 if TYPE_CHECKING:
     from .context import Context
 
@@ -283,7 +285,11 @@ class MiseRegistry:
                     log.warning("mise probe %r failed: %s", entry.name, exc)
                     return _fault_section(entry.name, f"{type(exc).__name__}: {exc}", started)
 
-        results = await asyncio.gather(*(run(entry) for entry in selected))
+        # One cache per collection pass (#2401): probes that need scheduled
+        # activity share parsed records instead of each re-reading the same
+        # sessions/*/archive.jsonl files.
+        with collection_cache():
+            results = await asyncio.gather(*(run(entry) for entry in selected))
         return MiseSnapshot(sections=list(results))
 
 
@@ -717,7 +723,6 @@ async def probe_schedules(ctx: "Context") -> MiseSection:
     """Cron inventory plus degraded/failed runs in the last 24 hours."""
     from . import schedules
     from .conversation_paths import iter_conversation_archives
-    from .scheduled_activity import collect_scheduled_activity
 
     config = ctx.config
     tasks = await asyncio.to_thread(schedules.discover_schedules, config)
