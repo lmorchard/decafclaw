@@ -11,12 +11,14 @@ from decafclaw.events import EventBus
 from decafclaw.schedules import (
     ScheduleTask,
     discover_schedules,
+    find_ripe_tasks,
     is_due,
     parse_schedule_file,
     read_last_run,
     run_schedule_task,
     run_schedule_timer,
     serialize_to_markdown,
+    trigger_decision,
     write_last_run,
     write_overlay,
 )
@@ -64,10 +66,18 @@ class TestParseScheduleFile:
         f.write_text("---\nchannel: '#foo'\n---\n\nNo schedule.\n")
         assert parse_schedule_file(f) is None
 
-    def test_invalid_cron_returns_none(self, tmp_path):
-        f = tmp_path / "bad-cron.md"
-        f.write_text("---\nschedule: 'not a cron'\n---\n\nBad cron.\n")
-        assert parse_schedule_file(f) is None
+    def test_non_cron_schedule_is_semantic_condition(self, tmp_path):
+        """A non-cron `schedule:` string is a semantic condition, not an error.
+
+        The text is advisory (it rides the prompt of any run); deterministic
+        gating comes from `trigger:` (#2163).
+        """
+        f = tmp_path / "semantic.md"
+        f.write_text("---\nschedule: 'When untriaged issues exist'\n---\n\nSemantic.\n")
+        task = parse_schedule_file(f)
+        assert task is not None
+        assert task.schedule == "When untriaged issues exist"
+        assert task.trigger == {}
 
     def test_no_frontmatter_returns_none(self, tmp_path):
         f = tmp_path / "plain.md"
@@ -1569,3 +1579,350 @@ class TestExtractFrontmatterText:
         from decafclaw.skills import _extract_frontmatter_text
 
         assert _extract_frontmatter_text("---\na: 1\n") == ""
+
+
+# -- Declarative triggers (#2163) ------------------------------------------------
+
+
+class TestTriggerFrontmatter:
+    """`trigger:` frontmatter parsing and semantic `schedule:` strings."""
+
+    def test_trigger_mapping_parsed(self, tmp_path):
+        f = tmp_path / "t.md"
+        f.write_text('---\nschedule: "0 9 * * *"\ntrigger:\n  untriaged_issues: ">0"\n  cooldown: 4h\n---\nDo it.\n')
+        task = parse_schedule_file(f)
+        assert task is not None
+        assert task.trigger == {"untriaged_issues": ">0", "cooldown": "4h"}
+        assert task.schedule == "0 9 * * *"
+
+    def test_trigger_without_schedule_is_valid(self, tmp_path):
+        """Condition-driven tasks need no cron expression."""
+        f = tmp_path / "t.md"
+        f.write_text('---\ntrigger:\n  vault_cadence.unprocessed_journal_entries: ">0"\n---\nDo it.\n')
+        task = parse_schedule_file(f)
+        assert task is not None
+        assert task.schedule == ""
+        assert task.trigger == {"vault_cadence.unprocessed_journal_entries": ">0"}
+
+    def test_invalid_trigger_mapping_rejected(self, tmp_path):
+        f = tmp_path / "t.md"
+        f.write_text('---\ntrigger: "not-a-mapping"\n---\nBody.\n')
+        assert parse_schedule_file(f) is None
+
+    def test_invalid_trigger_expression_rejected(self, tmp_path):
+        f = tmp_path / "t.md"
+        f.write_text('---\nschedule: "0 9 * * *"\ntrigger:\n  cooldown: "every tuesday"\n---\nBody.\n')
+        assert parse_schedule_file(f) is None
+
+    def test_trigger_is_known_key(self, tmp_path):
+        f = tmp_path / "t.md"
+        f.write_text('---\ntrigger:\n  x: ">0"\n---\nBody.\n')
+        task = parse_schedule_file(f)
+        assert task is not None
+        assert task.unknown_keys == []
+
+    def test_is_due_false_without_cron(self, config):
+        """Semantic and condition-driven tasks are never clock-due."""
+        semantic = ScheduleTask(name="s", schedule="When X exist", body="", source="admin", path=Path("/fake"))
+        assert is_due(config, semantic) is False
+        condition_driven = ScheduleTask(name="s", schedule="", body="", source="admin", path=Path("/fake"))
+        assert is_due(config, condition_driven) is False
+
+
+class TestTriggerSerialization:
+    def test_round_trip_through_serialize(self, tmp_path):
+        task = ScheduleTask(
+            name="rt",
+            schedule="When reviews wait",
+            body="B",
+            source="admin",
+            path=Path("/fake"),
+            trigger={"cooldown": "4h", "untriaged_issues": ">0"},
+        )
+        f = tmp_path / "rt.md"
+        f.write_text(serialize_to_markdown(task))
+        parsed = parse_schedule_file(f)
+        assert parsed is not None
+        assert parsed.trigger == {"cooldown": "4h", "untriaged_issues": ">0"}
+        assert parsed.schedule == "When reviews wait"
+
+    def test_trigger_only_round_trip(self, tmp_path):
+        task = ScheduleTask(
+            name="rt",
+            schedule="",
+            body="B",
+            source="admin",
+            path=Path("/fake"),
+            trigger={"cooldown": "1h"},
+        )
+        f = tmp_path / "rt.md"
+        f.write_text(serialize_to_markdown(task))
+        parsed = parse_schedule_file(f)
+        assert parsed is not None
+        assert parsed.schedule == ""
+        assert parsed.trigger == {"cooldown": "1h"}
+
+    def test_write_overlay_patches_trigger(self, config):
+        admin = config.agent_path / "schedules"
+        admin.mkdir(parents=True)
+        (admin / "ov.md").write_text('---\nschedule: "0 3 * * *"\n---\nBody.\n')
+        task = write_overlay(config, "ov", {"trigger": {"cooldown": "2h", "x": ">0"}})
+        assert task.trigger == {"cooldown": "2h", "x": ">0"}
+
+    def test_write_overlay_rejects_invalid_trigger(self, config):
+        admin = config.agent_path / "schedules"
+        admin.mkdir(parents=True)
+        (admin / "ov.md").write_text('---\nschedule: "0 3 * * *"\n---\nBody.\n')
+        with pytest.raises(ValueError):
+            write_overlay(config, "ov", {"trigger": {"cooldown": "bogus"}})
+        with pytest.raises(ValueError):
+            write_overlay(config, "ov", {"trigger": "nope"})
+        # Nothing was written on the rejected patches.
+        tasks = {t.name: t for t in discover_schedules(config)}
+        assert tasks["ov"].trigger == {}
+
+    def test_write_overlay_preserves_trigger_on_other_patch(self, config):
+        admin = config.agent_path / "schedules"
+        admin.mkdir(parents=True)
+        (admin / "ov.md").write_text('---\nschedule: "0 3 * * *"\ntrigger:\n  cooldown: 4h\n---\nBody.\n')
+        task = write_overlay(config, "ov", {"enabled": False})
+        assert task.enabled is False
+        assert task.trigger == {"cooldown": "4h"}
+
+    def test_write_overlay_empty_trigger_clears(self, config):
+        admin = config.agent_path / "schedules"
+        admin.mkdir(parents=True)
+        (admin / "ov.md").write_text('---\nschedule: "0 3 * * *"\ntrigger:\n  cooldown: 4h\n---\nBody.\n')
+        task = write_overlay(config, "ov", {"trigger": {}})
+        assert task.trigger == {}
+
+
+class TestTriggerDecisionAndMatcher:
+    """trigger_decision / find_ripe_tasks glue over the pure matcher."""
+
+    def _task(self, **kwargs):
+        defaults = dict(name="t", schedule="", body="B", source="admin", path=Path("/fake"))
+        defaults.update(kwargs)
+        return ScheduleTask(**defaults)
+
+    def test_ripe_with_satisfying_snapshot(self, config):
+        from decafclaw.mise import MiseSection, MiseSnapshot
+
+        task = self._task(trigger={"untriaged_issues": ">0", "cooldown": "1h"})
+        write_last_run(config, "t", time.time() - 7200)
+        snap = MiseSnapshot(sections=[MiseSection(name="gh", status="ok", data={"untriaged_issues": 4})])
+        assert find_ripe_tasks(config, [task], snap) == [task]
+
+    def test_not_ripe_when_predicate_fails(self, config):
+        from decafclaw.mise import MiseSection, MiseSnapshot
+
+        task = self._task(trigger={"untriaged_issues": ">0"})
+        snap = MiseSnapshot(sections=[MiseSection(name="gh", status="ok", data={"untriaged_issues": 0})])
+        assert find_ripe_tasks(config, [task], snap) == []
+
+    def test_not_ripe_during_cooldown(self, config):
+        from decafclaw.mise import MiseSection, MiseSnapshot
+
+        task = self._task(trigger={"cooldown": "4h"})
+        write_last_run(config, "t", time.time())
+        assert find_ripe_tasks(config, [task], None) == []
+
+    def test_clock_tasks_not_reported_by_matcher(self, config):
+        plain = self._task(name="p", schedule="* * * * *")
+        assert find_ripe_tasks(config, [plain], None) == []
+
+    def test_invalid_trigger_is_unripe_with_reason(self, config):
+        from decafclaw.mise import MiseSnapshot
+
+        task = self._task(trigger={"bad": "???"})  # unreachable via parse; defensive
+        decision = trigger_decision(config, task, MiseSnapshot(sections=[]))
+        assert decision.ripe is False
+        assert decision.reasons
+
+
+class TestRunScheduleTimerTriggers:
+    """Timer-loop integration: trigger tasks run only when ripe."""
+
+    @staticmethod
+    def _fake_run(executed):
+        async def fake_run(cfg, bus, mgr, task):
+            executed.append(task.name)
+            return {"task_name": task.name, "channel": "", "response": "ok", "is_ok": True, "context_id": None}
+
+        return fake_run
+
+    async def _run_timer(self, config, poll_seconds=0.05):
+        from decafclaw.conversation_manager import ConversationManager
+
+        manager = ConversationManager(config, EventBus())
+        shutdown = asyncio.Event()
+        asyncio.create_task(_stop_after(shutdown, poll_seconds))
+        await run_schedule_timer(config, EventBus(), manager, shutdown, poll_interval=0.02)
+
+    @pytest.mark.asyncio
+    async def test_cooldown_only_trigger_runs(self, config):
+        """A trigger task with no predicates needs no snapshot and fires."""
+        admin = config.agent_path / "schedules"
+        admin.mkdir(parents=True)
+        (admin / "ripe-task.md").write_text("---\ntrigger:\n  cooldown: 4h\n---\nDo the thing.\n")
+
+        executed = []
+        with patch("decafclaw.schedules.run_schedule_task", side_effect=self._fake_run(executed)):
+            await self._run_timer(config)
+
+        assert "ripe-task" in executed
+
+    @pytest.mark.asyncio
+    async def test_predicate_unmet_skips_without_turn(self, config):
+        """Unmet preconditions skip the task — no LLM turn is enqueued."""
+        from decafclaw.mise import MiseSection, MiseSnapshot
+
+        admin = config.agent_path / "schedules"
+        admin.mkdir(parents=True)
+        (admin / "gated.md").write_text(
+            '---\ntrigger:\n  gh.untriaged_issues: ">0"\n  cooldown: 4h\n---\nDo the thing.\n'
+        )
+
+        async def fake_collect(ctx, sections=None):
+            return MiseSnapshot(sections=[MiseSection(name="gh", status="ok", data={"untriaged_issues": 0})])
+
+        executed = []
+        with (
+            patch("decafclaw.schedules.run_schedule_task", side_effect=self._fake_run(executed)),
+            patch("decafclaw.schedules.collect_mise", side_effect=fake_collect),
+        ):
+            await self._run_timer(config)
+
+        assert "gated" not in executed
+
+    @pytest.mark.asyncio
+    async def test_predicate_met_runs(self, config):
+        from decafclaw.mise import MiseSection, MiseSnapshot
+
+        admin = config.agent_path / "schedules"
+        admin.mkdir(parents=True)
+        (admin / "gated.md").write_text(
+            '---\ntrigger:\n  gh.untriaged_issues: ">0"\n  cooldown: 4h\n---\nDo the thing.\n'
+        )
+
+        async def fake_collect(ctx, sections=None):
+            return MiseSnapshot(sections=[MiseSection(name="gh", status="ok", data={"untriaged_issues": 3})])
+
+        executed = []
+        with (
+            patch("decafclaw.schedules.run_schedule_task", side_effect=self._fake_run(executed)),
+            patch("decafclaw.schedules.collect_mise", side_effect=fake_collect),
+        ):
+            await self._run_timer(config)
+
+        assert "gated" in executed
+
+    @pytest.mark.asyncio
+    async def test_cooldown_blocks_immediate_refire(self, config):
+        """Last-run timestamps enforce the cooldown between runs."""
+        admin = config.agent_path / "schedules"
+        admin.mkdir(parents=True)
+        (admin / "cooled.md").write_text("---\ntrigger:\n  cooldown: 4h\n---\nDo the thing.\n")
+        write_last_run(config, "cooled", time.time())
+
+        executed = []
+        with patch("decafclaw.schedules.run_schedule_task", side_effect=self._fake_run(executed)):
+            await self._run_timer(config)
+
+        assert "cooled" not in executed
+
+    @pytest.mark.asyncio
+    async def test_cron_plus_trigger_requires_both(self, config):
+        """With both gates declared, cron due AND trigger ripe must hold."""
+        from decafclaw.mise import MiseSection, MiseSnapshot
+
+        admin = config.agent_path / "schedules"
+        admin.mkdir(parents=True)
+        (admin / "both.md").write_text(
+            '---\nschedule: "* * * * *"\ntrigger:\n  gh.untriaged_issues: ">0"\n---\nDo the thing.\n'
+        )
+        # Ran moments ago → cron not due again this minute, even though ripe.
+        write_last_run(config, "both", time.time())
+
+        async def fake_collect(ctx, sections=None):
+            return MiseSnapshot(sections=[MiseSection(name="gh", status="ok", data={"untriaged_issues": 9})])
+
+        executed = []
+        with (
+            patch("decafclaw.schedules.run_schedule_task", side_effect=self._fake_run(executed)),
+            patch("decafclaw.schedules.collect_mise", side_effect=fake_collect),
+        ):
+            await self._run_timer(config)
+
+        assert "both" not in executed
+
+    @pytest.mark.asyncio
+    async def test_semantic_only_schedule_does_not_fire(self, config):
+        """A semantic condition string alone is advisory: the timer skips it."""
+        admin = config.agent_path / "schedules"
+        admin.mkdir(parents=True)
+        (admin / "advisory.md").write_text('---\nschedule: "When untriaged issues exist"\n---\nDo the thing.\n')
+
+        executed = []
+        with patch("decafclaw.schedules.run_schedule_task", side_effect=self._fake_run(executed)):
+            await self._run_timer(config)
+
+        assert "advisory" not in executed
+
+
+async def _stop_after(shutdown, delay):
+    await asyncio.sleep(delay)
+    shutdown.set()
+
+
+class TestSemanticConditionPrompt:
+    @pytest.mark.asyncio
+    async def test_condition_rides_the_prompt(self, config):
+        """A semantic `schedule:` string is injected as activation-condition text."""
+        from decafclaw.conversation_manager import ConversationManager
+
+        manager = ConversationManager(config, EventBus())
+        task = ScheduleTask(
+            name="semantic-task",
+            schedule="When PR reviews are waiting",
+            body="Do the thing.",
+            source="admin",
+            path=Path("/fake"),
+        )
+        seen = {}
+
+        async def fake_run(ctx, user_message, history, **kwargs):
+            from decafclaw.media import ToolResult
+
+            seen["prompt"] = user_message
+            return ToolResult(text="Done.")
+
+        with patch("decafclaw.agent.run_agent_turn", side_effect=fake_run), patch("decafclaw.notifications.notify"):
+            await run_schedule_task(config, EventBus(), manager, task)
+
+        assert "Activation condition: When PR reviews are waiting" in seen["prompt"]
+
+    @pytest.mark.asyncio
+    async def test_cron_task_prompt_unchanged(self, config):
+        from decafclaw.conversation_manager import ConversationManager
+
+        manager = ConversationManager(config, EventBus())
+        task = ScheduleTask(
+            name="cron-task",
+            schedule="0 9 * * *",
+            body="Do the thing.",
+            source="admin",
+            path=Path("/fake"),
+        )
+        seen = {}
+
+        async def fake_run(ctx, user_message, history, **kwargs):
+            from decafclaw.media import ToolResult
+
+            seen["prompt"] = user_message
+            return ToolResult(text="Done.")
+
+        with patch("decafclaw.agent.run_agent_turn", side_effect=fake_run), patch("decafclaw.notifications.notify"):
+            await run_schedule_task(config, EventBus(), manager, task)
+
+        assert "Activation condition:" not in seen["prompt"]
