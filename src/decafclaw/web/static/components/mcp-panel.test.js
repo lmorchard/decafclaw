@@ -53,11 +53,9 @@ describe('mcp-panel (#2263)', () => {
       if (u.pathname === '/api/conversations/c1/mcp/servers' && method === 'GET') {
         return jsonResponse(ROWS);
       }
-      if (u.pathname === '/api/mcp/servers/docs' && method === 'PATCH') {
-        return jsonResponse({ ...ROWS[0], enabled: false, status: 'disabled', tool_count: 0 });
-      }
       if (u.pathname === '/api/conversations/c1/mcp/servers/big' && method === 'PATCH') {
-        return jsonResponse({ ...ROWS[1], suppressed: false });
+        const body = JSON.parse(String(options?.body));
+        return jsonResponse({ ...ROWS[1], suppressed: body.suppressed });
       }
       return jsonResponse({ detail: 'not found' }, 404);
     });
@@ -87,9 +85,27 @@ describe('mcp-panel (#2263)', () => {
     return el;
   }
 
-  /** @param {string} selector */
-  function panel(selector) {
+  /** @param {string} [selector] */
+  function panel(selector = '.mcp-panel') {
     return document.querySelector(`.mcp-panel-mount ${selector}`);
+  }
+
+  /**
+   * Places a control-strip-style trigger button in the document with a
+   * fixed viewport rect, so anchoring tests can control what the panel
+   * measures. @param {Partial<DOMRect>} rect
+   * @returns {HTMLElement}
+   */
+  function stubTriggerRect(rect) {
+    const trigger = document.createElement('button');
+    trigger.className = 'mcp-open-btn';
+    vi.spyOn(trigger, 'getBoundingClientRect').mockReturnValue(/** @type {DOMRect} */ ({
+      left: 0, top: 0, right: 0, bottom: 0, width: 0, height: 0, x: 0, y: 0,
+      toJSON: () => ({}),
+      ...rect,
+    }));
+    document.body.append(trigger);
+    return trigger;
   }
 
   it('renders server status, tool counts, and payload sizes', async () => {
@@ -105,33 +121,35 @@ describe('mcp-panel (#2263)', () => {
     expect(off?.querySelector('.mcp-status')?.getAttribute('data-status')).toBe('disabled');
   });
 
-  it('marks conversation-suppressed rows', async () => {
+  it('marks conversation-suppressed rows with an unchecked availability toggle', async () => {
     await mount();
+    // "This chat" is an availability toggle (#2351): checked means the
+    // server's tools are usable here, unchecked means suppressed.
     const big = document.querySelector('.mcp-panel-mount tr[data-server="big"]');
     expect(big?.getAttribute('data-suppressed')).toBe('true');
-    const toggle = /** @type {HTMLInputElement} */ (big?.querySelector('.mcp-suppress-toggle'));
-    expect(toggle.checked).toBe(true);
-  });
-
-  it('persists a global toggle and refreshes', async () => {
-    await mount();
+    const toggle = /** @type {HTMLInputElement} */ (big?.querySelector('.mcp-chat-toggle'));
+    expect(toggle.checked).toBe(false);
+    expect(toggle.getAttribute('aria-label')).toBe('Use big in this chat');
     const docs = document.querySelector('.mcp-panel-mount tr[data-server="docs"]');
-    const toggle = /** @type {HTMLInputElement} */ (docs?.querySelector('.mcp-global-toggle'));
-    toggle.checked = false;
-    toggle.dispatchEvent(new Event('change'));
-    await vi.waitFor(() => {
-      expect(
-        fetchMock.mock.calls.some(
-          ([url, opts]) => String(url).endsWith('/api/mcp/servers/docs') && opts?.method === 'PATCH',
-        ),
-      ).toBe(true);
-    });
+    const docsToggle = /** @type {HTMLInputElement} */ (docs?.querySelector('.mcp-chat-toggle'));
+    expect(docsToggle.checked).toBe(true);
   });
 
-  it('toggles conversation suppression for the current conversation', async () => {
+  it('has no global toggle column (#2351)', async () => {
+    await mount();
+    // Global enable/disable moved to the settings surface (config panel's
+    // MCP tab); the popover is conversation-scoped only.
+    expect(panel('.mcp-global-toggle')).toBeNull();
+    const headers = [...document.querySelectorAll('.mcp-panel-mount .mcp-table thead th')]
+      .map((th) => th.textContent?.trim());
+    expect(headers).toEqual(['Server', 'Status', 'Tools', 'Payload', 'This chat']);
+  });
+
+  it('toggles conversation availability for the current conversation', async () => {
     await mount();
     const big = document.querySelector('.mcp-panel-mount tr[data-server="big"]');
-    const toggle = /** @type {HTMLInputElement} */ (big?.querySelector('.mcp-suppress-toggle'));
+    const toggle = /** @type {HTMLInputElement} */ (big?.querySelector('.mcp-chat-toggle'));
+    // Unchecking suppresses the server for this conversation...
     toggle.checked = false;
     toggle.dispatchEvent(new Event('change'));
     const call = await vi.waitFor(() => {
@@ -141,7 +159,61 @@ describe('mcp-panel (#2263)', () => {
       expect(found).toBeTruthy();
       return found;
     });
-    expect(JSON.parse(String(call?.[1]?.body))).toEqual({ suppressed: false });
+    expect(JSON.parse(String(call?.[1]?.body))).toEqual({ suppressed: true });
+    // ...and re-checking restores it.
+    fetchMock.mockClear();
+    toggle.checked = true;
+    toggle.dispatchEvent(new Event('change'));
+    const restore = await vi.waitFor(() => {
+      const found = fetchMock.mock.calls.find(
+        ([url, opts]) => String(url).endsWith('/api/conversations/c1/mcp/servers/big') && opts?.method === 'PATCH',
+      );
+      expect(found).toBeTruthy();
+      return found;
+    });
+    expect(JSON.parse(String(restore?.[1]?.body))).toEqual({ suppressed: false });
+  });
+
+  it('anchors the panel above a trigger near the viewport bottom', async () => {
+    // The control strip hugs the viewport bottom: a 44px trigger at
+    // (700, 620) in jsdom's 1024x768 viewport leaves ~96px below, too
+    // little for the table, so the panel flips above the trigger the way
+    // the files-modified panel anchors its own (#2202).
+    stubTriggerRect({ left: 700, top: 620, right: 744, bottom: 664, width: 44, height: 44 });
+    await mount();
+    const style = /** @type {HTMLElement} */ (panel())?.style;
+    expect(style?.getPropertyValue('--mcp-left')).toBe('336px');
+    expect(style?.getPropertyValue('--mcp-top')).toBe('auto');
+    expect(style?.getPropertyValue('--mcp-bottom')).toBe('152px');
+    expect(style?.getPropertyValue('--mcp-width')).toBe('680px');
+    expect(style?.getPropertyValue('--mcp-max')).toBe('460px');
+  });
+
+  it('anchors the panel below a trigger with room underneath', async () => {
+    stubTriggerRect({ left: 100, top: 100, right: 144, bottom: 144, width: 44, height: 44 });
+    await mount();
+    const style = /** @type {HTMLElement} */ (panel())?.style;
+    expect(style?.getPropertyValue('--mcp-left')).toBe('100px');
+    expect(style?.getPropertyValue('--mcp-top')).toBe('148px');
+    expect(style?.getPropertyValue('--mcp-bottom')).toBe('auto');
+  });
+
+  it('keeps the default placement when no trigger is in view', async () => {
+    await mount();
+    const style = /** @type {HTMLElement} */ (panel())?.style;
+    expect(style?.getPropertyValue('--mcp-left')).toBe('');
+  });
+
+  it('re-anchors when the viewport changes while open', async () => {
+    const trigger = stubTriggerRect({ left: 100, top: 100, right: 144, bottom: 144, width: 44, height: 44 });
+    await mount();
+    expect(panel()?.style?.getPropertyValue('--mcp-top')).toBe('148px');
+    vi.spyOn(trigger, 'getBoundingClientRect').mockReturnValue(
+      /** @type {DOMRect} */ ({ left: 700, top: 620, right: 744, bottom: 664, width: 44, height: 44, x: 700, y: 620, toJSON: () => ({}) }),
+    );
+    window.dispatchEvent(new Event('resize'));
+    await el.updateComplete;
+    expect(panel()?.style?.getPropertyValue('--mcp-bottom')).toBe('152px');
   });
 
   it('does not fetch until open with a conversation id', async () => {
