@@ -3320,7 +3320,9 @@
                   "trigger": {
                     "anyOf": [
                       {
-                        "additionalProperties": true,
+                        "additionalProperties": {
+                          "type": "string"
+                        },
                         "type": "object"
                       },
                       {
@@ -7333,7 +7335,9 @@
             "title": "Pre Script"
           },
           "trigger": {
-            "additionalProperties": true,
+            "additionalProperties": {
+              "type": "string"
+            },
             "type": "object",
             "title": "Trigger",
             "default": {}

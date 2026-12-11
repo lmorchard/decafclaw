@@ -68,7 +68,7 @@ SAMPLES = {
     str: "sample-value",
     list[str]: ["sample-value"],
     float: 15.0,
-    dict: {"untriaged_issues": ">0", "cooldown": "4h"},
+    dict[str, str]: {"untriaged_issues": ">0", "cooldown": "4h"},
 }
 
 

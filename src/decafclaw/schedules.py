@@ -112,7 +112,7 @@ class ScheduleTask:
     # here as the schedule text when it is not a valid cron expression);
     # that text is advisory prompt content, the deterministic gate is
     # `trigger`. See decafclaw/schedule_triggers.py.
-    trigger: dict = field(default_factory=dict)
+    trigger: dict[str, str] = field(default_factory=dict)
     # Frontmatter keys the parser does not recognize. Diagnostic only —
     # never serialized back, never patchable. Exists so a typo'd key is
     # visible in the UI instead of being silently dropped (#729).
@@ -185,7 +185,7 @@ def parse_schedule_file(path: Path) -> ScheduleTask | None:
     # `trigger:` is a declarative precondition mapping (#2163). An invalid
     # declaration rejects the file the same way an invalid cron does — a
     # typo'd gate must fail closed, not silently become "always ripe".
-    trigger: dict = {}
+    trigger: dict[str, str] = {}
     trigger_raw = meta.get("trigger")
     if trigger_raw is not None:
         if not isinstance(trigger_raw, dict):

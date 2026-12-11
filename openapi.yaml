@@ -2153,7 +2153,8 @@ paths:
                   title: Pre Script
                 trigger:
                   anyOf:
-                  - additionalProperties: true
+                  - additionalProperties:
+                      type: string
                     type: object
                   - type: 'null'
                   title: Trigger
@@ -4804,7 +4805,8 @@ components:
           type: string
           title: Pre Script
         trigger:
-          additionalProperties: true
+          additionalProperties:
+            type: string
           type: object
           title: Trigger
           default: {}

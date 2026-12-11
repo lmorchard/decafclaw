@@ -170,7 +170,7 @@ class ScheduleResponse(BaseModel):
     shell_patterns: list[str]
     email_recipients: list[str]
     pre_script: str
-    trigger: dict = {}
+    trigger: dict[str, str] = {}
     unknown_keys: list[str]
     frontmatter_raw: str
     body: str
@@ -209,7 +209,7 @@ class ScheduleUpdateRequest(BaseModel):
     shell_patterns: list[str] | None = None
     email_recipients: list[str] | None = None
     pre_script: str | None = None
-    trigger: dict | None = None
+    trigger: dict[str, str] | None = None
 
     @field_validator("server_timeout")
     @classmethod

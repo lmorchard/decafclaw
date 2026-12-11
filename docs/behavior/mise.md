@@ -149,6 +149,18 @@ Collection fails open. A collector error logs and the wake turn continues
 without the block. Disabling `mise.enabled` skips both collection and
 injection.
 
+## Trigger matching
+
+The schedule timer consumes the same board as a deterministic gate (#2163):
+a schedule's `trigger:` frontmatter declares predicates plus a `cooldown`,
+and the timer collects a snapshot (at most once per 60s tick, only when a
+predicate-bearing task can use it) and runs a task only when every
+predicate holds and the cooldown has elapsed. Unmet preconditions skip the
+task without an LLM turn; a `fault` section or a missing snapshot never
+satisfies a predicate. `schedules.find_ripe_tasks(config, tasks, snapshot)`
+is the reusable matcher; `decafclaw/schedule_triggers.py` holds the pure
+parsing/evaluation layer. See [Schedules → Declarative triggers](schedules.md#declarative-triggers).
+
 ## Configuration
 
 ```json
