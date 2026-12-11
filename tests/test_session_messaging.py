@@ -363,6 +363,232 @@ class TestSessionSendCrossSession:
         assert deliver_mock == {}
 
 
+class TestSessionSendHomeTarget:
+    """`home`/`lobby` targets resolve to the user's canonical Home conversation (#2341).
+
+    Mirrors ``tool_session_switch``: the alias resolves through
+    ``ConversationIndex.get_or_create_home`` instead of requiring the literal
+    ``web-<user>-home`` id or failing when Home has not been created yet.
+    """
+
+    @pytest.mark.asyncio
+    async def test_home_alias_resolves_and_creates_missing_home(self, ctx, deliver_mock):
+        from decafclaw.web.conversations import ConversationIndex
+
+        ctx.conv_id = "unrelated-root"
+        index = ConversationIndex(ctx.config)
+        assert index.get("web-testuser-home") is None  # Home not opened yet
+
+        result = await tool_session_send(ctx, "home", "Need a decision on the router restart.", cross_session=True)
+
+        assert not result.text.startswith("[error:")
+        assert deliver_mock["target"] == "web-testuser-home"
+        assert result.data["target_conv_id"] == "web-testuser-home"
+        # Resolution lazily created the Home conversation in the index.
+        assert index.get("web-testuser-home") is not None
+
+    @pytest.mark.asyncio
+    async def test_lobby_alias_still_accepted(self, ctx, deliver_mock):
+        """Backwards compatibility: `lobby` keeps resolving to Home."""
+        result = await tool_session_send(ctx, "lobby", "FYI only.", cross_session=True)
+
+        assert not result.text.startswith("[error:")
+        assert deliver_mock["target"] == "web-testuser-home"
+
+    @pytest.mark.asyncio
+    async def test_home_alias_is_case_and_whitespace_insensitive(self, ctx, deliver_mock):
+        result = await tool_session_send(ctx, " HOME ", "check", cross_session=True)
+
+        assert not result.text.startswith("[error:")
+        assert deliver_mock["target"] == "web-testuser-home"
+
+    @pytest.mark.asyncio
+    async def test_home_sender_resolving_to_self_is_refused(self, ctx, deliver_mock):
+        """A sender that IS Home cannot decision-request itself via the alias."""
+        from decafclaw.web.conversations import ConversationIndex
+
+        ConversationIndex(ctx.config).get_or_create_home("testuser")
+        ctx.conv_id = "web-testuser-home"
+
+        result = await tool_session_send(ctx, "home", "note to self", cross_session=True)
+
+        assert result.text.startswith("[error:")
+        assert deliver_mock == {}
+
+    @pytest.mark.asyncio
+    async def test_note_mode_to_home_appends_without_wake(self, config, deliver_mock):
+        """`mode='note'` to the Home alias appends to Home's transcript, no wake turn."""
+        from decafclaw.archive import read_archive
+        from decafclaw.context import Context
+
+        bare = Context(config=config, event_bus=EventBus())
+        bare.conv_id = "some-other-session"
+        bare.user_id = "testuser"
+        bare.manager = None  # note mode needs no manager
+
+        result = await tool_session_send(bare, "home", "Passive status update.", cross_session=True, mode="note")
+
+        assert not result.text.startswith("[error:")
+        assert deliver_mock == {}  # no wake turn enqueued
+
+        rows = read_archive(config, "web-testuser-home")
+        assert len(rows) == 1
+        assert "Passive status update." in rows[0]["content"]
+        assert result.data["target_conv_id"] == "web-testuser-home"
+        assert result.data["mode"] == "note"
+
+
+class TestSessionSendDecisionRequest:
+    """Explicit attention/decision-request wakes (#2341).
+
+    ``expects_decision=True`` distinguishes a human-decision request from
+    the generic cross-session *no reply is expected* wrapper: the target
+    presents the question to the user and relays the human's answer back to
+    ``reply_to`` via ``session_send``. When the target has no live
+    subscriber (nobody focused on it), a high-priority notification
+    deep-links the target conversation.
+    """
+
+    @pytest.mark.asyncio
+    async def test_decision_request_prompt_replaces_no_reply_guard(self, ctx, deliver_mock):
+        from decafclaw.web.conversations import ConversationIndex
+
+        index = ConversationIndex(ctx.config)
+        index.get_or_create("source-session", "testuser", title="Burndown Runner")
+        ctx.conv_id = "source-session"
+
+        result = await tool_session_send(
+            ctx, "home", "Retry or skip the session that hit model 502?", cross_session=True, expects_decision=True
+        )
+
+        assert not result.text.startswith("[error:")
+        prompt = deliver_mock["text"]
+        assert "Retry or skip the session that hit model 502?" in prompt
+        # Distinct from the generic cross-session wrapper: the prompt asks
+        # for a human-relayed reply instead of forbidding any reply.
+        assert "No reply is expected" not in prompt
+        assert "do not send an automatic response" not in prompt
+        # The relay instruction names the conversation to reply to.
+        assert "source-session" in prompt
+        assert "session_send" in prompt
+        # Metadata carries the decision semantics for the delivered turn.
+        assert deliver_mock["metadata_extra"]["expects_decision"] is True
+        assert deliver_mock["metadata_extra"]["reply_to"] == "source-session"
+        assert result.data["expects_decision"] is True
+
+    @pytest.mark.asyncio
+    async def test_decision_request_reply_to_home_alias_resolves(self, ctx, deliver_mock):
+        result = await tool_session_send(
+            ctx, "test-conv--child-abc", "Decide: patch now or tomorrow?", expects_decision=True, reply_to="home"
+        )
+
+        assert not result.text.startswith("[error:")
+        assert deliver_mock["metadata_extra"]["reply_to"] == "web-testuser-home"
+        assert "web-testuser-home" in deliver_mock["text"]
+
+    @pytest.mark.asyncio
+    async def test_decision_request_unknown_reply_to_refused(self, ctx, deliver_mock):
+        result = await tool_session_send(
+            ctx, "test-conv--child-abc", "Decide?", expects_decision=True, reply_to="no-such-conversation"
+        )
+
+        assert result.text.startswith("[error:")
+        assert "reply_to" in result.text
+        assert deliver_mock == {}
+
+    @pytest.mark.asyncio
+    async def test_decision_request_other_users_conversation_reply_to_refused(self, ctx, deliver_mock):
+        from decafclaw.web.conversations import ConversationIndex
+
+        ConversationIndex(ctx.config).create("someone-else", title="Private Dossier")
+
+        result = await tool_session_send(
+            ctx, "test-conv--child-abc", "Decide?", expects_decision=True, reply_to="web-someone-else-deadbeef"
+        )
+
+        assert result.text.startswith("[error:")
+        assert "reply_to" in result.text
+        assert deliver_mock == {}
+
+    @pytest.mark.asyncio
+    async def test_decision_wake_notifies_when_target_unwatched(self, ctx, deliver_mock):
+        """No live subscriber on the target => high-priority notification."""
+        from decafclaw.notifications import read_inbox
+        from decafclaw.web.conversations import ConversationIndex
+
+        ConversationIndex(ctx.config).get_or_create_home("testuser")
+        assert not ctx.manager.has_subscribers("web-testuser-home")
+
+        result = await tool_session_send(
+            ctx, "home", "May I restart the homelab router?", cross_session=True, expects_decision=True
+        )
+
+        assert not result.text.startswith("[error:")
+        records, _ = read_inbox(ctx.config)
+        decisions = [r for r in records if r.category == "decision"]
+        assert len(decisions) == 1
+        rec = decisions[0]
+        assert rec.priority == "high"
+        assert rec.conv_id == "web-testuser-home"
+        assert rec.link == "conv://web-testuser-home"
+        assert "router" in rec.title or "router" in rec.body
+
+    @pytest.mark.asyncio
+    async def test_decision_wake_does_not_notify_when_target_watched(self, ctx, deliver_mock):
+        """A live subscriber on the target means the user is focused there."""
+        from decafclaw.notifications import read_inbox
+        from decafclaw.web.conversations import ConversationIndex
+
+        ConversationIndex(ctx.config).get_or_create_home("testuser")
+        ctx.manager.subscribe("web-testuser-home", lambda event: None)
+
+        await tool_session_send(
+            ctx, "home", "May I restart the homelab router?", cross_session=True, expects_decision=True
+        )
+
+        records, _ = read_inbox(ctx.config)
+        assert [r for r in records if r.category == "decision"] == []
+
+    @pytest.mark.asyncio
+    async def test_decision_wake_notification_failure_does_not_fail_delivery(self, ctx, deliver_mock, monkeypatch):
+        """The wake is already queued; a broken inbox must not error the send."""
+        from decafclaw import notifications as notifications_mod
+
+        async def boom(*args, **kwargs):
+            raise RuntimeError("inbox down")
+
+        monkeypatch.setattr(notifications_mod, "notify", boom)
+
+        result = await tool_session_send(
+            ctx, "home", "May I restart the router?", cross_session=True, expects_decision=True
+        )
+
+        assert not result.text.startswith("[error:")
+        assert "queued for delivery" in result.text
+
+    @pytest.mark.asyncio
+    async def test_rate_limited_decision_wake_does_not_notify(self, ctx, monkeypatch):
+        from unittest.mock import AsyncMock
+
+        from decafclaw.conversation_manager import TurnFuture
+
+        async def fake_deliver(*args, **kwargs):
+            fut = TurnFuture()
+            fut.set_result(None)
+            fut.queued = False
+            fut.rate_limited = True
+            return fut
+
+        monkeypatch.setattr("decafclaw.tools.session_tools.deliver_session_message", fake_deliver)
+        notify_mock = AsyncMock()
+        monkeypatch.setattr(ctx, "notify", notify_mock)
+
+        result = await tool_session_send(ctx, "home", "Decide?", cross_session=True, expects_decision=True)
+
+        assert result.text.startswith("[error:")
+        notify_mock.assert_not_awaited()
+
+
 class TestSessionSendNoteMode:
     """Passive 'note' delivery appends to the transcript without a wake turn (#2177)."""
 

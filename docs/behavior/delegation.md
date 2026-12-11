@@ -43,6 +43,8 @@ See [Agent Profiles](../agents/profiles.md) for the full scoping rules.
 - **Session-scoped by default** (`cross_session=true` reaches other conversations owned by the same user, attributed and guarded against ping-pong replies).
 - **`mode="wake"`** (default): queues a rate-limited `TurnKind.WAKE` turn without interrupting in-flight turns.
 - **`mode="note"`**: appends a passive message to the target archive without triggering a turn.
+- **`home`/`lobby` targets** resolve to the user's canonical Home conversation (`web-<user>-home`), lazily creating it when it has never been opened (#2341).
+- **`expects_decision=true`** marks a wake as an attention/decision request (#2341): the target presents the question to the user and relays the human's answer back to `reply_to` (default: the sending conversation) via `session_send`. When no client is subscribed to the target, a high-priority `decision` notification deep-links it (`conv://<id>`). See [Mise en Place](mise.md) for the Home attention desk's state context.
 
 ## Configuration & Limitations
 

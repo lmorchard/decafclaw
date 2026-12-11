@@ -59,6 +59,17 @@ def _classify_conv_id(conv_id: str) -> tuple[str, str]:
     return "unknown", conv_id
 
 
+def is_home_conv_id(conv_id: str) -> bool:
+    """True for the canonical Home conversation id (``web-{user}-home``).
+
+    The single convention check shared by the session tools and the mise
+    prompt injection: Home is the per-user attention desk (#2341), and its
+    id shape is the only reliable signal (child conv ids under Home do not
+    match, and non-web ids that merely end in ``-home`` must not match).
+    """
+    return conv_id.startswith("web-") and conv_id.endswith("-home")
+
+
 def is_web_conv_for_user(conv_id: str, username: str) -> bool:
     """Return True if ``conv_id`` is a web conversation belonging to ``username``.
 
@@ -340,7 +351,7 @@ class ConversationIndex:
         return conv
 
     def get_or_create_home(self, user_id: str) -> ConversationMeta:
-        """Get or lazily initialize the canonical Home / Lobby conversation for user_id."""
+        """Get or lazily initialize the canonical Home conversation for user_id."""
         home_id = f"web-{user_id}-home"
         existing = self.get(home_id)
         if existing:
@@ -349,7 +360,7 @@ class ConversationIndex:
         conv = ConversationMeta(
             conv_id=home_id,
             user_id=user_id,
-            title="Lobby",
+            title="Home",
             created_at=now,
             updated_at=now,
             custom_title=True,

@@ -1915,4 +1915,4 @@ async def test_get_home_conversation_route(authed_client):
     assert resp.status_code == 200
     data = resp.json()
     assert data["conv_id"] == "web-testuser-home"
-    assert data["title"] == "Lobby"
+    assert data["title"] == "Home"

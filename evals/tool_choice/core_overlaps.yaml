@@ -201,6 +201,22 @@
     the client view; session_create makes a new session instead of using the
     existing target.
 
+# -- session_send decision request to Home (#2341) ------------------------------
+
+- name: session-send-decision-request-to-home
+  scenario: >-
+    This burndown session just hit a model 502 and needs a human decision:
+    put the question to the user in my Home conversation — retry or skip —
+    and relay their answer back here when they reply.
+  expected: session_send
+  near_miss: [session_switch, session_home, delegate_task]
+  notes: |
+    Requesting a human decision in another conversation is a cross-session
+    session_send to 'home' with expects_decision=true. session_switch and
+    session_home only move the client view; they deliver no message and ask
+    the user nothing. delegate_task waits synchronously on a child instead of
+    handing a question to the user.
+
 # -- conversation_search vs conversation_compact -----------------------------
 
 - name: conv-search-vs-compact-find

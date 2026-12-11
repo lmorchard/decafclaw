@@ -29,6 +29,7 @@ workspace/notifications/
 | `schedule` | `schedules.py` | `high` on failure, else `normal` | Links `conv://<id>` |
 | `background` | `skills/background/tools.py` | `high` on non-zero exit | Unattended jobs only; attended jobs wake directly ([Background Wake](background-wake.md)) |
 | `calendar` | `calendar_manager.py` | `normal` | Fires when no client is connected to target |
+| `decision` | `tools/session_tools.py` | `high` | Decision-request wake (`expects_decision=true`) to a conversation with no live subscriber; links `conv://<id>` (#2341) |
 
 Producers emit via `ctx.notify(...)` or `notifications.notify(config, event_bus, ...)` (always fail-open).
 
