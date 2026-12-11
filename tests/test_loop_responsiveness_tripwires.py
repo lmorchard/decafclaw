@@ -1,4 +1,4 @@
-"""Loop-responsiveness tripwires for the async handlers in #2251/#2324/#2325.
+"""Loop-responsiveness tripwires for the async handlers in #2251/#2324/#2325/#2384.
 
 Handlers that ran synchronous disk/JSON/SSL/``rglob`` work directly on the
 event loop stalled the whole server — the ``/ping`` liveness canary went
@@ -19,6 +19,10 @@ deaf while the blocking call ran:
 6. Vault retrieval ran synchronous SQLite queries, per-candidate file
    reads, and a ``vault.rglob("*.md")`` scan per unresolved wiki-link
    inline on the turn path (#2324).
+7. The newsletter digest tools ran the synchronous vault ``rglob`` scan,
+   conversation-archive JSON reads, and Qdrant queries inline on the loop;
+   the ``/ping`` canary went deaf during the nightly newsletter scan
+   (#2384).
 
 The pattern follows ``contrib/skills/scavenger/test_env_exec_event_loop.py``
 (#2216): a ticker task counts event-loop iterations while a fake blocking
@@ -45,6 +49,7 @@ from decafclaw.http_server import create_app
 from decafclaw.media import ToolResult
 from decafclaw.notification_channels import ntfy as ntfy_mod
 from decafclaw.retrieval_telemetry import _retrieval_path, make_retrieval_telemetry_subscriber
+from decafclaw.skills.newsletter import tools as newsletter_tools
 from decafclaw.skills.vault import tools as vault_tools
 from decafclaw.web import vault_routes
 from decafclaw.web.auth import create_token
@@ -764,3 +769,132 @@ async def test_vault_retrieval_pre_compose_offloads_retrieval(config, ctx, monke
     assert contribution is not None
     _assert_advanced("pre-compose retrieval", dense_sample)
     _assert_advanced("pre-compose lexical search", lexical_sample)
+
+
+# -- 11. Newsletter skill tools: vault/archive/Qdrant scans off the loop -----
+#
+# The newsletter digest tools ran synchronous ``rglob`` vault walks,
+# conversation-archive JSON reads, and Qdrant queries inline on the event
+# loop; the ``/ping`` liveness canary went deaf while the nightly newsletter
+# scan ran (watchdog capture ``freeze-20261209T070108Z.txt``, #2384). Each
+# probe below stands in for one blocking scan and only returns once the loop
+# has ticked.
+
+
+@pytest.mark.asyncio
+async def test_newsletter_list_vault_changes_does_not_block_loop_during_vault_walk(config, monkeypatch):
+    """``newsletter_list_vault_changes`` must offload ``collect_recent_pages`` (#2384).
+
+    The scan runs a synchronous ``rglob("*.md")`` walk plus a ``stat()`` per
+    page; inline it froze the whole server during the nightly newsletter
+    scan. Offloaded, the ticker keeps ticking.
+    """
+    ticks: list = []
+    done = asyncio.Event()
+    sample: dict = {}
+    monkeypatch.setattr(
+        newsletter_tools,
+        "collect_recent_pages",
+        _loop_probe(sample, ticks, result=[]),
+    )
+
+    result = await _run_while_ticking(
+        lambda: newsletter_tools.newsletter_list_vault_changes(_tool_ctx(config), window="24h"),
+        ticks,
+        done,
+    )
+
+    assert result.data["changes"] == []
+    assert sample.get("advanced", 0) >= NEEDED_TICKS, (
+        f"event loop was starved: only {sample.get('advanced', 0)} tick(s) advanced during "
+        "the vault change scan — collect_recent_pages is back inline on the loop (#2384)"
+    )
+
+
+@pytest.mark.asyncio
+async def test_newsletter_list_scheduled_activity_does_not_block_loop_during_archive_reads(config, monkeypatch):
+    """``newsletter_list_scheduled_activity`` must offload ``collect_scheduled_activity`` (#2384).
+
+    The collector iterates, reads, and parses conversation archive JSON files;
+    inline it froze the loop while the newsletter scanned scheduled runs.
+    """
+    ticks: list = []
+    done = asyncio.Event()
+    sample: dict = {}
+    monkeypatch.setattr(
+        newsletter_tools,
+        "collect_scheduled_activity",
+        _loop_probe(sample, ticks, result=[]),
+    )
+
+    result = await _run_while_ticking(
+        lambda: newsletter_tools.newsletter_list_scheduled_activity(_tool_ctx(config), window="24h"),
+        ticks,
+        done,
+    )
+
+    assert result.data["activity"] == []
+    assert sample.get("advanced", 0) >= NEEDED_TICKS, (
+        f"event loop was starved: only {sample.get('advanced', 0)} tick(s) advanced during "
+        "the scheduled-activity archive scan — collect_scheduled_activity is back inline "
+        "on the loop (#2384)"
+    )
+
+
+@pytest.mark.asyncio
+async def test_newsletter_scheduled_faults_does_not_block_loop_during_archive_reads(config, monkeypatch):
+    """``newsletter_scheduled_faults`` must offload ``collect_scheduled_activity`` (#2384).
+
+    Same archive walk as ``newsletter_list_scheduled_activity``; the faults
+    checklist shares the blocking collector.
+    """
+    ticks: list = []
+    done = asyncio.Event()
+    sample: dict = {}
+    monkeypatch.setattr(
+        newsletter_tools,
+        "collect_scheduled_activity",
+        _loop_probe(sample, ticks, result=[]),
+    )
+
+    result = await _run_while_ticking(
+        lambda: newsletter_tools.newsletter_scheduled_faults(_tool_ctx(config), window="24h"),
+        ticks,
+        done,
+    )
+
+    assert result.data["faults"] == []
+    assert sample.get("advanced", 0) >= NEEDED_TICKS, (
+        f"event loop was starved: only {sample.get('advanced', 0)} tick(s) advanced during "
+        "the scheduled-faults archive scan — collect_scheduled_activity is back inline "
+        "on the loop (#2384)"
+    )
+
+
+@pytest.mark.asyncio
+async def test_newsletter_list_recent_memories_does_not_block_loop_during_qdrant_query(config, monkeypatch):
+    """``newsletter_list_recent_memories`` must offload ``_collect_recent_memories`` (#2384).
+
+    The collector runs synchronous Qdrant ``client.scroll()`` network/disk
+    queries; inline it stalled the loop while Mem0 memories were fetched.
+    """
+    ticks: list = []
+    done = asyncio.Event()
+    sample: dict = {}
+    monkeypatch.setattr(
+        newsletter_tools,
+        "_collect_recent_memories",
+        _loop_probe(sample, ticks, result=(True, [], None)),
+    )
+
+    result = await _run_while_ticking(
+        lambda: newsletter_tools.newsletter_list_recent_memories(_tool_ctx(config), window="24h"),
+        ticks,
+        done,
+    )
+
+    assert result.data["enabled"] is True
+    assert sample.get("advanced", 0) >= NEEDED_TICKS, (
+        f"event loop was starved: only {sample.get('advanced', 0)} tick(s) advanced during "
+        "the Qdrant memory query — _collect_recent_memories is back inline on the loop (#2384)"
+    )
