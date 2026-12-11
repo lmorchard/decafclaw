@@ -2151,6 +2151,12 @@ paths:
                   - type: string
                   - type: 'null'
                   title: Pre Script
+                trigger:
+                  anyOf:
+                  - additionalProperties: true
+                    type: object
+                  - type: 'null'
+                  title: Trigger
               title: ScheduleUpdateRequest
               type: object
   /api/vault:
@@ -4797,6 +4803,11 @@ components:
         pre_script:
           type: string
           title: Pre Script
+        trigger:
+          additionalProperties: true
+          type: object
+          title: Trigger
+          default: {}
         unknown_keys:
           items:
             type: string
