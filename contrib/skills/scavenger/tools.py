@@ -16,6 +16,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from decafclaw import canvas
 from decafclaw.metrics import record_fleet_job
+from decafclaw.mise import STATUS_FAULT, STATUS_OK, STATUS_WAITING, MiseSection
 
 log = logging.getLogger(__name__)
 
@@ -1390,3 +1391,65 @@ TOOL_DEFINITIONS = [
 
 def get_tools(ctx: Any) -> Tuple[Dict[str, Any], List[Dict[str, Any]]]:
     return TOOLS, TOOL_DEFINITIONS
+
+
+# ---------------------------------------------------------------------------
+# Mise en Place probe: fleet lease capacity (#2164)
+# ---------------------------------------------------------------------------
+
+
+def scavenger_capacity_probe() -> MiseSection:
+    """Report whether the scavenger fleet has hosts without an active lease.
+
+    Consumed by the schedule timer's ``requires-capacity: scavenger`` gate:
+    heavy compile/test work defers while every fleet host is leased, instead
+    of contending for capacity that does not exist. Reads only local state
+    (fleet.json plus the leases.json cache) — never SSHes, so collection
+    stays inside the probe timeout. A zero-argument probe: the collector
+    runs it in a worker thread with no context.
+    """
+    try:
+        fleet = load_fleet_config()
+    except (OSError, ValueError, KeyError) as exc:
+        return MiseSection(
+            name="scavenger",
+            status=STATUS_FAULT,
+            summary="fleet configuration unreadable",
+            error=f"{type(exc).__name__}: {exc}",
+        )
+    if not fleet:
+        return MiseSection(
+            name="scavenger",
+            status=STATUS_WAITING,
+            summary="no scavenger fleet configured",
+            data={"hosts": 0, "active_leases": 0, "available_hosts": 0},
+        )
+
+    now = time.time()
+    leases = load_leases()
+    active = [reservation for reservation in leases.values() if reservation.expires_at > now]
+    leased_hosts = {reservation.host for reservation in active}
+    available_hosts = sorted(name for name in fleet if name not in leased_hosts)
+
+    if available_hosts:
+        status = STATUS_OK
+        summary = f"{len(available_hosts)}/{len(fleet)} hosts free, {len(active)} active lease(s)"
+    else:
+        status = STATUS_WAITING
+        summary = f"fleet fully leased ({len(fleet)} hosts, {len(active)} active lease(s))"
+
+    return MiseSection(
+        name="scavenger",
+        status=status,
+        summary=summary,
+        data={
+            "hosts": len(fleet),
+            "active_leases": len(active),
+            "available_hosts": len(available_hosts),
+            "leased_hosts": sorted(leased_hosts),
+            "active_env_ids": sorted(reservation.env_id for reservation in active),
+        },
+    )
+
+
+MISE_PROBES = {"scavenger": scavenger_capacity_probe}

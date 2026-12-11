@@ -1829,6 +1829,8 @@ export class DefaultService {
             shell_patterns?: (Array<string> | null);
             email_recipients?: (Array<string> | null);
             pre_script?: (string | null);
+            heavy?: (boolean | null);
+            requires_capacity?: (string | null);
             trigger?: (Record<string, string> | null);
         },
     ): CancelablePromise<ScheduleUpdateResponse>;
@@ -1850,6 +1852,8 @@ export class DefaultService {
             shell_patterns?: (Array<string> | null);
             email_recipients?: (Array<string> | null);
             pre_script?: (string | null);
+            heavy?: (boolean | null);
+            requires_capacity?: (string | null);
             trigger?: (Record<string, string> | null);
         },
         discardResponse: true,
@@ -1872,6 +1876,8 @@ export class DefaultService {
             shell_patterns?: (Array<string> | null);
             email_recipients?: (Array<string> | null);
             pre_script?: (string | null);
+            heavy?: (boolean | null);
+            requires_capacity?: (string | null);
             trigger?: (Record<string, string> | null);
         },
         discardResponse = false,

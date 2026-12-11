@@ -2151,6 +2151,16 @@ paths:
                   - type: string
                   - type: 'null'
                   title: Pre Script
+                heavy:
+                  anyOf:
+                  - type: boolean
+                  - type: 'null'
+                  title: Heavy
+                requires_capacity:
+                  anyOf:
+                  - type: string
+                  - type: 'null'
+                  title: Requires Capacity
                 trigger:
                   anyOf:
                   - additionalProperties:
@@ -4804,6 +4814,14 @@ components:
         pre_script:
           type: string
           title: Pre Script
+        heavy:
+          type: boolean
+          title: Heavy
+          default: false
+        requires_capacity:
+          type: string
+          title: Requires Capacity
+          default: ''
         trigger:
           additionalProperties:
             type: string

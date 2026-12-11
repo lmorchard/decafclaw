@@ -96,12 +96,14 @@ SAMPLE_OVERRIDES = {"schedule": "*/5 * * * *", "server_timeout": 15.0}
 # just non-default) so a wire value that got misrouted onto the wrong
 # key — not merely dropped — still fails the comparison.
 #
-# `enabled` is deliberately excluded: it's the only bool field, and a
-# bool's value space is two elements, so any single seeded value can
-# be matched by a hardcoded constant purely by chance (a constant
-# "False" wire value passes as easily as the real field). No single
-# seed closes that hole — see test_wire_value_for_bool_field_round_trips
-# below, which probes both True and False instead.
+# `enabled` is deliberately excluded: a bool's value space is two
+# elements, so any single seeded value can be matched by a hardcoded
+# constant purely by chance (a constant "False" wire value passes as
+# easily as the real field). No single seed closes that hole — see
+# test_wire_value_for_bool_field_round_trips and
+# test_wire_value_for_heavy_round_trips below, which probe both True and
+# False for each bool field. The same applies to `heavy`, the second
+# bool field.
 DISTINCT_VALUES = {
     "schedule": "*/5 * * * *",
     "body": "Distinct body.",
@@ -115,14 +117,15 @@ DISTINCT_VALUES = {
     "server_timeout": 45.0,
     "email_recipients": ["distinct@example.com"],
     "pre_script": "distinct-pre-script.py",
+    "requires_capacity": "distinct-capacity",
     "trigger": {"distinct-predicate": ">1", "cooldown": "2h"},
 }
 
 
-def _seed(config, name="drift-probe"):
+def _seed(config, name="drift-probe", frontmatter='schedule: "0 3 * * *"'):
     path = config.workspace_path / "schedules" / f"{name}.md"
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text('---\nschedule: "0 3 * * *"\n---\n\nBody.\n')
+    path.write_text(f"---\n{frontmatter}\n---\n\nBody.\n")
     return path
 
 
@@ -199,7 +202,8 @@ def test_wire_values_match_task_fields(config):
     stubbed one.
     """
     path = _seed(config, name="value-probe")
-    patchable = [f.name for f in fields(ScheduleTask) if f.name not in NOT_PATCHABLE and f.name != "enabled"]
+    bool_fields = {f.name for f in fields(ScheduleTask) if f.type is bool}
+    patchable = [f.name for f in fields(ScheduleTask) if f.name not in NOT_PATCHABLE and f.name not in bool_fields]
     write_overlay(config, "value-probe", {name: DISTINCT_VALUES[name] for name in patchable})
 
     # unknown_keys is read-only: write_overlay's serialize_to_markdown
@@ -218,8 +222,8 @@ def test_wire_values_match_task_fields(config):
             continue  # source/path hold derived values; presence-only
             # (already asserted by test_every_dataclass_field_reaches_the_wire)
             # is correct for those.
-        if f.name == "enabled":
-            continue  # two-valued; see test_wire_value_for_bool_field_round_trips
+        if f.name in bool_fields:
+            continue  # two-valued; see the per-field bool round-trip tests
         assert payload[f.name] == getattr(task, f.name), (
             f"wire value for {f.name!r} does not match the parsed task "
             f"— check for a hardcoded stub or a misrouted field."
@@ -247,6 +251,26 @@ def test_wire_value_for_bool_field_round_trips(config):
         payload = _schedule_to_dict(config, task)
         assert payload["enabled"] == expected, (
             f"wire value for 'enabled' does not match the parsed task for {name!r} (expected {expected!r})"
+        )
+
+
+def test_wire_value_for_heavy_round_trips(config):
+    """`heavy` is the second bool field, so it gets the same two-value probe.
+
+    A hardcoded constant in `_schedule_to_dict` would satisfy a single
+    seeded value purely by chance; fixtures holding opposite values
+    close that hole for this field too.
+    """
+    _seed(config, name="heavy-probe-true", frontmatter='schedule: "0 3 * * *"\nheavy: true')
+    _seed(config, name="heavy-probe-false", frontmatter='schedule: "0 3 * * *"')
+
+    tasks = {t.name: t for t in discover_schedules(config)}
+    for name, expected in [("heavy-probe-true", True), ("heavy-probe-false", False)]:
+        task = tasks[name]
+        assert task.heavy is expected  # sanity: parsing took
+        payload = _schedule_to_dict(config, task)
+        assert payload["heavy"] is expected, (
+            f"wire value for 'heavy' does not match the parsed task for {name!r} (expected {expected!r})"
         )
 
 

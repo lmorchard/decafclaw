@@ -118,6 +118,16 @@ state, so they behave identically before and after activation. The bundled
 latest edition's Tier-1 items and post-newsletter scheduled faults into the
 board — see [newsletter](newsletter.md).
 
+The `scavenger` contrib skill contributes a second kind of section: a
+**capacity** probe (`scavenger_capacity_probe`) that reports lease state
+from local files only — hosts in `fleet.json`, active leases from the
+`leases.json` cache, and the hosts none of them occupy. It never SSHes, so
+collection stays inside the probe timeout. The schedule timer's
+`requires-capacity: scavenger` gate consumes it (#2164): heavy compile/test
+tasks defer while every fleet host is leased instead of contending for
+capacity that does not exist. See
+[schedules](schedules.md#capacity-aware-dispatch).
+
 ## Execution
 
 `MiseRegistry.collect(ctx, sections=...)`:
