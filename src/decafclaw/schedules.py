@@ -1130,7 +1130,11 @@ async def run_schedule_timer(config, event_bus, manager, shutdown_event, on_resu
         if not tasks:
             return
 
-        max_concurrent = max(1, int(getattr(config.schedules, "max_concurrent_tasks", 2)))
+        try:
+            max_concurrent = max(1, int(config.schedules.max_concurrent_tasks))
+        except (TypeError, ValueError):
+            log.warning("schedules.max_concurrent_tasks is not a usable int; using 2")
+            max_concurrent = 2
 
         # One mise collection per tick, shared by every capacity-gated task
         # that came due; only attempted when a gated task is actually due.
