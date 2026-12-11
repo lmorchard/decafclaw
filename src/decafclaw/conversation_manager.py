@@ -295,14 +295,20 @@ class TurnFuture(asyncio.Future):
       rate limiter; the future resolves immediately with ``None``.
     - ``queued``: the turn was appended to the inbox and waits behind a
       busy conversation (or a pending restart) instead of starting now.
+    - ``sibling_dropped``: a child-to-sibling session wake dropped by the
+      sibling ping-pong guard before enqueue (#2300); the future resolves
+      immediately with ``None``. Set by ``session_messaging`` rather than
+      the manager, declared here so the flag stays typed.
 
-    Both default to ``False``; the manager sets them on every dispatch
-    path before returning. Everything else is a plain ``asyncio.Future``:
-    callers await it, pass it to ``wait_for``, or fan out done callbacks.
+    All default to ``False``; the manager (or the session-messaging guard)
+    sets them on every dispatch path before returning. Everything else is
+    a plain ``asyncio.Future``: callers await it, pass it to ``wait_for``,
+    or fan out done callbacks.
     """
 
     rate_limited: bool = False
     queued: bool = False
+    sibling_dropped: bool = False
 
 
 def parse_task_mode(value: str | None) -> TaskMode | None:
