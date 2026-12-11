@@ -2,6 +2,7 @@
 
 import json
 import logging
+from dataclasses import asdict, dataclass, fields
 from pathlib import Path
 
 from .conversation_paths import sidecar_path
@@ -56,3 +57,74 @@ def read_skill_data(config, conv_id: str) -> dict:
         return json.loads(path.read_text())
     except (json.JSONDecodeError, OSError):
         return {}
+
+
+# -- Agent-profile binding sidecar (#2300) ------------------------------------
+#
+# A delegated child's identity used to live only in `run_child_turn`'s
+# ephemeral `setup` closure, so any other turn kind landing on the child
+# conversation (a `session_send` WAKE, a resume) booted it with the global
+# prompt and full toolset. The binding below persists that identity per
+# conversation — analogous to the skills sidecar above — so every turn can
+# restore it.
+
+
+@dataclass
+class AgentProfileBinding:
+    """The persisted agent-profile binding of one conversation (#2300).
+
+    Written by `delegate.py`'s child setup when a child spawns; read back
+    by `agent.py`'s `_setup_turn_state` on every turn that targets the
+    conversation, regardless of turn kind. JSON round-trips via
+    ``dataclasses.asdict`` / ``AgentProfileBinding(**d)``.
+    """
+
+    #: Specialist profile name (``agents/<name>.md``); "" for a generic child.
+    agent_profile: str = ""
+    #: True when this conversation is a delegated child.
+    is_child: bool = False
+    #: Session-root conversation id the child belongs to ("" when not a child).
+    parent_conv_id: str = ""
+    #: Tool allowlist resolved at spawn time, as a sorted name list. ``None``
+    #: records "no restriction"; a list — possibly empty — restricts the
+    #: conversation to exactly those tools on every later turn.
+    allowed_tools: list[str] | None = None
+    #: Pinned/resolved model name ("" = none).
+    model: str = ""
+
+
+def _agent_profile_path(config, conv_id: str) -> Path:
+    return sidecar_path(config, conv_id, "agent_profile.json")
+
+
+def write_agent_profile_binding(config, conv_id: str, binding: AgentProfileBinding) -> None:
+    """Persist a conversation's agent-profile binding to its sidecar file."""
+    path = _agent_profile_path(config, conv_id)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(asdict(binding), indent=2) + "\n")
+
+
+def read_agent_profile_binding(config, conv_id: str) -> AgentProfileBinding | None:
+    """Read a conversation's agent-profile binding, or None when unbound.
+
+    A malformed or unknown-shaped sidecar is treated as unbound (fail-open
+    with a log) — a corrupt file must not brick the conversation's turns.
+    """
+    path = _agent_profile_path(config, conv_id)
+    if not path.exists():
+        return None
+    try:
+        data = json.loads(path.read_text())
+    except (json.JSONDecodeError, OSError) as exc:
+        log.warning("Could not read agent-profile sidecar %s: %s", path, exc)
+        return None
+    if not isinstance(data, dict):
+        log.warning("Agent-profile sidecar %s is not a JSON object; ignoring", path)
+        return None
+    known = {f.name for f in fields(AgentProfileBinding)}
+    filtered = {k: v for k, v in data.items() if k in known}
+    try:
+        return AgentProfileBinding(**filtered)
+    except TypeError as exc:
+        log.warning("Agent-profile sidecar %s has unusable values: %s", path, exc)
+        return None

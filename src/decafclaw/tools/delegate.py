@@ -431,7 +431,10 @@ async def run_child_turn(
         child_conv_id_override: When non-None, use this child conv id
             instead of generating ``{parent}--child-{hex}`` (#1113, used
             by ``delegate_task(background=true)`` so the parent can learn
-            the ``child_conv_id``).
+            the ``child_conv_id``). When it names an existing child
+            conversation with a persisted agent-profile binding, the
+            follow-up turn restores that binding (#2300) and loads the
+            child's archive history — multi-turn consultation.
         await_child: When True (default), await the spawned child turn and
             return its result. When False, spawn only and return a spawn
             ack while the turn still runs via the manager loop (#1113,
@@ -474,6 +477,7 @@ async def run_child_turn(
         resolve_profile_skills,
     )
     from ..conversation_manager import TurnKind  # deferred: circular dep
+    from ..persistence import AgentProfileBinding, read_agent_profile_binding, write_agent_profile_binding
     from . import TOOLS  # deferred: circular dep
 
     config = parent_ctx.config
@@ -491,6 +495,21 @@ async def run_child_turn(
                 f"[error: unknown agent profile '{agent}'; no agents/{agent}.md was discovered]",
                 None,
             )
+    elif child_conv_id_override:
+        # Multi-turn consultation (#2300): continuing an existing child
+        # conversation without naming a profile restores the child's
+        # persisted binding, so the follow-up consults the same specialist.
+        binding = read_agent_profile_binding(config, child_conv_id_override)
+        if binding is not None and binding.agent_profile:
+            profile = load_agent_profile(config, binding.agent_profile)
+            if profile is None:
+                return (
+                    f"[error: child conversation's agent profile '{binding.agent_profile}' is no longer "
+                    f"discoverable; restore agents/{binding.agent_profile}.md or spawn a fresh child "
+                    f"without conv_id]",
+                    None,
+                )
+    if profile is not None:
         if profile.mode == "session":
             return (
                 f"[error: agent profile '{profile.name}' is session-only (mode: session) and cannot be delegated to]",
@@ -718,6 +737,22 @@ async def run_child_turn(
 
             append_message(config, child_conv_id, {"role": "model", "content": effective_child_model})
 
+        # Persist the child's identity (#2300): later turns that arrive
+        # without this closure — a session_send WAKE, a resume — restore
+        # the same specialist prompt, tool restrictions, and model from
+        # the sidecar instead of booting the child globally.
+        write_agent_profile_binding(
+            config,
+            child_conv_id,
+            AgentProfileBinding(
+                agent_profile=profile.name if profile is not None else "",
+                is_child=True,
+                parent_conv_id=parent_conv,
+                allowed_tools=sorted(child_ctx.tools.allowed) if child_ctx.tools.allowed is not None else None,
+                model=effective_child_model,
+            ),
+        )
+
     manager = parent_ctx.manager
     if manager is None:
         return (
@@ -732,7 +767,10 @@ async def run_child_turn(
             child_conv_id,
             kind=TurnKind.CHILD_AGENT,
             prompt=task,
-            history=[],
+            # Load the child's existing history (#2300): a fresh child has
+            # none ([]), while a follow-up consult on an existing child id
+            # continues with its prior turns instead of starting amnesic.
+            history=manager.load_history(child_conv_id),
             context_setup=setup,
             user_id=parent_ctx.user_id,
         )
@@ -816,6 +854,7 @@ async def tool_delegate_task(
     read_only: bool = False,
     strict: bool = False,
     agent: str = "",
+    conv_id: str = "",
 ) -> ToolResult:
     """Delegate a subtask (or a list of subtasks in parallel) to child agents.
 
@@ -876,6 +915,14 @@ async def tool_delegate_task(
     ``mode`` is ``session`` cannot be delegated to; the
     ``<agent_catalog>`` in the orchestrator's system prompt lists the
     delegation-eligible names.
+
+    Use ``conv_id=<child_conv_id>`` for multi-turn consultation (#2300):
+    continue an existing child conversation instead of spawning a fresh
+    one. The child keeps its prior turns, its specialist profile, its
+    pinned skills, and its tool restrictions. The id must be a child of
+    this conversation (``{parent}--child-...``); the child_conv_id from a
+    previous ``delegate_task`` result's ``ToolResult.data`` is the value
+    to pass back.
     """
     if tasks is not None:
         batch = tasks
@@ -889,7 +936,28 @@ async def tool_delegate_task(
         # schema there is nothing to validate against (#1123).
         return ToolResult(text="[error: strict=true requires return_schema]")
 
+    if conv_id:
+        # Multi-turn consultation (#2300): the target must be a child this
+        # conversation spawned — self or an unrelated session is refused.
+        from ..session_messaging import is_child_conv_id  # deferred: matches tools/ convention
+
+        parent_conv = ctx.conv_id or ctx.channel_id or ""
+        if not is_child_conv_id(conv_id, parent_conv):
+            return ToolResult(
+                text=(
+                    f"[error: conv_id '{conv_id}' is not a child conversation of this session "
+                    f"('{parent_conv or '(no conversation id)'}--child-...'); delegate_task(conv_id=...) "
+                    "can only continue a child this conversation spawned. Omit conv_id to spawn "
+                    "a fresh child.]"
+                )
+            )
+
     if batch is not None:
+        if conv_id:
+            # A batch spawns fresh children; there is no single child to continue.
+            return ToolResult(
+                text="[error: conv_id continues one existing child conversation; it cannot be combined with a task list]"
+            )
         if background:
             # A background spawn has no awaited result to fan out over; the
             # batch primitive always awaits its children.
@@ -928,12 +996,10 @@ async def tool_delegate_task(
         task[:80],
     )
 
-    child_conv_id: str | None = None
-    if background:
-        # Fire-and-forget spawn: mint the child id here so the tool can
-        # surface it on the ack (poll via subagent_list / abort via
-        # subagent_cancel).
-        child_conv_id = f"{ctx.conv_id or ctx.channel_id}--child-{secrets.token_hex(4)}"
+    # Mint the child id here for every spawn (#2300): the awaited result and
+    # the background ack both surface it, so the parent can consult the same
+    # child again via conv_id. A follow-up passes its existing id instead.
+    child_conv_id = conv_id or f"{ctx.conv_id or ctx.channel_id}--child-{secrets.token_hex(4)}"
     text, data = await run_child_turn(
         ctx,
         task,
@@ -956,10 +1022,18 @@ async def tool_delegate_task(
     if background:
         # Fire-and-forget spawn: run_child_turn returns the spawn ack text
         # and no parsed data; surface the minted child_conv_id so the
-        # parent can poll via subagent_list / abort via subagent_cancel.
+        # parent can poll via subagent_list / abort via subagent_cancel /
+        # continue via conv_id.
         return ToolResult(text=text, data={"child_conv_id": child_conv_id})
     if data is None:
-        return ToolResult(text=text)
+        if derive_tool_status(text) is ToolStatus.ERROR:
+            return ToolResult(text=text)
+        # Awaited success without a structured return (#2300): surface the
+        # child_conv_id so the parent can continue this child in a later turn.
+        return ToolResult(text=text, data={"child_conv_id": child_conv_id})
+    if isinstance(data, dict):
+        # Merge alongside the parsed return_schema payload (#2300).
+        return ToolResult(text=text, data={**data, "child_conv_id": child_conv_id})
     return ToolResult(text=text, data=data)
 
 
@@ -1168,7 +1242,10 @@ DELEGATE_TOOL_DEFINITIONS = [
                 "background=true; for an awaited run keep background unset "
                 "(the default) and pass return_schema for structured output.\n\n"
                 "Result shapes on ToolResult.data:\n"
-                "- Single task: child's parsed return_schema object arrives on ToolResult.data.\n"
+                "- Single task: child's parsed return_schema object arrives on ToolResult.data, "
+                "plus `child_conv_id` — the child conversation id. Pass it back as conv_id on a "
+                "later delegate_task call to consult the same child again across turns "
+                "(multi-turn consultation: prior turns, profile, and tool restrictions are kept).\n"
                 "- Task list: structured summary arrives on ToolResult.data with shape "
                 "{'summary': {'total': N, 'ok': M, 'failed': K}, 'results': [{'index': 0, 'ok': True, 'text': ..., 'data': ...}, ...}].\n\n"
                 "For analysis, review, search, or planning subtasks that must not "
@@ -1287,6 +1364,19 @@ DELEGATE_TOOL_DEFINITIONS = [
                             "this to spawn a minimal-context specialist instead of a "
                             "general child. Omit for a general child with the parent's "
                             "tools and skills."
+                        ),
+                    },
+                    "conv_id": {
+                        "type": "string",
+                        "description": (
+                            "Continue an existing child conversation instead of spawning a "
+                            "fresh one: pass the `child_conv_id` returned on ToolResult.data "
+                            "by an earlier delegate_task call. The child keeps its prior "
+                            "turns, its specialist profile and pinned skills, and its tool "
+                            "restrictions — use for multi-turn consultation of the same "
+                            "child. Must be a child of this conversation "
+                            "(`{this_conv}--child-...`); unrelated ids are refused. "
+                            "Omit to spawn a fresh child."
                         ),
                     },
                 },

@@ -185,7 +185,9 @@ class TestToolDelegateTask:
 
         assert isinstance(result, ToolResult)
         assert result.text == "result one"
-        assert result.data is None
+        # Awaited runs surface child_conv_id on data (#2300) so the parent
+        # can consult the same child again via conv_id.
+        assert result.data["child_conv_id"].startswith("test-conv--child-")
 
     @pytest.mark.asyncio
     async def test_empty_task(self, ctx):
@@ -334,14 +336,14 @@ class TestStructuredReturns:
 
     @pytest.mark.asyncio
     async def test_no_schema_text_only(self, ctx):
-        """Without schema → text-only ToolResult, no data field
-        (preserves byte-for-byte the existing single-task behaviour)."""
+        """Without schema → the child's prose lands on .text; data carries
+        only child_conv_id for multi-turn consultation (#2300)."""
         with patch(
             "decafclaw.tools.delegate.run_child_turn", new_callable=AsyncMock, return_value=("just prose", None)
         ):
             result = await tool_delegate_task(ctx, "do thing")
         assert result.text == "just prose"
-        assert result.data is None
+        assert result.data["child_conv_id"].startswith("test-conv--child-")
 
     @pytest.mark.asyncio
     async def test_schema_with_valid_json_populates_data(self, ctx):
@@ -361,7 +363,10 @@ class TestStructuredReturns:
                 "audit auth",
                 return_schema={"count": "int", "items": "list[str]"},
             )
-        assert result.data == {"count": 3, "items": ["x", "y", "z"]}
+        assert result.data["count"] == 3
+        assert result.data["items"] == ["x", "y", "z"]
+        # child_conv_id rides alongside the parsed payload (#2300).
+        assert result.data["child_conv_id"].startswith("test-conv--child-")
         # Prose half is stripped of the JSON block.
         assert "```json" not in result.text
         assert "three issues found" in result.text
@@ -380,7 +385,8 @@ class TestStructuredReturns:
                 return_schema={"count": "int"},
             )
         assert result.text == "forgot the json"
-        assert result.data is None
+        # Prose fallback still surfaces child_conv_id (#2300).
+        assert result.data["child_conv_id"].startswith("test-conv--child-")
 
     @pytest.mark.asyncio
     async def test_schema_with_malformed_json_falls_back(self, ctx):
@@ -393,7 +399,8 @@ class TestStructuredReturns:
                 return_schema={"count": "int"},
             )
         assert result.text == bad
-        assert result.data is None
+        # Prose fallback still surfaces child_conv_id (#2300).
+        assert result.data["child_conv_id"].startswith("test-conv--child-")
 
     @pytest.mark.asyncio
     async def test_schema_passes_through_to_child_turn(self, ctx):
@@ -435,8 +442,9 @@ class TestStructuredReturns:
         # Addendum text + the rendered schema both present.
         assert "fenced JSON block matching this exact schema" in prompt
         assert '"x": "int"' in prompt
-        # End-to-end the parsed payload landed.
-        assert result.data == {"x": 1}
+        # End-to-end the parsed payload landed (plus child_conv_id, #2300).
+        assert result.data["x"] == 1
+        assert result.data["child_conv_id"].startswith("test-conv--child-")
 
 
 class TestStrictReturnMode:

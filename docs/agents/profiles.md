@@ -115,6 +115,24 @@ Scoping rules enforced at spawn time:
 - `max-turns` applies when the caller omits `max_iterations`; both clamp to
   the parent's `agent.max_tool_iterations`.
 
+## Persistent binding (multi-turn consultation)
+
+The spawn-time resolution above is persisted as a per-conversation
+sidecar (`agent_profile.json`, written by `delegate.py`, read by
+`agent.py`'s `_setup_turn_state`): profile name, `is_child`, parent conv
+id, the resolved tool allowlist, and the resolved model (#2300). Every
+later turn targeting that conversation restores it — including turns
+without the delegate setup closure:
+
+- `delegate_task(conv_id=...)` continues the same child across turns:
+  prior archive history loads, and the profile is restored even when the
+  caller omits `agent=` (a stale profile name is a loud error, not a
+  silent downgrade to a generic child).
+- A `session_send` WAKE on a child conversation runs the child with its
+  specialist prompt, tools, and model intact instead of booting it with
+  the global prompt and full toolset. Child-to-sibling wakes carry a
+  ping-pong guard (see [Delegation](../behavior/delegation.md)).
+
 Example:
 
 ```markdown
