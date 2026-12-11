@@ -777,7 +777,7 @@ _TIER1_ITEM_MAX_LEN = 160
 _FAULT_POINTER_LIMIT = 5
 
 _DATE_IN_NAME_RE = re.compile(r"(\d{4}-\d{2}-\d{2})")
-_H1_RE = re.compile(r"^#\s+(.+?)\s*$")
+_H1_RE = re.compile(r"^#\s+(.+?)\s*$", re.MULTILINE)
 _H2_RE = re.compile(r"^##\s+(.+?)\s*$")
 _TOP_BULLET_RE = re.compile(r"^[-*]\s+(?:\[[ xX]\]\s*)?(.+)$")
 

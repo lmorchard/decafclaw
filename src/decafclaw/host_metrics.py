@@ -308,6 +308,10 @@ class HostSampler:
 
         A cold call (endpoint hit before the loop ticked) still returns real
         data, with ``cpu_percent`` None until a second sample exists.
+
+        Synchronous by design: it reads /proc and calls ``statvfs`` on the
+        calling thread. Async callers must offload it (``asyncio.to_thread``)
+        or the blocking syscalls stall the event loop (#2366).
         """
         if self._latest is None:
             return self.sample_once()
@@ -326,7 +330,11 @@ class HostSampler:
     async def _run(self) -> None:
         while not self._stop.is_set():
             try:
-                self.sample_once()
+                # /proc reads, statvfs, and listdir are synchronous syscalls
+                # that can block under I/O or swap pressure; inline they froze
+                # the whole loop mid-read (watchdog capture
+                # freeze-20261208T195532Z.txt, #2366).
+                await asyncio.to_thread(self.sample_once)
             except Exception:  # fail-open: a gauge must not kill the loop
                 log.exception("host_metrics: sample failed")
             try:
