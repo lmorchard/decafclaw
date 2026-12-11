@@ -1,5 +1,6 @@
 ---
 schedule: "0 3 * * 0"
+heavy: true
 required-skills:
   - garden
   - vault

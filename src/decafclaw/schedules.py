@@ -16,7 +16,7 @@ from typing import TYPE_CHECKING
 import yaml
 from croniter import croniter
 
-from .mise import MiseSnapshot, collect_mise
+from .mise import STATUS_OK, STATUS_RIPE, MiseSnapshot, collect_mise
 from .schedule_triggers import (
     TriggerDecision,
     cooldown_elapsed,
@@ -38,6 +38,7 @@ from .skills import (
 
 if TYPE_CHECKING:
     from decafclaw.context import Context
+    from decafclaw.mise import MiseSnapshot
 
 log = logging.getLogger(__name__)
 
@@ -105,6 +106,16 @@ class ScheduleTask:
     # Path to a Python script run before the turn; its stdout is injected into
     # the prompt. Relative to workspace/ or data/{agent_id}/ (#450).
     pre_script: str = ""
+    # Heavy tasks consume meaningful local compute. The timer serializes them
+    # (one at a time) and defers a heavy task while another is in flight, so
+    # staggered cron slots cannot stampede a small VM (#2164).
+    heavy: bool = False
+    # Name of a Mise en Place section whose status gates this task (#2164).
+    # The task defers to the next poll tick unless the collected snapshot
+    # carries that section with status ``ok`` or ``ripe`` — e.g.
+    # ``requires-capacity: scavenger`` defers heavy compile/test work while
+    # the fleet is fully leased. An absent section fails closed (defer).
+    requires_capacity: str = ""
     # Declarative activation preconditions evaluated against the Mise en
     # Place snapshot (#2163): a mapping of predicate expressions plus an
     # optional `cooldown` duration. Empty dict = pure clock scheduling.
@@ -140,6 +151,8 @@ _KNOWN_FRONTMATTER_KEYS = frozenset(
         "server_timeout",
         "mcp-timeout",
         "email-recipients",
+        "heavy",
+        "requires-capacity",
     }
 )
 
@@ -160,8 +173,19 @@ VALID_PATCH_KEYS = frozenset(
         "email_recipients",
         "model",
         "pre_script",
+        "heavy",
+        "requires_capacity",
     }
 )
+
+
+def _coerce_bool(value: object, default: bool) -> bool:
+    """Coerce a YAML-provided value to bool ('false' can arrive as a string)."""
+    if isinstance(value, bool):
+        return value
+    if value is None:
+        return default
+    return str(value).lower() not in ("false", "0", "no", "off")
 
 
 def parse_schedule_file(path: Path) -> ScheduleTask | None:
@@ -215,9 +239,7 @@ def parse_schedule_file(path: Path) -> ScheduleTask | None:
         )
 
     # Type coercion — YAML can produce unexpected types (e.g. 'false' as string)
-    enabled = meta.get("enabled", True)
-    if not isinstance(enabled, bool):
-        enabled = str(enabled).lower() not in ("false", "0", "no", "off")
+    enabled = _coerce_bool(meta.get("enabled", True), True)
 
     allowed_tools_raw = meta.get("allowed-tools", "")
     if allowed_tools_raw is None:
@@ -261,6 +283,10 @@ def parse_schedule_file(path: Path) -> ScheduleTask | None:
     if unknown_keys:
         log.warning("Unrecognized frontmatter in %s: %s (ignored)", path.name, ", ".join(unknown_keys))
 
+    requires_capacity = meta.get("requires-capacity", meta.get("requires_capacity", ""))
+    if requires_capacity is None:
+        requires_capacity = ""
+
     return ScheduleTask(
         name=path.stem,
         schedule=schedule,
@@ -278,6 +304,8 @@ def parse_schedule_file(path: Path) -> ScheduleTask | None:
         required_servers=[str(s) for s in required_servers],
         server_timeout=server_timeout,
         email_recipients=[str(r) for r in email_recipients],
+        heavy=_coerce_bool(meta.get("heavy", False), False),
+        requires_capacity=str(requires_capacity).strip(),
         trigger=trigger,
         unknown_keys=unknown_keys,
     )
@@ -372,7 +400,8 @@ def serialize_to_markdown(task: ScheduleTask) -> str:
 
     Frontmatter includes only fields with values. Field order:
     schedule, enabled (only if false), channel, model, allowed-tools,
-    pre_script, required-skills, email-recipients.
+    pre_script, heavy (only if true), requires-capacity, required-skills,
+    email-recipients.
     """
     fm: dict = {"schedule": task.schedule}
     if task.trigger:
@@ -391,6 +420,10 @@ def serialize_to_markdown(task: ScheduleTask) -> str:
         fm["allowed-tools"] = ", ".join(entries)
     if task.pre_script:
         fm["pre_script"] = task.pre_script
+    if task.heavy:
+        fm["heavy"] = True
+    if task.requires_capacity:
+        fm["requires-capacity"] = task.requires_capacity
     if task.required_skills:
         fm["required-skills"] = list(task.required_skills)
     if task.required_servers:
@@ -418,7 +451,7 @@ def write_overlay(config, name: str, patch: dict) -> ScheduleTask:
     Patch keys (all optional): enabled (bool), schedule (str), trigger (dict),
     body (str), channel (str), allowed_tools (list[str]), required_skills
     (list[str]), shell_patterns (list[str]), email_recipients (list[str]),
-    model (str), pre_script (str).
+    model (str), pre_script (str), heavy (bool), requires_capacity (str).
 
     Write targets:
     - workspace source → workspace/schedules/{name}.md (in-place edit)
@@ -498,6 +531,8 @@ def write_overlay(config, name: str, patch: dict) -> ScheduleTask:
         email_recipients=list(patch.get("email_recipients", base.email_recipients)),
         model=patch.get("model", base.model),
         pre_script=patch.get("pre_script", base.pre_script),
+        heavy=patch.get("heavy", base.heavy),
+        requires_capacity=str(patch.get("requires_capacity", base.requires_capacity)).strip(),
     )
 
     if base.source == "workspace":
@@ -1157,17 +1192,71 @@ async def _notify_task_complete(
 
 _SCHEDULE_POLL_INTERVAL = 60
 
+# A mise section reports usable capacity when it is healthy (``ok``) or
+# actively reporting work (``ripe``). ``waiting``/``idle``/``fault`` and an
+# absent section all mean "no capacity verifiable right now" (#2164).
+_CAPACITY_READY_STATUSES = frozenset({STATUS_OK, STATUS_RIPE})
+
+
+def _capacity_deferral(
+    task: ScheduleTask,
+    *,
+    active_count: int,
+    max_concurrent: int,
+    heavy_locked: bool,
+    snapshot: "MiseSnapshot | None",
+) -> str | None:
+    """Return the reason a due task must defer, or ``None`` to launch it.
+
+    Pure decision function for the three capacity rules of the dispatch
+    loop (#2164), so tests exercise the gate without running a timer:
+
+    - **Concurrency cap** — at most ``max_concurrent`` scheduled turns run
+      at once; a burst of staggered cron slots defers instead of stampeding.
+    - **Heavy serialization** — a ``heavy: true`` task defers while another
+      heavy task holds the timer's lock.
+    - **Declared capacity** — ``requires-capacity: <section>`` defers unless
+      the collected snapshot carries that section in a ready status. A
+      missing section fails closed: an unverifiable precondition is an
+      unmet one.
+    """
+    if active_count >= max_concurrent:
+        return f"concurrency cap reached ({active_count}/{max_concurrent} running)"
+    if task.heavy and heavy_locked:
+        return "another heavy task is already running"
+    if task.requires_capacity:
+        section = snapshot.section(task.requires_capacity) if snapshot is not None else None
+        if section is None:
+            return f"mise section {task.requires_capacity!r} is unavailable"
+        if section.status not in _CAPACITY_READY_STATUSES:
+            return f"mise section {task.requires_capacity!r} status is {section.status!r} — {section.summary or 'no summary'}"
+    return None
+
 
 async def run_schedule_timer(config, event_bus, manager, shutdown_event, on_result=None, poll_interval=None):
     """Run the schedule timer loop.
 
-    Discovers schedule files, checks if tasks are due, and runs them.
+    Discovers schedule files, checks if tasks are due, and runs them — with
+    capacity-aware dispatch (#2164): a concurrency cap, heavy-task
+    serialization, and mise-section capacity gates defer tasks whose
+    resources are not verifiably available instead of launching them blind.
     """
     from .polling import run_polling_loop
 
     interval = poll_interval or _SCHEDULE_POLL_INTERVAL
     running_tasks: set[str] = set()
     in_flight: set[asyncio.Task] = set()
+    heavy_lock = asyncio.Lock()
+    mise_ctx = None
+
+    def _mise_context():
+        """Lazily build the throwaway context capacity-gate probes collect through."""
+        nonlocal mise_ctx
+        if mise_ctx is None:
+            from .context import Context
+
+            mise_ctx = Context(config=config, event_bus=event_bus)
+        return mise_ctx
 
     log.info("Schedule timer starting")
 
@@ -1175,6 +1264,12 @@ async def run_schedule_timer(config, event_bus, manager, shutdown_event, on_resu
         tasks = discover_schedules(config)
         if not tasks:
             return
+
+        try:
+            max_concurrent = max(1, int(config.schedules.max_concurrent_tasks))
+        except (TypeError, ValueError):
+            log.warning("schedules.max_concurrent_tasks is not a usable int; using 2")
+            max_concurrent = 2
 
         pending = [t for t in tasks if t.enabled and t.name not in running_tasks]
 
@@ -1197,6 +1292,26 @@ async def run_schedule_timer(config, event_bus, manager, shutdown_event, on_resu
         if needs_board:
             snapshot = await _snapshot_for_triggers(config, event_bus)
 
+        # Capacity gates (#2164): one mise collection per tick, shared by
+        # every capacity-gated task that came due; only attempted when such
+        # a task is actually due. Kept separate from the trigger snapshot,
+        # which collects the full board only when a predicate needs it.
+        needed_sections = sorted({task.requires_capacity for task in pending if task.requires_capacity})
+        capacity_state: "MiseSnapshot | None" = None
+        capacity_failed = False
+
+        async def capacity_snapshot():
+            nonlocal capacity_state, capacity_failed
+            if capacity_failed:
+                return None
+            if capacity_state is None:
+                try:
+                    capacity_state = await collect_mise(_mise_context(), sections=needed_sections)
+                except Exception as exc:  # noqa: BLE001 - a broken collector must not break the timer
+                    capacity_failed = True
+                    log.warning("Mise collection for capacity gates failed; gated tasks will defer: %s", exc)
+            return capacity_state
+
         for task in pending:
             if task.trigger:
                 # A trigger task may still carry a cron expression; when it
@@ -1212,26 +1327,49 @@ async def run_schedule_timer(config, event_bus, manager, shutdown_event, on_resu
             elif not is_due(config, task):
                 continue
 
+            gate_snapshot = await capacity_snapshot() if task.requires_capacity else None
+            deferral = _capacity_deferral(
+                task,
+                active_count=len(running_tasks),
+                max_concurrent=max_concurrent,
+                heavy_locked=heavy_lock.locked(),
+                snapshot=gate_snapshot,
+            )
+            if deferral:
+                log.info(f"Schedule '{task.name}' is due but deferred: {deferral}")
+                continue
+
             log.info(f"Schedule '{task.name}' is due, executing")
             running_tasks.add(task.name)
 
             async def _run(t=task):
                 try:
-                    write_last_run(config, t.name)
-                    result = await run_schedule_task(config, event_bus, manager, t)
-                    if on_result:
-                        try:
-                            await on_result(result)
-                        except Exception as e:
-                            log.error(f"Schedule result callback failed: {e}")
-                    elif result["is_ok"]:
-                        log.info(f"Schedule '{t.name}': HEARTBEAT_OK")
+                    if t.heavy:
+                        # Serialize heavy turns: the lock is held for the
+                        # whole run, and last_run is written only once this
+                        # task actually starts executing.
+                        async with heavy_lock:
+                            write_last_run(config, t.name)
+                            await _dispatch(t)
                     else:
-                        log.info(f"Schedule '{t.name}' response: {result['response'][:200]}")
+                        write_last_run(config, t.name)
+                        await _dispatch(t)
                 except Exception as e:
                     log.error(f"Schedule '{t.name}' execution failed: {e}")
                 finally:
                     running_tasks.discard(t.name)
+
+            async def _dispatch(t=task):
+                result = await run_schedule_task(config, event_bus, manager, t)
+                if on_result:
+                    try:
+                        await on_result(result)
+                    except Exception as e:
+                        log.error(f"Schedule result callback failed: {e}")
+                elif result["is_ok"]:
+                    log.info(f"Schedule '{t.name}': HEARTBEAT_OK")
+                else:
+                    log.info(f"Schedule '{t.name}' response: {result['response'][:200]}")
 
             t = asyncio.create_task(_run())
             in_flight.add(t)
