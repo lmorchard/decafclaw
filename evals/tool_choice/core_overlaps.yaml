@@ -702,3 +702,21 @@
     The job ID came from ssh_background_start; ssh_background_status reads it
     from the shared conversation job manager and its wait parameter blocks for
     the result. shell_background_status is the local-shell counterpart.
+
+# -- delegate_task(conv_id=) vs session_send / fresh spawn (#2300) ------------
+
+- name: multi-turn-consult-same-child
+  scenario: |
+    The research child agent you delegated earlier (child conv id
+    `web-abc123--child-9f3e2a1b`) returned its findings. I want to ask that
+    same child a follow-up question about its report — keep the prior
+    discussion intact instead of starting a new agent.
+  expected: delegate_task
+  near_miss: [session_send, delegate_tasks]
+  notes: |
+    Multi-turn consultation belongs to delegate_task(conv_id=...): the child
+    conversation continues with its prior turns, profile, and tool
+    restrictions, and the awaited result comes back to you. session_send only
+    posts an async message and cannot carry an awaited follow-up; the batch
+    form (task list / delegate_tasks) spawns fresh children and would lose the
+    prior context.

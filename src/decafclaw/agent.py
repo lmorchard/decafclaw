@@ -46,7 +46,13 @@ from .loop_breaker import (
 )
 from .media import EndTurnConfirm, TerminationReason, ToolResult, WidgetInputPause, extract_workspace_media
 from .model_catalog import effective_turn_model
-from .persistence import read_skill_data, read_skills_state, write_skill_data, write_skills_state
+from .persistence import (
+    read_agent_profile_binding,
+    read_skill_data,
+    read_skills_state,
+    write_skill_data,
+    write_skills_state,
+)
 from .recovery import RECOVERY_CONTINUE, RECOVERY_STOP, RecoveryState, decide_recovery_retry
 from .reminders import reminder_message
 from .skills import activate_always_loaded
@@ -537,10 +543,83 @@ async def _call_llm_with_events(
 # -- Turn setup helpers ---------------------------------------------------------
 
 
+async def _apply_agent_profile_binding(ctx: "Context", config, binding) -> None:
+    """Restore a conversation's persisted agent-profile binding onto ctx (#2300).
+
+    A delegated child's identity (profile, child flag, tool allowlist, model)
+    used to live only in ``delegate.py``'s ephemeral ``setup`` closure, so
+    turns that arrive without one — a ``session_send`` WAKE, a resume —
+    booted the child with the global prompt and full toolset. This applies
+    the persisted sidecar on every turn that targets the conversation:
+
+    - ``is_child`` marks the ctx as a child (composer mode, child-gated
+      tools).
+    - ``agent_profile`` rebinds the specialist profile, switching the
+      composer to ``ComposerMode.SPECIALIST`` (profile body + pinned skill
+      bodies only — no ``AGENT.md``/``USER.md``). Skipped on CHILD_AGENT
+      turns: those arrive through the delegate setup closure, which already
+      swapped in the child config; rebinding there would replace the
+      config's prompt (specialist prompt + per-task addenda) with the bare
+      specialist prompt and drop the addenda.
+    - The profile's pinned skills are pre-activated (mirroring the delegate
+      closure) so a woken child keeps its skill tools; ``activated`` is
+      cleared afterwards because the bodies ride in the specialist prompt.
+    - ``allowed_tools`` (when recorded) restricts the turn to the
+      spawn-time resolved set, intersected with any allowlist already on
+      ctx — restrictions only ever narrow.
+    - ``model`` fills ``active_model`` when nothing else set it.
+    """
+    from .agents import load_agent_profile, resolve_profile_skills  # deferred: circular dep
+    from .tools.skill_tools import SkillActivationResult, activate_skill_internal  # deferred: circular dep
+
+    conv_id = ctx.conv_id or ctx.channel_id
+    if binding.is_child:
+        ctx.is_child = True
+
+    profile = None
+    if binding.agent_profile and ctx.task_mode is not TaskMode.CHILD_AGENT:
+        profile = load_agent_profile(config, binding.agent_profile)
+        if profile is None:
+            log.warning(
+                "Conversation %s is bound to agent profile '%s', which no longer resolves — "
+                "running the turn without the specialist prompt (tools stay restricted).",
+                (conv_id or "?")[:8],
+                binding.agent_profile,
+            )
+        else:
+            ctx.agent_profile = profile
+
+    if binding.allowed_tools is not None:
+        restricted = set(binding.allowed_tools)
+        current = ctx.tools.allowed
+        ctx.tools.allowed = restricted if current is None else (current & restricted)
+
+    if binding.model and not ctx.active_model:
+        ctx.active_model = binding.model
+
+    if profile is not None:
+        # Pre-activate the profile's pinned skills exactly like the delegate
+        # setup closure does, so a woken child keeps its skill tools.
+        for skill in resolve_profile_skills(config, profile):
+            result = await activate_skill_internal(ctx, skill)
+            if isinstance(result, SkillActivationResult):
+                log.warning(
+                    "agent-profile binding for %s: pinned skill '%s' failed to load: %s",
+                    (conv_id or "?")[:8],
+                    skill.name,
+                    result.text,
+                )
+        # Keep `activated` empty so the composer doesn't inject the pinned
+        # bodies a second time — they ride in the specialist prompt.
+        ctx.skills.activated = dict()
+
+
 async def _setup_turn_state(ctx: "Context", config, history) -> dict[str, str]:
     """Restore persisted skill/model state and resolve model overrides.
 
     Handles:
+    - Agent-profile binding restoration from sidecar (specialist profile,
+      child flag, tool allowlist, model — #2300)
     - Skill restoration from sidecar (persisted activated skills + skill_data)
     - Auto-activation of always-loaded bundled skills
     - Active model restoration from archive
@@ -550,10 +629,17 @@ async def _setup_turn_state(ctx: "Context", config, history) -> dict[str, str]:
     """
     from .tools.skill_tools import restore_skills  # deferred: circular dep
 
-    # Restore previously-activated skills from the sidecar (survives restarts).
-    # Merge with any skills already on ctx (e.g. set by Mattermost in-session state).
+    # Restore the conversation's agent-profile binding first (#2300): its
+    # tool allowlist must be in place before skill restoration/activation
+    # runs, and a woken child's identity drives everything downstream.
     conv_id = ctx.conv_id or ctx.channel_id
     if conv_id:
+        binding = read_agent_profile_binding(config, conv_id)
+        if binding is not None:
+            await _apply_agent_profile_binding(ctx, config, binding)
+
+        # Restore previously-activated skills from the sidecar (survives restarts).
+        # Merge with any skills already on ctx (e.g. set by Mattermost in-session state).
         persisted = read_skills_state(config, conv_id)
         existing = ctx.skills.activated
         merged = {**persisted, **existing}
