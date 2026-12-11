@@ -237,6 +237,11 @@ class SchedulesConfig:
     # Global switch for the schedule timer (#957). Per-task `enabled` in
     # SCHEDULE.md frontmatter still applies when this is true.
     enabled: bool = True
+    # Cap on scheduled turns running at once (#2164). Tasks left due when the
+    # cap is reached defer to the next poll tick instead of launching, so a
+    # burst of staggered cron slots cannot stampede local compute. Values
+    # below 1 are clamped to 1 at dispatch time.
+    max_concurrent_tasks: int = 2
 
 
 @dataclass

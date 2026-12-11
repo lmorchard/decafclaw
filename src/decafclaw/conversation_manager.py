@@ -1973,6 +1973,16 @@ class ConversationManager:
         if state:
             state.subscribers.pop(subscription_id, None)
 
+    def has_subscribers(self, conv_id: str) -> bool:
+        """True when at least one live transport/client subscription exists.
+
+        Lets producers tell "someone is watching this conversation" from
+        "nobody is" — e.g. the decision-request notification (#2341) fires
+        only when the target has no live subscriber.
+        """
+        state = self._conversations.get(conv_id)
+        return bool(state and state.subscribers)
+
     async def emit(self, conv_id: str, event: dict) -> None:
         """Publish an event to all subscribers of a conversation.
 

@@ -118,6 +118,16 @@ state, so they behave identically before and after activation. The bundled
 latest edition's Tier-1 items and post-newsletter scheduled faults into the
 board — see [newsletter](newsletter.md).
 
+The `scavenger` contrib skill contributes a second kind of section: a
+**capacity** probe (`scavenger_capacity_probe`) that reports lease state
+from local files only — hosts in `fleet.json`, active leases from the
+`leases.json` cache, and the hosts none of them occupy. It never SSHes, so
+collection stays inside the probe timeout. The schedule timer's
+`requires-capacity: scavenger` gate consumes it (#2164): heavy compile/test
+tasks defer while every fleet host is leased instead of contending for
+capacity that does not exist. See
+[schedules](schedules.md#capacity-aware-dispatch).
+
 ## Execution
 
 `MiseRegistry.collect(ctx, sections=...)`:
@@ -142,21 +152,30 @@ registry; `MiseRegistry(include_core=False)` gives tests an isolated registry.
 ## Wake injection
 
 `decafclaw.mise_context` hooks the snapshot into prompt assembly for
-unattended wakes (#2162). When `mise.enabled` is true:
+unattended wakes (#2162) and for attended Home turns (#2341). When
+`mise.enabled` is true:
 
 - Heartbeat, scheduled tasks, and ordinary background wakes collect the
   lightweight core sections (`resources`, `vault_cadence`, `schedules`).
 - Calendar wakes, including Morning Briefing, collect every registered
   section — core plus trusted skill probes.
-- Interactive and child-agent turns do not collect.
+- Attended turns on the user's Home conversation (`web-<user>-home`, the
+  `is_home_conv_id` convention) collect the lightweight sections from a
+  process-wide cache with a 60-second TTL (`HOME_MISE_TTL_SEC`), so a
+  rapid series of voice/PTT check-ins ("anything need me?") answers in one
+  turn without each paying a full collection. Concurrent Home turns after
+  expiry share one collection (an `asyncio.Lock` serializes it).
+- Interactive turns elsewhere and child-agent turns do not collect.
 
 The snapshot renders as a compact `<mise_en_place>` block inside the turn's
 `<working_memory>` envelope: each section contributes its status, attention
 count, one-line summary, and pointers, never the raw `data` payload. Working
-memory is transient, so the block is never archived or replayed. A clean
+memory is transient, so the block is never archived or replayed — no stale
+Home snapshot can fossilize into history. A clean
 Heartbeat snapshot also adds a prompt-level fast exit: reply `HEARTBEAT_OK`
 without opening exploratory tool loops. Calendar wakes and scheduled tasks
-still produce their own output.
+still produce their own output; Home turns answer the user directly (the
+block is informational, not a sentinel).
 
 Collection fails open. A collector error logs and the wake turn continues
 without the block. Disabling `mise.enabled` skips both collection and

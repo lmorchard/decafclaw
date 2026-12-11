@@ -1,10 +1,15 @@
-"""Mise en Place prompt injection for wake turns (#2162).
+"""Mise en Place prompt injection for wake turns (#2162) and Home turns (#2341).
 
 Autonomous wakes (scheduled tasks, calendar events such as Morning Briefing,
 and Heartbeat ticks) previously started blind and spent exploratory tool calls
 assembling situational state. This module collects a scoped
 :class:`~decafclaw.mise.MiseSnapshot` during prompt assembly and renders it as
 the transient ``<mise_en_place>`` working-memory block.
+
+Attended turns on the user's Home conversation (#2341) get the same block
+from a short-TTL cache, so voice/mobile PTT check-ins ("anything need me?")
+answer in one turn without exploratory tool loops — and a rapid series of
+check-ins never each pays a full collection.
 
 The block is never archived: it mounts through the ``WORKING_MEMORY`` slot, so
 later turns cannot replay a stale snapshot. Collection is gated by
@@ -14,8 +19,10 @@ turn without the block rather than breaking it.
 
 from __future__ import annotations
 
+import asyncio
 import enum
 import logging
+import time
 from typing import TYPE_CHECKING
 
 from .context_types import TaskMode
@@ -26,6 +33,7 @@ from .mise import (
     collect_mise,
 )
 from .util import estimate_tokens
+from .web.conversations import is_home_conv_id
 
 if TYPE_CHECKING:
     from .context import Context
@@ -42,15 +50,20 @@ class MiseScope(enum.Enum):
     LIGHTWEIGHT = "lightweight"
     #: Every registered probe, including trusted skill contributions.
     ALL = "all"
+    #: Attended turns on the user's Home conversation (#2341): the same
+    #: lightweight sections as wakes, served from a short-TTL cache.
+    HOME = "home"
 
 
 def scope_for_ctx(ctx: "Context") -> MiseScope:
     """Choose the mise section scope for a turn.
 
-    Only unattended, exploratory wakes get a snapshot. Interactive and child
-    agent turns keep their existing context assembly. Heartbeat and ordinary
+    Unattended, exploratory wakes get a snapshot: Heartbeat and ordinary
     scheduled/background wakes get the lightweight core sections; a calendar
     wake (Morning Briefing and friends) can use everything registered.
+    Attended turns on the user's Home conversation get the lightweight
+    sections from the TTL cache (#2341). Interactive turns elsewhere and
+    child agent turns keep their existing context assembly.
     """
     task_mode = getattr(ctx, "task_mode", None)
     if task_mode is TaskMode.HEARTBEAT or task_mode is TaskMode.SCHEDULED:
@@ -60,16 +73,53 @@ def scope_for_ctx(ctx: "Context") -> MiseScope:
         if metadata.get("calendar_event_id"):
             return MiseScope.ALL
         return MiseScope.LIGHTWEIGHT
+    if task_mode is TaskMode.INTERACTIVE and is_home_conv_id(getattr(ctx, "conv_id", "") or ""):
+        return MiseScope.HOME
     return MiseScope.SKIP
 
 
 def sections_for_scope(scope: MiseScope) -> list[str] | None:
     """Return the section ids to collect; ``None`` means every registered probe."""
-    if scope is MiseScope.LIGHTWEIGHT:
+    if scope is MiseScope.LIGHTWEIGHT or scope is MiseScope.HOME:
         return list(LIGHTWEIGHT_SECTIONS)
     if scope is MiseScope.ALL:
         return None
     return []
+
+
+#: How long a collected Home snapshot stays reusable (#2341). Home check-ins
+#: are short and rapid-fire; a minute-old board is fresh enough and keeps a
+#: PTT question from paying a full collection each time.
+HOME_MISE_TTL_SEC = 60.0
+
+_home_cache: MiseSnapshot | None = None
+_home_cache_at: float = 0.0
+_home_lock = asyncio.Lock()
+
+
+def reset_home_mise_cache() -> None:
+    """Drop the cached Home snapshot (tests and config reloads)."""
+    global _home_cache, _home_cache_at
+    _home_cache = None
+    _home_cache_at = 0.0
+
+
+async def _collect_home_snapshot(ctx: "Context") -> MiseSnapshot:
+    """Return the cached Home snapshot, collecting at most once per TTL.
+
+    The lock serializes concurrent Home turns so a burst of check-ins after
+    expiry triggers one collection, not one per turn; waiters then read the
+    fresh entry.
+    """
+    global _home_cache, _home_cache_at
+    async with _home_lock:
+        now = time.monotonic()
+        if _home_cache is not None and now - _home_cache_at < HOME_MISE_TTL_SEC:
+            return _home_cache
+        snapshot = await collect_mise(ctx, sections=list(LIGHTWEIGHT_SECTIONS))
+        _home_cache = snapshot
+        _home_cache_at = time.monotonic()
+        return snapshot
 
 
 def is_quiet(snapshot: MiseSnapshot) -> bool:
@@ -135,7 +185,10 @@ async def compose_mise_context(ctx: "Context") -> tuple[list[dict], "SourceEntry
         return [], None
 
     try:
-        snapshot = await collect_mise(ctx, sections=sections_for_scope(scope))
+        if scope is MiseScope.HOME:
+            snapshot = await _collect_home_snapshot(ctx)
+        else:
+            snapshot = await collect_mise(ctx, sections=sections_for_scope(scope))
     except Exception:  # noqa: BLE001 - a wake turn must survive a broken collector
         log.warning("Mise en Place collection failed; wake turn continues without it", exc_info=True)
         return [], None

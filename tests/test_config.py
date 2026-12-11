@@ -709,6 +709,30 @@ class TestSchedulesConfig:
         c = load_config()
         assert c.schedules.enabled is True
 
+    def test_max_concurrent_tasks_default(self, tmp_path, monkeypatch):
+        monkeypatch.setenv("DATA_HOME", str(tmp_path))
+        monkeypatch.delenv("SCHEDULES_MAX_CONCURRENT_TASKS", raising=False)
+        c = load_config()
+        assert c.schedules.max_concurrent_tasks == 2
+
+    def test_max_concurrent_tasks_from_json(self, tmp_path, monkeypatch):
+        agent_dir = tmp_path / "decafclaw"
+        agent_dir.mkdir()
+        (agent_dir / "config.json").write_text(json.dumps({"schedules": {"max_concurrent_tasks": 5}}))
+        monkeypatch.setenv("DATA_HOME", str(tmp_path))
+        monkeypatch.delenv("SCHEDULES_MAX_CONCURRENT_TASKS", raising=False)
+        c = load_config()
+        assert c.schedules.max_concurrent_tasks == 5
+
+    def test_max_concurrent_tasks_env_beats_json(self, tmp_path, monkeypatch):
+        agent_dir = tmp_path / "decafclaw"
+        agent_dir.mkdir()
+        (agent_dir / "config.json").write_text(json.dumps({"schedules": {"max_concurrent_tasks": 5}}))
+        monkeypatch.setenv("DATA_HOME", str(tmp_path))
+        monkeypatch.setenv("SCHEDULES_MAX_CONCURRENT_TASKS", "3")
+        c = load_config()
+        assert c.schedules.max_concurrent_tasks == 3
+
 
 class TestListFields:
     def test_comma_separated(self, tmp_path, monkeypatch):

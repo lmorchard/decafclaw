@@ -8,6 +8,8 @@ import os
 import re
 import shutil
 import subprocess
+import time
+from pathlib import Path
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -1406,3 +1408,101 @@ def test_env_tools_schemas_declare_seeding_params():
         assert props["providers"]["type"] == "array"
         assert "include_gh_token" in props, f"{name} must declare include_gh_token"
         assert props["include_gh_token"]["type"] == "boolean"
+
+
+# ---------------------------------------------------------------------------
+# Mise en Place capacity probe (#2164)
+# ---------------------------------------------------------------------------
+
+
+def _write_leases(leases: dict) -> None:
+    """Write a lease cache to the isolated LEASES_FILE path."""
+    path = Path(sc.LEASES_FILE)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(leases))
+
+
+def _lease(env_id: str, host: str, *, expires_at: float) -> dict:
+    return {
+        "env_id": env_id,
+        "host": host,
+        "kind": "container",
+        "created_at": expires_at - 3600,
+        "expires_at": expires_at,
+        "ttl_seconds": 3600,
+    }
+
+
+class TestScavengerCapacityProbe:
+    def test_no_fleet_config_is_waiting(self):
+        from contrib.skills.scavenger.tools import scavenger_capacity_probe
+
+        with patch("contrib.skills.scavenger.tools.load_fleet_config", return_value={}):
+            section = scavenger_capacity_probe()
+        assert section.status == "waiting"
+        assert section.data["hosts"] == 0
+        assert section.data["available_hosts"] == 0
+
+    def test_unreadable_fleet_config_faults(self):
+        from contrib.skills.scavenger.tools import scavenger_capacity_probe
+
+        with patch("contrib.skills.scavenger.tools.load_fleet_config", side_effect=OSError("boom")):
+            section = scavenger_capacity_probe()
+        assert section.status == "fault"
+        assert "boom" in (section.error or "")
+
+    def test_free_hosts_report_ok(self):
+        from contrib.skills.scavenger.tools import scavenger_capacity_probe
+
+        fleet = {
+            "host-a": HostConfig(name="host-a", ssh_alias="host-a"),
+            "host-b": HostConfig(name="host-b", ssh_alias="host-b"),
+        }
+        with patch("contrib.skills.scavenger.tools.load_fleet_config", return_value=fleet):
+            section = scavenger_capacity_probe()
+        assert section.status == "ok"
+        assert section.data["hosts"] == 2
+        assert section.data["available_hosts"] == 2
+        assert section.data["active_leases"] == 0
+
+    def test_fully_leased_fleet_reports_waiting(self):
+        from contrib.skills.scavenger.tools import scavenger_capacity_probe
+
+        _write_leases({"busy-env": _lease("busy-env", "host-a", expires_at=time.time() + 3600)})
+        fleet = {"host-a": HostConfig(name="host-a", ssh_alias="host-a")}
+        with patch("contrib.skills.scavenger.tools.load_fleet_config", return_value=fleet):
+            section = scavenger_capacity_probe()
+        assert section.status == "waiting"
+        assert section.data["available_hosts"] == 0
+        assert section.data["leased_hosts"] == ["host-a"]
+        assert section.data["active_env_ids"] == ["busy-env"]
+
+    def test_expired_leases_do_not_block_capacity(self):
+        from contrib.skills.scavenger.tools import scavenger_capacity_probe
+
+        _write_leases({"stale-env": _lease("stale-env", "host-a", expires_at=time.time() - 60)})
+        fleet = {"host-a": HostConfig(name="host-a", ssh_alias="host-a")}
+        with patch("contrib.skills.scavenger.tools.load_fleet_config", return_value=fleet):
+            section = scavenger_capacity_probe()
+        assert section.status == "ok"
+        assert section.data["active_leases"] == 0
+        assert section.data["available_hosts"] == 1
+
+    def test_partial_lease_only_blocks_its_host(self):
+        from contrib.skills.scavenger.tools import scavenger_capacity_probe
+
+        _write_leases({"busy-env": _lease("busy-env", "host-a", expires_at=time.time() + 3600)})
+        fleet = {
+            "host-a": HostConfig(name="host-a", ssh_alias="host-a"),
+            "host-b": HostConfig(name="host-b", ssh_alias="host-b"),
+        }
+        with patch("contrib.skills.scavenger.tools.load_fleet_config", return_value=fleet):
+            section = scavenger_capacity_probe()
+        assert section.status == "ok"
+        assert section.data["available_hosts"] == 1
+        assert section.data["leased_hosts"] == ["host-a"]
+
+    def test_probe_is_exported_for_mise_discovery(self):
+        from contrib.skills.scavenger import tools as scavenger_tools
+
+        assert callable(scavenger_tools.MISE_PROBES.get("scavenger"))

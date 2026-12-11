@@ -1,5 +1,6 @@
 ---
 schedule: "0 3 * * *"
+heavy: true
 required-skills:
   - dream
   - vault

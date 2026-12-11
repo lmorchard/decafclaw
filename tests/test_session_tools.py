@@ -47,7 +47,7 @@ class TestHomeConversation:
         index = ConversationIndex(config)
         home = index.get_or_create_home("lmorchard")
         assert home.conv_id == "web-lmorchard-home"
-        assert home.title == "Lobby"
+        assert home.title == "Home"
         assert home.custom_title is True
 
         # Second call returns existing without duplicating
@@ -73,7 +73,7 @@ class TestSessionTools:
         list_res = await tool_session_list(session_ctx, limit=10)
         assert "Fungal Planet Short Story" in list_res.text
         assert "Homelab Edge Routing" in list_res.text
-        assert "[Home/Lobby]" in list_res.text
+        assert "[Home]" in list_res.text
 
         # Search matches
         search_res = await tool_session_search(session_ctx, "fungal")
