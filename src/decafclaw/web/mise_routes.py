@@ -7,10 +7,13 @@ Notifications bell: ``GET /api/mise`` returns the current
 Read policy:
 
 - Default (no query): serve the persisted ``workspace/mise.json`` when it
-  exists and parses, so opening the panel or loading the badge stays cheap.
-  When no usable snapshot is persisted, collect live and persist the result.
+  exists, parses, and is fresh enough — its ``generated_at`` (falling back
+  to the file mtime) is within ``mise.cache_ttl_sec`` of now — so opening
+  the panel or loading the badge stays cheap. When no usable snapshot is
+  persisted, or the persisted one has outlived the TTL, collect live and
+  persist the fresh result (#2399).
 - ``?refresh=1``: always collect live (the inspector's Refresh button) and
-  persist the fresh snapshot.
+  persist the fresh snapshot, regardless of TTL.
 
 Collection itself is fail-open per probe (``MiseRegistry.collect`` turns a
 broken probe into a ``fault`` section); a whole-collection failure answers
@@ -20,6 +23,9 @@ broken probe into a ``fault`` section); a whole-collection failure answers
 import asyncio
 import json
 import logging
+import time
+from datetime import datetime, timezone
+from pathlib import Path
 
 from fastapi import APIRouter, Request
 from pydantic import BaseModel
@@ -85,6 +91,42 @@ def _read_persisted(path) -> dict | None:
     return payload
 
 
+def _snapshot_age_sec(payload: dict | None, path: Path) -> float | None:
+    """Return the persisted snapshot's age in seconds, or None if unknown.
+
+    Prefers the snapshot's own ``generated_at`` timestamp; falls back to the
+    file's mtime when that is absent or unparseable, so a hand-written or
+    legacy ``mise.json`` still ages correctly.
+    """
+    if payload is not None:
+        generated_at = payload.get("generated_at")
+        if isinstance(generated_at, str) and generated_at.strip():
+            try:
+                parsed = datetime.fromisoformat(generated_at)
+            except ValueError:
+                parsed = None
+            if parsed is not None:
+                if parsed.tzinfo is None:
+                    parsed = parsed.replace(tzinfo=timezone.utc)
+                return max(0.0, (datetime.now(timezone.utc) - parsed).total_seconds())
+    try:
+        return max(0.0, time.time() - path.stat().st_mtime)
+    except OSError:
+        return None
+
+
+def _persisted_is_fresh(payload: dict, path: Path, ttl_sec: float) -> bool:
+    """Whether a persisted snapshot is young enough to serve without a re-collect.
+
+    A non-positive TTL disables the cache entirely (#2399): every read
+    re-collects live.
+    """
+    if ttl_sec <= 0:
+        return False
+    age = _snapshot_age_sec(payload, path)
+    return age is not None and age <= ttl_sec
+
+
 def _is_refresh(request: Request) -> bool:
     return request.query_params.get("refresh", "").lower() in ("1", "true", "yes")
 
@@ -97,7 +139,7 @@ async def get_mise_snapshot(request: Request, username: str) -> JSONResponse:
 
     if not _is_refresh(request):
         persisted = await asyncio.to_thread(_read_persisted, path)
-        if persisted is not None:
+        if persisted is not None and _persisted_is_fresh(persisted, path, config.mise.cache_ttl_sec):
             return JSONResponse(persisted)
 
     try:
