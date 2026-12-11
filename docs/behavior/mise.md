@@ -12,7 +12,10 @@ bell (`<mise-inspector>` in `web/static/components/mise-inspector.js`). Its
 badge shows the snapshot's `attention_count`; clicking it opens a
 body-portaled status board — per-section status chips (`ok` / `ripe` /
 `idle` / `waiting` / `fault`), one-line summaries, attention counts, and
-clickable pointers (URL pointers open in a new tab). A Refresh button
+clickable pointers: `[[vault/page]]` and `vault://…` pointers open the
+in-session wiki viewer, workspace paths (`workspace://…` or relative) open
+the file viewer, and URL pointers open in a new tab (#2402). Handing off
+closes the panel. A Refresh button
 triggers a live collection; the header shows the last-collected age.
 
 The board reads `GET /api/mise` (`web/mise_routes.py`):

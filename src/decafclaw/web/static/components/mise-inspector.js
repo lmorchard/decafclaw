@@ -1,5 +1,6 @@
 import { LitElement, html, nothing, render } from 'lit';
-import { ApiError, DefaultService } from '../lib/api-client/index.js';
+import { ApiError, DefaultService, buildNativeWorkspaceUrl } from '../lib/api-client/index.js';
+import { isModifiedClick } from '../lib/conversation-links.js';
 import { formatRelativeTime } from '../lib/utils.js';
 
 /** @typedef {import('../lib/api-client/index.js').MiseSnapshotResponse} MiseSnapshot */
@@ -12,6 +13,30 @@ const STATUS_LABELS = {
   waiting: 'WAITING',
   fault: 'FAULT',
 };
+
+/** Decode a percent-encoded vault page, tolerating literal percent signs. */
+function decodePointerPage(page) {
+  try {
+    return decodeURIComponent(page);
+  } catch {
+    return page;
+  }
+}
+
+/**
+ * True for pointers that name a workspace file by relative path: they carry
+ * a slash, are not absolute (`/...`, `~/...`), and carry no URI scheme
+ * (`http:`, `mailto:`, `mm://`, ...). Anything else falls back to a plain
+ * span — the file viewer resolves the path and reports if it is missing.
+ * @param {string} pointer
+ * @returns {boolean}
+ */
+function isWorkspaceRelativePath(pointer) {
+  if (!pointer.includes('/')) return false;
+  if (/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(pointer)) return false;
+  if (pointer.startsWith('/') || pointer.startsWith('~')) return false;
+  return true;
+}
 
 export class MiseInspector extends LitElement {
   static properties = {
@@ -180,7 +205,53 @@ export class MiseInspector extends LitElement {
     if (/^https?:\/\//i.test(pointer)) {
       return html`<a class="mise-pointer" href=${pointer} target="_blank" rel="noopener">${pointer}</a>`;
     }
+    const wiki = pointer.match(/^\[\[([^\[\]]+)\]\]$/);
+    if (wiki) {
+      return this.#renderPointerLink(pointer, wiki[1], 'wiki');
+    }
+    if (pointer.startsWith('vault://')) {
+      const page = decodePointerPage(pointer.slice('vault://'.length));
+      if (page) return this.#renderPointerLink(pointer, page, 'wiki');
+    }
+    if (pointer.startsWith('workspace://')) {
+      const path = pointer.slice('workspace://'.length);
+      if (path) return this.#renderPointerLink(pointer, path, 'file');
+    }
+    if (isWorkspaceRelativePath(pointer)) {
+      return this.#renderPointerLink(pointer, pointer, 'file');
+    }
     return html`<span class="mise-pointer mise-pointer-plain" title=${pointer}>${pointer}</span>`;
+  }
+
+  /**
+   * Render a pointer that resolves to a vault page or workspace file: an
+   * anchor whose plain click dispatches `wiki-open` / `file-open` — the
+   * events app.js routes to the in-session wiki viewer and file viewer, and
+   * that conversation-sidebar wires to close the mobile drawer, mirroring
+   * notification-inbox.js. Modified clicks fall through to the href (new
+   * tab), like conversation links. The panel is only a shortcut, so close
+   * it after the handoff.
+   * @param {string} label Text shown for the pointer (the raw pointer).
+   * @param {string} target Vault page or workspace path the pointer resolves to.
+   * @param {'wiki'|'file'} kind
+   */
+  #renderPointerLink(label, target, kind) {
+    const onClick = (e) => {
+      if (isModifiedClick(e)) return;
+      e.preventDefault();
+      this.dispatchEvent(new CustomEvent(kind === 'wiki' ? 'wiki-open' : 'file-open', {
+        detail: kind === 'wiki' ? { page: target } : { path: target },
+        bubbles: true,
+        composed: true,
+      }));
+      this.#closePanel();
+    };
+    const href = kind === 'wiki'
+      ? '/vault/' + target.split('/').map(encodeURIComponent).join('/')
+      : buildNativeWorkspaceUrl(target, 'raw');
+    return html`
+      <a class="mise-pointer" href=${href} title=${label} @click=${onClick}>${label}</a>
+    `;
   }
 
   /** @param {MiseSection} section */
