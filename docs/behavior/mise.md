@@ -17,9 +17,14 @@ triggers a live collection; the header shows the last-collected age.
 
 The board reads `GET /api/mise` (`web/mise_routes.py`):
 
-- default: serves the persisted `<workspace>/mise.json` when it exists and
-  parses, so opening the panel or loading the badge stays cheap;
-- `?refresh=1`: always collects live and persists the fresh snapshot;
+- default: serves the persisted `<workspace>/mise.json` when it exists,
+  parses, and is fresh — its `generated_at` (falling back to the file mtime)
+  is within `mise.cache_ttl_sec` of now — so opening the panel or loading
+  the badge stays cheap;
+- a persisted snapshot older than `cache_ttl_sec` expires the cache: the
+  endpoint collects live and persists the fresh snapshot (#2399);
+- `?refresh=1`: always collects live and persists the fresh snapshot,
+  regardless of TTL;
 - with no usable persisted snapshot it collects live once and persists.
 
 ## CLI
@@ -168,7 +173,12 @@ parsing/evaluation layer. See [Schedules → Declarative triggers](schedules.md#
   "mise": {
     "enabled": true,
     "probe_timeout_sec": 5,
-    "max_concurrency": 8
+    "max_concurrency": 8,
+    "cache_ttl_sec": 60
   }
 }
 ```
+
+`cache_ttl_sec` bounds how old the persisted `workspace/mise.json` may be
+before `GET /api/mise` re-collects live (#2399). Values `<= 0` disable the
+cache: every read collects live.
