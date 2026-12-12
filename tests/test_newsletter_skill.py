@@ -1678,12 +1678,16 @@ def test_mise_probe_excludes_newsletter_own_runs(ctx):
     assert section.status == "ok"
 
 
-def test_mise_probe_fault_pointers_reference_archives(ctx, monkeypatch):
+def test_mise_probe_fault_pointers_are_conv_links(ctx, monkeypatch):
+    """#2424: the probe must reuse archive_path from collect_scheduled_activity
+    instead of walking iter_conversation_archives. #2448: fault pointers are
+    ``conv://<conv_id>`` links that navigate to the run's transcript, not raw
+    host archive paths."""
     import decafclaw.conversation_paths as conversation_paths
     from decafclaw.skills.newsletter.tools import newsletter_mise_probe
 
     _write_newsletter(ctx.config, "2026-12-08.md", "# 2026-12-08\n\nclean\n", age_hours=2)
-    _write_sched_conv(
+    conv_id = _write_sched_conv(
         ctx.config.workspace_path,
         "kindle",
         _naive_local(1),
@@ -1698,7 +1702,8 @@ def test_mise_probe_fault_pointers_reference_archives(ctx, monkeypatch):
     section = newsletter_mise_probe(ctx)
 
     assert len(section.pointers) >= 2
-    assert any("kindle" in pointer for pointer in section.pointers)
+    assert f"conv://{conv_id}" in section.pointers
+    assert not any("archive.jsonl" in pointer for pointer in section.pointers)
 
 
 def test_mise_probe_vault_pointer(ctx):

@@ -24,6 +24,29 @@ function decodePointerPage(page) {
 }
 
 /**
+ * Compact label for a vault page pointer: the last path segment, so
+ * `agent/journal/2026/2026-12-12` renders as `2026-12-12` (#2448).
+ * @param {string} page
+ * @returns {string}
+ */
+function shortPageLabel(page) {
+  const segments = page.split('/').filter(Boolean);
+  return segments.length ? segments[segments.length - 1] : page;
+}
+
+/**
+ * Compact label for a conversation pointer: scheduled-run ids like
+ * `schedule-kindle-20261211-050001` render as `schedule-kindle (05:00)`;
+ * anything else keeps the raw id (#2448).
+ * @param {string} convId
+ * @returns {string}
+ */
+function convPointerLabel(convId) {
+  const match = convId.match(/^schedule-(.+)-\d{8}-(\d{2})(\d{2})\d{2}$/);
+  return match ? `schedule-${match[1]} (${match[2]}:${match[3]})` : convId;
+}
+
+/**
  * True for pointers that name a workspace file by relative path: they carry
  * a slash, are not absolute (`/...`, `~/...`), and carry no URI scheme
  * (`http:`, `mailto:`, `mm://`, ...). Anything else falls back to a plain
@@ -207,50 +230,65 @@ export class MiseInspector extends LitElement {
     }
     const wiki = pointer.match(/^\[\[([^\[\]]+)\]\]$/);
     if (wiki) {
-      return this.#renderPointerLink(pointer, wiki[1], 'wiki');
+      return this.#renderPointerLink(wiki[1], 'wiki', shortPageLabel(wiki[1]));
     }
     if (pointer.startsWith('vault://')) {
       const page = decodePointerPage(pointer.slice('vault://'.length));
-      if (page) return this.#renderPointerLink(pointer, page, 'wiki');
+      if (page) return this.#renderPointerLink(page, 'wiki', shortPageLabel(page));
+    }
+    if (pointer.startsWith('conv://')) {
+      const convId = pointer.slice('conv://'.length);
+      if (convId) return this.#renderPointerLink(convId, 'conv', convPointerLabel(convId));
     }
     if (pointer.startsWith('workspace://')) {
       const path = pointer.slice('workspace://'.length);
-      if (path) return this.#renderPointerLink(pointer, path, 'file');
+      if (path) return this.#renderPointerLink(path, 'file');
     }
     if (isWorkspaceRelativePath(pointer)) {
-      return this.#renderPointerLink(pointer, pointer, 'file');
+      return this.#renderPointerLink(pointer, 'file');
     }
     return html`<span class="mise-pointer mise-pointer-plain" title=${pointer}>${pointer}</span>`;
   }
 
   /**
-   * Render a pointer that resolves to a vault page or workspace file: an
-   * anchor whose plain click dispatches `wiki-open` / `file-open` — the
-   * events app.js routes to the in-session wiki viewer and file viewer, and
-   * that conversation-sidebar wires to close the mobile drawer, mirroring
-   * notification-inbox.js. Modified clicks fall through to the href (new
-   * tab), like conversation links. The panel is only a shortcut, so close
-   * it after the handoff.
-   * @param {string} label Text shown for the pointer (the raw pointer).
-   * @param {string} target Vault page or workspace path the pointer resolves to.
-   * @param {'wiki'|'file'} kind
+   * Render a pointer that resolves to a vault page, workspace file, or
+   * conversation: an anchor whose plain click dispatches `wiki-open`,
+   * `file-open`, or `navigate-conversation` — the events app.js routes to
+   * the in-session wiki viewer and file viewer and conversation-sidebar
+   * wires to conversation selection, mirroring notification-inbox.js.
+   * Modified clicks fall through to the href (new tab), like conversation
+   * links. The panel is only a shortcut, so close it after the handoff.
+   * @param {string} target Page path, workspace path, or conversation id.
+   * @param {'wiki'|'file'|'conv'} kind
+   * @param {string} [label] Compact display text; defaults to the target.
    */
-  #renderPointerLink(label, target, kind) {
+  #renderPointerLink(target, kind, label) {
+    const display = label || target;
     const onClick = (e) => {
       if (isModifiedClick(e)) return;
       e.preventDefault();
-      this.dispatchEvent(new CustomEvent(kind === 'wiki' ? 'wiki-open' : 'file-open', {
-        detail: kind === 'wiki' ? { page: target } : { path: target },
-        bubbles: true,
-        composed: true,
-      }));
+      if (kind === 'conv') {
+        this.dispatchEvent(new CustomEvent('navigate-conversation', {
+          detail: { convId: target },
+          bubbles: true,
+          composed: true,
+        }));
+      } else {
+        this.dispatchEvent(new CustomEvent(kind === 'wiki' ? 'wiki-open' : 'file-open', {
+          detail: kind === 'wiki' ? { page: target } : { path: target },
+          bubbles: true,
+          composed: true,
+        }));
+      }
       this.#closePanel();
     };
     const href = kind === 'wiki'
       ? '/vault/' + target.split('/').map(encodeURIComponent).join('/')
-      : buildNativeWorkspaceUrl(target, 'raw');
+      : kind === 'conv'
+        ? `?conv=${encodeURIComponent(target)}`
+        : buildNativeWorkspaceUrl(target, 'raw');
     return html`
-      <a class="mise-pointer" href=${href} title=${label} @click=${onClick}>${label}</a>
+      <a class="mise-pointer" href=${href} title=${target} @click=${onClick}>${display}</a>
     `;
   }
 

@@ -113,6 +113,25 @@ class TestRender:
         assert "error: boom" in text
         assert "gauge-bytes-here" not in text
 
+    def test_updated_pointer_strings_render_cleanly(self):
+        """#2448: pointers are compact wiki-links and conv:// ids, not host
+        paths; the prompt block must render them as-is and readably."""
+        snapshot = _snapshot(
+            MiseSection(
+                name="vault_cadence",
+                summary="dream 2d ago",
+                pointers=["[[agent/journal/2026/2026-12-12]]"],
+            ),
+            MiseSection(
+                name="schedules",
+                summary="1 fault run/24h",
+                pointers=["conv://schedule-kindle-20261211-210001"],
+            ),
+        )
+        text = render_prompt_block(snapshot)
+        assert "pointer: [[agent/journal/2026/2026-12-12]]" in text
+        assert "pointer: conv://schedule-kindle-20261211-210001" in text
+
     def test_clean_heartbeat_renders_fast_exit_hint(self, ctx):
         ctx.task_mode = TaskMode.HEARTBEAT
         snapshot = _snapshot(MiseSection(name="resources", status=STATUS_OK, summary="quiet"))

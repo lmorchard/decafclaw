@@ -60,28 +60,38 @@ async function mountWithPointers(pointers) {
   return mount();
 }
 
-// Collect `wiki-open` / `file-open` dispatches at both the element and
-// document level: app.js consumes those events from document, so a test
-// that only hears them on the element would miss a non-bubbling event.
+// Collect `wiki-open` / `file-open` / `navigate-conversation` dispatches at
+// both the element and document level: app.js consumes those events from
+// document, so a test that only hears them on the element would miss a
+// non-bubbling event.
 function listenNavigation(el) {
-  const seen = { element: { wiki: [], file: [] }, document: { wiki: [], file: [] } };
+  const seen = {
+    element: { wiki: [], file: [], conv: [] },
+    document: { wiki: [], file: [], conv: [] },
+  };
   const refs = {
     elWiki: (e) => seen.element.wiki.push(e.detail),
     elFile: (e) => seen.element.file.push(e.detail),
+    elConv: (e) => seen.element.conv.push(e.detail),
     docWiki: (e) => seen.document.wiki.push(e.detail),
     docFile: (e) => seen.document.file.push(e.detail),
+    docConv: (e) => seen.document.conv.push(e.detail),
   };
   el.addEventListener('wiki-open', refs.elWiki);
   el.addEventListener('file-open', refs.elFile);
+  el.addEventListener('navigate-conversation', refs.elConv);
   document.addEventListener('wiki-open', refs.docWiki);
   document.addEventListener('file-open', refs.docFile);
+  document.addEventListener('navigate-conversation', refs.docConv);
   return {
     seen,
     stop() {
       el.removeEventListener('wiki-open', refs.elWiki);
       el.removeEventListener('file-open', refs.elFile);
+      el.removeEventListener('navigate-conversation', refs.elConv);
       document.removeEventListener('wiki-open', refs.docWiki);
       document.removeEventListener('file-open', refs.docFile);
+      document.removeEventListener('navigate-conversation', refs.docConv);
     },
   };
 }
@@ -259,4 +269,45 @@ it('leaves modified clicks to the browser, keeping the panel open', async () => 
   await el.updateComplete;
   expect(el._open).toBe(true);
   expect(document.querySelector('.mise-panel')).toBeTruthy();
+});
+
+it('renders conv:// pointers as navigate-conversation dispatches that close the panel', async () => {
+  const el = await mountWithPointers(['conv://schedule-kindle-20261211-050001']);
+  await open(el);
+  const link = document.querySelector('.mise-pointer');
+  expect(link.tagName).toBe('A');
+  // Modified clicks fall through to the ?conv= deep link, like conversation
+  // links elsewhere in the app.
+  expect(link.getAttribute('href')).toBe('?conv=schedule-kindle-20261211-050001');
+  const nav = listenNavigation(el);
+  link.click();
+  nav.stop();
+  await el.updateComplete;
+  expect(nav.seen.element.conv).toEqual([{ convId: 'schedule-kindle-20261211-050001' }]);
+  expect(nav.seen.document.conv).toEqual([{ convId: 'schedule-kindle-20261211-050001' }]);
+  expect(nav.seen.element.wiki).toEqual([]);
+  expect(el._open).toBe(false);
+  expect(document.querySelector('.mise-panel')).toBeNull();
+});
+
+it('renders compact pointer labels with the full target in title', async () => {
+  const el = await mountWithPointers([
+    '[[agent/journal/2026/2026-12-12]]',
+    'conv://schedule-kindle-20261211-050001',
+    'conv://web-lmorchard-home',
+  ]);
+  await open(el);
+  const links = [...document.querySelectorAll('.mise-pointer')];
+  // Labels stay compact (last wiki segment, scheduled-run name + time);
+  // the full target lives in title/href.
+  expect(links.map((a) => a.textContent)).toEqual([
+    '2026-12-12',
+    'schedule-kindle (05:00)',
+    'web-lmorchard-home',
+  ]);
+  expect(links.map((a) => a.getAttribute('title'))).toEqual([
+    'agent/journal/2026/2026-12-12',
+    'schedule-kindle-20261211-050001',
+    'web-lmorchard-home',
+  ]);
 });
