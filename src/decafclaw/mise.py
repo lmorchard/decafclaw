@@ -9,10 +9,12 @@ counts, short summaries, and pointers.
 
 Core owns only what core knows about: ``resources`` (host gauges and active
 background jobs), ``temporal`` (clock, timezone, upcoming calendar wakes),
-``vault_cadence`` (dream/garden staleness and unprocessed journal depth), and
-``schedules`` (cron inventory plus degraded/failed runs). Everything else is
-contributed by trusted skills through ``MISE_PROBES`` / ``get_mise_probes``
-in their ``tools.py``; core never imports or names an external integration.
+``vault_cadence`` (dream/garden staleness and unprocessed journal depth),
+``schedules`` (cron inventory plus degraded/failed runs), and ``backlog``
+(unified work items from the registered work-item adapters, #2168).
+Everything else is contributed by trusted skills through ``MISE_PROBES`` /
+``get_mise_probes`` in their ``tools.py``; core never imports or names an
+external integration.
 
 The snapshot shape is stable JSON so callers can persist it as ``mise.json``
 and inject slices into a prompt::
@@ -64,7 +66,7 @@ STATUS_FAULT = "fault"
 STATUSES = (STATUS_OK, STATUS_RIPE, STATUS_IDLE, STATUS_WAITING, STATUS_FAULT)
 
 # Section ids core owns. Kept in display/execution order.
-CORE_SECTIONS = ("resources", "temporal", "vault_cadence", "schedules")
+CORE_SECTIONS = ("resources", "temporal", "vault_cadence", "schedules", "backlog")
 
 #: Core sections a lightweight wake (Heartbeat, scheduled task, or ordinary
 #: background wake) asks for (#2162). Omits ``temporal`` because the wake
@@ -445,11 +447,12 @@ def _coerce_probe_entries(value: Any) -> list[tuple[str, ProbeFn]]:
 
 
 def register_core_probes(registry: MiseRegistry) -> None:
-    """Register the four probes core DecafClaw owns."""
+    """Register the probes core DecafClaw owns."""
     registry.register("resources", probe_resources)
     registry.register("temporal", probe_temporal)
     registry.register("vault_cadence", probe_vault_cadence)
     registry.register("schedules", probe_schedules)
+    registry.register("backlog", probe_backlog)
 
 
 async def probe_resources(ctx: "Context") -> MiseSection:
@@ -786,6 +789,62 @@ async def probe_schedules(ctx: "Context") -> MiseSection:
                 }
                 for record in faults
             ],
+        },
+    )
+
+
+async def probe_backlog(ctx: "Context") -> MiseSection:
+    """Unified backlog from the registered work-item adapters (#2168).
+
+    Each adapter in ``config.work_items.adapters`` is an executable ``sync``
+    command printing normalized NDJSON items; this probe runs them
+    concurrently and unifies their items into one ``backlog`` list so
+    triage and scheduling skills evaluate work items without per-source
+    branching. Marking an item done invokes the adapter's ``done`` hook via
+    :func:`decafclaw.work_items.mark_work_item_done`.
+    """
+    from .work_items import collect_work_items, registry_from_config
+
+    registry = registry_from_config(ctx.config)
+    if not registry.names():
+        return MiseSection(
+            name="backlog",
+            status=STATUS_IDLE,
+            summary="no work-item adapters registered",
+            data={"backlog": [], "adapters": [], "item_count": 0},
+        )
+
+    timeout = float(ctx.config.work_items.sync_timeout_sec)
+    collection = await collect_work_items(registry, sync_timeout_sec=timeout)
+    items = collection.items
+    faults = collection.faults
+
+    if faults:
+        status = STATUS_FAULT
+        error = "; ".join(f"{report.name}: {report.error}" for report in faults)[:300]
+    elif items:
+        status = STATUS_RIPE
+    else:
+        status = STATUS_IDLE
+
+    parts = [
+        f"{len(items)} open item{'s' if len(items) != 1 else ''}",
+        f"{len(collection.reports)} adapter{'s' if len(collection.reports) != 1 else ''}",
+    ]
+    if faults:
+        parts.append(f"{len(faults)} fault{'s' if len(faults) != 1 else ''}")
+
+    return MiseSection(
+        name="backlog",
+        status=status,
+        attention_count=min(len(items), 100),
+        summary=" · ".join(parts),
+        error=error if faults else None,
+        pointers=[item.url for item in items if item.url][:5],
+        data={
+            "backlog": [item.to_dict() for item in items],
+            "adapters": [report.to_dict() for report in collection.reports],
+            "item_count": len(items),
         },
     )
 

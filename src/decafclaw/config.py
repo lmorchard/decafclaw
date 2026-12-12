@@ -61,6 +61,7 @@ from .config_types import (
     WebFrameWidgetConfig,
     WidgetsConfig,
     WorkflowConfig,
+    WorkItemsConfig,
 )
 from .extensions import ensure_builtin_extension_types, get_default_enabled_extension_types
 
@@ -574,6 +575,7 @@ class Config:
     loop_breaker: LoopBreakerConfig = field(default_factory=LoopBreakerConfig)
     lifecycle: LifecycleConfig = field(default_factory=LifecycleConfig)
     mise: MiseConfig = field(default_factory=MiseConfig)
+    work_items: WorkItemsConfig = field(default_factory=WorkItemsConfig)
     extensions: dict[str, ExtensionConfig] = field(default_factory=dict)
     pre_script: PreScriptConfig = field(default_factory=PreScriptConfig)
     telemetry: TelemetryConfig = field(default_factory=TelemetryConfig)
@@ -930,6 +932,8 @@ def load_config() -> Config:
     lifecycle = load_sub_config(LifecycleConfig, file_data.get("lifecycle", {}), "LIFECYCLE")
 
     mise = load_sub_config(MiseConfig, file_data.get("mise", {}), "MISE")
+
+    work_items = load_sub_config(WorkItemsConfig, file_data.get("work_items", {}), "WORK_ITEMS")
 
     extensions = _load_extensions(file_data)
 
