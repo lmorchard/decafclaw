@@ -71,6 +71,7 @@ data/{agent_id}/                    # Admin-level (read-only to workspace tools)
     backlinks.json                  # Vault backlink graph ({page: [linkers]})
     pagerank.json                   # Cached PageRank scores
     asides.jsonl                    # Out-of-band aside records
+    events.ndjson                   # Rolling out-of-band event buffer (#2166)
     improvement_inbox.jsonl         # Improvement scout & toil audit candidates
     audit.jsonl                     # Approval/execution audit log
     tool_usage.jsonl                # Tool-usage telemetry
