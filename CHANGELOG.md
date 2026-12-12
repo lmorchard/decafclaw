@@ -16,6 +16,7 @@ to the commit/PR. deploy_runner.py will refuse automated rollouts until acknowle
 -->
 
 ### Added
+- Pre-dispatch argument validation for MCP tools: the registered JSON Schema is captured per tool, so calls with missing `required` arguments or undeclared keys on closed (`additionalProperties: false`) schemas are rejected locally with an actionable `[error: ...]` instead of burning an RPC on a server that would silently strip the bad keys (#2439). Open schemas pass through untouched.
 - `shell.read_only_allowed_roots` scopes read-only shell inspection to operator-approved runtime/state directories outside the workspace, with built-in secret exclusions and symlink-resolved containment (#2290).
 - External deploy runner guard refusing auto-updates when commits carry `Deploy-Action: manual` (#1860 follow-up).
 - CLI flag `--ack-manual` on `deploy_runner.py` allowing manual overrides.

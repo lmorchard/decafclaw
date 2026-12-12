@@ -159,4 +159,10 @@ def main():
 
         raise SystemExit(event_main(sys.argv[2:]))
 
+    # CLI subcommand: decafclaw work-item done <adapter> <item-id>
+    if len(sys.argv) > 1 and sys.argv[1] == "work-item":
+        from .work_items import main as work_item_main
+
+        raise SystemExit(work_item_main(sys.argv[2:]))
+
     start_app()
