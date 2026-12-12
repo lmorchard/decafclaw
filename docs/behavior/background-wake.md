@@ -38,7 +38,7 @@ At LLM assembly, `ContextComposer` expands `background_event` records into synth
 
 ## `BACKGROUND_WAKE_OK` sentinel & rate limiting
 
-- **Silent suppression:** Replies starting with `BACKGROUND_WAKE_OK` (first 300 chars, case-insensitive) set `suppress_user_message: true` and strip the marker on archive write; transports suppress chat output and reload renders `◇ wake · silent`.
+- **Silent suppression:** Replies starting with `BACKGROUND_WAKE_OK` (first 300 chars, case-insensitive) set `suppress_user_message: true` and strip the marker on archive write; transports suppress chat output and reload renders `◇ wake · silent`. The chip's `<details>` expansion shows the turn's metadata when there is no delivered text: the trigger reason (joined from the hidden `wake_trigger` archive row onto the wake row by the websocket history join), the turn timestamp, and the tool-call count. With no metadata available (legacy rows) the interior stays empty as before (#2342).
 - **Rate limiting:** `background.wake_max_per_window` (20) per `background.wake_window_sec` (60s) per conversation drops excess wakes (archive record and unattended notifications still fire).
 
 ## Unified turn orchestration (`TurnKind`)

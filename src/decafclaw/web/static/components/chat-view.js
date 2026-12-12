@@ -239,6 +239,10 @@ export class ChatView extends LitElement {
       ` : nothing}
 
       ${this._messages.filter(m => {
+        // wake_trigger is hidden metadata joined onto the adjacent silent
+        // wake row by the server (#2342); it must never render as its own
+        // transcript row.
+        if (m.role === 'wake_trigger') return false;
         // Thinking renders as its own transcript row (#1627).
         if (m.role === 'thinking') return (m.content || '').trim().length > 0;
         // Suppress empty assistant bubbles — happens when the LLM returns
@@ -285,6 +289,8 @@ export class ChatView extends LitElement {
           .timeoutSec=${m.timeout_sec ?? null}
           .failed=${!!m.failed}
           .suppressUserMessage=${!!m.suppress_user_message}
+          .wakeTriggerText=${m.wake_trigger_text || ''}
+          .wakeToolCalls=${m.wake_tool_call_count ?? null}
         ></chat-message>
       `)}
 

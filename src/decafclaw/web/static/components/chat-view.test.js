@@ -606,6 +606,40 @@ describe('chat-view context provenance preference (#1563)', () => {
     expect(row?.querySelector('.wake-status')).toBeTruthy();
   });
 
+  it('threads wake trigger metadata onto the silent wake row and keeps wake_trigger hidden (#2342)', async () => {
+    const store = Object.assign(new EventTarget(), {
+      currentConvId: 'conv-1',
+      currentMessages: [
+        { role: 'wake_trigger', content: 'Scheduled wake triggered: inbox check' },
+        {
+          role: 'assistant',
+          content: '',
+          suppress_user_message: true,
+          wake_trigger_text: 'Scheduled wake triggered: inbox check',
+          wake_tool_call_count: 2,
+        },
+      ],
+      streamingText: '',
+      streamingThinking: '',
+      streamingProvenance: {},
+      isBusy: false,
+      toolStatus: null,
+      pendingConfirms: [],
+      hasMore: false,
+    });
+    const el = await mount(store);
+
+    const rows = [...el.querySelectorAll('chat-message')];
+    // wake_trigger is hidden metadata: it must not render as its own row.
+    expect(rows).toHaveLength(1);
+    const row = /** @type {any} */ (rows[0]);
+    expect(row.wakeTriggerText).toBe('Scheduled wake triggered: inbox check');
+    expect(row.wakeToolCalls).toBe(2);
+    await row.updateComplete;
+    // The joined metadata fills the disclosure that used to expand empty.
+    expect(row.querySelector('.wake-status .wake-meta')?.textContent).toContain('inbox check');
+  });
+
   it('renders archived error assistant rows instead of dropping them (#2336)', async () => {
     const store = Object.assign(new EventTarget(), {
       currentConvId: 'conv-1',
