@@ -1686,8 +1686,8 @@ class TurnRunner:
         - heartbeat and scheduled turns (`ctx.task_mode`, see
           `UNWATCHED_TASK_MODES`) — they run on synthetic conv_ids no
           transport subscribed to, yet their `ToolResult.text` is parsed
-          (heartbeat.py) and shown to the user afterwards
-          (heartbeat_tools.py, schedules.py).
+          (sentinels.py's `is_heartbeat_ok`) and shown to the user
+          afterwards (heartbeat_tools.py, schedules.py).
 
         Dropping the join for any of those silently loses everything the turn
         accumulated before hitting the wall. Children also run with
@@ -1702,7 +1702,7 @@ class TurnRunner:
         note followed by the accumulated join. Archiving is unaffected
         either way — only `note` is ever appended to history/archive.
 
-        Note comes FIRST in the unwatched join, not last. heartbeat.py's
+        Note comes FIRST in the unwatched join, not last. sentinels.py's
         `is_heartbeat_ok` and its background-wake counterpart only look at
         the first 300 characters of `ToolResult.text`, and polling.py tells
         the agent to say "HEARTBEAT_OK" when there's nothing to report — a

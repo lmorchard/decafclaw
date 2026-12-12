@@ -382,8 +382,8 @@ async def test_loop_break_delivers_preambles_for_unwatched_task_turns(ctx, task_
 
     Heartbeat and scheduled turns run on synthetic conv_ids no transport
     subscribed to, so nothing rendered their `text_before_tools` — yet their
-    `ToolResult.text` is parsed (heartbeat.py) and shown to the user afterwards
-    (heartbeat_tools.py, schedules.py). Gating on
+    `ToolResult.text` is parsed (sentinels.py's `is_heartbeat_ok`) and shown
+    to the user afterwards (heartbeat_tools.py, schedules.py). Gating on
     `is_child` alone dropped everything those turns did before hitting the
     wall.
     """
@@ -464,7 +464,7 @@ async def test_loop_break_note_comes_first_for_unwatched_turns(ctx):
         "preamble mention of HEARTBEAT_OK"
     )
 
-    from decafclaw.heartbeat import is_heartbeat_ok
+    from decafclaw.sentinels import is_heartbeat_ok
 
     assert not is_heartbeat_ok(result), (
         "note-first should push this (long) loop-breaker note's own text "

@@ -5,15 +5,11 @@ import logging
 import re
 import time
 from datetime import datetime
-from typing import TYPE_CHECKING
 
 import yaml
 
-from decafclaw.sentinels import response_starts_with_sentinel
+from decafclaw.sentinels import is_heartbeat_ok
 from decafclaw.skills import _parse_allowed_tools
-
-if TYPE_CHECKING:
-    from .media import ToolResult
 
 log = logging.getLogger(__name__)
 
@@ -136,32 +132,6 @@ def _split_sections(text: str) -> list[dict]:
 
     save_section()
     return sections
-
-
-def is_heartbeat_ok(result: "ToolResult | None") -> bool:
-    """Check if a response indicates nothing to report.
-
-    True when the response *starts* with HEARTBEAT_OK (leading whitespace
-    allowed, case-insensitive) — but always False for an abnormally terminated turn.
-    """
-    if result is None:
-        return False
-    if result.termination_reason is not None:
-        return False
-    return response_starts_with_sentinel(result.text, "HEARTBEAT_OK")
-
-
-def is_background_wake_ok(result: "ToolResult | None") -> bool:
-    """True when a wake turn's result is not worth surfacing to the user.
-
-    The agent emits BACKGROUND_WAKE_OK to say so. Same start-anchored rule as
-    every other sentinel — see `response_starts_with_sentinel`.
-    """
-    if result is None:
-        return False
-    if result.termination_reason is not None:
-        return False
-    return response_starts_with_sentinel(result.text, "BACKGROUND_WAKE_OK")
 
 
 def build_section_prompt(section: dict) -> str:
