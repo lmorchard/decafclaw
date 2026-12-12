@@ -60,6 +60,25 @@ async function mountWithPointers(pointers) {
   return mount();
 }
 
+/** A minimal section envelope for detail-row fixtures. */
+const section = (overrides = {}) => ({
+  name: 'probe',
+  status: 'ok',
+  attention_count: 0,
+  summary: '',
+  pointers: [],
+  data: {},
+  error: null,
+  duration_ms: 0,
+  collected_at: '2026-12-09T07:00:00+00:00',
+  ...overrides,
+});
+
+async function mountWithSections(sections) {
+  fetchMock.mockResolvedValue(json(snapshot({ sections })));
+  return mount();
+}
+
 // Collect `wiki-open` / `file-open` dispatches at both the element and
 // document level: app.js consumes those events from document, so a test
 // that only hears them on the element would miss a non-bubbling event.
@@ -105,10 +124,30 @@ it('opens a body-portaled status board with status chips and summaries', async (
   const panel = document.querySelector('.mise-panel');
   expect(panel.parentElement.classList.contains('mise-panel-mount')).toBe(true);
   expect(panel.textContent).toContain('RIPE');
-  expect(panel.textContent).toContain('vault_cadence');
+  // Known sections render human titles; the raw name stays as a tooltip.
+  expect(panel.textContent).toContain('Vault Cadence');
   expect(panel.textContent).toContain('3 unprocessed journal entries');
   expect(panel.textContent).toContain('FAULT');
   expect(panel.textContent).toContain('TimeoutError');
+});
+
+it('gives known sections readable titles and human status tooltips', async () => {
+  const el = await mount();
+  await open(el);
+  const names = [...document.querySelectorAll('.mise-section-name')];
+  expect(names.map((n) => n.textContent)).toEqual(['Vault Cadence', 'Schedules']);
+  expect(names[0].getAttribute('title')).toBe('vault_cadence');
+  const chips = [...document.querySelectorAll('.mise-status-chip')];
+  expect(chips[0].getAttribute('title')).toMatch(/ready|overdue/i);
+  expect(chips[1].getAttribute('title')).toMatch(/failed/i);
+});
+
+it('keeps the raw name for sections without a known title', async () => {
+  const el = await mountWithSections([section({ name: 'email', status: 'ripe', summary: '3 unread' })]);
+  await open(el);
+  const name = document.querySelector('.mise-section-name');
+  expect(name.textContent).toBe('email');
+  expect(name.getAttribute('title')).toBe('email');
 });
 
 it('renders URL pointers as links and leaves the panel open for outside clicks inside it', async () => {
@@ -166,7 +205,7 @@ it('keeps a cached snapshot visible when a refresh fails', async () => {
   await el.updateComplete;
   const panel = document.querySelector('.mise-panel');
   expect(panel.textContent).toContain('Refresh failed');
-  expect(panel.textContent).toContain('vault_cadence');
+  expect(panel.textContent).toContain('Vault Cadence');
 });
 
 it('renders [[vault/path]] wiki-link pointers as wiki-open dispatches that close the panel', async () => {
@@ -257,6 +296,186 @@ it('leaves modified clicks to the browser, keeping the panel open', async () => 
   link.removeAttribute('href');
   link.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, metaKey: true }));
   await el.updateComplete;
+  expect(el._open).toBe(true);
+  expect(document.querySelector('.mise-panel')).toBeTruthy();
+});
+
+// -- Detail rows (#2449) ------------------------------------------------------
+
+it('shows Tier-1 detail rows for a ripe newsletter without a toggle', async () => {
+  const el = await mountWithSections([section({
+    name: 'newsletter',
+    status: 'ripe',
+    attention_count: 2,
+    data: {
+      tier1_items: [
+        { section: 'On the Bench', item: 'Draft the winter release notes' },
+        { section: 'Needs review', item: 'Fix the backup alert' },
+      ],
+    },
+  })]);
+  await open(el);
+  const rows = [...document.querySelectorAll('.mise-detail-row')].map((r) => r.textContent.trim());
+  expect(rows.some((t) => t.includes('winter release notes'))).toBe(true);
+  expect(rows.some((t) => t.includes('backup alert'))).toBe(true);
+  // Ripe details are already visible — the toggle only offers to hide them.
+  expect(document.querySelector('.mise-details-toggle')?.textContent).toContain('Hide details');
+});
+
+it('tolerates plain-string tier1 items and a missing data dict', async () => {
+  const el = await mountWithSections([
+    section({ name: 'newsletter', status: 'ripe', data: { tier1_items: ['Ship the docs refresh'] } }),
+    section({ name: 'no_data' }),
+  ]);
+  await open(el);
+  const rows = [...document.querySelectorAll('.mise-detail-row')].map((r) => r.textContent.trim());
+  expect(rows.some((t) => t.includes('Ship the docs refresh'))).toBe(true);
+});
+
+it('renders faulted schedule rows with error reasons and conv links', async () => {
+  const el = await mountWithSections([section({
+    name: 'schedules',
+    status: 'fault',
+    attention_count: 1,
+    data: {
+      recent_faults: [
+        { schedule: 'dream', conv_id: 'conv-42', errors: ['TimeoutError: probe timed out after 5s'] },
+      ],
+    },
+  })]);
+  await open(el);
+  const row = document.querySelector('.mise-detail-row');
+  expect(row.textContent).toContain('dream');
+  expect(row.textContent).toContain('TimeoutError');
+  const link = row.querySelector('a');
+  expect(link).not.toBeNull();
+  expect(link.getAttribute('href')).toBe('?conv=conv-42');
+  const nav = vi.fn();
+  el.addEventListener('navigate-conversation', nav);
+  link.click();
+  expect(nav).toHaveBeenCalledWith(expect.objectContaining({ detail: { convId: 'conv-42' } }));
+  // Handing off closes the panel, like the pointer links.
+  expect(el._open).toBe(false);
+  await el.updateComplete;
+  expect(document.querySelector('.mise-panel')).toBeNull();
+});
+
+it('renders post-newsletter fault rows with conv links', async () => {
+  const el = await mountWithSections([section({
+    name: 'newsletter',
+    status: 'fault',
+    attention_count: 1,
+    data: {
+      post_newsletter_faults: [
+        { skill_name: 'garden', conv_id: 'conv-7', has_error: true, degraded: false },
+      ],
+    },
+  })]);
+  await open(el);
+  const row = document.querySelector('.mise-detail-row');
+  expect(row.textContent).toContain('garden');
+  const link = row.querySelector('a');
+  expect(link.getAttribute('href')).toBe('?conv=conv-7');
+});
+
+it('lists due schedule names as a detail row', async () => {
+  const el = await mountWithSections([section({
+    name: 'schedules',
+    status: 'ripe',
+    attention_count: 2,
+    data: { due: ['dream', 'garden'] },
+  })]);
+  await open(el);
+  const row = document.querySelector('.mise-detail-row');
+  expect(row.textContent).toContain('dream');
+  expect(row.textContent).toContain('garden');
+});
+
+it('renders background job rows with command, status, and conv link', async () => {
+  const el = await mountWithSections([section({
+    name: 'resources',
+    status: 'ripe',
+    attention_count: 1,
+    data: {
+      background_jobs: [
+        { job_id: 'j1', status: 'running', command: 'make test', conv_id: 'conv-9' },
+        { job_id: 'j2', status: 'error', command: 'make check', conv_id: '' },
+      ],
+    },
+  })]);
+  await open(el);
+  const rows = [...document.querySelectorAll('.mise-detail-row')];
+  expect(rows[0].textContent).toContain('make test');
+  expect(rows[0].querySelector('a').getAttribute('href')).toBe('?conv=conv-9');
+  // An error job is marked, and without a conv_id it stays plain text.
+  expect(rows[1].textContent).toContain('make check');
+  expect(rows[1].querySelector('a')).toBeNull();
+  expect(rows[1].classList.contains('mise-detail-fault')).toBe(true);
+});
+
+it('collapses scavenger lease details behind a toggle for waiting sections', async () => {
+  const el = await mountWithSections([section({
+    name: 'scavenger',
+    status: 'waiting',
+    data: { leased_hosts: ['scavenger-1'], active_env_ids: ['env-7'] },
+  })]);
+  await open(el);
+  // Waiting details start collapsed.
+  expect(document.querySelector('.mise-detail-row')).toBeNull();
+  const toggle = document.querySelector('.mise-details-toggle');
+  expect(toggle.textContent).toContain('1');
+  toggle.click();
+  await el.updateComplete;
+  const row = document.querySelector('.mise-detail-row');
+  expect(row.textContent).toContain('scavenger-1');
+  expect(row.textContent).toContain('env-7');
+  // And back down again.
+  document.querySelector('.mise-details-toggle').click();
+  await el.updateComplete;
+  expect(document.querySelector('.mise-detail-row')).toBeNull();
+});
+
+it('renders upcoming wake titles and times behind a toggle', async () => {
+  const fireAt = new Date(Date.now() + 3600 * 1000).toISOString();
+  const el = await mountWithSections([section({
+    name: 'temporal',
+    status: 'ok',
+    data: { upcoming_wakes: [{ title: 'Standup prep', fire_at: fireAt, conv_id: 'conv-3' }] },
+  })]);
+  await open(el);
+  document.querySelector('.mise-details-toggle').click();
+  await el.updateComplete;
+  const row = document.querySelector('.mise-detail-row');
+  expect(row.textContent).toContain('Standup prep');
+  expect(row.textContent).toMatch(/\d{1,2}:\d{2}/);
+});
+
+it('bounds detail rows at four and notes the remainder', async () => {
+  const items = Array.from({ length: 6 }, (_, i) => ({ section: 'On the Bench', item: `Item ${i + 1}` }));
+  const el = await mountWithSections([section({
+    name: 'newsletter', status: 'ripe', data: { tier1_items: items },
+  })]);
+  await open(el);
+  const rows = [...document.querySelectorAll('.mise-detail-row')];
+  expect(rows).toHaveLength(4);
+  expect(document.querySelector('.mise-panel').textContent).toContain('+2 more');
+});
+
+it('leaves modified clicks on conv detail links to the browser', async () => {
+  const el = await mountWithSections([section({
+    name: 'schedules',
+    status: 'fault',
+    data: { recent_faults: [{ schedule: 'dream', conv_id: 'conv-42', errors: [] }] },
+  })]);
+  await open(el);
+  const link = document.querySelector('.mise-detail-row a');
+  // Same jsdom navigation noise as the pointer test: drop the href.
+  link.removeAttribute('href');
+  const nav = vi.fn();
+  el.addEventListener('navigate-conversation', nav);
+  link.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, metaKey: true }));
+  await el.updateComplete;
+  expect(nav).not.toHaveBeenCalled();
   expect(el._open).toBe(true);
   expect(document.querySelector('.mise-panel')).toBeTruthy();
 });

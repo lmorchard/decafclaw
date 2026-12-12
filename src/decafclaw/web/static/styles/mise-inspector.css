@@ -214,3 +214,50 @@ mise-inspector .mise-badge {
 .mise-panel-mount .mise-pointer-plain {
   color: var(--pico-muted-color);
 }
+
+/* Detail rows (#2449): one short human-readable line per actionable item,
+   with an expand/collapse toggle for quiet sections. */
+.mise-panel-mount .mise-details {
+  display: flex;
+  flex-direction: column;
+  gap: 0.1rem;
+  margin-top: 0.25rem;
+}
+
+.mise-panel-mount .mise-detail-row {
+  font-size: 0.72rem;
+  padding-left: 0.6rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.mise-panel-mount .mise-detail-fault {
+  color: var(--pico-del-color, #c0392b);
+}
+
+.mise-panel-mount .mise-detail-link {
+  color: var(--pico-primary, #4A90D9);
+}
+
+.mise-panel-mount .mise-details-more {
+  font-size: 0.7rem;
+  color: var(--pico-muted-color);
+  padding-left: 0.6rem;
+}
+
+button.mise-details-toggle {
+  align-self: flex-start;
+  margin: 0.15rem 0 0;
+  padding: 0;
+  background: none;
+  border: none;
+  font-size: 0.7rem;
+  color: var(--pico-muted-color);
+  cursor: pointer;
+  text-decoration: underline;
+}
+
+button.mise-details-toggle:hover {
+  color: var(--pico-color);
+}

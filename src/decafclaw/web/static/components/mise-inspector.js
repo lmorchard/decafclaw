@@ -14,6 +14,128 @@ const STATUS_LABELS = {
   fault: 'FAULT',
 };
 
+// Human context for the board (#2449): readable titles for known sections
+// and tooltips explaining what each status means. Unknown (skill-contributed)
+// sections keep their raw name and status as the tooltip.
+const SECTION_TITLES = {
+  newsletter: 'Newsletter',
+  schedules: 'Schedules',
+  resources: 'Host & Jobs',
+  temporal: 'Time & Wakes',
+  vault_cadence: 'Vault Cadence',
+  scavenger: 'Scavenger Fleet',
+  events: 'Event Buffer',
+};
+
+const STATUS_TOOLTIPS = {
+  ok: 'OK — nothing needs attention',
+  ripe: 'RIPE — work is ready or overdue',
+  idle: 'IDLE — quiet, nothing recent',
+  waiting: 'WAITING — blocked or fully committed',
+  fault: 'FAULT — something failed and needs attention',
+};
+
+/** Detail rows per section are bounded so the panel never becomes a log dump. */
+const DETAIL_ROW_LIMIT = 4;
+
+/** One human-readable line of section detail, optionally targeting a conversation. */
+/** @typedef {{ text: string, convId?: string, tone?: 'fault' }} DetailRow */
+
+/** Truncate long probe text to one short line. @param {string} text @param {number} max */
+function truncateLine(text, max) {
+  const value = String(text).trim();
+  return value.length > max ? `${value.slice(0, max - 1)}…` : value;
+}
+
+/**
+ * Format an ISO timestamp as a short wake time: `HH:MM` when it falls on the
+ * viewer's local today, `Mon D HH:MM` otherwise. Unparseable values pass
+ * through untouched so the row still says something.
+ * @param {string} iso
+ * @returns {string}
+ */
+function formatWakeTime(iso) {
+  const date = new Date(iso);
+  if (!iso || Number.isNaN(date.getTime())) return String(iso || '');
+  const time = date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+  if (date.toDateString() === new Date().toDateString()) return time;
+  const day = date.toLocaleDateString([], { month: 'short', day: 'numeric' });
+  return `${day} ${time}`;
+}
+
+/**
+ * Derive compact detail rows from a section's *known* `data` fields (#2449):
+ * newsletter Tier-1 items and post-newsletter faults, faulted/due schedules,
+ * background jobs, upcoming wakes, and scavenger leases. Everything stays one
+ * short line per row — no transcripts, no payloads. Unknown sections have no
+ * mapping and render no rows; `data` remains the programmatic channel.
+ * @param {MiseSection} section
+ * @returns {DetailRow[]}
+ */
+function sectionDetailRows(section) {
+  const data = section.data || {};
+  /** @type {DetailRow[]} */
+  const rows = [];
+  const convRow = (text, convId, tone) => {
+    rows.push(convId ? { text, convId, tone } : { text, tone });
+  };
+
+  switch (section.name) {
+    case 'newsletter': {
+      for (const fault of data.post_newsletter_faults || []) {
+        const name = fault.skill_name || 'scheduled run';
+        convRow(`fault: ${truncateLine(name, 60)}`, fault.conv_id, 'fault');
+      }
+      for (const entry of data.tier1_items || []) {
+        const item = typeof entry === 'string' ? entry : entry?.item;
+        if (item) convRow(truncateLine(item, 120));
+      }
+      break;
+    }
+    case 'schedules': {
+      for (const fault of data.recent_faults || []) {
+        const name = fault.schedule || 'scheduled run';
+        const error = (fault.errors || []).find((e) => typeof e === 'string' && e.trim());
+        const reason = error ? ` — ${truncateLine(error, 80)}` : (fault.degraded ? ' — degraded run' : '');
+        convRow(`${truncateLine(name, 60)}${reason}`, fault.conv_id, 'fault');
+      }
+      const due = (data.due || []).filter(Boolean);
+      if (due.length) {
+        convRow(`due now: ${due.slice(0, DETAIL_ROW_LIMIT).map((n) => truncateLine(n, 40)).join(', ')}`);
+      }
+      break;
+    }
+    case 'resources': {
+      for (const job of data.background_jobs || []) {
+        const label = truncateLine(job.command || job.job_id || 'background job', 80);
+        const tone = job.status === 'error' ? 'fault' : undefined;
+        convRow(`${label} (${job.status || 'running'})`, job.conv_id, tone);
+      }
+      break;
+    }
+    case 'temporal': {
+      for (const wake of data.upcoming_wakes || []) {
+        const title = truncateLine(wake.title || 'untitled wake', 80);
+        const when = formatWakeTime(wake.fire_at);
+        convRow(when ? `${title} · ${when}` : title, wake.conv_id);
+      }
+      break;
+    }
+    case 'scavenger': {
+      const hosts = data.leased_hosts || [];
+      const envs = data.active_env_ids || [];
+      hosts.forEach((host, i) => {
+        const env = envs[i];
+        convRow(env ? `${truncateLine(host, 40)} · env ${truncateLine(env, 40)}` : truncateLine(host, 60));
+      });
+      break;
+    }
+    default:
+      break;
+  }
+  return rows;
+}
+
 /** Decode a percent-encoded vault page, tolerating literal percent signs. */
 function decodePointerPage(page) {
   try {
@@ -46,6 +168,7 @@ export class MiseInspector extends LitElement {
     _refreshing: { type: Boolean, state: true },
     _error: { type: String, state: true },
     _panelStyle: { type: String, state: true },
+    _detailOverrides: { type: Object, state: true },
   };
 
   createRenderRoot() { return this; }
@@ -58,6 +181,9 @@ export class MiseInspector extends LitElement {
     this._refreshing = false;
     this._error = '';
     this._panelStyle = '';
+    // User toggles for section detail rows, keyed by section name (#2449).
+    // Replaced with a fresh object on every toggle so Lit re-renders.
+    this._detailOverrides = {};
     // Re-seed the badge after a WebSocket (re)connect, mirroring
     // notification-inbox.js.
     this._onWsConnected = () => this.#fetchSnapshot(false);
@@ -254,18 +380,99 @@ export class MiseInspector extends LitElement {
     `;
   }
 
+  /**
+   * Whether a section's detail rows are visible. `ripe`/`fault` sections are
+   * open by default — that is the point of the board — while `ok`/`waiting`/
+   * `idle` details stay collapsed behind a toggle until asked for. User
+   * toggles override the default in either direction.
+   * @param {MiseSection} section
+   * @returns {boolean}
+   */
+  #detailsOpen(section) {
+    const override = this._detailOverrides?.[section.name];
+    if (typeof override === 'boolean') return override;
+    return section.status === 'ripe' || section.status === 'fault';
+  }
+
+  /** @param {string} name */
+  #toggleDetails(name) {
+    const section = this._snapshot?.sections?.find((s) => s.name === name);
+    const current = section ? this.#detailsOpen(section) : false;
+    this._detailOverrides = { ...this._detailOverrides, [name]: !current };
+  }
+
+  /**
+   * A detail row that names a conversation renders as a link: plain clicks
+   * dispatch `navigate-conversation` (the sidebar selects that conversation,
+   * mirroring notification-inbox.js) and close the panel; modified clicks
+   * fall through to the `?conv=` deep-link href.
+   * @param {DetailRow} row
+   */
+  #renderDetailRow(row) {
+    const cls = `mise-detail-row${row.tone === 'fault' ? ' mise-detail-fault' : ''}`;
+    if (!row.convId) return html`<div class=${cls}>${row.text}</div>`;
+    const onClick = (e) => {
+      if (isModifiedClick(e)) return;
+      e.preventDefault();
+      this.dispatchEvent(new CustomEvent('navigate-conversation', {
+        detail: { convId: row.convId },
+        bubbles: true,
+        composed: true,
+      }));
+      this.#closePanel();
+    };
+    return html`
+      <div class=${cls}>
+        <a class="mise-detail-link" href=${`?conv=${encodeURIComponent(row.convId)}`}
+           title="Open conversation" @click=${onClick}>${row.text}</a>
+      </div>
+    `;
+  }
+
+  /**
+   * @param {MiseSection} section
+   * @param {DetailRow[]} rows
+   */
+  #renderDetails(section, rows) {
+    const open = this.#detailsOpen(section);
+    const shown = rows.slice(0, DETAIL_ROW_LIMIT);
+    if (!open) {
+      return html`
+        <button class="mise-details-toggle" type="button"
+                @click=${() => this.#toggleDetails(section.name)}>
+          Show details (${rows.length})
+        </button>
+      `;
+    }
+    return html`
+      <div class="mise-details">
+        ${shown.map((row) => this.#renderDetailRow(row))}
+        ${rows.length > shown.length
+          ? html`<div class="mise-details-more">+${rows.length - shown.length} more</div>`
+          : nothing}
+        <button class="mise-details-toggle" type="button"
+                @click=${() => this.#toggleDetails(section.name)}>
+          Hide details
+        </button>
+      </div>
+    `;
+  }
+
   /** @param {MiseSection} section */
   #renderSection(section) {
     const label = STATUS_LABELS[section.status] || String(section.status || '').toUpperCase();
+    const title = SECTION_TITLES[section.name] || section.name;
+    const rows = sectionDetailRows(section);
     return html`
       <div class="mise-section mise-status-${section.status}">
         <div class="mise-section-header">
-          <span class="mise-status-chip" title=${section.status}>${label}</span>
-          <span class="mise-section-name">${section.name}</span>
+          <span class="mise-status-chip" title=${STATUS_TOOLTIPS[section.status] || section.status}>${label}</span>
+          <span class="mise-section-name" title=${section.name}>${title}</span>
           ${section.attention_count ? html`<span class="mise-attention" title="items needing attention">${section.attention_count} ⚠</span>` : nothing}
         </div>
         ${section.summary ? html`<div class="mise-section-summary">${section.summary}</div>` : nothing}
         ${section.error ? html`<div class="mise-section-error">${section.error}</div>` : nothing}
+        ${rows.length ? this.#renderDetails(section, rows) : nothing}
         ${section.pointers?.length
           ? html`<div class="mise-pointers">${section.pointers.map(p => this.#renderPointer(p))}</div>`
           : nothing}
