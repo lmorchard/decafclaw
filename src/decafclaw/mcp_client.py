@@ -441,6 +441,62 @@ def _convert_tool_definition(server_name: str, mcp_tool) -> dict:
     }
 
 
+# Root keywords that keep an object schema open even alongside
+# ``additionalProperties: false``; a schema using any of them is never
+# rejected locally (#2439).
+_OPEN_ROOT_SCHEMA_KEYS = frozenset({"anyOf", "oneOf", "allOf", "$ref", "patternProperties"})
+
+
+def _closed_schema_violation(parameters, arguments) -> str | None:
+    """Check ``arguments`` against an MCP tool's JSON Schema before dispatch.
+
+    Returns a human-readable violation message when the arguments break a
+    *closed* schema — a missing ``required`` key, or an undeclared key under
+    ``additionalProperties: false`` — and ``None`` otherwise.
+
+    Fail-open by design: non-dict inputs, schemas that are not closed object
+    schemas, and root-level open combinators
+    (``anyOf``/``oneOf``/``allOf``/``$ref``/``patternProperties``) pass
+    through to the remote server untouched.
+    """
+    if not isinstance(parameters, dict) or not isinstance(arguments, dict):
+        return None
+    if any(key in parameters for key in _OPEN_ROOT_SCHEMA_KEYS):
+        return None
+
+    props = parameters.get("properties")
+    props = props if isinstance(props, dict) else {}
+
+    problems = []
+
+    required = parameters.get("required")
+    if isinstance(required, list):
+        missing = [key for key in required if isinstance(key, str) and key not in arguments]
+        if missing:
+            details = []
+            for key in missing:
+                spec = props.get(key)
+                choices = spec.get("enum") if isinstance(spec, dict) else None
+                if isinstance(choices, list) and choices:
+                    details.append(f"{key!r} (allowed: {', '.join(str(c) for c in choices)})")
+                else:
+                    details.append(repr(key))
+            problems.append(f"missing required argument(s) {', '.join(details)}")
+
+    if parameters.get("additionalProperties") is False:
+        unknown = sorted(key for key in arguments if key not in props)
+        if unknown:
+            valid = ", ".join(sorted(props)) if props else "(none)"
+            problems.append(
+                f"argument(s) {', '.join(repr(k) for k in unknown)} not declared by this "
+                f"closed schema (valid properties: {valid})"
+            )
+
+    if not problems:
+        return None
+    return "; ".join(problems) + ". Fix the argument shape and retry."
+
+
 def _decode_media(item, label: str, count: int, default_mime: str, default_ext: str):
     """Decode a base64 media item into a media attachment dict and text placeholder.
 
@@ -959,7 +1015,9 @@ class MCPRegistry:
                 tool_def = _convert_tool_definition(server_name, mcp_tool)
                 namespaced = tool_def["function"]["name"]
                 tool_name = mcp_tool.name if hasattr(mcp_tool, "name") else mcp_tool["name"]
-                new_tools[namespaced] = self._make_tool_caller(server_name, tool_name, state.config.timeout)
+                new_tools[namespaced] = self._make_tool_caller(
+                    server_name, tool_name, state.config.timeout, tool_def["function"]["parameters"]
+                )
                 new_defs.append(tool_def)
 
             # Atomic swap
@@ -1228,7 +1286,9 @@ class MCPRegistry:
                 tool_name = mcp_tool.name if hasattr(mcp_tool, "name") else mcp_tool["name"]
 
                 # Build async callable wrapper (uses state.session, supports reconnect)
-                new_tools[namespaced] = self._make_tool_caller(name, tool_name, server_config.timeout)
+                new_tools[namespaced] = self._make_tool_caller(
+                    name, tool_name, server_config.timeout, tool_def["function"]["parameters"]
+                )
                 new_defs.append(tool_def)
 
             state.tools = new_tools
@@ -1369,15 +1429,24 @@ class MCPRegistry:
 
         return await exit_stack.enter_async_context(_open_http_session(server_config, message_handler, modern=True))
 
-    def _make_tool_caller(self, server_name, tool_name, timeout_ms):
+    def _make_tool_caller(self, server_name, tool_name, timeout_ms, parameters=None):
         """Create an async callable that invokes an MCP tool.
 
         Uses the server state's current session, supporting auto-reconnect.
+
+        When ``parameters`` (the tool's registered JSON Schema) is provided,
+        arguments that violate a closed schema — missing ``required`` keys or
+        undeclared keys under ``additionalProperties: false`` — are rejected
+        locally before any MCP RPC is issued (#2439).
         """
         timeout_s = timeout_ms / 1000
 
         async def call_tool(arguments):
             from .media import ToolResult
+
+            violation = _closed_schema_violation(parameters, arguments)
+            if violation:
+                return ToolResult(text=f"[error: MCP tool {tool_name} on {server_name}: {violation}]")
 
             # Try auto-reconnect if server is down
             if not await self._maybe_reconnect(server_name):
