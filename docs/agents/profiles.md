@@ -227,3 +227,84 @@ call and error rates, pure tool-footprint clusters (specialist candidates),
 unused-tool consolidation candidates, and fixed-prefix rent estimates.
 `--json` prints machine-readable findings; `--top N` sizes the ranked
 sections.
+
+## Mining new candidates
+
+The periodic conversation miner (#2305) turns the one-off audit into a
+standing, low-cost scan for NET-NEW specialist candidates. It has two
+halves:
+
+**Deterministic pre-pass** (`src/decafclaw/agent_miner.py`, zero LLM
+cost). `make agent-miner` (or `uv run python -m decafclaw.agent_miner`)
+streams the rolling window (default 45 days, `--days N`) of
+`workspace/tool_usage.jsonl` and the per-conversation sidecars, then:
+
+- computes **skill co-occurrence pairs** (the same two skills carrying
+  ≥ 3 in-window sessions — `MIN_COOCCURRENCE_SESSIONS`),
+- clusters high-call **skill-less interactive sessions** by identical
+  tool footprint (`MIN_CLUSTER_CONVERSATIONS` sessions per theme,
+  `SKILLESS_MIN_CALLS` calls to qualify; single high-call sessions are
+  kept as solo observations),
+- derives the **empirical 90%-coverage minimal toolset** (the smallest
+  call-ranked prefix covering ≥ 90% of recorded calls),
+- carries the in-window **fixed-prefix rent** context from
+  ``sessions/*/context.json`` (median/p90/max token estimates) so the
+  synthesis pass knows what a scoped specialist cuts,
+- **suppresses** any pattern an existing `agents/<name>.md` profile
+  already covers (a profile whose declared `tools` are a superset of the
+  cluster's, or whose pinned `skills` cover the pair), so only net-new
+  recurring patterns surface,
+- flags enabled schedules missing `required-skills`.
+
+Memory is bounded: telemetry is streamed line-by-line
+(`tool_telemetry.iter_records`), session recency is sidecar mtimes (no
+archive reads), so it runs cleanly on a 3 GB VM.
+
+Output is reviewable artifacts, never installs: `--write` persists
+`report.md` (the condensed summary), `candidates.json` (machine payload),
+and `drafts/<name>.md` (provisional starter definitions with an
+evidence-backed tool allowlist and a model-tier recommendation comment)
+under `workspace/agent_candidates/<stamp>/`. `--notify` emits an inbox
+notification summary (fail-open).
+
+**LLM synthesis pass** (bundled `agents/agent-miner.md`). A stripped
+specialist that reviews ONLY the condensed aggregation summary — never
+raw mega-transcripts — confirms candidate names, recommends a `model`
+tier (`local-fast` vs `frontier`, driven by the observed error rate), and
+drafts starter `agents/<name>.md` definitions. Run it on demand with
+`delegate_task(agent="agent-miner", task=...)`; the `<agent_catalog>`
+rides in the orchestrator's prompt, so no profile context is loaded
+until a child spawns.
+
+### Scheduling
+
+The miner is schedule-agnostic. Any low-frequency schedule works, e.g.
+an admin `data/{agent_id}/schedules/agent-miner.md`:
+
+```markdown
+---
+schedule: "0 4 1 * *"
+heavy: true
+---
+
+Run the periodic specialist miner: execute `uv run python -m
+decafclaw.agent_miner --write --notify`, then review the drafted
+candidates in the report and delegate synthesis to
+delegate_task(agent="agent-miner") if net-new candidates surfaced.
+```
+
+Note: this schedule declares no `required-skills`, so the miner's
+schedule-gap flag will list it — that flag is the advisory nudge to
+declare the skills a scheduled turn should run with, or to migrate the
+recurring work into a specialist profile.
+
+Or cron can run `uv run python -m decafclaw.agent_miner --write --notify`
+directly on the host — no LLM pass required for the deterministic
+drafts.
+
+### Safety barrier
+
+Drafts are proposals for operator review only. The miner never creates,
+edits, or installs `agents/<name>.md` profiles (bundled or admin), and
+the `agent-miner` profile itself is instructed to never do so either —
+a human copies an approved draft into a higher-trust tier.
