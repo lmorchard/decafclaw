@@ -4838,6 +4838,64 @@
         ]
       }
     },
+    "/api/ops/deploy-watch": {
+      "post": {
+        "summary": "Create Deploy Watch",
+        "description": "POST /api/ops/deploy-watch \u2014 create the watch conversation + delayed wake.",
+        "operationId": "create_deploy_watch_api_ops_deploy_watch_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "properties": {
+                  "prev_sha": {
+                    "type": "string",
+                    "title": "Prev Sha",
+                    "default": ""
+                  },
+                  "new_sha": {
+                    "type": "string",
+                    "title": "New Sha",
+                    "default": ""
+                  },
+                  "deployed_at": {
+                    "type": "string",
+                    "title": "Deployed At",
+                    "default": ""
+                  },
+                  "delay_seconds": {
+                    "type": "integer",
+                    "title": "Delay Seconds",
+                    "default": 240
+                  },
+                  "title": {
+                    "type": "string",
+                    "title": "Title",
+                    "default": ""
+                  }
+                },
+                "type": "object",
+                "title": "DeployWatchRequest",
+                "description": "Deploy facts for the watch trigger. Every field is optional; the\nhelper supplies what it knows and the endpoint fills the gaps."
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeployWatchResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/": {
       "get": {
         "summary": "Serve Index",
@@ -6552,6 +6610,39 @@
           "updated_at"
         ],
         "title": "ConversationSpawnResponse"
+      },
+      "DeployWatchResponse": {
+        "properties": {
+          "conv_id": {
+            "type": "string",
+            "title": "Conv Id"
+          },
+          "schedule_id": {
+            "type": "string",
+            "title": "Schedule Id"
+          },
+          "fire_at": {
+            "type": "string",
+            "title": "Fire At"
+          },
+          "title": {
+            "type": "string",
+            "title": "Title"
+          },
+          "delay_seconds": {
+            "type": "integer",
+            "title": "Delay Seconds"
+          }
+        },
+        "type": "object",
+        "required": [
+          "conv_id",
+          "schedule_id",
+          "fire_at",
+          "title",
+          "delay_seconds"
+        ],
+        "title": "DeployWatchResponse"
       },
       "FileCompletion": {
         "properties": {
