@@ -23,6 +23,7 @@ import json
 import logging
 import threading
 from collections import defaultdict
+from collections.abc import Iterator
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Awaitable, Callable
@@ -135,11 +136,17 @@ def make_tool_telemetry_subscriber(config) -> Callable[[dict], Awaitable[None]]:
 # -- reporting ----------------------------------------------------------------
 
 
-def load_records(config) -> list[dict]:
+def iter_records(config) -> Iterator[dict]:
+    """Stream telemetry records one at a time — bounded memory.
+
+    Same parse/skip behavior as :func:`load_records`, but yields each
+    record instead of collecting them. Callers that filter or count
+    (the agent miner's rolling-window scan, #2305) never materialize
+    the whole log, which matters on small VMs.
+    """
     path = _usage_path(config)
     if not path.exists():
-        return []
-    records = []
+        return
     # Stream line-by-line — the log is append-only and unrotated, so avoid
     # materializing the whole file as one string + a splitlines list.
     with path.open(encoding="utf-8") as f:
@@ -148,10 +155,13 @@ def load_records(config) -> list[dict]:
             if not line:
                 continue
             try:
-                records.append(json.loads(line))
+                yield json.loads(line)
             except json.JSONDecodeError:
                 continue
-    return records
+
+
+def load_records(config) -> list[dict]:
+    return list(iter_records(config))
 
 
 def aggregate(records: list[dict]) -> dict[str, dict]:
