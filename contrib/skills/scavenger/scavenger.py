@@ -2085,13 +2085,37 @@ printf ', "result": "%s", "timestamp": %s}}\\n' "$RESULT" "$(date +%s)" >> {shle
     }
 
 
+class EmptySyncError(RuntimeError):
+    """env_sync(down) completed but landed zero entries.
+
+    A remote tar that exits 0 while producing an empty archive (or a
+    container-exec that emits no stdout) extracts cleanly and exits 0, so the
+    exit codes alone cannot catch it. Reporting success in that case is a
+    silent data-loss signal: the caller trusts the sync and then reads an
+    empty directory (#2403).
+    """
+
+
+def _count_entries(local_path: str) -> int:
+    """Count files under ``local_path`` after a sync-down."""
+    count = 0
+    for _root, _dirs, files in os.walk(local_path):
+        count += len(files)
+    return count
+
+
 def env_sync(
     fleet: Dict[str, HostConfig],
     res: EnvReservation,
     direction: str,
     local_path: str,
-) -> None:
-    """Tar-stream workspace files up to or down from the reserved environment."""
+) -> Optional[int]:
+    """Tar-stream workspace files up to or down from the reserved environment.
+
+    Returns the number of entries that landed for ``down``; ``None`` for
+    ``up``. A ``down`` that lands zero entries raises :class:`EmptySyncError`
+    instead of reporting a silent success.
+    """
     host = fleet.get(res.host)
     if not host:
         raise ValueError(f"Unknown host {res.host}")
@@ -2157,6 +2181,19 @@ def env_sync(
             )
         if ssh_proc.returncode != 0 and ssh_err.strip():
             raise RuntimeError(f"Sync-down failed: {ssh_err.strip()}")
+
+        # Exit codes are not enough: an empty-but-clean remote tar extracts
+        # cleanly and exits 0 while writing nothing. Count what landed so the
+        # caller learns about silent success instead of reading an empty
+        # directory (#2403).
+        entries = _count_entries(local_path)
+        if entries == 0:
+            detail = f"; remote: {ssh_err.strip()}" if ssh_err.strip() else ""
+            raise EmptySyncError(
+                f"Sync-down wrote 0 entries to {local_path} "
+                f"(tar exit {untar_proc.returncode}, ssh exit {ssh_proc.returncode}){detail}"
+            )
+        return entries
 
 
 def _env_still_present(host: HostConfig, res: EnvReservation) -> Optional[bool]:
@@ -2298,7 +2335,7 @@ class SelfcheckOps:
     run_job: Callable[..., int]
     env_create: Callable[..., EnvReservation]
     env_exec: Callable[[EnvReservation, str], "subprocess.CompletedProcess[str]"]
-    env_sync: Callable[[EnvReservation, str, str], None]
+    env_sync: Callable[[EnvReservation, str, str], Optional[int]]
     env_destroy: Callable[[str], bool]
     ssh: Callable[[HostConfig, str], "subprocess.CompletedProcess[str]"]
 

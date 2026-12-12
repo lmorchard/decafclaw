@@ -90,7 +90,7 @@ Inspects the status, host, target container/volume, and remaining TTL for a spec
 Opens an interactive live xterm.js terminal tab in the Canvas connected directly into the remote container or workspace over SSH.
 
 ### `scavenger_env_sync(env_id, direction="up"|"down", local_path="...")`
-Transfers files up to or down from the reserved workspace via fast compressed tar stream.
+Transfers files up to or down from the reserved workspace via fast compressed tar stream. A sync-down reports how many entries landed and fails with a named `EmptySyncError` (carrying the ssh/untar exit codes and remote stderr) when the stream produced zero files, so a silent no-op can never be reported as success.
 
 ### `scavenger_env_destroy(env_id)`
 Tears down the container and volume (or removes the native workspace directory) and releases the lease lock.
