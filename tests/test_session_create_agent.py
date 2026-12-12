@@ -255,9 +255,7 @@ class TestInitialPromptSemantics:
             "worker",
             "name: worker\ndescription: generic worker\ninitial-prompt: Standing instructions.",
         )
-        result = await tool_session_create(
-            session_ctx, title="T", agent="worker", initial_prompt="Do the specific task."
-        )
+        await tool_session_create(session_ctx, title="T", agent="worker", initial_prompt="Do the specific task.")
         kwargs = _kickoff_kwargs(session_ctx)
         assert kwargs["prompt"] == "Standing instructions.\n\nDo the specific task."
 
@@ -268,7 +266,7 @@ class TestInitialPromptSemantics:
             "worker",
             "name: worker\ndescription: generic worker",
         )
-        result = await tool_session_create(session_ctx, title="T", agent="worker", initial_prompt="Just go.")
+        await tool_session_create(session_ctx, title="T", agent="worker", initial_prompt="Just go.")
         kwargs = _kickoff_kwargs(session_ctx)
         assert kwargs["prompt"] == "Just go."
 
