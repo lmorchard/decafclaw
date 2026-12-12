@@ -594,7 +594,7 @@ async def scavenger_env_exec(
 
     # env_exec() ends in a blocking subprocess.run() over ssh. Calling it
     # directly from this coroutine stalls the whole event loop for the entire
-    # remote command — HTTP, heartbeats, and the scheduler all go dark at once,
+    # remote command — HTTP and the scheduler all go dark at once,
     # and SIGTERM cannot be handled (issue #2216). Push it to a worker thread.
     proc = await asyncio.to_thread(env_exec, fleet, res, command, timeout_seconds=timeout, extra_env=clean_extra)
     output = [

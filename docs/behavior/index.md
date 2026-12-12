@@ -5,7 +5,6 @@
 - [Loop Breaker](loop-breaker.md): watermarked 3-rung thrash detector (`NUDGE` -> `REDIRECT` -> `STOP`) and `AGENT.md` guardrails.
 - [Scoped Reminders](reminders.md): admin-authored `reminders.json` argument rules (`reject` and `remind`).
 - [Sub-Agent Delegation](delegation.md): `delegate_task`, parallel dispatch, `read_only` mode, vault isolation, and session messaging (`session_send`).
-- [Heartbeat](heartbeat.md): periodic `HEARTBEAT.md` sections, `HEARTBEAT_OK` sentinel, and Mattermost reporting.
 - [Mise en Place](mise.md): deterministic `decafclaw mise` state collector (`mise.json`), expandable probe registry, rolling out-of-band event buffer (`decafclaw event emit`), and transient `<mise_en_place>` injection into wake turns.
 - [Scheduled Tasks](schedules.md): cron tasks (`schedules/*.md`, skill `SCHEDULE.md` sidecars), overlays, `pre_script`, `[SILENT]`, API, and UI.
 - [Calendar Events](calendar.md): one-shot and RRULE recurring reminders targeting conversations or dedicated sessions.

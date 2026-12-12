@@ -262,7 +262,8 @@ export class ChatMessage extends LitElement {
       // A delivered peer message is not housekeeping (#2286). Name the sender
       // and open by default so a user returning to the conversation can see
       // that something arrived; without this the row is indistinguishable from
-      // a heartbeat tick. Genuine silent wakes keep the quiet collapsed chip.
+      // an automated system wake. Genuine silent wakes keep the quiet collapsed
+      // chip.
       const peerFrom = this.#peerSourceLabel();
       if (peerFrom) {
         return html`

@@ -214,7 +214,7 @@ async def test_judge_decline_with_risk_category_still_redirects(ctx):
 @pytest.mark.asyncio
 async def test_unattended_read_only_is_allowed_and_new_activity_defers(ctx):
     """Read-only allows outright; a new activity defers rather than denies."""
-    ctx.task_mode = TaskMode.HEARTBEAT
+    ctx.task_mode = TaskMode.UNATTENDED
 
     assert (await check_shell_approval(ctx, "ls -la"))["approved"] is True
 
@@ -333,7 +333,7 @@ async def test_unattended_new_activity_defers_to_the_judge(ctx):
     no operator and no redirect is strictly worse than the judge decline this
     tier replaced, so direction abstains and the judge keeps the last word.
     """
-    ctx.task_mode = TaskMode.HEARTBEAT
+    ctx.task_mode = TaskMode.UNATTENDED
     ctx.config.shell.aux_approval_enabled = True
     events: list[dict] = []
     ctx.event_bus.subscribe(events.append)
@@ -356,7 +356,7 @@ async def test_unattended_new_activity_defers_to_the_judge(ctx):
 @pytest.mark.asyncio
 async def test_unattended_new_activity_still_respects_a_judge_risk_decline(ctx):
     """Deferring to the judge does not mean the judge stops being able to refuse."""
-    ctx.task_mode = TaskMode.HEARTBEAT
+    ctx.task_mode = TaskMode.UNATTENDED
     ctx.config.shell.aux_approval_enabled = True
     ctx.aux_approval_llm = MagicMock(return_value=_risk_judge())
 
@@ -418,7 +418,7 @@ async def test_venv_binary_redirects_to_uv_run_before_prompt(ctx):
 @pytest.mark.asyncio
 async def test_venv_binary_redirects_on_unattended_turn(ctx):
     """Nobody can answer a prompt, so the one-shot redirect still applies."""
-    ctx.task_mode = TaskMode.HEARTBEAT
+    ctx.task_mode = TaskMode.UNATTENDED
     command = f"{_external_venv_python()} -m pytest tests/test_tool_registry.py"
 
     with (

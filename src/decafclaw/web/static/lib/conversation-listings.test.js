@@ -11,10 +11,10 @@ afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks(); });
 
 describe.each(operations)('%s generated transport', (method, route, itemsKey, foldersKey, folderKey) => {
   const folders = method === 'listSystemConversations'
-    ? [undefined, '', 'heartbeat', 'schedule', 'delegated'] : [undefined, '', nested];
+    ? [undefined, '', 'schedule', 'delegated'] : [undefined, '', nested];
   it.each(folders)('publishes returned state for folder %s', async (folder) => {
     const item = { conv_id: 'c1', title: 'A chat', updated_at: '2026-01-02',
-      ...(method === 'listSystemConversations' ? { conv_type: folder || 'heartbeat' } : { created_at: '2026-01-01' }) };
+      ...(method === 'listSystemConversations' ? { conv_type: folder || 'schedule' } : { created_at: '2026-01-01' }) };
     const body = { folder: folder || '', folders: [{ name: 'Child', path: 'child' }], conversations: [item] };
     const fetchMock = vi.fn(async () => new Response(JSON.stringify(body), { status: 200 }));
     vi.stubGlobal('fetch', fetchMock);

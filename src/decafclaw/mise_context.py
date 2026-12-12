@@ -1,8 +1,8 @@
 """Mise en Place prompt injection for wake turns (#2162) and Home turns (#2341).
 
 Autonomous wakes (scheduled tasks, calendar events such as Morning Briefing,
-and Heartbeat ticks) previously started blind and spent exploratory tool calls
-assembling situational state. This module collects a scoped
+and unattended system turns) previously started blind and spent exploratory
+tool calls assembling situational state. This module collects a scoped
 :class:`~decafclaw.mise.MiseSnapshot` during prompt assembly and renders it as
 the transient ``<mise_en_place>`` working-memory block.
 
@@ -46,7 +46,7 @@ class MiseScope(enum.Enum):
     """Which sections a turn should collect, or whether to skip collection."""
 
     SKIP = "skip"
-    #: Core lightweight sections for Heartbeat and other low-cost wakes.
+    #: Core lightweight sections for unattended system turns and other low-cost wakes.
     LIGHTWEIGHT = "lightweight"
     #: Every registered probe, including trusted skill contributions.
     ALL = "all"
@@ -58,15 +58,15 @@ class MiseScope(enum.Enum):
 def scope_for_ctx(ctx: "Context") -> MiseScope:
     """Choose the mise section scope for a turn.
 
-    Unattended, exploratory wakes get a snapshot: Heartbeat and ordinary
-    scheduled/background wakes get the lightweight core sections; a calendar
-    wake (Morning Briefing and friends) can use everything registered.
+    Unattended, exploratory wakes get a snapshot: unattended system turns and
+    ordinary scheduled/background wakes get the lightweight core sections; a
+    calendar wake (Morning Briefing and friends) can use everything registered.
     Attended turns on the user's Home conversation get the lightweight
     sections from the TTL cache (#2341). Interactive turns elsewhere and
     child agent turns keep their existing context assembly.
     """
     task_mode = getattr(ctx, "task_mode", None)
-    if task_mode is TaskMode.HEARTBEAT or task_mode is TaskMode.SCHEDULED:
+    if task_mode is TaskMode.UNATTENDED or task_mode is TaskMode.SCHEDULED:
         return MiseScope.LIGHTWEIGHT
     if task_mode is TaskMode.BACKGROUND_WAKE:
         metadata = getattr(ctx, "turn_metadata", None) or {}
@@ -132,13 +132,13 @@ def fast_exit_sentinel(ctx: "Context", snapshot: MiseSnapshot) -> str | None:
 
     The sentinel is guidance, not a hard short-circuit: the model still owns
     the turn, but a clean state board tells it not to open exploratory tool
-    loops. Only Heartbeat has a quiet-cycle sentinel; calendar wakes such as
-    Morning Briefing always produce their own output, and scheduled tasks
-    need a narrative summary even when nothing happened.
+    loops. Only unattended system turns have a quiet-cycle sentinel; calendar
+    wakes such as Morning Briefing always produce their own output, and
+    scheduled tasks need a narrative summary even when nothing happened.
     """
     if not snapshot.sections or not is_quiet(snapshot):
         return None
-    if getattr(ctx, "task_mode", None) is TaskMode.HEARTBEAT:
+    if getattr(ctx, "task_mode", None) is TaskMode.UNATTENDED:
         return "HEARTBEAT_OK"
     return None
 

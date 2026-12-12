@@ -1,11 +1,18 @@
 """Start-anchored response sentinels (``HEARTBEAT_OK``, ``BACKGROUND_WAKE_OK``).
 
 Kept in a small module with no project imports so history/replay code can use
-the matcher without pulling in the heartbeat runtime.
+the matcher without pulling in any runtime. The quiet-turn markers
+(:func:`is_heartbeat_ok`, :func:`is_background_wake_ok`) live here too: they
+are shared success markers — schedules suppress their own alerts with
+``HEARTBEAT_OK`` — not heartbeat-timer machinery (#2350).
 """
 
 import functools
 import re
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from .media import ToolResult
 
 
 def response_starts_with_sentinel(response: str | None, sentinel: str) -> bool:
@@ -60,3 +67,31 @@ def _sentinel_re(sentinel: str) -> re.Pattern[str]:
     sentinels is tiny and fixed at import time in practice."""
     boundary = r"\b" if sentinel[-1:].isalnum() or sentinel.endswith("_") else ""
     return re.compile(rf"^\s*{re.escape(sentinel)}{boundary}", re.IGNORECASE)
+
+
+def is_heartbeat_ok(result: "ToolResult | None") -> bool:
+    """Check whether an unattended turn's response indicates nothing to report.
+
+    True when the response *starts* with HEARTBEAT_OK (leading whitespace
+    allowed, case-insensitive) — but always False for an abnormally terminated
+    turn (#710). Scheduled tasks consume this to suppress their alerts; the
+    name outlives the heartbeat timer that originally owned it (#2350).
+    """
+    if result is None:
+        return False
+    if result.termination_reason is not None:
+        return False
+    return response_starts_with_sentinel(result.text, "HEARTBEAT_OK")
+
+
+def is_background_wake_ok(result: "ToolResult | None") -> bool:
+    """True when a wake turn's result is not worth surfacing to the user.
+
+    The agent emits BACKGROUND_WAKE_OK to say so. Same start-anchored rule as
+    every other sentinel — see `response_starts_with_sentinel`.
+    """
+    if result is None:
+        return False
+    if result.termination_reason is not None:
+        return False
+    return response_starts_with_sentinel(result.text, "BACKGROUND_WAKE_OK")

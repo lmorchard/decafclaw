@@ -31,7 +31,6 @@ def _isolate_env(monkeypatch):
                 "MATTERMOST_",
                 "COMPACTION_",
                 "EMBEDDING_",
-                "HEARTBEAT_",
                 "HTTP_",
                 "TABSTACK_",
                 "CLAUDE_CODE_",
@@ -1586,3 +1585,39 @@ class TestNotificationDeliveryValidation:
         monkeypatch.setenv("NOTIFICATIONS_CHANNELS_NTFY_ESCALATE_AFTER_SEC", "-1")
         with pytest.raises(ValueError, match="escalate_after_sec"):
             load_config()
+
+
+class TestHeartbeatExcision:
+    """The heartbeat timer primitive is excised (#2350); guard the removal."""
+
+    def test_config_has_no_heartbeat_field(self):
+        names = {f.name for f in dataclasses.fields(Config)}
+        assert "heartbeat" not in names
+
+    def test_heartbeat_env_var_is_ignored(self, tmp_path, monkeypatch):
+        """HEARTBEAT_INTERVAL configures nothing anymore (#2350)."""
+        monkeypatch.setenv("DATA_HOME", str(tmp_path))
+        monkeypatch.setenv("HEARTBEAT_INTERVAL", "30m")
+        c = load_config()
+        assert not hasattr(c, "heartbeat")
+
+    def test_heartbeat_json_key_is_ignored(self, tmp_path, monkeypatch):
+        """A legacy config.json heartbeat section is dropped, not an error."""
+        agent_dir = tmp_path / "decafclaw"
+        agent_dir.mkdir()
+        (agent_dir / "config.json").write_text(json.dumps({"heartbeat": {"interval": "30m"}}))
+        monkeypatch.setenv("DATA_HOME", str(tmp_path))
+        c = load_config()
+        assert not hasattr(c, "heartbeat")
+
+    def test_heartbeat_module_is_gone(self):
+        import importlib
+
+        with pytest.raises(ModuleNotFoundError):
+            importlib.import_module("decafclaw.heartbeat")
+
+    def test_heartbeat_tools_module_is_gone(self):
+        import importlib
+
+        with pytest.raises(ModuleNotFoundError):
+            importlib.import_module("decafclaw.tools.heartbeat_tools")

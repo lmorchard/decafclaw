@@ -256,7 +256,6 @@ async def list_system_conversations(
     all_sys = list_sys(config, username=username)
     if not folder_param:
         folders = [
-            {"name": "Heartbeat", "path": "heartbeat"},
             {"name": "Schedule", "path": "schedule"},
             {"name": "Delegated", "path": "delegated"},
         ]
@@ -267,7 +266,7 @@ async def list_system_conversations(
                 "conversations": [],
             }
         )
-    valid_types = {"heartbeat", "schedule", "delegated"}
+    valid_types = {"schedule", "delegated"}
     if folder_param not in valid_types:
         return JSONResponse({"error": "invalid system folder"}, status_code=400)
     manager = getattr(request.app.state, "manager", None)

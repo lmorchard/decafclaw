@@ -3549,7 +3549,7 @@ async def test_unattended_background_start_redirect_warns_repeat_is_denied(ctx, 
 
     monkeypatch.setattr("decafclaw.tools.shell_tools.check_shell_approval", _redirect_approval)
     ctx.config.workspace_path.mkdir(parents=True, exist_ok=True)
-    ctx.task_mode = TaskMode.HEARTBEAT
+    ctx.task_mode = TaskMode.UNATTENDED
 
     result = await tool_shell_background_start(ctx, command="true")
 

@@ -4,7 +4,7 @@ Bare `@path` and `@mcp:server/resource` references are fixed-cost injections:
 they are always included, archived with the turn, and deduplicated against
 history. They mount in the `TAIL` slot directly before the user message.
 
-Skipped for heartbeat, scheduled, and child-agent turns. Fail-open: read or
+Skipped for unattended, scheduled, and child-agent turns. Fail-open: read or
 publish failures log and degrade to the existing inline error text.
 """
 

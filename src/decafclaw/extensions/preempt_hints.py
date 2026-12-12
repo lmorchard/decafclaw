@@ -119,7 +119,7 @@ def compose_preempt_matches(ctx: "Context", config, user_message: str, mode: Com
     Returns a ``SourceEntry`` for the diagnostics sidecar, or None if
     matching is disabled or produced no results.
 
-    The ``mode`` parameter gates matching: skip modes (heartbeat,
+    The ``mode`` parameter gates matching: skip modes (unattended,
     scheduled, child, specialist) return nothing unless a specialist
     profile opts into ``context.preempt_hints``. Reflection and compaction
     bypass the composer entirely.

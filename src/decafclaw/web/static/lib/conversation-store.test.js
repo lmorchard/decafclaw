@@ -2305,14 +2305,14 @@ describe('folder navigation clears stale listings (#2321)', () => {
     await store.listSystemConversations();
     expect(store.systemConversations.map((c) => c.conv_id)).toEqual(['s-old']);
 
-    store.navigateToFolder('_system', 'heartbeat');
+    store.navigateToFolder('_system', 'schedule');
     expect(store.systemConversations).toEqual([]);
     expect(store.systemFolders).toEqual([]);
     expect(store.systemLoading).toBe(true);
 
     await flush();
     resolveOldest('system', jsonResponse({
-      folder: 'heartbeat',
+      folder: 'schedule',
       folders: [],
       conversations: [{ conv_id: 's-new', title: 'New system chat', conv_type: 'scheduler' }],
     }));

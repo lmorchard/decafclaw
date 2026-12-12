@@ -41,7 +41,6 @@ from .openapi_helpers import _request_schema
 _CONFIG_FILES = [
     {"name": "AGENT.md", "path": "AGENT.md", "description": "Behavioral instructions", "scope": "admin"},
     {"name": "USER.md", "path": "USER.md", "description": "User-specific context", "scope": "admin"},
-    {"name": "HEARTBEAT.md", "path": "HEARTBEAT.md", "description": "Heartbeat check sections", "scope": "admin"},
     {"name": "COMPACTION.md", "path": "COMPACTION.md", "description": "Compaction prompt override", "scope": "admin"},
     {
         "name": "SHELL_APPROVAL.md",

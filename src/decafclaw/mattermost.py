@@ -1185,8 +1185,6 @@ class MattermostClient:
     async def close(self):
         await self._http.aclose()
 
-    # -- Heartbeat reporting ---------------------------------------------------
-
     async def _get_dm_channel(self, user_id: str) -> str:
         """Get or create a DM channel between the bot and a user."""
         resp = await self._http.post("/channels/direct", json=[self.bot_user_id, user_id])
@@ -1213,25 +1211,3 @@ class MattermostClient:
             return None
         channel_id = await self._get_dm_channel(user_id)
         return await self.send(channel_id, text)
-
-    async def _resolve_heartbeat_channel(self, config) -> str | None:
-        """Determine the channel for heartbeat reporting."""
-        if config.heartbeat_channel:
-            return config.heartbeat_channel
-        if config.heartbeat_user:
-            try:
-                return await self._get_dm_channel(config.heartbeat_user)
-            except Exception as e:
-                log.error(f"Could not create DM channel for heartbeat user: {e}")
-                return None
-        return None
-
-    def _make_heartbeat_cycle(self, _channel_id, event_bus, config, manager):
-        """Create an on_cycle callback that runs sections and posts results."""
-
-        async def on_cycle():
-            from .tools.heartbeat_tools import _guarded_heartbeat
-
-            await _guarded_heartbeat(config, event_bus, manager)
-
-        return on_cycle

@@ -137,7 +137,8 @@ def test_seeds_config_and_launches_with_disabled_transports(main_clone: Path, tm
     assert "MATTERMOST_ENABLED=false" in out
     assert "EMAIL_ENABLED=false" in out
     assert "NOTIFICATIONS_CHANNELS_MATTERMOST_DM_ENABLED=false" in out
-    assert "HEARTBEAT_INTERVAL=0" in out
+    # Heartbeat is excised (#2350): run-dev must not seed HEARTBEAT_INTERVAL.
+    assert "HEARTBEAT_INTERVAL" not in out
     assert "HTTP_ENABLED=true" in out
     assert "HTTP_PORT=18881" in out
 

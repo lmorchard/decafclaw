@@ -291,8 +291,8 @@ async def refresh_catalog(
 ) -> ModelCatalog:
     """Discover models from providers, update the sidecar, apply to config.
 
-    Runs on demand only — at startup and on explicit refresh, never a
-    heartbeat poll. Discovers concurrently across providers; one failing
+    Runs on demand only — at startup and on explicit refresh, never on a
+    timer poll. Discovers concurrently across providers; one failing
     gateway does not affect the others. Discovery runs without the catalog
     loaded or locked; inside the lock the sidecar is reloaded and the
     results merged into it, so user toggles and default-pointer changes

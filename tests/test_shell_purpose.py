@@ -372,7 +372,7 @@ async def test_redirect_budget_does_not_leak_across_turns(ctx):
 async def test_unattended_first_decline_redirects_instead_of_hard_denial(ctx):
     ctx.config.shell.aux_approval_enabled = True
     _seed_activity(ctx)
-    ctx.task_mode = TaskMode.HEARTBEAT
+    ctx.task_mode = TaskMode.UNATTENDED
     ctx.aux_approval_llm = MagicMock(return_value=_declining_judge())
 
     result = await tool_shell(ctx, "touch marker.txt", purpose="Create a marker file")
@@ -391,7 +391,7 @@ async def test_unattended_redirect_warns_repeat_is_denied(ctx):
     """
     ctx.config.shell.aux_approval_enabled = True
     _seed_activity(ctx)
-    ctx.task_mode = TaskMode.HEARTBEAT
+    ctx.task_mode = TaskMode.UNATTENDED
     ctx.aux_approval_llm = MagicMock(return_value=_declining_judge())
 
     result = await tool_shell(ctx, "touch marker.txt", purpose="Create a marker file")
@@ -421,7 +421,7 @@ async def test_interactive_redirect_invites_human_confirmation(ctx):
 async def test_unattended_second_decline_denies_with_feedback(ctx):
     ctx.config.shell.aux_approval_enabled = True
     _seed_activity(ctx)
-    ctx.task_mode = TaskMode.HEARTBEAT
+    ctx.task_mode = TaskMode.UNATTENDED
     ctx.aux_approval_llm = MagicMock(return_value=_declining_judge())
 
     await tool_shell(ctx, "touch marker.txt", purpose="Create a marker file")

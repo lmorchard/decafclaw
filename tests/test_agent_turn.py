@@ -2143,7 +2143,7 @@ async def test_silent_wake_archives_sender_attribution(ctx, config):
 
 @pytest.mark.asyncio
 async def test_wake_without_sender_archives_no_attribution(ctx, config):
-    """A heartbeat/background wake must not gain a fabricated sender (#2286)."""
+    """An unattended/background wake must not gain a fabricated sender (#2286)."""
     from decafclaw.archive import read_archive
 
     ctx.config.llm.streaming = False

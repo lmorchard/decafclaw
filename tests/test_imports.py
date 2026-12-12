@@ -133,6 +133,4 @@ def test_import_mattermost_client_methods():
     assert hasattr(MattermostClient, "run")
     assert hasattr(MattermostClient, "send")
     assert hasattr(MattermostClient, "close")
-    assert hasattr(MattermostClient, "_make_heartbeat_cycle")
-    assert hasattr(MattermostClient, "_resolve_heartbeat_channel")
     assert hasattr(MattermostClient, "_poll_confirmation_manager")

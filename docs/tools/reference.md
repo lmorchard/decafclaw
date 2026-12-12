@@ -127,14 +127,13 @@ See [SSH Tools](ssh.md).
 | `session_send` | | Send a `wake` turn or passive `note` within the session (or `cross_session=true`); `home`/`lobby` targets resolve to the user's Home conversation, `expects_decision=true` requests a human decision relayed back to `reply_to` |
 | `session_list` / `session_search` / `session_switch` / `session_home` / `session_create` | | List, search, create, or switch Web UI sessions |
 
-## Wakes, Calendar, File Watches, Heartbeat, Notifications, Email
+## Wakes, Calendar, File Watches, Notifications, Email
 
 | Module | Tools | Reference |
 |---|---|---|
 | `schedule_tools.py` | `schedule_turn`, `schedule_cancel`, `schedule_list` | [Background Wake](../behavior/background-wake.md#scheduled-turn-wakes-schedule_turn) |
 | `calendar_tools.py` | `calendar_create`, `calendar_list`, `calendar_update`, `calendar_cancel`, `calendar_snooze` | [Calendar Events](../behavior/calendar.md) |
 | `watch_tools.py` | `watch_file`, `watch_cancel`, `watch_list` | [Background Wake](../behavior/background-wake.md#file-watch-wakes-watch_file) |
-| `heartbeat_tools.py` | `heartbeat_trigger` | [Heartbeat](../behavior/heartbeat.md) |
 | `notification_tools.py` | `send_notification` | [Notifications](../behavior/notifications.md) |
 | `email_tools.py` | `send_email` | [Email](../behavior/email.md) |
 

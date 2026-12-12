@@ -27,7 +27,7 @@ run-pro:
 # data-dev/ dir with a copy of the main clone's data/{agent}/config.json and
 # data/{agent}/web_tokens.json (each seeded created-if-missing), then runs
 # `uv run decafclaw` with DATA_HOME pointed at it, Mattermost/email/DMs/
-# heartbeat disabled, and the web UI on the worktree's HTTP_PORT (from the
+# and the web UI on the worktree's HTTP_PORT (from the
 # worktree's .env, default 18880).
 run-dev:
 	uv run python scripts/run_dev.py
@@ -192,7 +192,7 @@ check-skill-annotations:
 # Fail when an `async def` in the daemon's Python modules (core, web, tools,
 # extensions, skills, and contrib skills) can reach a blocking call, directly
 # or through helpers. Such a call never yields, so the whole asyncio loop
-# stalls — HTTP, heartbeat, scheduler, and shutdown all go dark. That is issue
+# stalls — HTTP, scheduler, and shutdown all go dark. That is issue
 # #2216; #2328 widened the scan beyond skill tools. Composed into `check` below
 # so CI gates it.
 check-async-blocking:

@@ -893,7 +893,7 @@ class TurnRunner:
         initialize message-tracking state on self.
 
         Note: ``skip_vault_retrieval`` is handled directly by the composer,
-        not via mode — HEARTBEAT/SCHEDULED skip wiki too, which isn't
+        not via mode — UNATTENDED/SCHEDULED skip wiki too, which isn't
         always desired when only memory should be skipped.
         """
         composer_mode = _composer_mode_for(self.ctx)
@@ -1625,8 +1625,8 @@ class TurnRunner:
         archived by `_handle_tool_calls`. Delivering the accumulated join here
         recapitulated the whole turn as one final assistant bubble (#1798).
         The watched/unwatched predicate matches `_finalize_with_note`: a child
-        agent, heartbeat, or scheduled turn has no live subscriber, so the join
-        is its only channel for the work done before the interrupt.
+        agent, unattended system, or scheduled turn has no live subscriber, so
+        the join is its only channel for the work done before the interrupt.
         """
         if self.ctx.is_child or self.ctx.task_mode in UNWATCHED_TASK_MODES:
             return ToolResult(text="\n\n".join(self.accumulated_text_parts))
@@ -1637,8 +1637,8 @@ class TurnRunner:
         the notice; delivers the notice alone for turns with a live subscriber
         (the accumulated text was already rendered live by the transport) or
         the accumulated text plus the notice for unwatched turns (child /
-        heartbeat / scheduled, which have no other way to surface it). See
-        _finalize_with_note."""
+        unattended system / scheduled, which have no other way to surface it).
+        See _finalize_with_note."""
         limit_note = (
             f"\n\n[Agent reached max tool iterations "
             f"({self.config.agent.max_tool_iterations}) without a final response]"
@@ -1693,11 +1693,11 @@ class TurnRunner:
           the event bus, so `ToolResult.text` (routed back through
           delegate.py's `run_child_turn` / workflow `subagent`) is its *only*
           channel for the child's work;
-        - heartbeat and scheduled turns (`ctx.task_mode`, see
+        - unattended system and scheduled turns (`ctx.task_mode`, see
           `UNWATCHED_TASK_MODES`) — they run on synthetic conv_ids no
           transport subscribed to, yet their `ToolResult.text` is parsed
-          (heartbeat.py) and shown to the user afterwards
-          (heartbeat_tools.py, schedules.py).
+          (sentinels.py's `is_heartbeat_ok`) and shown to the user
+          afterwards (schedules.py).
 
         Dropping the join for any of those silently loses everything the turn
         accumulated before hitting the wall. Children also run with
@@ -1712,11 +1712,11 @@ class TurnRunner:
         note followed by the accumulated join. Archiving is unaffected
         either way — only `note` is ever appended to history/archive.
 
-        Note comes FIRST in the unwatched join, not last. heartbeat.py's
+        Note comes FIRST in the unwatched join, not last. sentinels.py's
         `is_heartbeat_ok` and its background-wake counterpart only look at
         the first 300 characters of `ToolResult.text`, and polling.py tells
         the agent to say "HEARTBEAT_OK" when there's nothing to report — a
-        plausible substring of a mid-turn preamble on a heartbeat/scheduled
+        plausible substring of a mid-turn preamble on an unattended/scheduled
         turn. If the accumulated preambles came first, a preamble mentioning
         the sentinel would land inside that 300-char window and the
         abnormal-termination note (which should have been the visible
@@ -1788,7 +1788,7 @@ class TurnRunner:
         (``tools/session_tools.py``), so the web client attributes both
         delivery modes through the same ``source`` / ``source_conv_id`` /
         ``source_title`` properties. No-op for turns without the metadata —
-        a heartbeat or background wake must not gain a fabricated sender.
+        an unattended system or background wake must not gain a fabricated sender.
         """
         meta = getattr(self.ctx, "turn_metadata", None) or {}
         source_conv_id = meta.get("source_conv_id")

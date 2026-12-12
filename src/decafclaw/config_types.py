@@ -122,7 +122,7 @@ class RecentJournalConfig:
 
     Only entries newer than the last one already surfaced this
     conversation are injected (high-water mark on ``ComposerState``), so
-    each entry appears at most once. Skipped for heartbeat / scheduled /
+    each entry appears at most once. Skipped for unattended / scheduled /
     child-agent modes.
     """
 
@@ -222,14 +222,6 @@ class EmbeddingConfig:
             url=self.url or config.llm.url.replace("/chat/completions", "/embeddings"),
             api_key=self.api_key or config.llm.api_key,
         )
-
-
-@dataclass
-class HeartbeatConfig:
-    interval: str = "30m"
-    user: str = ""
-    channel: str = ""
-    suppress_ok: bool = True
 
 
 @dataclass

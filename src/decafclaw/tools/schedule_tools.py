@@ -22,7 +22,7 @@ def _is_disallowed_task_mode(ctx: "Context") -> bool:
     ``context_composer`` before ``context`` defines the enum."""
     from ..context import TaskMode
 
-    return ctx.task_mode in (TaskMode.HEARTBEAT, TaskMode.SCHEDULED)
+    return ctx.task_mode in (TaskMode.UNATTENDED, TaskMode.SCHEDULED)
 
 
 def _get_wake_manager(ctx: "Context") -> ScheduledWakeManager:
