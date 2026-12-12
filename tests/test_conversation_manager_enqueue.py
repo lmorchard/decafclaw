@@ -525,7 +525,7 @@ async def test_enqueue_turn_unattended_kind_uses_for_task(manager, config, monke
     monkeypatch.setattr("decafclaw.agent.run_agent_turn", fake_run_agent_turn)
 
     future = await manager.enqueue_turn(
-        conv_id="heartbeat-T-0",
+        conv_id="unattended-T-0",
         kind=TurnKind.UNATTENDED,
         prompt="do section",
         history=[],
@@ -1036,9 +1036,9 @@ async def test_wake_without_prior_user_turn_uses_empty_context(manager, config, 
 
     monkeypatch.setattr("decafclaw.agent.run_agent_turn", fake_run_agent_turn)
 
-    # No prior USER turn — fire WAKE directly (like a heartbeat-originated wake)
+    # No prior USER turn — fire WAKE directly (like an unattended-originated wake)
     f = await manager.enqueue_turn(
-        "heartbeat-T-0",
+        "unattended-T-0",
         kind=TurnKind.WAKE,
         prompt="wake",
         history=[],

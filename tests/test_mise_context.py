@@ -254,7 +254,7 @@ class TestHomeSnapshotCache:
         with patch("decafclaw.mise_context.collect_mise", collect):
             await compose_mise_context(ctx)  # populates the Home cache
             ctx.task_mode = TaskMode.UNATTENDED
-            await compose_mise_context(ctx)  # heartbeat collects, not cached
+            await compose_mise_context(ctx)  # unattended collects, not cached
         assert collect.await_count == 2
 
 
@@ -264,7 +264,7 @@ class TestComposerInjection:
         ctx.task_mode = TaskMode.UNATTENDED
         snapshot = _snapshot(MiseSection(name="resources", status=STATUS_OK, attention_count=0, summary="mem 24%"))
         with patch("decafclaw.mise_context.collect_mise", AsyncMock(return_value=snapshot)):
-            result = await ContextComposer().compose(ctx, "heartbeat check", [], mode=ComposerMode.UNATTENDED)
+            result = await ContextComposer().compose(ctx, "unattended check", [], mode=ComposerMode.UNATTENDED)
 
         working_messages = [m for m in result.messages if "<mise_en_place>" in str(m.get("content", ""))]
         assert len(working_messages) == 1

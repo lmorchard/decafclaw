@@ -701,7 +701,7 @@ def test_browser_conversation_listings(built_static, chromium, config):
                 'listArchivedConversationsApiConversationsArchivedGet']) {
                 for (const arg of [undefined, '', folder]) result.push(await DefaultService[method](arg));
             }
-            for (const arg of [undefined, '', 'heartbeat', 'schedule', 'delegated']) {
+            for (const arg of [undefined, '', 'schedule', 'delegated']) {
                 result.push(await DefaultService.listSystemConversationsApiConversationsSystemGet(arg));
             }
             return result;
@@ -719,7 +719,7 @@ def test_browser_conversation_listings(built_static, chromium, config):
             expected_requests.extend(
                 [(route_path, [], True), (route_path, [], True), (route_path, [("folder", nested)], True)]
             )
-        for folder in [None, "", "heartbeat", "schedule", "delegated"]:
+        for folder in [None, "", "schedule", "delegated"]:
             expected_requests.append(("/api/conversations/system", [] if not folder else [("folder", folder)], True))
         assert [
             (request.url_path, request.query, request.authenticated)

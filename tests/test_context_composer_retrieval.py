@@ -100,7 +100,7 @@ def _write_journal_file(config, day: datetime, entries: list[tuple[str, str]]):
 
 
 class TestComposeWikiContext:
-    def test_skips_for_heartbeat_mode(self, ctx, config):
+    def test_skips_for_unattended_mode(self, ctx, config):
         ContextComposer()
         msgs, entry = _wiki_refs(
             ctx,
@@ -329,7 +329,7 @@ class TestComposeVaultGuideIntegration:
         assert any(s.source == "vault_guide" for s in result.sources)
 
     @pytest.mark.asyncio
-    async def test_guide_skipped_for_heartbeat(self, ctx, config, tmp_path):
+    async def test_guide_skipped_for_unattended(self, ctx, config, tmp_path):
         vault_dir = tmp_path / "vault"
         vault_dir.mkdir()
         config.vault.vault_path = str(vault_dir)

@@ -225,14 +225,6 @@ class EmbeddingConfig:
 
 
 @dataclass
-class HeartbeatConfig:
-    interval: str = "30m"
-    user: str = ""
-    channel: str = ""
-    suppress_ok: bool = True
-
-
-@dataclass
 class SchedulesConfig:
     # Global switch for the schedule timer (#957). Per-task `enabled` in
     # SCHEDULE.md frontmatter still applies when this is true.

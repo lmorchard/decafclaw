@@ -132,11 +132,11 @@ Read [configuration](docs/setup/config.md), [data layout](docs/setup/data-layout
 
 Read [context composer](docs/architecture/context-composer.md), [semantic search](docs/memory/semantic-search.md), [notes](docs/memory/notes.md), [reflection](docs/behavior/reflection.md), and [loop breaker](docs/behavior/loop-breaker.md).
 
-- `ContextComposer.compose()` owns turn context (messages, tools, estimates, diagnostics), with per-conversation `ComposerState`. Modes: `INTERACTIVE`, `HEARTBEAT`, `SCHEDULED`, `CHILD_AGENT`. Iterations refresh tools through the shared `build_tool_list()` path.
+- `ContextComposer.compose()` owns turn context (messages, tools, estimates, diagnostics), with per-conversation `ComposerState`. Modes: `INTERACTIVE`, `UNATTENDED`, `SCHEDULED`, `CHILD_AGENT`. Iterations refresh tools through the shared `build_tool_list()` path.
 - Preserve prompt prefixes across ordinary turns. Archive hints/status in place; append new injections. Keyword matches suggest discovery without changing native schemas. Explicit capability/configuration changes can reset the prefix. See [cache stability](docs/architecture/context-composer.md#prompt-caching-prefix-stability).
 - Interactive history stays intact until compaction by default. `cleanup.preserve_prompt_cache: false` opts into in-memory tool-result clearing; original bodies remain archived. See [cleanup](docs/architecture/context-composer.md#tool-result-clearing-lightweight-tier).
-- Notes are transient conversation facts that survive turns/compaction without becoming vault knowledge. Notes and recent journals inject deltas after a baseline; their cursors reset on compaction. Skip automatic injection in heartbeat/scheduled/child modes. See the linked docs for budgets and switches.
-- Memory retrieval combines similarity, recency, and importance, follows wiki links one hop, and fills its budget by score. Embedding failures return empty; no embedding model disables retrieval. Skip it for heartbeat/scheduled/child modes.
+- Notes are transient conversation facts that survive turns/compaction without becoming vault knowledge. Notes and recent journals inject deltas after a baseline; their cursors reset on compaction. Skip automatic injection in unattended/scheduled/child modes. See the linked docs for budgets and switches.
+- Memory retrieval combines similarity, recency, and importance, follows wiki links one hop, and fills its budget by score. Embedding failures return empty; no embedding model disables retrieval. Skip it for unattended/scheduled/child modes.
 - `vault_retrieval.mode`: `always` injects bodies, `headlines` injects summaries for on-demand reads, `on_demand` skips automatic retrieval. Explicit `@[[PageName]]` references inject once per conversation regardless of retrieval mode.
 - Vault frontmatter (`summary`, `keywords`, `tags`, `importance`) is human-editable and contributes to embeddings.
 - Compaction carries forward a structured decision slice (`decisions`, `open_questions`, `artifacts`) in `decisions.json`. Retain applicable entries verbatim, remove obsolete ones, and add new ones. Parse failure preserves the existing slice. See [decision slices](docs/architecture/context-composer.md#decision-slice--file-op-ledger-through-compaction).
@@ -172,7 +172,7 @@ Python modules below are under `src/decafclaw/`. Use [docs/index.md](docs/index.
 | Persistence | `archive.py`, `conversation_paths.py`, `persistence.py`, `attachments.py`, `embeddings.py`, `frontmatter.py` |
 | UI/transports | `mattermost*.py`, `http_server.py`, `web/`, `terminals.py`, `canvas.py`, `sticky.py`, `widgets.py` |
 | Skills | `skills/` (vault/background/mcp always-loaded); opt-in skills under `contrib/skills/`; `agents/` (`agents/<name>.md` specialist profiles, #2299) |
-| Other subsystems | `notifications.py`, `notification_channels/`, `mail.py`, `schedules.py`, `scheduled_wakes.py`, `polling.py`, `heartbeat.py`, `mise.py`, `extensions/` (see [docs/architecture/extensions.md](docs/architecture/extensions.md)) |
+| Other subsystems | `notifications.py`, `notification_channels/`, `mail.py`, `schedules.py`, `scheduled_wakes.py`, `polling.py`, `mise.py`, `extensions/` (see [docs/architecture/extensions.md](docs/architecture/extensions.md)) |
 | Telemetry | `metrics.py`, `tool_telemetry.py`, `reflection_metrics.py`, `eval/` |
 
 [Workflows](docs/behavior/workflows.md) use the durable replay engine in `workflow/` (`engine.py`, `journal.py`, `handle.py`, `resume.py`). The project skill emits a sticky progress tracker while EXECUTING and clears it on DONE or leaving EXECUTING.

@@ -155,7 +155,7 @@ registry; `MiseRegistry(include_core=False)` gives tests an isolated registry.
 unattended wakes (#2162) and for attended Home turns (#2341). When
 `mise.enabled` is true:
 
-- Heartbeat, scheduled tasks, and ordinary background wakes collect the
+- Scheduled tasks and ordinary background wakes collect the
   lightweight core sections (`resources`, `vault_cadence`, `schedules`).
 - Calendar wakes, including Morning Briefing, collect every registered
   section — core plus trusted skill probes.

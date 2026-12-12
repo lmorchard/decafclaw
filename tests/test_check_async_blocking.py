@@ -1,8 +1,8 @@
 """Guards for the async-blocking gate (#2216, #2328).
 
 An `async def` tool handler that calls a blocking function never yields, so the
-asyncio loop stalls for the whole call: HTTP stops answering, heartbeat and
-scheduler timers never fire, and SIGTERM goes unhandled until the service
+asyncio loop stalls for the whole call: HTTP stops answering, schedule and
+polling timers never fire, and SIGTERM goes unhandled until the service
 manager SIGKILLs the process. That was #2216, where `scavenger_env_exec` called
 `env_exec()` inline — a cross-module helper that bottomed out in
 `subprocess.run()` over ssh. The daemon froze for up to 248s at a time.

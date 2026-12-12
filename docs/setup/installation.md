@@ -75,7 +75,7 @@ Semantic search uses [sqlite-vec](https://github.com/asg017/sqlite-vec), which r
 ## Run
 
 ```bash
-make run          # Run the server (Mattermost, HTTP/Web UI, heartbeat, schedules)
+make run          # Run the server (Mattermost, HTTP/Web UI, schedules)
 make dev          # Auto-restart on file changes
 make debug        # Run with debug logging
 make run-pro      # Run with the gemini-4-argon model
@@ -96,7 +96,7 @@ make check    # Format check, lint, and type check (Python and JS)
 - [Web UI](../interfaces/web-ui.md): browser chat, vault editor, files tab, and terminal.
 - [Skills](../skills/overview.md): bundled, admin, extra, and workspace skills.
 - [MCP Servers](../tools/mcp-servers.md): external tool providers in `data/{agent_id}/mcp_servers.json`.
-- [Heartbeat](../behavior/heartbeat.md) and [Scheduled Tasks](../behavior/schedules.md): periodic automation.
+- [Scheduled Tasks](../behavior/schedules.md): periodic automation.
 - [Semantic Search](../memory/semantic-search.md): run `make reindex` after initial setup to build the embedding index.
 - Prompt overrides: place custom `AGENT.md` or `USER.md` in `data/{agent_id}/`.
 - [Deployment](deployment.md): systemd service for a persistent server install.

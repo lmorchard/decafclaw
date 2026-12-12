@@ -32,10 +32,10 @@ This document is a narrative walkthrough of how the DecafClaw harness fits toget
 │   │ Subscribers: Mattermost, web UI streams                │   │
 │   └────────────────────────────────────────────────────────┘   │
 │                                                                │
-│   ┌────────────┐  ┌──────────────┐  ┌───────────────────┐      │
-│   │ Heartbeat  │  │  Scheduled   │  │  MCP client       │      │
-│   │ timer      │  │  task timer  │  │  (stdio + HTTP)   │      │
-│   └────────────┘  └──────────────┘  └───────────────────┘      │
+│   ┌──────────────┐  ┌───────────────────┐                      │
+│   │  Scheduled   │  │  MCP client       │                      │
+│   │  task timer  │  │  (stdio + HTTP)   │                      │
+│   └──────────────┘  └───────────────────┘                      │
 └────────────────────────────────────────────────────────────────┘
 ```
 
@@ -49,7 +49,7 @@ Everything runs in one async Python process. Subsystems run as `asyncio` tasks c
 2. Creates `ConversationManager` and starts startup recovery in the background.
 3. Starts the HTTP server when `http.enabled` is true (Web UI, REST API, and Mattermost or ntfy callbacks).
 4. Starts the Mattermost WebSocket client when credentials are configured.
-5. Starts the heartbeat timer, scheduled-task timer, and calendar, watch, and escalation timers.
+5. Starts the scheduled-task timer, and the calendar, watch, and escalation timers.
 6. Waits on the shutdown event.
 
 Startup recovery walks conversation directories once for interrupted confirmations, queued inbox turns, running workflows, calendar events, file watches, and restart wakes. `ConversationManager.enqueue_turn` and confirmation responses wait on a recovery gate so early requests cannot race startup scans.
@@ -66,7 +66,7 @@ Because `asyncio.run` waits on default-executor worker threads and interpreter e
 
 - Mattermost (`mattermost.py`): WebSocket input that renders replies, placeholders, and threads.
 - Web UI, TUI, headless client, and voice (`web/websocket.py`): `/ws/chat` WebSocket gateway.
-- Heartbeat, schedules, and wakes: enqueue `TurnKind.HEARTBEAT_SECTION`, `TurnKind.SCHEDULED_TASK`, and `TurnKind.WAKE`.
+- Schedules and wakes: enqueue `TurnKind.SCHEDULED_TASK` and `TurnKind.WAKE`; unattended system turns use `TurnKind.UNATTENDED`.
 
 ## The forkable `Context`
 
@@ -82,7 +82,7 @@ Three fork patterns exist:
 ```python
 req_ctx = app_ctx.fork(conv_id="...", user_id="...")
 call_ctx = parent.fork_for_tool_call(tool_call_id)
-task_ctx = Context.for_task(config, event_bus, conv_id=..., task_mode=TaskMode.HEARTBEAT)
+task_ctx = Context.for_task(config, event_bus, conv_id=..., task_mode=TaskMode.UNATTENDED)
 ```
 
 ## The `EventBus`

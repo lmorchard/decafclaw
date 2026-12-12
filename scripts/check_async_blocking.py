@@ -3,7 +3,7 @@
 
 An `async def` that calls a blocking function directly never yields, so the whole
 asyncio event loop stalls for the duration of that call: the HTTP server stops
-answering, heartbeat and scheduler timers never fire, and SIGTERM goes unhandled
+answering, scheduler timers never fire, and SIGTERM goes unhandled
 until the service manager gives up and SIGKILLs the process.
 
 That is exactly what happened in issue #2216. `scavenger_env_exec` was declared
@@ -419,7 +419,7 @@ def scan_modules(program: Program, keys: set[str] | None = None) -> list[str]:
                     key_name = violation_key(module.path, lineno, name)
                     violations.append(
                         f"{key_name}::{module.path}:{lineno}: `{offending}` in `async def {name}` can block "
-                        f"the event loop (freezes HTTP, heartbeat, scheduler, and shutdown). {REMEDIATION}"
+                        f"the event loop (freezes HTTP, scheduler, and shutdown). {REMEDIATION}"
                     )
     return violations
 

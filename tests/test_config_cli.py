@@ -20,7 +20,6 @@ def _isolate_env(monkeypatch):
                 "MATTERMOST_",
                 "COMPACTION_",
                 "EMBEDDING_",
-                "HEARTBEAT_",
                 "HTTP_",
                 "TABSTACK_",
                 "CLAUDE_CODE_",
@@ -65,9 +64,9 @@ def test_show_reveal(capsys, monkeypatch, tmp_path):
 def test_show_group_filter(capsys, monkeypatch, tmp_path):
     monkeypatch.setenv("DATA_HOME", str(tmp_path))
     (tmp_path / "decafclaw").mkdir()
-    cmd_show(_Args(group="heartbeat", reveal=False))
+    cmd_show(_Args(group="mattermost", reveal=False))
     out = capsys.readouterr().out
-    assert "heartbeat.interval" in out
+    assert "mattermost.enabled" in out
     assert "llm." not in out
 
 

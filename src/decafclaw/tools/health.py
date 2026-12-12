@@ -365,36 +365,6 @@ def get_busy_data(manager) -> dict:
     return {"known": True, "active": bool(busy), "conversations": busy}
 
 
-def get_heartbeat_data(config) -> dict:
-    """Return heartbeat timing data as a dict."""
-    from ..heartbeat import parse_interval, read_last_heartbeat
-
-    interval = parse_interval(config.heartbeat.interval)
-    if interval is None:
-        return {"enabled": False}
-
-    data: dict = {
-        "enabled": True,
-        "interval": config.heartbeat.interval,
-    }
-
-    last_run = read_last_heartbeat(config)
-    if last_run > 0:
-        from datetime import datetime, timezone
-
-        dt = datetime.fromtimestamp(last_run, tz=timezone.utc)
-        data["last_run"] = dt.isoformat()
-        elapsed = time.time() - last_run
-        remaining = interval - elapsed
-        next_due = datetime.fromtimestamp(time.time() + remaining, tz=timezone.utc)
-        data["next_run"] = next_due.isoformat()
-    else:
-        data["last_run"] = None
-        data["next_run"] = None
-
-    return data
-
-
 def get_embeddings_data(config) -> dict:
     """Return embedding index stats as a dict."""
     import sqlite3
@@ -509,13 +479,6 @@ def get_health_data(config, *, manager=None) -> dict:
         errors.append(f"mcp_servers: {exc}")
 
     try:
-        data["heartbeat"] = get_heartbeat_data(config)
-    except Exception as exc:
-        log.exception("Failed to gather heartbeat health data")
-        data["heartbeat"] = None
-        errors.append(f"heartbeat: {exc}")
-
-    try:
         data["embeddings"] = get_embeddings_data(config)
     except Exception as exc:
         log.exception("Failed to gather embeddings health data")
@@ -566,37 +529,6 @@ def _mcp_section() -> list[str]:
     for name, state in registry.servers.items():
         tool_count = len(state.tools)
         lines.append(f"| {name} | {state.status.value} | {tool_count} | {state.retry_count} |")
-    return lines
-
-
-def _heartbeat_section(config) -> list[str]:
-    """Gather heartbeat timing status."""
-    from ..heartbeat import parse_interval, read_last_heartbeat
-
-    interval = parse_interval(config.heartbeat.interval)
-    if interval is None:
-        return ["### Heartbeat", "- **Status:** disabled"]
-
-    lines = [
-        "### Heartbeat",
-        "- **Status:** enabled",
-        f"- **Interval:** {config.heartbeat.interval}",
-    ]
-
-    last_run = read_last_heartbeat(config)
-    if last_run > 0:
-        from datetime import datetime, timezone
-
-        dt = datetime.fromtimestamp(last_run, tz=timezone.utc).astimezone()
-        elapsed = time.time() - last_run
-        elapsed_str = _format_uptime(elapsed)
-        lines.append(f"- **Last run:** {dt.strftime('%Y-%m-%d %H:%M:%S')} ({elapsed_str} ago)")
-
-        remaining = interval - elapsed
-        lines.append(f"- **Next due:** {_format_relative_time(remaining)}")
-    else:
-        lines.append("- **Last run:** never")
-
     return lines
 
 
@@ -694,14 +626,6 @@ async def tool_health_status(ctx: "Context") -> str:
         sections.extend(_mcp_section())
     except Exception as e:
         sections.append(f"### MCP Servers\n- [error: {e}]")
-
-    sections.append("")
-
-    # Heartbeat
-    try:
-        sections.extend(_heartbeat_section(ctx.config))
-    except Exception as e:
-        sections.append(f"### Heartbeat\n- [error: {e}]")
 
     sections.append("")
 
@@ -1112,7 +1036,7 @@ HEALTH_TOOL_DEFINITIONS = [
             "description": (
                 "Show agent health and diagnostic status. "
                 "Reports process uptime, memory usage, MCP server connections, "
-                "heartbeat timing, tool deferral stats, and embedding index size. "
+                "tool deferral stats, and embedding index size. "
                 "Use when asked about agent status, health, diagnostics, or uptime."
             ),
             "parameters": {

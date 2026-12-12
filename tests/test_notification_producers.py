@@ -1,4 +1,4 @@
-"""Tests for day-one notification producers (heartbeat, schedule, background, compaction, reflection)."""
+"""Tests for day-one notification producers (schedule, background, compaction, reflection)."""
 
 from __future__ import annotations
 
@@ -10,51 +10,6 @@ import pytest
 from decafclaw import notifications as notifs
 from decafclaw.events import EventBus
 from decafclaw.media import ToolResult
-
-# -- Heartbeat ----------------------------------------------------------------
-
-
-@pytest.mark.asyncio
-async def test_heartbeat_cycle_emits_notification(config):
-    """run_heartbeat_cycle appends an inbox notification summarizing the cycle."""
-    from decafclaw.conversation_manager import ConversationManager
-    from decafclaw.heartbeat import run_heartbeat_cycle
-
-    admin_path = config.agent_path / "HEARTBEAT.md"
-    admin_path.parent.mkdir(parents=True, exist_ok=True)
-    admin_path.write_text("## A\n\nTask A.\n\n## B\n\nTask B.\n")
-
-    bus = EventBus()
-    manager = ConversationManager(config, bus)
-    mock_agent = AsyncMock(
-        side_effect=[
-            ToolResult(text="HEARTBEAT_OK"),
-            ToolResult(text="Something broke"),  # not OK
-        ]
-    )
-    with patch("decafclaw.agent.run_agent_turn", mock_agent):
-        await run_heartbeat_cycle(config, bus, manager)
-
-    records, _ = notifs.read_inbox(config)
-    assert len(records) == 1
-    rec = records[0]
-    assert rec.category == "heartbeat"
-    assert "1 OK, 1 alert(s)" in rec.body
-    assert rec.priority == "high"
-
-
-@pytest.mark.asyncio
-async def test_heartbeat_cycle_empty_no_notification(config):
-    """Empty cycle (no sections) does not emit a notification."""
-    from decafclaw.conversation_manager import ConversationManager
-    from decafclaw.heartbeat import run_heartbeat_cycle
-
-    bus = EventBus()
-    manager = ConversationManager(config, bus)
-    await run_heartbeat_cycle(config, bus, manager)
-    records, _ = notifs.read_inbox(config)
-    assert records == []
-
 
 # -- Scheduled task -----------------------------------------------------------
 

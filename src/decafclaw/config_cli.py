@@ -282,11 +282,6 @@ _ENV_TO_PATH: dict[str, str] = {
     "EMBEDDING_URL": "embedding.url",
     "EMBEDDING_API_KEY": "embedding.api_key",
     "MEMORY_SEARCH_STRATEGY": "embedding.search_strategy",
-    # heartbeat
-    "HEARTBEAT_INTERVAL": "heartbeat.interval",
-    "HEARTBEAT_USER": "heartbeat.user",
-    "HEARTBEAT_CHANNEL": "heartbeat.channel",
-    "HEARTBEAT_SUPPRESS_OK": "heartbeat.suppress_ok",
     # http
     "HTTP_ENABLED": "http.enabled",
     "HTTP_HOST": "http.host",

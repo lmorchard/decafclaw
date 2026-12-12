@@ -28,7 +28,6 @@ from .config_types import (
     EmbeddingConfig,
     ExtensionConfig,
     FileWatchConfig,
-    HeartbeatConfig,
     HttpConfig,
     ImageBudgetConfig,
     ImportanceConfig,
@@ -510,7 +509,6 @@ class Config:
     reminders: RemindersConfig = field(default_factory=RemindersConfig)
     recent_journal: RecentJournalConfig = field(default_factory=RecentJournalConfig)
     embedding: EmbeddingConfig = field(default_factory=EmbeddingConfig)
-    heartbeat: HeartbeatConfig = field(default_factory=HeartbeatConfig)
     schedules: SchedulesConfig = field(default_factory=SchedulesConfig)
     restart: RestartConfig = field(default_factory=RestartConfig)
     http: HttpConfig = field(default_factory=HttpConfig)
@@ -788,8 +786,6 @@ def load_config() -> Config:
         "EMBEDDING",
         env_aliases={"search_strategy": "MEMORY_SEARCH_STRATEGY"},
     )
-
-    heartbeat = load_sub_config(HeartbeatConfig, file_data.get("heartbeat", {}), "HEARTBEAT")
 
     schedules = load_sub_config(
         SchedulesConfig,

@@ -24,7 +24,7 @@ Genuine end-turn signals (`WidgetInputPause`, `EndTurnConfirm`, `end_turn=True`)
 
 Always archives only the closing note. Delivers:
 - **Watched turns** (interactive + `BACKGROUND_WAKE`, where live transports already streamed preambles): note only.
-- **Unwatched turns** (`is_child`, `HEARTBEAT`, `SCHEDULED`): accumulated mid-turn preambles + note so callers without an EventBus subscriber still see work done.
+- **Unwatched turns** (`is_child`, `UNATTENDED`, `SCHEDULED`): accumulated mid-turn preambles + note so callers without an EventBus subscriber still see work done.
 
 ## Prompt guardrails (`AGENT.md`)
 

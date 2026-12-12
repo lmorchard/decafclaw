@@ -32,7 +32,7 @@ class NotificationRecord:
 
     id: str
     timestamp: str  # ISO-8601 UTC, e.g. "2026-04-22T10:15:00Z"
-    category: str  # "heartbeat" | "schedule" | "background" | ...
+    category: str  # "schedule" | "background" | "agent" | ...
     title: str
     priority: str = "normal"  # "low" | "normal" | "high"
     body: str = ""
@@ -84,7 +84,7 @@ def _archive_dir(config) -> Path:
 
 # -- Concurrency guard --------------------------------------------------------
 
-# Multiple async tasks (heartbeat completion, background job exit, etc.) may
+# Multiple async tasks (schedule completion, background job exit, etc.) may
 # call notify() concurrently. Lock per agent-id so interleaved appends can't
 # corrupt the file.
 _locks: dict[str, asyncio.Lock] = {}

@@ -260,15 +260,12 @@ See [Self-Reflection](../behavior/reflection.md), [Loop Breaker](../behavior/loo
 | `lifecycle.pre_compaction_timeout` | float | `2.0` | `LIFECYCLE_PRE_COMPACTION_TIMEOUT` | |
 | `workflow.max_resume_attempts` | int | `3` | `WORKFLOW_MAX_RESUME_ATTEMPTS` | |
 
-### `heartbeat`, `schedules`, `pre_script`, `restart`, `background`, `file_watch`
+### `schedules`, `pre_script`, `restart`, `background`, `file_watch`
 
-See [Heartbeat](../behavior/heartbeat.md), [Scheduled Tasks](../behavior/schedules.md), [Deployment](deployment.md), and [Background Wake](../behavior/background-wake.md).
+See [Scheduled Tasks](../behavior/schedules.md), [Deployment](deployment.md), and [Background Wake](../behavior/background-wake.md).
 
 | Group.Field | Type | Default | Env Var |
 |-------------|------|---------|---------|
-| `heartbeat.interval` | str | `30m` | `HEARTBEAT_INTERVAL` |
-| `heartbeat.user` / `channel` | str | `""` | `HEARTBEAT_USER` / `HEARTBEAT_CHANNEL` |
-| `heartbeat.suppress_ok` | bool | `true` | `HEARTBEAT_SUPPRESS_OK` |
 | `schedules.enabled` | bool | `true` | `SCHEDULES_ENABLED` |
 | `schedules.max_concurrent_tasks` | int | `2` | `SCHEDULES_MAX_CONCURRENT_TASKS` |
 | `pre_script.enabled` | bool | `true` | `PRE_SCRIPT_ENABLED` |
@@ -362,7 +359,7 @@ See [Observability](../architecture/observability.md), [Metrics](../architecture
 `src/decafclaw/config_watcher.py` watches `data/{agent_id}/config.json` and `mcp_servers.json` (shared filter with `make dev` via `_dev_filter.py`):
 
 - **Requires restart** (`requires_restart: true` event + graceful exit): `http`, `mattermost`, `telemetry`, `schedules`, and `mcp_servers.json`.
-- **Applied in place**: all other sections (`env` updates config-owned vars, `providers` rebuilds the provider registry and clears negative model-info caches, `extra_skill_paths` / `skills_always_loaded` / `trusted_workspace_skills` re-runs `rediscover_skills`, `heartbeat.interval` is re-read on next tick). Malformed JSON writes are ignored until valid.
+- **Applied in place**: all other sections (`env` updates config-owned vars, `providers` rebuilds the provider registry and clears negative model-info caches, `extra_skill_paths` / `skills_always_loaded` / `trusted_workspace_skills` re-runs `rediscover_skills`). Malformed JSON writes are ignored until valid.
 
 ## Secrets & secret references
 

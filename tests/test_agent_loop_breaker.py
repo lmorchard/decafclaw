@@ -383,7 +383,7 @@ async def test_loop_break_delivers_preambles_for_unwatched_task_turns(ctx, task_
     Unattended system and scheduled turns run on synthetic conv_ids no transport
     subscribed to, so nothing rendered their `text_before_tools` — yet their
     `ToolResult.text` is parsed (sentinels.py's `is_heartbeat_ok`) and shown
-    to the user afterwards (heartbeat_tools.py, schedules.py). Gating on
+    to the user afterwards (schedules.py). Gating on
     `is_child` alone dropped everything those turns did before hitting the
     wall.
     """

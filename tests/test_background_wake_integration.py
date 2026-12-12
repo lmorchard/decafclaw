@@ -110,10 +110,10 @@ async def test_user_conv_wake_fires_after_background_job_completes(ctx, config, 
 
 
 @pytest.mark.asyncio
-async def test_heartbeat_conv_gets_its_own_wake(ctx, config, monkeypatch):
-    """Job started from a heartbeat conv fires wake on that heartbeat conv_id."""
+async def test_unattended_conv_gets_its_own_wake(ctx, config, monkeypatch):
+    """Job started from an unattended conv fires wake on that conv_id."""
     ctx.config.workspace_path.mkdir(parents=True, exist_ok=True)
-    ctx.conv_id = "heartbeat-T-0"
+    ctx.conv_id = "unattended-T-0"
     ctx.task_mode = TaskMode.UNATTENDED
 
     manager = ConversationManager(config, ctx.event_bus)
@@ -141,11 +141,11 @@ async def test_heartbeat_conv_gets_its_own_wake(ctx, config, monkeypatch):
 
     await job.reader_task
     await asyncio.sleep(0)
-    await _wait_for_wake_task(manager, "heartbeat-T-0")
+    await _wait_for_wake_task(manager, "unattended-T-0")
 
     wake_calls = [c for c in captured if c["task_mode"] is TaskMode.BACKGROUND_WAKE]
     assert len(wake_calls) == 1
-    assert wake_calls[0]["conv_id"] == "heartbeat-T-0"
+    assert wake_calls[0]["conv_id"] == "unattended-T-0"
 
     # An unattended job keeps its inbox notification.
     from decafclaw import notifications

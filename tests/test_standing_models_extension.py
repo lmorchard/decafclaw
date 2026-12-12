@@ -286,7 +286,7 @@ class TestMissingPages:
         assert await _hook(ctx) is None
 
     async def test_non_interactive_modes_skip(self, ctx):
-        """WHEN the turn mode is HEARTBEAT, SCHEDULED, or CHILD_AGENT, the
+        """WHEN the turn mode is UNATTENDED, SCHEDULED, or CHILD_AGENT, the
         extension SHALL skip injection (same rule as the vault guide)."""
         vault = Path(ctx.config.vault_root)
         _write_page(vault, "agent/pages/standing/fleet.md", "> tl;dr: VM 302.\n")

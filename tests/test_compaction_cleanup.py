@@ -407,7 +407,7 @@ class TestPruneResolvedErrors:
         assert history[4]["content"] == _SUPERSEDED_STUB
 
     def test_prune_skipped_in_non_interactive_modes(self):
-        """Heartbeat / scheduled / child turns skip pruning, like memory
+        """Unattended / scheduled / child turns skip pruning, like memory
         retrieval. The size/age clear is unaffected by mode."""
         for mode in (ComposerMode.UNATTENDED, ComposerMode.SCHEDULED, ComposerMode.CHILD_AGENT):
             history = self._resolved_history()

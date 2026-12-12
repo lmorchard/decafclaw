@@ -20,7 +20,6 @@ Backs the `make run-dev` target. It:
    - MATTERMOST_ENABLED=false, EMAIL_ENABLED=false,
      NOTIFICATIONS_CHANNELS_MATTERMOST_DM_ENABLED=false (no outbound
      transports),
-   - HEARTBEAT_INTERVAL=0 (an interval of 0 disables the heartbeat timer),
    - HTTP_ENABLED=true, with HTTP_PORT taken from the worktree's .env
      (falling back to 18880, the HttpConfig default, when the .env has
      none or the value is unusable).
@@ -50,7 +49,6 @@ APP_ENV = {
     "MATTERMOST_ENABLED": "false",
     "EMAIL_ENABLED": "false",
     "NOTIFICATIONS_CHANNELS_MATTERMOST_DM_ENABLED": "false",
-    "HEARTBEAT_INTERVAL": "0",
     "HTTP_ENABLED": "true",
 }
 
@@ -235,7 +233,7 @@ def main() -> int:
             file=sys.stderr,
         )
     data_home = checkout_root / DATA_DIR_NAME
-    print(f"run-dev: web UI on http://localhost:{port} (DATA_HOME={data_home}, Mattermost/email/DMs/heartbeat off)")
+    print(f"run-dev: web UI on http://localhost:{port} (DATA_HOME={data_home}, Mattermost/email/DMs off)")
 
     pidfile = write_pidfile(checkout_root)
     print(f"run-dev: wrote server pid {os.getpid()} to {pidfile}")

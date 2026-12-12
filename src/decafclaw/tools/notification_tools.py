@@ -1,6 +1,6 @@
 """``send_notification`` agent tool — emit an inbox notification.
 
-Parallel to what internal producers (``heartbeat``, ``schedules``,
+Parallel to what internal producers (``schedules``,
 background-job exit) already do, but exposed as an agent tool so the
 agent can announce events it considers noteworthy from within a
 conversation. Also useful for manually smoke-testing notification
@@ -108,7 +108,7 @@ NOTIFICATION_TOOL_DEFINITIONS = [
                             "Free-form label used for grouping and channel "
                             "filters. Agent-initiated notifications default "
                             "to 'agent'. Reserved categories produced by "
-                            "internal systems: 'heartbeat', 'schedule', "
+                            "internal systems: 'schedule', "
                             "'background'. Pick something else for your own."
                         ),
                     },

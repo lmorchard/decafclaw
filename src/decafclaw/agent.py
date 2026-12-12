@@ -1687,7 +1687,7 @@ class TurnRunner:
           `UNWATCHED_TASK_MODES`) — they run on synthetic conv_ids no
           transport subscribed to, yet their `ToolResult.text` is parsed
           (sentinels.py's `is_heartbeat_ok`) and shown to the user
-          afterwards (heartbeat_tools.py, schedules.py).
+          afterwards (schedules.py).
 
         Dropping the join for any of those silently loses everything the turn
         accumulated before hitting the wall. Children also run with

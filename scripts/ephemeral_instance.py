@@ -15,8 +15,8 @@ Safety properties:
   ``DECACLAW_LOAD_DOTENV=0`` so the checkout's ``.env`` is never loaded, and
   only the scripted LLM provider (#923) is registered.
 - No external network, no Mattermost (``mattermost.enabled: false``), no
-  heartbeat (empty interval), no schedules (``schedules.enabled: false``),
-  no reflection, no vault retrieval (no embedding calls).
+  schedules (``schedules.enabled: false``), no reflection, no vault
+  retrieval (no embedding calls).
 - Binds to ``127.0.0.1`` on a free port.
 
 The child is started with the checkout's own interpreter via
@@ -149,7 +149,6 @@ def _write_config(temp: Path, port: int) -> Path:
         "model_configs": {"default": {"provider": "scripted", "model": "scripted-model"}},
         "default_model": "default",
         "mattermost": {"enabled": False},
-        "heartbeat": {"interval": ""},
         "schedules": {"enabled": False},
         "reflection": {"enabled": False},
         # No embedder exists in the child; keep the agent off the embedding
