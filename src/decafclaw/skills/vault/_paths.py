@@ -197,8 +197,9 @@ def suggest_pages(config, page: str) -> list[str]:
 
     # Structural matches first: prefix > token-boundary > substring. Within
     # a tier, shorter keys are more specific; alphabetical breaks ties.
-    structural = [key for key in by_key if (tier := _match_tier(target, key)) < 3]
-    structural.sort(key=lambda key: (_match_tier(target, key), len(key), key))
+    scored = [(_match_tier(target, key), len(key), key) for key in by_key]
+    scored.sort()
+    structural = [key for tier, _length, key in scored if tier < 3]
     for key in structural:
         if len(suggestions) >= 3:
             break
