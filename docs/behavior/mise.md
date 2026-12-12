@@ -80,9 +80,14 @@ the collector.
 | `temporal` | local time, timezone, quiet-hours setting, upcoming calendar wakes |
 | `vault_cadence` | last dream/garden timestamps, unprocessed journal depth, pages modified since the last dream |
 | `schedules` | enabled cron inventory, due tasks, degraded/failed runs in the last 24h |
+| `backlog` | unified work items from the registered work-item adapters (#2168); idle and command-free when none are configured |
 
 Core owns only these. External integrations (`people-scout`, `email-ingest`,
-`homelab-triage`, etc.) are not imported or named in core.
+`homelab-triage`, etc.) are not imported or named in core. The `backlog`
+section is the exception that stays in core because its contract is
+deliberately source-agnostic: adapters are executable commands registered
+in `config.work_items.adapters`, never code core imports. See
+[Work Item Adapters](work-items.md).
 
 ## Skill-contributed probes
 
