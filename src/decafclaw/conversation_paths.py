@@ -25,8 +25,9 @@ Delegates:
 from __future__ import annotations
 
 import logging
+import os
 import shutil
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from pathlib import Path
 
 log = logging.getLogger(__name__)
@@ -223,6 +224,49 @@ def iter_conversation_archives(config) -> Iterator[tuple[str, Path]]:
     """Yield (conv_id, archive_path) for every conversation directory."""
     for conv_id, child in iter_conversation_dirs(config):
         archive = child / "archive.jsonl"
+        if archive.exists():
+            yield conv_id, archive
+
+
+def iter_scheduled_archives(
+    config,
+    *,
+    predicate: Callable[[str], bool] | None = None,
+) -> Iterator[tuple[str, Path]]:
+    """Yield ``(conv_id, archive_path)`` for top-level ``schedule-*`` runs (#2424).
+
+    Scans with ``os.scandir`` and applies the ``schedule-`` prefix plus
+    ``predicate`` before calling ``is_dir()`` or stat'ing ``archive.jsonl``,
+    and never descends into session child subdirectories. Preserves
+    ``sessions/`` precedence over ``conversations/`` on name collision.
+    """
+    found: dict[str, Path] = {}
+    for base, is_session in ((conversations_root(config), False), (sessions_root(config), True)):
+        if not base.exists():
+            continue
+        try:
+            with os.scandir(base) as entries:
+                for entry in entries:
+                    name = entry.name
+                    if not name.startswith("schedule-"):
+                        continue
+                    if predicate is not None and not predicate(name):
+                        continue
+                    try:
+                        if not entry.is_dir():
+                            continue
+                    except OSError:
+                        continue
+                    path = Path(entry.path)
+                    if is_session:
+                        found[name] = path
+                    else:
+                        found.setdefault(name, path)
+        except OSError as exc:
+            log.warning("Failed to scan scheduled conversations dir %s: %s", base, exc)
+            continue
+    for conv_id in sorted(found):
+        archive = found[conv_id] / "archive.jsonl"
         if archive.exists():
             yield conv_id, archive
 

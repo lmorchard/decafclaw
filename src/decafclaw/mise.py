@@ -9,10 +9,12 @@ counts, short summaries, and pointers.
 
 Core owns only what core knows about: ``resources`` (host gauges and active
 background jobs), ``temporal`` (clock, timezone, upcoming calendar wakes),
-``vault_cadence`` (dream/garden staleness and unprocessed journal depth), and
-``schedules`` (cron inventory plus degraded/failed runs). Everything else is
-contributed by trusted skills through ``MISE_PROBES`` / ``get_mise_probes``
-in their ``tools.py``; core never imports or names an external integration.
+``vault_cadence`` (dream/garden staleness and unprocessed journal depth),
+``schedules`` (cron inventory plus degraded/failed runs), and ``events``
+(recent out-of-band telemetry from the rolling event buffer, #2166).
+Everything else is contributed by trusted skills through ``MISE_PROBES`` /
+``get_mise_probes`` in their ``tools.py``; core never imports or names an
+external integration.
 
 The snapshot shape is stable JSON so callers can persist it as ``mise.json``
 and inject slices into a prompt::
@@ -35,6 +37,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import functools
 import inspect
 import json
 import logging
@@ -64,13 +67,15 @@ STATUS_FAULT = "fault"
 STATUSES = (STATUS_OK, STATUS_RIPE, STATUS_IDLE, STATUS_WAITING, STATUS_FAULT)
 
 # Section ids core owns. Kept in display/execution order.
-CORE_SECTIONS = ("resources", "temporal", "vault_cadence", "schedules")
+CORE_SECTIONS = ("resources", "temporal", "vault_cadence", "schedules", "events")
 
 #: Core sections a lightweight wake (Heartbeat, scheduled task, or ordinary
 #: background wake) asks for (#2162). Omits ``temporal`` because the wake
 #: prompt already carries its own clock/calendar reason, and keeps the
-#: collection cheap without running every registered skill probe.
-LIGHTWEIGHT_SECTIONS = ("resources", "vault_cadence", "schedules")
+#: collection cheap without running every registered skill probe. ``events``
+#: rides along (#2166): reading the rolling buffer is one file read, and the
+#: scheduler should see out-of-band telemetry without paying for a wake.
+LIGHTWEIGHT_SECTIONS = ("resources", "vault_cadence", "schedules", "events")
 
 DEFAULT_PROBE_TIMEOUT_SEC = 5.0
 DEFAULT_MAX_CONCURRENCY = 8
@@ -188,7 +193,7 @@ class _ProbeEntry:
 class MiseRegistry:
     """An expandable registry of state probes.
 
-    ``MiseRegistry()`` starts with the four core probes. Pass
+    ``MiseRegistry()`` starts with the core probes. Pass
     ``include_core=False`` for isolated tests or embedders that only want
     their own probes. ``collect()`` discovers trusted skill probes on every
     run, filters by ``sections``, and gathers everything concurrently.
@@ -445,11 +450,12 @@ def _coerce_probe_entries(value: Any) -> list[tuple[str, ProbeFn]]:
 
 
 def register_core_probes(registry: MiseRegistry) -> None:
-    """Register the four probes core DecafClaw owns."""
+    """Register the five probes core DecafClaw owns."""
     registry.register("resources", probe_resources)
     registry.register("temporal", probe_temporal)
     registry.register("vault_cadence", probe_vault_cadence)
     registry.register("schedules", probe_schedules)
+    registry.register("events", probe_events)
 
 
 async def probe_resources(ctx: "Context") -> MiseSection:
@@ -722,7 +728,6 @@ def _iso_from_ts(timestamp: float) -> str | None:
 async def probe_schedules(ctx: "Context") -> MiseSection:
     """Cron inventory plus degraded/failed runs in the last 24 hours."""
     from . import schedules
-    from .conversation_paths import iter_conversation_archives
 
     config = ctx.config
     tasks = await asyncio.to_thread(schedules.discover_schedules, config)
@@ -754,12 +759,6 @@ async def probe_schedules(ctx: "Context") -> MiseSection:
         )
 
     faults = [record for record in activity if record.get("has_error") or record.get("degraded")]
-    archive_paths = {}
-    if faults:
-        try:
-            archive_paths = {conv_id: str(path) for conv_id, path in iter_conversation_archives(config)}
-        except OSError:
-            archive_paths = {}
 
     if faults:
         status = STATUS_FAULT
@@ -777,7 +776,7 @@ async def probe_schedules(ctx: "Context") -> MiseSection:
         summary=(
             f"{enabled_count} enabled · {len(due)} due · {len(faults)} fault run{'s' if len(faults) != 1 else ''}/24h"
         ),
-        pointers=[archive_paths[record["conv_id"]] for record in faults if record["conv_id"] in archive_paths][:5],
+        pointers=[record["archive_path"] for record in faults if record.get("archive_path")][:5],
         data={
             "enabled_count": enabled_count,
             "due": due,
@@ -793,6 +792,48 @@ async def probe_schedules(ctx: "Context") -> MiseSection:
                 }
                 for record in faults
             ],
+        },
+    )
+
+
+async def probe_events(ctx: "Context") -> MiseSection:
+    """Recent out-of-band telemetry from the rolling event buffer (#2166).
+
+    External scripts and daemon hooks append lightweight events with
+    ``decafclaw event emit`` / :func:`decafclaw.event_buffer.emit_event`.
+    Events never trigger a turn on their own; this probe rolls the most
+    recent ones into the board so scheduled passes weigh them calmly
+    alongside regular backlog work. Attention-worthy types (``ci.failed``,
+    ``backup.failed``, ``alert.firing``, ``stage.failed``, ``merge.conflict``)
+    count toward ``attention_count`` and flip the section to ripe.
+    """
+    from . import event_buffer
+
+    events = await asyncio.to_thread(
+        functools.partial(event_buffer.read_events, ctx.config, limit=event_buffer.RECENT_EVENTS_LIMIT)
+    )
+    attention = [event for event in events if event.event_type in event_buffer.ATTENTION_EVENT_TYPES]
+
+    if not events:
+        status = STATUS_IDLE
+    elif attention:
+        status = STATUS_RIPE
+    else:
+        status = STATUS_OK
+
+    return MiseSection(
+        name="events",
+        status=status,
+        attention_count=len(attention),
+        summary=(
+            f"{len(events)} recent · {len(attention)} need{'s' if len(attention) == 1 else ''} attention"
+            if events
+            else "no events"
+        ),
+        data={
+            "event_count": len(events),
+            "recent_events": [event.to_dict() for event in events],
+            "attention_types": sorted(event_buffer.ATTENTION_EVENT_TYPES),
         },
     )
 

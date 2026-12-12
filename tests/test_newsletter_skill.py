@@ -1678,7 +1678,8 @@ def test_mise_probe_excludes_newsletter_own_runs(ctx):
     assert section.status == "ok"
 
 
-def test_mise_probe_fault_pointers_reference_archives(ctx):
+def test_mise_probe_fault_pointers_reference_archives(ctx, monkeypatch):
+    import decafclaw.conversation_paths as conversation_paths
     from decafclaw.skills.newsletter.tools import newsletter_mise_probe
 
     _write_newsletter(ctx.config, "2026-12-08.md", "# 2026-12-08\n\nclean\n", age_hours=2)
@@ -1688,6 +1689,11 @@ def test_mise_probe_fault_pointers_reference_archives(ctx):
         _naive_local(1),
         [{"role": "tool", "content": "[error: Kindle session expired]"}],
     )
+
+    def _forbid_full_walk(_config):
+        raise AssertionError("newsletter_mise_probe must not call iter_conversation_archives")
+
+    monkeypatch.setattr(conversation_paths, "iter_conversation_archives", _forbid_full_walk)
 
     section = newsletter_mise_probe(ctx)
 

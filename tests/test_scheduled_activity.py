@@ -618,3 +618,23 @@ def test_collect_scheduled_activity_without_cache_parses_directly(config):
     records = collect_scheduled_activity(config, hours=24)
     assert len(records) == 1
     assert records[0]["final_message"] == "Dreamed of electric sheep."
+    assert records[0]["archive_path"].endswith(f"{conv_id}/archive.jsonl")
+
+
+def test_collect_scheduled_activity_skips_non_schedule_and_old_dirs(config, monkeypatch):
+    """#2424: non-schedule dirs and out-of-window runs never trigger archive reads or child scans."""
+    import decafclaw.conversation_paths as conversation_paths
+
+    recent_id = f"schedule-dream-{(datetime.now() - timedelta(hours=1)).strftime('%Y%m%d-%H%M%S')}"
+    old_id = f"schedule-dream-{(datetime.now() - timedelta(days=10)).strftime('%Y%m%d-%H%M%S')}"
+    append_message(config, recent_id, {"role": "assistant", "content": "Recent"})
+    append_message(config, old_id, {"role": "assistant", "content": "Old"})
+    append_message(config, "web-user-chat", {"role": "assistant", "content": "Chat"})
+
+    def _forbid_full_walk(_config):
+        raise AssertionError("collect_scheduled_activity must not call iter_conversation_archives")
+
+    monkeypatch.setattr(conversation_paths, "iter_conversation_archives", _forbid_full_walk)
+
+    records = collect_scheduled_activity(config, hours=24)
+    assert [r["conv_id"] for r in records] == [recent_id]
