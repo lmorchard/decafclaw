@@ -256,6 +256,11 @@ class ConversationMeta:
     updated_at: str  # ISO timestamp
     archived: bool = False
     custom_title: bool = False  # user renamed manually; auto-titling must not overwrite (#1072)
+    #: Specialist profile name (``agents/<name>.md``) when the session was
+    #: launched as a standalone workbench via ``session_create(agent=...)``
+    #: (#2301); "" for ordinary sessions. Badge/metadata only — the binding
+    #: that restores the profile lives in the per-conversation sidecar.
+    agent_profile: str = ""
 
     def to_dict(self) -> dict:
         """Serialize to dict for API/websocket responses (excludes internal fields)."""
@@ -305,8 +310,12 @@ class ConversationIndex:
         convs.sort(key=lambda c: c.updated_at, reverse=True)
         return convs
 
-    def create(self, user_id: str, title: str = "") -> ConversationMeta:
-        """Create a new conversation. Returns the metadata."""
+    def create(self, user_id: str, title: str = "", agent_profile: str = "") -> ConversationMeta:
+        """Create a new conversation. Returns the metadata.
+
+        ``agent_profile`` records the specialist badge for standalone
+        workbenches launched via ``session_create(agent=...)`` (#2301).
+        """
         now = datetime.now(timezone.utc).isoformat()
         conv = ConversationMeta(
             conv_id=f"web-{user_id}-{uuid4().hex[:8]}",
@@ -314,6 +323,7 @@ class ConversationIndex:
             title=title or "New conversation",
             created_at=now,
             updated_at=now,
+            agent_profile=agent_profile,
         )
         data = self._load()
         data.append(asdict(conv))

@@ -1,4 +1,5 @@
 import { LitElement, html, nothing } from 'lit';
+import { formatTime } from '../lib/utils.js';
 import './messages/user-message.js';
 import './messages/assistant-message.js';
 import './messages/tool-message.js';
@@ -37,6 +38,11 @@ export class ChatMessage extends LitElement {
     timeoutSec: { type: Number, attribute: false },
     failed: { type: Boolean, attribute: false },
     suppressUserMessage: { type: Boolean, attribute: false },
+    /** Why a silent wake fired: the hidden wake_trigger row's content, joined
+     * onto this row by the server (#2342). */
+    wakeTriggerText: { type: String, attribute: false },
+    /** Tool calls the silent wake turn ran, when counted (#2342). */
+    wakeToolCalls: { type: Number, attribute: false },
     /** Provenance for a runtime-injected peer note (#2213): 'session_note'. */
     source: { type: String, attribute: false },
     sourceConvId: { type: String, attribute: false },
@@ -90,6 +96,8 @@ export class ChatMessage extends LitElement {
     this.timeoutSec = null;
     this.failed = false;
     this.suppressUserMessage = false;
+    this.wakeTriggerText = '';
+    this.wakeToolCalls = null;
     this.source = '';
     this.sourceConvId = '';
     this.sourceTitle = '';
@@ -281,7 +289,9 @@ export class ChatMessage extends LitElement {
             <span class="icon">◇</span>
             <span class="title">wake · silent</span>
           </summary>
-          ${this.content ? html`<div class="detail">${this.content}</div>` : ''}
+          ${this.content
+            ? html`<div class="detail">${this.content}</div>`
+            : this.#wakeMetadata()}
         </details>
       `;
     }
@@ -342,6 +352,44 @@ export class ChatMessage extends LitElement {
     return this.sourceTitle
       ? `session “${this.sourceTitle}”`
       : `conversation ${this.sourceConvId}`;
+  }
+
+  /**
+   * Turn metadata for a silent wake with no delivered text (#2342): why it
+   * woke, when, and what it did. The expansion used to be empty whenever the
+   * wake produced no text — an accordion that never had contents. Returns
+   * nothing when no metadata is available (legacy rows, wakes with no
+   * recorded trigger) so the chip keeps its current quiet interior rather
+   * than rendering a new empty expansion.
+   * @returns {unknown}
+   */
+  #wakeMetadata() {
+    const rows = [];
+    if (this.wakeTriggerText) {
+      rows.push(html`
+        <div class="wake-meta-row">
+          <span class="wake-meta-label">why</span>
+          <span class="wake-meta-value">${this.wakeTriggerText}</span>
+        </div>
+      `);
+    }
+    if (this.timestamp) {
+      rows.push(html`
+        <div class="wake-meta-row">
+          <span class="wake-meta-label">when</span>
+          <span class="wake-meta-value">${formatTime(this.timestamp)}</span>
+        </div>
+      `);
+    }
+    if (this.wakeToolCalls != null && this.wakeToolCalls > 0) {
+      rows.push(html`
+        <div class="wake-meta-row">
+          <span class="wake-meta-label">did</span>
+          <span class="wake-meta-value">${this.wakeToolCalls} tool call${this.wakeToolCalls === 1 ? '' : 's'}</span>
+        </div>
+      `);
+    }
+    return rows.length ? html`<div class="wake-meta">${rows}</div>` : nothing;
   }
 
   /**

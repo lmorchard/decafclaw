@@ -563,7 +563,10 @@ async def _apply_agent_profile_binding(ctx: "Context", config, binding) -> None:
       specialist prompt and drop the addenda.
     - The profile's pinned skills are pre-activated (mirroring the delegate
       closure) so a woken child keeps its skill tools; ``activated`` is
-      cleared afterwards because the bodies ride in the specialist prompt.
+      cleared afterwards because the bodies ride in the specialist prompt,
+      and the pinned names are marked ``body_in_prompt`` so the skills
+      sidecar's merge cannot make the composer render their bodies twice
+      (standalone workbenches persist their pinned skills there, #2301).
     - ``allowed_tools`` (when recorded) restricts the turn to the
       spawn-time resolved set, intersected with any allowlist already on
       ctx — restrictions only ever narrow.
@@ -600,7 +603,8 @@ async def _apply_agent_profile_binding(ctx: "Context", config, binding) -> None:
     if profile is not None:
         # Pre-activate the profile's pinned skills exactly like the delegate
         # setup closure does, so a woken child keeps its skill tools.
-        for skill in resolve_profile_skills(config, profile):
+        pinned = resolve_profile_skills(config, profile)
+        for skill in pinned:
             result = await activate_skill_internal(ctx, skill)
             if isinstance(result, SkillActivationResult):
                 log.warning(
@@ -612,6 +616,12 @@ async def _apply_agent_profile_binding(ctx: "Context", config, binding) -> None:
         # Keep `activated` empty so the composer doesn't inject the pinned
         # bodies a second time — they ride in the specialist prompt.
         ctx.skills.activated = dict()
+        # ...but the skills sidecar (written at session creation for
+        # standalone workbenches, #2301) re-merges pinned skills into
+        # `activated` on every turn; marking them as already in the prompt
+        # keeps the composer's <activated_skills> block from rendering
+        # their bodies twice.
+        ctx.skills.body_in_prompt.update(skill.name for skill in pinned)
 
 
 async def _setup_turn_state(ctx: "Context", config, history) -> dict[str, str]:

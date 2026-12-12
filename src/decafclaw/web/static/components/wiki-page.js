@@ -3,7 +3,9 @@
  * read-only (markdown) or edit (Milkdown WYSIWYG) mode.
  *
  * Mode preference is persisted in localStorage. Defaults to edit mode.
- * Dispatches 'wiki-navigate' events when [[wiki-links]] are clicked (panel mode).
+ * Dispatches 'wiki-navigate' events when [[wiki-links]] are clicked (panel mode),
+ * and 'wiki-page-resolved' when the server resolves the requested page to a
+ * different canonical path (#949).
  */
 
 import { LitElement, html, nothing } from 'lit';
@@ -298,10 +300,23 @@ export class WikiPage extends LitElement {
     this._error = '';
     this._loaded = false;
     this._body = '';
+    const requested = this.page;
     try {
-      const data = await DefaultService.vaultReadApiVaultPageGet(this.page);
+      const data = await DefaultService.vaultReadApiVaultPageGet(requested);
       this.#adoptPageData(data);
       this._loaded = true;
+      // The server resolved the request to a canonical path — a bare name
+      // like `Rust` can resolve to `notes/Rust`. Report the difference so
+      // app.js can point both sidebar lists at the canonical path (#949).
+      // Only while the page still matches: navigation during the fetch
+      // supersedes this response.
+      if (data.path && data.path !== requested && this.page === requested) {
+        this.dispatchEvent(new CustomEvent('wiki-page-resolved', {
+          detail: { page: requested, path: data.path },
+          bubbles: true,
+          composed: true,
+        }));
+      }
     } catch (e) {
       this._error = e instanceof ApiError
         ? (e.status === 404 ? `Page "${this.page}" not found.` : `Error loading page (${e.status}).`)
