@@ -22,6 +22,7 @@ from .web.bookmarks import KINDS_BY_TARGET, BookmarkStore, validate_bookmark_pat
 from .web.calendar_routes import calendar_router
 from .web.config_routes import config_router
 from .web.conversation_routes import conversation_router
+from .web.deploy_watch_routes import deploy_watch_router
 from .web.http_auth import _authenticated
 from .web.mcp_routes import mcp_router
 from .web.mise_routes import mise_router
@@ -1108,6 +1109,9 @@ def create_app(config, event_bus, app_ctx=None, manager=None) -> FastAPI:
         # The Mise en Place resource's routes live in web/mise_routes.py (#2165).
         # Appended last so existing OpenAPI path order is undisturbed.
         *mise_router.routes,
+        # The deploy-watch trigger's routes live in web/deploy_watch_routes.py (#2334).
+        # Appended last so existing OpenAPI path order is undisturbed.
+        *deploy_watch_router.routes,
     ]
 
     # Static file serving for web UI
