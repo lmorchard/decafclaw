@@ -254,3 +254,54 @@ describe('vault-sidebar search (#2021)', () => {
     expect(el.querySelector('.conv-search-status[role="alert"]')?.textContent).toContain('Search failed');
   });
 });
+
+// #949 — every opener (Tags row, [[link]], URL) sends the same
+// extensionless page form, so the Vault list's exact comparison
+// highlights the open page.
+describe('vault-sidebar open-page highlight (#949)', () => {
+  let sidebar;
+
+  afterEach(() => {
+    sidebar?.remove();
+    document.body.replaceChildren();
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  });
+
+  async function mount() {
+    const fetchMock = vi.fn(async (/** @type {string} */ url) => {
+      if (String(url).includes('/api/vault')) {
+        return jsonResponse({
+          folders: [],
+          pages: [{ path: 'notes/Rust', title: 'Rust', summary: '' }],
+        });
+      }
+      return jsonResponse({ files: [], vault: [] });
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    sidebar = /** @type {any} */ (document.createElement('vault-sidebar'));
+    document.body.append(sidebar);
+    await sidebar.updateComplete;
+    return fetchMock;
+  }
+
+  it('highlights the row for the extensionless path openers send', async () => {
+    const fetchMock = await mount();
+    sidebar.navigateToPageFolder('notes/Rust');
+    await vi.waitFor(() => {
+      expect(sidebar.querySelector('.wiki-item.active')?.getAttribute('title')).toBe('notes/Rust');
+    });
+    // The page's folder is fetched so the highlighted row is in the list.
+    expect(fetchMock.mock.calls.some(([url]) => String(url).includes('folder=notes'))).toBe(true);
+  });
+
+  it('clears the highlight when the wiki pane closes', async () => {
+    await mount();
+    sidebar.navigateToPageFolder('notes/Rust');
+    await vi.waitFor(() => expect(sidebar.querySelector('.wiki-item.active')).toBeTruthy());
+
+    sidebar.clearOpenPage();
+    await sidebar.updateComplete;
+    expect(sidebar.querySelector('.wiki-item.active')).toBeNull();
+  });
+});

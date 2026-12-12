@@ -171,7 +171,7 @@ Python modules below are under `src/decafclaw/`. Use [docs/index.md](docs/index.
 | Configuration/models | `config.py`, `config_types.py`, `config_watcher.py`, `model_catalog.py`, `llm/` |
 | Persistence | `archive.py`, `conversation_paths.py`, `persistence.py`, `attachments.py`, `embeddings.py`, `frontmatter.py` |
 | UI/transports | `mattermost*.py`, `http_server.py`, `web/`, `terminals.py`, `canvas.py`, `sticky.py`, `widgets.py` |
-| Skills | `skills/` (vault/background/mcp always-loaded); opt-in skills under `contrib/skills/`; `agents/` (`agents/<name>.md` specialist profiles, #2299) |
+| Skills | `skills/` (vault/background/mcp always-loaded); opt-in skills under `contrib/skills/`; `agents/` (`agents/<name>.md` specialist profiles, #2299; `agent_review.py` run reviewer, #2304) |
 | Other subsystems | `notifications.py`, `notification_channels/`, `mail.py`, `schedules.py`, `scheduled_wakes.py`, `polling.py`, `heartbeat.py`, `mise.py`, `event_buffer.py`, `extensions/` (see [docs/architecture/extensions.md](docs/architecture/extensions.md)) |
 | Telemetry | `metrics.py`, `tool_telemetry.py`, `reflection_metrics.py`, `eval/` |
 

@@ -112,3 +112,27 @@
     expect_tool: delegate_task
     max_tool_calls: 3
     max_tool_errors: 0
+
+# -- Specialist run review delegates to the reviewer profile (#2304) ---------
+# The bundled agent-reviewer profile rides in the <agent_catalog>, so a
+# review-framed request should route to delegate_task(agent="agent-reviewer")
+# rather than the parent scanning telemetry itself or spawning a generic
+# child. expect_tool_args pins the agent= argument.
+
+- name: "specialist run review delegates to agent-reviewer"
+  setup:
+    config_overrides:
+      reflection.enabled: false
+  input: >-
+    Our specialist agents keep hitting friction and I can't see why. Run
+    the periodic specialist review so we can find out where the
+    agents/<name>.md profiles are wasting turns or failing on missing
+    tools.
+  expect:
+    expect_tool: delegate_task
+    expect_tool_args:
+      - tool: delegate_task
+        args:
+          agent: agent-reviewer
+    max_tool_calls: 3
+    max_tool_errors: 0

@@ -326,8 +326,15 @@ class TestSessionSendCrossSession:
         assert "Morning Briefing" in deliver_mock["text"]
         assert "source-session" in deliver_mock["text"]
         assert "Found a relevant spark for you." in deliver_mock["text"]
-        # Loop guard: no automatic reply expected.
-        assert "do not send an automatic response" in deliver_mock["text"].lower()
+        # Loop guard (#2177) survives the react-by-default change (#2423):
+        # a bare automatic acknowledgement is still forbidden, but the
+        # prompt invites action instead of prohibiting reaction, and
+        # BACKGROUND_WAKE_OK is reserved for messages that need nothing.
+        prompt = deliver_mock["text"]
+        assert "act on it" in prompt
+        assert "do not send a bare automatic acknowledgement" in prompt.lower()
+        assert "BACKGROUND_WAKE_OK" in prompt
+        assert "No reply is expected" not in prompt
         assert deliver_mock["metadata_extra"] == {"cross_session": True, "source_title": "Morning Briefing"}
         assert result.data["cross_session"] is True
         assert result.data["mode"] == "wake"
