@@ -313,10 +313,11 @@ export class ChatMessage extends LitElement {
     if (this.source === 'session_note') {
       // A peer session's passive note (#2213). Rendered as a user row —
       // it is a user-role prompt to the model — but labelled with its
-      // origin so nobody mistakes it for something they typed.
+      // origin so nobody mistakes it for something they typed, and with
+      // the no-turn fact so the silence is explained (#2423).
       const from = this.#peerSourceLabel() || 'another session';
       return html`<div class="message-row user-row session-note-row">
-        <div class="session-note-badge">↩ Note from ${from}</div>
+        <div class="session-note-badge">↩ Note from ${from} — no turn started</div>
         <user-message .content=${this.content} .timestamp=${this.timestamp} .attachments=${this.attachments} .failed=${this.failed}></user-message>
       </div>`;
     }
