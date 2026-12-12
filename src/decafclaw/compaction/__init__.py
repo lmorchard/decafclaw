@@ -14,6 +14,7 @@ from ..model_catalog import effective_default_model
 from ..prompts import wrap_xml
 from ..util import estimate_tokens
 from ..wake_replay import normalize_suppressed_wakes
+from .cleanup import clear_old_tool_results
 from .decisions import (
     format_slice,
     load_slice,
@@ -285,7 +286,44 @@ def _extract_file_operations(messages: list[dict]) -> list[str]:
     return ops
 
 
-def _build_compaction_user_input(mode, old_slice_block: str = "") -> str:
+def _pre_compaction_clear(config, mode) -> list[dict] | None:
+    """Zero-LLM-cost pre-pass: clear old giant tool results from a *copy* of
+    the messages about to be summarized (#2440).
+
+    Compaction rewrites the transcript and breaks the provider's prefix
+    cache anyway, so this is the free moment to run ``clear_old_tool_results``
+    even when ``cleanup.preserve_prompt_cache`` keeps interactive history
+    untouched between compactions. The cleared list is a copy: the memory
+    sweep snapshot and the security-flag scan keep reading the originals,
+    while the summarization prompt only pays for the stubs (which retain a
+    head+tail excerpt and any saved ``tool_output://`` handle).
+
+    Returns the cleared list when something was cleared, else ``None``
+    (callers then flatten the originals).
+    """
+    if not config.cleanup.enabled:
+        return None
+    source = [msg for turn in mode.newly_old_turns for msg in turn] if mode.incremental else mode.old_messages
+    if not source:
+        return None
+    cleared = [dict(m) for m in source]
+    try:
+        delta = clear_old_tool_results(cleared, config)
+    except Exception:
+        # Fail-open: a clearing error must never block compaction.
+        log.exception("Pre-compaction tool-result clear failed")
+        return None
+    if delta.cleared_count:
+        log.info(
+            "Pre-compaction clear: %d message(s), %d bytes reclaimed from summarization input",
+            delta.cleared_count,
+            delta.cleared_bytes,
+        )
+        return cleared
+    return None
+
+
+def _build_compaction_user_input(mode, old_slice_block: str = "", *, cleared_messages: list[dict] | None = None) -> str:
     """Assemble the user-message text fed to the compaction LLM.
 
     Sections, joined by ``\\n\\n``:
@@ -299,18 +337,28 @@ def _build_compaction_user_input(mode, old_slice_block: str = "") -> str:
 
     ``old_slice_block`` is the output of ``format_slice(slice_)`` when a
     non-empty slice exists, or ``""`` to omit the section.
+
+    ``cleared_messages`` (optional, #2440) is a pre-cleared copy of the
+    messages about to be summarized; when given, it replaces the mode's
+    messages as the flattening source so old giant tool outputs shrink
+    before summarization.
     """
     sections: list[str] = []
     slice_section = old_slice_block.strip()
     if slice_section:
         sections.append(slice_section)
 
-    if mode.incremental:
-        newly_old_flat = flatten_messages([msg for turn in mode.newly_old_turns for msg in turn])
-        sections.append(wrap_xml("previous_summary", mode.prev_summary))
-        sections.append(wrap_xml("new_messages", newly_old_flat))
+    if cleared_messages is not None:
+        flattened = flatten_messages(cleared_messages)
+    elif mode.incremental:
+        flattened = flatten_messages([msg for turn in mode.newly_old_turns for msg in turn])
     else:
         flattened = flatten_messages(mode.old_messages)
+
+    if mode.incremental:
+        sections.append(wrap_xml("previous_summary", mode.prev_summary))
+        sections.append(wrap_xml("new_messages", flattened))
+    else:
         sections.append(wrap_xml("messages_to_compact", flattened))
 
     return "\n\n".join(s for s in sections if s)
@@ -695,6 +743,13 @@ async def compact_history(ctx: "Context", history: list) -> bool:
     if mode is None:
         return False
 
+    # Pre-compaction prune (#2440): compaction rewrites the transcript and
+    # breaks the provider's prefix cache anyway, so this is the free moment
+    # to shrink old giant tool results even when
+    # ``cleanup.preserve_prompt_cache`` keeps interactive history untouched
+    # between compactions.
+    summarize_messages = _pre_compaction_clear(config, mode)
+
     log.info(
         f"Compacting {len(mode.old_messages)} messages ({len(mode.old_turns)} turns) "
         f"into summary, preserving {len(recent_messages)} messages "
@@ -736,7 +791,7 @@ async def compact_history(ctx: "Context", history: list) -> bool:
 
         # Summarize
         if mode.incremental:
-            combined_input = _build_compaction_user_input(mode, old_slice_block)
+            combined_input = _build_compaction_user_input(mode, old_slice_block, cleared_messages=summarize_messages)
             estimated = estimate_tokens(combined_input)
             log.info(f"Incremental summarization: ~{estimated} est. tokens")
             summary = await _single_summarize(
@@ -744,7 +799,7 @@ async def compact_history(ctx: "Context", history: list) -> bool:
             )
         else:
             prompt = _with_decisions_addendum(_load_compaction_prompt(config), config)
-            flattened_input = _build_compaction_user_input(mode, old_slice_block)
+            flattened_input = _build_compaction_user_input(mode, old_slice_block, cleared_messages=summarize_messages)
             estimated = estimate_tokens(flattened_input)
             if estimated > budget:
                 log.info(

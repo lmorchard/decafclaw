@@ -1222,3 +1222,122 @@ async def test_compaction_uses_auxiliary_model():
         assert len(mock_client.messages) == 2
     finally:
         ctx.aux_llm = original_aux_llm
+
+
+class TestPreCompactionClear:
+    """#2440: compaction runs ``clear_old_tool_results`` first, so old giant
+    tool outputs shrink before summarization even when
+    ``cleanup.preserve_prompt_cache`` keeps interactive history untouched."""
+
+    @pytest.fixture
+    def archive_with_giant_tool_output(self, config):
+        """Archive with one old turn carrying a 5000-char tool result."""
+        conv_id = "test-conv"
+        append_message(config, conv_id, {"role": "user", "content": "fetch the log"})
+        append_message(
+            config,
+            conv_id,
+            {
+                "role": "assistant",
+                "content": "",
+                "tool_calls": [{"id": "c1", "type": "function", "function": {"name": "shell", "arguments": "{}"}}],
+            },
+        )
+        append_message(config, conv_id, {"role": "tool", "tool_call_id": "c1", "content": "x" * 5000})
+        append_message(config, conv_id, {"role": "assistant", "content": "here is what the log says"})
+        for i in range(4):
+            append_message(config, conv_id, {"role": "user", "content": f"message {i}"})
+            append_message(config, conv_id, {"role": "assistant", "content": f"response {i}"})
+        return conv_id
+
+    @pytest.mark.asyncio
+    async def test_summarization_input_cleared_even_with_preserve_prompt_cache(
+        self, ctx, config, archive_with_giant_tool_output
+    ):
+        config.cleanup.preserve_prompt_cache = True
+        config.compaction.preserve_turns = 2
+        config.compaction.memory_sweep_enabled = False
+        history: list = []
+
+        class MockAuxClient:
+            def __init__(self):
+                self.messages = []
+
+            async def __call__(self, messages, **kwargs):
+                self.messages = messages
+                return {
+                    "content": "Summary of earlier conversation.",
+                    "tool_calls": None,
+                    "role": "assistant",
+                    "usage": None,
+                }
+
+        mock_client = MockAuxClient()
+        ctx.aux_llm = lambda: mock_client  # type: ignore
+
+        result = await compact_history(ctx, history)
+
+        assert result is True
+        joined = "\n".join(m.get("content", "") for m in mock_client.messages)
+        # The summarization input saw the cleared stub, not the raw body.
+        assert "Tool result (c1): [tool output cleared: 5000 bytes]" in joined
+
+    @pytest.mark.asyncio
+    async def test_sweep_and_security_notice_see_uncleared_bodies(self, ctx, config, archive_with_giant_tool_output):
+        """The pre-pass clears a *copy* for summarization: the memory sweep
+        snapshot and the security-flag scan still read the original bodies."""
+        config.compaction.preserve_turns = 2
+        config.compaction.memory_sweep_enabled = False
+
+        # Exercise the internals directly: the cleared copy feeds the
+        # summarizer while ``mode.old_messages`` keeps the original.
+        from decafclaw.archive import read_archive
+        from decafclaw.compaction import _determine_compaction_mode, _pre_compaction_clear
+
+        archive = read_archive(config, "test-conv")
+        archive = [m for m in archive if m.get("role") not in ("compaction", "model", "mode")]
+        turns = _split_into_turns(archive)
+        old_turns = turns[:-2]
+        mode = _determine_compaction_mode(archive, old_turns, config, "test-conv")
+        assert mode is not None
+        cleared = _pre_compaction_clear(config, mode)
+        assert cleared is not None
+        cleared_text = flatten_messages(cleared)
+        assert "[tool output cleared:" in cleared_text
+        assert "x" * 5000 not in cleared_text
+        # Originals untouched for the sweep / security notice: the tool
+        # message still carries the full body in ``mode.old_messages``.
+        tool_msgs = [m for m in mode.old_messages if m.get("role") == "tool"]
+        assert any(m.get("content") == "x" * 5000 for m in tool_msgs)
+        # The cleared copy is a distinct list of distinct dicts.
+        assert cleared is not mode.old_messages
+        assert all(c is not o for c, o in zip(cleared, mode.old_messages))
+
+    @pytest.mark.asyncio
+    async def test_no_clear_when_cleanup_disabled(self, ctx, config, archive_with_giant_tool_output):
+        config.cleanup.enabled = False
+        config.compaction.preserve_turns = 2
+        config.compaction.memory_sweep_enabled = False
+        history: list = []
+
+        class MockAuxClient:
+            def __init__(self):
+                self.messages = []
+
+            async def __call__(self, messages, **kwargs):
+                self.messages = messages
+                return {
+                    "content": "Summary of earlier conversation.",
+                    "tool_calls": None,
+                    "role": "assistant",
+                    "usage": None,
+                }
+
+        mock_client = MockAuxClient()
+        ctx.aux_llm = lambda: mock_client  # type: ignore
+
+        result = await compact_history(ctx, history)
+
+        assert result is True
+        joined = "\n".join(m.get("content", "") for m in mock_client.messages)
+        assert "[tool output cleared:" not in joined
