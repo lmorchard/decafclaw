@@ -44,6 +44,9 @@ import { apiCall, apiErrorMessage } from './api.js';
  * @property {boolean} [timed_out]
  * @property {number|null} [timeout_sec]
  * @property {boolean} [failed] user message that could not be sent over the WebSocket (#1416)
+ * @property {boolean} [suppress_user_message] silent wake assistant row (#1852)
+ * @property {string} [wake_trigger_text] why a silent wake fired, joined from the hidden wake_trigger row (#2342)
+ * @property {number} [wake_tool_call_count] tool calls a silent wake turn ran (#2342)
  * @property {string} [source] runtime provenance, e.g. 'session_note' (#2213)
  * @property {string} [source_conv_id] sender conversation for a session note (#2213)
  * @property {string} [source_title] sender title for a session note (#2213)
