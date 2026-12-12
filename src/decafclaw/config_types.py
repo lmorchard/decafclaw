@@ -1204,6 +1204,27 @@ class MiseConfig:
     cache_ttl_sec: float = 60.0
 
 
+@dataclass
+class WorkItemsConfig:
+    """Normalized work-item adapters for the backlog (#2168).
+
+    Each entry in ``adapters`` is a mapping with a stable ``name``, a
+    ``sync`` command (argv list or shell string) that prints a normalized
+    NDJSON stream of work items, and an optional ``done`` command invoked
+    as ``done_command <item_id>`` to complete an item in its source
+    system. The ``backlog`` mise probe runs every registered ``sync``
+    command and unifies the items into one list.
+
+    ``sync_timeout_sec`` bounds one adapter's sync command; an adapter
+    that exceeds it becomes a per-adapter fault without blocking the
+    others. Keep it at or below ``mise.probe_timeout_sec`` so the probe
+    reports the adapter fault instead of timing out as a whole.
+    """
+
+    adapters: list[dict[str, Any]] = field(default_factory=list)
+    sync_timeout_sec: float = 4.0
+
+
 def is_secret(dc_class: type, field_name: str) -> bool:
     """Check if a dataclass field is marked as secret."""
     for f in dc_fields(dc_class):
