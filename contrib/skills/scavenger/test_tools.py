@@ -37,6 +37,7 @@ from contrib.skills.scavenger.tools import (
     scavenger_env_info,
     scavenger_env_list,
     scavenger_env_set,
+    scavenger_env_sync,
     scavenger_exec_native,
     scavenger_probe,
     scavenger_reap,
@@ -75,6 +76,45 @@ def test_parse_ttl():
     assert parse_ttl("2h") == 7200
     assert parse_ttl("1d") == 86400
     assert parse_ttl("invalid") == 3600
+
+
+def test_scavenger_env_sync_reports_entry_count():
+    """The success message must carry the landed entry count (#2403)."""
+    from contrib.skills.scavenger import tools
+
+    res = EnvReservation(env_id="e1", host="box", kind="container", created_at=0.0, expires_at=10**11, ttl_seconds=60)
+    host = HostConfig(
+        name="box",
+        ssh_alias="scavenger-box",
+        engine="docker",
+    )
+    with (
+        patch.object(tools, "load_fleet_config", return_value={"box": host}),
+        patch.object(tools, "find_lease", return_value=res),
+        patch.object(tools, "env_sync", return_value=7) as sync,
+    ):
+        result = scavenger_env_sync(MagicMock(), env_id="e1", direction="down", local_path="out")
+    assert "7 entries" in result, f"count missing from: {result}"
+    sync.assert_called_once()
+
+
+def test_scavenger_env_sync_surfaces_empty_sync_failure():
+    """A zero-entry sync-down must surface as a failure, not a success string."""
+    from contrib.skills.scavenger import tools
+
+    res = EnvReservation(env_id="e1", host="box", kind="container", created_at=0.0, expires_at=10**11, ttl_seconds=60)
+    with (
+        patch.object(tools, "load_fleet_config", return_value={}),
+        patch.object(tools, "find_lease", return_value=res),
+        patch.object(
+            tools,
+            "env_sync",
+            side_effect=sc.EmptySyncError("Sync-down wrote 0 entries (tar exit 0, ssh exit 0)"),
+        ),
+    ):
+        result = scavenger_env_sync(MagicMock(), env_id="e1", direction="down", local_path="out")
+    assert result.startswith("Sync failed:")
+    assert "0 entries" in result
 
 
 def test_scavenger_probe(mock_fleet):

@@ -315,7 +315,7 @@ def _ok_ssh(recorded):
     return fake_run_ssh
 
 
-def test_env_sync_down_remote_tar_names_a_source():
+def test_env_sync_down_remote_tar_names_a_source(tmp_path):
     """The remote tar must be told WHAT to archive.
 
     `tar -czf - -C /workspace` with no source is an empty archive: tar warns on
@@ -334,6 +334,9 @@ def test_env_sync_down_remote_tar_names_a_source():
         ttl_seconds=60,
         container_name="scavenger-env-e1",
     )
+    # The sync-down must land at least one entry or it now raises; seed the
+    # local path so this test isolates the remote-tar argv check.
+    (tmp_path / "payload.bin").write_text("x", encoding="utf-8")
 
     def fake_popen(argv, **kwargs):
         calls.append(list(argv))
@@ -345,12 +348,114 @@ def test_env_sync_down_remote_tar_names_a_source():
         patch.object(sc.subprocess, "Popen", side_effect=fake_popen),
         patch.object(sc.os, "makedirs"),
     ):
-        sc.env_sync(fleet, lease, "down", "/tmp/whatever")
+        sc.env_sync(fleet, lease, "down", str(tmp_path))
 
     ssh_calls = [c for c in calls if c and c[0] == "ssh"]
     assert ssh_calls, f"env_sync(down) issued no ssh command; saw {calls}"
     argv = shlex_split(ssh_calls[-1][-1])
     assert argv[-1] == ".", f"remote tar has no source argument: {argv}"
+
+
+def test_env_sync_down_empty_stream_raises_named_error(tmp_path):
+    """A sync-down that lands zero entries must fail loudly, not report success.
+
+    An empty-but-clean remote tar (or a container-exec that emits no stdout)
+    extracts cleanly, exits 0, and used to be reported as "Sync down complete"
+    while writing nothing — a silent data-loss signal (#2403).
+    """
+    fleet = {"box": _host()}
+    lease = sc.EnvReservation(
+        env_id="e1",
+        host="box",
+        kind="container",
+        created_at=0.0,
+        expires_at=10**11,
+        ttl_seconds=60,
+        container_name="scavenger-env-e1",
+    )
+
+    def fake_popen(argv, **kwargs):
+        proc = MagicMock(returncode=0, stdout=MagicMock())
+        proc.communicate.return_value = (b"", b"")
+        return proc
+
+    tmp_path.mkdir(parents=True, exist_ok=True)
+    with (
+        patch.object(sc.subprocess, "Popen", side_effect=fake_popen),
+        patch.object(sc.os, "makedirs"),
+        patch.object(sc.tempfile, "TemporaryFile") as tmp,
+    ):
+        tmp.return_value.read.return_value = b""
+        with pytest.raises(sc.EmptySyncError) as excinfo:
+            sc.env_sync(fleet, lease, "down", str(tmp_path))
+
+    message = str(excinfo.value)
+    assert "0 entries" in message, f"error does not report the empty result: {message}"
+    assert "tar exit 0" in message and "ssh exit 0" in message, f"exit codes missing: {message}"
+
+
+def test_env_sync_down_empty_stream_error_includes_remote_stderr(tmp_path):
+    """The zero-entry error must carry the remote stderr when there is one."""
+    fleet = {"box": _host()}
+    lease = sc.EnvReservation(
+        env_id="e1",
+        host="box",
+        kind="container",
+        created_at=0.0,
+        expires_at=10**11,
+        ttl_seconds=60,
+        container_name="scavenger-env-e1",
+    )
+    reason = "tar: /workspace: Cannot open: No such file or directory"
+
+    def fake_popen(argv, **kwargs):
+        proc = MagicMock(returncode=0, stdout=MagicMock())
+        proc.communicate.return_value = (b"", b"")
+        return proc
+
+    with (
+        patch.object(sc.subprocess, "Popen", side_effect=fake_popen),
+        patch.object(sc.os, "makedirs"),
+        patch.object(sc.tempfile, "TemporaryFile") as tmp,
+    ):
+        tmp.return_value.read.return_value = reason.encode()
+        with pytest.raises(sc.EmptySyncError) as excinfo:
+            sc.env_sync(fleet, lease, "down", str(tmp_path))
+
+    assert reason in str(excinfo.value), f"remote stderr dropped from: {excinfo.value}"
+
+
+def test_env_sync_down_returns_entry_count(tmp_path):
+    """A successful sync-down reports how many entries landed (#2403)."""
+    fleet = {"box": _host()}
+    lease = sc.EnvReservation(
+        env_id="e1",
+        host="box",
+        kind="container",
+        created_at=0.0,
+        expires_at=10**11,
+        ttl_seconds=60,
+        container_name="scavenger-env-e1",
+    )
+    (tmp_path / "a.txt").write_text("a", encoding="utf-8")
+    nested = tmp_path / "sub"
+    nested.mkdir()
+    (nested / "b.txt").write_text("b", encoding="utf-8")
+
+    def fake_popen(argv, **kwargs):
+        proc = MagicMock(returncode=0, stdout=MagicMock())
+        proc.communicate.return_value = (b"", b"")
+        return proc
+
+    with (
+        patch.object(sc.subprocess, "Popen", side_effect=fake_popen),
+        patch.object(sc.os, "makedirs"),
+        patch.object(sc.tempfile, "TemporaryFile") as tmp,
+    ):
+        tmp.return_value.read.return_value = b""
+        count = sc.env_sync(fleet, lease, "down", str(tmp_path))
+
+    assert count == 2, f"sync-down should report the landed entry count, got {count!r}"
 
 
 def test_env_sync_down_reports_remote_stderr_on_failure():
