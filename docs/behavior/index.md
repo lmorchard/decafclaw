@@ -14,3 +14,4 @@
 - [Newsletter](newsletter.md): scheduled narrative recap of autonomous agent activity.
 - [Email](email.md): outbound SMTP (`send_email` tool and notification channel).
 - [Background Job Agent Wake](background-wake.md): `TurnKind.WAKE` orchestration for background jobs, `schedule_turn`, `admin_restart`, `watch_file`, and calendar events.
+- [Post-Deploy Health Watch](deploy-watch.md): delayed wake turn after a forward deploy — trigger helper, `deploy_watch` skill, alert-only judgment.

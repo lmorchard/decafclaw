@@ -1137,3 +1137,90 @@ def test_cli_exposes_hooks_manifest():
     args = dr._parse_args(["--hooks-manifest", "/etc/decafclaw/hooks.json"])
     assert args.hooks_manifest == "/etc/decafclaw/hooks.json"
     assert dr._parse_args([]).hooks_manifest is None
+
+
+# -- Deploy-watch hook placeholders (#2334) --------------------------------------
+
+
+def test_load_hooks_rejects_an_unknown_placeholder(tmp_path):
+    path = write_manifest(
+        tmp_path,
+        {"post_start": [{"name": "watch", "when": "post-start", "command": "watch.sh --sha {{commit}}"}]},
+    )
+    with pytest.raises(dr.HookManifestError):
+        dr.load_hooks(path)
+
+
+def test_load_hooks_accepts_the_known_placeholders(tmp_path):
+    path = write_manifest(
+        tmp_path,
+        {
+            "post_start": [
+                {
+                    "name": "watch",
+                    "when": "post-start",
+                    "command": "deploy_watch.py --prev {{prev_sha}} --new {{new_sha}} --at {{deployed_at}}",
+                }
+            ]
+        },
+    )
+    _pre, post = dr.load_hooks(path)
+    assert len(post) == 1
+
+
+def test_post_start_hook_placeholders_substitute_deploy_facts(tmp_path):
+    world = FakeWorld(
+        health_script=[
+            _health(commit=HEAD),
+            _health(commit=CANDIDATE),
+        ]
+    )
+    manifest = write_manifest(
+        tmp_path,
+        {
+            "post_start": [
+                {
+                    "name": "watch",
+                    "when": "post-start",
+                    "command": "deploy_watch.py --prev {{prev_sha}} --new {{new_sha}} --at {{deployed_at}} --delay 240",
+                }
+            ]
+        },
+    )
+    runner = make_runner(tmp_path, world, hooks_manifest=manifest)
+
+    assert runner.run() == dr.EXIT_OK
+
+    hook_cmds = [c for c in _commands(world) if c.startswith("deploy_watch.py")]
+    assert len(hook_cmds) == 1
+    hook_cmd = hook_cmds[0]
+    # prev_sha is the pre-deploy last_good/HEAD; new_sha is the candidate.
+    assert f"--prev {HEAD}" in hook_cmd
+    assert f"--new {CANDIDATE}" in hook_cmd
+    # deployed_at is an ISO timestamp, substituted rather than left literal.
+    assert "{{" not in hook_cmd
+    assert "--at 2" in hook_cmd
+
+
+def test_deploy_watch_helper_failure_is_recorded_not_rolled_back(tmp_path):
+    """A failing watch helper after a healthy start must not roll back."""
+    world = FakeWorld(
+        health_script=[
+            _health(commit=HEAD),
+            _health(commit=CANDIDATE),
+        ],
+        fail_prefixes=[["deploy_watch.py"]],
+    )
+    manifest = write_manifest(
+        tmp_path,
+        {"post_start": [{"name": "watch", "when": "post-start", "command": "deploy_watch.py --new {{new_sha}}"}]},
+    )
+    runner = make_runner(tmp_path, world, hooks_manifest=manifest)
+
+    assert runner.run() == dr.EXIT_OK
+
+    commands = _commands(world)
+    assert not any(c.startswith("git reset --hard") for c in commands)
+    assert world.notifications and world.notifications[-1]["priority"] == "high"
+    state = dr.DeployState.load(tmp_path / "state.json")
+    assert state.last_good != CANDIDATE
