@@ -1751,13 +1751,30 @@ class TestRunScheduleTimerTriggers:
 
         return fake_run
 
-    async def _run_timer(self, config, poll_seconds=0.05):
+    async def _run_timer(self, config, poll_seconds=0.05, stop_event=None):
         from decafclaw.conversation_manager import ConversationManager
 
         manager = ConversationManager(config, EventBus())
-        shutdown = asyncio.Event()
-        asyncio.create_task(_stop_after(shutdown, poll_seconds))
+        shutdown = stop_event if stop_event is not None else asyncio.Event()
+        if stop_event is None:
+            asyncio.create_task(_stop_after(shutdown, poll_seconds))
         await run_schedule_timer(config, EventBus(), manager, shutdown, poll_interval=0.02)
+
+    async def _run_until_fired(self, config, fired):
+        """Run the timer until ``fired`` is set, then shut it down.
+
+        A fixed sleep window cannot bound how many ticks a loaded runner
+        fits: bundled dream/garden tasks occupy the concurrency slots on
+        the first tick, so a trigger task may only fire on a later one
+        (#2425 CI flake). Await the event instead, with a guard timeout.
+        """
+        shutdown = asyncio.Event()
+        timer = asyncio.create_task(self._run_timer(config, stop_event=shutdown))
+        try:
+            await asyncio.wait_for(fired.wait(), timeout=10)
+        finally:
+            shutdown.set()
+            await timer
 
     @pytest.mark.asyncio
     async def test_cooldown_only_trigger_runs(self, config):
@@ -1767,8 +1784,17 @@ class TestRunScheduleTimerTriggers:
         (admin / "ripe-task.md").write_text("---\ntrigger:\n  cooldown: 4h\n---\nDo the thing.\n")
 
         executed = []
-        with patch("decafclaw.schedules.run_schedule_task", side_effect=self._fake_run(executed)):
-            await self._run_timer(config)
+        fired = asyncio.Event()
+        base = self._fake_run(executed)
+
+        async def fake_run(cfg, bus, mgr, task):
+            result = await base(cfg, bus, mgr, task)
+            if task.name == "ripe-task":
+                fired.set()
+            return result
+
+        with patch("decafclaw.schedules.run_schedule_task", side_effect=fake_run):
+            await self._run_until_fired(config, fired)
 
         assert "ripe-task" in executed
 
@@ -1809,11 +1835,20 @@ class TestRunScheduleTimerTriggers:
             return MiseSnapshot(sections=[MiseSection(name="gh", status="ok", data={"untriaged_issues": 3})])
 
         executed = []
+        fired = asyncio.Event()
+        base = self._fake_run(executed)
+
+        async def fake_run(cfg, bus, mgr, task):
+            result = await base(cfg, bus, mgr, task)
+            if task.name == "gated":
+                fired.set()
+            return result
+
         with (
-            patch("decafclaw.schedules.run_schedule_task", side_effect=self._fake_run(executed)),
+            patch("decafclaw.schedules.run_schedule_task", side_effect=fake_run),
             patch("decafclaw.schedules.collect_mise", side_effect=fake_collect),
         ):
-            await self._run_timer(config)
+            await self._run_until_fired(config, fired)
 
         assert "gated" in executed
 
