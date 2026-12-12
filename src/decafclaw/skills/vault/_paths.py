@@ -128,13 +128,45 @@ def resolve_page(
     return matches[0]
 
 
+def _match_tier(target: str, key: str) -> int:
+    """Rank case-insensitive structural matches between a query and a key.
+
+    Returns 0 for prefix, 1 for word/token-boundary, 2 for substring, or 3
+    when the target does not structurally match (defer to difflib fuzzy
+    ranking). Compares both the full key and its final path component so a
+    folder-qualified query can still match the page name (#2287).
+    """
+    if not target:
+        return 3
+    tl = target.lower()
+    best = 3
+    for candidate in (key, key.rsplit("/", 1)[-1]):
+        cl = candidate.lower()
+        if cl.startswith(tl):
+            return 0
+        if any(tok.startswith(tl) for tok in re.split(r"[^a-z0-9]+", cl) if tok):
+            best = min(best, 1)
+        elif tl in cl:
+            best = min(best, 2)
+    return best
+
+
 def suggest_pages(config, page: str) -> list[str]:
     """Return up to three existing page names close to a missing ``page``.
 
     A bare name is compared with page stems; a name with a folder is compared
     with vault-relative paths. Suggestions are vault-relative paths without
     ``.md``, the form ``vault_read`` accepts. This never resolves the page.
+
+    Case-insensitive prefix, word/token-boundary, and substring matches rank
+    ahead of ``difflib`` edit-distance neighbors, so short queries against
+    longer hyphenated stems ("purple" vs
+    "purple-aesthetic-preference") suggest the right page even when the
+    SequenceMatcher ratio falls below the fuzzy cutoff (#2287). Duplicate
+    names are dropped and the result stays bounded at three.
     """
+    if not page:
+        return []
     if ".." in page or page.startswith("/"):
         return []
     if page.endswith(".md"):
@@ -155,7 +187,32 @@ def suggest_pages(config, page: str) -> list[str]:
         by_key.setdefault(key, []).append(name)
 
     target = page.rsplit("/", 1)[-1] if match_on_stem else page
-    suggestions = [name for key in find_fuzzy_matches(target, by_key) for name in by_key[key]]
+    suggestions: list[str] = []
+    seen: set[str] = set()
+
+    def _add(name: str) -> None:
+        if name not in seen:
+            seen.add(name)
+            suggestions.append(name)
+
+    # Structural matches first: prefix > token-boundary > substring. Within
+    # a tier, shorter keys are more specific; alphabetical breaks ties.
+    structural = [key for key in by_key if (tier := _match_tier(target, key)) < 3]
+    structural.sort(key=lambda key: (_match_tier(target, key), len(key), key))
+    for key in structural:
+        if len(suggestions) >= 3:
+            break
+        for name in by_key[key]:
+            _add(name)
+
+    # Fall back to difflib edit-distance ranking for whatever slots remain.
+    remaining = [key for key in by_key if not any(name in seen for name in by_key[key])]
+    for key in find_fuzzy_matches(target, remaining):
+        if len(suggestions) >= 3:
+            break
+        for name in by_key[key]:
+            _add(name)
+
     return suggestions[:3]
 
 
