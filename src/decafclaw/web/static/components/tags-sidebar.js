@@ -78,8 +78,13 @@ export class TagsSidebar extends LitElement {
 
   /** @param {string} page */
   #openPage(page) {
+    // Send the same extensionless form the Vault list and page reads use
+    // (`rel.with_suffix("")`), so `?vault=` URLs carry no `.md` and the
+    // Vault sidebar's exact comparison highlights the row (#949).
+    // `fromTags` tells app.js to keep the sidebar on the Tags tab, where
+    // the highlight is visible (#949).
     this.dispatchEvent(new CustomEvent('wiki-open', {
-      detail: { page },
+      detail: { page: withoutMd(page), fromTags: true },
       bubbles: true,
       composed: true,
     }));

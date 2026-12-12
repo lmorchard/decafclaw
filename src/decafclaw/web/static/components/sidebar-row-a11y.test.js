@@ -460,7 +460,8 @@ describe('tags-sidebar row keyboard access', () => {
       () => opened.length,
       'Open page agent/pages/one.md',
     );
-    expect(opened).toEqual(['agent/pages/one.md', 'agent/pages/one.md', 'agent/pages/one.md']);
+    // Tags rows dispatch the extensionless form every opener uses (#949).
+    expect(opened).toEqual(['agent/pages/one', 'agent/pages/one', 'agent/pages/one']);
   });
 
   it('does not open a tagged page for keys pressed on the row\'s children', async () => {

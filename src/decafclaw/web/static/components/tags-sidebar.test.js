@@ -121,17 +121,25 @@ describe('tags-sidebar open-page path formats', () => {
     expect(activeTitles(sidebar)).toEqual([]);
   });
 
-  it('highlights the row after a Tags-row click opens its .md path', async () => {
+  it('opens the extensionless path from a Tags-row click (#949)', async () => {
     const sidebar = await mount();
-    // app.js handles wiki-open by calling navigateToPageFolder(page), which
+    // Every opener must send the same form the Vault list and page reads
+    // use (extensionless), so `?vault=` URLs carry no `.md` and the Vault
+    // sidebar's exact comparison highlights the row. app.js handles
+    // wiki-open by calling navigateToPageFolder(page), which
     // conversation-sidebar forwards as openPage. Mirror that here.
+    /** @type {any[]} */
+    const events = [];
     sidebar.addEventListener('wiki-open', (/** @type {CustomEvent} */ e) => {
+      events.push(e.detail);
       sidebar.openPage = e.detail.page;
     });
     await selectTag(sidebar, 'alpha');
     sidebar.querySelector('.wiki-item[title="agent/pages/one.md"]').click();
     await sidebar.updateComplete;
-    expect(sidebar.openPage).toBe('agent/pages/one.md');
+    // `fromTags` lets app.js keep the sidebar on the Tags tab (#949).
+    expect(events).toEqual([{ page: 'agent/pages/one', fromTags: true }]);
+    expect(sidebar.openPage).toBe('agent/pages/one');
     expect(activeTitles(sidebar)).toEqual(['agent/pages/one.md']);
   });
 });
@@ -142,12 +150,24 @@ describe('conversation-sidebar forwards the open page to tags-sidebar', () => {
     vi.unstubAllGlobals();
   });
 
-  it('sets the page on navigateToPageFolder and clears it on clearOpenPage', async () => {
+  /** @param {any} sidebar */
+  async function mountSidebar(sidebar) {
     vi.stubGlobal('fetch', vi.fn(async () => jsonResponse({ tags: [], pages: [], folders: [] })));
     await import('./conversation-sidebar.js');
-    const sidebar = /** @type {any} */ (document.createElement('conversation-sidebar'));
     document.body.append(sidebar);
     await sidebar.updateComplete;
+    return sidebar;
+  }
+
+  /** The rendered section select mirrors the sidebar tab state. */
+  /** @param {any} sidebar */
+  function sectionValue(sidebar) {
+    return /** @type {HTMLSelectElement} */ (sidebar.querySelector('.sidebar-section-select')).value;
+  }
+
+  it('sets the page on navigateToPageFolder and clears it on clearOpenPage', async () => {
+    const sidebar = /** @type {any} */ (await mountSidebar(
+      document.createElement('conversation-sidebar')));
     const tags = /** @type {any} */ (sidebar.querySelector('tags-sidebar'));
 
     sidebar.navigateToPageFolder('agent/pages/two.md');
@@ -155,5 +175,34 @@ describe('conversation-sidebar forwards the open page to tags-sidebar', () => {
 
     sidebar.clearOpenPage();
     expect(tags.openPage).toBe(null);
+  });
+
+  it('navigateToPageFolder switches the sidebar to the wiki tab', async () => {
+    const sidebar = /** @type {any} */ (await mountSidebar(
+      document.createElement('conversation-sidebar')));
+    const tags = /** @type {any} */ (sidebar.querySelector('tags-sidebar'));
+    const vault = /** @type {any} */ (sidebar.querySelector('vault-sidebar'));
+
+    expect(sectionValue(sidebar)).toBe('conversations');
+    sidebar.navigateToPageFolder('agent/pages/two');
+    await sidebar.updateComplete;
+    expect(sectionValue(sidebar)).toBe('wiki');
+    expect(tags.openPage).toBe('agent/pages/two');
+    expect(vault._openWikiPage).toBe('agent/pages/two');
+  });
+
+  it('setOpenPage syncs both wikis without moving the tab (#949)', async () => {
+    const sidebar = /** @type {any} */ (await mountSidebar(
+      document.createElement('conversation-sidebar')));
+    const tags = /** @type {any} */ (sidebar.querySelector('tags-sidebar'));
+    const vault = /** @type {any} */ (sidebar.querySelector('vault-sidebar'));
+
+    // Opening from the Tags tab must not yank the sidebar to Vault: the
+    // highlight updates in place while the user stays on Tags.
+    sidebar.setOpenPage('agent/pages/two');
+    await sidebar.updateComplete;
+    expect(sectionValue(sidebar)).toBe('conversations');
+    expect(tags.openPage).toBe('agent/pages/two');
+    expect(vault._openWikiPage).toBe('agent/pages/two');
   });
 });

@@ -92,6 +92,53 @@ describe('wiki-page component', () => {
     });
 });
 
+// ── canonical path resolution (#949) ────────────────────────────────────
+// A bare-name open ([[Rust]]) resolves server-side to a canonical path
+// (notes/Rust). The page read response carries it; wiki-page reports the
+// difference so app.js can point both sidebar lists at the canonical path.
+describe('wiki-page canonical path resolution (#949)', () => {
+  afterEach(() => {
+    document.body.innerHTML = '';
+    vi.unstubAllGlobals();
+    localStorage.clear();
+  });
+
+  /**
+   * @param {string} requested page the component is pointed at
+   * @param {string} resolved path the server's page-read response returns
+   * @returns {Promise<{el: any, events: any[]}>}
+   */
+  async function mountWithResolved(requested, resolved) {
+    localStorage.setItem('wiki-edit-mode', 'false');
+    vi.stubGlobal('fetch', vi.fn(async () => jsonResponse({
+      title: requested.split('/').pop(),
+      path: resolved,
+      body: 'body',
+      modified: 1000,
+      frontmatter: {},
+      frontmatter_raw: '',
+    })));
+    const el = /** @type {any} */ (document.createElement('wiki-page'));
+    /** @type {any[]} */
+    const events = [];
+    el.addEventListener('wiki-page-resolved', (/** @type {CustomEvent} */ e) => events.push(e.detail));
+    document.body.append(el);
+    el.page = requested;
+    await vi.waitFor(() => expect(el._loaded).toBe(true));
+    return { el, events };
+  }
+
+  it('reports the canonical path when the server resolves a bare name', async () => {
+    const { events } = await mountWithResolved('Rust', 'notes/Rust');
+    expect(events).toEqual([{ page: 'Rust', path: 'notes/Rust' }]);
+  });
+
+  it('stays silent when the response echoes the requested path', async () => {
+    const { events } = await mountWithResolved('notes/Rust', 'notes/Rust');
+    expect(events).toEqual([]);
+  });
+});
+
 // ── vault-changed auto-refresh (#1769) ─────────────────────────────────
 describe('wiki-page vault-changed auto-refresh', () => {
   /** @type {{title: string, body: string, modified: number, frontmatter: Record<string, unknown>}} */
