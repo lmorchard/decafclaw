@@ -169,11 +169,52 @@ session cluster actually used:
 | `research-ingest` | Web research and ingestion into the vault |
 | `browser-qa` | Playwright browser QA (isolates MCP schema bloat) |
 | `cad-television` | build123d CAD and television artifact drafts |
+| `agent-reviewer` | Reviews completed specialist runs; proposes profile-tuning diffs (#2304) |
 
 Pinned skills that are not installed on an instance are skipped with a
 warning (`resolve_profile_skills`), so starters degrade gracefully; add
 fleet-specific `standing-models` and hooks through a higher-trust tier
 (workspace/admin/extra) rather than editing the bundled bodies.
+
+## Specialist run review (#2304)
+
+Stripped specialists run without the per-turn observers (`improvement_scout`,
+`reflection`) that keep interactive friction visible. The **specialist run
+reviewer** closes that observability gap after the fact: it inspects
+completed runs of `agents/<name>.md` profiles and turns friction into
+reviewable proposals — never in-place edits.
+
+**Engine** — `decafclaw/agent_review.py` is deterministic and read-only:
+
+- Profiled runs are discovered through the `agent_profile.json` binding
+  sidecar (#2300): every conversation carrying a binding is a run of the
+  named profile.
+- Per profile it attributes, from read-only sources: tool errors and error
+  hotspots (`workspace/tool_usage.jsonl` filtered by `conv_id`), iteration-cap
+  truncations and loop-breaker trips (archived termination notes in
+  `archive.jsonl`), unused declared tools (profile `tools:` minus observed
+  calls), model-tier error rates (the binding's resolved `model`), and
+  fixed-prefix rent estimates (`context.json` diagnostics, #2283).
+- Output lands in `workspace/agent_reviews/<stamp>/`: `report.md`
+  (human summary), `review.json` (machine payload), and
+  `<profile>.<kind>.diff` files — proposed unified diffs against
+  `agents/<name>.md`. A diff proposal is only generated with at least
+  `MIN_RUNS_FOR_PROPOSAL` runs of telemetry behind it, and never empties a
+  profile's whole tool list. Nothing writes to `agents/` — applying a
+  proposal is a human decision (the supervised meditation pattern shared
+  with the skill meditation pass, #2170).
+
+**Running it:**
+
+- `make agent-review` (or `uv run python -m decafclaw.agent_review --write`;
+  add `--profile <name>` or `--json`).
+- On demand: `delegate_task(agent="agent-reviewer", task="...")` — the
+  bundled `agent-reviewer` profile runs the scan via shell and reports the
+  findings and proposed diffs for approval.
+- Periodic: any schedule can delegate to the profile (e.g. an admin
+  schedule at `data/{agent_id}/schedules/agent-review.md` whose body says
+  "Delegate to the agent-reviewer specialist and present the proposals for
+  approval"), or cron can run `make agent-review` directly.
 
 ## Auditing conversation history
 
