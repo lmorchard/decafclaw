@@ -14,6 +14,7 @@ The frontend is a zero-build-step ES module application (`src/decafclaw/web/stat
 - **Files Tab**: browse, preview, edit, upload, and download files in `workspace/`. See [Files Tab](files-tab.md).
 - **Canvas & Widgets**: interactive tool widgets (`<dc-widget-host>`), diff viewer, and `/terminal` PTY tabs. See [Widgets](widgets.md).
 - **Conversations & Folders**: sidebar with folder organization, search, archive/unarchive, and side-question asides. Selecting a chat from anywhere — search results, notifications, deep links (`?conv=`), in-chat links, calendar events — navigates the sidebar to the chat's parent folder (#2358); the server names that home via `folder`/`section` on `conv_selected` (see [WebSocket messages](websocket-messages.md)).
+- **Tags tab**: lists every tag in use with usage counts; clicking a tag shows the pages carrying it. Opening a page from a Tags row keeps the sidebar on the Tags tab (no forced switch to Vault) and highlights the open page in both the Tags and Vault lists. All openers send the extensionless page form, so `?vault=` URLs carry no `.md`; a bare-name `[[link]]` adopts the canonical path the server resolves (#949).
 - **Subagents & Context Inspector**: live subagent activity panel and `/api/conversations/{id}/context` token breakdown.
 - **Keyboard Shortcuts**: `Cmd+K` / `Ctrl+K` quick switcher, `Cmd+/` focus input, `Escape` cancel/close.
 

@@ -235,8 +235,13 @@ const sidePanels = {
   config: { el: configPanelEl },
 };
 
-/** Show a wiki page alongside chat. */
-function showWikiPage(page, { replace = false } = {}) {
+/** Show a wiki page alongside chat.
+ * @param {string} page vault-relative page path (extensionless)
+ * @param {{replace?: boolean, switchSidebar?: boolean}} [opts]
+ *   `switchSidebar: false` keeps the sidebar tab where it is — used for
+ *   opens from the Tags tab so the highlight stays visible (#949).
+ */
+function showWikiPage(page, { replace = false, switchSidebar = true } = {}) {
   if (wikiPageEl) wikiPageEl.page = page;
   wikiPageEl?.classList.remove('hidden');
   // Mutual exclusion: close any open file-page / config-panel / schedule-page.
@@ -245,10 +250,15 @@ function showWikiPage(page, { replace = false } = {}) {
   if (sidebar) sidebar.clearOpenFile();
   wikiMainEl?.classList.remove('hidden');
   wikiResizeHandle?.classList.remove('hidden');
-  // Switch sidebar to wiki tab and navigate to page's folder
+  // Switch sidebar to wiki tab and navigate to page's folder — unless the
+  // open came from the Tags tab, which keeps the sidebar where it is (#949).
   if (sidebar) {
-    sidebar.switchToWiki();
-    sidebar.navigateToPageFolder(page);
+    if (switchSidebar) {
+      sidebar.switchToWiki();
+      sidebar.navigateToPageFolder(page);
+    } else {
+      sidebar.setOpenPage(page);
+    }
   }
   // Update URL for bookmarking — push history so back button works.
   setPanel('wiki', page, { replace });
@@ -444,12 +454,21 @@ document.addEventListener('wiki-open', (e) => {
   const detail = /** @type {CustomEvent} */ (e).detail;
   const page = detail?.page;
   if (page) {
-    showWikiPage(page);
+    // Tags-row opens carry `fromTags` so the sidebar stays on the Tags tab
+    // and the open-page highlight is visible where the user clicked (#949).
+    showWikiPage(page, { switchSidebar: detail?.fromTags !== true });
     if (detail.editing && wikiPageEl) {
       // Start editing after the page loads
       wikiPageEl.startEditing();
     }
   }
+});
+
+// A bare-name open ([[Rust]]) resolves server-side to a canonical path
+// (notes/Rust). Adopt it so both sidebar lists highlight the row (#949).
+wikiMainEl?.addEventListener('wiki-page-resolved', (e) => {
+  const path = /** @type {CustomEvent} */ (e).detail?.path;
+  if (path && sidebar) sidebar.setOpenPage(path);
 });
 
 // Navigate within wiki-main (wiki-page dispatches wiki-navigate)
