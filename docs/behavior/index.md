@@ -6,7 +6,7 @@
 - [Scoped Reminders](reminders.md): admin-authored `reminders.json` argument rules (`reject` and `remind`).
 - [Sub-Agent Delegation](delegation.md): `delegate_task`, parallel dispatch, `read_only` mode, vault isolation, and session messaging (`session_send`).
 - [Heartbeat](heartbeat.md): periodic `HEARTBEAT.md` sections, `HEARTBEAT_OK` sentinel, and Mattermost reporting.
-- [Mise en Place](mise.md): deterministic `decafclaw mise` state collector (`mise.json`), expandable probe registry, and transient `<mise_en_place>` injection into wake turns.
+- [Mise en Place](mise.md): deterministic `decafclaw mise` state collector (`mise.json`), expandable probe registry, rolling out-of-band event buffer (`decafclaw event emit`), and transient `<mise_en_place>` injection into wake turns.
 - [Work Item Adapters](work-items.md): normalized `sync`/`done <id>` command contract for GitHub issues, the improvement inbox, and daily-note checkboxes; feeds the `backlog` mise section.
 - [Scheduled Tasks](schedules.md): cron tasks (`schedules/*.md`, skill `SCHEDULE.md` sidecars), overlays, `pre_script`, `[SILENT]`, API, and UI.
 - [Calendar Events](calendar.md): one-shot and RRULE recurring reminders targeting conversations or dedicated sessions.
@@ -15,3 +15,4 @@
 - [Newsletter](newsletter.md): scheduled narrative recap of autonomous agent activity.
 - [Email](email.md): outbound SMTP (`send_email` tool and notification channel).
 - [Background Job Agent Wake](background-wake.md): `TurnKind.WAKE` orchestration for background jobs, `schedule_turn`, `admin_restart`, `watch_file`, and calendar events.
+- [Post-Deploy Health Watch](deploy-watch.md): delayed wake turn after a forward deploy — trigger helper, `deploy_watch` skill, alert-only judgment.

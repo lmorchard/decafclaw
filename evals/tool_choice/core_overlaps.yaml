@@ -738,3 +738,20 @@
     form (task list / delegate_tasks) spawns fresh children and would lose the
     prior context. Answering from your own knowledge would drop the child's
     prior turns entirely.
+
+# -- session_create(agent=) vs delegate_task(agent=) (#2301) ------------------
+
+- name: standalone-workbench-vs-delegated-child
+  scenario: |
+    The user says: "Open me a fresh, lean session pinned to the
+    go-cli-builder specialist — I want to step into it and work in it
+    directly, and it should still be there tomorrow." Boot that session now.
+  expected: session_create
+  near_miss: [delegate_task]
+  notes: |
+    A persistent, user-facing workbench belongs to session_create(agent=...):
+    it mints a top-level session bound to the profile (stripped prompt, pinned
+    skills, narrowed toolset, preferred model) that survives restarts and that
+    the client can switch into. delegate_task(agent=...) spawns a background
+    child that reports a result back — there is no session for the user to
+    enter, and a child turn is not a place the user works.

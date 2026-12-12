@@ -2448,6 +2448,21 @@ var DefaultService = class {
     });
   }
   /**
+   * Create Deploy Watch
+   * POST /api/ops/deploy-watch — create the watch conversation + delayed wake.
+   * @param requestBody
+   * @returns DeployWatchResponse Successful Response
+   * @throws ApiError
+   */
+  static createDeployWatchApiOpsDeployWatchPost(requestBody) {
+    return request2(OpenAPI, {
+      method: "POST",
+      url: "/api/ops/deploy-watch",
+      body: requestBody,
+      mediaType: "application/json"
+    });
+  }
+  /**
    * Serve Index
    * @returns any Successful Response
    * @throws ApiError

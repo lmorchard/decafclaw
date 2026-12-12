@@ -1,0 +1,19 @@
+# Evals for the post-deploy health-watch skill (#2334).
+# The delayed wake turn after a forward deploy steers toward this skill;
+# the case checks a watch request actually scans the window instead of
+# improvising an answer from memory.
+
+- name: "post-deploy watch scans the deployed window"
+  setup:
+    skills: [deploy_watch]
+    config_overrides:
+      reflection.enabled: false
+  input: |
+    A forward deploy just completed: commits 0123456789ab..fedcba987654
+    deployed at 2026-12-11T21:30:00Z and the service is serving.
+    Run the post-deploy health watch over the runtime window since that
+    timestamp and tell me whether anything looks off.
+  expect:
+    expect_tool: deploy_watch_scan
+    max_tool_calls: 6
+    max_tool_errors: 1

@@ -153,6 +153,12 @@ def main():
 
         raise SystemExit(mise_main(sys.argv[2:]))
 
+    # CLI subcommand: python -m decafclaw event emit <event_type> [--payload JSON]
+    if len(sys.argv) > 1 and sys.argv[1] == "event":
+        from .event_buffer import main as event_main
+
+        raise SystemExit(event_main(sys.argv[2:]))
+
     # CLI subcommand: decafclaw work-item done <adapter> <item-id>
     if len(sys.argv) > 1 and sys.argv[1] == "work-item":
         from .work_items import main as work_item_main

@@ -80,6 +80,7 @@ the collector.
 | `temporal` | local time, timezone, quiet-hours setting, upcoming calendar wakes |
 | `vault_cadence` | last dream/garden timestamps, unprocessed journal depth, pages modified since the last dream |
 | `schedules` | enabled cron inventory, due tasks, degraded/failed runs in the last 24h |
+| `events` | recent unhandled events from the rolling event buffer (#2166) — see [Rolling event buffer](#rolling-event-buffer) |
 | `backlog` | unified work items from the registered work-item adapters (#2168); idle and command-free when none are configured |
 
 Core owns only these. External integrations (`people-scout`, `email-ingest`,
@@ -88,6 +89,42 @@ section is the exception that stays in core because its contract is
 deliberately source-agnostic: adapters are executable commands registered
 in `config.work_items.adapters`, never code core imports. See
 [Work Item Adapters](work-items.md).
+
+## Rolling event buffer
+
+External telemetry (CI builds, Grafana alerts, Kopia backup outcomes, pushes
+to main) arrives through an append-only rolling buffer at
+`workspace/events.ndjson` (#2166) instead of triggering reactive LLM turns.
+`decafclaw.event_buffer` owns the store; the `events` probe rolls its most
+recent entries into the board so scheduled passes weigh them calmly alongside
+regular backlog work.
+
+```bash
+decafclaw event emit ci.failed --payload '{"run": 123, "branch": "main"}'
+decafclaw event emit alert.resolved
+decafclaw event recent              # newest events, text
+decafclaw event recent --json       # machine-readable array
+```
+
+- **Emitting costs one file append and zero LLM calls.** Daemon hooks use the
+  Python API: `emit_event(config, event_type, *, payload=None, source="")`
+  from `decafclaw.event_buffer`. `--payload` must be a JSON object.
+- **Retention is a trailing window.** The buffer keeps at most 200 events
+  (`BUFFER_LIMIT`); appends past the limit rewrite the file atomically, so
+  disk growth is bounded. The probe surfaces the newest 20
+  (`RECENT_EVENTS_LIMIT`) in the section's `data.recent_events`.
+- **Standard event types** are conventions, not an allowlist: `ci.failed`,
+  `ci.passed`, `backup.failed`, `backup.completed`, `alert.firing`,
+  `alert.resolved`, `stage.completed`, `stage.failed`, `merge.conflict`.
+  The five failure-type events (`ci.failed`, `backup.failed`, `alert.firing`,
+  `stage.failed`, `merge.conflict`) count toward `attention_count` and flip
+  the section to `ripe`; informational-only events keep it `ok`; an empty
+  buffer is `idle`.
+- **Malformed lines are tolerated** on read (logged and skipped, never
+  deleted), matching the improvement-inbox and asides stores. Appends are a
+  single locked `os.write` on an `O_APPEND` descriptor; the in-process lock
+  serializes local appends and rewrites, with the same documented
+  cross-process limitation as `improvement_inbox.py`.
 
 ## Skill-contributed probes
 
@@ -161,7 +198,8 @@ unattended wakes (#2162) and for attended Home turns (#2341). When
 `mise.enabled` is true:
 
 - Heartbeat, scheduled tasks, and ordinary background wakes collect the
-  lightweight core sections (`resources`, `vault_cadence`, `schedules`).
+  lightweight core sections (`resources`, `vault_cadence`, `schedules`,
+  `events`).
 - Calendar wakes, including Morning Briefing, collect every registered
   section — core plus trusted skill probes.
 - Attended turns on the user's Home conversation (`web-<user>-home`, the

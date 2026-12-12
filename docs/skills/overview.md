@@ -96,7 +96,7 @@ def init(config, skill_config: SkillConfig):
 ## Bundled skills
 
 - **Always-loaded**: `vault` ([Vault](../memory/vault.md)), `background` ([Background Wake](../behavior/background-wake.md)), `mcp` ([MCP Servers](../tools/mcp-servers.md))
-- **On-demand / user-invocable**: `claude_code`, `dream` ([Dream](../memory/dream-consolidation.md)), `garden` ([Dream & Garden](../memory/dream-consolidation.md)), `health`, `ingest` ([Ingest](ingest.md)), `marimo` ([Marimo](marimo.md)), `newsletter` ([Newsletter](../behavior/newsletter.md)), `postmortem` ([Postmortem](postmortem.md)), `project` ([Project](project.md)), `skill-creator`, `ssh` ([SSH](../tools/ssh.md)), `tabstack`, `toolsmith` ([Toolsmith](toolsmith.md))
+- **On-demand / user-invocable**: `claude_code`, `deploy_watch` ([Post-Deploy Health Watch](../behavior/deploy-watch.md)), `dream` ([Dream](../memory/dream-consolidation.md)), `garden` ([Dream & Garden](../memory/dream-consolidation.md)), `health`, `ingest` ([Ingest](ingest.md)), `marimo` ([Marimo](marimo.md)), `newsletter` ([Newsletter](../behavior/newsletter.md)), `postmortem` ([Postmortem](postmortem.md)), `project` ([Project](project.md)), `skill-creator`, `ssh` ([SSH](../tools/ssh.md)), `tabstack`, `toolsmith` ([Toolsmith](toolsmith.md))
 
 ## Community and contrib skills
 
