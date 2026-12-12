@@ -80,6 +80,13 @@ LIGHTWEIGHT_SECTIONS = ("resources", "vault_cadence", "schedules", "events")
 DEFAULT_PROBE_TIMEOUT_SEC = 5.0
 DEFAULT_MAX_CONCURRENCY = 8
 
+#: An exited ``error`` background job counts toward the resources attention
+#: only within this window after it finishes (#2450). Older failures are
+#: history, not live pressure — the completion wake already reported them,
+#: and holding the board in ``ripe`` until the next daemon restart confused
+#: a historical command failure with work ready to pick up.
+FAILED_JOB_ATTENTION_WINDOW_SEC = 900.0  # 15 minutes
+
 # Skill tools.py modules are only imported when their source advertises a mise
 # contract. This keeps collection from executing every bundled skill's module
 # (and, more importantly, never imports an untrusted workspace skill).
@@ -459,10 +466,15 @@ def register_core_probes(registry: MiseRegistry) -> None:
 
 
 async def probe_resources(ctx: "Context") -> MiseSection:
-    """Host capacity plus active background jobs.
+    """Host capacity plus background-job pressure.
 
     Thresholds are deliberately conservative: the point is to warn before a
-    build or test run falls over, not to narrate every gauge.
+    build or test run falls over, not to narrate every gauge. Background
+    jobs are split into currently running (counted in the summary) and
+    finished history (#2450): hours-old ``completed`` jobs no longer inflate
+    the count, and an ``error`` job only flags attention while it is fresh
+    enough to be unattended — within ``FAILED_JOB_ATTENTION_WINDOW_SEC`` of
+    finishing — so stale history cannot pin the board in ``ripe``.
     """
     from . import host_metrics
 
@@ -472,6 +484,8 @@ async def probe_resources(ctx: "Context") -> MiseSection:
     disk = static.get("disk_root") or {}
     cpu_count = static.get("cpu_count") or 1
     jobs = _active_background_jobs()
+    running_jobs = [job for job in jobs if job["status"] == "running"]
+    finished_jobs = [job for job in jobs if job["status"] != "running"]
 
     attention: list[str] = []
     critical = False
@@ -497,7 +511,10 @@ async def probe_resources(ctx: "Context") -> MiseSection:
         elif disk_pct >= 85:
             attention.append(f"disk {disk_pct:.0f}%")
 
-    failed_jobs = [job for job in jobs if job["status"] == "error"]
+    window_ms = FAILED_JOB_ATTENTION_WINDOW_SEC * 1000
+    failed_jobs = [
+        job for job in finished_jobs if job["status"] == "error" and (job.get("finished_ms_ago") or 0) <= window_ms
+    ]
     attention.extend(f"job {job['job_id']} error" for job in failed_jobs)
 
     if critical:
@@ -514,7 +531,7 @@ async def probe_resources(ctx: "Context") -> MiseSection:
         parts.append(f"load {load_one:.1f}/{cpu_count}")
     if isinstance(disk_pct, (int, float)):
         parts.append(f"disk {disk_pct:.0f}%")
-    parts.append(f"{len(jobs)} bg job{'s' if len(jobs) != 1 else ''}")
+    parts.append(f"{len(running_jobs)} running bg job{'s' if len(running_jobs) != 1 else ''}")
 
     return MiseSection(
         name="resources",
@@ -528,13 +545,21 @@ async def probe_resources(ctx: "Context") -> MiseSection:
             "disk_root": disk,
             "process_count": static.get("process_count"),
             "uptime_seconds": static.get("uptime_seconds"),
-            "background_jobs": jobs,
+            "background_jobs": running_jobs,
+            "finished_jobs": finished_jobs,
         },
     )
 
 
 def _active_background_jobs() -> list[dict[str, Any]]:
-    """Aggregate jobs from every conversation's manager, without creating one."""
+    """Aggregate jobs from every conversation's manager, without creating one.
+
+    Every retained job is reported — running and finished alike — so callers
+    can tell live work from history. Running jobs carry ``elapsed_ms`` from
+    start; jobs that left RUNNING also carry ``finished_ms_ago``, measured
+    from ``finished_at`` rather than ``started_at`` (#2450), so a finished
+    job's age reflects how long ago it ended, not how long it ran.
+    """
     try:
         from .skills.background._registry import _managers
     except Exception:  # noqa: BLE001 - optional subsystem
@@ -545,16 +570,18 @@ def _active_background_jobs() -> list[dict[str, Any]]:
         for job in list(getattr(manager, "jobs", {}).values()):
             status = getattr(job.status, "value", str(job.status))
             started_at = getattr(job, "started_at", now)
-            jobs.append(
-                {
-                    "job_id": getattr(job, "job_id", ""),
-                    "status": status,
-                    "command": getattr(job, "command", "")[:120],
-                    "pid": getattr(job, "pid", None),
-                    "conv_id": getattr(job, "conv_id", ""),
-                    "elapsed_ms": max(0, int((now - started_at) * 1000)),
-                }
-            )
+            entry: dict[str, Any] = {
+                "job_id": getattr(job, "job_id", ""),
+                "status": status,
+                "command": getattr(job, "command", "")[:120],
+                "pid": getattr(job, "pid", None),
+                "conv_id": getattr(job, "conv_id", ""),
+                "elapsed_ms": max(0, int((now - started_at) * 1000)),
+            }
+            finished_at = getattr(job, "finished_at", None)
+            if finished_at is not None:
+                entry["finished_ms_ago"] = max(0, int((now - finished_at) * 1000))
+            jobs.append(entry)
     jobs.sort(key=lambda item: (item["conv_id"], item["job_id"]))
     return jobs
 
