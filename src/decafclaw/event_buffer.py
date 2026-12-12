@@ -295,8 +295,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         print(json.dumps([event.to_dict() for event in events], ensure_ascii=False))
     else:
         for event in events:
-            payload = json.dumps(event.payload, ensure_ascii=False) if event.payload else ""
-            suffix = f"  {payload}" if payload else ""
+            payload_text = json.dumps(event.payload, ensure_ascii=False) if event.payload else ""
+            suffix = f"  {payload_text}" if payload_text else ""
             print(f"{event.created_at}  {event.event_type}{suffix}", flush=True)
     return 0
 
