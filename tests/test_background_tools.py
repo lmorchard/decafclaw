@@ -3523,3 +3523,54 @@ async def test_account_history_tokens_counts_latest_record_only(ctx, config):
 
     tokens_alone, _ = account_history_tokens([terminal])
     assert tokens_deduped == tokens_alone
+
+
+# ---------------------------------------------------------------------------
+# Approval redirect wording (#2289) — shell_background_start must not promise
+# a human on unattended turns.
+# ---------------------------------------------------------------------------
+
+
+async def _redirect_approval(*_args, **_kwargs):
+    return {
+        "approved": False,
+        "decision": "redirect",
+        "redirected": True,
+        "feedback": "Use read_file instead.",
+    }
+
+
+@pytest.mark.asyncio
+async def test_unattended_background_start_redirect_warns_repeat_is_denied(ctx, monkeypatch):
+    """No human can confirm on an unattended turn: the redirect must warn that
+    repeating will be denied, not that a human will be asked (#2289)."""
+    from decafclaw.context_types import TaskMode
+    from decafclaw.skills.background.tools import tool_shell_background_start
+
+    monkeypatch.setattr("decafclaw.tools.shell_tools.check_shell_approval", _redirect_approval)
+    ctx.config.workspace_path.mkdir(parents=True, exist_ok=True)
+    ctx.task_mode = TaskMode.HEARTBEAT
+
+    result = await tool_shell_background_start(ctx, command="true")
+
+    assert result.text.startswith("[error: command not run")
+    assert "Use read_file instead." in result.text
+    assert "a human will be asked" not in result.text
+    assert "unattended" in result.text
+    assert "denied" in result.text
+
+
+@pytest.mark.asyncio
+async def test_interactive_background_start_redirect_invites_human_confirmation(ctx, monkeypatch):
+    """The interactive redirect keeps the invitation to revise or repeat for
+    human confirmation (#2289)."""
+    from decafclaw.skills.background.tools import tool_shell_background_start
+
+    monkeypatch.setattr("decafclaw.tools.shell_tools.check_shell_approval", _redirect_approval)
+    ctx.config.workspace_path.mkdir(parents=True, exist_ok=True)
+
+    result = await tool_shell_background_start(ctx, command="true")
+
+    assert result.text.startswith("[error: command not run")
+    assert "Use read_file instead." in result.text
+    assert "ask a human for confirmation" in result.text
