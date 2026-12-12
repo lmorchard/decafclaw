@@ -991,6 +991,130 @@ async def test_call_tool_exception_returns_tool_result():
     assert registry.servers["srv"].status == ConnState.FAILED
 
 
+# -- Closed-schema pre-dispatch rejection (#2439) --------------------------------
+
+
+def _make_schema_caller(schema):
+    """Build a registry with one connected server; return (session, caller)."""
+    registry = MCPRegistry()
+    cfg = MCPServerConfig(name="srv", type="stdio")
+    session = MagicMock()
+    session.call_tool = AsyncMock(return_value=MagicMock())
+    state = MCPServerState(config=cfg, status=ConnState.CONNECTED, session=session)
+    registry.servers["srv"] = state
+    caller = registry._make_tool_caller("srv", "mytool", 10, schema)
+    return session, caller
+
+
+@pytest.mark.asyncio
+async def test_missing_required_argument_rejected_without_rpc():
+    """A missing required argument is refused locally, before any MCP RPC."""
+    session, caller = _make_schema_caller(
+        {
+            "type": "object",
+            "properties": {"query": {"type": "string"}},
+            "required": ["query"],
+        }
+    )
+
+    result = await caller({})
+
+    assert isinstance(result, ToolResult)
+    assert result.text.startswith("[error:")
+    assert "query" in result.text
+    session.call_tool.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_missing_required_names_enum_choices():
+    """A missing required field whose schema declares ``enum`` lists the choices."""
+    session, caller = _make_schema_caller(
+        {
+            "type": "object",
+            "properties": {"mode": {"type": "string", "enum": ["markdown", "text"]}},
+            "required": ["mode"],
+        }
+    )
+
+    result = await caller({})
+
+    assert "markdown" in result.text
+    assert "text" in result.text
+    session.call_tool.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_undeclared_key_rejected_on_closed_schema_without_rpc():
+    """An undeclared key on ``additionalProperties: false`` is refused locally."""
+    session, caller = _make_schema_caller(
+        {
+            "type": "object",
+            "properties": {"query": {"type": "string"}, "limit": {"type": "integer"}},
+            "additionalProperties": False,
+        }
+    )
+
+    result = await caller({"query": "x", "quesry": "y"})
+
+    assert isinstance(result, ToolResult)
+    assert result.text.startswith("[error:")
+    assert "quesry" in result.text  # names the unknown key
+    assert "query" in result.text and "limit" in result.text  # and the valid properties
+    session.call_tool.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_open_schema_passes_through_untouched():
+    """A schema without ``additionalProperties: false`` issues the RPC as-is."""
+    session, caller = _make_schema_caller({"type": "object", "properties": {"query": {"type": "string"}}})
+
+    await caller({"query": "x", "extra": "y"})
+
+    session.call_tool.assert_awaited_once_with("mytool", {"query": "x", "extra": "y"})
+
+
+@pytest.mark.asyncio
+async def test_root_combinators_bypass_closed_check():
+    """Open root combinators (anyOf/oneOf/allOf/$ref/patternProperties) stay untouched."""
+    for root in (
+        {"anyOf": [{"type": "object"}, {"type": "string"}], "additionalProperties": False},
+        {"oneOf": [{"type": "object"}], "additionalProperties": False},
+        {"allOf": [{"type": "object"}], "additionalProperties": False},
+        {"$ref": "#/definitions/foo"},
+        {"patternProperties": {"^x": {}}, "additionalProperties": False},
+    ):
+        session, caller = _make_schema_caller(root)
+        await caller({"whatever": 1})
+        session.call_tool.assert_awaited_once_with("mytool", {"whatever": 1})
+
+
+@pytest.mark.asyncio
+async def test_registered_callers_carry_schema_validation():
+    """The registry wires each discovered tool's JSON Schema into its caller (#2439)."""
+    registry = MCPRegistry()
+    cfg = MCPServerConfig(name="srv", type="stdio")
+    tool = MagicMock()
+    tool.name = "mytool"
+    tool.description = "d"
+    tool.inputSchema = {
+        "type": "object",
+        "properties": {"query": {"type": "string"}},
+        "required": ["query"],
+    }
+    session = _make_mock_session([tool])
+    session.call_tool = AsyncMock(return_value=MagicMock())
+    state = MCPServerState(config=cfg, status=ConnState.CONNECTED, session=session)
+    registry.servers["srv"] = state
+
+    await registry.refresh_tools("srv")
+
+    caller = registry.servers["srv"].tools[_namespace_tool("srv", "mytool")]
+    result = await caller({})
+
+    assert "query" in result.text
+    session.call_tool.assert_not_awaited()
+
+
 # -- Retry budget recovery (#2023) ----------------------------------------------
 
 

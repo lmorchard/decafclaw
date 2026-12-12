@@ -34,6 +34,7 @@ import type { ConversationListingResponse } from '../models/ConversationListingR
 import type { ConversationPatchResponse } from '../models/ConversationPatchResponse';
 import type { ConversationSearchResponse } from '../models/ConversationSearchResponse';
 import type { ConversationSpawnResponse } from '../models/ConversationSpawnResponse';
+import type { DeployWatchResponse } from '../models/DeployWatchResponse';
 import type { HostMetricsResponse } from '../models/HostMetricsResponse';
 import type { JsonValue } from '../models/JsonValue';
 import type { LoginResponse } from '../models/LoginResponse';
@@ -2756,6 +2757,29 @@ export class DefaultService {
             query: {
                 'refresh': refresh,
             },
+        });
+    }
+    /**
+     * Create Deploy Watch
+     * POST /api/ops/deploy-watch — create the watch conversation + delayed wake.
+     * @param requestBody
+     * @returns DeployWatchResponse Successful Response
+     * @throws ApiError
+     */
+    public static createDeployWatchApiOpsDeployWatchPost(
+        requestBody: {
+            prev_sha?: string;
+            new_sha?: string;
+            deployed_at?: string;
+            delay_seconds?: number;
+            title?: string;
+        },
+    ): CancelablePromise<DeployWatchResponse> {
+        return __request(OpenAPI, {
+            method: 'POST',
+            url: '/api/ops/deploy-watch',
+            body: requestBody,
+            mediaType: 'application/json',
         });
     }
     /**
