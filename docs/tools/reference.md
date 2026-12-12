@@ -124,7 +124,7 @@ See [SSH Tools](ssh.md).
 |------|:------:|--------------|
 | `delegate_task` | ✓ | Fork one or more child agents (`model`, `max_iterations`, `agent`, `read_only`, `background`, `return_schema`, `allow_vault_*`) ([Delegation](../behavior/delegation.md)) |
 | `subagent_list` / `subagent_cancel` | | List or cancel background delegated child conversations |
-| `session_send` | | Send a `wake` turn or passive `note` within the session (or `cross_session=true`); `home`/`lobby` targets resolve to the user's Home conversation, `expects_decision=true` requests a human decision relayed back to `reply_to` |
+| `session_send` | | Send a message that wakes the target into a reacting turn (`mode="wake"`, the default) within the session or with `cross_session=true`; `mode="note"` is an explicit opt-in for FYI-only traffic (passive, no turn). `home`/`lobby` targets resolve to the user's Home conversation, `expects_decision=true` requests a human decision relayed back to `reply_to` |
 | `session_list` / `session_search` / `session_switch` / `session_home` / `session_create` | | List, search, create, or switch Web UI sessions |
 
 ## Wakes, Calendar, File Watches, Heartbeat, Notifications, Email

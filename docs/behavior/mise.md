@@ -18,6 +18,25 @@ the file viewer, and URL pointers open in a new tab (#2402). Handing off
 closes the panel. A Refresh button
 triggers a live collection; the header shows the last-collected age.
 
+Each section also carries compact **detail rows** (#2449): one short
+human-readable line per actionable item, derived in the browser from the
+section's known `data` fields — newsletter Tier-1 items and post-newsletter
+faults, faulted schedule names with their first error reason, due schedule
+names, background jobs (command + status), upcoming wake titles and times,
+and scavenger host leases. Rows are bounded at four per section with a
+"+N more" note, and never carry transcripts or payloads. `ripe`/`fault`
+sections show their rows open; `ok`/`waiting`/`idle` sections keep them
+collapsed behind a "Show details" toggle. A row that names a conversation
+renders as a link: clicking it dispatches `navigate-conversation` (the
+sidebar selects that conversation, as the notification bell does) and
+closes the panel; modified clicks fall through to the `?conv=` deep link.
+Known sections render readable titles (e.g. `vault_cadence` → *Vault
+Cadence*, raw name kept as a tooltip) and status chips explain their states
+on hover (*RIPE — work is ready or overdue*, *FAULT — something failed and
+needs attention*, …). Unknown skill-contributed sections keep their raw
+name and render no detail rows; `data` remains the programmatic channel, so
+the `MiseSection` schema and trigger consumers are unchanged.
+
 The board reads `GET /api/mise` (`web/mise_routes.py`):
 
 - default: serves the persisted `<workspace>/mise.json` when it exists,

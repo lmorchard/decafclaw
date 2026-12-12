@@ -326,6 +326,52 @@ def _annotate_widget_responses(messages: list[dict], hidden_roles: set[str]) -> 
     return without_provider_data(visible)
 
 
+def _attach_wake_trigger_reason(messages: list[dict]) -> list[dict]:
+    """Join each wake turn's trigger text onto its silent wake row (#2342).
+
+    The ``wake_trigger`` row records *why* a background wake fired, but it is
+    hidden metadata: it must never render as a transcript row of its own. The
+    ``wake · silent`` chip renders from the adjacent assistant row, whose
+    ``<details>`` expansion was empty — an accordion that never had contents.
+    This walk attaches the trigger content (``wake_trigger_text``) and the
+    turn's tool-call count (``wake_tool_call_count``) to that assistant row,
+    so the disclosure has something honest to show. Wake turns are tracked
+    with the same structural rule as ``wake_replay.normalize_suppressed_wakes``:
+    a window opened by a ``wake_trigger`` row and closed by a ``user`` row.
+    Rows without a trigger (legacy archives, empty trigger text) stay
+    un-annotated so the chip falls back to its current quiet behavior.
+    """
+    out: list[dict] = []
+    wake_text: str | None = None
+    wake_tool_calls = 0
+    in_wake_turn = False
+    for m in messages:
+        role = m.get("role", "")
+        if role == "wake_trigger":
+            in_wake_turn = True
+            wake_text = str(m.get("content") or "").strip() or None
+            wake_tool_calls = 0
+        elif role == "user":
+            in_wake_turn = False
+            wake_text = None
+            wake_tool_calls = 0
+        elif role == "tool" and in_wake_turn:
+            wake_tool_calls += 1
+        elif (
+            role == "assistant"
+            and m.get("suppress_user_message")
+            and in_wake_turn
+            and wake_text
+            and not m.get("wake_trigger_text")
+        ):
+            m = dict(m)
+            m["wake_trigger_text"] = wake_text
+            if wake_tool_calls:
+                m["wake_tool_call_count"] = wake_tool_calls
+        out.append(m)
+    return out
+
+
 def _drop_paired_turn_aborted(messages: list[dict]) -> list[dict]:
     """Hide a turn_aborted row when a turn_error row directly follows it.
 
@@ -475,6 +521,11 @@ async def _handle_load_history(ws_send: WSSendCallable, index, username, msg, st
             budget += 1
     has_more = start > 0
     messages = filtered[start:]
+
+    # Join the wake trigger reason onto the silent wake row so the
+    # `wake · silent` disclosure explains why the turn ran (#2342). The
+    # wake_trigger rows themselves stay hidden.
+    messages = _attach_wake_trigger_reason(messages)
 
     # Pair resolved widget confirmations with their tool records so the
     # frontend can show submitted input widgets on reload.
