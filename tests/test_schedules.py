@@ -1208,19 +1208,24 @@ class TestRunScheduleTimer:
 
         shutdown = asyncio.Event()
         executed = []
+        fired = asyncio.Event()
 
         async def fake_run(cfg, bus, mgr, task):
             executed.append(task.name)
+            if task.name == "test":
+                fired.set()
             return {"task_name": task.name, "channel": "", "response": "ok", "is_ok": True, "context_id": None}
 
         with patch("decafclaw.schedules.run_schedule_task", side_effect=fake_run):
-
-            async def stop_soon():
-                await asyncio.sleep(0.05)
+            # A fixed sleep window cannot bound how many ticks a loaded runner
+            # fits: bundled dream/garden tasks occupy the first tick's slots,
+            # so the due task may only fire on a later one (#2425 CI flake).
+            timer = asyncio.create_task(run_schedule_timer(config, EventBus(), manager, shutdown, poll_interval=0.02))
+            try:
+                await asyncio.wait_for(fired.wait(), timeout=10)
+            finally:
                 shutdown.set()
-
-            asyncio.create_task(stop_soon())
-            await run_schedule_timer(config, EventBus(), manager, shutdown, poll_interval=0.02)
+                await timer
 
         assert "test" in executed
 
