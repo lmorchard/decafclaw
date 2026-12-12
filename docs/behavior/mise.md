@@ -52,7 +52,7 @@ overrides it. The snapshot schema is stable:
       "name": "resources",
       "status": "ok",
       "attention_count": 0,
-      "summary": "mem 24% · load 0.3/4 · disk 5% · 0 bg jobs",
+      "summary": "mem 24% · load 0.3/4 · disk 5% · 0 running bg jobs",
       "pointers": [],
       "data": {},
       "error": null,
@@ -76,7 +76,7 @@ the collector.
 
 | Section | What it reports |
 | --- | --- |
-| `resources` | RAM, load vs. CPU count, root disk, active background jobs |
+| `resources` | RAM, load vs. CPU count, root disk, running background jobs (#2450: the summary counts only jobs still running; finished jobs are reported separately in `data.finished_jobs`, and an `error` job only counts toward attention within `FAILED_JOB_ATTENTION_WINDOW_SEC` of finishing) |
 | `temporal` | local time, timezone, quiet-hours setting, upcoming calendar wakes |
 | `vault_cadence` | last dream/garden timestamps, unprocessed journal depth, pages modified since the last dream |
 | `schedules` | enabled cron inventory, due tasks, degraded/failed runs in the last 24h |
