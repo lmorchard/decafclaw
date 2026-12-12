@@ -149,6 +149,33 @@ class DeployHook:
 
 HOOK_SLOTS = {"pre-start": "pre_start", "post-start": "post_start"}
 
+# Hook commands may reference deploy facts through ``{{name}}`` placeholders.
+# The runner substitutes them at execution time so a static manifest can carry
+# per-deploy facts (e.g. the commit range for a post-deploy health-watch
+# trigger, #2334) without the runner knowing what the hooks do. Unknown
+# placeholder names are a manifest error, rejected at load time.
+HOOK_PLACEHOLDER_RE = re.compile(r"\{\{(\w+)\}\}")
+HOOK_KNOWN_PLACEHOLDERS = ("prev_sha", "new_sha", "deployed_at")
+
+
+def _validate_hook_placeholders(command: str, where: str) -> None:
+    for name in HOOK_PLACEHOLDER_RE.findall(command):
+        if name not in HOOK_KNOWN_PLACEHOLDERS:
+            known = ", ".join(f"{{{{{p}}}}}" for p in HOOK_KNOWN_PLACEHOLDERS)
+            raise HookManifestError(
+                f"hook manifest {where} uses unknown placeholder {{{{{name}}}}}; known placeholders: {known}"
+            )
+
+
+def _substitute_hook_placeholders(command: str, facts: dict[str, str]) -> str:
+    def repl(match: re.Match) -> str:
+        name = match.group(1)
+        # Unknown names were rejected at load time; anything missing from
+        # ``facts`` stays literal so a manual hook invocation degrades visibly.
+        return facts.get(name, match.group(0))
+
+    return HOOK_PLACEHOLDER_RE.sub(repl, command)
+
 
 class HookManifestError(Exception):
     """The deploy hook manifest exists but cannot be trusted."""
@@ -191,6 +218,7 @@ def load_hooks(path: Path) -> tuple[list[DeployHook], list[DeployHook]]:
             command = str(entry.get("command") or "").strip()
             if not command:
                 raise HookManifestError(f"hook manifest {where} declares no command")
+            _validate_hook_placeholders(command, where)
             declared = entry.get("when")
             if not isinstance(declared, str) or not declared.strip():
                 raise HookManifestError(f"hook manifest {where} ({command!r}) declares no 'when' slot")
@@ -699,16 +727,20 @@ class DeployRunner:
             return False, f"backup failed (exit {result.returncode}): {detail}"
         return True, ""
 
-    def _run_hooks(self, hooks: list[DeployHook], *, slot: str) -> tuple[bool, str]:
+    def _run_hooks(
+        self, hooks: list[DeployHook], *, slot: str, facts: dict[str, str] | None = None
+    ) -> tuple[bool, str]:
         """Run declared hooks in order; the first non-zero exit stops the rest.
 
         Hooks go through ``self._run``, so they inherit the command watchdog:
         a hook wedged past the timeout is abandoned with
         ``COMMAND_TIMEOUT_EXIT`` like any other child command instead of
-        holding the deploy lock.
+        holding the deploy lock. ``{{name}}`` placeholders in hook commands
+        are substituted from ``facts`` (deploy facts, #2334) before parsing.
         """
         for hook in hooks:
-            cmd = shlex.split(hook.command)
+            command = _substitute_hook_placeholders(hook.command, facts) if facts else hook.command
+            cmd = shlex.split(command)
             if not cmd:
                 return False, f"{slot} hook {hook.name!r} has an empty command"
             self._say(f"Running {slot} hook {hook.name!r}: {hook.command}")
@@ -718,7 +750,9 @@ class DeployRunner:
                 return False, f"{slot} hook {hook.name!r} failed (exit {result.returncode}): {detail or 'no output'}"
         return True, ""
 
-    def deploy_code(self, candidate: str, pre_start: list[DeployHook] | None = None) -> tuple[bool, str]:
+    def deploy_code(
+        self, candidate: str, pre_start: list[DeployHook] | None = None, facts: dict[str, str] | None = None
+    ) -> tuple[bool, str]:
         stop = self._systemctl("stop")
         if stop.returncode != 0:
             return False, f"systemctl stop failed: {stop.stderr.strip()}"
@@ -728,7 +762,7 @@ class DeployRunner:
         sync = self._uv_sync()
         if sync.returncode != 0:
             return False, f"uv sync failed: {(sync.stderr or sync.stdout).strip()}"
-        hooks_ok, hook_reason = self._run_hooks(pre_start or [], slot="pre-start")
+        hooks_ok, hook_reason = self._run_hooks(pre_start or [], slot="pre-start", facts=facts)
         if not hooks_ok:
             # The service is stopped and the new code is pulled but not started.
             # The caller's rollback path restores last_good, so a failed hook is
@@ -850,11 +884,20 @@ class DeployRunner:
         state.save(config.state_file)
         self._say(f"Deploying {candidate[:12]} (attempt {attempts})")
 
-        deployed, reason = self.deploy_code(candidate, pre_start)
+        # Deploy facts for hook commands' {{placeholders}} (#2334): the
+        # pre-deploy SHA (last_good, or HEAD when nothing was ever good),
+        # the candidate being deployed, and the deploy timestamp.
+        deploy_facts = {
+            "prev_sha": state.last_good or head,
+            "new_sha": candidate,
+            "deployed_at": _now_iso(),
+        }
+
+        deployed, reason = self.deploy_code(candidate, pre_start, facts=deploy_facts)
         if deployed:
             verified = self.verify(candidate, baseline, require_commit=True)
             if verified.ok:
-                hooks_ok, hook_reason = self._run_hooks(post_start, slot="post-start")
+                hooks_ok, hook_reason = self._run_hooks(post_start, slot="post-start", facts=deploy_facts)
                 if hooks_ok:
                     state.last_good = candidate
                     state.last_attempt = None
