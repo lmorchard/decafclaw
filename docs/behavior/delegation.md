@@ -59,9 +59,9 @@ See [Agent Profiles](../agents/profiles.md) for the full scoping rules.
 ## Session messaging (`session_send`)
 
 `src/decafclaw/session_messaging.py` lets conversations exchange messages (`{parent}--child-{hex}`):
-- **Session-scoped by default** (`cross_session=true` reaches other conversations owned by the same user, attributed and guarded against ping-pong replies).
-- **`mode="wake"`** (default): queues a rate-limited `TurnKind.WAKE` turn without interrupting in-flight turns.
-- **`mode="note"`**: appends a passive message to the target archive without triggering a turn.
+- **Session-scoped by default** (`cross_session=true` reaches other conversations owned by the same user; the message is attributed to the sending session and guarded against bare automatic acknowledgements, which would ping-pong two sessions).
+- **`mode="wake"`** (default): queues a rate-limited `TurnKind.WAKE` turn without interrupting in-flight turns — the target reacts to the message and acts when it calls for it (#2423). `BACKGROUND_WAKE_OK` stays reserved for messages that need nothing.
+- **`mode="note"`** (explicit opt-in for FYI-only traffic): appends a passive message to the target archive without triggering a turn; the web UI labels the row "no turn started" so the silence is explained (#2423).
 - **Sibling wakes** (child → sibling child of the same root) restore the target's profile sidecar (#2300) and carry a ping-pong guard: a child that already handled `SIBLING_WAKE_MAX_PER_WINDOW` (6) sibling wakes inside `SIBLING_WAKE_WINDOW_SEC` (300s) drops the excess (`sibling_dropped` on the returned future) so two specialists cannot reply-loop indefinitely. The general wake rate limiter still applies on top.
 - **`home`/`lobby` targets** resolve to the user's canonical Home conversation (`web-<user>-home`), lazily creating it when it has never been opened (#2341).
 - **`expects_decision=true`** marks a wake as an attention/decision request (#2341): the target presents the question to the user and relays the human's answer back to `reply_to` (default: the sending conversation) via `session_send`. When no client is subscribed to the target, a high-priority `decision` notification deep-links it (`conv://<id>`). See [Mise en Place](mise.md) for the Home attention desk's state context.

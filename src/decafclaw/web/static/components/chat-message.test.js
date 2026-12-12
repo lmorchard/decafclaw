@@ -134,6 +134,25 @@ describe('chat-message role rendering', () => {
     el.remove();
   });
 
+  it('labels a peer note row as starting no turn (#2423)', async () => {
+    const el = document.createElement('chat-message');
+    el.role = 'user';
+    el.content = 'Passive status update for you.';
+    el.source = 'session_note';
+    el.sourceConvId = 'web-lmorchard-09671d1f';
+    el.sourceTitle = 'Morning Briefing';
+    document.body.append(el);
+    await el.updateComplete;
+
+    const badge = el.querySelector('.session-note-row .session-note-badge');
+    expect(badge).not.toBeNull();
+    // Attribution stays: the sending session is named on the row.
+    expect(badge?.textContent).toContain('Morning Briefing');
+    // The silence is explained: a note starts no turn.
+    expect(badge?.textContent).toContain('no turn started');
+    el.remove();
+  });
+
   it('keeps a wake with no provenance as the quiet collapsed chip (#2286)', async () => {
     const el = document.createElement('chat-message');
     el.role = 'assistant';
