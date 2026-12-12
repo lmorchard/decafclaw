@@ -563,22 +563,34 @@ def mine_candidates(
     known = sorted(profile.name for profile in profiles)
     # Provisional names must not collide with an existing profile name.
     taken: set[str] = set(known)
+    # Suppression runs BEFORE capping (contract above): partition every
+    # pattern by coverage first, recording all covered ones, then cap the
+    # net-new remainder at `top` per kind so covered patterns cannot
+    # occupy slots and hide net-new ones.
     candidates: list[Candidate] = []
     suppressed: list[dict[str, Any]] = []
 
-    for cluster in clusters[:top]:
+    fresh_footprints = 0
+    for cluster in clusters:
         covered = _covering_tool_profiles(profiles, frozenset(cluster.tools))
         if covered:
             suppressed.append({"kind": "tool-footprint", "pattern": ", ".join(cluster.tools), "covered_by": covered})
             continue
+        if fresh_footprints >= top:
+            continue
         candidates.append(_footprint_candidate(cluster, taken=taken, days=days))
+        fresh_footprints += 1
 
-    for pair in pairs[:top]:
+    fresh_pairs = 0
+    for pair in pairs:
         covered = _covering_skill_profiles(profiles, frozenset(pair.skills))
         if covered:
             suppressed.append({"kind": "skill-pair", "pattern": " + ".join(pair.skills), "covered_by": covered})
             continue
+        if fresh_pairs >= top:
+            continue
         candidates.append(_pair_candidate(pair, taken=taken, days=days))
+        fresh_pairs += 1
 
     return MiningResult(
         window_days=days,

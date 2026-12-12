@@ -336,6 +336,48 @@ def test_tier_hint_follows_error_rate(config):
     assert "20%" in candidate.tier_rationale
 
 
+def test_suppression_runs_before_capping_for_tool_footprints(config, profile_dir):
+    # Regression (review of a844c410): the `top` cap used to be applied
+    # before suppression, so more covered clusters than `top` could consume
+    # every slot and hide a net-new pattern behind them — a false "(none)"
+    # report. Six covered clusters (50 calls each, the busiest) precede one
+    # net-new cluster (40 calls); with top=5 the old cap never examined it.
+    covered_tools = [f"tool_{i}" for i in range(1, 7)]
+    _profile(profile_dir, "ops", tools=covered_tools)
+    for i, tool in enumerate(covered_tools):
+        for suffix in ("a", "b"):
+            _session(config, f"covered-{i}-{suffix}")
+            _telemetry(config, f"covered-{i}-{suffix}", tool, n=25)
+    for suffix in ("a", "b"):
+        _session(config, f"fresh-{suffix}")
+        _telemetry(config, f"fresh-{suffix}", "fresh_tool", n=20)
+
+    result = mine_candidates(config, now=NOW)  # default top=5
+
+    assert [candidate.name for candidate in result.candidates] == ["fresh-tool"]
+    assert len(result.suppressed) == 6
+    assert all(entry["covered_by"] == ["ops"] for entry in result.suppressed)
+
+
+def test_suppression_runs_before_capping_for_skill_pairs(config, profile_dir):
+    # Same contract for the skill-pair loop: with top=2, the two covered
+    # pairs (busiest first) used to fill both slots, so the net-new pair
+    # beyond them never surfaced.
+    _profile(profile_dir, "paired-ab", skills=["skill-a", "skill-b"])
+    _profile(profile_dir, "paired-ac", skills=["skill-a", "skill-c"])
+    for i in range(6):
+        _session(config, f"covered-b-{i}", skills=["skill-a", "skill-b"])
+    for i in range(5):
+        _session(config, f"covered-c-{i}", skills=["skill-a", "skill-c"])
+    for i in range(3):
+        _session(config, f"fresh-{i}", skills=["skill-d", "skill-e"])
+
+    result = mine_candidates(config, now=NOW, top=2)
+
+    assert [candidate.name for candidate in result.candidates] == ["skill-d-skill-e"]
+    assert sorted(entry["pattern"] for entry in result.suppressed) == ["skill-a + skill-b", "skill-a + skill-c"]
+
+
 # -- Drafts -------------------------------------------------------------------
 
 
