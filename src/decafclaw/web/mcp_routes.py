@@ -1,20 +1,39 @@
-"""MCP server resource routes — global and per-conversation enablement (#2263).
+"""MCP server resource routes — global and per-conversation enablement (#2263),
+plus the OAuth browser flow for ``auth: "oauth"`` http servers (#36).
 
 One resource module holds the status/toggle models, handlers, and router.
 ``create_app`` aggregates it alongside the other resource routers. Status is
 read from the live registry (a disabled server may exist only as a config, so
 the listing merges configured entries the registry has never connected).
+
+The OAuth routes are browser navigation endpoints and stay out of the OpenAPI
+schema (``include_in_schema=False``), so the generated API client is unchanged:
+
+- ``GET /api/mcp/oauth/{server}/authorize`` — starts the interactive flow and
+  302s to the provider's authorization URL.
+- ``GET /api/mcp/oauth/callback`` — receives the provider's redirect and
+  resolves the pending flow.
 """
 
 from __future__ import annotations
 
+import asyncio
+import html
 import json
 
 from fastapi import APIRouter, Request
 from pydantic import BaseModel
-from starlette.responses import JSONResponse
+from starlette.responses import HTMLResponse, JSONResponse, RedirectResponse
 
 from .http_auth import _authenticated
+
+# Upper bounds for the browser-facing waits (#36). The authorize route gives
+# the SDK's discovery/registration a bounded window to produce the provider's
+# URL; the callback route waits briefly for the connect result so the page can
+# say connected or why it failed. Both degrade to an explanatory page instead
+# of hanging the tab.
+_AUTHORIZE_START_TIMEOUT_S = 60.0
+_CALLBACK_RESULT_TIMEOUT_S = 10.0
 
 
 class McpServerInfo(BaseModel):
@@ -220,4 +239,181 @@ mcp_router.add_api_route(
             },
         },
     },
+)
+
+
+# -- OAuth browser flow for http servers (#36) --------------------------------
+
+
+def _oauth_page(title: str, message: str, status_code: int = 200) -> HTMLResponse:
+    """A small standalone HTML page for OAuth browser navigation endpoints."""
+    return HTMLResponse(
+        "<!doctype html>"
+        '<html lang="en"><head><meta charset="utf-8">'
+        f"<title>{html.escape(title)}</title>"
+        "<style>body{font-family:system-ui,sans-serif;max-width:40rem;margin:4rem auto;padding:0 1rem;"
+        "color:#1c1e21;background:#f7f7f8}h1{font-size:1.4rem}p{line-height:1.5}</style></head>"
+        f"<body><h1>{html.escape(title)}</h1><p>{html.escape(message)}</p></body></html>",
+        status_code=status_code,
+    )
+
+
+def _oauth_server_state(server: str):
+    """The registry state for ``server``, or None when unknown or not OAuth."""
+    from ..mcp_client import get_registry
+
+    registry = get_registry()
+    if registry is None:
+        return None
+    state = registry.servers.get(server)
+    if state is None or state.config.type != "http" or state.config.auth != "oauth":
+        return None
+    return state
+
+
+@_authenticated
+async def mcp_oauth_authorize(request: Request, username: str):
+    """Start the interactive OAuth flow and bounce the browser to the provider (#36).
+
+    404 for a server that is unknown or does not use OAuth; 302 to the
+    provider's authorization URL once the flow produces one.
+    """
+    from ..mcp_client import get_registry
+
+    server = request.path_params.get("server", "")
+    if _oauth_server_state(server) is None:
+        return _oauth_page(
+            "Unknown OAuth server",
+            f"MCP server '{server}' is not configured, or does not use OAuth.",
+            status_code=404,
+        )
+
+    registry = get_registry()
+    if registry is None:
+        return _oauth_page("Not connected", "The MCP registry is not running.", status_code=503)
+
+    try:
+        outcome = await asyncio.wait_for(
+            registry.authorize_server(server, username),
+            timeout=_AUTHORIZE_START_TIMEOUT_S,
+        )
+    except asyncio.TimeoutError:
+        return _oauth_page(
+            "Authorization did not start",
+            "The MCP server did not answer in time. Try opening the authorize link again.",
+            status_code=504,
+        )
+    except KeyError:
+        return _oauth_page(
+            "Unknown OAuth server",
+            f"MCP server '{server}' is not configured, or does not use OAuth.",
+            status_code=404,
+        )
+
+    if outcome.authorize_url:
+        return RedirectResponse(outcome.authorize_url, status_code=302)
+    if outcome.connected:
+        return _oauth_page(
+            "Already connected",
+            f"MCP server '{server}' is already connected; no authorization needed.",
+        )
+    return _oauth_page(
+        "Could not start authorization",
+        outcome.error or "The authorization flow could not start.",
+        status_code=502,
+    )
+
+
+@_authenticated
+async def mcp_oauth_callback(request: Request, username: str):
+    """Receive the provider's redirect and resolve the pending flow (#36).
+
+    An unknown ``state``, or one belonging to a different user, is a 400 that
+    resolves nothing. A valid callback resolves the flow, waits briefly for
+    the connect result, and reports connected or the failure reason.
+    """
+    from ..mcp_client import ConnState, get_registry
+
+    registry = get_registry()
+    state_token = request.query_params.get("state", "")
+    code = request.query_params.get("code", "")
+    provider_error = request.query_params.get("error", "")
+    iss = request.query_params.get("iss") or None
+
+    if registry is None or not state_token:
+        return _oauth_page(
+            "Authorization failed",
+            "Missing or unknown authorization state. Open the authorize link again.",
+            status_code=400,
+        )
+
+    if provider_error:
+        flow = registry.fail_oauth_flow(state_token, username, f"provider returned error: {provider_error}")
+        if flow is None:
+            return _oauth_page(
+                "Authorization failed",
+                "Unknown, expired, or mismatched authorization state. Open the authorize link again.",
+                status_code=400,
+            )
+        return _oauth_page(
+            "Authorization ended",
+            f"The provider returned '{provider_error}'. Open the authorize link to try again.",
+        )
+
+    if not code:
+        return _oauth_page(
+            "Authorization failed",
+            "The callback carried no authorization code. Open the authorize link again.",
+            status_code=400,
+        )
+
+    flow = registry.complete_oauth_flow(state_token, username, code, iss=iss)
+    if flow is None:
+        return _oauth_page(
+            "Authorization failed",
+            "Unknown, expired, or mismatched authorization state. Open the authorize link again.",
+            status_code=400,
+        )
+
+    # Wait briefly for the connect result so the page can report it.
+    server_state = registry.servers.get(flow.server)
+    if server_state is not None:
+        try:
+            await asyncio.wait_for(server_state.settled_event.wait(), timeout=_CALLBACK_RESULT_TIMEOUT_S)
+        except asyncio.TimeoutError:
+            return _oauth_page(
+                "Connecting",
+                f"Authorization received. MCP server '{flow.server}' is still connecting.",
+            )
+        if server_state.status == ConnState.CONNECTED:
+            return _oauth_page(
+                "Connected",
+                f"MCP server '{flow.server}' is connected. Its tools are available now.",
+            )
+        if server_state.status == ConnState.NEEDS_AUTH:
+            return _oauth_page(
+                "Not connected",
+                f"MCP server '{flow.server}' still needs authorization: {server_state.error or 'unknown reason'}",
+            )
+        return _oauth_page(
+            "Not connected",
+            f"MCP server '{flow.server}' failed to connect: {server_state.error or 'unknown error'}",
+        )
+    return _oauth_page(
+        "Connecting",
+        f"Authorization received. MCP server '{flow.server}' is still connecting.",
+    )
+
+
+mcp_router.add_api_route(
+    "/api/mcp/oauth/{server}/authorize",
+    mcp_oauth_authorize,
+    methods=["GET"],
+    include_in_schema=False,
+)
+mcp_router.add_api_route(
+    "/api/mcp/oauth/callback",
+    mcp_oauth_callback,
+    methods=["GET"],
+    include_in_schema=False,
 )
