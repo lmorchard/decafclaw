@@ -19,6 +19,7 @@ from decafclaw.mise import (
     MiseSection,
     MiseSnapshot,
     collect_mise,
+    probe_resources,
     register_core_probes,
     render_summary,
     reset_default_registry,
@@ -402,3 +403,111 @@ class TestCli:
     async def test_collect_mise_uses_default_registry(self, ctx):
         snapshot = await collect_mise(ctx, sections=["temporal"])
         assert [section.name for section in snapshot.sections] == ["temporal"]
+
+
+def _bg_job(
+    job_id: str, status: str, *, started_ago_sec: float, finished_ago_sec: float | None = None
+) -> SimpleNamespace:
+    """Stand-in for ``BackgroundJob`` as ``_active_background_jobs`` reads it."""
+    now = time.monotonic()
+    return SimpleNamespace(
+        job_id=job_id,
+        status=status,
+        command=f"sleep {job_id}",
+        pid=4242,
+        conv_id="conv-1",
+        started_at=now - started_ago_sec,
+        finished_at=None if finished_ago_sec is None else now - finished_ago_sec,
+    )
+
+
+@pytest.fixture
+def calm_host(monkeypatch):
+    """Keep the resources probe's host gauges unremarkable."""
+    from decafclaw import host_metrics
+
+    monkeypatch.setattr(
+        host_metrics,
+        "collect_static",
+        lambda: {
+            "memory": {"used_percent": 10.0},
+            "load": {"one": 0.1},
+            "disk_root": {"used_percent": 5.0},
+            "cpu_count": 4,
+            "process_count": 1,
+            "uptime_seconds": 86400,
+        },
+    )
+
+
+@pytest.fixture
+def bg_jobs(monkeypatch):
+    """Install stand-in background job managers in the shared registry."""
+    from decafclaw.skills.background import _registry
+
+    def _install(*jobs: SimpleNamespace) -> None:
+        manager = SimpleNamespace(jobs={job.job_id: job for job in jobs})
+        monkeypatch.setattr(_registry, "_managers", {"conv-1": manager})
+
+    return _install
+
+
+class TestResourcesBackgroundJobs:
+    """The resources probe separates running jobs from finished history (#2450)."""
+
+    @pytest.mark.asyncio
+    async def test_summary_counts_only_running_jobs(self, ctx, calm_host, bg_jobs):
+        bg_jobs(
+            _bg_job("run-1", "running", started_ago_sec=30),
+            _bg_job("done-old-1", "completed", started_ago_sec=27000, finished_ago_sec=26859),
+            _bg_job("done-old-2", "completed", started_ago_sec=4000, finished_ago_sec=3900),
+        )
+        section = await probe_resources(ctx)
+        assert section.status == STATUS_OK
+        assert section.attention_count == 0
+        assert "1 running bg job" in section.summary
+        assert "3 bg jobs" not in section.summary
+        assert [job["job_id"] for job in section.data["background_jobs"]] == ["run-1"]
+        assert {job["job_id"] for job in section.data["finished_jobs"]} == {"done-old-1", "done-old-2"}
+
+    @pytest.mark.asyncio
+    async def test_aged_error_job_does_not_flag_attention(self, ctx, calm_host, bg_jobs):
+        # The live bug: an error job from ~7.4h ago held resources in RIPE
+        # until the daemon restarted.
+        bg_jobs(_bg_job("err-old", "error", started_ago_sec=27000, finished_ago_sec=26859))
+        section = await probe_resources(ctx)
+        assert section.status == STATUS_OK
+        assert section.attention_count == 0
+        assert "0 running bg jobs" in section.summary
+        assert section.data["background_jobs"] == []
+        finished = section.data["finished_jobs"]
+        assert [job["job_id"] for job in finished] == ["err-old"]
+        # Finished jobs age from when they finished, not from when they started.
+        assert finished[0]["finished_ms_ago"] >= 26859 * 1000
+
+    @pytest.mark.asyncio
+    async def test_recent_error_job_still_flags_attention(self, ctx, calm_host, bg_jobs):
+        bg_jobs(_bg_job("err-new", "error", started_ago_sec=60, finished_ago_sec=60))
+        section = await probe_resources(ctx)
+        assert section.status == STATUS_RIPE
+        assert section.attention_count == 1
+        assert "0 running bg jobs" in section.summary
+
+    @pytest.mark.asyncio
+    async def test_running_job_elapsed_measured_from_start(self, ctx, calm_host, bg_jobs):
+        bg_jobs(_bg_job("run-1", "running", started_ago_sec=120))
+        section = await probe_resources(ctx)
+        job = section.data["background_jobs"][0]
+        assert job["elapsed_ms"] >= 120 * 1000
+        assert "finished_ms_ago" not in job
+
+    @pytest.mark.asyncio
+    async def test_stopped_and_expired_jobs_are_finished_history(self, ctx, calm_host, bg_jobs):
+        bg_jobs(
+            _bg_job("stop-1", "stopped", started_ago_sec=600, finished_ago_sec=300),
+            _bg_job("exp-1", "expired", started_ago_sec=900, finished_ago_sec=60),
+        )
+        section = await probe_resources(ctx)
+        assert section.status == STATUS_OK
+        assert section.data["background_jobs"] == []
+        assert {job["job_id"] for job in section.data["finished_jobs"]} == {"stop-1", "exp-1"}
