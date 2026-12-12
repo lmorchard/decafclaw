@@ -19,6 +19,7 @@ data/{agent_id}/                    # Admin-level (read-only to workspace tools)
   model_catalog.json                # Discovered models + enable flags + default/judge pointers
   vertex_models_cache.json          # Vertex capability cache scraped from official .md.txt docs (#2320)
   mcp_servers.json                  # MCP server definitions
+  mcp_oauth/{server}.json           # MCP OAuth tokens per server (#36); mode 0600, refused to admin tools
   skill_permissions.json            # Per-skill activation permissions
   shell_allow_patterns.json         # Approved shell command patterns
   shell_scope_rules.jsonl           # Global scope-keyed shell rules (admin_* writes only)

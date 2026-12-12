@@ -15,7 +15,9 @@ from dataclasses import dataclass, field
 from enum import Enum
 from pathlib import Path
 from typing import Any
-from urllib.parse import unquote
+from urllib.parse import parse_qs, unquote, urlparse
+
+from .mcp_oauth import OAUTH_CALLBACK_PATH, FileTokenStorage
 
 log = logging.getLogger(__name__)
 
@@ -106,6 +108,11 @@ class MCPServerConfig:
     cwd: str = ""
     url: str = ""
     headers: dict[str, str] = field(default_factory=dict)
+    # Auth mode for http servers (#36). "oauth" connects through the SDK's
+    # OAuthClientProvider: tokens persist under data/{agent_id}/mcp_oauth/ and
+    # the user authorizes in the web UI. Empty (default) means static headers
+    # only. OAuth requires type "http"; load_mcp_config skips other types.
+    auth: str = ""
     timeout: int = 30000  # ms
     protocol: str = PROTOCOL_AUTO
     # Runtime/global enablement (#2263). Omitted in mcp_servers.json means
@@ -269,6 +276,21 @@ def load_mcp_config(config) -> list[MCPServerConfig]:
             log.warning(f"MCP server {name!r}: description must be a string; ignoring")
             description = ""
 
+        # OAuth for http servers (#36). The only supported value is "oauth";
+        # anything else warns and falls back to static headers. OAuth on a
+        # non-http server has no meaning (the flow needs the web callback), so
+        # the server is skipped rather than silently downgraded.
+        auth = server_data.get("auth", "")
+        if not isinstance(auth, str):
+            log.warning(f"MCP server {name!r}: auth must be a string; ignoring")
+            auth = ""
+        if auth and auth != "oauth":
+            log.warning(f'MCP server {name!r}: unknown auth {auth!r}; expected "oauth". Ignoring.')
+            auth = ""
+        if auth == "oauth" and server_type != "http":
+            log.warning(f'MCP server {name!r}: auth "oauth" requires type "http"; skipping server')
+            continue
+
         configs.append(
             MCPServerConfig(
                 name=name,
@@ -279,6 +301,7 @@ def load_mcp_config(config) -> list[MCPServerConfig]:
                 cwd=cwd,
                 url=server_data.get("url", ""),
                 headers=server_data.get("headers", {}),
+                auth=auth,
                 timeout=server_data.get("timeout", 30000),
                 protocol=protocol,
                 enabled=enabled,
@@ -644,6 +667,28 @@ class MCPConnectionError(MCPReadinessError):
     """Raised when a required MCP server fails to connect."""
 
 
+class MCPAuthorizationRequired(Exception):
+    """An OAuth MCP server needs the user to authorize in a browser (#36).
+
+    Raised from the OAuth redirect handler when no interactive flow is pending
+    (startup, reconnect, mid-session 401). ``connect_server`` recognizes it —
+    inside ``ExceptionGroup`` too, because the HTTP transports use task groups
+    — and parks the server in ``needs_auth`` with a notification instead of
+    marking it failed.
+    """
+
+
+def _find_exception_in_group(exc: BaseException, exc_type: type) -> BaseException | None:
+    """Find the first ``exc_type`` at any depth of an (possibly nested) exception group."""
+    if isinstance(exc, exc_type):
+        return exc
+    for sub in getattr(exc, "exceptions", ()) or ():
+        found = _find_exception_in_group(sub, exc_type)
+        if found is not None:
+            return found
+    return None
+
+
 def _find_mcp_error(exc: BaseException) -> BaseException | None:
     """Find an MCPError inside the task-group ExceptionGroups the SDK raises."""
     from mcp.shared.exceptions import MCPError
@@ -694,6 +739,82 @@ class ConnState(Enum):
     CONNECTED = "connected"
     FAILED = "failed"
     DISABLED = "disabled"
+    # An OAuth http server the user must authorize in the web UI before it can
+    # connect (#36). Auto-reconnect must not retry it; a tool call returns the
+    # authorize URL instead.
+    NEEDS_AUTH = "needs_auth"
+
+
+@dataclass
+class _InteractiveOAuthFlow:
+    """One user-started OAuth authorization for one server (#36).
+
+    Created by :meth:`MCPRegistry.authorize_server`. ``url_future`` resolves
+    with the provider's authorization URL when the redirect handler fires;
+    ``callback_future`` resolves with the SDK's ``AuthorizationCodeResult``
+    when the web callback route delivers the user's code.
+    """
+
+    server: str
+    username: str
+    url_future: asyncio.Future
+    callback_future: asyncio.Future
+
+    @classmethod
+    def create(cls, server: str, username: str) -> "_InteractiveOAuthFlow":
+        loop = asyncio.get_running_loop()
+        return cls(
+            server=server,
+            username=username,
+            url_future=loop.create_future(),
+            callback_future=loop.create_future(),
+        )
+
+    def resolve_url(self, url: str) -> bool:
+        """Deliver the authorization URL to the waiting route. False if already settled."""
+        if self.url_future.done():
+            return False
+        self.url_future.set_result(url)
+        return True
+
+    def resolve_callback(self, result) -> bool:
+        """Deliver the user's authorization code. False if the flow already ended."""
+        if self.callback_future.done():
+            return False
+        self.callback_future.set_result(result)
+        return True
+
+    def fail_callback(self, reason: str) -> bool:
+        """End the flow with an error (e.g. the provider returned ``error=``)."""
+        if self.callback_future.done():
+            return False
+        self.callback_future.set_exception(MCPAuthorizationRequired(reason))
+        return True
+
+    def abandon(self) -> None:
+        """Cancel both futures so any waiters wake and the flow goes inert."""
+        for future in (self.url_future, self.callback_future):
+            if not future.done():
+                future.cancel()
+
+
+@dataclass
+class OAuthFlowOutcome:
+    """What happened when an interactive OAuth flow was started (#36).
+
+    Exactly one of ``authorize_url`` / ``connected`` / ``error`` describes the
+    outcome: the browser must go to ``authorize_url``, the server connected
+    without a prompt (stored token still valid), or the flow could not start.
+    """
+
+    authorize_url: str | None = None
+    connected: bool = False
+    error: str = ""
+
+
+# How long the SDK-side callback handler waits for the user to finish
+# authorization in the browser before parking the server in needs_auth (#36).
+_OAUTH_CALLBACK_TIMEOUT_S = 300.0
 
 
 @dataclass
@@ -719,6 +840,12 @@ class MCPServerState:
     # own exit stack. AnyIO cancel scopes must be exited by the task that
     # entered them (#2263), so teardown happens in the connection task.
     _stop_event: asyncio.Event = field(default_factory=asyncio.Event)
+    # The user-started interactive OAuth flow awaiting their browser callback,
+    # or None (#36). Set by MCPRegistry.authorize_server for the duration of
+    # one connection attempt; the SDK redirect/callback handlers look the flow
+    # up here at call time, so a mid-session 401 after the flow ends parks the
+    # server in needs_auth instead of resolving into a stale future.
+    _oauth_flow: Any = None
 
     @property
     def is_ready(self) -> bool:
@@ -752,19 +879,25 @@ async def _open_stdio_session(server_config: MCPServerConfig, message_handler, *
 
 
 @contextlib.asynccontextmanager
-async def _open_http_session(server_config: MCPServerConfig, message_handler, *, modern: bool):
-    """Open a Streamable HTTP ClientSession and complete the configured handshake."""
+async def _open_http_session(server_config: MCPServerConfig, message_handler, *, modern: bool, auth=None):
+    """Open a Streamable HTTP ClientSession and complete the configured handshake.
+
+    ``auth`` is an ``httpx2.Auth`` (the SDK's OAuthClientProvider for
+    ``auth: "oauth"`` servers, #36); it rides on the same AsyncClient the
+    static ``headers`` use.
+    """
     import httpx2
     from mcp import ClientSession
     from mcp.client.streamable_http import streamable_http_client
 
-    http_client = (
-        # Mirror the SDK's transport defaults: short connect/write/pool waits,
-        # long read waits for server-held response streams.
-        httpx2.AsyncClient(headers=server_config.headers, timeout=httpx2.Timeout(30.0, read=300.0))
-        if server_config.headers
-        else None
-    )
+    # Mirror the SDK's transport defaults: short connect/write/pool waits,
+    # long read waits for server-held response streams.
+    client_kwargs: dict = {"timeout": httpx2.Timeout(30.0, read=300.0)}
+    if server_config.headers:
+        client_kwargs["headers"] = server_config.headers
+    if auth is not None:
+        client_kwargs["auth"] = auth
+    http_client = httpx2.AsyncClient(**client_kwargs) if (server_config.headers or auth is not None) else None
     session_kwargs = {"message_handler": message_handler} if message_handler else {}
     try:
         async with streamable_http_client(server_config.url, http_client=http_client) as (
@@ -808,11 +941,17 @@ async def _wait_settled(state: MCPServerState, owner: asyncio.Task) -> None:
 class MCPRegistry:
     """Registry of MCP server connections and their tools."""
 
-    def __init__(self, event_bus=None):
+    def __init__(self, event_bus=None, config=None):
         self.servers: dict[str, MCPServerState] = {}
         self.event_bus = event_bus
+        # The live Config, for OAuth token storage, the authorize URL, and the
+        # http.enabled gate (#36). None (tests, ad-hoc registries) parks OAuth
+        # servers in needs_auth instead of connecting them.
+        self.config = config
         self._closed: bool = False
         self._connection_tasks: dict[str, asyncio.Task] = {}
+        # OAuth state token -> interactive flow awaiting the user's callback (#36).
+        self._oauth_flows: dict[str, _InteractiveOAuthFlow] = {}
 
     async def reprobe_failed(self) -> list[str]:
         """Re-attempt every FAILED server. Returns the names that recovered.
@@ -1049,6 +1188,225 @@ class MCPRegistry:
         state.resource_templates.clear()
         state.prompts.clear()
         state.settled_event.set()
+
+    # -- OAuth for http servers (#36) -----------------------------------------
+
+    def oauth_authorize_url(self, name: str) -> str | None:
+        """Absolute URL a logged-in web user opens to authorize ``name``, or None.
+
+        None when OAuth cannot run here at all (no config, or the HTTP server
+        is disabled), so callers can degrade to a plain needs_auth message.
+        """
+        if self.config is None or not self.config.http.enabled:
+            return None
+        return f"{self.config.http_callback_base}/api/mcp/oauth/{name}/authorize"
+
+    def _oauth_auth_for(self, server_config: MCPServerConfig):
+        """Build the SDK's OAuthClientProvider for an ``auth: "oauth"`` server (#36).
+
+        Raises:
+            MCPAuthorizationRequired: when OAuth cannot run here at all (no
+                config, or ``http.enabled`` is false), so connect_server parks
+                the server in needs_auth instead of failing it.
+        """
+        from mcp.client.auth import OAuthClientProvider
+        from mcp.shared.auth import OAuthClientMetadata
+        from pydantic import AnyUrl
+
+        if self.config is None or not self.config.http.enabled:
+            log.warning(
+                "MCP server %r: OAuth needs the HTTP server (http.enabled is false); the server stays in needs_auth",
+                server_config.name,
+            )
+            raise MCPAuthorizationRequired("OAuth needs the HTTP server to be enabled")
+
+        storage = FileTokenStorage(self.config.agent_path, server_config.name)
+        client_metadata = OAuthClientMetadata(
+            client_name="DecafClaw",
+            redirect_uris=[AnyUrl(f"{self.config.http_callback_base}{OAUTH_CALLBACK_PATH}")],
+        )
+        provider = OAuthClientProvider(
+            server_url=server_config.url,
+            client_metadata=client_metadata,
+            storage=storage,
+            redirect_handler=self._make_oauth_redirect_handler(server_config.name),
+            callback_handler=self._make_oauth_callback_handler(server_config.name),
+        )
+        # SDK gap workaround (pinned by tests/test_mcp_oauth.py): _initialize
+        # loads stored tokens without an expiry, so after a restart an expired
+        # access token counts as valid and the SDK forces a full
+        # re-authorization. Restore the stored expiry so the provider refreshes.
+        provider.context.token_expiry_time = storage.token_expiry_time()
+        return provider
+
+    def _current_oauth_flow(self, server_name: str) -> _InteractiveOAuthFlow | None:
+        state = self.servers.get(server_name)
+        return state._oauth_flow if state is not None else None
+
+    def _make_oauth_redirect_handler(self, server_name: str):
+        """The provider's redirect handler.
+
+        Interactive: record the pending flow keyed by the URL's ``state`` and
+        hand the URL to the authorize route. Non-interactive (no flow
+        pending): raise MCPAuthorizationRequired so connect_server parks the
+        server in needs_auth with a notification. The lookup happens at call
+        time, so a mid-session 401 after the flow ended cannot resolve into a
+        stale future.
+        """
+
+        async def redirect_handler(authorization_url: str) -> None:
+            flow = self._current_oauth_flow(server_name)
+            if flow is None:
+                raise MCPAuthorizationRequired(f"MCP server {server_name!r} needs authorization")
+            state_token = parse_qs(urlparse(authorization_url).query).get("state", [None])[0]
+            if not state_token:
+                log.warning(
+                    "MCP OAuth URL for %r carries no state parameter; cannot correlate the callback", server_name
+                )
+                raise MCPAuthorizationRequired(f"MCP server {server_name!r} authorization URL lacked state")
+            self._oauth_flows[state_token] = flow
+            flow.resolve_url(authorization_url)
+
+        return redirect_handler
+
+    def _make_oauth_callback_handler(self, server_name: str):
+        """The provider's callback handler: waits for the web callback route.
+
+        On timeout the server goes back to needs_auth (the raised
+        MCPAuthorizationRequired becomes that state in connect_server).
+        """
+
+        async def callback_handler():
+            flow = self._current_oauth_flow(server_name)
+            if flow is None:
+                raise MCPAuthorizationRequired(f"MCP server {server_name!r} needs authorization")
+            try:
+                # The future resolves with the SDK's AuthorizationCodeResult
+                # (the callback route builds it); a fail_callback exception
+                # propagates as-is so the provider's error reaches the logs.
+                return await asyncio.wait_for(flow.callback_future, timeout=_OAUTH_CALLBACK_TIMEOUT_S)
+            except asyncio.TimeoutError:
+                raise MCPAuthorizationRequired(
+                    f"authorization for MCP server {server_name!r} was not completed within "
+                    f"{_OAUTH_CALLBACK_TIMEOUT_S:.0f}s"
+                ) from None
+
+        return callback_handler
+
+    async def authorize_server(self, name: str, username: str) -> OAuthFlowOutcome:
+        """Start the interactive OAuth flow for ``name`` (#36).
+
+        Disconnects the server and starts a connect in interactive mode.
+        Resolves once the provider asks for the user's browser (the outcome
+        carries the authorization URL the route 302s to) or the connect
+        settles without one — a stored token that is still valid connects
+        with no prompt.
+
+        Raises:
+            KeyError: the server is unknown or does not use OAuth.
+        """
+        state = self.servers.get(name)
+        if state is None:
+            raise KeyError(name)
+        cfg = state.config
+        if cfg.type != "http" or cfg.auth != "oauth":
+            raise KeyError(name)
+        if self.config is None or not self.config.http.enabled:
+            return OAuthFlowOutcome(error="OAuth needs the HTTP server to be enabled (http.enabled)")
+
+        # Supersede any earlier flow for this server so its waiters wake.
+        old = state._oauth_flow
+        if old is not None:
+            old.abandon()
+
+        await self.disconnect_server(name)
+        flow = _InteractiveOAuthFlow.create(name, username)
+        state._oauth_flow = flow
+        ready = self.start_connect_server(cfg)
+        ready.add_done_callback(lambda _t: self._finish_oauth_flow(name, flow))
+
+        url_wait = asyncio.ensure_future(flow.url_future)
+        try:
+            done, _pending = await asyncio.wait({url_wait, ready}, return_when=asyncio.FIRST_COMPLETED)
+        finally:
+            if not url_wait.done():
+                url_wait.cancel()
+
+        if url_wait in done and not url_wait.cancelled():
+            return OAuthFlowOutcome(authorize_url=url_wait.result())
+        if state.status == ConnState.CONNECTED:
+            return OAuthFlowOutcome(connected=True)
+        return OAuthFlowOutcome(error=state.error or f"connection did not start ({state.status.value})")
+
+    def _finish_oauth_flow(self, name: str, flow: _InteractiveOAuthFlow) -> None:
+        """Detach ``flow`` once its connection attempt settles, whatever the outcome."""
+        state = self.servers.get(name)
+        if state is not None and state._oauth_flow is flow:
+            state._oauth_flow = None
+        for token, candidate in list(self._oauth_flows.items()):
+            if candidate is flow:
+                del self._oauth_flows[token]
+
+    def complete_oauth_flow(self, state_token: str, username: str, code: str, iss: str | None = None):
+        """Deliver the provider's code to a pending flow. Returns the flow, or None.
+
+        None means the state is unknown or belongs to a different user; the
+        route answers 400 and resolves nothing.
+        """
+        flow = self._oauth_flows.get(state_token)
+        if flow is None or flow.username != username:
+            return None
+        from mcp.shared.auth import AuthorizationCodeResult
+
+        if not flow.resolve_callback(AuthorizationCodeResult(code=code, state=state_token, iss=iss)):
+            return None
+        return flow
+
+    def fail_oauth_flow(self, state_token: str, username: str, reason: str):
+        """End a pending flow with an error (provider sent ``error=``). Returns the flow, or None."""
+        flow = self._oauth_flows.get(state_token)
+        if flow is None or flow.username != username:
+            return None
+        if not flow.fail_callback(reason):
+            return None
+        return flow
+
+    async def _set_needs_auth(self, name: str, state: MCPServerState, exit_stack, exc: BaseException, gen: int) -> None:
+        """Park ``name`` in needs_auth and (when HTTP is up) notify once (#36)."""
+        log.warning("MCP server %r needs authorization: %s", name, exc)
+        try:
+            await exit_stack.__aexit__(None, None, None)
+        except Exception as cleanup_exc:
+            log.debug("MCP server %r exit-stack cleanup failed: %s", name, cleanup_exc)
+        if state._generation == gen:
+            state.session = None
+            state.capabilities = None
+            state.tools.clear()
+            state.tool_definitions.clear()
+            state.resources.clear()
+            state.resource_templates.clear()
+            state.prompts.clear()
+            state.status = ConnState.NEEDS_AUTH
+            state.error = str(exc)
+            state._exit_stack = None
+            state.settled_event.set()
+        if self.config is not None and self.config.http.enabled:
+            from . import notifications
+
+            try:
+                await notifications.notify(
+                    self.config,
+                    self.event_bus,
+                    category="mcp",
+                    title=f"MCP server {name} needs authorization",
+                    body=(
+                        f"MCP server {name!r} requires OAuth. Open the authorization link "
+                        "in a browser where you are logged in to the DecafClaw web UI."
+                    ),
+                    link=self.oauth_authorize_url(name),
+                )
+            except Exception as notify_exc:
+                log.debug("failed to notify for MCP server %r: %s", name, notify_exc)
 
     def start_connect_server(self, server_config: MCPServerConfig) -> asyncio.Task:
         """Start connecting to a single MCP server in the background.
@@ -1315,6 +1673,12 @@ class MCPRegistry:
                 state.settled_event.set()
             raise
         except BaseException as e:
+            # The HTTP transports run inside task groups, so an OAuth refusal
+            # can arrive wrapped in an ExceptionGroup (#36).
+            auth_required = _find_exception_in_group(e, MCPAuthorizationRequired)
+            if auth_required is not None:
+                await self._set_needs_auth(name, state, exit_stack, auth_required, gen)
+                return
             log.warning(f"MCP server {name!r} failed to connect: {e}")
             try:
                 await exit_stack.__aexit__(None, None, None)
@@ -1345,17 +1709,26 @@ class MCPRegistry:
         unknown ``server/discover``. A -32022 that names a modern revision is
         positive evidence of a modern-only server, so the connection is retried
         with discovery.
+
+        ``auth: "oauth"`` servers (#36) get the SDK's OAuthClientProvider on
+        the same AsyncClient the static headers use.
         """
+        auth = None
+        if server_config.auth == "oauth":
+            auth = self._oauth_auth_for(server_config)
+
         if server_config.protocol == PROTOCOL_MODERN:
-            return await exit_stack.enter_async_context(_open_http_session(server_config, message_handler, modern=True))
+            return await exit_stack.enter_async_context(
+                _open_http_session(server_config, message_handler, modern=True, auth=auth)
+            )
         if server_config.protocol == PROTOCOL_LEGACY:
             return await exit_stack.enter_async_context(
-                _open_http_session(server_config, message_handler, modern=False)
+                _open_http_session(server_config, message_handler, modern=False, auth=auth)
             )
 
         try:
             return await exit_stack.enter_async_context(
-                _open_http_session(server_config, message_handler, modern=False)
+                _open_http_session(server_config, message_handler, modern=False, auth=auth)
             )
         except Exception as exc:
             mcp_error = _find_mcp_error(exc)
@@ -1367,7 +1740,9 @@ class MCPRegistry:
                 PROTOCOL_MODERN,
             )
 
-        return await exit_stack.enter_async_context(_open_http_session(server_config, message_handler, modern=True))
+        return await exit_stack.enter_async_context(
+            _open_http_session(server_config, message_handler, modern=True, auth=auth)
+        )
 
     def _make_tool_caller(self, server_name, tool_name, timeout_ms):
         """Create an async callable that invokes an MCP tool.
@@ -1378,6 +1753,14 @@ class MCPRegistry:
 
         async def call_tool(arguments):
             from .media import ToolResult
+
+            # An OAuth server the user has not authorized yet (#36): point the
+            # caller at the authorize URL instead of pretending to reconnect.
+            state = self.servers.get(server_name)
+            if state is not None and state.status == ConnState.NEEDS_AUTH:
+                url = self.oauth_authorize_url(server_name)
+                detail = f": open {url}" if url else ""
+                return ToolResult(text=f"[error: MCP server {server_name} needs authorization{detail}]")
 
             # Try auto-reconnect if server is down
             if not await self._maybe_reconnect(server_name):
@@ -1425,6 +1808,11 @@ class MCPRegistry:
             return False
 
         if not state.config.enabled or state.status == ConnState.DISABLED:
+            return False
+
+        # A needs_auth server waits for the user's browser, not for a retry
+        # (#36). Reconnecting would only re-trigger the OAuth refusal.
+        if state.status == ConnState.NEEDS_AUTH:
             return False
 
         if state.status == ConnState.CONNECTED:
@@ -1485,8 +1873,12 @@ class MCPRegistry:
         connected = sum(1 for s in self.servers.values() if s.status == ConnState.CONNECTED)
         failed = sum(1 for s in self.servers.values() if s.status == ConnState.FAILED)
         connecting = sum(1 for s in self.servers.values() if s.status == ConnState.CONNECTING)
+        needs_auth = sum(1 for s in self.servers.values() if s.status == ConnState.NEEDS_AUTH)
         total_tools = sum(len(s.tools) for s in self.servers.values())
-        log.info(f"MCP: {connected} connected, {connecting} connecting, {failed} failed, {total_tools} tool(s)")
+        auth_str = f", {needs_auth} needs auth" if needs_auth else ""
+        log.info(
+            f"MCP: {connected} connected, {connecting} connecting, {failed} failed{auth_str}, {total_tools} tool(s)"
+        )
 
     async def wait_for_server(self, name: str, timeout: float | None = 30.0) -> bool:
         """Wait for a single MCP server to connect or fail within deadline.
@@ -1517,6 +1909,10 @@ class MCPRegistry:
 
         if state.status == ConnState.CONNECTED:
             return True
+        if state.status == ConnState.NEEDS_AUTH:
+            url = self.oauth_authorize_url(name)
+            hint = f" — open {url} to authorize" if url else ""
+            raise MCPConnectionError(f"Required MCP server {name!r} needs authorization{hint}")
         raise MCPConnectionError(
             f"Required MCP server {name!r} failed to connect: {state.error or 'connection failed'}"
         )
@@ -1639,7 +2035,7 @@ async def init_mcp(config, event_bus=None, wait: bool = False) -> MCPRegistry | 
         log.info("No MCP servers configured")
         return None
 
-    _registry = MCPRegistry(event_bus=event_bus)
+    _registry = MCPRegistry(event_bus=event_bus, config=config)
     if wait:
         await _registry.connect_all(configs, wait=True)
     else:
