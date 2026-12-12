@@ -598,7 +598,9 @@ def write_review_artifacts(config, reviews: list[ProfileReview], *, now: datetim
 
 def main(argv: list[str] | None = None) -> int:
     """CLI entry point: ``python -m decafclaw.agent_review``."""
-    parser = argparse.ArgumentParser(prog="python -m decafclaw.agent_review", description=__doc__.splitlines()[0])
+    parser = argparse.ArgumentParser(
+        prog="python -m decafclaw.agent_review", description=__doc__.splitlines()[0] if __doc__ else None
+    )
     parser.add_argument("--profile", help="review only this specialist profile")
     parser.add_argument("--json", action="store_true", help="print machine-readable findings instead of Markdown")
     parser.add_argument("--write", action="store_true", help="persist artifacts under workspace/agent_reviews/<stamp>/")
