@@ -15,6 +15,7 @@ import importlib.util
 import io
 import json
 import pathlib
+import re
 import sys
 import urllib.error
 
@@ -219,3 +220,21 @@ def test_main_without_token_fails_cleanly(tmp_path, monkeypatch):
     monkeypatch.setenv("DATA_HOME", str(tmp_path))  # empty: no tokens file
     code = dw.main(["--new-sha", NEW_SHA], opener=_CapturingOpener())
     assert code == 1
+
+
+# -- Runtime-package boundary -----------------------------------------------------
+
+_DECAFCLAW_IMPORT_RE = re.compile(r"^\s*(?:import|from)\s+.*\bdecafclaw\b", re.MULTILINE)
+
+
+def test_watch_script_does_not_import_decafclaw():
+    """The helper must stay stdlib-only: a broken deploy cannot take the watch trigger down."""
+    text = _SCRIPT.read_text(encoding="utf-8")
+    assert not _DECAFCLAW_IMPORT_RE.search(text), "deploy_watch.py must not import the runtime package"
+
+
+def test_watch_script_import_boundary_detects_violation(tmp_path):
+    """The boundary check must fail on a real violation, not pass vacuously."""
+    bad = tmp_path / "bad_script.py"
+    bad.write_text("import decafclaw\nfrom decafclaw import context\n", encoding="utf-8")
+    assert _DECAFCLAW_IMPORT_RE.search(bad.read_text(encoding="utf-8"))

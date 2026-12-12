@@ -53,7 +53,12 @@ manifest error, rejected at load time.
 The helper resolves its auth token in this order: `--token`, the
 `DECAFCLAW_WEB_TOKEN` environment variable, or the first token in the
 agent's `web_tokens.json` (`<DATA_HOME>/<agent id>/web_tokens.json`,
-overridable with `--tokens-file`). It POSTs to `--url` (env
+overridable with `--tokens-file`). The file fallback reads
+`DECAFCLAW_AGENT_ID` (default `decafclaw`) and `DATA_HOME` (default
+`./data`), matching the runtime defaults — a systemd post-start hook
+running with neither set looks under `<cwd>/data/decafclaw/`, so
+non-default deployments need `--tokens-file` or `DECAFCLAW_WEB_TOKEN`.
+It POSTs to `--url` (env
 `DECAFCLAW_WEB_URL`, default `http://127.0.0.1:18880`) +
 `/api/ops/deploy-watch` with the token as the `decafclaw_session`
 cookie. Exit code `0` means the trigger was accepted; `1` means it

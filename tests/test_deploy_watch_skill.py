@@ -234,13 +234,39 @@ def test_tool_returns_findings_from_journal(ctx, monkeypatch):
 
 
 def test_tool_init_stores_skill_config(ctx, monkeypatch):
+    """init() must store the resolved config: the scan has to use its unit and thresholds.
+
+    A fail-open note appears whether or not init() stored anything, so the
+    assertion observes behavior only the stored config can produce: the
+    journalctl invocation carries the configured unit, and three ERROR lines
+    fire a finding (below the default error_threshold of 5).
+    """
     import subprocess
 
-    def missing(*args, **kwargs):
-        raise FileNotFoundError("journalctl")
+    captured = {}
 
-    monkeypatch.setattr(subprocess, "run", missing)
-    cfg = SkillConfig(log_unit="custom-unit", error_threshold=3)
-    init(ctx.config, cfg)
-    result = deploy_watch_scan(ctx)  # journalctl missing -> fail-open note either way
-    assert "journalctl" in result.text
+    class FakeCompleted:
+        returncode = 0
+        # Three ERROR lines: silent at the default threshold (5), a finding
+        # at the configured threshold (3).
+        stdout = (
+            "\n".join(f"2026-12-11T21:32:{i:02d}+00:00 host custom-unit[1]: ERROR boom {i}" for i in range(3)) + "\n"
+        )
+        stderr = ""
+
+    def fake_run(cmd, **kwargs):
+        captured["cmd"] = cmd
+        return FakeCompleted()
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    init(ctx.config, SkillConfig(log_unit="custom-unit", error_threshold=3))
+    try:
+        result = deploy_watch_scan(ctx)
+    finally:
+        init(ctx.config, SkillConfig())  # restore defaults; the holder is process-global
+    # The journalctl invocation carries the configured unit, not the default.
+    assert "custom-unit" in captured["cmd"]
+    assert "decafclaw" not in captured["cmd"]
+    assert result.data["clean"] is False
+    categories = {f["category"] for f in result.data["findings"]}
+    assert "error_burst" in categories
