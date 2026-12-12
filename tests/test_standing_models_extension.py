@@ -292,7 +292,7 @@ class TestMissingPages:
         _write_page(vault, "agent/pages/standing/fleet.md", "> tl;dr: VM 302.\n")
         ctx.config.standing_models = ["agent/pages/standing/fleet.md"]
 
-        for mode in (ComposerMode.HEARTBEAT, ComposerMode.SCHEDULED, ComposerMode.CHILD_AGENT):
+        for mode in (ComposerMode.UNATTENDED, ComposerMode.SCHEDULED, ComposerMode.CHILD_AGENT):
             ctx.composer.mode = mode
             assert await _hook(ctx) is None
 

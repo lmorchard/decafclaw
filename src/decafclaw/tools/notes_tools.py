@@ -25,7 +25,7 @@ def _resolve_conv_id(ctx: "Context") -> str:
     reads always target the same file. Resolves via ``Context.key()`` with the
     notes subsystem's ``"default"`` sentinel: ``ctx.conv_id`` may be empty in
     contexts that key off ``channel_id`` instead (top-level Mattermost messages,
-    some scheduled/heartbeat code paths)."""
+    some scheduled/unattended code paths)."""
     return ctx.key(fallback="default")
 
 

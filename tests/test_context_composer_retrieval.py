@@ -107,7 +107,7 @@ class TestComposeWikiContext:
             config,
             "hello",
             [],
-            ComposerMode.HEARTBEAT,
+            ComposerMode.UNATTENDED,
         )
         assert msgs == []
         assert entry is None
@@ -223,7 +223,7 @@ class TestComposeVaultGuide:
     @pytest.mark.parametrize(
         "mode",
         [
-            ComposerMode.HEARTBEAT,
+            ComposerMode.UNATTENDED,
             ComposerMode.SCHEDULED,
             ComposerMode.CHILD_AGENT,
         ],
@@ -343,7 +343,7 @@ class TestComposeVaultGuideIntegration:
             ),
         ):
             composer = ContextComposer()
-            result = await composer.compose(ctx, "hello", [], mode=ComposerMode.HEARTBEAT)
+            result = await composer.compose(ctx, "hello", [], mode=ComposerMode.UNATTENDED)
         system_msgs = [m["content"] for m in result.messages if m["role"] == "system"]
         assert not any("<vault_guide>" in c for c in system_msgs)
 
@@ -814,7 +814,7 @@ class TestComposeRecentJournal:
     @pytest.mark.parametrize(
         "mode",
         [
-            ComposerMode.HEARTBEAT,
+            ComposerMode.UNATTENDED,
             ComposerMode.SCHEDULED,
             ComposerMode.CHILD_AGENT,
         ],

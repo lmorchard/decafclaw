@@ -103,7 +103,7 @@ async def test_schedule_turn_rejects_child_agents_and_unattended(ctx):
     assert "[error: schedule_turn is only available in interactive user conversations]" in result2.text
     assert result2.data["error"] == "unattended_or_child_not_permitted"
 
-    ctx.task_mode = TaskMode.HEARTBEAT
+    ctx.task_mode = TaskMode.UNATTENDED
     result3 = await tool_schedule_turn(ctx, delay_seconds=60, reason="Check something")
     assert "[error: schedule_turn is only available in interactive user conversations]" in result3.text
     assert result3.data["error"] == "unattended_or_child_not_permitted"

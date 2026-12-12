@@ -249,7 +249,7 @@ class TurnKind(Enum):
     """Classification of agent turn origins."""
 
     USER = "user"
-    HEARTBEAT_SECTION = "heartbeat_section"
+    UNATTENDED = "unattended"
     SCHEDULED_TASK = "scheduled_task"
     CHILD_AGENT = "child_agent"
     WAKE = "wake"
@@ -270,7 +270,7 @@ class TurnKind(Enum):
 
 # Kinds that use Context.for_task (sensible skip defaults for background work).
 TASK_KINDS = {
-    TurnKind.HEARTBEAT_SECTION,
+    TurnKind.UNATTENDED,
     TurnKind.SCHEDULED_TASK,
     TurnKind.CHILD_AGENT,
     TurnKind.WAKE,
@@ -278,7 +278,7 @@ TASK_KINDS = {
 
 # Default TaskMode for each task kind (can be overridden by caller).
 KIND_TASK_MODE = {
-    TurnKind.HEARTBEAT_SECTION: TaskMode.HEARTBEAT,
+    TurnKind.UNATTENDED: TaskMode.UNATTENDED,
     TurnKind.SCHEDULED_TASK: TaskMode.SCHEDULED,
     TurnKind.CHILD_AGENT: TaskMode.CHILD_AGENT,
     TurnKind.WAKE: TaskMode.BACKGROUND_WAKE,
@@ -334,7 +334,7 @@ def parse_task_mode(value: str | None) -> TaskMode | None:
 EPHEMERAL_TASK_KINDS = TASK_KINDS - {TurnKind.WAKE}
 
 # Kinds whose conversation state (skills, vault flags) should be persisted.
-# Ephemeral task kinds (heartbeat/scheduled/child) don't need per-conv state.
+# Ephemeral task kinds (unattended/scheduled/child) don't need per-conv state.
 STATE_PERSIST_KINDS = {TurnKind.USER, TurnKind.WAKE}
 
 
@@ -891,8 +891,7 @@ class _TurnLifecycle:
                 self.manager._record_turn_recency(conv_id)
             async with self.state.lock:
                 # Circuit breaker tracking is USER-only (task turns are
-                # externally rate-limited by the scheduler / heartbeat
-                # timer).
+                # externally rate-limited by the scheduler).
                 if self.kind is TurnKind.USER:
                     self.manager._circuit_breaker_record(self.state)
                 self.state.busy = False
@@ -2863,7 +2862,7 @@ class ConversationManager:
         Best-effort: recency is presentation metadata, so an index write that
         fails (missing file, disk error) must not fail a turn that already
         settled successfully. ``touch`` is a no-op for conversations with no
-        index entry, which is what keeps schedule/heartbeat/system
+        index entry, which is what keeps schedule/system
         conversations out of the sidebar.
         """
         from .web.conversations import ConversationIndex

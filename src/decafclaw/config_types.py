@@ -122,7 +122,7 @@ class RecentJournalConfig:
 
     Only entries newer than the last one already surfaced this
     conversation are injected (high-water mark on ``ComposerState``), so
-    each entry appears at most once. Skipped for heartbeat / scheduled /
+    each entry appears at most once. Skipped for unattended / scheduled /
     child-agent modes.
     """
 

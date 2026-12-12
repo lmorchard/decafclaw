@@ -12,7 +12,7 @@ from decafclaw.context_types import ComposerMode
 class TestComposerMode:
     def test_all_modes_exist(self):
         assert ComposerMode.INTERACTIVE.value == "interactive"
-        assert ComposerMode.HEARTBEAT.value == "heartbeat"
+        assert ComposerMode.UNATTENDED.value == "unattended"
         assert ComposerMode.SCHEDULED.value == "scheduled"
         assert ComposerMode.CHILD_AGENT.value == "child_agent"
         assert ComposerMode.SPECIALIST.value == "specialist"

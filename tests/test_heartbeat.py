@@ -285,7 +285,7 @@ async def test_run_section_turn_routes_through_manager(config, monkeypatch):
 
     assert len(seen) == 1
     assert seen[0]["conv_id"] == "heartbeat-T-0"
-    assert seen[0]["kind"] is TurnKind.HEARTBEAT_SECTION
+    assert seen[0]["kind"] is TurnKind.UNATTENDED
     assert result["is_ok"] is True
     assert result["context_id"] is None
 

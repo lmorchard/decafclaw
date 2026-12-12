@@ -114,7 +114,7 @@ async def test_heartbeat_conv_gets_its_own_wake(ctx, config, monkeypatch):
     """Job started from a heartbeat conv fires wake on that heartbeat conv_id."""
     ctx.config.workspace_path.mkdir(parents=True, exist_ok=True)
     ctx.conv_id = "heartbeat-T-0"
-    ctx.task_mode = TaskMode.HEARTBEAT
+    ctx.task_mode = TaskMode.UNATTENDED
 
     manager = ConversationManager(config, ctx.event_bus)
     ctx.manager = manager

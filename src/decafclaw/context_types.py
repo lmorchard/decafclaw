@@ -25,7 +25,8 @@ class ComposerMode(enum.Enum):
 
     Callers set the mode via ``ctx.task_mode`` (mapped in ``run_agent_turn``):
     - INTERACTIVE — default for Mattermost and the web UI
-    - HEARTBEAT — periodic heartbeat tasks (skips memory + wiki)
+    - UNATTENDED — unattended system turns with no human supervising
+      (skips memory + wiki); schedules ride the same class (#2350)
     - SCHEDULED — cron-style scheduled tasks (skips memory + wiki)
     - CHILD_AGENT — delegate_task sub-agents (skips memory + wiki)
     - SPECIALIST — an explicit agent profile turn (#2299); skips
@@ -37,7 +38,7 @@ class ComposerMode(enum.Enum):
     """
 
     INTERACTIVE = "interactive"
-    HEARTBEAT = "heartbeat"
+    UNATTENDED = "unattended"
     SCHEDULED = "scheduled"
     CHILD_AGENT = "child_agent"
     SPECIALIST = "specialist"
@@ -47,7 +48,7 @@ class ComposerMode(enum.Enum):
         """True when this mode skips interactive-only context sources.
 
         Use ``SKIP_MODES`` (or this property) instead of re-declaring
-        ``{HEARTBEAT, SCHEDULED, CHILD_AGENT}`` at a call site (#1355).
+        ``{UNATTENDED, SCHEDULED, CHILD_AGENT}`` at a call site (#1355).
         """
         return self in SKIP_MODES
 
@@ -64,7 +65,7 @@ class TaskMode(enum.Enum):
     """
 
     INTERACTIVE = ""  # attended user / workflow turns
-    HEARTBEAT = "heartbeat"
+    UNATTENDED = "unattended"  # unattended system turns (schedules ride the same class, #2350)
     SCHEDULED = "scheduled"
     CHILD_AGENT = "child_agent"
     BACKGROUND_WAKE = "background_wake"
@@ -90,9 +91,10 @@ class TaskModeTraits:
       someone who can answer. ``BACKGROUND_WAKE`` keeps interactive context but
       fires autonomously on the user's conversation, where nobody is watching.
     - ``watched`` means a transport subscriber renders the turn's live
-      progress (``text_before_tools``). Heartbeat, scheduled, and child turns
-      run on synthetic conversation ids no transport ever subscribed to, so
-      only their final tool text reaches anyone (``UNWATCHED_TASK_MODES``).
+      progress (``text_before_tools``). Unattended, scheduled, and child
+      turns run on synthetic conversation ids no transport ever subscribed
+      to, so only their final tool text reaches anyone
+      (``UNWATCHED_TASK_MODES``).
       A wake turn runs on the user's real conversation, which does have a
       live subscriber.
     """
@@ -104,7 +106,7 @@ class TaskModeTraits:
 
 TASK_MODE_TRAITS: dict[TaskMode, TaskModeTraits] = {
     TaskMode.INTERACTIVE: TaskModeTraits(ComposerMode.INTERACTIVE),
-    TaskMode.HEARTBEAT: TaskModeTraits(ComposerMode.HEARTBEAT, unattended=True, watched=False),
+    TaskMode.UNATTENDED: TaskModeTraits(ComposerMode.UNATTENDED, unattended=True, watched=False),
     TaskMode.SCHEDULED: TaskModeTraits(ComposerMode.SCHEDULED, unattended=True, watched=False),
     TaskMode.CHILD_AGENT: TaskModeTraits(ComposerMode.CHILD_AGENT, watched=False),
     TaskMode.BACKGROUND_WAKE: TaskModeTraits(ComposerMode.INTERACTIVE, unattended=True),

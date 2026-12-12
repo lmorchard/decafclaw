@@ -179,11 +179,11 @@ async def run_section_turn(
     try:
         future = await manager.enqueue_turn(
             conv_id=conv_id,
-            kind=TurnKind.HEARTBEAT_SECTION,
+            kind=TurnKind.UNATTENDED,
             context_setup=context_setup,
             prompt=prompt,
             history=[],
-            task_mode=TaskMode.HEARTBEAT,
+            task_mode=TaskMode.UNATTENDED,
             user_id=f"heartbeat-{section.get('source', 'workspace')}",
             metadata={"source": section.get("source", "workspace")},
         )

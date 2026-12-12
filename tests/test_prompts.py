@@ -518,7 +518,7 @@ class TestUpdateSystemPrompt:
 
     @pytest.mark.asyncio
     async def test_update_blocked_on_unattended_turns(self, ctx):
-        ctx.task_mode = TaskMode.HEARTBEAT
+        ctx.task_mode = TaskMode.UNATTENDED
         ctx.request_confirmation = _mock_confirm(approved=True)
 
         result = await tool_update_system_prompt(ctx, "USER.md", "scheduled content\n")

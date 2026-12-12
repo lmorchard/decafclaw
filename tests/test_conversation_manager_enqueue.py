@@ -492,7 +492,7 @@ def test_parse_task_mode_none_stays_none():
 @pytest.mark.parametrize(
     ("wire", "expected"),
     [
-        ("heartbeat", TaskMode.HEARTBEAT),
+        ("unattended", TaskMode.UNATTENDED),
         ("scheduled", TaskMode.SCHEDULED),
         ("child_agent", TaskMode.CHILD_AGENT),
         ("background_wake", TaskMode.BACKGROUND_WAKE),
@@ -511,7 +511,7 @@ def test_parse_task_mode_unknown_falls_back_to_interactive():
 
 
 @pytest.mark.asyncio
-async def test_enqueue_turn_heartbeat_kind_uses_for_task(manager, config, monkeypatch):
+async def test_enqueue_turn_unattended_kind_uses_for_task(manager, config, monkeypatch):
     seen_ctx = {}
 
     async def fake_run_agent_turn(ctx, user_message, history, **kwargs):
@@ -526,13 +526,13 @@ async def test_enqueue_turn_heartbeat_kind_uses_for_task(manager, config, monkey
 
     future = await manager.enqueue_turn(
         conv_id="heartbeat-T-0",
-        kind=TurnKind.HEARTBEAT_SECTION,
+        kind=TurnKind.UNATTENDED,
         prompt="do section",
         history=[],
-        task_mode=TaskMode.HEARTBEAT,
+        task_mode=TaskMode.UNATTENDED,
     )
     await future
-    assert seen_ctx["task_mode"] is TaskMode.HEARTBEAT
+    assert seen_ctx["task_mode"] is TaskMode.UNATTENDED
     assert seen_ctx["skip_reflection"] is True
     assert seen_ctx["skip_vault_retrieval"] is True
 
@@ -599,22 +599,22 @@ async def test_inbox_stores_task_mode_wire_string_and_drain_restores_member(mana
 
     future = await manager.enqueue_turn(
         conv_id="c1",
-        kind=TurnKind.HEARTBEAT_SECTION,
+        kind=TurnKind.UNATTENDED,
         prompt="do section",
         history=[],
-        task_mode=TaskMode.HEARTBEAT,
+        task_mode=TaskMode.UNATTENDED,
     )
 
     from decafclaw.inbox import _read_inbox
 
     stored = _read_inbox(manager.config, "c1")
-    assert [record["task_mode"] for record in stored] == ["heartbeat"]
+    assert [record["task_mode"] for record in stored] == ["unattended"]
 
     state.busy = False
     await manager._drain_pending(state)
     await asyncio.wait_for(future, timeout=2.0)
 
-    assert seen_ctx["task_mode"] is TaskMode.HEARTBEAT
+    assert seen_ctx["task_mode"] is TaskMode.UNATTENDED
 
 
 @pytest.mark.asyncio

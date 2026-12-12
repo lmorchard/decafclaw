@@ -409,7 +409,7 @@ class TestPruneResolvedErrors:
     def test_prune_skipped_in_non_interactive_modes(self):
         """Heartbeat / scheduled / child turns skip pruning, like memory
         retrieval. The size/age clear is unaffected by mode."""
-        for mode in (ComposerMode.HEARTBEAT, ComposerMode.SCHEDULED, ComposerMode.CHILD_AGENT):
+        for mode in (ComposerMode.UNATTENDED, ComposerMode.SCHEDULED, ComposerMode.CHILD_AGENT):
             history = self._resolved_history()
             clear_old_tool_results(history, _cfg(), mode=mode)
             assert history[2]["content"].startswith("[error"), f"expected no prune in {mode}"
@@ -520,7 +520,7 @@ class TestPruneSupersededReads:
                 "1| hello world\n2| second line of the file\n3| third line here\n4| fourth line added",
             ]
         )
-        for mode in (ComposerMode.HEARTBEAT, ComposerMode.SCHEDULED, ComposerMode.CHILD_AGENT):
+        for mode in (ComposerMode.UNATTENDED, ComposerMode.SCHEDULED, ComposerMode.CHILD_AGENT):
             history = self._history(
                 [
                     "1| hello world\n2| second line of the file\n3| third line here",
