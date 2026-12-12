@@ -25,11 +25,11 @@ from .confirmations import (
 from .context import Context, TaskMode, TokenUsage
 from .context_types import ROLE_REMAP, InjectionCursors
 from .conversation_paths import iter_conversation_archives, iter_conversation_dirs
-from .sentinels import is_background_wake_ok
 from .llm import call_llm_streaming, ensure_model_context_window
 from .llm.history import without_provider_data
 from .media import TerminationReason, ToolResult
 from .model_catalog import effective_default_model, effective_turn_model
+from .sentinels import is_background_wake_ok
 from .workflow.journal import load_journal, save_journal
 from .workflow.paths import workflow_path
 
