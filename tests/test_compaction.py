@@ -1288,33 +1288,16 @@ class TestPreCompactionClear:
         snapshot and the security-flag scan still read the original bodies."""
         config.compaction.preserve_turns = 2
         config.compaction.memory_sweep_enabled = False
-        history: list = []
-
-        class MockAuxClient:
-            def __init__(self):
-                self.messages = []
-
-            async def __call__(self, messages, **kwargs):
-                self.messages = messages
-                return {
-                    "content": "Summary of earlier conversation.",
-                    "tool_calls": None,
-                    "role": "assistant",
-                    "usage": None,
-                }
-
-        ctx.aux_llm = lambda: MockAuxClient()  # type: ignore
 
         # Exercise the internals directly: the cleared copy feeds the
         # summarizer while ``mode.old_messages`` keeps the original.
-        from decafclaw.compaction import _determine_compaction_mode, _pre_compaction_clear
         from decafclaw.archive import read_archive
+        from decafclaw.compaction import _determine_compaction_mode, _pre_compaction_clear
 
         archive = read_archive(config, "test-conv")
         archive = [m for m in archive if m.get("role") not in ("compaction", "model", "mode")]
         turns = _split_into_turns(archive)
         old_turns = turns[:-2]
-        recent = turns[-2:]
         mode = _determine_compaction_mode(archive, old_turns, config, "test-conv")
         assert mode is not None
         cleared = _pre_compaction_clear(config, mode)
