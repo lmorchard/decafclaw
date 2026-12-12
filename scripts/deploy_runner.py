@@ -169,10 +169,10 @@ def _validate_hook_placeholders(command: str, where: str) -> None:
 
 def _substitute_hook_placeholders(command: str, facts: dict[str, str]) -> str:
     def repl(match: re.Match) -> str:
-        name = match.group(1)
+        name = match.group(1) or ""
         # Unknown names were rejected at load time; anything missing from
         # ``facts`` stays literal so a manual hook invocation degrades visibly.
-        return facts.get(name, match.group(0))
+        return facts[name] if name in facts else match.group(0)
 
     return HOOK_PLACEHOLDER_RE.sub(repl, command)
 
