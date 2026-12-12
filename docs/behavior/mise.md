@@ -14,8 +14,11 @@ body-portaled status board — per-section status chips (`ok` / `ripe` /
 `idle` / `waiting` / `fault`), one-line summaries, attention counts, and
 clickable pointers: `[[vault/page]]` and `vault://…` pointers open the
 in-session wiki viewer, workspace paths (`workspace://…` or relative) open
-the file viewer, and URL pointers open in a new tab (#2402). Handing off
-closes the panel. A Refresh button
+the file viewer, `conv://…` pointers jump to the conversation transcript
+(#2448), and URL pointers open in a new tab (#2402). Labels stay compact —
+a wiki page shows its last segment (`2026-12-12`), a scheduled run shows
+`schedule-kindle (05:00)` — with the full target kept in `title`/`href`.
+Handing off closes the panel. A Refresh button
 triggers a live collection; the header shows the last-collected age.
 
 The board reads `GET /api/mise` (`web/mise_routes.py`):
@@ -67,9 +70,10 @@ overrides it. The snapshot schema is stable:
 
 Every probe returns a `MiseSection` with a stable `name`, a `status` of
 `ok` / `ripe` / `idle` / `waiting` / `fault`, a non-negative
-`attention_count`, a one-line `summary`, optional `pointers` (vault or
-workspace paths, issue/PR URLs — never transcripts or email bodies), and a
-compact `data` dict. `error`, `duration_ms`, and `collected_at` are filled by
+`attention_count`, a one-line `summary`, optional `pointers` (vault
+wiki-links, `conv://<conv_id>` conversation links, workspace paths, or
+issue/PR URLs — never transcript contents or email bodies), and a compact
+`data` dict. `error`, `duration_ms`, and `collected_at` are filled by
 the collector.
 
 ## Core probes

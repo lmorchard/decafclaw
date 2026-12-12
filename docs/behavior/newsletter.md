@@ -72,7 +72,8 @@ Behind the scenes this passes `force_delivery=True` to `newsletter_publish`, whi
   reports: Tier-1 bullets under `## On the Bench` / `## Needs review` (bounds-capped
   to 10 items, truncated to 160 chars — never full prose), scheduled-run faults
   (errors or silent degradation) that started *after* the edition's timestamp, and
-  pointers to the edition plus fault conversation archives. Status: `fault` when
+  pointers to the edition plus `conv://<conv_id>` links for fault runs
+  (#2448). Status: `fault` when
   post-newsletter faults exist, `ripe` when Tier-1 items need attention, `ok` when
   clean, `idle` when no archive exists yet. Core `mise.py` never imports or names
   the newsletter.

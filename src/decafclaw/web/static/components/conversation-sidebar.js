@@ -292,7 +292,7 @@ export class ConversationSidebar extends LitElement {
   }
 
   /** @param {CustomEvent} e */
-  #onNotificationNavigate(e) {
+  #onNavigateConversation(e) {
     const convId = e.detail?.convId;
     if (!convId) return;
     this.store?.selectConversation(convId);
@@ -372,12 +372,13 @@ export class ConversationSidebar extends LitElement {
         <div class="footer-icons">
           <theme-toggle></theme-toggle>
           <notification-inbox
-            @navigate-conversation=${(e) => this.#onNotificationNavigate(e)}
+            @navigate-conversation=${(e) => this.#onNavigateConversation(e)}
             @navigate-vault=${(e) => this.#onNotificationNavigateVault(e)}
           ></notification-inbox>
           <mise-inspector
             @wiki-open=${(e) => this.#handleWikiOpen(e)}
             @file-open=${(e) => this.#handleFileOpen(e)}
+            @navigate-conversation=${(e) => this.#onNavigateConversation(e)}
           ></mise-inspector>
           <button class="config-btn" title="Agent Config" aria-label="Agent Config" @click=${() => this.#openConfig()}>&#9881;</button>
         </div>

@@ -688,22 +688,47 @@ def _count_modified_pages(pages_dir: Path, since_ts: float) -> int:
 
 
 def _recent_journal_pointers(config: Any, entries: list[Any], *, limit: int) -> list[str]:
+    """Vault wiki-link pointers for the newest unprocessed journal days (#2448).
+
+    Emits ``[[agent/journal/YYYY/YYYY-MM-DD]]`` links following the vault
+    wiki-link convention, so the Web inspector opens the in-session wiki
+    viewer instead of rendering raw host paths. When the journal lives
+    outside the vault root there is no wiki-link form; fall back to the
+    absolute path.
+    """
     if not entries:
         return []
-    journal_dir = config.vault_agent_journal_dir
+    journal_dir = Path(config.vault_agent_journal_dir)
+    try:
+        journal_rel = journal_dir.resolve().relative_to(config.vault_root.resolve())
+    except (OSError, ValueError):
+        journal_rel = None
     seen: list[str] = []
     for entry in reversed(entries):
         try:
             day = entry.timestamp.date()
         except AttributeError:
             continue
-        path = journal_dir / str(day.year) / f"{day:%Y-%m-%d}.md"
-        value = str(path)
+        if journal_rel is not None:
+            rel = journal_rel / str(day.year) / f"{day:%Y-%m-%d}"
+            value = f"[[{rel}]]"
+        else:
+            value = str(journal_dir / str(day.year) / f"{day:%Y-%m-%d}.md")
         if value not in seen:
             seen.append(value)
         if len(seen) >= limit:
             break
     return seen
+
+
+def _scheduled_fault_pointer(record: dict) -> str:
+    """Pointer for a scheduled-run fault: a ``conv://<conv_id>`` link that
+    navigates to the run's conversation transcript when the id is known,
+    else the archive path (#2448)."""
+    conv_id = record.get("conv_id")
+    if conv_id:
+        return f"conv://{conv_id}"
+    return str(record.get("archive_path") or "")
 
 
 def _humanize_age(timestamp: float, now: float) -> str:
@@ -776,7 +801,7 @@ async def probe_schedules(ctx: "Context") -> MiseSection:
         summary=(
             f"{enabled_count} enabled · {len(due)} due · {len(faults)} fault run{'s' if len(faults) != 1 else ''}/24h"
         ),
-        pointers=[record["archive_path"] for record in faults if record.get("archive_path")][:5],
+        pointers=[p for p in (_scheduled_fault_pointer(record) for record in faults) if p][:5],
         data={
             "enabled_count": enabled_count,
             "due": due,

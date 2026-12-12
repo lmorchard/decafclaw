@@ -325,11 +325,15 @@ class TestScheduledActivityDedup:
     async def test_fault_pointers_do_not_rescan_all_conversation_archives(self, ctx, monkeypatch):
         """#2424: probes must reuse archive_path from collect_scheduled_activity
         instead of walking iter_conversation_archives when building fault pointers.
+
+        #2448: the pointers themselves are ``conv://<conv_id>`` links, not the
+        raw archive path, so the Web UI can navigate to the run's transcript.
         """
         import decafclaw.conversation_paths as conversation_paths
 
         ts = (datetime.now(timezone.utc) - timedelta(hours=1)).astimezone().replace(tzinfo=None)
-        conv_dir = ctx.config.workspace_path / "sessions" / f"schedule-kindle-{ts.strftime('%Y%m%d-%H%M%S')}"
+        conv_id = f"schedule-kindle-{ts.strftime('%Y%m%d-%H%M%S')}"
+        conv_dir = ctx.config.workspace_path / "sessions" / conv_id
         conv_dir.mkdir(parents=True, exist_ok=True)
         archive_path = conv_dir / "archive.jsonl"
         archive_path.write_text(json.dumps({"role": "tool", "content": "[error: boom]"}) + "\n", encoding="utf-8")
@@ -343,7 +347,42 @@ class TestScheduledActivityDedup:
         schedules = snapshot.section("schedules")
         assert schedules is not None
         assert schedules.status == "fault"
-        assert str(archive_path) in schedules.pointers
+        assert f"conv://{conv_id}" in schedules.pointers
+        assert not any("archive.jsonl" in pointer for pointer in schedules.pointers)
+
+
+def test_recent_journal_pointers_are_vault_wiki_links(tmp_path):
+    """#2448: vault_cadence pointers are ``[[agent/journal/...]]`` wiki-links
+    (the newsletter convention), not raw host paths, so the Web inspector
+    opens the in-session wiki viewer."""
+    from decafclaw.mise import _recent_journal_pointers
+
+    vault = tmp_path / "vault"
+    config = SimpleNamespace(vault_root=vault, vault_agent_journal_dir=vault / "agent" / "journal")
+    entries = [
+        SimpleNamespace(timestamp=datetime(2026, 12, 11, 9, 0)),
+        SimpleNamespace(timestamp=datetime(2026, 12, 12, 8, 30)),
+        SimpleNamespace(timestamp=datetime(2026, 12, 12, 18, 0)),
+    ]
+
+    pointers = _recent_journal_pointers(config, entries, limit=3)
+
+    # Newest first; same-day entries dedupe to one pointer per day.
+    assert pointers == ["[[agent/journal/2026/2026-12-12]]", "[[agent/journal/2026/2026-12-11]]"]
+
+
+def test_recent_journal_pointers_fall_back_to_absolute_paths(tmp_path):
+    """A journal outside the vault root has no wiki-link form; keep the
+    absolute path fallback instead of emitting a broken relative link."""
+    from decafclaw.mise import _recent_journal_pointers
+
+    journal = tmp_path / "elsewhere" / "journal"
+    config = SimpleNamespace(vault_root=tmp_path / "vault", vault_agent_journal_dir=journal)
+    entries = [SimpleNamespace(timestamp=datetime(2026, 12, 12, 8, 30))]
+
+    pointers = _recent_journal_pointers(config, entries, limit=3)
+
+    assert pointers == [str(journal / "2026" / "2026-12-12.md")]
 
 
 class TestSnapshot:
