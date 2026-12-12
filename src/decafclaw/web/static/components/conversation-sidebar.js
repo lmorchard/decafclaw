@@ -378,6 +378,7 @@ export class ConversationSidebar extends LitElement {
           <mise-inspector
             @wiki-open=${(e) => this.#handleWikiOpen(e)}
             @file-open=${(e) => this.#handleFileOpen(e)}
+            @navigate-conversation=${(e) => this.#onNotificationNavigate(e)}
           ></mise-inspector>
           <button class="config-btn" title="Agent Config" aria-label="Agent Config" @click=${() => this.#openConfig()}>&#9881;</button>
         </div>
