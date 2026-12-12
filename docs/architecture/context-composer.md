@@ -168,9 +168,11 @@ Diagnostics sidecars (`context.json`) record `cached_prompt_tokens` and `cache_h
 ## Tool-result clearing (lightweight tier)
 
 Interactive turns keep history intact by default (`cleanup.preserve_prompt_cache: true`) to preserve prompt prefix caches. Set `cleanup.preserve_prompt_cache: false` (or run non-interactive modes) to enable `clear_old_tool_results` (`compaction/cleanup.py`):
-- **Size/age clear:** stubs `role == "tool"` messages older than `min_turn_age` (2) and `>= min_size_bytes` (1024), excluding `preserve_tools`.
+- **Size/age clear:** stubs `role == "tool"` messages older than `min_turn_age` (2) and `>= min_size_bytes` (1024), excluding `preserve_tools`. With `cleanup.excerpt_chars` (default 600), the stub retains a head+tail excerpt — plus any saved `tool_output://` handle — when the original meaningfully exceeds the excerpt (#2440), so the model can page through the saved output with `tool_output_read` instead of re-running the tool. `excerpt_chars: 0` restores the plain byte-count stub.
 - **Resolved-error pruning (`prune_resolved_errors`):** stubs `[error` tool results superseded by a later same-tool success (`prune_resolved_same_args_only` optional; interactive only).
 - **Superseded-read pruning (`prune_superseded_reads`):** stubs full-file reads superseded by a later full read of the same path (interactive only).
+
+Compaction runs `clear_old_tool_results` as a zero-LLM-cost pre-pass (#2440): because a compaction rewrite breaks the provider's prefix cache anyway, old giant tool outputs are cleared from a *copy* of the messages about to be summarized even when `preserve_prompt_cache: true` keeps interactive history untouched between compactions. The memory sweep and the security-flag scan still read the original bodies.
 
 All clearing is in-memory only; `archive.jsonl` retains full outputs.
 

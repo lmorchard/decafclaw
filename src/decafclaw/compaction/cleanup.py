@@ -18,9 +18,11 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 from dataclasses import dataclass
 
 from ..context_types import ComposerMode
+from ..tool_outputs import HANDLE_SCHEME
 
 log = logging.getLogger(__name__)
 
@@ -28,6 +30,18 @@ _STUB_PREFIX = "[tool output cleared:"
 _SUPERSEDED_PREFIX = "[tool error superseded"
 _SUPERSEDED_STUB = "[tool error superseded by later success]"
 _SUPERSEDED_READ_STUB = "[tool output superseded by a later successful read]"
+
+# Head+tail excerpt retention (#2440). When clearing a large tool result,
+# keep the first/last ``excerpt_chars`` characters (plus any saved
+# ``tool_output://`` handle) instead of a blind byte-count stub, so the
+# model can page through the saved output with ``tool_output_read`` rather
+# than re-run the tool. The excerpt is only retained when the original
+# meaningfully exceeds it — at least ``_EXCERPT_MARGIN_BYTES`` of reclaimed
+# bytes beyond the plain stub would fit.
+_EXCERPT_MARGIN_BYTES = 256
+# Matches the canonical handle shape ``tool_output://{conv_id}/{filename}``
+# (same charsets as ``tool_outputs.parse_handle``).
+_HANDLE_RE = re.compile(re.escape(HANDLE_SCHEME) + r"[A-Za-z0-9._%-]+/[A-Za-z0-9._%-]+")
 
 # Tools whose successful result is a file read. A later successful full read
 # of the same path supersedes an older read of it (#1146) — the older copy can
@@ -57,6 +71,48 @@ def _is_already_cleared(content) -> bool:
     """Return True if this content already starts with the stub
     prefix (idempotent re-runs)."""
     return isinstance(content, str) and content.startswith(_STUB_PREFIX)
+
+
+def _find_output_handle(content: str) -> str | None:
+    """Return the first saved ``tool_output://`` handle in ``content``, if any."""
+    match = _HANDLE_RE.search(content)
+    return match.group(0) if match else None
+
+
+def _build_cleared_stub(content: str, content_bytes: int, excerpt_chars: int) -> str:
+    """Build the replacement text for a cleared tool result.
+
+    Plain byte-count stub by default. With ``excerpt_chars > 0`` and an
+    original that meaningfully exceeds the excerpt, retain a head+tail
+    excerpt (#2440) so the model keeps enough context to page through the
+    saved output with ``tool_output_read`` instead of re-running the tool.
+    A handle that would fall in the cleared middle is re-stated with a
+    paging hint; a handle already inside an excerpt survives with it.
+    """
+    stub = f"{_STUB_PREFIX} {content_bytes} bytes]"
+    # Head and tail must not overlap, and the excerpt must actually reclaim
+    # meaningfully more than the plain stub would.
+    if excerpt_chars <= 0 or len(content) <= 2 * excerpt_chars:
+        return stub
+    head = content[:excerpt_chars]
+    tail = content[-excerpt_chars:]
+    lines = [
+        stub,
+        f"[Excerpt of the cleared output — first {excerpt_chars} chars:\n{head}",
+        f"…cleared middle…\nlast {excerpt_chars} chars:\n{tail}]",
+    ]
+    handle = _find_output_handle(content)
+    if handle and handle not in head and handle not in tail:
+        lines.append(
+            f"[Full output saved as {handle}. "
+            f"Use tool_output_read with that handle to page through it instead of re-running the tool.]"
+        )
+    candidate = "\n".join(lines)
+    if content_bytes - len(candidate.encode("utf-8")) < _EXCERPT_MARGIN_BYTES:
+        # The excerpt wouldn't reclaim enough over the plain stub — keep it
+        # blind rather than carry almost the entire body.
+        return stub
+    return candidate
 
 
 def _is_error_result(content) -> bool:
@@ -306,8 +362,12 @@ def clear_old_tool_results(history: list[dict], config, mode: ComposerMode = Com
     ``mode`` (heartbeat / scheduled / child).
 
     Pass 2 — size/age clear. For each tool message that's old, large, and
-    not allowlisted, replace ``content`` with a short stub. Eligibility (all
-    must hold):
+    not allowlisted, replace ``content`` with a short stub. With
+    ``cleanup.excerpt_chars > 0`` (default 600) and an original that
+    meaningfully exceeds the excerpt, the stub retains a head+tail excerpt
+    plus any saved ``tool_output://`` handle (#2440) so the model can page
+    through the saved output with ``tool_output_read`` instead of re-running
+    the tool. Eligibility (all must hold):
       1. ``role == "tool"``
       2. ``content`` is not already a stub (idempotent re-run guard)
       3. originating tool name is not in ``cleanup.preserve_tools``
@@ -380,7 +440,7 @@ def clear_old_tool_results(history: list[dict], config, mode: ComposerMode = Com
         tool_name = tool_names_by_call_id.get(msg.get("tool_call_id", ""))
         if tool_name is not None and tool_name in preserve:
             continue
-        stub = f"{_STUB_PREFIX} {content_bytes} bytes]"
+        stub = _build_cleared_stub(content, content_bytes, cfg.excerpt_chars)
         reclaimed = content_bytes - len(stub.encode("utf-8"))
         if reclaimed <= 0:
             # Stub is no smaller than the original — nothing to reclaim.

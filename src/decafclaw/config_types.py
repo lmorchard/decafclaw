@@ -178,6 +178,14 @@ class CleanupConfig:
     preserve_prompt_cache: bool = True  # no interactive history rewrites between compactions
     min_turn_age: int = 2  # tool messages from the last N user turns are protected
     min_size_bytes: int = 1024  # smaller messages aren't worth clearing
+    # Head+tail excerpt retention (#2440): when the size/age clear stubs a
+    # large tool result, keep the first/last ``excerpt_chars`` characters —
+    # plus any saved ``tool_output://`` handle — instead of a blind
+    # byte-count stub, so the model can page through the saved output with
+    # ``tool_output_read`` rather than re-running the tool. Only applies
+    # when the original meaningfully exceeds the excerpt; 0 disables
+    # retention (plain stub).
+    excerpt_chars: int = 600
     preserve_tools: list[str] = field(
         default_factory=lambda: [
             "activate_skill",
