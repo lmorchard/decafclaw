@@ -134,6 +134,25 @@ describe('chat-message role rendering', () => {
     el.remove();
   });
 
+  it('labels a peer note row as starting no turn (#2423)', async () => {
+    const el = document.createElement('chat-message');
+    el.role = 'user';
+    el.content = 'Passive status update for you.';
+    el.source = 'session_note';
+    el.sourceConvId = 'web-lmorchard-09671d1f';
+    el.sourceTitle = 'Morning Briefing';
+    document.body.append(el);
+    await el.updateComplete;
+
+    const badge = el.querySelector('.session-note-row .session-note-badge');
+    expect(badge).not.toBeNull();
+    // Attribution stays: the sending session is named on the row.
+    expect(badge?.textContent).toContain('Morning Briefing');
+    // The silence is explained: a note starts no turn.
+    expect(badge?.textContent).toContain('no turn started');
+    el.remove();
+  });
+
   it('keeps a wake with no provenance as the quiet collapsed chip (#2286)', async () => {
     const el = document.createElement('chat-message');
     el.role = 'assistant';
@@ -147,6 +166,62 @@ describe('chat-message role rendering', () => {
     expect(row?.hasAttribute('open')).toBe(false);
     expect(row?.querySelector('.session-note-badge')).toBeNull();
     expect(row?.querySelector('.title')?.textContent).toContain('wake · silent');
+    // No metadata is available, so the interior stays as quiet as before:
+    // no new empty expansion (#2342).
+    expect(row?.querySelector('.wake-meta')).toBeNull();
+    el.remove();
+  });
+
+  it('renders the wake trigger reason inside the silent chip expansion (#2342)', async () => {
+    const el = document.createElement('chat-message');
+    el.role = 'assistant';
+    el.content = '';
+    el.suppressUserMessage = true;
+    el.wakeTriggerText = 'Scheduled wake triggered: email-ingest. Review history and current status.';
+    document.body.append(el);
+    await el.updateComplete;
+
+    const row = el.querySelector('.wake-status');
+    expect(row).not.toBeNull();
+    const meta = row?.querySelector('.wake-meta');
+    expect(meta).not.toBeNull();
+    expect(meta?.textContent).toContain('email-ingest');
+    // The chip itself is unchanged.
+    expect(row?.querySelector('summary')?.textContent).toContain('wake · silent');
+    el.remove();
+  });
+
+  it('renders when and tool-call metadata inside the silent chip expansion (#2342)', async () => {
+    const el = document.createElement('chat-message');
+    el.role = 'assistant';
+    el.content = '';
+    el.suppressUserMessage = true;
+    el.wakeTriggerText = 'heartbeat section: inbox check';
+    el.timestamp = '2026-12-12T09:00:00';
+    el.wakeToolCalls = 3;
+    document.body.append(el);
+    await el.updateComplete;
+
+    const meta = el.querySelector('.wake-status .wake-meta');
+    expect(meta).not.toBeNull();
+    expect(meta?.textContent).toContain('heartbeat section: inbox check');
+    expect(meta?.textContent).toContain('09:00');
+    expect(meta?.textContent).toContain('3 tool calls');
+    el.remove();
+  });
+
+  it('renders a single tool call with singular wording (#2342)', async () => {
+    const el = document.createElement('chat-message');
+    el.role = 'assistant';
+    el.content = '';
+    el.suppressUserMessage = true;
+    el.wakeToolCalls = 1;
+    document.body.append(el);
+    await el.updateComplete;
+
+    const meta = el.querySelector('.wake-status .wake-meta');
+    expect(meta?.textContent).toContain('1 tool call');
+    expect(meta?.textContent).not.toContain('1 tool calls');
     el.remove();
   });
 

@@ -67,6 +67,15 @@ Servers connect concurrently in the background on startup without blocking chat 
 
 Tool names are namespaced `mcp__<server>__<tool>` with hyphens in server names normalized to underscores so Gemini/Vertex function-call serialization round-trips cleanly. User-invokable prompt commands keep raw names (`!mcp__oblique-strategies__promptname`).
 
+## Pre-dispatch argument validation
+
+Each MCP tool's registered JSON Schema is captured when its caller is built, so malformed arguments are rejected locally before any RPC reaches the remote server (#2439). A call is refused without touching the server when:
+
+- a key listed in the schema's `required` is missing from the arguments (the error names the field and, when the property declares `enum`, its allowed choices), or
+- the schema closes the object (`additionalProperties: false`, with no open root combinators) and the arguments contain keys that are not in `properties` (the error names the unknown keys and the valid properties).
+
+The check is fail-open: schemas without `additionalProperties: false`, root-level open combinators (`anyOf`/`oneOf`/`allOf`/`$ref`/`patternProperties`), and non-dict arguments pass through to the server untouched. This stops a hallucinated parameter name from being silently stripped by a Zod/Pydantic-backed server and answered with a misleading "success".
+
 ## Resources and prompts
 
 The bundled `mcp` skill (always-loaded) exposes:

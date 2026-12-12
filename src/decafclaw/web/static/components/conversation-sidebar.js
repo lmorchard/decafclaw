@@ -181,6 +181,17 @@ export class ConversationSidebar extends LitElement {
    */
   navigateToPageFolder(pagePath) {
     this.#switchSection('wiki');
+    this.setOpenPage(pagePath);
+  }
+
+  /**
+   * Sync the open-page highlight in both wiki sidebars without moving the
+   * sidebar tab. Used when a page opens from the Tags tab (the user stays
+   * on Tags and sees the highlight, #949) and when a bare-name link
+   * resolves to a canonical vault path after the page read (#949).
+   * @param {string} pagePath
+   */
+  setOpenPage(pagePath) {
     const vs = /** @type {any} */ (this.querySelector('vault-sidebar'));
     vs?.navigateToPageFolder(pagePath);
     const ts = /** @type {any} */ (this.querySelector('tags-sidebar'));
@@ -378,6 +389,7 @@ export class ConversationSidebar extends LitElement {
           <mise-inspector
             @wiki-open=${(e) => this.#handleWikiOpen(e)}
             @file-open=${(e) => this.#handleFileOpen(e)}
+            @navigate-conversation=${(e) => this.#onNotificationNavigate(e)}
           ></mise-inspector>
           <button class="config-btn" title="Agent Config" aria-label="Agent Config" @click=${() => this.#openConfig()}>&#9881;</button>
         </div>

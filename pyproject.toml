@@ -54,6 +54,9 @@ decafclaw-token = "decafclaw.web.auth:token_cli"
 decafclaw-client = "decafclaw.client:main"
 decafclaw-retrieval-report = "decafclaw.retrieval_telemetry:main"
 decafclaw-backfill-frontmatter = "decafclaw.backfill_frontmatter:main"
+decafclaw-work-item-ghflow = "decafclaw.work_item_adapters:ghflow_main"
+decafclaw-work-item-inbox = "decafclaw.work_item_adapters:inbox_main"
+decafclaw-work-item-journal = "decafclaw.work_item_adapters:journal_main"
 
 [build-system]
 requires = ["hatchling"]
