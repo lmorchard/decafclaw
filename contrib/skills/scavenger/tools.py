@@ -828,7 +828,10 @@ def scavenger_env_sync(ctx: Any, env_id: str, direction: str, local_path: str) -
 
     real_path = _resolve_local_path(ctx, local_path) or os.path.abspath(local_path)
     try:
-        env_sync(fleet, res, direction=direction, local_path=real_path)
+        count = env_sync(fleet, res, direction=direction, local_path=real_path)
+        if count is not None:
+            # Report what landed: "complete" alone hid zero-file syncs (#2403).
+            return f"Sync {direction} complete between '{env_id}' and '{local_path}' ({count} entries synced)."
         return f"Sync {direction} complete between '{env_id}' and '{local_path}'."
     except Exception as e:
         return f"Sync failed: {e}"

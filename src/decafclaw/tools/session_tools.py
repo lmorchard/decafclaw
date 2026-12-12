@@ -11,13 +11,14 @@ Sends are session-scoped by default: the target must be the sender's
 session root (``parent_conv_id_of`` of the sender) or a child of that
 root (``is_child_conv_id``). Cross-session sends are refused unless the
 caller opts in with ``cross_session=True`` (#2177), which allows
-dispatching a note to any other conversation owned by the same user
+delivering a wake turn to any other conversation owned by the same user
 (found via ``session_list`` / ``session_search``).
 
 Two delivery modes: ``mode="wake"`` (default) queues a WAKE turn behind
-any in-flight work; ``mode="note"`` appends the message to the target's
-transcript archive as a passive note, present on the next resume without
-triggering a turn.
+any in-flight work, so the target reacts to the message; ``mode="note"``
+— an explicit opt-in for FYI-only traffic — appends the message to the
+target's transcript archive as a passive note, present on the next
+resume without triggering a turn.
 
 ``home``/``lobby`` targets resolve to the user's canonical Home
 conversation (``web-<user>-home``), lazily creating it — the same alias
@@ -342,15 +343,19 @@ async def tool_session_send(
             "send any other automatic response.)"
         )
     elif cross_session:
-        # Loop guard (#2177): cross-session messages must not invite an
-        # automatic reply, or two sessions can ping-pong wake turns.
+        # Loop guard (#2177): a cross-session message must not draw a bare
+        # automatic acknowledgement, or two sessions can ping-pong wake
+        # turns. It still earns a reacting turn (#2423): the target acts
+        # when the message calls for it, and BACKGROUND_WAKE_OK is
+        # reserved for messages that need nothing.
         prompt = (
             f"[Message from {source_label}]\n\n"
             f"{text}\n\n"
             "(This turn was triggered by an out-of-band cross-session message from "
-            "another of the user's sessions, not a user message. No reply is "
-            "expected — do not send an automatic response; answer "
-            "BACKGROUND_WAKE_OK to end silently unless the note asks for action.)"
+            "another of the user's sessions, not a user message. React to the "
+            "message: if it calls for action, act on it. Do not send a bare "
+            "automatic acknowledgement — answer BACKGROUND_WAKE_OK only if the "
+            "message needs nothing.)"
         )
     else:
         prompt = (
@@ -855,18 +860,21 @@ SESSION_TOOL_DEFINITIONS = [
                 "Send an asynchronous message to another conversation. By "
                 "default the target must be inside the sender's session — "
                 "the session root (parent) conversation or a child of it. "
-                "Pass cross_session=true to dispatch a note to ANY "
+                "Pass cross_session=true to deliver to ANY "
                 "conversation owned by the user (find ids with "
                 "session_list or session_search); the delivered message is "
-                "attributed to the sending session and must not be "
+                "attributed to the sending session. Cross-session sends are "
+                "wake by default — the target reacts on a queued turn and "
+                "acts when the message calls for it — and must not be "
                 "auto-replied to. Pass 'home' (or 'lobby') as the target to "
                 "deliver to the user's canonical Home conversation, creating "
                 "it if needed. Delivered as a wake turn: it queues "
                 "behind any in-flight turn in the target conversation and "
                 "never interrupts it. This does NOT return the target's "
                 "reply — a reply, if any, arrives later as a session "
-                "message back to you. Use mode='note' for a passive "
-                "dispatch that is appended to the target's transcript "
+                "message back to you. mode='note' is an explicit opt-in "
+                "for FYI-only traffic: a passive "
+                "dispatch appended to the target's transcript "
                 "without triggering a wake turn. Use "
                 "expects_decision=true for an attention request: the "
                 "target presents the question to the user and relays the "
@@ -899,11 +907,12 @@ SESSION_TOOL_DEFINITIONS = [
                     "cross_session": {
                         "type": "boolean",
                         "description": (
-                            "Set true to dispatch to a conversation outside "
+                            "Set true to deliver to a conversation outside "
                             "this session tree (default false). The target "
                             "must be owned by the same user; the delivered "
                             "message is attributed to the sending session "
-                            "and expects no automatic reply."
+                            "and wakes the target into a reacting turn (a "
+                            "bare automatic acknowledgement is not expected)."
                         ),
                     },
                     "mode": {
@@ -911,8 +920,9 @@ SESSION_TOOL_DEFINITIONS = [
                         "enum": ["wake", "note"],
                         "description": (
                             "Delivery mode: 'wake' (default) queues a wake "
-                            "turn so the target handles the message behind "
-                            "its in-flight work; 'note' appends the message "
+                            "turn so the target reacts to the message behind "
+                            "its in-flight work; 'note' is an explicit opt-in "
+                            "for FYI-only traffic: it appends the message "
                             "to the target's transcript as a passive note, "
                             "present when it next runs, with no wake turn."
                         ),

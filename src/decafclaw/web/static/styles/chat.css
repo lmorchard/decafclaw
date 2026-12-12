@@ -166,6 +166,27 @@ chat-message .chat-event.wake-status .detail {
   white-space: pre-wrap;
 }
 
+/* Silent wake turn metadata (#2342): why it woke, when, what it did. The
+   disclosure interior was empty whenever the wake produced no text; these
+   rows answer the question the widget provoked. */
+chat-message .chat-event.wake-status .wake-meta {
+  margin-top: 0.35rem;
+  display: grid;
+  gap: 0.15rem;
+  font-size: 0.75rem;
+  color: var(--pico-muted-color);
+}
+
+chat-message .chat-event.wake-status .wake-meta-row {
+  display: flex;
+  gap: 0.4rem;
+}
+
+chat-message .chat-event.wake-status .wake-meta-label {
+  font-weight: 600;
+  flex-shrink: 0;
+}
+
 chat-message .chat-event .icon {
   font-size: 0.9rem;
 }

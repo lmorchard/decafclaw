@@ -285,6 +285,11 @@ migrate-sidecars:
 tool-usage-report:
 	uv run python -m decafclaw.tool_telemetry
 
+# Specialist run review: scan profiled runs, emit reviewable summaries +
+# proposed agents/<name>.md diffs under workspace/agent_reviews/ (#2304)
+agent-review:
+	uv run python -m decafclaw.agent_review --write
+
 # Read-only audit of conversation history + tool usage for specialist
 # agent-profile candidates (#2303)
 audit-conversation-history:
