@@ -32,7 +32,7 @@ In `command` mode, `python -c` payloads containing mangled escapes (`\x27`/`\x22
 
 ### Redirect before interrupting
 
-When the auxiliary judge declines with a concrete risk category and actionable `feedback` (or a venv binary triggers the redirect), `check_shell_approval` returns one redirect error per `(command, cwd, purpose)` fingerprint (max 3 per turn) so the agent can self-correct without interrupting the user. A repeat falls through to confirmation or unattended denial.
+When the auxiliary judge declines with a concrete risk category and actionable `feedback` (or a venv binary triggers the redirect), `check_shell_approval` returns one redirect error per `(command, cwd, purpose)` fingerprint (max 3 per turn) so the agent can self-correct without interrupting the user. A repeat falls through to confirmation or unattended denial. The redirect text is attendance-aware (#2289): on an interactive turn it invites the agent to revise per the feedback or repeat as-is to ask a human for confirmation; on an unattended turn it states that no human confirmation is available and repeating will be denied unless the command is revised or a native tool is used.
 
 ### Wildcard allow patterns
 

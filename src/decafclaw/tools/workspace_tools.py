@@ -78,6 +78,8 @@ DEFAULT_IGNORED_DIRS = frozenset(
     {
         ".venv",
         ".git",
+        ".worktree",
+        ".worktrees",
         ".pytest_cache",
         ".ruff_cache",
         "__pycache__",
@@ -86,6 +88,11 @@ DEFAULT_IGNORED_DIRS = frozenset(
         "target",
     }
 )
+
+# Runtime conversation archive trees at workspace root (#2425). Pruned only
+# when walking from workspace_path itself; an explicit `path="sessions"` still
+# searches them, and subproject directories of the same name are untouched.
+WORKSPACE_ROOT_IGNORED_DIRS = frozenset({"sessions", "conversations"})
 
 # Skip files above this size in workspace_search. Ingesting multi-megabyte
 # logs and database blobs line by line exhausts the turn and the tool timeout.
@@ -125,11 +132,14 @@ _BINARY_EXTENSIONS = frozenset(
 _BINARY_PEEK_BYTES = 8192
 
 
-def _walk_workspace(root: Path):
+def _walk_workspace(root: Path, *, workspace_root: Path | None = None):
     """Yield paths under ``root``, pruning ignored directories in place."""
     for dirpath, dirnames, filenames in os.walk(root):
-        dirnames[:] = sorted(d for d in dirnames if d not in DEFAULT_IGNORED_DIRS)
         base = Path(dirpath)
+        skip = DEFAULT_IGNORED_DIRS
+        if workspace_root is not None and base == workspace_root:
+            skip = skip | WORKSPACE_ROOT_IGNORED_DIRS
+        dirnames[:] = sorted(d for d in dirnames if d not in skip)
         for name in dirnames:
             yield base / name
         for name in sorted(filenames):
@@ -1145,7 +1155,11 @@ def tool_workspace_search(
     if explicit_file:
         files = [resolved]
     else:
-        files = sorted(f for f in _walk_workspace(resolved) if f.is_file() and fnmatch.fnmatch(f.name, glob))
+        files = sorted(
+            f
+            for f in _walk_workspace(resolved, workspace_root=workspace)
+            if f.is_file() and fnmatch.fnmatch(f.name, glob)
+        )
 
     for fpath in files:
         try:
@@ -1235,7 +1249,7 @@ def tool_workspace_glob(ctx: "Context", pattern: str, path: str = ".") -> str | 
     pattern_parts = _rglob_pattern_parts(pattern)
     for fpath in sorted(
         f
-        for f in _walk_workspace(resolved)
+        for f in _walk_workspace(resolved, workspace_root=workspace)
         if _glob_matches_relative(f.relative_to(resolved).as_posix(), pattern_parts)
     ):
         rel = fpath.relative_to(workspace)

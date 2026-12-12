@@ -863,17 +863,32 @@ def build_native_tool_index(ctx: "Context", command: str = "") -> str:
     return "\n".join(lines)
 
 
-def _redirect_text(feedback: str) -> str:
+def _redirect_text(feedback: str, *, unattended: bool = False) -> str:
     """Tool result for a judge redirect (#1626).
 
     Keeps the ``[error`` prefix: ``agent.py`` classifies tool results that way
     and feeds them to the loop breaker's error accounting. A redirect is a
     failed call the agent should correct, not a success.
+
+    The closing guidance is attendance-aware (#2289): an interactive turn can
+    be invited to revise or repeat to ask a human for confirmation, while an
+    unattended turn has no human to ask, so repeating must be presented as a
+    denial risk instead of a confirmation opportunity.
     """
+    feedback_text = _single_line(feedback, limit=2000)
+    if unattended:
+        return (
+            "[error: command not run — approval redirect on an unattended turn. "
+            f"Feedback: {feedback_text} "
+            "This is the only redirect for this command; no human confirmation is available "
+            "on this turn, so repeating the command will be denied unless you revise it per "
+            "this feedback or use a native tool instead.]"
+        )
     return (
-        "[error: command not run — no approval requested yet. "
-        f"Feedback: {_single_line(feedback, limit=2000)} "
-        "This is the only redirect for this command; if you repeat it, a human will be asked.]"
+        "[error: command not run — approval redirect. "
+        f"Feedback: {feedback_text} "
+        "This is the only redirect for this command; revise the command per this feedback, "
+        "or repeat it as-is to ask a human for confirmation.]"
     )
 
 
@@ -2906,7 +2921,13 @@ async def _approval_gate(
     }
     if result.get("redirected"):
         log.info(f"[tool:shell] redirecting instead of prompting: {command}")
-        return ToolResult(text=_redirect_text(str(result.get("feedback") or "")), details=details), details, ""
+        return (
+            ToolResult(
+                text=_redirect_text(str(result.get("feedback") or ""), unattended=ctx.is_unattended), details=details
+            ),
+            details,
+            "",
+        )
     if not result.get("approved"):
         reason = result.get("reason") or "denied by user"
         feedback = str(result.get("feedback") or "").strip()

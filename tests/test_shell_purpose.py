@@ -382,6 +382,42 @@ async def test_unattended_first_decline_redirects_instead_of_hard_denial(ctx):
 
 
 @pytest.mark.asyncio
+async def test_unattended_redirect_warns_repeat_is_denied(ctx):
+    """An unattended redirect must not promise a human (#2289).
+
+    No one can answer a prompt on an unattended turn, so the redirect has to
+    say that repeating the command will be denied unless it is revised per
+    the feedback or a native tool is used instead.
+    """
+    ctx.config.shell.aux_approval_enabled = True
+    _seed_activity(ctx)
+    ctx.task_mode = TaskMode.HEARTBEAT
+    ctx.aux_approval_llm = MagicMock(return_value=_declining_judge())
+
+    result = await tool_shell(ctx, "touch marker.txt", purpose="Create a marker file")
+
+    assert result.text.startswith("[error: command not run")
+    assert f"Feedback: {JUDGE_FEEDBACK}" in result.text
+    assert "a human will be asked" not in result.text
+    assert "unattended" in result.text
+    assert "denied" in result.text
+
+
+@pytest.mark.asyncio
+async def test_interactive_redirect_invites_human_confirmation(ctx):
+    """An interactive redirect explains the revise/repeat-for-confirmation choice (#2289)."""
+    ctx.config.shell.aux_approval_enabled = True
+    _seed_activity(ctx)
+    ctx.aux_approval_llm = MagicMock(return_value=_declining_judge())
+
+    result = await tool_shell(ctx, "make build", purpose="Build the project")
+
+    assert result.text.startswith("[error: command not run")
+    assert f"Feedback: {JUDGE_FEEDBACK}" in result.text
+    assert "ask a human for confirmation" in result.text
+
+
+@pytest.mark.asyncio
 async def test_unattended_second_decline_denies_with_feedback(ctx):
     ctx.config.shell.aux_approval_enabled = True
     _seed_activity(ctx)

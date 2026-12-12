@@ -875,6 +875,27 @@ def test_search_targets_ignored_dir_explicitly(ctx):
     assert ".venv/lib/pkg/module.py" in _text(result)
 
 
+def test_search_prunes_runtime_archives_and_worktrees_at_root(ctx):
+    tool_workspace_write(ctx, "sessions/web-1/archive.jsonl", "needle in session\n")
+    tool_workspace_write(ctx, "conversations/conv-1/archive.jsonl", "needle in legacy\n")
+    tool_workspace_write(ctx, ".worktrees/branch-1/app.py", "needle in worktree\n")
+    tool_workspace_write(ctx, ".worktree/branch-2/app.py", "needle in worktree2\n")
+    tool_workspace_write(ctx, "projects/app/sessions/notes.md", "needle in project\n")
+    tool_workspace_write(ctx, "src/app.py", "needle in source\n")
+
+    result = tool_workspace_search(ctx, "needle")
+    text = _text(result)
+    assert "src/app.py" in text
+    assert "projects/app/sessions/notes.md" in text
+    assert "sessions/web-1" not in text
+    assert "conversations/conv-1" not in text
+    assert ".worktrees" not in text
+    assert ".worktree/" not in text
+
+    explicit = tool_workspace_search(ctx, "needle", path="sessions")
+    assert "sessions/web-1/archive.jsonl" in _text(explicit)
+
+
 def test_search_skips_oversized_files(ctx):
     tool_workspace_write(ctx, "small.txt", "needle\n")
     big = ctx.config.workspace_path / "big.log"
@@ -950,6 +971,23 @@ def test_glob_targets_ignored_dir_explicitly(ctx):
     tool_workspace_write(ctx, ".venv/lib/pkg/module.py", "dependency\n")
     result = tool_workspace_glob(ctx, "*.py", path=".venv")
     assert ".venv/lib/pkg/module.py" in _text(result)
+
+
+def test_glob_prunes_runtime_archives_and_worktrees_at_root(ctx):
+    tool_workspace_write(ctx, "sessions/web-1/archive.jsonl", "{}\n")
+    tool_workspace_write(ctx, "conversations/conv-1/archive.jsonl", "{}\n")
+    tool_workspace_write(ctx, ".worktrees/branch-1/app.py", "code\n")
+    tool_workspace_write(ctx, "src/app.py", "code\n")
+
+    result = tool_workspace_glob(ctx, "*")
+    text = _text(result)
+    assert "src/app.py" in text
+    assert "sessions" not in text
+    assert "conversations" not in text
+    assert ".worktrees" not in text
+
+    explicit = tool_workspace_glob(ctx, "*.jsonl", path="sessions")
+    assert "sessions/web-1/archive.jsonl" in _text(explicit)
 
 
 # -- file_share tests --

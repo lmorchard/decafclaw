@@ -115,6 +115,48 @@ Scoping rules enforced at spawn time:
 - `max-turns` applies when the caller omits `max_iterations`; both clamp to
   the parent's `agent.max_tool_iterations`.
 
+## Standalone sessions
+
+`session_create(agent="<name>")` launches a standalone interactive session
+pinned to a profile (#2301) — a lean workbench the user steps into directly,
+surviving daemon restarts:
+
+- `mode: subagent` profiles are rejected — delegation cannot run them and a
+  session cannot boot as one; use `delegate_task(agent=...)` for those.
+  `mode: session` and `mode: all` profiles are accepted.
+- Before the kickoff turn queues, the spawn-time resolution is persisted as
+  the same per-conversation binding sidecar `delegate.py` writes (#2300),
+  with `is_child=False`: profile name, resolved tool allowlist, and resolved
+  model. Every later turn — the kickoff, a `session_send` WAKE, a resume, or
+  a process restart — restores it through `agent.py`'s `_setup_turn_state`,
+  so the session never reverts to the global `AGENT.md` / `USER.md` /
+  `<skill_catalog>`.
+- The profile's `initialPrompt` follows Claude Code semantics: it is
+  prepended to a caller-supplied `initial_prompt`, or used as the kickoff
+  default when the caller passes none.
+- Pinned skills are resolved through `resolve_profile_skills`'
+  `grants_capability` filter and recorded in the conversation's skills
+  sidecar (`write_skills_state`); their bodies ride in the specialist prompt
+  (`body_in_prompt`), so the composer never renders them twice. Each turn
+  pre-activates them for their tools, exactly like a delegated child.
+- Unlike a delegated child (`is_child=True`), the workbench keeps the
+  interactive user-facing tools its `allowed-tools` permit (`ask_user_*`,
+  `canvas_*`, …) and streams normally to the web UI. A profile that declares
+  no tool policy leaves the session's surface unrestricted; declared
+  `tools`/`mcp-servers` narrow it as they do for children, and the
+  profile's `disallowed-tools` deny list still wins. Workspace-tier profiles
+  cannot pre-approve tools — discovery strips those fields.
+- The ordered `model` preferences resolve to the first entry present in
+  `config.model_configs`; the sentinel `inherit` takes the launching
+  conversation's active model. The resolved model is recorded on the binding,
+  the manager's per-conversation flags, and an archive `model` row, so the
+  UI and the reload path agree from the first turn.
+- `ConversationIndex` records the profile name as a badge (`agent_profile`),
+  which `session_list` surfaces; the binding sidecar remains the source of
+  truth for restoring the session.
+- Nothing activates in the launching conversation: the caller's activated
+  skills, tools, and prompt are untouched.
+
 ## Persistent binding (multi-turn consultation)
 
 The spawn-time resolution above is persisted as a per-conversation

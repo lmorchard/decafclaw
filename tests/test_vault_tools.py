@@ -227,6 +227,64 @@ class TestVaultRead:
         assert result.text == "[error: vault page 'Zzzzzz' not found]"
 
     @pytest.mark.asyncio
+    async def test_read_partial_stem_does_not_auto_resolve(self, ctx, vault_dir):
+        """`vault_read("purple")` must still miss — suggestion-only fix (#2287)."""
+        sub = vault_dir / "agent" / "pages" / "mastodon"
+        sub.mkdir(parents=True)
+        (sub / "purple-aesthetic-preference.md").write_text("# P body")
+        result = await tool_vault_read(ctx, "purple")
+        assert "not found" in result.text
+        assert "# P body" not in result.text
+
+    @pytest.mark.asyncio
+    async def test_read_partial_stem_suggests_substring_match_first(self, ctx, vault_dir):
+        """Prefix/substring/token matches rank ahead of difflib neighbors (#2287).
+
+        `purple` vs `purple-aesthetic-preference` scores ~0.36 with difflib
+        (below the 0.6 cutoff), so fuzzy-only suggestions offered `pubpulse`
+        instead. The structural match must come first.
+        """
+        agent_sub = vault_dir / "agent" / "pages" / "mastodon"
+        agent_sub.mkdir(parents=True)
+        (agent_sub / "purple-aesthetic-preference.md").write_text("# P")
+        pub = vault_dir / "pages"
+        pub.mkdir(parents=True)
+        (pub / "pubpulse.md").write_text("# P")
+        result = await tool_vault_read(ctx, "purple")
+        assert "Did you mean" in result.text
+        suggestions = result.text.split("Did you mean: ")[1].rstrip("?]\n")
+        names = [s.strip() for s in suggestions.split(",")]
+        assert "agent/pages/mastodon/purple-aesthetic-preference" in names
+        assert names.index("agent/pages/mastodon/purple-aesthetic-preference") < (
+            names.index("pages/pubpulse") if "pages/pubpulse" in names else len(names)
+        )
+
+    @pytest.mark.asyncio
+    async def test_read_token_match_beats_edit_distance_match(self, ctx, vault_dir):
+        """A token-boundary match ranks above a closer difflib typo match (#2287)."""
+        sub = vault_dir / "agent" / "pages"
+        sub.mkdir(parents=True)
+        (sub / "purple-aesthetic-preference.md").write_text("# P")
+        (sub / "esthetics-guide.md").write_text("# E")
+        result = await tool_vault_read(ctx, "aesthetic")
+        assert "Did you mean" in result.text
+        names = [s.strip() for s in result.text.split("Did you mean: ")[1].rstrip("?]\n").split(",")]
+        assert names[0] == "agent/pages/purple-aesthetic-preference"
+
+    @pytest.mark.asyncio
+    async def test_read_substring_match_without_duplicate_names(self, ctx, vault_dir):
+        """Substring matches are suggested, each name appears once (#2287)."""
+        sub = vault_dir / "agent" / "pages"
+        sub.mkdir(parents=True)
+        (sub / "supurple-moodboard.md").write_text("# S")
+        (sub / "purple-aesthetic-preference.md").write_text("# P")
+        result = await tool_vault_read(ctx, "purple")
+        assert "Did you mean" in result.text
+        names = [s.strip() for s in result.text.split("Did you mean: ")[1].rstrip("?]\n").split(",")]
+        assert len(names) == len(set(names))
+        assert any("purple-aesthetic-preference" in n for n in names)
+
+    @pytest.mark.asyncio
     async def test_write_does_not_redirect_to_fuzzy_page(self, ctx, agent_pages):
         (agent_pages / "Architecture.md").write_text("original")
         rel = agent_pages.relative_to(ctx.config.vault_root).as_posix()

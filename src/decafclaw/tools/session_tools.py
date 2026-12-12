@@ -456,6 +456,8 @@ async def tool_session_list(ctx: "Context", limit: int = 10, include_archived: b
         tags = []
         if is_home:
             tags.append("Home")
+        if c.agent_profile:
+            tags.append(f"specialist: {c.agent_profile}")
         if c.archived:
             tags.append("Archived")
         tag = f" [{' / '.join(tags)}]" if tags else ""
@@ -467,6 +469,7 @@ async def tool_session_list(ctx: "Context", limit: int = 10, include_archived: b
                 "updated_at": c.updated_at,
                 "is_home": is_home,
                 "archived": c.archived,
+                "agent_profile": c.agent_profile,
             }
         )
     return ToolResult(text="\n".join(lines), data={"sessions": results_data})
@@ -571,6 +574,7 @@ async def tool_session_create(
     initial_prompt: str = "",
     switch: bool = True,
     background: bool = False,
+    agent: str = "",
 ) -> ToolResult:
     """Create a new conversation session, optionally switching the client into it.
 
@@ -584,17 +588,68 @@ async def tool_session_create(
     client switch event, so the user's active conversation stays put (#2176).
     This lets the agent stage background sessions for later review or
     parallel work.
+
+    When ``agent`` names a discovered specialist profile (``agents/<name>.md``
+    with ``mode: session`` or ``all``), the new session boots as a standalone
+    workbench pinned to that profile (#2301): the binding sidecar, pinned
+    skills, and resolved model are persisted before the kickoff turn queues,
+    so the specialist identity survives daemon restarts. ``subagent``-only
+    profiles are rejected — use ``delegate_task(agent=...)`` for those. A
+    profile's ``initialPrompt`` is prepended to (or defaults) the kickoff.
     """
     from ..web.conversations import ConversationIndex
 
+    # Specialist workbench resolution (#2301): validate before creating
+    # anything, so a rejected profile never leaves an orphan session.
+    profile = None
+    agent_name = agent.strip()
+    if agent_name:
+        from ..agents import load_agent_profile  # deferred: circular dep
+
+        profile = load_agent_profile(ctx.config, agent_name)
+        if profile is None:
+            return ToolResult(
+                text=(
+                    f"[error: unknown agent profile '{agent_name}'; no agents/{agent_name}.md was "
+                    "discovered. Use delegate_task's agent catalog to find delegation-eligible "
+                    "profiles, or session_list to see existing sessions.]"
+                )
+            )
+        if profile.mode == "subagent":
+            return ToolResult(
+                text=(
+                    f"[error: agent profile '{profile.name}' is subagent-only (mode: subagent) and "
+                    "cannot back a standalone session; use delegate_task(agent=...) to consult it.]"
+                )
+            )
+
+    # Claude Code initialPrompt semantics: a profile's opening prompt is
+    # prepended to (or defaults) the kickoff, so the specialist's setup
+    # instructions always reach the new session before the user's task.
+    kickoff_parts: list[str] = []
+    if profile is not None and profile.initial_prompt.strip():
+        kickoff_parts.append(profile.initial_prompt.strip())
+    caller_kickoff = (initial_prompt or initial_topic).strip()
+    if caller_kickoff:
+        kickoff_parts.append(caller_kickoff)
+    kickoff = "\n\n".join(kickoff_parts)
+
     username = _resolve_username(ctx)
     index = ConversationIndex(ctx.config)
-    kickoff = (initial_prompt or initial_topic).strip()
     conv_title = title.strip() or initial_topic.strip() or "New session"
-    # A kickoff prompt makes a good default title when none was given.
-    if not title.strip() and kickoff:
-        conv_title = _preview_title(kickoff) or conv_title
-    new_conv = index.create(username, title=conv_title)
+    # A caller kickoff prompt makes a good default title when none was given.
+    if not title.strip() and caller_kickoff:
+        conv_title = _preview_title(caller_kickoff) or conv_title
+    elif conv_title == "New session" and profile is not None:
+        # A workbench launched for a named specialist is best titled by it;
+        # previewing the profile's boilerplate opening prompt would say less.
+        conv_title = profile.name
+    new_conv = index.create(username, title=conv_title, agent_profile=profile.name if profile else "")
+
+    if profile is not None:
+        # Persist the specialist identity BEFORE the kickoff turn queues, so
+        # the first turn (and every later one) restores it from disk.
+        _persist_specialist_binding(ctx, new_conv.conv_id, profile)
 
     sender_conv_id = _resolve_conv_id(ctx)
 
@@ -640,6 +695,7 @@ async def tool_session_create(
         "title": new_conv.title,
         "initial_prompt": bool(kickoff),
         "switched": switched,
+        "agent": profile.name if profile is not None else "",
     }
     where = (
         f"Created and switched client to new session '{new_conv.title}'"
@@ -673,6 +729,108 @@ def _preview_title(text: str, limit: int = 60) -> str:
     if last_space > limit // 2:
         cut = cut[:last_space]
     return cut + "..."
+
+
+def _resolve_specialist_toolset(config, profile) -> set[str] | None:
+    """The tool allowlist for a standalone specialist session (#2301).
+
+    Mirrors :func:`delegate`'s specialist scoping: a declared non-MCP
+    ``tools`` list narrows the core surface, MCP access comes solely from
+    the profile's declared servers/wildcards, and ``disallowed-tools``
+    wins over everything granted. ``None`` means "no restriction" — the
+    profile declares no tool policy, so the session keeps the full
+    interactive surface (unlike a delegated child, a standalone workbench
+    is user-facing and keeps its interactive tools).
+
+    The caller's own ``tools.allowed`` is deliberately NOT intersected: a
+    new top-level session belongs to the user, not to the conversation
+    that minted it. Trust is enforced upstream — discovery strips
+    capability-granting fields from workspace-tier profiles
+    (``skills.grants_capability``), so a workspace profile can never
+    pre-approve tools here.
+    """
+    from ..mcp_client import get_registry  # deferred: matches tools/ convention
+    from . import TOOLS  # deferred: circular dep
+    from .delegate import _resolve_profile_mcp_names  # deferred: circular dep
+
+    if not profile.tools and not profile.mcp_servers:
+        return None
+    all_tools = set(TOOLS)
+    core_entries = {t for t in profile.tools if not t.startswith("mcp__")}
+    if profile.tools and not core_entries:
+        # The profile declared only MCP access: no core tools.
+        all_tools = set()
+    elif core_entries:
+        all_tools &= core_entries
+    mcp_names = _resolve_profile_mcp_names(profile, get_registry())
+    if mcp_names is not None:
+        all_tools |= mcp_names
+    return all_tools - set(profile.disallowed_tools)
+
+
+def _resolve_specialist_model(config, profile, caller_model: str) -> str:
+    """The profile's preferred model for a standalone session (#2301).
+
+    Ordered ``model`` preferences resolve to the first entry present in
+    ``config.model_configs``; ``inherit`` means the caller's active model.
+    A preference list that resolves to nothing falls back to the caller's
+    model, mirroring the delegate path's stale-name behavior.
+    """
+    for pref in profile.model_preferences():
+        if pref == "inherit":
+            return caller_model
+        if pref in config.model_configs:
+            return pref
+    return caller_model
+
+
+def _persist_specialist_binding(ctx: "Context", conv_id: str, profile) -> str:
+    """Persist a standalone session's specialist identity before its first turn (#2301).
+
+    Writes the same ``agent_profile.json`` sidecar :mod:`delegate` writes
+    for children — with ``is_child=False`` — plus the pinned skills' state
+    and (when resolved) the active-model flag/archive row. Every later
+    turn that targets ``conv_id`` restores the identity through
+    ``agent.py``'s ``_setup_turn_state``, so the workbench survives
+    daemon restarts. Returns the resolved model name ("" when none).
+    """
+    from ..agents import resolve_profile_skills  # deferred: circular dep
+    from ..archive import append_message  # deferred: circular dep
+    from ..persistence import AgentProfileBinding, write_agent_profile_binding, write_skills_state
+    from .skill_tools import _compute_skill_hash  # deferred: circular dep
+
+    allowed = _resolve_specialist_toolset(ctx.config, profile)
+    model = _resolve_specialist_model(ctx.config, profile, ctx.active_model or "")
+
+    write_agent_profile_binding(
+        ctx.config,
+        conv_id,
+        AgentProfileBinding(
+            agent_profile=profile.name,
+            is_child=False,
+            parent_conv_id="",
+            allowed_tools=sorted(allowed) if allowed is not None else None,
+            model=model,
+        ),
+    )
+
+    pinned = resolve_profile_skills(ctx.config, profile)
+    if pinned:
+        # Record the pinned skills' activation state so the sidecar merge
+        # in `_setup_turn_state` keeps them active across restarts. Their
+        # bodies ride in the specialist prompt, so `_apply_agent_profile_
+        # binding` marks them `body_in_prompt` and the composer never
+        # renders them twice.
+        write_skills_state(ctx.config, conv_id, {s.name: _compute_skill_hash(s) for s in pinned})
+
+    manager = ctx.manager
+    if manager is not None and model:
+        # Teach the manager the model so streaming/UI resolve it from the
+        # kickoff turn, and archive the model row the reload path scans.
+        manager.set_flag(conv_id, "active_model", model)
+        append_message(ctx.config, conv_id, {"role": "model", "content": model})
+
+    return model
 
 
 SESSION_TOOLS = {
@@ -911,7 +1069,13 @@ SESSION_TOOL_DEFINITIONS = [
                 "switch the client into it. Use when starting a new project, "
                 "topic, or when the user asks for a fresh thread. Pass "
                 "initial_prompt to start the new session with a kickoff prompt "
-                "as its first user turn. Pass switch=false to create the session "
+                'as its first user turn. Pass agent="<name>" to boot the new '
+                "session as a standalone specialist workbench pinned to an "
+                "agents/<name>.md profile (mode: session or all): the session "
+                "runs with the profile's stripped prompt, pinned skills, "
+                "narrowed toolset, and preferred model, and survives restarts. "
+                "subagent-only profiles are rejected — use delegate_task for "
+                "those. Pass switch=false to create the session "
                 "in the background without moving the user's active view; it "
                 "still appears in their session list for later review."
             ),
@@ -934,7 +1098,22 @@ SESSION_TOOL_DEFINITIONS = [
                             "prompt (no copied history, unlike a fork) and the agent "
                             "begins working on it immediately. Use this to hand a "
                             "side mission or a condensed task briefing to a fresh "
-                            "session."
+                            "session. With agent=, a profile's own opening prompt is "
+                            "prepended to this text."
+                        ),
+                    },
+                    "agent": {
+                        "type": "string",
+                        "description": (
+                            "Optional specialist profile name (agents/<name>.md with "
+                            "mode: session or all). The new session boots as a "
+                            "standalone interactive workbench pinned to that profile: "
+                            "stripped specialist prompt, pinned skills, narrowed "
+                            "toolset, and the profile's preferred model — persisted "
+                            "per conversation, so it survives restarts. Unlike "
+                            "delegate_task, nothing is activated in your own session "
+                            "and the new session keeps its interactive user-facing "
+                            "tools. subagent-only profiles are rejected here."
                         ),
                     },
                     "switch": {
