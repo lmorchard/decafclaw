@@ -8,8 +8,9 @@ spec:
   rolling 30–60 day window (default 45) of ``workspace/tool_usage.jsonl``
   and the per-conversation sidecars (``sessions/*/skills.json``,
   ``sessions/*/context.json``), compute skill co-occurrence pairs,
-  high-call "skill-less" interactive session footprint themes, and the
-  empirical 90%-coverage minimal toolset, then diff against the
+  high-call "skill-less" interactive session footprint themes, the
+  empirical 90%-coverage minimal toolset, and the in-window fixed-prefix
+  rent context, then diff against the
   already-defined ``agents/<name>.md`` profiles so known patterns are
   suppressed and only net-new recurring patterns surface. Everything is
   streaming/bounded-memory so it runs cleanly on a 3 GB VM.
@@ -35,6 +36,7 @@ import asyncio
 import json
 import logging
 import re
+import statistics
 from collections import Counter, defaultdict
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
@@ -167,6 +169,58 @@ def _read_json_sidecar(path: Path) -> object | None:
         return None
 
 
+#: Context sources that make up the per-call fixed prefix rent (#2283/#2303):
+#: system prompt, tool schemas, activated skill bodies, and the agent profile
+#: body. Everything else varies per turn and is not "rent".
+PREFIX_SOURCES = frozenset({"system_prompt", "tools", "activated_skills", "agent_profile"})
+
+
+def _prefix_tokens(conv_dir: Path) -> int | None:
+    """Sum the fixed-prefix source tokens from a ``context.json`` sidecar.
+
+    Returns None when the sidecar is absent or carries no prefix sources —
+    "no diagnostics" must stay distinguishable from "diagnostics with zero
+    rent".
+    """
+    data = _read_json_sidecar(conv_dir / "context.json")
+    if not isinstance(data, dict):
+        return None
+    sources = data.get("sources")
+    if not isinstance(sources, list):
+        return None
+    total = 0
+    found = False
+    for entry in sources:
+        if not isinstance(entry, dict):
+            continue
+        if str(entry.get("source", "")) in PREFIX_SOURCES:
+            try:
+                total += int(entry.get("tokens_estimated", 0))
+                found = True
+            except (TypeError, ValueError):
+                continue
+    return total if found else None
+
+
+def prefix_rent_summary(sessions: list[SessionSlice]) -> dict[str, int]:
+    """Median/p90/max fixed-prefix rent across in-window sessions.
+
+    Context for the synthesis pass: it quantifies the per-call fixed cost a
+    scoped specialist cuts (#2303 measured ~38k tokens of prefix rent).
+    """
+    rents = [s.prefix_tokens for s in sessions if s.prefix_tokens is not None and s.prefix_tokens > 0]
+    if not rents:
+        return {"count": 0, "median": 0, "p90": 0, "max": 0}
+    ordered = sorted(rents)
+    p90_index = min(len(ordered) - 1, int(len(ordered) * 0.9))
+    return {
+        "count": len(ordered),
+        "median": int(statistics.median(ordered)),
+        "p90": ordered[p90_index],
+        "max": ordered[-1],
+    }
+
+
 @dataclass
 class SessionSlice:
     """One in-window conversation's mining slice."""
@@ -178,6 +232,8 @@ class SessionSlice:
     tools: tuple[str, ...] = ()
     #: Exact per-tool call counts for this conversation.
     tool_counts: dict[str, int] = field(default_factory=dict)
+    #: Fixed-prefix token estimate from ``context.json``; None without it.
+    prefix_tokens: int | None = None
 
 
 def scan_sessions(config, *, since: datetime, usage: dict[str, _ConvUsage]) -> list[SessionSlice]:
@@ -206,6 +262,7 @@ def scan_sessions(config, *, since: datetime, usage: dict[str, _ConvUsage]) -> l
                 tool_errors=conv_usage.errors if conv_usage else 0,
                 tools=tuple(sorted(conv_usage.tool_counts)) if conv_usage else (),
                 tool_counts=dict(conv_usage.tool_counts) if conv_usage else {},
+                prefix_tokens=_prefix_tokens(conv_dir),
             )
         )
     return slices
@@ -478,6 +535,7 @@ class MiningResult:
     telemetry_records: int
     tool_calls: int
     minimal_toolset: dict[str, Any]
+    prefix_rent: dict[str, int]
     candidates: list[Candidate]
     suppressed: list[dict[str, Any]]
     solo_skillless: list[dict[str, Any]]
@@ -530,6 +588,7 @@ def mine_candidates(
         telemetry_records=records,
         tool_calls=sum(tool_totals.values()),
         minimal_toolset=minimal_toolset(tool_totals),
+        prefix_rent=prefix_rent_summary(sessions),
         candidates=candidates,
         suppressed=suppressed,
         solo_skillless=[{"conv_id": s.conv_id, "calls": s.tool_calls, "tools": list(s.tools)} for s in solos],
@@ -581,6 +640,7 @@ def result_to_json(result: MiningResult) -> dict[str, Any]:
         "telemetry_records": result.telemetry_records,
         "tool_calls": result.tool_calls,
         "minimal_toolset": result.minimal_toolset,
+        "prefix_rent": result.prefix_rent,
         "candidates": [
             {
                 "name": candidate.name,
@@ -618,6 +678,12 @@ def build_summary_markdown(result: MiningResult) -> str:
             + ", ".join(f"`{tool}`" for tool in toolset["tools"])
         )
     lines.append(f"- Known profiles suppression ran against: {', '.join(result.known_profiles) or '(none)'}")
+    rent = result.prefix_rent
+    if rent["count"]:
+        lines.append(
+            f"- Fixed-prefix rent in window: median {rent['median']:,} tokens — p90 {rent['p90']:,} — "
+            f"max {rent['max']:,} (across {rent['count']} sessions with diagnostics)"
+        )
     lines.append("")
 
     lines.append(f"## Net-new candidates ({len(result.candidates)})")

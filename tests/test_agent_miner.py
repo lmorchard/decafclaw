@@ -30,6 +30,7 @@ from decafclaw.agent_miner import (
     mine_candidates,
     minimal_toolset,
     notify_candidates,
+    prefix_rent_summary,
     result_to_json,
     scan_sessions,
     schedule_gaps,
@@ -218,6 +219,41 @@ def test_skillless_themes_clusters_and_solos():
 
 
 # -- Skill co-occurrence ------------------------------------------------------
+
+
+def _context_sidecar(config, conv_id: str, sources: dict[str, int]) -> None:
+    from decafclaw.conversation_paths import sidecar_path
+
+    path = sidecar_path(config, conv_id, "context.json")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(
+        json.dumps({"sources": [{"source": name, "tokens_estimated": tokens} for name, tokens in sources.items()]})
+    )
+
+
+def test_prefix_rent_summary_uses_context_json():
+    def _slice_with_rent(conv_id: str, rent: int | None) -> SessionSlice:
+        return SessionSlice(conv_id=conv_id, activated_skills=(), prefix_tokens=rent)
+
+    sessions = [
+        _slice_with_rent("a", 100),
+        _slice_with_rent("b", 300),
+        _slice_with_rent("c", None),  # no diagnostics — excluded
+        _slice_with_rent("d", 0),  # zero rent — excluded
+    ]
+    summary = prefix_rent_summary(sessions)
+    assert summary == {"count": 2, "median": 200, "p90": 300, "max": 300}
+
+
+def test_scan_sessions_reads_context_json(config):
+    _session(config, "conv-a")
+    _context_sidecar(config, "conv-a", {"system_prompt": 1200, "tools": 800, "history": 5000})
+
+    per_conv, _, _ = _telemetry_index(config, since=NOW - timedelta(days=45))
+    sessions = scan_sessions(config, since=NOW - timedelta(days=45), usage=per_conv)
+    assert len(sessions) == 1
+    # Only prefix sources count; the variable "history" source is ignored.
+    assert sessions[0].prefix_tokens == 2000
 
 
 def test_cooccurrence_pairs_threshold_and_ordering():
