@@ -14,7 +14,6 @@ from typing import TYPE_CHECKING
 
 from decafclaw.config import load_sub_config
 from decafclaw.context import TaskMode
-from decafclaw.conversation_paths import iter_conversation_archives
 from decafclaw.mail import send_mail
 from decafclaw.media import ToolResult
 from decafclaw.mise import STATUS_FAULT, STATUS_IDLE, STATUS_OK, STATUS_RIPE, MiseSection
@@ -955,15 +954,12 @@ def newsletter_mise_probe(ctx: "Context") -> MiseSection:
         pointers.append(str(latest))
 
     if faults:
-        fault_conv_ids = {record.get("conv_id") for record in faults}
-        try:
-            for conv_id, path in iter_conversation_archives(config):
-                if conv_id in fault_conv_ids:
-                    pointers.append(str(path))
-                    if len(pointers) >= 1 + _FAULT_POINTER_LIMIT:
-                        break
-        except OSError:
-            pass
+        for record in faults:
+            archive_path = record.get("archive_path")
+            if archive_path:
+                pointers.append(archive_path)
+                if len(pointers) >= 1 + _FAULT_POINTER_LIMIT:
+                    break
 
     return MiseSection(
         name="newsletter",

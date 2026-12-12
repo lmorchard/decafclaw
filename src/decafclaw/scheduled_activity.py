@@ -20,7 +20,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Literal, overload
 
-from decafclaw.conversation_paths import iter_conversation_archives
+from decafclaw.conversation_paths import iter_scheduled_archives
 
 log = logging.getLogger(__name__)
 
@@ -391,6 +391,7 @@ def collect_scheduled_activity(
     Returns a list of dicts:
       - skill_name: str
       - conv_id: str
+      - archive_path: str
       - started_at: str (ISO 8601 UTC)
       - final_message: str
       - vault_pages_touched: list[str]
@@ -402,29 +403,34 @@ def collect_scheduled_activity(
     """
     cutoff = datetime.now(timezone.utc) - timedelta(hours=hours)
     cache = _collection_cache.get()
-    out: list[dict] = []
-    archives = sorted(iter_conversation_archives(config), key=lambda t: t[0])
-    for conv_id, path in archives:
-        if not conv_id.startswith("schedule-"):
-            continue
+    parsed_by_id: dict[str, tuple[str, datetime]] = {}
+
+    def _matches(conv_id: str) -> bool:
         parsed = parse_scheduled_conv_id(conv_id)
         if parsed is None:
-            continue
+            return False
         name, ts = parsed
         if skill_name is not None and name != skill_name:
-            continue
+            return False
         if exclude_skill_name is not None and name == exclude_skill_name:
-            continue
+            return False
         if ts < cutoff:
-            continue
+            return False
+        parsed_by_id[conv_id] = (name, ts)
+        return True
+
+    out: list[dict] = []
+    for conv_id, path in iter_scheduled_archives(config, predicate=_matches):
+        name, ts = parsed_by_id[conv_id]
         if cache is not None:
-            record = cache.get_or_parse(path, lambda: run_record(path))
+            record = cache.get_or_parse(path, lambda p=path: run_record(p))
         else:
             record = run_record(path)
         out.append(
             {
                 "skill_name": name,
                 "conv_id": conv_id,
+                "archive_path": str(path),
                 "started_at": ts.isoformat(),
                 **record,
             }

@@ -413,3 +413,42 @@ def test_remap_legacy_rel_path_stays_under_sessions(tmp_path):
     cfg = _cfg(tmp_path)
     # A hostile stored path must not remap to something outside sessions/.
     assert remap_legacy_rel_path(cfg, "conversations/../secrets/f.pdf") is None
+
+
+# --- iter_scheduled_archives (#2424) -----------------------------------------
+
+
+def test_iter_scheduled_archives_filters_prefix_predicate_and_precedence(tmp_path):
+    from decafclaw.conversation_paths import iter_scheduled_archives
+
+    cfg = _cfg(tmp_path)
+
+    # Non-schedule session dir (with nested child) must be ignored completely.
+    chat = sessions_root(cfg) / "web-user-home" / "web-user-home--child-1"
+    chat.mkdir(parents=True)
+    (chat / "archive.jsonl").write_text("{}\n")
+    (sessions_root(cfg) / "web-user-home" / "archive.jsonl").write_text("{}\n")
+
+    # Schedule dir in both roots: session copy wins over legacy conversations copy.
+    legacy = conversations_root(cfg) / "schedule-dream-20261211-030000"
+    legacy.mkdir(parents=True)
+    (legacy / "archive.jsonl").write_text("legacy\n")
+    session = sessions_root(cfg) / "schedule-dream-20261211-030000"
+    session.mkdir(parents=True)
+    (session / "archive.jsonl").write_text("session\n")
+
+    # Another schedule dir excluded by predicate.
+    old_dir = sessions_root(cfg) / "schedule-garden-20261101-030000"
+    old_dir.mkdir(parents=True)
+    (old_dir / "archive.jsonl").write_text("old\n")
+
+    seen_names: list[str] = []
+
+    def _pred(name: str) -> bool:
+        seen_names.append(name)
+        return "20261211" in name
+
+    result = list(iter_scheduled_archives(cfg, predicate=_pred))
+    assert result == [("schedule-dream-20261211-030000", session / "archive.jsonl")]
+    assert "web-user-home" not in seen_names
+    assert "web-user-home--child-1" not in seen_names
