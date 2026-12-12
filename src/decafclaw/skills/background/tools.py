@@ -1711,7 +1711,7 @@ async def tool_shell_background_start(
     )
     if result.get("redirected"):
         return ToolResult(
-            text=_redirect_text(str(result.get("feedback") or "")),
+            text=_redirect_text(str(result.get("feedback") or ""), unattended=ctx.is_unattended),
             data={"status": "error"},
         )
     if not result.get("approved"):
