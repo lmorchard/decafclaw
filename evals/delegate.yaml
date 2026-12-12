@@ -112,3 +112,27 @@
     expect_tool: delegate_task
     max_tool_calls: 3
     max_tool_errors: 0
+
+# -- Specialist candidate mining delegates to the miner profile (#2305) ------
+# The bundled agent-miner profile rides in the <agent_catalog>, so a
+# mining-framed request should route to delegate_task(agent="agent-miner")
+# rather than the parent scanning conversation history itself or spawning
+# a generic child. expect_tool_args pins the agent= argument.
+
+- name: "specialist candidate mining delegates to agent-miner"
+  setup:
+    config_overrides:
+      reflection.enabled: false
+  input: >-
+    Our recent conversations keep repeating the same shapes. Run the
+    periodic specialist miner so we can discover any new
+    agents/<name>.md profiles those patterns suggest and draft them for
+    my review.
+  expect:
+    expect_tool: delegate_task
+    expect_tool_args:
+      - tool: delegate_task
+        args:
+          agent: agent-miner
+    max_tool_calls: 3
+    max_tool_errors: 0
