@@ -156,7 +156,10 @@ async def test_cleared_tool_result_and_fork_use_current_history(config):
     items = OpenAIResponsesProvider()._input("gpt-6-luna", fork)
     output = next(item for item in items if item.get("type") == "function_call_output")
     assert output["output"].startswith("[tool output cleared:")
-    assert "old result" not in json.dumps(items)
+    # The stub keeps a bounded head+tail excerpt (#2440), so the original body
+    # must not survive but a short fragment legitimately may.
+    assert len(output["output"]) < 2000
+    assert "old result " * 100 not in json.dumps(items)
     fork[1]["provider_data"]["openai_responses"]["output"][0]["encrypted_content"] = "fork"
     assert history[1]["provider_data"] != fork[1]["provider_data"]
 

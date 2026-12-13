@@ -142,6 +142,7 @@ See [Context Composer](../architecture/context-composer.md), [Conversations](../
 | `cleanup.preserve_prompt_cache` | bool | `true` | `CLEANUP_PRESERVE_PROMPT_CACHE` | |
 | `cleanup.min_turn_age` | int | `2` | `CLEANUP_MIN_TURN_AGE` | |
 | `cleanup.min_size_bytes` | int | `1024` | `CLEANUP_MIN_SIZE_BYTES` | |
+| `cleanup.excerpt_chars` | int | `600` | `CLEANUP_EXCERPT_CHARS` | Head+tail characters retained on cleared tool results (#2440); `0` disables |
 | `cleanup.preserve_tools` | list[str] | `["activate_skill", "checklist_*"]` | `CLEANUP_PRESERVE_TOOLS` | |
 | `cleanup.prune_resolved_errors` | bool | `true` | `CLEANUP_PRUNE_RESOLVED_ERRORS` | |
 | `cleanup.prune_resolved_same_args_only` | bool | `false` | `CLEANUP_PRUNE_RESOLVED_SAME_ARGS_ONLY` | |

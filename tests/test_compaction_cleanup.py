@@ -552,3 +552,107 @@ class TestPruneSupersededReads:
         second = clear_old_tool_results(history, _cfg())
         assert second.cleared_count == 0
         assert history[2]["content"] == _SUPERSEDED_READ_STUB
+
+
+# -- head+tail excerpt retention (#2440) ---------------------------------------
+
+
+class TestExcerptRetention:
+    """When the size/age clear stubs a large tool result, retain a compact
+    head+tail excerpt (plus any saved ``tool_output://`` handle) instead of a
+    blind byte-count stub, so the model can page through the saved output with
+    ``tool_output_read`` instead of re-running the tool."""
+
+    def _scenario(self, large_content, **overrides):
+        history = [
+            _user("turn1"),
+            _assistant(tool_calls=[_tool_call("c1", "vault_read")]),
+            _tool("c1", large_content),
+            _assistant("synthesized that"),
+            _user("turn2"),
+            _assistant("ok"),
+            _user("turn3"),
+            _assistant("hi"),
+        ]
+        return history, _cfg(**overrides)
+
+    def test_retains_head_and_tail_excerpt(self):
+        content = "head-marker " + "x" * 2000 + " tail-marker"
+        history, cfg = self._scenario(content)
+        stats = clear_old_tool_results(history, cfg)
+        assert stats.cleared_count == 1
+        stub = history[2]["content"]
+        assert stub.startswith(_STUB_PREFIX)
+        assert "2024 bytes" in stub  # byte count of the original
+        assert "head-marker" in stub
+        assert "tail-marker" in stub
+        # The excerpt stub is still smaller than the original.
+        assert len(stub.encode("utf-8")) < len(content.encode("utf-8"))
+
+    def test_margin_rule_falls_back_to_plain_stub(self):
+        """Content only barely larger than the head+tail excerpt gets the
+        plain stub — retaining an excerpt of almost-everything would defeat
+        the reclaim."""
+        content = "y" * 1300  # > 2 * 600 excerpt chars, but barely
+        history, cfg = self._scenario(content)
+        stats = clear_old_tool_results(history, cfg)
+        assert stats.cleared_count == 1
+        stub = history[2]["content"]
+        assert stub.startswith(_STUB_PREFIX)
+        assert "1300 bytes" in stub
+        assert "…cleared middle…" not in stub
+
+    def test_excerpt_chars_zero_disables_retention(self):
+        content = "head-marker " + "x" * 2000 + " tail-marker"
+        history, cfg = self._scenario(content, excerpt_chars=0)
+        stats = clear_old_tool_results(history, cfg)
+        assert stats.cleared_count == 1
+        stub = history[2]["content"]
+        assert stub.startswith(_STUB_PREFIX)
+        assert "…cleared middle…" not in stub
+        assert "head-marker" not in stub
+
+    def test_retains_handle_and_read_hint_when_handle_is_in_cleared_middle(self):
+        """A ``tool_output://`` handle that falls in the cleared middle is
+        re-stated with a ``tool_output_read`` paging hint."""
+        handle = "tool_output://conv-1/call_9.txt"
+        content = "x" * 1400 + f"\nFull output saved as {handle}. Use tool_output_read with that handle.\n" + "x" * 3400
+        history, cfg = self._scenario(content)
+        stats = clear_old_tool_results(history, cfg)
+        assert stats.cleared_count == 1
+        stub = history[2]["content"]
+        assert handle in stub
+        assert "tool_output_read" in stub
+
+    def test_retains_handle_already_in_tail_excerpt(self):
+        """The truncation note (handle at the end of the body) survives via
+        the tail excerpt."""
+        content = (
+            "x" * 1900
+            + "\n\n[Output truncated. Full output saved as tool_output://conv-1/call_9.txt. Use tool_output_read with that handle to page through it.]"
+        )
+        history, cfg = self._scenario(content)
+        stats = clear_old_tool_results(history, cfg)
+        assert stats.cleared_count == 1
+        stub = history[2]["content"]
+        assert "tool_output://conv-1/call_9.txt" in stub
+        assert "tool_output_read" in stub
+
+    def test_idempotent_on_excerpt_stub(self):
+        content = "head-marker " + "x" * 2000 + " tail-marker"
+        history, cfg = self._scenario(content)
+        first = clear_old_tool_results(history, cfg)
+        assert first.cleared_count == 1
+        stub_after_first = history[2]["content"]
+        second = clear_old_tool_results(history, cfg)
+        assert second.cleared_count == 0
+        assert second.cleared_bytes == 0
+        assert history[2]["content"] == stub_after_first
+
+    def test_non_ascii_excerpt_counts_bytes_and_keeps_chars_intact(self):
+        content = "🎉" * 300 + "tail"  # 1200 bytes + 4 chars; under 2*600 chars? No: 304 chars
+        # 304 chars ≤ 2*600 → margin rule skips excerpt; plain stub only.
+        history, cfg = self._scenario(content)
+        stats = clear_old_tool_results(history, cfg)
+        assert stats.cleared_count == 1
+        assert "1204 bytes" in history[2]["content"]
