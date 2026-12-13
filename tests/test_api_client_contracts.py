@@ -109,6 +109,11 @@ def test_generated_client_covers_all_backend_api_routes():
     api_routes = []
     for route in app.routes:
         path = getattr(route, "path", "")
+        # Browser-facing redirects (MCP OAuth authorize/callback) are excluded
+        # from the OpenAPI schema by design, so the generated client cannot and
+        # should not carry them.
+        if getattr(route, "include_in_schema", True) is False:
+            continue
         if path.startswith("/api/") and not path.startswith(("/api/docs", "/api/openapi.json")):
             methods = getattr(route, "methods", None) or {"GET"}
             for method in methods:
