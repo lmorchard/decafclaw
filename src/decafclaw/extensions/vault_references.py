@@ -5,7 +5,7 @@ injections: they are always included, archived with the turn, and deduplicated
 against history. They mount in the `TAIL` slot directly before the user
 message.
 
-Skipped for heartbeat, scheduled, and child-agent turns. Fail-open: a read or
+Skipped for unattended, scheduled, and child-agent turns. Fail-open: a read or
 publish failure logs and yields no contribution.
 """
 

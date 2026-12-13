@@ -85,9 +85,6 @@ async def test_health(client):
     assert "failed" in data["mcp_servers"]
     assert "connected_servers" in data["mcp_servers"]
     assert "tool_count" in data["mcp_servers"]
-    # Heartbeat section
-    assert isinstance(data["heartbeat"], dict)
-    assert "enabled" in data["heartbeat"]
     # Embeddings section
     assert isinstance(data["embeddings"], dict)
     assert "total" in data["embeddings"]

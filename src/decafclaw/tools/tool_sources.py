@@ -22,7 +22,6 @@ from .core import CORE_TOOL_DEFINITIONS, CORE_TOOLS
 from .delegate import DELEGATE_TOOL_DEFINITIONS, DELEGATE_TOOLS
 from .email_tools import EMAIL_TOOL_DEFINITIONS, EMAIL_TOOLS
 from .health import HEALTH_TOOL_DEFINITIONS, HEALTH_TOOLS
-from .heartbeat_tools import HEARTBEAT_TOOL_DEFINITIONS, HEARTBEAT_TOOLS
 from .http_tools import HTTP_TOOL_DEFINITIONS, HTTP_TOOLS
 from .llm_tools import LLM_TOOL_DEFINITIONS, LLM_TOOLS
 from .notes_tools import NOTES_TOOL_DEFINITIONS, NOTES_TOOLS
@@ -51,7 +50,6 @@ BUILTIN_TOOL_SOURCES = (
     (TOOL_OUTPUT_TOOLS, TOOL_OUTPUT_TOOL_DEFINITIONS),
     (HTTP_TOOLS, HTTP_TOOL_DEFINITIONS),
     (LLM_TOOLS, LLM_TOOL_DEFINITIONS),
-    (HEARTBEAT_TOOLS, HEARTBEAT_TOOL_DEFINITIONS),
     (HEALTH_TOOLS, HEALTH_TOOL_DEFINITIONS),
     (DELEGATE_TOOLS, DELEGATE_TOOL_DEFINITIONS),
     (SUBAGENT_TOOLS, SUBAGENT_TOOL_DEFINITIONS),
@@ -86,6 +84,6 @@ def compose_tool_sources(skill_tools: dict, skill_definitions: list) -> tuple:
     skill entry to the wrong slot.
     """
     sources = list(BUILTIN_TOOL_SOURCES)
-    insert_at = next(i for i, (tools, _defs) in enumerate(sources) if tools is HEARTBEAT_TOOLS)
+    insert_at = next(i for i, (tools, _defs) in enumerate(sources) if tools is HEALTH_TOOLS)
     sources.insert(insert_at, (skill_tools, skill_definitions))
     return tuple(sources)

@@ -21,8 +21,6 @@ log = logging.getLogger(__name__)
 _SYSTEM_PATTERNS: list[tuple[re.Pattern, str, str]] = [
     # schedule-{name}-{YYYYMMDD-HHMMSS}
     (re.compile(r"^schedule-(.+)-(\d{8}-\d{6})$"), "schedule", "Schedule: {name} [{ts}]"),
-    # heartbeat-{YYYYMMDD-HHMMSS}-{index}
-    (re.compile(r"^heartbeat-(\d{8}-\d{6})-(\d+)$"), "heartbeat", "Heartbeat [{ts}] #{idx}"),
     # web-{user}--child-{hex} (delegated subtask)
     (re.compile(r"^(.+)--child-([0-9a-f]+)$"), "delegated", "Subtask {child_id}"),
 ]
@@ -49,10 +47,6 @@ def _classify_conv_id(conv_id: str) -> tuple[str, str]:
             name, ts_raw = groups
             ts = _format_ts(ts_raw)
             return conv_type, title_fmt.format(name=name, ts=ts)
-        if conv_type == "heartbeat":
-            ts_raw, idx = groups
-            ts = _format_ts(ts_raw)
-            return conv_type, title_fmt.format(ts=ts, idx=idx)
         if conv_type == "delegated":
             _, child_id = groups
             return conv_type, title_fmt.format(child_id=child_id[:8])
@@ -228,7 +222,7 @@ def can_read_conversation(config, index: "ConversationIndex", conv_id: str, user
     Web conversations (those tracked in ``web_conversations.json``) are
     gated by ``user_id``; another user's web conversation is rejected
     even if its archive happens to exist on disk. System conversations
-    (schedule, heartbeat, delegated children) live only as archive
+    (schedule, delegated children) live only as archive
     files — they're readable by any authenticated user as long as the
     archive exists, mirroring the on-disk discovery model used by
     ``list_system_conversations``.

@@ -28,7 +28,7 @@ In `command` mode, `python -c` payloads containing mangled escapes (`\x27`/`\x22
 6. **Blanket tool pre-approval**: `shell` in `ctx.tools.preapproved` (checked *after* the security monitor so blanket grants cannot bypass sensitive or out-of-workspace checks).
 7. **Direction-aware activity tier (`shell.activity_window: 50`)**: `activity.derive_activity` tags each command with domains from `data/{agent_id}/activity_domains.jsonl`. Commands introducing a new domain prompt once interactively (or deny unattended) instead of hitting the judge. Set `activity_window <= 0` to disable direction checks.
 8. **Auxiliary LLM judge (`shell.aux_approval_enabled`)**: screens in-direction commands using `SHELL_APPROVAL.md` and `shell_scope_rules.jsonl`, declining only for concrete risk categories (`data_loss`, `exfiltration`, `privilege_escalation`, `outside_workspace`, `irreversible`).
-9. **Human confirmation**: interactive prompt showing command, `cwd`, `purpose`, and any judge feedback (`Approve` / `Deny` / `Allow Pattern`). Unattended turns (`HEARTBEAT`, `SCHEDULED`, `BACKGROUND_WAKE`) are denied outright.
+9. **Human confirmation**: interactive prompt showing command, `cwd`, `purpose`, and any judge feedback (`Approve` / `Deny` / `Allow Pattern`). Unattended turns (`UNATTENDED`, `SCHEDULED`, `BACKGROUND_WAKE`) are denied outright.
 
 ### Redirect before interrupting
 

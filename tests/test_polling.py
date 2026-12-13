@@ -4,16 +4,44 @@ import asyncio
 
 import pytest
 
-from decafclaw.polling import build_task_preamble, run_polling_loop
+from decafclaw.polling import build_task_preamble, parse_interval, run_polling_loop
+
+# -- interval parsing tests (moved from the heartbeat timer, #2350) --
 
 
-def test_build_task_preamble_heartbeat_keeps_status_token():
-    """Heartbeat preamble keeps HEARTBEAT_OK — `is_heartbeat_ok()` in
-    `heartbeat.py` consumes it to gate alert-vs-all-clear notifications.
-    See #362 for why only the scheduled-task preamble drops it."""
-    result = build_task_preamble("heartbeat check")
-    assert "heartbeat check" in result
-    assert "HEARTBEAT_OK" in result
+def test_parse_interval_minutes():
+    assert parse_interval("30m") == 1800
+
+
+def test_parse_interval_hours():
+    assert parse_interval("1h") == 3600
+
+
+def test_parse_interval_hours_and_minutes():
+    assert parse_interval("1h30m") == 5400
+
+
+def test_parse_interval_plain_seconds():
+    assert parse_interval("90") == 90
+
+
+def test_parse_interval_empty():
+    assert parse_interval("") is None
+
+
+def test_parse_interval_zero():
+    assert parse_interval("0") is None
+
+
+def test_parse_interval_invalid():
+    assert parse_interval("garbage") is None
+
+
+def test_parse_interval_whitespace():
+    assert parse_interval("  30m  ") == 1800
+
+
+# -- task preamble tests --
 
 
 def test_build_task_preamble_scheduled_requires_narrative_with_marker():

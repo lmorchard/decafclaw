@@ -1,6 +1,6 @@
 """Unattended turns must not silently grant approvals (#649).
 
-An unattended turn — heartbeat or scheduled — has no human at the other end
+An unattended turn — system or scheduled — has no human at the other end
 of a confirmation prompt. These checks encode the rule that such a turn may
 only act on authority granted *ahead of time* (a persisted allow pattern, a
 trusted skill tier, an explicit "always" grant). Anything else must be
@@ -33,7 +33,7 @@ DENIAL_MARKER = "was denied on an unattended turn"
 # (task_mode, user_id) pairs that represent an unattended turn.
 UNATTENDED_TURNS = (
     (TaskMode.SCHEDULED, "schedule-nightly"),
-    (TaskMode.HEARTBEAT, "heartbeat-admin"),
+    (TaskMode.UNATTENDED, "heartbeat-admin"),
 )
 
 
@@ -98,7 +98,7 @@ async def test_unattended_shell_not_auto_approved(ctx):
     """A shell command matching no scoped or persisted allow pattern is never
     approved on an unattended turn."""
     for task_mode, user_id in (
-        (TaskMode.HEARTBEAT, "heartbeat-admin"),
+        (TaskMode.UNATTENDED, "heartbeat-admin"),
         (TaskMode.SCHEDULED, "schedule-nightly"),
     ):
         _unattended(ctx, task_mode, user_id)
@@ -140,8 +140,8 @@ async def test_unattended_workspace_skill_denied_without_prompting(ctx, config):
     assert not (config.agent_path / "skill_permissions.json").exists()
 
     turns = (
-        (TaskMode.HEARTBEAT, "heartbeat-admin"),
-        (TaskMode.HEARTBEAT, "heartbeat-workspace"),
+        (TaskMode.UNATTENDED, "heartbeat-admin"),
+        (TaskMode.UNATTENDED, "heartbeat-workspace"),
         (TaskMode.SCHEDULED, "schedule-nightly"),
     )
     for task_mode, user_id in turns:
@@ -191,7 +191,7 @@ async def test_unattended_bundled_skill_still_activates(ctx, config):
     skill = candidates[0]
     assert skill.trust_tier == "bundled"
 
-    spy = _unattended(ctx, TaskMode.HEARTBEAT, "heartbeat-workspace")
+    spy = _unattended(ctx, TaskMode.UNATTENDED, "heartbeat-workspace")
     result = await tool_activate_skill(ctx, name=skill.name)
     text = _text(result)
 

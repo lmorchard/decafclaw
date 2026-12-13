@@ -45,7 +45,7 @@ class TestScope:
         [
             (TaskMode.INTERACTIVE, {}, MiseScope.SKIP),
             (TaskMode.CHILD_AGENT, {}, MiseScope.SKIP),
-            (TaskMode.HEARTBEAT, {}, MiseScope.LIGHTWEIGHT),
+            (TaskMode.UNATTENDED, {}, MiseScope.LIGHTWEIGHT),
             (TaskMode.SCHEDULED, {}, MiseScope.LIGHTWEIGHT),
             (TaskMode.BACKGROUND_WAKE, {}, MiseScope.LIGHTWEIGHT),
             (TaskMode.BACKGROUND_WAKE, {"calendar_event_id": "evt_1"}, MiseScope.ALL),
@@ -113,8 +113,27 @@ class TestRender:
         assert "error: boom" in text
         assert "gauge-bytes-here" not in text
 
-    def test_clean_heartbeat_renders_fast_exit_hint(self, ctx):
-        ctx.task_mode = TaskMode.HEARTBEAT
+    def test_updated_pointer_strings_render_cleanly(self):
+        """#2448: pointers are compact wiki-links and conv:// ids, not host
+        paths; the prompt block must render them as-is and readably."""
+        snapshot = _snapshot(
+            MiseSection(
+                name="vault_cadence",
+                summary="dream 2d ago",
+                pointers=["[[agent/journal/2026/2026-12-12]]"],
+            ),
+            MiseSection(
+                name="schedules",
+                summary="1 fault run/24h",
+                pointers=["conv://schedule-kindle-20261211-210001"],
+            ),
+        )
+        text = render_prompt_block(snapshot)
+        assert "pointer: [[agent/journal/2026/2026-12-12]]" in text
+        assert "pointer: conv://schedule-kindle-20261211-210001" in text
+
+    def test_clean_unattended_turn_renders_fast_exit_hint(self, ctx):
+        ctx.task_mode = TaskMode.UNATTENDED
         snapshot = _snapshot(MiseSection(name="resources", status=STATUS_OK, summary="quiet"))
         sentinel = fast_exit_sentinel(ctx, snapshot)
         assert sentinel == "HEARTBEAT_OK"
@@ -127,13 +146,13 @@ class TestRender:
         assert fast_exit_sentinel(ctx, snapshot) is None
 
     def test_attention_blocks_fast_exit(self, ctx):
-        ctx.task_mode = TaskMode.HEARTBEAT
+        ctx.task_mode = TaskMode.UNATTENDED
         snapshot = _snapshot(MiseSection(name="schedules", status=STATUS_RIPE, attention_count=1, summary="1 due"))
         assert not is_quiet(snapshot)
         assert fast_exit_sentinel(ctx, snapshot) is None
 
     def test_waiting_is_not_clean(self, ctx):
-        ctx.task_mode = TaskMode.HEARTBEAT
+        ctx.task_mode = TaskMode.UNATTENDED
         snapshot = _snapshot(MiseSection(name="schedules", status="waiting", summary="2 enabled · 0 due"))
         assert not is_quiet(snapshot)
         assert fast_exit_sentinel(ctx, snapshot) is None
@@ -142,7 +161,7 @@ class TestRender:
 class TestComposeMiseContext:
     @pytest.mark.asyncio
     async def test_disabled_skips_collection(self, ctx):
-        ctx.task_mode = TaskMode.HEARTBEAT
+        ctx.task_mode = TaskMode.UNATTENDED
         ctx.config.mise.enabled = False
         collect = AsyncMock()
         with patch("decafclaw.mise_context.collect_mise", collect):
@@ -161,8 +180,8 @@ class TestComposeMiseContext:
         collect.assert_not_awaited()
 
     @pytest.mark.asyncio
-    async def test_heartbeat_collects_lightweight_sections(self, ctx):
-        ctx.task_mode = TaskMode.HEARTBEAT
+    async def test_unattended_turn_collects_lightweight_sections(self, ctx):
+        ctx.task_mode = TaskMode.UNATTENDED
         snapshot = _snapshot(MiseSection(name="resources", status=STATUS_IDLE, summary="quiet"))
         collect = AsyncMock(return_value=snapshot)
         with patch("decafclaw.mise_context.collect_mise", collect):
@@ -186,7 +205,7 @@ class TestComposeMiseContext:
 
     @pytest.mark.asyncio
     async def test_collector_failure_fails_open(self, ctx):
-        ctx.task_mode = TaskMode.HEARTBEAT
+        ctx.task_mode = TaskMode.UNATTENDED
         with patch("decafclaw.mise_context.collect_mise", AsyncMock(side_effect=RuntimeError("boom"))):
             messages, entry = await compose_mise_context(ctx)
         assert messages == []
@@ -194,7 +213,7 @@ class TestComposeMiseContext:
 
     @pytest.mark.asyncio
     async def test_empty_snapshot_produces_no_block(self, ctx):
-        ctx.task_mode = TaskMode.HEARTBEAT
+        ctx.task_mode = TaskMode.UNATTENDED
         with patch("decafclaw.mise_context.collect_mise", AsyncMock(return_value=_snapshot())):
             messages, entry = await compose_mise_context(ctx)
         assert messages == []
@@ -253,18 +272,18 @@ class TestHomeSnapshotCache:
         collect = AsyncMock(return_value=snapshot)
         with patch("decafclaw.mise_context.collect_mise", collect):
             await compose_mise_context(ctx)  # populates the Home cache
-            ctx.task_mode = TaskMode.HEARTBEAT
-            await compose_mise_context(ctx)  # heartbeat collects, not cached
+            ctx.task_mode = TaskMode.UNATTENDED
+            await compose_mise_context(ctx)  # unattended collects, not cached
         assert collect.await_count == 2
 
 
 class TestComposerInjection:
     @pytest.mark.asyncio
     async def test_wake_turn_mounts_transient_mise_block(self, ctx):
-        ctx.task_mode = TaskMode.HEARTBEAT
+        ctx.task_mode = TaskMode.UNATTENDED
         snapshot = _snapshot(MiseSection(name="resources", status=STATUS_OK, attention_count=0, summary="mem 24%"))
         with patch("decafclaw.mise_context.collect_mise", AsyncMock(return_value=snapshot)):
-            result = await ContextComposer().compose(ctx, "heartbeat check", [], mode=ComposerMode.HEARTBEAT)
+            result = await ContextComposer().compose(ctx, "unattended check", [], mode=ComposerMode.UNATTENDED)
 
         working_messages = [m for m in result.messages if "<mise_en_place>" in str(m.get("content", ""))]
         assert len(working_messages) == 1

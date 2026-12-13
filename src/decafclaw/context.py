@@ -310,7 +310,7 @@ class Context:
 
         Single source of truth for the ``conv_id or channel_id`` chain: the
         thread ``conv_id`` when set, else the top-level ``channel_id``, else
-        ``fallback`` for contexts that carry neither (some scheduled/heartbeat
+        ``fallback`` for contexts that carry neither (some scheduled/unattended
         paths). Callers needing a different sentinel (e.g. the notes subsystem's
         ``"default"``) pass it via ``fallback`` rather than re-deriving the chain.
         """
@@ -409,12 +409,12 @@ class Context:
         preapproved_shell_patterns: list[str] | None = None,
         preapproved_email_recipients: list[str] | None = None,
     ) -> "Context":
-        """Create a context for a background task (heartbeat, scheduled task, etc.).
+        """Create a context for a background task (unattended system task, scheduled task, etc.).
 
         Provides sensible defaults for non-interactive work: reflection and
         memory context are skipped by default.
 
-        ``task_mode`` should be ``TaskMode.HEARTBEAT`` or ``TaskMode.SCHEDULED``
+        ``task_mode`` should be ``TaskMode.UNATTENDED`` or ``TaskMode.SCHEDULED``
         so that ``run_agent_turn`` can select the matching ``ComposerMode``.
         """
         ctx = cls(config=config, event_bus=event_bus)

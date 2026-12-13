@@ -328,7 +328,7 @@ async def calendar_events_create(request: Request, username: str) -> JSONRespons
     # caller's user_id. Without an ownership check, any authenticated user
     # could aim an attacker-authored reminder at someone else's conversation
     # (#1949). can_read_conversation is the shared rule used elsewhere; it
-    # deliberately allows system conversations (schedule, heartbeat, children)
+    # deliberately allows system conversations (schedule, children)
     # while rejecting another user's top-level web conversation.
     if not conversation_dir(config, body.conv_id).exists():
         return JSONResponse({"error": "conversation not found"}, status_code=404)

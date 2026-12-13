@@ -10,7 +10,7 @@ own protocol document and the goal is reliable enforcement. HEAD contributions
 are not archived; the same prefix replays each turn (#1117).
 
 Fail-open: missing file, no vault, or a read error yields no contribution.
-Skipped for heartbeat / scheduled / child-agent turns and when
+Skipped for unattended / scheduled / child-agent turns and when
 ``vault_guide.enabled`` is false.
 """
 

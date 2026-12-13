@@ -638,7 +638,7 @@ async def tool_activate_skill(ctx: "Context", name: str) -> str | ToolResult:
     # 2. Trusted tier (bundled / admin / extra) — placement is trust
     # 3. User's explicit "always" permission
     # 4. Skill with `auto-approve: true` frontmatter
-    # 5. Unattended turn (heartbeat / scheduled) — denied, see #649
+    # 5. Unattended turn (system / scheduled) — denied, see #649
     # 6. Interactive confirmation
     # Trust by placement: bundled/admin/extra skills are pre-trusted
     # because the user opted them in by editing source, placing files,

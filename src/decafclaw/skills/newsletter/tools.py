@@ -955,9 +955,12 @@ def newsletter_mise_probe(ctx: "Context") -> MiseSection:
 
     if faults:
         for record in faults:
-            archive_path = record.get("archive_path")
-            if archive_path:
-                pointers.append(archive_path)
+            # #2448: conv:// links navigate to the run's transcript in the
+            # Web UI; fall back to the archive path when no conv id exists.
+            conv_id = record.get("conv_id")
+            target = f"conv://{conv_id}" if conv_id else record.get("archive_path")
+            if target:
+                pointers.append(target)
                 if len(pointers) >= 1 + _FAULT_POINTER_LIMIT:
                     break
 

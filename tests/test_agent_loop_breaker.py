@@ -374,16 +374,16 @@ async def test_loop_break_delivers_and_archives_only_the_note(ctx):
     )
 
 
-@pytest.mark.parametrize("task_mode", [TaskMode.HEARTBEAT, TaskMode.SCHEDULED])
+@pytest.mark.parametrize("task_mode", [TaskMode.UNATTENDED, TaskMode.SCHEDULED])
 @pytest.mark.asyncio
 async def test_loop_break_delivers_preambles_for_unwatched_task_turns(ctx, task_mode):
     """#707 review: the delivery gate is "did anyone watch this live", not
     `ctx.is_child`.
 
-    Heartbeat and scheduled turns run on synthetic conv_ids no transport
+    Unattended system and scheduled turns run on synthetic conv_ids no transport
     subscribed to, so nothing rendered their `text_before_tools` — yet their
-    `ToolResult.text` is parsed (heartbeat.py) and shown to the user afterwards
-    (heartbeat_tools.py, schedules.py). Gating on
+    `ToolResult.text` is parsed (sentinels.py's `is_heartbeat_ok`) and shown
+    to the user afterwards (schedules.py). Gating on
     `is_child` alone dropped everything those turns did before hitting the
     wall.
     """
@@ -433,7 +433,7 @@ async def test_loop_break_note_comes_first_for_unwatched_turns(ctx):
     for this (long) loop-breaker note; see task-5-report.md for the
     max-iterations note's narrower case.
     """
-    ctx.task_mode = TaskMode.HEARTBEAT
+    ctx.task_mode = TaskMode.UNATTENDED
     ctx.config.llm.streaming = False
     ctx.config.agent.max_tool_iterations = 50
     ctx.config.loop_breaker.repeat_threshold = 3
@@ -464,7 +464,7 @@ async def test_loop_break_note_comes_first_for_unwatched_turns(ctx):
         "preamble mention of HEARTBEAT_OK"
     )
 
-    from decafclaw.heartbeat import is_heartbeat_ok
+    from decafclaw.sentinels import is_heartbeat_ok
 
     assert not is_heartbeat_ok(result), (
         "note-first should push this (long) loop-breaker note's own text "

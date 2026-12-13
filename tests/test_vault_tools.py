@@ -2092,7 +2092,7 @@ class TestCheckUserWriteAllowed:
         assert _check_user_write_allowed(ctx, path) == GateOutcome.NON_INTERACTIVE_ERROR
 
     def test_agent_dir_allows_even_when_non_interactive(self, ctx, agent_pages):
-        """Agent-dir writes never require confirmation, even from heartbeat ctx."""
+        """Agent-dir writes never require confirmation, even from unattended ctx."""
         ctx.request_confirmation = None
         path = agent_pages / "Note.md"
         assert _check_user_write_allowed(ctx, path) == GateOutcome.ALLOW

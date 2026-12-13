@@ -205,13 +205,15 @@ class TestConvSelectedSidebarHome:
         assert reply["folder"] == "schedule"
 
     @pytest.mark.asyncio
-    async def test_system_heartbeat_chat_reports_heartbeat_folder(self, config):
+    async def test_legacy_heartbeat_chat_no_longer_reports_system_folder(self, config):
         from decafclaw.archive import write_archive
 
         write_archive(config, "heartbeat-20261209-071748-1", [])
         reply = await _select_conv(config, {}, "heartbeat-20261209-071748-1")
-        assert reply["section"] == "_system"
-        assert reply["folder"] == "heartbeat"
+        # Heartbeat conv-ids are no longer system-classified (#2350); the
+        # select reply carries no sidebar folder navigation for them.
+        assert "folder" not in reply
+        assert "section" not in reply
 
     @pytest.mark.asyncio
     async def test_child_of_unknown_root_reports_delegated_system_folder(self, config):

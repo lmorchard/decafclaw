@@ -303,7 +303,7 @@ def clear_old_tool_results(history: list[dict], config, mode: ComposerMode = Com
     success of the same tool has resolved is stubbed, more aggressively than
     the size/age clear (any size, any age). Skipped when
     ``cleanup.prune_resolved_errors`` is off or in a non-interactive
-    ``mode`` (heartbeat / scheduled / child).
+    ``mode`` (unattended / scheduled / child).
 
     Pass 2 — size/age clear. For each tool message that's old, large, and
     not allowlisted, replace ``content`` with a short stub. Eligibility (all
@@ -323,7 +323,7 @@ def clear_old_tool_results(history: list[dict], config, mode: ComposerMode = Com
     that a later successful full read of the same path superseded is stubbed
     with a reference to the newer observation. Skipped when
     ``cleanup.prune_superseded_reads`` is off or in a non-interactive
-    ``mode`` (heartbeat / scheduled / child).
+    ``mode`` (unattended / scheduled / child).
 
     Returns a ``ClearStats`` with the count + bytes of *this call's*
     deletions (all passes, not cumulative).
