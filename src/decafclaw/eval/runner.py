@@ -20,7 +20,13 @@ from ..extensions import init_extensions
 from ..prompts import load_system_prompt
 from ..skills import build_skill_tool_owners
 from ..skills import discover_skills as _discover_skills_fn
-from .diagnostics import aggregate_by_axis, build_turn_diagnostics, validate_axes
+from .diagnostics import (
+    aggregate_by_axis,
+    aggregate_wasted_turns,
+    audit_wasted_turns,
+    build_turn_diagnostics,
+    validate_axes,
+)
 
 log = logging.getLogger(__name__)
 
@@ -913,6 +919,10 @@ async def run_test(config: Config, test_case: dict) -> dict:
     # For single-turn, keep flat response; for multi-turn, show last response
     final_response = all_responses[-1]["response"] if all_responses else ""
 
+    # Wasted-turn audit (#2285): only agent-produced messages count — seeded
+    # fixture rows are fixture data, not agent waste.
+    wasted_audit = audit_wasted_turns(history[len(seeded_history) :])
+
     result = {
         "name": test_case["name"],
         "status": "pass" if overall_passed else "fail",
@@ -922,6 +932,7 @@ async def run_test(config: Config, test_case: dict) -> dict:
         "tool_calls": total_tool_calls,
         "response": final_response,
         "failure_reason": failure_reason,
+        "wasted_turn_audit": wasted_audit,
     }
     if all_responses:
         # help/fork command-dispatch turns (~line 759) don't build a
@@ -1050,6 +1061,13 @@ async def run_eval(
     # Per-axis failure-mode scorecard (#528). Cases align with results by index.
     results["summary"]["by_axis"] = aggregate_by_axis(results["tests"], yaml_data)
 
+    # Wasted-turn audit (#2285): run-level fold of the per-case audits.
+    # Report-only — functional pass/fail is unaffected unless the CLI is
+    # given --max-waste-rate (enforced in __main__).
+    results["summary"]["wasted_turn_audit"] = aggregate_wasted_turns(
+        [r.get("wasted_turn_audit") for r in results["tests"]]
+    )
+
     results["summary"]["duration_sec"] = round(results["summary"]["duration_sec"], 1)
 
     by_axis = results["summary"]["by_axis"]
@@ -1058,5 +1076,17 @@ async def run_eval(
         for axis in sorted(by_axis):
             b = by_axis[axis]
             print(f"  {axis:<22} {b['passed']}/{b['total']}  ({b['pass_rate'] * 100:.0f}%)")
+
+    waste = results["summary"]["wasted_turn_audit"]
+    print(
+        f"\nWasted-turn audit: {waste['wasted_turns']}/{waste['total_turns']} tool turns wasted "
+        f"({waste['waste_rate'] * 100:.1f}%), {waste['cases_flagged']}/{waste['cases_audited']} cases flagged"
+    )
+    if waste["offending_tools"]:
+        offenders = ", ".join(
+            f"{name} x{count}"
+            for name, count in sorted(waste["offending_tools"].items(), key=lambda kv: (-kv[1], kv[0]))
+        )
+        print(f"  Offending tools: {offenders}")
 
     return results, timestamp, effective_model

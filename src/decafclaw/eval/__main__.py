@@ -43,10 +43,20 @@ def main(argv: list[str] | None = None):
     parser.add_argument(
         "--json", action="store_true", help="With --inventory, emit stable machine-readable JSON instead of a table"
     )
+    parser.add_argument(
+        "--max-waste-rate",
+        type=float,
+        default=None,
+        help="Exit 1 if the aggregate wasted-turn rate exceeds this fraction (0-1). "
+        "Default: the wasted-turn audit is report-only and never fails the run.",
+    )
     args = parser.parse_args(argv)
 
     if args.json and not args.inventory:
         parser.error("--json requires --inventory")
+
+    if args.max_waste_rate is not None and not (0.0 <= args.max_waste_rate <= 1.0):
+        parser.error("--max-waste-rate must be a fraction between 0 and 1")
 
     # --inventory is read-only reporting derived from the YAML, git, and
     # history at read time; it never writes and is not part of `make check`.
@@ -179,7 +189,18 @@ def main(argv: list[str] | None = None):
     print(f"Results: {bundle_dir}/")
     print(f"History: {HISTORY_PATH} (use `make eval-history` to view the trend)\n")
 
-    sys.exit(1 if s["failed"] > 0 else 0)
+    # Wasted-turn threshold (#2285): report-only by default; a configured
+    # --max-waste-rate turns an over-threshold aggregate rate into a failure.
+    waste_over = False
+    if args.max_waste_rate is not None:
+        rate = (s.get("wasted_turn_audit") or {}).get("waste_rate", 0.0)
+        if rate > args.max_waste_rate:
+            waste_over = True
+            print(
+                f"error: wasted-turn rate {rate * 100:.1f}% exceeds --max-waste-rate {args.max_waste_rate * 100:.1f}%"
+            )
+
+    sys.exit(1 if (s["failed"] > 0 or waste_over) else 0)
 
 
 if __name__ == "__main__":

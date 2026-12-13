@@ -10,6 +10,8 @@ import json
 from collections import Counter
 from pathlib import Path
 
+from .diagnostics import aggregate_wasted_turns
+
 HISTORY_PATH = Path("evals/history.jsonl")
 
 
@@ -74,6 +76,10 @@ def build_run_record(
     passed = sum(1 for r in test_results if r.get("status") == "pass")
     total = len(test_results)
 
+    # Wasted-turn audit (#2285): fold the per-case audits into the run
+    # record so `evals/history.jsonl` carries waste trends alongside pass rate.
+    waste = aggregate_wasted_turns([r.get("wasted_turn_audit") for r in test_results])
+
     return {
         "timestamp": timestamp,
         "model": model,
@@ -85,6 +91,9 @@ def build_run_record(
         "duration_sec": round(duration_sec, 1),
         "total_tokens": int(total_tokens),
         "per_file": per_file,
+        "wasted_turns": waste["wasted_turns"],
+        "total_tool_turns": waste["total_turns"],
+        "waste_rate": waste["waste_rate"],
     }
 
 
