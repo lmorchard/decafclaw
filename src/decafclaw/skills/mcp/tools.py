@@ -65,6 +65,13 @@ async def tool_mcp_status(ctx: "Context", action: str = "status", server: str = 
             # On-demand server this conversation has not activated (#2381).
             status = "on-demand (tools not loaded; use tool_search or unsuppress)"
         lines.append(f"- **{name}** ({state.config.type}, {status}): {counts_str}")
+        if state.status.value == "needs_auth":
+            # An OAuth server the user must authorize in the web UI (#36).
+            # This is how a Mattermost user gets to the link: the agent gives
+            # it, and the notification reaches channels via the DM adapter.
+            url = registry.oauth_authorize_url(name)
+            if url:
+                lines.append(f"  - authorize: {url}")
 
     return "\n".join(lines)
 
@@ -163,7 +170,7 @@ async def _restart(ctx: "Context", registry, server_name) -> str | ToolResult:
                 return "MCP servers reloaded: no servers configured."
 
             old_registry = registry
-            new_registry = MCPRegistry(event_bus=ctx.event_bus)
+            new_registry = MCPRegistry(event_bus=ctx.event_bus, config=ctx.config)
             _mcp._registry = new_registry
 
             # Drain and disconnect the old registry to prevent task leakage

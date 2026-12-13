@@ -23,9 +23,37 @@ Configure servers in `data/{agent_id}/mcp_servers.json` (Claude Code compatible 
 }
 ```
 
-- **Types**: `stdio` (`command`, `args`, `env`, `cwd`) and `http` (`url`, `headers`).
-- **Optional fields**: `timeout` (ms, default `30000`), `enabled` (`true`), `required` (`false`), `env`, `cwd` (relative paths resolve inside the workspace), `protocol` (`"auto"` | `"2024-11-05"` | `"2026-07-28"`), and `mode`/`description` (see [On-demand servers](#on-demand-servers)).
+- **Types**: `stdio` (`command`, `args`, `env`, `cwd`) and `http` (`url`, `headers`, `auth`).
+- **Optional fields**: `timeout` (ms, default `30000`), `enabled` (`true`), `required` (`false`), `env`, `cwd` (relative paths resolve inside the workspace), `protocol` (`"auto"` | `"2024-11-05"` | `"2026-07-28"`), `auth` (`"oauth"`, see [OAuth](#oauth-http-servers)), and `mode`/`description` (see [On-demand servers](#on-demand-servers)).
 - **`required`** declares a server reliable enough to gate a deploy — see [Deploy gating](#deploy-gating) below. Omitted means `false`.
+
+### OAuth (HTTP servers)
+
+An HTTP MCP server that accepts only OAuth — the motivating example is the Linear MCP server — is configured with `"auth": "oauth"`:
+
+```json
+{
+  "mcpServers": {
+    "linear": {
+      "type": "http",
+      "url": "https://mcp.linear.app/mcp",
+      "auth": "oauth"
+    }
+  }
+}
+```
+
+There is no `scope` setting: the MCP SDK replaces the client scope on each `401` with the scope from the server's `WWW-Authenticate` header or metadata, so a configured scope would have no effect. `"auth": "oauth"` on a non-`http` server is a warning and the server is skipped. The redirect URI is not configurable: it is always `{http_callback_base}/api/mcp/oauth/callback`, where `http_callback_base` is `http.base_url` when set, else `http://{http.host}:{http.port}`. OAuth needs the HTTP server; if `http.enabled` is false the server parks in `needs_auth` and the log says so.
+
+**The flow.** The connection uses the SDK's `OAuthClientProvider` (dynamic client registration as `client_name` `"DecafClaw"`, PKCE, refresh). When the server answers `401` and nobody is watching, the connection parks in a `needs_auth` state and one notification (category `mcp`) carries an absolute link to `GET /api/mcp/oauth/{server}/authorize`. `mcp_status` shows the same link, which is how a Mattermost user reaches the web UI: the agent gives the link, no Mattermost-specific code is involved.
+
+Opening the link (web UI session cookie, `samesite=lax`, so a top-level redirect back carries it) starts an interactive connect: the provider's authorization URL is parsed for its `state`, recorded as pending, and the browser is 302'd to the provider. Approving there redirects back to `GET /api/mcp/oauth/callback`, which checks the session, matches `state` to the pending flow **and its user** (mismatch: 400, resolves nothing), resolves the flow, waits briefly, and renders a small connected/failed page. The callback handler waits up to 300 s; on timeout the server goes back to `needs_auth`. A tool call to a `needs_auth` server returns `[error: MCP server <name> needs authorization: open <authorize URL>]`, and auto-reconnect never retries one — only the browser link does.
+
+**Token storage.** Tokens persist at `data/{agent_id}/mcp_oauth/{server}.json` (mode `0600`, directory `0700`, atomic writes) as `{"tokens": ..., "token_expires_at": ..., "client_info": ...}`. The directory sits in the admin data area and `secret_policy` refuses every admin-tool operation on `mcp_oauth/**`, so the agent cannot read or change its own credentials. To revoke an authorization, delete the file by hand; there is no disconnect/revoke action.
+
+**Restart behavior.** The SDK loads stored tokens without an expiry, which would make an expired access token count as valid and force a full re-authorization after a restart. DecafClaw restores the stored `token_expires_at` onto the provider before first use, so a restart with an expired access token and a valid refresh token refreshes without user action (pinned by `tests/test_mcp_oauth.py`).
+
+**Known risk.** Whether a provider accepts a LAN `http://` redirect URI through dynamic client registration (Linear does not guarantee it) is examined in the end-to-end check; if it refuses, an HTTPS base URL (for example through Tailscale) is necessary.
 
 ### On-demand servers
 
