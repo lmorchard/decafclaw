@@ -114,7 +114,7 @@ Iteration tool changes (`tool_search`, dynamic `get_tools(ctx)`) refresh `<defer
 | Mode | Memory / Wiki / Guide / Preempt | Tools | Use case |
 |---|---|---|---|
 | `INTERACTIVE` | Yes | Full | Mattermost, Web UI, background wakes |
-| `HEARTBEAT` | No | Full | Heartbeat sections |
+| `UNATTENDED` | No | Full | Unattended system turns (#2350: the former heartbeat sections; schedules ride `SCHEDULED`) |
 | `SCHEDULED` | No | Full | Scheduled tasks |
 | `CHILD_AGENT` | No | Full (filtered if `read_only=true`) | `delegate_task` children |
 | `SPECIALIST` | No (profile opt-in only) | Full | `agents/<name>.md` profile turns (#2299) |

@@ -710,7 +710,7 @@ async def test_read_only_tier_beats_security_monitor_llm(ctx):
 @pytest.mark.asyncio
 async def test_read_only_chain_is_auto_approved_in_unattended_turn(ctx):
     """A fully read-only chain needs no confirmation, even with nobody present (#2080)."""
-    ctx.task_mode = TaskMode.HEARTBEAT
+    ctx.task_mode = TaskMode.UNATTENDED
     with (
         patch(
             "decafclaw.tools.shell_tools.evaluate_command_llm",
@@ -733,7 +733,7 @@ async def test_read_only_chain_is_auto_approved_in_unattended_turn(ctx):
 @pytest.mark.asyncio
 async def test_unattended_chain_denial_names_segment_and_split(ctx):
     """With nobody to confirm, the chain denial still tells the agent how to split (#2080)."""
-    ctx.task_mode = TaskMode.HEARTBEAT
+    ctx.task_mode = TaskMode.UNATTENDED
     result = await check_shell_approval(ctx, "uptime; free -m; git status")
 
     assert result["approved"] is False
@@ -745,7 +745,7 @@ async def test_unattended_chain_denial_names_segment_and_split(ctx):
 @pytest.mark.asyncio
 async def test_unattended_background_command_is_not_blanket_approved(ctx):
     """A fire-and-forget `&` stays gated even with the shell tool pre-approved (#2080 review)."""
-    ctx.task_mode = TaskMode.HEARTBEAT
+    ctx.task_mode = TaskMode.UNATTENDED
     ctx.tools.preapproved = {"shell"}
     result = await check_shell_approval(ctx, "touch x &")
 

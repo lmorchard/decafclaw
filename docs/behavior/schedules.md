@@ -1,6 +1,6 @@
 # Scheduled Tasks
 
-Cron-style tasks (`src/decafclaw/schedules.py`) that run as independent `TurnKind.SCHEDULED_TASK` (`TaskMode.SCHEDULED`) turns on a 60-second poll timer (`croniter`). Compare with [Heartbeat](heartbeat.md) (single shared interval).
+Cron-style tasks (`src/decafclaw/schedules.py`) that run as independent `TurnKind.SCHEDULED_TASK` (`TaskMode.SCHEDULED`) turns on a 60-second poll timer (`croniter`).
 
 ## Discovery & Precedence
 
@@ -123,7 +123,7 @@ Every tier can **restrict** tools via `allowed-tools`, but **pre-approvals** (`s
 
 ## Execution features
 
-- **Global switch:** `schedules.enabled: false` (`SCHEDULES_ENABLED=false`) disables the schedule timer completely ([Configuration](../setup/config.md#heartbeat-schedules-pre_script-restart-background-file_watch)).
+- **Global switch:** `schedules.enabled: false` (`SCHEDULES_ENABLED=false`) disables the schedule timer completely ([Configuration](../setup/config.md#schedules-pre_script-restart-background-file_watch)).
 - **Last-run tracking & overlap:** State persists in `workspace/.schedule_last_run/`; running tasks are skipped on overlap.
 - **Pre-agent scripts (`pre_script`):** Runs via `sys.executable` (no shell, cwd `workspace/`, timeout `pre_script.timeout_sec` default 60s, uncharged against `max_tool_iterations`); stdout up to 8000 chars injects as `<pre_script_output>`. Disabled cleanly with `pre_script.enabled = false`.
 - **Sentinels:** Start-anchored `HEARTBEAT_OK` logs a compact line while keeping the archive narrative; start-anchored `[SILENT]` suppresses notification emission completely (failures are never suppressed).

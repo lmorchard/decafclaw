@@ -172,7 +172,6 @@ async def test_runner_late_mcp_registration(config):
 async def test_runner_serves_http_before_startup_recovery(config):
     """The listener starts while startup recovery is still walking (#1645)."""
     config.http.enabled = True
-    config.heartbeat.interval = ""
     config.schedules.enabled = False
     bus = EventBus()
     ctx = Context(config=config, event_bus=bus)
@@ -268,7 +267,6 @@ async def _run_until_schedule_decision(ctx, patches, timeout=10.0):
 async def test_runner_schedule_timer_disabled(config):
     """The schedule timer does not start when schedules.enabled is false (#957)."""
     config.http.enabled = True
-    config.heartbeat.interval = ""
     config.schedules.enabled = False
     bus = EventBus()
     ctx = Context(config=config, event_bus=bus)
@@ -296,7 +294,6 @@ async def test_runner_schedule_timer_disabled(config):
 async def test_runner_schedule_timer_enabled(config):
     """Control: with schedules.enabled true (the default) the timer starts."""
     config.http.enabled = True
-    config.heartbeat.interval = ""
     config.schedules.enabled = True
     bus = EventBus()
     ctx = Context(config=config, event_bus=bus)
@@ -325,7 +322,6 @@ async def test_runner_schedule_timer_enabled(config):
 async def test_runner_runs_shutdown_complete_hook(config):
     """run_all invokes on_shutdown_complete after the graceful sequence (#1799)."""
     config.http.enabled = True
-    config.heartbeat.interval = ""
     config.schedules.enabled = False
     bus = EventBus()
     ctx = Context(config=config, event_bus=bus)

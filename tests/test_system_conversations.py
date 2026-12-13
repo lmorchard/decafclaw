@@ -32,11 +32,11 @@ class TestClassifyConvId:
         assert "dream" in title
         assert "2026-03-24 12:52" in title
 
-    def test_heartbeat(self):
+    def test_legacy_heartbeat_not_classified(self):
+        """Legacy heartbeat conv_ids are no longer system-classified (#2350)."""
         conv_type, title = _classify_conv_id("heartbeat-20260324-125204-0")
-        assert conv_type == "heartbeat"
-        assert "2026-03-24 12:52" in title
-        assert "#0" in title
+        assert conv_type == "unknown"
+        assert title == "heartbeat-20260324-125204-0"
 
     def test_delegated(self):
         conv_type, title = _classify_conv_id("web-lmorchard-25d5a8e2--child-e5b1aeb9")

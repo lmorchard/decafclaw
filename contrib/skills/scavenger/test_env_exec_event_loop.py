@@ -3,7 +3,7 @@
 `scavenger_env_exec` is an ``async def`` tool handler whose foreground path ran
 ``env_exec()`` — a blocking ``subprocess.run()`` over ssh — directly inside the
 coroutine. That stalled the whole asyncio event loop for the entire remote
-command: HTTP stopped answering, heartbeat and scheduler timers never fired,
+command: HTTP stopped answering and scheduler timers never fired,
 and SIGTERM could not be handled, so systemd eventually SIGKILLed the daemon.
 
 These tests fail if that blocking call is ever made inline again.

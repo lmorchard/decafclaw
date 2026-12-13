@@ -348,7 +348,7 @@ def backfill(
                     if mem:
                         print(f"  [{dt_str}] -> [{event}] {mem}", flush=True)
 
-            # Heartbeat progress reporting every 25 records or at completion
+            # Periodic progress reporting every 25 records or at completion
             if i % 25 == 0 or i == total:
                 pct = (i / total) * 100
                 print(f"Progress: [{i}/{total} ({pct:.1f}%)] | Current date: {dt_str} | Source: {src_name}", flush=True)

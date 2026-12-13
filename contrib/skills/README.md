@@ -165,3 +165,11 @@ Edits prose drafts (docs, commit messages, replies, blog posts) using William St
 **Optional config:** `WRITING_CLEARLY_MODEL` env var to pin the child to a specific model; otherwise inherits the parent's active model.
 
 Adapted from [obra/the-elements-of-style](https://github.com/obra/the-elements-of-style).
+
+### git-essentials
+
+Structured read-only Git probes for a workspace checkout: `git_status(path)` returns branch, ahead/behind, and staged/unstaged/untracked file lists as JSON; `git_diff(path, staged, file)` returns a unified diff with `--no-textconv --no-ext-diff` hardening; `git_log(path, limit)` returns recent commits as `{hash, subject, author, date}` records. Removes the confirmation friction and terminal-output parsing of shell `git status`/`git diff`/`git log` for read-only situational awareness. Mutations stay in the shell.
+
+**Requires:** Nothing beyond a Git checkout at the workspace path. Read-only: no commit, checkout, rebase, or config writes.
+
+**Tests:** `uv run pytest contrib/skills/git-essentials/test_git_essentials.py`

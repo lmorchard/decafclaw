@@ -1,6 +1,6 @@
 ---
 name: health
-description: Show agent diagnostic status — process, MCP, heartbeat, tools, embeddings
+description: Show agent diagnostic status — process, MCP, tools, embeddings
 user-invocable: true
 context: inline
 allowed-tools: health_status

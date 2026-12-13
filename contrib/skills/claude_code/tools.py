@@ -93,7 +93,7 @@ def init(config, skill_config: SkillConfig):
     _skill_config = skill_config
 
     # Parse timeout
-    from decafclaw.heartbeat import parse_interval
+    from decafclaw.polling import parse_interval
 
     timeout_sec = parse_interval(skill_config.session_timeout) or 1800
 
