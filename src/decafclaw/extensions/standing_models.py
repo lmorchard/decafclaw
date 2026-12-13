@@ -25,7 +25,7 @@ or user edit reaches the next turn — at the cost of one provider cache
 miss on the turn after the change.
 
 Fail-open: an empty list, missing pages, or read errors yield no
-contribution. Skipped for heartbeat / scheduled / child-agent turns (the
+contribution. Skipped for unattended / scheduled / child-agent turns (the
 same skip rule as the vault guide).
 """
 

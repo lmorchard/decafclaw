@@ -12,7 +12,7 @@ DecafClaw is the **harness** — the runtime around a model: tool loop, context 
 - **Multi-provider LLMs:** Native Vertex AI (Gemini), OpenAI Responses, OpenAI Chat Completions, and OpenAI-compatible endpoints (LiteLLM, Ollama, vLLM, OpenRouter) with model discovery and per-conversation model switching. See [LLM Providers](docs/setup/providers.md) and [Model Selection](docs/setup/model-selection.md).
 - **Shared Obsidian-compatible Vault & Memory:** Curated pages and append-only daily journals (`[[wiki-links]]`, backlink & PageRank indices), hybrid dense (`sqlite-vec` / FastEmbed) + FTS5 lexical search, per-conversation scratchpad notes, and scheduled `!dream` / `!garden` consolidation. See [Vault](docs/memory/vault.md) and [Semantic Search](docs/memory/semantic-search.md).
 - **Extensible Tools & Skills:** Built-in workspace, admin, shell (with read-only tier, direction-aware activity, and aux-LLM approval), SSH, and delegation tools; [Agent Skills](docs/skills/overview.md) with trust tiers and optional Python `tools.py`; external [MCP servers](docs/tools/mcp-servers.md) (stdio + HTTP); and priority-based [deferred tool loading](docs/tools/tool-search.md).
-- **Autonomous & Durable Behavior:** [Durable workflows](docs/behavior/workflows.md) with deterministic replay, [self-reflection](docs/behavior/reflection.md), [loop breaker](docs/behavior/loop-breaker.md), [heartbeat](docs/behavior/heartbeat.md), [cron schedules](docs/behavior/schedules.md), [calendar events](docs/behavior/calendar.md), [notifications](docs/behavior/notifications.md) (inbox + Mattermost DM, email, ntfy, vault log), and [background wakes](docs/behavior/background-wake.md).
+- **Autonomous & Durable Behavior:** [Durable workflows](docs/behavior/workflows.md) with deterministic replay, [self-reflection](docs/behavior/reflection.md), [loop breaker](docs/behavior/loop-breaker.md), [cron schedules](docs/behavior/schedules.md), [calendar events](docs/behavior/calendar.md), [notifications](docs/behavior/notifications.md) (inbox + Mattermost DM, email, ntfy, vault log), and [background wakes](docs/behavior/background-wake.md).
 
 See [docs/](docs/index.md) for the full documentation index.
 
@@ -23,7 +23,7 @@ git clone https://github.com/lmorchard/decafclaw.git
 cd decafclaw
 uv sync
 cp .env.example .env    # then configure LLM provider — see docs/setup/providers.md
-make run                 # Run the server (Mattermost, HTTP/Web UI, heartbeat, schedules)
+make run                 # Run the server (Mattermost, HTTP/Web UI, schedules)
 ```
 
 See [Installation & Setup](docs/setup/installation.md) for provider configuration, Mattermost bot setup, and all options.

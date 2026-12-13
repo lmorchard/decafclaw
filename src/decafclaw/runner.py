@@ -170,7 +170,7 @@ def arm_shutdown_watchdog(grace: float = SHUTDOWN_EXIT_GRACE_SECONDS) -> None:
 
 
 async def run_all(app_ctx, *, on_shutdown_complete: Callable[[], None] | None = None):
-    """Run all subsystems: MCP, HTTP server, Mattermost, heartbeat.
+    """Run all subsystems: MCP, HTTP server, Mattermost, schedules.
 
     This is the main entry point for server mode (Mattermost and/or HTTP).
     Subsystems are started as parallel asyncio tasks and shut down gracefully
@@ -181,7 +181,6 @@ async def run_all(app_ctx, *, on_shutdown_complete: Callable[[], None] | None = 
     loop. ``start_app`` uses it to arm the process-exit watchdog (#1799).
     """
     from . import state
-    from .heartbeat import parse_interval, run_heartbeat_timer
     from .mcp_client import init_mcp, shutdown_mcp
 
     config = app_ctx.config
@@ -259,7 +258,6 @@ async def run_all(app_ctx, *, on_shutdown_complete: Callable[[], None] | None = 
 
     http_task = None
     mattermost_task = None
-    heartbeat_task = None
     schedule_task = None
     config_watcher_task = None
     discovery_task = None
@@ -344,38 +342,6 @@ async def run_all(app_ctx, *, on_shutdown_complete: Callable[[], None] | None = 
 
         app_ctx.event_bus.subscribe(make_workspace_index_subscriber(config))
 
-        # Start heartbeat timer
-        if parse_interval(config.heartbeat.interval) is not None:
-            # Use Mattermost heartbeat cycle if available, otherwise basic
-            if mm_active:
-                from .tools.heartbeat_tools import _guarded_heartbeat
-
-                async def on_cycle():
-                    await _guarded_heartbeat(config, app_ctx.event_bus, manager)
-
-                heartbeat_task = asyncio.create_task(
-                    run_heartbeat_timer(
-                        config,
-                        app_ctx.event_bus,
-                        manager,
-                        shutdown_event,
-                        on_cycle=on_cycle,
-                    )
-                )
-            else:
-                heartbeat_task = asyncio.create_task(
-                    run_heartbeat_timer(
-                        config,
-                        app_ctx.event_bus,
-                        manager,
-                        shutdown_event,
-                    )
-                )
-            has_channel = config.heartbeat.channel or config.heartbeat.user
-            log.info(f"Heartbeat timer started (reporting={'enabled' if has_channel else 'silent'})")
-        else:
-            log.info("Heartbeat disabled (interval not set)")
-
         # Start schedule timer (global off switch: config.schedules.enabled, #957)
         if config.schedules.enabled:
             from .schedules import run_schedule_timer
@@ -425,7 +391,6 @@ async def run_all(app_ctx, *, on_shutdown_complete: Callable[[], None] | None = 
         await _cancel_task(discovery_task, "model discovery")
         await _cancel_task(config_watcher_task, "config watcher")
         await _cancel_task(schedule_task, "schedule timer")
-        await _cancel_task(heartbeat_task, "heartbeat")
 
         # Give startup recovery a moment to finish its in-flight drain; a
         # cancel between popping an inbox turn and starting it would lose

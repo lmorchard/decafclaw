@@ -6,7 +6,7 @@ The newsletter is a periodic narrative recap of autonomous agent activity — wo
 
 A bundled scheduled skill (`newsletter`) runs daily at 7am (cron `0 7 * * *`). It:
 
-1. Lists scheduled-task conversations from the last 24 hours by iterating conversation archives (`iter_conversation_archives`) and keeping those whose `conv_id` starts with `schedule-` — this naturally excludes interactive (`web-*`), heartbeat, and child-agent conversations, which use different `conv_id` prefixes. Newsletter's own runs (`schedule-newsletter-*`) are explicitly excluded to avoid self-reference. Includes both `vault_pages_touched` and `workspace_files_touched`.
+1. Lists scheduled-task conversations from the last 24 hours by iterating conversation archives (`iter_conversation_archives`) and keeping those whose `conv_id` starts with `schedule-` — this naturally excludes interactive (`web-*`) and child-agent conversations, which use different `conv_id` prefixes. Newsletter's own runs (`schedule-newsletter-*`) are explicitly excluded to avoid self-reference. Includes both `vault_pages_touched` and `workspace_files_touched`.
 2. Lists vault pages added or modified in the same window.
 3. Composes a conversational narrative in DecafClaw voice organized into priority tiers:
    - **Tier 1 (On the Bench / Action Required):** Unreviewed blog/weeknotes drafts, failed tasks or expired service sessions (e.g. Kindle auth), with direct action triggers and links.
@@ -62,7 +62,6 @@ Behind the scenes this passes `force_delivery=True` to `newsletter_publish`, whi
 ## Relationship to other subsystems
 
 - **Notifications** are small, typed, per-event records. Newsletters are narrative multi-paragraph recaps. They share nothing in code — different subsystems, different semantics.
-- **Heartbeat** reports operational status ("is everything OK?"). Newsletters report on what the agent *did* on its own. Complementary.
 - **Dream consolidation** is itself an input to the newsletter — dream's own scheduled runs get summarized alongside other scheduled activity.
 - **Mise en Place** (#2322): the skill contributes a `newsletter` probe through the
   trusted-skill discovery contract (`MISE_PROBES` in its `tools.py`), so a Morning

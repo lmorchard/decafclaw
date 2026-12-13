@@ -1709,21 +1709,21 @@ async def test_failed_turn_leaves_index_recency_unchanged(config, monkeypatch):
 
 @pytest.mark.asyncio
 async def test_recency_on_unindexed_conversation_does_not_raise(config, monkeypatch):
-    """Schedule/heartbeat conversations have no index entry; touch is a no-op."""
+    """Schedule/unattended conversations have no index entry; touch is a no-op."""
 
     from decafclaw.media import ToolResult
 
     async def fake_run_agent_turn(ctx, user_message, history, **kwargs):
-        return ToolResult(text="heartbeat done")
+        return ToolResult(text="unattended done")
 
     monkeypatch.setattr("decafclaw.agent.run_agent_turn", fake_run_agent_turn)
 
     manager = ConversationManager(config, EventBus())
     # No ConversationIndex.create() for this id — a system conversation.
-    fut = await manager.enqueue_turn("schedule-heartbeat-20990101", kind=TurnKind.WAKE, prompt="hb", history=[])
+    fut = await manager.enqueue_turn("schedule-unattended-20990101", kind=TurnKind.WAKE, prompt="hb", history=[])
     result = await asyncio.wait_for(fut, timeout=5.0)
 
-    assert result is not None and result.text == "heartbeat done"
+    assert result is not None and result.text == "unattended done"
 
 
 @pytest.mark.asyncio

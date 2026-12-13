@@ -243,12 +243,12 @@ def _parse_arguments(raw: Any) -> dict | None:
 
 
 def _looks_unattended(messages: list[dict], conv_id: str) -> bool:
-    if conv_id.startswith(("schedule-", "heartbeat-", "background-wake-")):
+    if conv_id.startswith(("schedule-", "background-wake-")):
         return True
     for message in messages[:3]:
         if message.get("role") == "user":
             content = str(message.get("content") or "")
-            if "You are running a scheduled task" in content or "heartbeat" in content.lower():
+            if "You are running a scheduled task" in content:
                 return True
     return False
 

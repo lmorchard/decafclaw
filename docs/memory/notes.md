@@ -4,4 +4,4 @@ Notes (`notes_add`, `notes_list`, `notes_remove`) are transient per-conversation
 
 - Stored in the conversation's sidecar state.
 - Injected into context as deltas after a baseline; cursors reset on compaction.
-- Skipped automatically in heartbeat, scheduled, and child-agent modes.
+- Skipped automatically in unattended, scheduled, and child-agent modes.

@@ -12,7 +12,7 @@ persistent cursor: entries already resident in history (e.g. legacy
 recent_journal rows) are suppressed, while entries evicted with prior ephemeral
 blocks remain visible across turns. Emits a ``recent_journal`` role message.
 
-Skipped for heartbeat / scheduled / child-agent turns and when disabled.
+Skipped for unattended / scheduled / child-agent turns and when disabled.
 Fail-open: read or formatting failures log and yield no contribution.
 """
 

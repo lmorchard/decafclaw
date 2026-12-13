@@ -252,7 +252,7 @@ class BaseExtension:
     # Turn modes in which this extension is active by default (#2299).
     # Core extensions (telemetry, compaction, output_guard) declare
     # ``ALL_MODES``; interactive-only observers and context contributors keep
-    # ``INTERACTIVE_ONLY_MODES`` so non-interactive turns (heartbeat, scheduled,
+    # ``INTERACTIVE_ONLY_MODES`` so non-interactive turns (unattended, scheduled,
     # child, specialist) skip them unless a specialist profile opts in.
     default_modes: frozenset[ComposerMode] = INTERACTIVE_ONLY_MODES
 
