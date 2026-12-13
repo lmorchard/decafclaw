@@ -70,6 +70,27 @@ def _snapshot_sources(ctx: Any) -> list[dict[str, Any]] | None:
     return serialized
 
 
+def _prefix_rent(ctx: Any, messages: list[dict], tools: list[dict]) -> dict[str, Any] | None:
+    """Fixed-prefix breakdown for the outgoing request (#2283).
+
+    ``system``/``tools`` are measured from the payload about to be sent;
+    ``total`` prefers the composer's per-source estimate, which includes
+    HEAD-slot contributions beyond system+tools. Returns None when there is
+    no prefix to report (no system message, no tools, no composed sources).
+    """
+    from decafclaw.context_types import fixed_prefix_tokens
+    from decafclaw.util import estimate_tokens
+
+    system = next((m for m in messages if m.get("role") == "system"), None)
+    system_tokens = estimate_tokens(system.get("content", "") if system else "")
+    tools_tokens = estimate_tokens(json.dumps(tools))
+    sources = getattr(getattr(ctx, "composer", None), "last_sources", None)
+    total = fixed_prefix_tokens(sources) or system_tokens + tools_tokens
+    if not total:
+        return None
+    return {"system": system_tokens, "tools": tools_tokens, "total": total}
+
+
 def _write_snapshot(config: Any, conv_id: str, snapshot: dict[str, Any]) -> None:
     """Write one conversation's last request payload. Raises on failure."""
     from decafclaw.conversation_paths import last_request_path
@@ -121,6 +142,11 @@ class DiagnosticsAndTelemetryExtension(BaseExtension):
             sources = _snapshot_sources(ctx)
             if sources is not None:
                 snapshot["sources"] = sources
+            # #2283 — record the fixed-prefix rent this request pays so the
+            # sidecar shows what the harness costs apart from history.
+            rent = _prefix_rent(ctx, messages, tools)
+            if rent is not None:
+                snapshot["prefix_rent"] = rent
             self._snapshots[conv_id] = snapshot
         except Exception as exc:  # fail-open observer
             log.warning("Diagnostics snapshot capture failed for %s: %s", conv_id, exc)
@@ -150,9 +176,14 @@ class DiagnosticsAndTelemetryExtension(BaseExtension):
             model = snapshot.get("model") if snapshot else _resolve_target_model(ctx, self.config)
             if not model:
                 return
+            prompt_total = getattr(tokens, "total_prompt", 0)
+            cached_total = getattr(tokens, "total_cached_prompt", 0)
             counters = {
-                "prompt": getattr(tokens, "total_prompt", 0),
-                "cached": getattr(tokens, "total_cached_prompt", 0),
+                "prompt": prompt_total,
+                "cached": cached_total,
+                # Uncached split (#2283): prompt tokens the provider served
+                # fresh. Derived, so it costs nothing extra to observe.
+                "uncached": max(0, prompt_total - cached_total),
                 "completion": getattr(tokens, "total_completion", 0),
             }
             for kind, value in counters.items():

@@ -527,6 +527,10 @@ async def _call_llm_with_events(
         "completion_tps": completion_tps,
         "model": model,
     }
+    # #2283 — carry the call's usage on the event so metrics consumers can
+    # split prompt tokens into cached vs uncached per call. None when the
+    # provider reported no usage (canceled call, non-streaming without usage).
+    call_usage = response.get("usage") or {}
     await ctx.publish(
         "llm_end",
         iteration=iteration,
@@ -536,6 +540,8 @@ async def _call_llm_with_events(
         model=model,
         ttft_ms=ttft_ms,
         completion_tps=completion_tps,
+        prompt_tokens=call_usage.get("prompt_tokens"),
+        cached_tokens=call_usage.get("cached_tokens"),
     )
     return response
 
@@ -1157,6 +1163,17 @@ class TurnRunner:
             self.ctx.tokens.last_compaction_estimate = None
             self.ctx.tokens.total_cached_prompt += cached_tokens
             self.ctx.tokens.last_cached_prompt = cached_tokens
+            # #2283 — first-vs-repeat call split: the first usage-carrying
+            # call of the turn pays the fixed-prefix rent; repeat calls in a
+            # multi-step tool-calling turn mostly ride the provider cache.
+            tokens = self.ctx.tokens
+            if tokens.llm_calls_recorded == 0:
+                tokens.first_call_prompt = prompt_tokens
+                tokens.first_call_cached_prompt = cached_tokens
+            else:
+                tokens.repeat_call_prompt += prompt_tokens
+                tokens.repeat_call_cached_prompt += cached_tokens
+            tokens.llm_calls_recorded += 1
             self.prompt_tokens = prompt_tokens
             log.debug(
                 "Turn token usage: prompt=%s, cached=%s, completion=%s", prompt_tokens, cached_tokens, completion_tokens

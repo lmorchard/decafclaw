@@ -207,6 +207,16 @@ def make_metrics_subscriber() -> Callable[[dict], Awaitable[None]]:
                 completion_tps = event.get("completion_tps")
                 if completion_tps is not None:
                     record_metric("llm_completion_tok_per_sec", {"model": model}, float(completion_tps), "histogram")
+                # Prompt cache split per call (#2283). Optional like the
+                # throughput fields: only calls that reported usage emit the
+                # pair. A zero cached counter is the cache-miss signal, so
+                # both kinds are recorded whenever prompt_tokens is present.
+                prompt_tokens = event.get("prompt_tokens")
+                if prompt_tokens is not None:
+                    cached = float(event.get("cached_tokens") or 0)
+                    uncached = max(0.0, float(prompt_tokens) - cached)
+                    record_metric("llm_prompt_tokens_total", {"model": model, "kind": "cached"}, cached, "counter")
+                    record_metric("llm_prompt_tokens_total", {"model": model, "kind": "uncached"}, uncached, "counter")
 
             elif event_type == "tool_end":
                 tool = event.get("tool") or ""

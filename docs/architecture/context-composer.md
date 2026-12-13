@@ -200,7 +200,7 @@ Ordinary interactive turns preserve the prompt prefix:
 
 ## Context inspection
 
-Each turn writes `context.json` (diagnostics, token sources, cache hit rate, memory candidates, cleanup stats) and `last_request.json` (canonical model, messages, tools, slot-attributed sources). View in the Web UI context inspector popover (`GET /api/conversations/{id}/context` and `/context/raw`).
+Each turn writes `context.json` (diagnostics, token sources, cache hit rate, memory candidates, cleanup stats) and `last_request.json` (canonical model, messages, tools, slot-attributed sources, and the `prefix_rent` breakdown: payload-measured `system`/`tools` tokens plus the composer's fixed-prefix `total` estimate, #2283). View in the Web UI context inspector popover (`GET /api/conversations/{id}/context` and `/context/raw`).
 
 ## Key files
 

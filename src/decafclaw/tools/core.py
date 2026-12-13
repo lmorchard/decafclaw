@@ -479,6 +479,21 @@ def tool_context_stats(ctx: "Context") -> str | ToolResult:
     completion_tokens_actual = ctx.tokens.total_completion
     compaction_max = config.compaction.max_tokens
 
+    # Fixed prefix rent (#2283): the slice of every request that stays
+    # constant across calls within a turn — system prompt, tool definitions,
+    # and HEAD-slot contributions — as opposed to the growing history above.
+    # The composer's per-source estimates are the authority when present
+    # (they include HEAD-slot extensions); otherwise fall back to measuring
+    # the system message and tool definitions directly.
+    from ..context_types import fixed_prefix_tokens
+
+    prefix_rent = fixed_prefix_tokens(ctx.composer.last_sources)
+    if not prefix_rent:
+        prefix_rent = system_tokens + tools_tokens
+    cached_actual = ctx.tokens.total_cached_prompt
+    uncached_actual = max(0, prompt_tokens_actual - cached_actual)
+    tokens = ctx.tokens
+
     # Archive size
     from ..archive import archive_path
 
@@ -491,6 +506,17 @@ def tool_context_stats(ctx: "Context") -> str | ToolResult:
         f"**Compaction budget:** {compaction_max:,} tokens",
         f"**Last prompt tokens (actual):** {prompt_tokens_actual:,}",
         f"**Total completion tokens:** {completion_tokens_actual:,}",
+        "",
+        "### Fixed prefix rent & prompt cache split (#2283)",
+        f"- **Fixed prefix rent:** ~{prefix_rent:,} tokens (system + tools + HEAD slots — the rent paid on every call)",
+        f"- **Cached prompt tokens (measured):** {cached_actual:,}",
+        f"- **Uncached prompt tokens (measured):** {uncached_actual:,}",
+        f"- **First-call prompt tokens:** {tokens.first_call_prompt:,} "
+        f"(cached {tokens.first_call_cached_prompt:,} / uncached "
+        f"{max(0, tokens.first_call_prompt - tokens.first_call_cached_prompt):,})",
+        f"- **Repeat-call prompt tokens:** {tokens.repeat_call_prompt:,} "
+        f"(cached {tokens.repeat_call_cached_prompt:,} / uncached "
+        f"{max(0, tokens.repeat_call_prompt - tokens.repeat_call_cached_prompt):,})",
         "",
         "### Estimated breakdown (approx)",
         "| Component | Chars | ~Tokens | % of budget |",

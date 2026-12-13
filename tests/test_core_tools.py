@@ -1,5 +1,6 @@
 """Tests for core tools — current time, web fetch, and debug context."""
 
+import json
 from datetime import datetime
 
 import httpx
@@ -9,10 +10,12 @@ from decafclaw.media import ToolResult, WidgetRequest
 from decafclaw.tools.core import (
     _format_bytes,
     _media_type,
+    tool_context_stats,
     tool_current_time,
     tool_debug_context,
     tool_web_fetch,
 )
+from decafclaw.util import estimate_tokens
 
 
 def test_tool_current_time_returns_parseable_datetime(ctx):
@@ -215,3 +218,69 @@ def test_debug_context_no_context_returns_toolresult(ctx):
 
     assert isinstance(result, ToolResult)
     assert result.text == "[no context available]"
+
+
+# -- context stats: fixed prefix rent & cache split (#2283) -------------------
+
+
+def expected_tools_tokens(tool_defs) -> int:
+    return estimate_tokens(json.dumps(tool_defs))
+
+
+def test_context_stats_reports_fixed_prefix_rent_and_cache_split(ctx, monkeypatch):
+    """#2283 — context_stats separates the fixed prefix rent (system + tools +
+    HEAD slots) from the growing history and reports the measured
+    cached/uncached prompt split."""
+    from decafclaw.tools import TOOL_DEFINITIONS
+
+    # Pin the MCP registry off so the tools estimate is deterministic.
+    monkeypatch.setattr("decafclaw.mcp_client.get_registry", lambda: None)
+
+    ctx.messages = [
+        {"role": "system", "content": "S" * 400},  # ~100 tokens
+        {"role": "user", "content": "H" * 800},  # history ~200 tokens
+    ]
+    ctx.tools.extra_definitions = []
+    ctx.tokens.total_prompt = 500
+    ctx.tokens.total_cached_prompt = 300
+    ctx.tokens.first_call_prompt = 300
+    ctx.tokens.first_call_cached_prompt = 250
+    ctx.tokens.repeat_call_prompt = 200
+    ctx.tokens.repeat_call_cached_prompt = 50
+    ctx.tokens.llm_calls_recorded = 2
+
+    result = tool_context_stats(ctx)
+
+    expected_tools = estimate_tokens(json.dumps(TOOL_DEFINITIONS))
+    assert f"**Fixed prefix rent:** ~{100 + expected_tools:,} tokens" in result
+    assert "**Cached prompt tokens (measured):** 300" in result
+    assert "**Uncached prompt tokens (measured):** 200" in result
+    assert "**First-call prompt tokens:** 300" in result
+    assert "**Repeat-call prompt tokens:** 200" in result
+    # The split is reported apart from the history row, not folded into it.
+    history_row = next(line for line in result.splitlines() if line.startswith("| Conversation history"))
+    assert "Fixed prefix rent" not in history_row
+
+
+def test_context_stats_prefix_rent_includes_head_slot_sources(ctx, monkeypatch):
+    """#2283 — HEAD-slot composer contributions (static instructions mounted
+    after the system prompt) count toward the fixed prefix rent."""
+    from decafclaw.context_types import SourceEntry
+    from decafclaw.tools import TOOL_DEFINITIONS
+
+    monkeypatch.setattr("decafclaw.mcp_client.get_registry", lambda: None)
+
+    ctx.messages = [{"role": "system", "content": "S" * 400}]
+    ctx.tools.extra_definitions = []
+    # A HEAD-slot extension contributes 30 estimated tokens on top of
+    # system (100) + tools; the composer sources are the authority when
+    # they are present.
+    ctx.composer.last_sources = [
+        SourceEntry(source="system_prompt", tokens_estimated=100, items_included=1, slot="head"),
+        SourceEntry(source="tools", tokens_estimated=expected_tools_tokens(TOOL_DEFINITIONS), items_included=1),
+        SourceEntry(source="vault_guide", tokens_estimated=30, items_included=1, slot="head"),
+    ]
+
+    result = tool_context_stats(ctx)
+
+    assert f"**Fixed prefix rent:** ~{130 + expected_tools_tokens(TOOL_DEFINITIONS):,} tokens" in result

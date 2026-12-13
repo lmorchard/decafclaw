@@ -242,6 +242,29 @@ class SourceEntry:
     extension: str = ""
 
 
+# Composer sources that make up the fixed prompt prefix (#2283): the
+# system prompt (or specialist profile body) and the tool schemas. HEAD-slot
+# contributions mount into the same prefix and are counted by slot instead.
+FIXED_PREFIX_SOURCES = ("system_prompt", "agent_profile", "tools")
+
+
+def fixed_prefix_tokens(sources: list[SourceEntry] | None) -> int:
+    """Estimated tokens of the fixed prompt prefix (#2283).
+
+    The slice of every request that stays constant across calls within a
+    turn — system prompt, tool definitions, and HEAD-slot contributions —
+    as opposed to the growing conversation history behind it. This is the
+    "rent" the harness pays on each call; measuring it separately makes the
+    prompt-cache benefit visible. Sources without a fixed role (user
+    message, history, TAIL/DELTA/WORKING_MEMORY envelopes) are excluded.
+    """
+    total = 0
+    for entry in sources or []:
+        if entry.source in FIXED_PREFIX_SOURCES or entry.slot == "head":
+            total += entry.tokens_estimated
+    return total
+
+
 # -- Result -------------------------------------------------------------------
 
 
