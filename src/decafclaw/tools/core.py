@@ -547,10 +547,35 @@ def tool_context_stats(ctx: "Context") -> str | ToolResult:
     return "\n".join(lines)
 
 
+async def tool_prefix_rent_probe(ctx: "Context", calls: int = 10, live: bool = False) -> str | ToolResult:
+    """Run the minimal-OK prefix-rent probe (#2284).
+
+    Assembles a bare "Reply with exactly: OK" request and the full
+    configured harness, then reports per-component token counts, the
+    bare-vs-configured delta, and the projected N-call task rent. With
+    ``live=True`` it makes one minimal completion against the configured
+    model and surfaces the provider-reported usage instead of estimating
+    the configured side.
+    """
+    log.info("[tool:prefix_rent_probe]")
+    from ..diag_probe import live_probe, probe_prefix_rent, render_probe_report
+
+    try:
+        if live:
+            report = await live_probe(ctx, calls=calls)
+        else:
+            report = probe_prefix_rent(ctx, calls=calls)
+    except Exception as e:  # noqa: BLE001 — a diagnostic must not crash the turn
+        log.warning("prefix_rent_probe failed: %s", e)
+        return ToolResult(text=f"[error: prefix probe failed: {e}]")
+    return render_probe_report(report)
+
+
 CORE_TOOLS = {
     "web_fetch": tool_web_fetch,
     "debug_context": tool_debug_context,
     "context_stats": tool_context_stats,
+    "prefix_rent_probe": tool_prefix_rent_probe,
     "current_time": tool_current_time,
     "wait": tool_wait,
     "ask_user_multiple_choice": tool_ask_user_multiple_choice,
@@ -603,6 +628,42 @@ CORE_TOOL_DEFINITIONS = [
             "parameters": {
                 "type": "object",
                 "properties": {},
+                "required": [],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "priority": "low",
+        "writes": False,
+        "summary": "Probe the fixed-prefix token cost of the configured harness versus a bare baseline.",
+        "function": {
+            "name": "prefix_rent_probe",
+            "description": (
+                "Run a diagnostic prefix-rent probe: assemble a bare "
+                "'Reply with exactly: OK' request and the full configured "
+                "harness, then report per-component token counts (system "
+                "prompt, tool definitions, MCP tools, deferred summary, "
+                "extensions), the bare-vs-configured delta, and projected "
+                "rent across N-call tasks. Pass live=true to make one "
+                "minimal completion against the configured model and "
+                "report provider-reported prompt_tokens/cached_tokens. Use "
+                "when asked what the harness (skills, MCP, context "
+                "extensions) costs per call, or to self-test the configured "
+                "prompt prefix."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "calls": {
+                        "type": "integer",
+                        "description": "Number of LLM calls to project the harness rent over (1-1000, default 10).",
+                    },
+                    "live": {
+                        "type": "boolean",
+                        "description": "Make one real minimal completion against the configured model instead of estimating (default false).",
+                    },
+                },
                 "required": [],
             },
         },
