@@ -1114,7 +1114,7 @@ async def run_schedule_task(config, event_bus, manager, task: ScheduleTask, conv
             metadata={"task_name": task.name, "channel": channel},
         )
         result = await future
-        from .heartbeat import is_heartbeat_ok, response_starts_with_sentinel
+        from .sentinels import is_heartbeat_ok, response_starts_with_sentinel
 
         ok = is_heartbeat_ok(result)
         result_text = result.text if result else "(no response)"

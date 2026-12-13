@@ -615,7 +615,7 @@ async def test_export_no_archive_file_is_404(authed_client):
 
 @pytest.mark.asyncio
 async def test_export_system_conv_with_archive(authed_client, http_config):
-    """System conversations (schedule/heartbeat) live on disk without a
+    """System conversations (schedule) live on disk without a
     ConversationIndex entry. Export should still work — read access is
     granted by archive-on-disk for non-`web-` conv IDs, mirroring the
     behavior of the WS load_history handler."""
@@ -643,7 +643,7 @@ async def test_history_system_conv_with_archive(authed_client, http_config):
     """REST /history should also serve system conversations (same access
     model as WS load_history and /export)."""
     conv_dir = http_config.workspace_path / "conversations"
-    conv_id = "heartbeat-20260520-053000-0"
+    conv_id = "schedule-tick-20260520-053000"
     (conv_dir / conv_id).mkdir(parents=True, exist_ok=True)
     (conv_dir / conv_id / "archive.jsonl").write_text('{"role":"user","content":"tick"}\n')
 
@@ -877,15 +877,15 @@ async def test_list_system_convs(authed_client, http_config):
     data = resp.json()
     assert data["conversations"] == []
     folder_names = [f["name"] for f in data["folders"]]
-    assert "Heartbeat" in folder_names
+    assert "Heartbeat" not in folder_names
     assert "Schedule" in folder_names
     assert "Delegated" in folder_names
 
-    # Filter by heartbeat
+    # Heartbeat is no longer a system category (#2350): the legacy archive
+    # stays on disk unclassified, and the folder filter is rejected.
     resp = await authed_client.get("/api/conversations/system?folder=heartbeat")
-    data = resp.json()
-    assert len(data["conversations"]) == 1
-    assert data["conversations"][0]["conv_type"] == "heartbeat"
+    assert resp.status_code == 400
+    assert resp.json() == {"error": "invalid system folder"}
 
     # Filter by schedule
     resp = await authed_client.get("/api/conversations/system?folder=schedule")
@@ -1193,7 +1193,7 @@ async def test_listing_preserves_bad_folder_status(route, folder, authed_client)
     assert response.json() == {"error": "invalid folder path"}
 
 
-@pytest.mark.parametrize("folder", ["unknown", "heartbeat/nested", "schedule/nested", "delegated/nested"])
+@pytest.mark.parametrize("folder", ["unknown", "heartbeat", "heartbeat/nested", "schedule/nested", "delegated/nested"])
 async def test_system_listing_rejects_noncategory_folders(folder, authed_client):
     response = await authed_client.get("/api/conversations/system", params={"folder": folder})
     assert response.status_code == 400
@@ -1202,7 +1202,7 @@ async def test_system_listing_rejects_noncategory_folders(folder, authed_client)
 
 async def test_system_listing_shapes_order_and_delegated_user_filter(authed_client, http_config):
     ids = [
-        "heartbeat-20260401-100000-0",
+        "heartbeat-20260401-100000-0",  # legacy archive; not a system category anymore (#2350)
         "schedule-daily-20260401-090000",
         "web-testuser-parent--child-aabb",
         "web-testuser-parent--child-ccdd",
@@ -1213,7 +1213,7 @@ async def test_system_listing_shapes_order_and_delegated_user_filter(authed_clie
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text("{}\n")
         os.utime(path, (1000 + i, 1000 + i))
-    for category, expected in [("heartbeat", ids[:1]), ("schedule", ids[1:2]), ("delegated", [ids[3], ids[2]])]:
+    for category, expected in [("schedule", ids[1:2]), ("delegated", [ids[3], ids[2]])]:
         response = await authed_client.get("/api/conversations/system", params={"folder": f" {category} "})
         assert response.status_code == 200
         body = response.json()
@@ -1243,10 +1243,10 @@ async def test_listing_success_rejects_payload_contract_drift(route, authed_clie
         monkeypatch.setattr(
             "decafclaw.web.conversations.list_system_conversations",
             lambda *args, **kwargs: [
-                {"conv_id": "heartbeat-20260401-100000-0", "conv_type": "heartbeat", "updated_at": "2026-04-01"},
+                {"conv_id": "schedule-daily-20260401-090000", "conv_type": "schedule", "updated_at": "2026-04-01"},
             ],
         )
-        query = {"folder": "heartbeat"}
+        query = {"folder": "schedule"}
     elif route.startswith("/api/sessions"):
 
         def omit_title(conv, kind, manager):
@@ -1297,15 +1297,15 @@ async def test_listing_serialized_response_matches_model(route, model, authed_cl
             "decafclaw.web.conversations.list_system_conversations",
             lambda *args, **kwargs: [
                 {
-                    "conv_id": "heartbeat-20260401-100000-0",
-                    "title": "Heartbeat",
-                    "conv_type": "heartbeat",
+                    "conv_id": "schedule-daily-20260401-090000",
+                    "title": "Schedule: daily",
+                    "conv_type": "schedule",
                     "updated_at": "2026-04-01T00:00:00+00:00",
                 },
             ],
         )
     url = route.format(session_id=conv.conv_id) if "{session_id}" in route else route
-    params = {"folder": "heartbeat"} if route.endswith("/system") else {}
+    params = {"folder": "schedule"} if route.endswith("/system") else {}
     response = await authed_client.get(url, params=params)
     assert response.status_code == 200, response.text
     body = response.json()

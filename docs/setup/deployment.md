@@ -89,4 +89,3 @@ Defaults (`config.shell` / `SHELL_*`): `resource_limits_enabled: true`, `memory_
 - Service fails: run `journalctl --user -u decafclaw -n 50` or `uv run decafclaw`.
 - Bot silent in Mattermost: make sure that only one instance is running, and check `MATTERMOST_REQUIRE_MENTION`.
 - MCP failures: run `journalctl --user -u decafclaw | grep "MCP server"`, and make sure that `npx` and `uvx` are on `PATH`.
-- Heartbeat idle: check `HEARTBEAT_INTERVAL` and `data/decafclaw/HEARTBEAT.md`.

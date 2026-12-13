@@ -213,7 +213,7 @@ async def test_unattended_denial_publishes_no_human_verdict(ctx):
 
     events: list[dict] = []
     ctx.event_bus.subscribe(events.append)
-    ctx.task_mode = TaskMode.HEARTBEAT
+    ctx.task_mode = TaskMode.UNATTENDED
 
     result = await request_confirmation(
         ctx,

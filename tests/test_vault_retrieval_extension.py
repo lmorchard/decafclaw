@@ -54,7 +54,7 @@ class TestGates:
 
     @pytest.mark.parametrize(
         "mode",
-        [ComposerMode.HEARTBEAT, ComposerMode.SCHEDULED, ComposerMode.CHILD_AGENT],
+        [ComposerMode.UNATTENDED, ComposerMode.SCHEDULED, ComposerMode.CHILD_AGENT],
     )
     async def test_non_interactive_modes_skip(self, ctx, mode):
         ctx.composer.mode = mode

@@ -13,7 +13,6 @@ data/{agent_id}/                    # Admin-level (read-only to workspace tools)
   REFLECTION.md                     # Custom reflection judge prompt
   MEMORY_SWEEP.md                   # Pre-compaction memory sweep prompt
   SHELL_APPROVAL.md                 # Shell auto-approval judge prompt override
-  HEARTBEAT.md                      # Admin heartbeat tasks
   activity_domains.jsonl            # Shell activity domains (seeded from bundled defaults)
   config.json                       # Configuration overrides
   model_catalog.json                # Discovered models + enable flags + default/judge pointers
@@ -68,7 +67,6 @@ data/{agent_id}/                    # Admin-level (read-only to workspace tools)
     tools/                          # Toolsmith CLI catalog (CATALOG.md, catalog.json)
     media/                          # Media files saved from tool results
     notifications/                  # Notification inbox.jsonl, read.jsonl, archive/
-    HEARTBEAT.md                    # Agent-managed heartbeat tasks
     embeddings.db                   # Semantic search index (SQLite + sqlite-vec + FTS5)
     backlinks.json                  # Vault backlink graph ({page: [linkers]})
     pagerank.json                   # Cached PageRank scores
@@ -80,7 +78,6 @@ data/{agent_id}/                    # Admin-level (read-only to workspace tools)
     reflection/metrics.jsonl        # Reflection telemetry
     telemetry/retrieval.jsonl       # Retrieval telemetry (+ loop_breaker.jsonl, archive/)
     .schedule_last_run/             # Per-task last-run timestamps
-    .heartbeat_last_run             # Heartbeat cycle tracking
 ```
 
 ## Per-conversation sidecar directories

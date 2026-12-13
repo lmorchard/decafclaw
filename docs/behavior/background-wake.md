@@ -45,7 +45,7 @@ At LLM assembly, `ContextComposer` expands `background_event` records into synth
 
 All turn types enter through `ConversationManager.enqueue_turn(kind=...)`:
 
-| Policy | `USER` | `HEARTBEAT_SECTION` / `SCHEDULED_TASK` / `CHILD_AGENT` | `WAKE` |
+| Policy | `USER` | `UNATTENDED` / `SCHEDULED_TASK` / `CHILD_AGENT` | `WAKE` |
 |---|---|---|---|
 | Circuit breaker | yes | no | no (wake rate limiter) |
 | `user_message` event | yes | no | no |
@@ -53,4 +53,4 @@ All turn types enter through `ConversationManager.enqueue_turn(kind=...)`:
 | Persist per-conv state | yes | no | yes |
 | Suppress on sentinel | no | no | yes |
 
-Config: see [Configuration — `background` & `file_watch`](../setup/config.md#heartbeat-schedules-pre_script-restart-background-file_watch).
+Config: see [Configuration — `background` & `file_watch`](../setup/config.md#schedules-pre_script-restart-background-file_watch).

@@ -182,7 +182,7 @@ async def _conv_sidebar_home(index, config, username: str, conv_id: str) -> dict
     the client can navigate the sidebar to the selected chat's parent folder.
     ``section`` is '' (active), '_archived', or '_system'; ``folder`` is the
     assigned folder path ('' = top level) or, for system chats, the system type
-    folder ('heartbeat', 'schedule', 'delegated').
+    folder ('schedule', 'delegated').
 
     A delegated child ({root}--child-{hex}) has no index entry or assignment of
     its own: it resolves through its root, mirroring how the sidebar hides a
@@ -225,7 +225,7 @@ async def _conv_sidebar_home(index, config, username: str, conv_id: str) -> dict
                 "section": "_archived" if parent_conv.archived else "",
             }
     conv_type, _ = _classify_conv_id(conv_id)
-    if conv_type in ("schedule", "heartbeat", "delegated"):
+    if conv_type in ("schedule", "delegated"):
         return {"folder": conv_type, "section": "_system"}
     return None
 

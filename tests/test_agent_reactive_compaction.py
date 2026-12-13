@@ -278,10 +278,10 @@ async def test_maybe_compact_clears_for_skip_mode_even_with_preserve(ctx, config
     await _maybe_compact(ctx, config, [], prompt_tokens=0)
     mock_clear.assert_not_called()
 
-    ctx.task_mode = TaskMode.HEARTBEAT
+    ctx.task_mode = TaskMode.UNATTENDED
     await _maybe_compact(ctx, config, [], prompt_tokens=0)
     mock_clear.assert_called_once()
-    assert mock_clear.call_args.kwargs["mode"] is ComposerMode.HEARTBEAT
+    assert mock_clear.call_args.kwargs["mode"] is ComposerMode.UNATTENDED
 
 
 @pytest.mark.asyncio

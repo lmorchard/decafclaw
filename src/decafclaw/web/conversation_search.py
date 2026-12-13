@@ -1,6 +1,6 @@
 """Session search shared by the agent tool and the web UI (#1630, #1451).
 
-Searches only the user's indexed conversations, never the system/heartbeat
+Searches only the user's indexed conversations, never the system
 archive sweep that ``conversation_search`` performs. Blocking JSONL reads stay
 in this module so callers run it through ``asyncio.to_thread``.
 """
