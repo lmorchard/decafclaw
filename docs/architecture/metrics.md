@@ -12,7 +12,8 @@ This endpoint complements [Observability](observability.md): traces show where o
 | `llm_call_latency_ms` | histogram | `model` | `llm_end` |
 | `llm_time_to_first_token_ms` | histogram | `model` | `llm_end` (`ttft_ms`, streaming only) |
 | `llm_completion_tok_per_sec` | histogram | `model` | `llm_end` (`completion_tps`) |
-| `llm_tokens_total` | counter | `model`, `kind` (`prompt`/`cached`/`completion`) | `DiagnosticsAndTelemetryExtension` (`ON_TURN_SETTLE`) |
+| `llm_prompt_tokens_total` | counter | `model`, `kind` (`cached`/`uncached`) | `llm_end` (per call, when usage reported; #2283) |
+| `llm_tokens_total` | counter | `model`, `kind` (`prompt`/`cached`/`uncached`/`completion`) | `DiagnosticsAndTelemetryExtension` (`ON_TURN_SETTLE`) |
 | `llm_cached_prompt_ratio` | gauge | `model` | `DiagnosticsAndTelemetryExtension` (`ON_TURN_SETTLE`; latest call's `cached_tokens / prompt_tokens`, #2255) |
 | `tool_calls_total` | counter | `tool`, `outcome` | `tool_end` (`infer_outcome()`) |
 | `tool_duration_ms` | histogram | `tool`, `outcome` | `tool_end` |

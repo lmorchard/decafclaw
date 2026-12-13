@@ -35,6 +35,18 @@ class TokenUsage:
     # prompt totals — measurement only, no billing/behavior implication here.
     total_cached_prompt: int = 0
     last_cached_prompt: int = 0
+    # First-vs-repeat call accounting (#2283). The first LLM call of a turn
+    # pays the fixed-prefix "rent" (system prompt + tool schemas + HEAD-slot
+    # contributions); repeat calls in a multi-step tool-calling turn resend
+    # that prefix and mostly hit the provider's prompt cache. Splitting the
+    # prompt totals by call position isolates the harness rent from the
+    # growing conversation. `llm_calls_recorded` counts the calls folded in
+    # so far; the first usage-carrying call is the "first" one.
+    llm_calls_recorded: int = 0
+    first_call_prompt: int = 0
+    repeat_call_prompt: int = 0
+    first_call_cached_prompt: int = 0
+    repeat_call_cached_prompt: int = 0
     # Post-compaction estimate of the conversation history that survived
     # compaction (#1005). Set by compact_history() on success so the
     # context meter can drop below 100% after a compaction event. When

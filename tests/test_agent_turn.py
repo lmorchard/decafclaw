@@ -1678,6 +1678,46 @@ async def test_run_agent_turn_tracks_cached_prompt_tokens(ctx):
 
 
 @pytest.mark.asyncio
+async def test_run_agent_turn_splits_first_vs_repeat_call_prompt_tokens(ctx):
+    """#2283 — across a multi-step tool-calling turn, the first call's prompt
+    tokens are recorded separately from repeat calls', cached and uncached,
+    so the fixed-prefix rent is measurable per turn."""
+    ctx.config.llm.streaming = False
+    ctx.config.system_prompt = "You are a test bot."
+
+    responses = [
+        _mock_llm_response(
+            tool_calls=[{"id": "tc0", "function": {"name": "memory_recent", "arguments": "{}"}}],
+            usage={"prompt_tokens": 300, "completion_tokens": 10, "cached_tokens": 250},
+        ),
+        _mock_llm_response("done", usage={"prompt_tokens": 350, "completion_tokens": 20, "cached_tokens": 300}),
+    ]
+
+    async def fake_execute(ctx_arg, tool_calls, history, messages):
+        for tc in tool_calls:
+            msg = {"role": "tool", "tool_call_id": tc["id"], "content": "ok"}
+            history.append(msg)
+            messages.append(msg)
+        return None, False
+
+    with (
+        patch("decafclaw.agent.call_llm", new_callable=AsyncMock) as mock_llm,
+        patch("decafclaw.agent.execute_tool_calls", side_effect=fake_execute),
+    ):
+        mock_llm.side_effect = responses
+        await run_agent_turn(ctx, "work", [])
+
+    assert ctx.tokens.llm_calls_recorded == 2
+    assert ctx.tokens.first_call_prompt == 300
+    assert ctx.tokens.first_call_cached_prompt == 250
+    assert ctx.tokens.repeat_call_prompt == 350
+    assert ctx.tokens.repeat_call_cached_prompt == 300
+    # Totals still accumulate across calls.
+    assert ctx.tokens.total_prompt == 650
+    assert ctx.tokens.total_cached_prompt == 550
+
+
+@pytest.mark.asyncio
 async def test_run_agent_turn_archives_messages(ctx):
     """Messages are archived during the turn."""
     ctx.config.llm.streaming = False

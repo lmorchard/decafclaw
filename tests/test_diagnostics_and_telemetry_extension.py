@@ -277,3 +277,67 @@ async def test_cached_prompt_ratio_gauge_recorded(ctx):
     prom = format_prometheus_metrics()
     model = ctx.config.llm.model
     assert f'llm_cached_prompt_ratio{{model="{model}"}} 0.6' in prom
+
+
+@pytest.mark.asyncio
+async def test_uncached_prompt_counter_recorded(ctx):
+    """#2283 — the uncached prompt split (total minus cached) is exposed
+    alongside the existing prompt/cached/completion counters."""
+    ext = _extension(ctx.config)
+    ext.enable(ctx.event_bus)
+    ctx.tokens.total_prompt = 120
+    ctx.tokens.total_cached_prompt = 50
+    ctx.tokens.total_completion = 30
+    ext.on_before_llm_call(ctx, [{"role": "user", "content": "hi"}], [])
+
+    await ext.on_turn_settle_hook(ctx)
+
+    prom = format_prometheus_metrics()
+    model = ctx.config.llm.model
+    assert f'llm_tokens_total{{kind="uncached",model="{model}"}} 70.0' in prom
+    # The pre-existing counters still land unchanged.
+    assert f'llm_tokens_total{{kind="prompt",model="{model}"}} 120.0' in prom
+    assert f'llm_tokens_total{{kind="cached",model="{model}"}} 50.0' in prom
+
+
+@pytest.mark.asyncio
+async def test_snapshot_includes_prefix_rent_breakdown(ctx):
+    """#2283 — last_request.json carries the fixed-prefix breakdown: the
+    payload-measured system/tools parts plus the composer's total estimate
+    (which includes HEAD-slot contributions beyond system+tools)."""
+    ctx.composer.last_sources = [
+        SourceEntry(source="system_prompt", tokens_estimated=100, items_included=1, slot="head"),
+        SourceEntry(source="tools", tokens_estimated=40, items_included=5),
+        SourceEntry(source="vault_guide", tokens_estimated=30, items_included=1, slot="head"),
+    ]
+    ext = _extension(ctx.config)
+    ext.enable(ctx.event_bus)
+
+    messages = [{"role": "system", "content": "S" * 400}, {"role": "user", "content": "hi"}]
+    tools = [{"type": "function", "function": {"name": "memory_recent"}}]
+    ext.on_before_llm_call(ctx, messages, tools)
+    await ext.on_turn_settle_hook(ctx)
+
+    data = read_last_request_sidecar(ctx.config, ctx.conv_id)
+    assert data is not None
+    rent = data["prefix_rent"]
+    # Payload-measured parts.
+    assert rent["system"] == 100  # estimate_tokens("S" * 400)
+    assert rent["tools"] == len(json.dumps(tools)) // 4
+    # Composer total includes the HEAD-slot guide beyond system+tools.
+    assert rent["total"] == 170
+
+
+@pytest.mark.asyncio
+async def test_snapshot_omits_prefix_rent_when_nothing_composed(ctx):
+    """No system message and no tools means no rent to report — the key is
+    absent rather than a misleading zero."""
+    ext = _extension(ctx.config)
+    ext.enable(ctx.event_bus)
+
+    ext.on_before_llm_call(ctx, [{"role": "user", "content": "hi"}], [])
+    await ext.on_turn_settle_hook(ctx)
+
+    data = read_last_request_sidecar(ctx.config, ctx.conv_id)
+    assert data is not None
+    assert "prefix_rent" not in data

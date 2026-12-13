@@ -182,6 +182,56 @@ async def test_llm_throughput_metrics_absent_without_payload_fields():
     assert "llm_completion_tok_per_sec" not in prom_out
 
 
+# -- Prompt cache split per call (#2283) ---------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_llm_prompt_cache_split_recorded_per_call():
+    """#2283 — cached vs uncached prompt tokens land as per-call counters on
+    llm_end, without disturbing the #2189/#2253 throughput metrics."""
+    subscriber = make_metrics_subscriber()
+    await subscriber(
+        {
+            "type": "llm_end",
+            "model": "gpt-4o",
+            "duration_ms": 120.5,
+            "ttft_ms": 300.0,
+            "completion_tps": 42.0,
+            "prompt_tokens": 300,
+            "cached_tokens": 250,
+        }
+    )
+
+    prom_out = format_prometheus_metrics()
+    assert 'llm_prompt_tokens_total{kind="cached",model="gpt-4o"} 250.0' in prom_out
+    assert 'llm_prompt_tokens_total{kind="uncached",model="gpt-4o"} 50.0' in prom_out
+    # The pre-existing latency/throughput metrics still land.
+    assert 'llm_call_latency_ms_sum{model="gpt-4o"} 120.5' in prom_out
+    assert 'llm_time_to_first_token_ms_sum{model="gpt-4o"} 300.0' in prom_out
+    assert 'llm_completion_tok_per_sec_sum{model="gpt-4o"} 42.0' in prom_out
+
+
+@pytest.mark.asyncio
+async def test_llm_prompt_cache_split_absent_without_usage():
+    """A call with no usage payload emits no prompt-split series."""
+    subscriber = make_metrics_subscriber()
+    await subscriber({"type": "llm_end", "model": "gpt-4o", "duration_ms": 120.5})
+
+    assert "llm_prompt_tokens_total" not in format_prometheus_metrics()
+
+
+@pytest.mark.asyncio
+async def test_llm_prompt_cache_split_zero_cached_is_recorded():
+    """A fully-uncached call still records both kinds — a zero cached
+    counter is the cache-miss signal, not an absence."""
+    subscriber = make_metrics_subscriber()
+    await subscriber({"type": "llm_end", "model": "gpt-4o", "duration_ms": 1.0, "prompt_tokens": 80})
+
+    prom_out = format_prometheus_metrics()
+    assert 'llm_prompt_tokens_total{kind="cached",model="gpt-4o"} 0.0' in prom_out
+    assert 'llm_prompt_tokens_total{kind="uncached",model="gpt-4o"} 80.0' in prom_out
+
+
 @pytest.mark.asyncio
 async def test_llm_end_carries_ttft_and_completion_tps_streaming(stub_llm, tmp_path, monkeypatch):
     """Streaming: ttft_ms brackets the first text chunk, and completion_tps
