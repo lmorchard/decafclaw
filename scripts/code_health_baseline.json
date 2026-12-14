@@ -1,0 +1,252 @@
+{
+  "_comment": "Ratchet baseline for scripts/check_code_health.py (#2442). Legacy files over the caps are recorded here: they may shrink or stay equal, never grow. Entries only move down (scripts/check_code_health.py --update-baseline after a refactor). Exemptions below are explicit and auditable: path -> reason.",
+  "line_cap": 2000,
+  "cc_cap": 20,
+  "exemptions": {},
+  "baseline": {
+    "contrib/skills/claude_code/tools.py": {
+      "cc": 33
+    },
+    "contrib/skills/email-ingest/tools.py": {
+      "cc": 48
+    },
+    "contrib/skills/google-docs/tools.py": {
+      "cc": 23
+    },
+    "contrib/skills/opencode/tools.py": {
+      "cc": 25
+    },
+    "contrib/skills/scavenger/runners/opencode_scavenger_runner.py": {
+      "cc": 33
+    },
+    "contrib/skills/scavenger/scavenger.py": {
+      "lines": 3037,
+      "cc": 36
+    },
+    "contrib/skills/scavenger/tools.py": {
+      "cc": 22
+    },
+    "scripts/backfill_memory.py": {
+      "cc": 56
+    },
+    "scripts/watchdog.py": {
+      "cc": 25
+    },
+    "src/decafclaw/activity.py": {
+      "cc": 23
+    },
+    "src/decafclaw/agent.py": {
+      "cc": 38
+    },
+    "src/decafclaw/agent_review.py": {
+      "cc": 23
+    },
+    "src/decafclaw/agents/__init__.py": {
+      "cc": 24
+    },
+    "src/decafclaw/approval_report.py": {
+      "cc": 23
+    },
+    "src/decafclaw/client/recorder.py": {
+      "cc": 21
+    },
+    "src/decafclaw/commands.py": {
+      "cc": 23
+    },
+    "src/decafclaw/compaction/__init__.py": {
+      "cc": 26
+    },
+    "src/decafclaw/compaction/cleanup.py": {
+      "cc": 24
+    },
+    "src/decafclaw/config.py": {
+      "cc": 31
+    },
+    "src/decafclaw/config_cli.py": {
+      "cc": 21
+    },
+    "src/decafclaw/config_watcher.py": {
+      "cc": 30
+    },
+    "src/decafclaw/context_composer.py": {
+      "cc": 40
+    },
+    "src/decafclaw/context_pipeline.py": {
+      "cc": 23
+    },
+    "src/decafclaw/context_tools.py": {
+      "cc": 24
+    },
+    "src/decafclaw/conversation_manager.py": {
+      "lines": 3506,
+      "cc": 36
+    },
+    "src/decafclaw/eval/__main__.py": {
+      "cc": 28
+    },
+    "src/decafclaw/eval/runner.py": {
+      "cc": 66
+    },
+    "src/decafclaw/extensions/mem0.py": {
+      "cc": 25
+    },
+    "src/decafclaw/extensions/vault_retrieval.py": {
+      "cc": 30
+    },
+    "src/decafclaw/image_budget.py": {
+      "cc": 25
+    },
+    "src/decafclaw/json_repair.py": {
+      "cc": 33
+    },
+    "src/decafclaw/llm/providers/openai_responses.py": {
+      "cc": 24
+    },
+    "src/decafclaw/llm/providers/vertex.py": {
+      "cc": 31
+    },
+    "src/decafclaw/mattermost.py": {
+      "cc": 76
+    },
+    "src/decafclaw/mcp_client.py": {
+      "lines": 2121,
+      "cc": 48
+    },
+    "src/decafclaw/mise.py": {
+      "cc": 25
+    },
+    "src/decafclaw/runner.py": {
+      "cc": 26
+    },
+    "src/decafclaw/scheduled_activity.py": {
+      "cc": 31
+    },
+    "src/decafclaw/schedules.py": {
+      "cc": 29
+    },
+    "src/decafclaw/security_monitor.py": {
+      "cc": 69
+    },
+    "src/decafclaw/self_update.py": {
+      "cc": 22
+    },
+    "src/decafclaw/shell_readonly/segment.py": {
+      "cc": 22
+    },
+    "src/decafclaw/shell_readonly/verbs/git.py": {
+      "cc": 28
+    },
+    "src/decafclaw/skills/__init__.py": {
+      "cc": 47
+    },
+    "src/decafclaw/skills/background/parsers.py": {
+      "cc": 41
+    },
+    "src/decafclaw/skills/background/tools.py": {
+      "lines": 2442,
+      "cc": 44
+    },
+    "src/decafclaw/skills/garden/tools.py": {
+      "cc": 26
+    },
+    "src/decafclaw/skills/newsletter/tools.py": {
+      "cc": 23
+    },
+    "src/decafclaw/skills/tabstack/tools.py": {
+      "cc": 26
+    },
+    "src/decafclaw/skills/vault/_search.py": {
+      "cc": 23
+    },
+    "src/decafclaw/skills/vault/tools.py": {
+      "lines": 2382,
+      "cc": 30
+    },
+    "src/decafclaw/subprocess_limits.py": {
+      "cc": 24
+    },
+    "src/decafclaw/survey/score.py": {
+      "cc": 30
+    },
+    "src/decafclaw/testing/scripted_provider.py": {
+      "cc": 22
+    },
+    "src/decafclaw/tool_execution.py": {
+      "cc": 38
+    },
+    "src/decafclaw/tools/__init__.py": {
+      "cc": 39
+    },
+    "src/decafclaw/tools/calendar_tools.py": {
+      "cc": 49
+    },
+    "src/decafclaw/tools/conversation_tools.py": {
+      "cc": 29
+    },
+    "src/decafclaw/tools/delegate.py": {
+      "cc": 44
+    },
+    "src/decafclaw/tools/dispatch.py": {
+      "cc": 40
+    },
+    "src/decafclaw/tools/llm_tools.py": {
+      "cc": 25
+    },
+    "src/decafclaw/tools/search_tools.py": {
+      "cc": 28
+    },
+    "src/decafclaw/tools/session_tools.py": {
+      "cc": 37
+    },
+    "src/decafclaw/tools/shell_tools.py": {
+      "lines": 3965,
+      "cc": 36
+    },
+    "src/decafclaw/tools/skill_tools.py": {
+      "cc": 26
+    },
+    "src/decafclaw/tools/ssh_tools.py": {
+      "cc": 23
+    },
+    "src/decafclaw/tools/tool_registry.py": {
+      "cc": 29
+    },
+    "src/decafclaw/tools/workspace_outlines.py": {
+      "cc": 22
+    },
+    "src/decafclaw/tools/workspace_tools.py": {
+      "cc": 25
+    },
+    "src/decafclaw/web/calendar_routes.py": {
+      "cc": 46
+    },
+    "src/decafclaw/web/conversation_search.py": {
+      "cc": 24
+    },
+    "src/decafclaw/web/vault_routes.py": {
+      "cc": 31
+    },
+    "src/decafclaw/web/websocket.py": {
+      "lines": 2206,
+      "cc": 69
+    },
+    "src/decafclaw/widgets.py": {
+      "cc": 32
+    },
+    "tests/test_agent_turn.py": {
+      "lines": 2355
+    },
+    "tests/test_background_tools.py": {
+      "lines": 3576
+    },
+    "tests/test_vault_tools.py": {
+      "lines": 2551
+    },
+    "tests/test_web_browser_scenarios.py": {
+      "lines": 2907
+    },
+    "tests/test_web_conversations.py": {
+      "lines": 2050
+    }
+  }
+}
