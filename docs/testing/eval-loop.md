@@ -77,6 +77,44 @@ Common overrides:
 | `expect_no_tool` | str / list | AND exclusion on parent-agent tool calls |
 | `expect_tool_count_by_name` | dict[str, int] | Exact call counts per named tool |
 | `expect_tool_args` | dict / list[{tool, args}] | Subset match on at least one call per spec |
+| `compaction_occurred` | bool | Asserts on the real `compaction_end` event: `true` requires a *successful* compaction pass during the case; `false` requires none |
+| `history_tokens_after` | `"<op> <expr>"` | Compare the post-compaction history-token estimate against `before` (=`history_tokens_before`) or a literal, e.g. `"< 0.6 * before"` |
+| `message_count_after` | `"<op> <expr>"` | Same comparative shape on message counts (`before` = `before_messages`) |
+| `archived_roles_not_contains` | str / list | Roles that must not survive into the post-compaction (compacted) history sidecar |
+
+Unknown `expect` keys raise, on presence, per the same convention as `setup.*` keys. `tests/test_eval_compaction_assertions.py` checks `_KNOWN_EXPECT_KEYS` in `eval/runner.py` against the table above.
+
+### Compaction assertions
+
+Compaction assertions (#1832) make compaction outcomes falsifiable. They read the real `compaction_end` event `compact_history` publishes on the case's event bus — never a proxy like "a summary message appears" — plus the persisted compacted-history sidecar:
+
+| Assertion | Meaning |
+|---|---|
+| `compaction_occurred: true\|false` | Did a compaction pass run during this case? `true` requires at least one event with `success: true`; a pass that ran and failed does not count. |
+| `history_tokens_after: "<expr>"` | Compare the post-compaction token estimate against `history_tokens_before` (via `before`) or a literal. |
+| `message_count_after: "<expr>"` | Same shape, on message count (`before` = `before_messages`). |
+| `archived_roles_not_contains: tool` | Nothing with this role survived into the compacted history. |
+
+Comparison expressions have the form `"<op> <expr>"` with op in `< <= > >= == !=` and expr over numeric literals, `before`, and `+ - * /` (plus unary minus). The comparative forms are the load-bearing ones — an absolute threshold is brittle across models and fixture sizes:
+
+```yaml
+- name: "compaction shrinks history"
+  input: "..."
+  setup:
+    conversation_history: [...]       # enough seeded turns to exceed the threshold
+    config_overrides:
+      compaction.max_tokens: 2000     # lower the threshold so compaction fires
+      compaction.memory_sweep_enabled: false   # optional: skip the sweep's LLM cost
+  expect:
+    compaction_occurred: true
+    history_tokens_after: "< 0.6 * before"
+    message_count_after: "< before"
+    archived_roles_not_contains: tool
+```
+
+A case that triggers compaction but does **not** shrink history fails loudly: `history_tokens_after: "< before"` compares the event's own post-compaction measurement against its pre-compaction one, so a compaction that rewrites without shrinking (the #1823 shape) fails with the actual values in the reason.
+
+**Runtime cost per case:** a case that triggers compaction pays for a real summarization LLM call (the auxiliary model) on top of its own turn — on the order of a minute per triggering case plus real token spend — and the outcome is nondeterministic because the summary is model-written. Budget two or three such cases, not a suite. `archived_roles_not_contains` passes vacuously when compaction never ran (no sidecar exists), so pair it with `compaction_occurred: true` in cases that must compact.
 
 ### Post-turn workspace assertions (`expect_workspace`)
 

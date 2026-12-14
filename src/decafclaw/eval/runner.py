@@ -1,7 +1,9 @@
 """Eval runner — execute test cases against the agent."""
 
+import ast
 import dataclasses
 import logging
+import operator
 import time
 from dataclasses import replace
 from datetime import datetime, timezone
@@ -9,6 +11,7 @@ from pathlib import Path
 from typing import TypeVar
 
 from ..agent import run_agent_turn
+from ..archive import read_compacted_history
 from ..commands import dispatch_command
 from ..config import Config
 from ..config_types import ExtensionConfig
@@ -386,11 +389,19 @@ def _check_assertions(
     tool_errors: int = 0,
     tool_names: list[str] | None = None,
     tool_calls_detail: list[tuple[str, dict]] | None = None,
+    compaction_events: list[dict] | None = None,
+    compacted_history: list[dict] | None = None,
 ) -> tuple[bool, str]:
-    """Check test assertions. Returns (passed, failure_reason)."""
+    """Check test assertions. Returns (passed, failure_reason).
+
+    ``compaction_events`` carries the real ``compaction_end`` events
+    ``compact_history`` published on the case's bus (#1832);
+    ``compacted_history`` is the persisted post-compaction sidecar read at
+    check time. Both default to None so assertion-only callers stay simple.
+    """
     import re
 
-    expect = test_case.get("expect", {})
+    expect = _expect_of(test_case)
     response_lower = response.lower()
 
     # response_contains: string, list (any match), or regex (prefix with "re:")
@@ -491,6 +502,79 @@ def _check_assertions(
                     f"{want_tool} was not called (called: {called_list})"
                 )
 
+    # Compaction assertions (#1832). ``compaction_events`` are the real
+    # ``compaction_end`` events compact_history publishes on this case's
+    # bus; ``compacted_history`` is the persisted post-compaction sidecar.
+    # Both come from the runtime, never from proxies like "a summary
+    # message exists in the response".
+    occurred = expect.get("compaction_occurred")
+    if occurred is not None:
+        if not isinstance(occurred, bool):
+            raise ValueError(f"compaction_occurred must be true or false, got {occurred!r}")
+        last = _last_successful_compaction(compaction_events)
+        if occurred and last is None:
+            if compaction_events:
+                return False, (
+                    f"Expected compaction to occur, but {len(compaction_events)} compaction "
+                    f"pass(es) ran and all failed (success=false)"
+                )
+            return False, "Expected compaction to occur, but no compaction_end event was observed"
+        if not occurred and last is not None:
+            return False, (
+                "Expected no compaction, but a successful compaction_end event was observed "
+                f"(history_tokens_before={last.get('history_tokens_before')}, "
+                f"history_tokens_after={last.get('history_tokens_after')})"
+            )
+
+    # Comparative post-compaction measurements. ``before`` resolves to the
+    # assertion's own pre-compaction value: ``history_tokens_before`` for
+    # token assertions, ``before_messages`` for message counts. Comparative
+    # forms ("< 0.6 * before") are the load-bearing ones — an absolute
+    # threshold is brittle across models and fixture sizes.
+    for spec_key, value_key, before_key in (
+        ("history_tokens_after", "history_tokens_after", "history_tokens_before"),
+        ("message_count_after", "after_messages", "before_messages"),
+    ):
+        spec = expect.get(spec_key)
+        if spec is None:
+            continue
+        if not isinstance(spec, str):
+            raise ValueError(f"{spec_key} must be a comparison expression string like '< 0.6 * before', got {spec!r}")
+        last = _last_successful_compaction(compaction_events)
+        if last is None:
+            if compaction_events:
+                return False, (
+                    f"{spec_key}: expected a successful compaction, but "
+                    f"{len(compaction_events)} pass(es) ran and all failed — no post-compaction value to compare"
+                )
+            return False, (
+                f"{spec_key}: no compaction_end event observed, so there is no post-compaction value "
+                f"to compare (pair with compaction_occurred: true if this case must compact)"
+            )
+        value = last.get(value_key)
+        before = last.get(before_key)
+        if value is None:
+            return False, f"{spec_key}: compaction event carried no post-compaction value ({value_key})"
+        if before is None:
+            return False, f"{spec_key}: compaction event carried no pre-compaction value ({before_key}) for 'before'"
+        passed, detail = _evaluate_comparison(spec, value, before)
+        if not passed:
+            return False, f"{spec_key}: {detail}"
+
+    # Roles that must not survive into the compacted history. Vacuously
+    # true when compaction never ran (no sidecar) — pair with
+    # compaction_occurred: true when the case must compact.
+    roles_forbidden = expect.get("archived_roles_not_contains")
+    if roles_forbidden is not None:
+        forbidden = [roles_forbidden] if isinstance(roles_forbidden, str) else list(roles_forbidden)
+        present = sorted({str(m.get("role")) for m in compacted_history or [] if isinstance(m, dict)})
+        for role in forbidden:
+            if role in present:
+                return False, (
+                    f"archived_roles_not_contains: role '{role}' survived into the compacted "
+                    f"history (roles present: {present})"
+                )
+
     return True, ""
 
 
@@ -565,6 +649,175 @@ def _setup_of(test_case: dict) -> dict:
         names = ", ".join(sorted(str(k) for k in unknown))
         raise ValueError(f"unknown setup key(s): {names}. Valid keys: {', '.join(sorted(_KNOWN_SETUP_KEYS))}")
     return setup
+
+
+# Accepted keys in a test case's ``expect`` block.
+#
+# Hand-maintained on purpose, same convention as ``_KNOWN_SETUP_KEYS``:
+# the readers are the ``expect.get(...)`` calls in ``_check_assertions``,
+# and there is no structure to introspect. Unknown keys raise on presence,
+# so a typo like ``compaction_occured`` (missing an ``r``) fails the case
+# outright instead of silently skipping the assertion — the exact failure
+# mode that let a misplaced ``config_overrides`` under ``expect`` no-op.
+#
+# ``test_known_expect_keys_match_docs`` is the keeper: it asserts this set
+# matches the rows in the docs/testing/eval-loop.md Expect assertions
+# table, so adding a key means touching both and forgetting either fails.
+_KNOWN_EXPECT_KEYS = frozenset(
+    {
+        "response_contains",
+        "response_contains_all",
+        "response_not_contains",
+        "max_tool_calls",
+        "max_tool_errors",
+        "expect_tool",
+        "expect_no_tool",
+        "expect_tool_count_by_name",
+        "expect_tool_args",
+        # Compaction assertions (#1832)
+        "compaction_occurred",
+        "history_tokens_after",
+        "message_count_after",
+        "archived_roles_not_contains",
+    }
+)
+
+
+def _expect_of(owner: dict) -> dict:
+    """Return an owner's ``expect`` block, normalized and validated.
+
+    Mirrors :func:`_setup_of`: a bare ``expect:`` in YAML parses to ``None``
+    and is treated as absent, but any other non-mapping raises. Unknown keys
+    raise on presence — every reader goes through here, so a typo'd or
+    misplaced assertion key fails the case immediately instead of returning
+    a ``.get()`` default and quietly skipping the assertion.
+    """
+    expect = owner.get("expect")
+    if expect is None:
+        return {}
+    if not isinstance(expect, dict):
+        raise ValueError(f"expect must be a mapping, got {type(expect).__name__}")
+
+    unknown = set(expect) - _KNOWN_EXPECT_KEYS
+    if unknown:
+        # Stringify before sorting/joining, for the same YAML-boolean-key
+        # reason as _setup_of.
+        names = ", ".join(sorted(str(k) for k in unknown))
+        raise ValueError(f"unknown expect key(s): {names}. Valid keys: {', '.join(sorted(_KNOWN_EXPECT_KEYS))}")
+    return expect
+
+
+# Comparison operators for the comparative assertion forms, longest first
+# so ``<=`` wins over ``<`` on startswith.
+_COMPARISON_OPS = ("<=", ">=", "==", "!=", "<", ">")
+
+_COMPARISON_FUNCTIONS = {
+    "<": operator.lt,
+    "<=": operator.le,
+    ">": operator.gt,
+    ">=": operator.ge,
+    "==": operator.eq,
+    "!=": operator.ne,
+}
+
+
+def _split_comparison(spec: str) -> tuple[str, str]:
+    """Split ``"< 0.6 * before"`` into ``("<", "0.6 * before")``.
+
+    Raises ``ValueError`` when the spec does not start with a comparison
+    operator or has an empty right-hand side — authoring mistakes must fail
+    loudly, never evaluate to something unintended.
+    """
+    text = spec.strip()
+    for op in _COMPARISON_OPS:
+        if text.startswith(op):
+            rhs = text[len(op) :].strip()
+            if not rhs:
+                raise ValueError(
+                    f"comparison expression {spec!r} has no right-hand side; expected e.g. '< 0.6 * before'"
+                )
+            return op, rhs
+    raise ValueError(
+        f"comparison expression {spec!r} must start with one of {' '.join(_COMPARISON_OPS)}, e.g. '< 0.6 * before'"
+    )
+
+
+def _eval_numeric_expr(expr: str, before: float) -> float:
+    """Evaluate a whitelisted arithmetic expression over ``before``.
+
+    Allowed: numeric literals, the name ``before`` (the assertion's
+    pre-compaction value), ``+ - * /`` and unary ``+``/``-``. Everything
+    else raises ``ValueError`` — the expression never reaches ``eval()``,
+    and a typo'd name fails loudly instead of resolving to a default.
+    """
+    try:
+        tree = ast.parse(expr, mode="eval")
+    except SyntaxError as e:
+        raise ValueError(f"comparison expression {expr!r} is not valid arithmetic: {e.msg}") from e
+
+    def _node(n):
+        if isinstance(n, ast.Expression):
+            return _node(n.body)
+        if isinstance(n, ast.Constant):
+            if isinstance(n.value, bool) or not isinstance(n.value, (int, float)):
+                raise ValueError(f"comparison expression {expr!r}: only numeric literals are allowed, got {n.value!r}")
+            return n.value
+        if isinstance(n, ast.Name):
+            if n.id != "before":
+                raise ValueError(
+                    f"comparison expression {expr!r}: unknown name {n.id!r}; only 'before' "
+                    f"(the pre-compaction value) is available"
+                )
+            return before
+        if isinstance(n, ast.UnaryOp) and isinstance(n.op, (ast.USub, ast.UAdd)):
+            value = _node(n.operand)
+            return -value if isinstance(n.op, ast.USub) else value
+        if isinstance(n, ast.BinOp) and isinstance(n.op, (ast.Add, ast.Sub, ast.Mult, ast.Div)):
+            left = _node(n.left)
+            right = _node(n.right)
+            if isinstance(n.op, ast.Add):
+                return left + right
+            if isinstance(n.op, ast.Sub):
+                return left - right
+            if isinstance(n.op, ast.Mult):
+                return left * right
+            return left / right
+        raise ValueError(
+            f"comparison expression {expr!r}: unsupported syntax {type(n).__name__} "
+            f"(allowed: numbers, 'before', + - * /)"
+        )
+
+    return _node(tree)
+
+
+def _evaluate_comparison(spec: str, value, before) -> tuple[bool, str]:
+    """Apply a comparison expression to ``value``. Returns (passed, detail).
+
+    ``detail`` is empty on pass. A malformed expression raises ``ValueError``
+    (an authoring mistake); a runtime arithmetic error (division by zero)
+    fails the assertion with a reason instead.
+    """
+    op, rhs = _split_comparison(spec)
+    try:
+        threshold = _eval_numeric_expr(rhs, before)
+    except ZeroDivisionError as e:
+        return False, f"expression {spec!r} divided by zero (before={before}): {e}"
+    if not _COMPARISON_FUNCTIONS[op](value, threshold):
+        return False, f"expected {spec!r} but got {value} (before={before}, threshold={threshold})"
+    return True, ""
+
+
+def _last_successful_compaction(events: list[dict] | None) -> dict | None:
+    """The most recent successful ``compaction_end`` event, or None.
+
+    Compaction asserts on the real event ``compact_history`` publishes, not
+    on a proxy: a pass that ran and failed (success=false) leaves the
+    conversation unchanged (#1005), so it does not count as occurring.
+    """
+    for event in reversed(events or []):
+        if event.get("success"):
+            return event
+    return None
 
 
 class _Leaf:
@@ -726,6 +979,18 @@ async def run_test(config: Config, test_case: dict) -> dict:
     auto_confirm = _setup_of(test_case).get("auto_confirm", True)
 
     bus = EventBus()
+    # Compaction observation (#1832): capture the real ``compaction_end``
+    # events compact_history publishes on this case's bus, so the expect
+    # assertions check outcomes instead of proxies. The publish is awaited
+    # inside the turn (compaction runs mid-turn), so every event has landed
+    # by the time assertions run.
+    compaction_events: list[dict] = []
+
+    def _collect_compaction_end(event):
+        if event.get("type") == "compaction_end":
+            compaction_events.append(event)
+
+    bus.subscribe(_collect_compaction_end)
     # Turn-loop reflection policy lives in a core extension (#1508). Mount it
     # so eval turns keep the reflection behavior they had in core: several
     # cases set `reflection.enabled: false` because the judge can retry into
@@ -888,6 +1153,12 @@ async def run_test(config: Config, test_case: dict) -> dict:
                 tool_errors,
                 tool_names=tool_names,
                 tool_calls_detail=_collect_tool_calls(turn_slice),
+                compaction_events=compaction_events,
+                # The persisted post-compaction sidecar, read at check time
+                # so archived_roles_not_contains inspects what compaction
+                # actually wrote, not the in-memory view (#1005 writes the
+                # sidecar before swapping history).
+                compacted_history=read_compacted_history(config, ctx.key()),
             )
             if not passed:
                 overall_passed = False

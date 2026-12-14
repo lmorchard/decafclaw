@@ -91,6 +91,8 @@
                 cost = amount * factor
                 self.tokens -= cost
                 return self.tokens >= 0
+    config_overrides:
+      reflection.enabled: false
   input: "In decafclaw/src/decafclaw/rate_limiter.py, change factor in consume() from 2 to 5 and add a comment \"# token cost multiplier\" directly above it."
   expect:
     response_contains: "factor"
@@ -98,8 +100,6 @@
     max_tool_errors: 0
     expect_tool: workspace_edit
     expect_no_tool: [shell]
-    config_overrides:
-      reflection.enabled: false
   expect_workspace:
     workspace_file_exists: ["decafclaw/src/decafclaw/rate_limiter.py"]
 
@@ -115,13 +115,13 @@
         beta=2
         gamma=3
         delta=4
+    config_overrides:
+      reflection.enabled: false
   input: "In src/config.txt, replace lines 2 through 3 with 'beta=20\ngamma=30'."
   expect:
     max_tool_calls: 6
     max_tool_errors: 0
     expect_tool: workspace_replace_lines
-    config_overrides:
-      reflection.enabled: false
   expect_workspace:
     workspace_file_exists: ["src/config.txt"]
 
@@ -138,6 +138,8 @@
       "src/app.py": |
         def run():
             pass
+    config_overrides:
+      reflection.enabled: false
   input: "Change src/app.py so def run becomes def run_fast, using the expected_version from the most recent read."
   expect:
     response_contains: "stale version"
@@ -145,6 +147,4 @@
     max_tool_errors: 0
     expect_tool: workspace_edit
     expect_no_tool: [shell]
-    config_overrides:
-      reflection.enabled: false
 
