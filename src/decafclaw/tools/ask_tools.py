@@ -142,6 +142,13 @@ async def tool_send_ask(
         # unique values, MAX_OPTIONS. Do not reimplement it here.
         return ToolResult(text=f"[error: {exc}]")
 
+    # Surface the ask to the notification channels (#2407): interrupting
+    # channels wait ``escalate_after_sec`` and cancel when the answer
+    # lands; a live web UI surfaces it through the /api/asks read API.
+    # Fail-open by construction: EventBus.publish never propagates a
+    # subscriber's exception, and a delivery hiccup must not fail the ask.
+    await ctx.publish("ask_created", ask_id=ask.ask_id, conv_id=ask.conv_id)
+
     if mode == "blocking":
         return await _block_for_answer(ctx, registry, ask, _effective_timeout(ctx, timeout_sec))
     if mode == "notify":

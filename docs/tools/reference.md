@@ -23,7 +23,7 @@ Tools may return a `WidgetRequest` on `ToolResult.widget` for rich Web UI render
 
 | Tool | Always | What it does |
 |------|:------:|--------------|
-| `send_ask` | | Put a question with options in front of a human through the ask primitive (#2405/#2406). Modes: `blocking` parks the turn on the answer (bounded by per-call `timeout_sec` or `agent.ask_timeout_sec`; a timeout ends the ask with a distinct "no answer" outcome, not a denial); `notify` returns immediately and queues a wake turn carrying the answer; `execute` runs a pre-registered named executor when a human answers, keeping an LLM out of the path. Answers arrive via `POST /actions/answer`; state is readable at `GET /api/asks` and `GET /api/asks/{ask_id}`. |
+| `send_ask` | | Put a question with options in front of a human through the ask primitive (#2405/#2406). Modes: `blocking` parks the turn on the answer (bounded by per-call `timeout_sec` or `agent.ask_timeout_sec`; a timeout ends the ask with a distinct "no answer" outcome, not a denial); `notify` returns immediately and queues a wake turn carrying the answer; `execute` runs a pre-registered named executor when a human answers, keeping an LLM out of the path. Answers arrive via `POST /actions/answer`; state is readable at `GET /api/asks` and `GET /api/asks/{ask_id}`. Notification channels deliver it with a page link and escalating web UI → ntfy timing (#2407, see [Notifications](../behavior/notifications.md#ask-delivery-2407)). |
 
 ## Workspace (`tools/workspace_tools.py`)
 
