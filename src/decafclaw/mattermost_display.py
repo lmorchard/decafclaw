@@ -348,12 +348,6 @@ class ConversationDisplay:
         if show_emoji:
             if approve_label:
                 msg += f"\nReact: \U0001f44d {approve_label.lower()} | \U0001f44e {deny_label.lower() if deny_label else 'deny'}"
-            elif tool_name == "shell" and suggested_pattern:
-                react_parts = ["\U0001f44d approve", "\U0001f44e deny"]
-                if suggested_pattern:
-                    react_parts.append(f"\U0001f4d3 allow `{suggested_pattern}`")
-                react_parts.append("\U0001f527 needs a native tool")
-                msg += f"\nReact: {' | '.join(react_parts)}"
             elif tool_name == "shell":
                 msg += "\nReact: \U0001f44d approve | \U0001f44e deny | \U0001f527 needs a native tool"
             else:

@@ -119,8 +119,11 @@ def build_confirm_buttons(
                 },
             },
         ]
-    elif tool_name == "shell" and suggested_pattern:
-        # Shell tool: Approve / Deny / Allow Pattern (no Always)
+    elif tool_name == "shell":
+        # Shell tool: Approve / Deny (no Always). Human confirmations no
+        # longer write allow patterns (#2352): verdicts land in the scope
+        # ledger, and recurrence goes through scope-rule promotion or the
+        # shell_patterns tool.
         # NOTE: button IDs must not contain underscores — Mattermost
         # silently drops callbacks for buttons with underscores in the ID.
         actions = [
@@ -143,18 +146,6 @@ def build_confirm_buttons(
                 },
             },
         ]
-        if suggested_pattern:
-            actions.append(
-                {
-                    "id": "allowpattern",
-                    "name": f"Allow Pattern: {suggested_pattern}",
-                    "style": "default",
-                    "integration": {
-                        "url": f"{base_url}?token={_make_token('add_pattern')}",
-                        "context": {**base_context, "action": "add_pattern"},
-                    },
-                }
-            )
     else:
         # Other tools: Approve / Deny / Always
         actions = [

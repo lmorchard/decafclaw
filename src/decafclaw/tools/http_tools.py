@@ -163,8 +163,6 @@ async def tool_http_request(
                 text="[error: HTTP request was denied by user]",
                 data={"status_code": None, "error": "denied", "method": method, "url": url},
             )
-        if result.get("add_pattern"):
-            _save_allow_pattern(ctx.config, suggested_pattern)
 
     # Make the request
     start = time.monotonic()

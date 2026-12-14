@@ -641,19 +641,6 @@ def _finalize_denial(ctx: "Context", result: dict, *, command: str, purpose: str
     return result
 
 
-def _apply_approval_additions(
-    ctx: "Context",
-    result: dict,
-    *,
-    suggested_pattern: str,
-) -> None:
-    """Persist the allowlist pattern when the human chose it (#1641)."""
-    if not result.get("approved"):
-        return
-    if result.get("add_pattern"):
-        _save_allow_pattern(ctx.config, suggested_pattern)
-
-
 # A judge-declined command gets one same-turn redirect before a human is
 # interrupted (#1626). The budget is one redirect per (command, purpose)
 # fingerprint per turn, with a small total cap as a backstop against a model
@@ -1197,8 +1184,6 @@ async def _tier2_llm(
         action_data=action_data,
     )
     result.setdefault("tier", "security_monitor_ask")
-    if result.get("approved") and result.get("add_pattern"):
-        _save_allow_pattern(ctx.config, suggested_pattern)
     return _finalize_denial(
         ctx,
         result,
@@ -1294,11 +1279,6 @@ async def _direction_decision(
             decline_reason=reason,
             purpose=purpose,
             action_data=action_data,
-        )
-        _apply_approval_additions(
-            ctx,
-            result,
-            suggested_pattern=suggested_pattern,
         )
         return _finalize_denial(ctx, result, command=command, purpose=purpose)
     if not activity.established:
@@ -1562,11 +1542,6 @@ async def _final_confirmation(
         action_data=action_data,
     )
     result.setdefault("tier", "aux_decline_prompt")
-    _apply_approval_additions(
-        ctx,
-        result,
-        suggested_pattern=suggested_pattern,
-    )
     if result.get("approved"):
         return result
     # A human's denial feedback wins; otherwise pass along the judge's
@@ -1620,25 +1595,6 @@ async def check_shell_approval(
     # Direction is derived once for every decision below so audit events carry
     # it and the judge sees the same activity the read-only/ask tiers did.
     activity = derive_activity(ctx, command, cwd)
-    if getattr(ctx.config.shell, "direction_shadow_mode", False):
-        # Shadow mode (#1661): observe what direction would do, change nothing.
-        # `defer` is the unattended case (no human can answer); `pass` means the
-        # command is in an established activity and would proceed to the judge.
-        if activity.established:
-            would_decide = "pass"
-        elif ctx.is_unattended:
-            would_decide = "defer"
-        else:
-            would_decide = "prompt"
-        await publish_approval_event(
-            ctx,
-            "direction_shadow",
-            command=_single_line(command),
-            cwd=_single_line(cwd or ""),
-            would_decide=would_decide,
-            tier="activity_new" if not activity.established else "aux_judge",
-            **_activity_fields(activity),
-        )
     try:
         shell_cwd = _resolve_shell_cwd(ctx, cwd) if cwd else ctx.config.workspace_path.resolve()
     except ValueError:

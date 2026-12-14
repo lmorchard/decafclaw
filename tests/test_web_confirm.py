@@ -161,19 +161,18 @@ async def test_publish_no_tool_call_id_when_unset(ctx):
 
 # -- approve_label / deny_label defaults --------------------------------------
 #
-# The web UI gates its third confirmation button ("Allow: <pattern>" for shell,
-# otherwise "Always") on `c.approve_label` being falsy — `confirm-view.js`
-# treats a non-empty label as a signal that the tool wants a custom UI gate
-# and suppresses the extra button. So a truthy default ("Approve" / "Deny")
-# coming over the wire silently hides the third button for every shell
-# confirmation, even though the rest of the plumbing (suggested_pattern,
-# add_pattern, always) is wired up correctly.
+# The web UI gates its third confirmation button ("Always") on `c.approve_label`
+# being falsy — `confirm-view.js` treats a non-empty label as a signal that the
+# tool wants a custom UI gate and suppresses the extra button. So a truthy
+# default ("Approve" / "Deny") coming over the wire silently hides the third
+# button for every confirmation, even though the rest of the plumbing
+# (suggested_pattern, always) is wired up correctly.
 
 
 def test_confirmation_to_dict_omits_default_labels():
     """Defaulted ConfirmationRequest yields empty labels on the wire so the
     web UI's `c.approve_label ? '' : ...` conditional correctly enables the
-    third button (Allow / Always)."""
+    third button (Always)."""
     from decafclaw.confirmations import ConfirmationAction, ConfirmationRequest
     from decafclaw.web.websocket import _confirmation_to_dict
 

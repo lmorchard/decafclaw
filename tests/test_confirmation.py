@@ -77,7 +77,6 @@ class TestConfirmationResponseArchive:
             confirmation_id="conf_abc",
             approved=True,
             always=True,
-            add_pattern=True,
             timestamp="2026-04-25T00:00:00",
         )
         roundtripped = ConfirmationResponse.from_archive_message(resp.to_archive_message())
@@ -95,15 +94,14 @@ class TestConfirmationResponseArchive:
         assert roundtripped == resp
 
     def test_falsy_optional_flags_dropped_from_archive(self):
-        """Lean archive: omit always/add_pattern when False. Round-trip
-        still works because from_archive falls back to dataclass defaults."""
+        """Lean archive: omit always when False. Round-trip still works
+        because from_archive falls back to dataclass defaults."""
         resp = ConfirmationResponse(
             confirmation_id="conf_abc",
             approved=False,
         )
         msg = resp.to_archive_message()
         assert "always" not in msg
-        assert "add_pattern" not in msg
         roundtripped = ConfirmationResponse.from_archive_message(msg)
         assert roundtripped == resp
 
@@ -116,7 +114,6 @@ class TestConfirmationResponseArchive:
             confirmation_id="conf_abc",
             approved=True,
             always=True,
-            add_pattern=True,
             feedback="use workspace_search instead",
             data={"choice": "option_a"},
         )
@@ -337,7 +334,6 @@ async def test_extra_fields_passed_through(ctx):
                 "tool": "test_tool",
                 "approved": True,
                 "always": True,
-                "add_pattern": True,
             }
         )
 
@@ -350,7 +346,6 @@ async def test_extra_fields_passed_through(ctx):
     )
     assert result["approved"] is True
     assert result["always"] is True
-    assert result["add_pattern"] is True
 
 
 @pytest.mark.asyncio

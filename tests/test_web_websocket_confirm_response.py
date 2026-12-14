@@ -47,7 +47,6 @@ class TestConfirmResponseDataForwarding:
             "confirmation_id": "cfm-abc",
             "approved": True,
             "always": False,
-            "add_pattern": False,
             "data": {"value": "tide pools"},
         }
 
@@ -58,7 +57,6 @@ class TestConfirmResponseDataForwarding:
             "cfm-abc",
             approved=True,
             always=False,
-            add_pattern=False,
             feedback="",
             data={"value": "tide pools"},
         )
@@ -72,7 +70,6 @@ class TestConfirmResponseDataForwarding:
             "confirmation_id": "cfm-xyz",
             "approved": True,
             "always": False,
-            "add_pattern": False,
         }
 
         await _handle_confirm_response(ws_send, index, "testuser", msg, ws_state)
@@ -82,7 +79,6 @@ class TestConfirmResponseDataForwarding:
             "cfm-xyz",
             approved=True,
             always=False,
-            add_pattern=False,
             feedback="",
             data=None,
         )
@@ -96,7 +92,6 @@ class TestConfirmResponseDataForwarding:
             "confirmation_id": "cfm-bad",
             "approved": True,
             "always": False,
-            "add_pattern": False,
             "data": "not-a-dict",
         }
 
@@ -107,7 +102,6 @@ class TestConfirmResponseDataForwarding:
             "cfm-bad",
             approved=True,
             always=False,
-            add_pattern=False,
             feedback="",
             data=None,
         )
@@ -132,7 +126,6 @@ class TestConfirmResponseFeedbackForwarding:
             "cfm-fb",
             approved=False,
             always=False,
-            add_pattern=False,
             feedback="Use workspace_read instead.",
             data=None,
         )
@@ -155,7 +148,6 @@ class TestConfirmResponseFeedbackForwarding:
             "cfm-bad-fb",
             approved=False,
             always=False,
-            add_pattern=False,
             feedback="",
             data=None,
         )

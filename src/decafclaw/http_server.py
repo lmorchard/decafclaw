@@ -320,9 +320,8 @@ async def handle_confirm(request: Request) -> Response:
     log.info(f"Confirm callback: action={action} tool={tool_name} context={context_id[:8]}")
 
     # Map action to event fields
-    approved = action in ("approve", "always", "add_pattern")
+    approved = action in ("approve", "always")
     always = action == "always"
-    add_pattern = action == "add_pattern"
 
     # Route through manager if available, fall back to event bus
     if manager and conv_id and confirmation_id:
@@ -331,7 +330,6 @@ async def handle_confirm(request: Request) -> Response:
             confirmation_id,
             approved=approved,
             always=always,
-            add_pattern=add_pattern,
         )
     else:
         await event_bus.publish(
@@ -342,7 +340,6 @@ async def handle_confirm(request: Request) -> Response:
                 "approved": approved,
                 **({"tool_call_id": tool_call_id} if tool_call_id else {}),
                 **({"always": True} if always else {}),
-                **({"add_pattern": True} if add_pattern else {}),
             }
         )
 
@@ -350,7 +347,6 @@ async def handle_confirm(request: Request) -> Response:
     labels = {
         "approve": "\u2705 Approved",
         "always": "\u2705 Always approved",
-        "add_pattern": "\U0001f4d3 Approved + pattern added",
         "deny": "\U0001f44e Denied",
     }
     label = labels.get(action, f"\u2753 Unknown action: {action}")
