@@ -61,7 +61,7 @@ For `ntfy` tool confirmations (`notify_on_confirmation: true`), `confirmation_es
 |---|---|---|---|
 | **Mattermost DM** | `mattermost_dm.py` | `enabled` + `recipient_username` + running Mattermost client | Default `min_priority: high`, `delivery: deferred` |
 | **Email** | `email.py` | `enabled` + `recipient_addresses` + `email.enabled` + `smtp_host` + `sender_address` | Plain text; `recipient_addresses` is the trust boundary ([Email](email.md)) |
-| **ntfy** | `ntfy.py` | `enabled` + `topic` + `http(s)://` `server_url` | Push + Approve/Deny callback buttons (`ConfirmTokenRegistry`, requires `http.enabled`) |
+| **ntfy** | `ntfy.py` | `enabled` + `topic` + `http(s)://` `server_url` | Push + Approve/Deny callback buttons (`ConfirmTokenRegistry`, requires `http.enabled`; browser clients need their origin in `http.allowed_origins`, see [Deployment](../setup/deployment.md#https-callback-endpoint-for-notification-actions)) |
 | **Vault page** | `vault_page.py` | `enabled` (default **`true`**) | Immediate daily audit log under `agent/pages/notifications/YYYY-MM-DD.md` (not embedded) |
 
 See [Configuration — `notifications`](../setup/config.md#notifications--email) for all fields and env vars. To add an adapter: add a config dataclass in `config_types.py`, create `src/decafclaw/notification_channels/<name>.py`, and wire it in `notification_channels/__init__.py`.

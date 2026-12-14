@@ -84,6 +84,40 @@ systemd-run --user --scope --quiet -p MemoryMax=40% -p MemorySwapMax=0 -p CPUWei
 
 Defaults (`config.shell` / `SHELL_*`): `resource_limits_enabled: true`, `memory_max: "40%"`, `memory_high: ""`, `memory_swap_max: "0"`, `cpu_weight: 50`, `tasks_max: 512`. `memory_swap_max: "0"` stops capped commands from thrashing into swap. `memory_high` stays empty so capped processes hit a fast OOM kill instead of throttling until timeout. Missing controllers or macOS degrade per controller cleanly.
 
+## HTTPS Callback Endpoint for Notification Actions
+
+The ntfy web client (`https://ntfy.lmorchard.com`) fetches its Approve/Deny
+action URLs from a browser document. An `http://` callback URL is blocked as
+mixed content before the request leaves the browser (bare
+`TypeError: NetworkError`, nothing in the server log), and even with a
+matching scheme the browser enforces CORS and — from a public page to a
+private tailnet address — Chrome's Private Network Access rule. Native apps
+(OkHttp, URLSession) perform the request outside a document and are
+unaffected.
+
+Serve the HTTP listener over the tailnet's MagicDNS name with `tailscale
+serve`, which reuses the already-provisioned tailnet certificate, adds no new
+server, and keeps the callback off the public internet:
+
+```bash
+tailscale serve --bg --https=443 18880
+```
+
+Point `http.base_url` at the HTTPS endpoint (`HTTP_BASE_URL=https://decafclaw.bun-velociraptor.ts.net`,
+or `"http": {"base_url": ...}` in `data/{agent_id}/config.json`), and allowlist
+the page origin so the server answers its preflights:
+
+```bash
+HTTP_ALLOWED_ORIGINS='["https://ntfy.lmorchard.com"]'
+```
+
+(`"allowed_origins": ["https://ntfy.lmorchard.com"]` in `config.json` works
+the same.) Only the `/actions/*` callback routes are affected — the web UI is
+same-origin and needs no entry. The default empty allowlist emits no CORS
+headers at all. Server-side delivery to ntfy keeps verifying TLS; nothing in
+this setup disables certificate validation. See
+[HTTP Server](../interfaces/http-server.md) for the middleware behavior.
+
 ## Troubleshooting
 
 - Service fails: run `journalctl --user -u decafclaw -n 50` or `uv run decafclaw`.

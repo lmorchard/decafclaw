@@ -113,6 +113,7 @@ Set `MATTERMOST_ENABLED=false` to run the web gateway without connecting to Matt
 | `http.port` | int | `18880` | `HTTP_PORT` | |
 | `http.secret` | str | `""` | `HTTP_SECRET` | yes |
 | `http.base_url` | str | `""` | `HTTP_BASE_URL` | |
+| `http.allowed_origins` | list[str] | `[]` | `HTTP_ALLOWED_ORIGINS` | |
 | `http.max_upload_bytes` | int | `104857600` | `HTTP_MAX_UPLOAD_BYTES` | |
 | `terminal.enabled` | bool | `true` | `TERMINAL_ENABLED` | |
 | `terminal.buffer_bytes` | int | `10485760` | `TERMINAL_BUFFER_BYTES` | |
