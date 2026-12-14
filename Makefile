@@ -302,6 +302,12 @@ agent-review:
 audit-conversation-history:
 	uv run python scripts/audit_conversation_history.py
 
+# Periodic conversation miner: rolling-window scan for net-new specialist
+# candidates; writes provisional drafts under workspace/agent_candidates/
+# (#2305). Add --notify for the inbox summary.
+agent-miner:
+	uv run python -m decafclaw.agent_miner --write
+
 # Reflection cost/effectiveness stats from workspace/reflection/metrics.jsonl (#409)
 reflection-stats:
 	uv run python -m decafclaw.reflection_metrics
