@@ -1,8 +1,8 @@
 {
   "token_estimate": {
     "active_tool_count": 38,
-    "deferred_text_tokens": 1406,
-    "deferred_tool_count": 119,
+    "deferred_text_tokens": 1432,
+    "deferred_tool_count": 120,
     "deferred_tools": [
       "admin_append",
       "admin_delete",
@@ -78,6 +78,7 @@
       "session_switch",
       "shell_guidance",
       "shell_patterns",
+      "skill_explain",
       "skill_validate",
       "ssh_background_list",
       "ssh_background_start",
@@ -127,7 +128,7 @@
     "guidance_text_tokens": 176,
     "system_prompt_tokens": 8770,
     "tool_definitions_tokens": 11573,
-    "tool_surface_tokens": 13155
+    "tool_surface_tokens": 13181
   },
   "tools": [
     {

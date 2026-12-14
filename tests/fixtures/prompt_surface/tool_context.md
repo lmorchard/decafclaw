@@ -78,6 +78,7 @@
 - refresh_skills — Rescan skill directories and refresh the skill catalog.
 - shell_guidance — Inspect and refine the global shell scope rulebook.
 - shell_patterns — Manage shell command allow patterns.
+- skill_explain — Explain how discovery resolved skills: winners, shadowed candidates, tool origins.
 - skill_validate — Check a workspace skill before loading it and list rejection reasons.
 - update_system_prompt — Update the USER.md or CUSTOM.md section of the system prompt.
 - wait — Pause for a number of seconds within the current turn.
