@@ -72,15 +72,35 @@ def _sentinel_re(sentinel: str) -> re.Pattern[str]:
 def is_heartbeat_ok(result: "ToolResult | None") -> bool:
     """Check whether an unattended turn's response indicates nothing to report.
 
-    True when the response *starts* with HEARTBEAT_OK (leading whitespace
-    allowed, case-insensitive) — but always False for an abnormally terminated
-    turn (#710). Scheduled tasks consume this to suppress their alerts; the
-    name outlives the heartbeat timer that originally owned it (#2350).
+    Two channels, in precedence order:
+
+    1. **Structured status (#553)** — when the turn called the
+       ``heartbeat_status`` tool, the agent loop carries the verdict on
+       ``result.data`` as ``{"heartbeat_status": "quiet"|"action_needed",
+       ...}``. ``quiet`` is OK; ``action_needed`` is never OK, even if the
+       delivered text happens to start with the legacy sentinel — the
+       structured verdict is authoritative.
+    2. **Legacy fallback** — a response that *starts* with HEARTBEAT_OK
+       (leading whitespace allowed, case-insensitive) counts as quiet, so
+       pre-tool prompts, cached prompt prefixes, and older models keep
+       working.
+
+    Always False for an abnormally terminated turn (#710), whichever channel
+    the verdict came from. Scheduled tasks consume this to suppress their
+    alerts; the name outlives the heartbeat timer that originally owned it
+    (#2350).
     """
     if result is None:
         return False
     if result.termination_reason is not None:
         return False
+    data = result.data
+    if isinstance(data, dict):
+        status = data.get("heartbeat_status")
+        if status == "quiet":
+            return True
+        if status == "action_needed":
+            return False
     return response_starts_with_sentinel(result.text, "HEARTBEAT_OK")
 
 

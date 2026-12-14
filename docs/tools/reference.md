@@ -151,8 +151,11 @@ See [SSH Tools](ssh.md).
 | `tools/search_tools.py` | `tool_search` ✓ | [Tool Search](tool-search.md) |
 | `skills/mcp/tools.py` | `mcp_status`, `mcp_list_resources`, `mcp_read_resource`, `mcp_list_prompts`, `mcp_get_prompt` | [MCP Servers](mcp-servers.md) |
 | `tools/health.py` | `health_status`, `host_resources`, `watchdog_status` | [State Channel](../specs/state-jsonl.md), [Deployment](../setup/deployment.md) |
+| `tools/heartbeat_tools.py` | `heartbeat_status` ✓ | [Schedules](../behavior/schedules.md) |
 
 `host_resources` reads `/proc` and `statvfs` in-process (no shell); `watchdog_status` reads `state.jsonl` and redacted `freeze-*.txt` captures from `scripts/watchdog.py`.
+
+`heartbeat_status` is the structured replacement for the `HEARTBEAT_OK` text sentinel (#553): a quiet/scheduled turn calls it with `status="quiet"` or `status="action_needed"` instead of encoding the verdict in response text. The verdict rides on the turn's `ToolResult.data` (not parsed prose), so quiet cycles suppress alert notifications and `action_needed` raises a high-priority alert whose body is the tool's `summary` rather than sentinel text. The legacy `HEARTBEAT_OK` prefix still works as a fallback.
 
 ## Bundled skills with on-demand tools
 
