@@ -1387,19 +1387,45 @@ class TurnRunner:
                 # LLM role that gets resurrected), permanently polluting context
                 # on all later turns.
                 off = self.loop_breaker.offense()
-                failure = f" The failure each time: {off.error_text}." if off.error_text else ""
+                if off.error_text:
+                    diagnosis = (
+                        f" The failure each time: {off.error_text}. Work out WHY it "
+                        "fails before trying it again: read the actual error text, "
+                        "re-check the contract/interface you are calling against, and "
+                        "make your next action one that gathers evidence rather than "
+                        "one that retries the same edit."
+                    )
+                elif off.repeated_calls_succeeded:
+                    # #2481: the repeated calls succeeded. Failure-shaped
+                    # silence reads as lost evidence ("the error wasn't
+                    # captured"), and an agent told "no progress" with no
+                    # error keeps re-issuing a call that works, because from
+                    # its point of view it does. Say outright that they
+                    # succeeded and what would actually change the outcome.
+                    diagnosis = (
+                        " Those calls succeeded — repeating them cannot produce a "
+                        "different result, because the call signature is identical. "
+                        "If something needed to change between attempts, the "
+                        "arguments must change. Make your next action one that "
+                        "gathers evidence or changes the arguments, rather than one "
+                        "that retries the same call."
+                    )
+                else:
+                    diagnosis = (
+                        " Work out why it isn't working before trying it again: "
+                        "re-check the contract/interface you are calling against, "
+                        "and make your next action one that gathers evidence rather "
+                        "than one that retries the same edit."
+                    )
                 nudge = {
                     "role": "user",
                     "content": (
                         "[loop-breaker] Automated diagnostic from the agent "
                         "runtime — the user did not send this, so do not "
                         "respond to it as if they had. "
-                        f"You {off.reason} without progress.{failure} "
-                        "STOP repeating that move. Work out WHY it fails "
-                        "before trying it again: read the actual error text, "
-                        "re-check the contract/interface you are calling "
-                        "against, and make your next action one that gathers "
-                        "evidence rather than one that retries the same edit."
+                        f"You {off.reason} without progress. "
+                        "STOP repeating that move."
+                        f"{diagnosis}"
                     ),
                 }
                 self.messages.append(nudge)
@@ -1419,6 +1445,11 @@ class TurnRunner:
                 specifics = ""
                 if off.error_text:
                     specifics += f" The error every time: {off.error_text}."
+                elif off.repeated_calls_succeeded:
+                    # #2481: on a successful repeat the absence of an error
+                    # clause reads as lost evidence; say the calls succeeded
+                    # instead of leaving failure-shaped silence.
+                    specifics += " Those calls succeeded — repeating them cannot change the result."
                 if off.args_text:
                     specifics += f" The arguments every time: {off.args_text}."
                 if off.tool_name:
@@ -1665,17 +1696,41 @@ class TurnRunner:
     async def _finalize_loop_break(self) -> "ToolResult":
         """Loop-breaker hard-stop: end the turn with what was tried, what
         failed, and what would unblock it. This is the message the user reads
-        when they come back, so it is a handoff rather than a bare notice."""
+        when they come back, so it is a handoff rather than a bare notice.
+
+        The headline states the signal that fired, not a fixed noun (#2481):
+        a repeat trip whose calls all succeeded must not read "repeated
+        failures" — the wording sent the reader hunting a fault that did not
+        exist. On that path the load-bearing fact is that the calls succeeded,
+        so the message says so outright instead of leaving a clause-shaped
+        hole where an error would have been."""
         off = self.loop_breaker.offense()
-        parts = [f"\n\n[loop-breaker] Stopped after repeated failures: you {off.reason} without progress."]
-        if off.error_text:
-            parts.append(f" The error each time: {off.error_text}")
-        parts.append(
-            "\n\nI stopped rather than retry again. To move this forward I "
-            "need either a look at the real failure (the logs or config for "
-            "that call) or a different approach — tell me which and I'll "
-            "pick it up."
-        )
+        if off.repeated_calls_succeeded:
+            parts = [
+                f"\n\n[loop-breaker] Stopped: repeated identical calls — you "
+                f"{off.reason}. Those calls did not fail: repeating them cannot "
+                f"produce a different result, because the call signature is "
+                f"identical. If something needed to change between attempts, "
+                f"the arguments must change."
+            ]
+            closing = (
+                "\n\nI stopped rather than retry again. Every identical call "
+                "succeeded, so another repeat cannot move this forward — tell "
+                "me what should be different (the arguments, the target, or a "
+                "different approach) and I'll pick it up."
+            )
+        else:
+            noun = "errors" if off.signal == "error_surge" else "failures"
+            parts = [f"\n\n[loop-breaker] Stopped after repeated {noun}: you {off.reason} without progress."]
+            if off.error_text:
+                parts.append(f" The error each time: {off.error_text}")
+            closing = (
+                "\n\nI stopped rather than retry again. To move this forward I "
+                "need either a look at the real failure (the logs or config for "
+                "that call) or a different approach — tell me which and I'll "
+                "pick it up."
+            )
+        parts.append(closing)
         return await self._finalize_with_note("".join(parts), termination_reason=TerminationReason.LOOP_BREAKER)
 
     async def _finalize_with_note(

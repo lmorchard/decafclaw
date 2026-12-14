@@ -19,6 +19,21 @@ def _mock_llm_response(content="Hello!", tool_calls=None, usage=None):
     }
 
 
+def _fake_success_execute(content="Upload complete."):
+    """Build an execute_tool_calls stand-in whose tool results all succeed
+    (non-error content), so the repeat signal trips on *successful* calls —
+    the case behind #2481, where every repeated call succeeded."""
+
+    async def fake_execute_tool_calls(fork_ctx, tool_calls, history, messages):
+        for tc in tool_calls:
+            tool_msg = {"role": "tool", "tool_call_id": tc["id"], "content": content}
+            history.append(tool_msg)
+            messages.append(tool_msg)
+        return None, False
+
+    return fake_execute_tool_calls
+
+
 # -- _extract_call_signatures ---------------------------------------------------
 
 
@@ -583,3 +598,177 @@ async def test_turn_runner_does_not_trip_on_exempt_polling_tool(ctx):
 
     assert result.text == "Build completed successfully."
     assert "[loop-breaker]" not in result.text
+
+
+# -- Signal-aware wording: the message must name the signal that fired (#2481) --
+
+
+@pytest.mark.asyncio
+async def test_stop_message_on_successful_repeat_trip_names_the_signal(ctx):
+    """A repeat trip whose calls all succeeded must not read "Stopped after
+    repeated failures" — nothing failed. The message states the signal and
+    says outright that the calls succeeded, because that is the load-bearing
+    fact: repeating an identical call cannot produce a different result
+    (#2481)."""
+    ctx.config.llm.streaming = False
+    ctx.config.agent.max_tool_iterations = 50
+    ctx.config.loop_breaker.repeat_threshold = 3
+    ctx.config.loop_breaker.error_threshold = 99  # isolate the repeat signal
+    ctx.config.loop_breaker.error_window = 50
+
+    repeated_call = _mock_llm_response(
+        content=None,
+        tool_calls=[
+            {
+                "id": "tc-repeat",
+                "function": {"name": "scavenger_env_sync", "arguments": '{"path": "x"}'},
+            }
+        ],
+    )
+
+    with (
+        patch("decafclaw.agent.call_llm", new_callable=AsyncMock) as mock_llm,
+        patch("decafclaw.agent.execute_tool_calls", side_effect=_fake_success_execute()),
+    ):
+        mock_llm.side_effect = [repeated_call] * 10
+        result = await run_agent_turn(ctx, "sync the files", [])
+
+    assert "[loop-breaker] Stopped" in result.text, "the breaker never hard-stopped"
+    assert "repeated failures" not in result.text, (
+        "repeat trip with successful calls reported failures that never happened"
+    )
+    assert "repeated identical calls" in result.text
+    assert "did not fail" in result.text
+
+
+@pytest.mark.asyncio
+async def test_nudge_on_successful_repeat_trip_says_calls_succeeded(ctx):
+    """On a repeat trip with no error, the nudge must say the calls
+    succeeded rather than leaving a failure-shaped silence: an agent told
+    "no progress" with no error keeps re-issuing a call that works,
+    because from its point of view it does (#2481)."""
+    ctx.config.llm.streaming = False
+    ctx.config.agent.max_tool_iterations = 50
+    ctx.config.loop_breaker.repeat_threshold = 3
+    ctx.config.loop_breaker.error_threshold = 99
+    ctx.config.loop_breaker.error_window = 50
+
+    repeated_call = _mock_llm_response(
+        content=None,
+        tool_calls=[
+            {
+                "id": "tc-repeat",
+                "function": {"name": "scavenger_env_sync", "arguments": '{"path": "x"}'},
+            }
+        ],
+    )
+
+    with (
+        patch("decafclaw.agent.call_llm", new_callable=AsyncMock) as mock_llm,
+        patch("decafclaw.agent.execute_tool_calls", side_effect=_fake_success_execute()),
+    ):
+        mock_llm.side_effect = [repeated_call] * 10
+        await run_agent_turn(ctx, "sync the files", [])
+
+    sent_messages = mock_llm.call_args_list[-1][0][1]
+    contents = [m.get("content") or "" for m in sent_messages]
+    nudge = next((c for c in contents if "STOP repeating that move" in c), None)
+    assert nudge is not None, "rung 1 (nudge) never fired"
+    assert "succeeded" in nudge, "the nudge never told the model the calls succeeded"
+    assert "failure each time" not in nudge
+    assert "read the actual error text" not in nudge, "the nudge directs the model to read an error that does not exist"
+
+
+@pytest.mark.asyncio
+async def test_redirect_on_successful_repeat_trip_names_success(ctx):
+    """The redirect gets the same treatment: on a repeat trip with no error,
+    it says the calls succeeded instead of leaving failure-shaped silence
+    (#2481). It already named the offending call and arguments."""
+    ctx.config.llm.streaming = False
+    ctx.config.agent.max_tool_iterations = 50
+    ctx.config.loop_breaker.repeat_threshold = 3
+    ctx.config.loop_breaker.error_threshold = 99
+    ctx.config.loop_breaker.error_window = 50
+
+    repeated_call = _mock_llm_response(
+        content=None,
+        tool_calls=[
+            {
+                "id": "tc-repeat",
+                "function": {"name": "scavenger_env_sync", "arguments": '{"path": "x"}'},
+            }
+        ],
+    )
+
+    with (
+        patch("decafclaw.agent.call_llm", new_callable=AsyncMock) as mock_llm,
+        patch("decafclaw.agent.execute_tool_calls", side_effect=_fake_success_execute()),
+    ):
+        mock_llm.side_effect = [repeated_call] * 10
+        await run_agent_turn(ctx, "sync the files", [])
+
+    sent_messages = mock_llm.call_args_list[-1][0][1]
+    contents = [m.get("content") or "" for m in sent_messages]
+    redirect = next((c for c in contents if "single best hypothesis" in c), None)
+    assert redirect is not None, "rung 2 (redirect) never fired"
+    assert "succeeded" in redirect, "the redirect never said the calls succeeded"
+    assert "scavenger_env_sync" in redirect, "the redirect stopped naming the offending call"
+
+
+@pytest.mark.asyncio
+async def test_stop_message_on_error_surge_trip_says_errors(ctx):
+    """The error-surge stop message says "errors" — the signal that fired —
+    not a hardcoded "failures" (#2481)."""
+    ctx.config.llm.streaming = False
+    ctx.config.agent.max_tool_iterations = 50
+    ctx.config.loop_breaker.repeat_threshold = 99  # isolate the error signal
+    ctx.config.loop_breaker.error_threshold = 2
+    ctx.config.loop_breaker.error_window = 50
+
+    failing_call = _mock_llm_response(
+        content=None,
+        tool_calls=[
+            {
+                "id": "tc-fail",
+                "function": {"name": "definitely_not_a_real_tool", "arguments": "{}"},
+            }
+        ],
+    )
+
+    with patch("decafclaw.agent.call_llm", new_callable=AsyncMock) as mock_llm:
+        mock_llm.side_effect = [failing_call] * 10
+        result = await run_agent_turn(ctx, "try again", [])
+
+    assert "[loop-breaker] Stopped" in result.text, "the breaker never hard-stopped"
+    assert "[loop-breaker] Stopped after repeated errors" in result.text
+    assert "[loop-breaker] Stopped after repeated failures" not in result.text
+    assert "The error each time:" in result.text, "the error clause vanished on the error signal"
+
+
+@pytest.mark.asyncio
+async def test_stop_message_on_failing_repeat_trip_keeps_failures_wording(ctx):
+    """The repeat signal on calls that *did* fail is accurately described
+    as failures — the fix names the signal, it does not erase real
+    failures (#2481)."""
+    ctx.config.llm.streaming = False
+    ctx.config.agent.max_tool_iterations = 50
+    ctx.config.loop_breaker.repeat_threshold = 3
+    ctx.config.loop_breaker.error_threshold = 99
+    ctx.config.loop_breaker.error_window = 50
+
+    repeated_call = _mock_llm_response(
+        content=None,
+        tool_calls=[
+            {
+                "id": "tc-repeat",
+                "function": {"name": "definitely_not_a_real_tool", "arguments": "{}"},
+            }
+        ],
+    )
+
+    with patch("decafclaw.agent.call_llm", new_callable=AsyncMock) as mock_llm:
+        mock_llm.side_effect = [repeated_call] * 10
+        result = await run_agent_turn(ctx, "loop forever", [])
+
+    assert "Stopped after repeated failures" in result.text
+    assert "The error each time:" in result.text

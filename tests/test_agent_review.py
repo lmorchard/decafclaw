@@ -171,6 +171,34 @@ def test_iteration_cap_and_loop_breaker_detected(config, profile_dir):
     assert any("loop-breaker" in f for f in review.findings)
 
 
+def test_loop_breaker_note_detection_covers_all_signal_wordings(config, profile_dir):
+    """#2481: the stop note now names the signal that fired — "Stopped:
+    repeated identical calls" and "Stopped after repeated errors" are new
+    variants alongside the legacy "repeated failures" wording. The review
+    scanner must count all of them, or profile telemetry silently stops
+    seeing hard stops whose wording changed."""
+    from decafclaw.agent_review import LOOP_BREAKER_NOTE_RE
+
+    for note in (
+        "[loop-breaker] Stopped after repeated failures: you called X 3× with the same args without progress.",
+        "[loop-breaker] Stopped: repeated identical calls — you called X 5× with the same args.",
+        "[loop-breaker] Stopped after repeated errors: you 4 of the last 6 tool results were errors without progress.",
+    ):
+        assert LOOP_BREAKER_NOTE_RE.search(note), f"scanner missed the stop note: {note}"
+
+    # End-to-end through the real consumer path: an archived repeat-success
+    # stop note is attributed to its profile.
+    _write_profile(profile_dir, "alpha", ["shell"])
+    _bind(config, "conv-a", "alpha")
+    _archive(
+        config,
+        "conv-a",
+        ["[loop-breaker] Stopped: repeated identical calls — you called shell 5× with the same args."],
+    )
+    review = review_profiles(config)[0]
+    assert review.loop_breaker_hits == 1
+
+
 def test_prefix_rent_from_context_sidecar(config, profile_dir):
     _write_profile(profile_dir, "alpha", ["shell"])
     _bind(config, "conv-a", "alpha")
