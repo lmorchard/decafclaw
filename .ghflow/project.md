@@ -12,7 +12,7 @@ sources:
   - pyproject.toml bb34f1af30b0d973cbb64653bc9b324b95dd8a47
   - scripts/gen_message_types.py 37603ac125aa2090923d2ae90555b519db070b7b
   - docs/setup/config.md 33c8a5f6d43bd18c0e3e249e6bbb095daaabbc55
-  - docs/testing/testing.md 11faec0a95336e7dc659a5ba136dae7a5bea5670
+  - docs/testing/testing.md e39d0dd1bdf13b6fd6455f66d0536399fb582cff
 worktree:
   copy:
     - .env
