@@ -1086,13 +1086,47 @@ export class ConversationList extends LitElement {
               @dragover=${!isVirtual ? (/** @type {DragEvent} */ e) => this.#handleDragOver(e, f.path) : nothing}
               @dragleave=${!isVirtual ? (/** @type {DragEvent} */ e) => this.#handleDragLeave(e) : nothing}
               @drop=${!isVirtual ? (/** @type {DragEvent} */ e) => this.#handleDrop(e, f.path) : nothing}
-              @dblclick=${!isVirtual ? (/** @type {Event} */ e) => { e.stopPropagation(); this.#renameChatFolder(f.path, f.name); } : nothing}
               title=${f.path}>
               <span class="conv-title">\u{1F4C1} ${f.name}</span>
               ${!isVirtual ? html`
-                <button class="conv-archive" aria-label="Delete folder"
-                  @click=${(/** @type {Event} */ e) => { e.stopPropagation(); this.#deleteChatFolder(f.path); }}
-                  title="Delete folder">\u00d7</button>
+                <details
+                  class="conv-menu"
+                  @toggle=${this.#handleConversationMenuToggle}
+                  @keydown=${this.#handleConversationMenuKeydown}
+                >
+                  <summary
+                    class="conv-menu-btn"
+                    aria-haspopup="menu"
+                    aria-label="Folder actions"
+                    title="Folder actions"
+                    @click=${(/** @type {MouseEvent} */ e) => e.stopPropagation()}
+                    @keydown=${(/** @type {KeyboardEvent} */ e) => e.stopPropagation()}
+                  >\u22ee</summary>
+                  <div class="conv-menu-items" role="menu">
+                    <button
+                      type="button"
+                      role="menuitem"
+                      class="conv-menu-item"
+                      @click=${(/** @type {MouseEvent} */ e) => {
+                        e.stopPropagation();
+                        const menu = /** @type {HTMLDetailsElement|null} */ (e.currentTarget.closest('details'));
+                        if (menu) menu.open = false;
+                        this.#renameChatFolder(f.path, f.name);
+                      }}
+                    >Rename\u2026</button>
+                    <button
+                      type="button"
+                      role="menuitem"
+                      class="conv-menu-item"
+                      @click=${(/** @type {MouseEvent} */ e) => {
+                        e.stopPropagation();
+                        const menu = /** @type {HTMLDetailsElement|null} */ (e.currentTarget.closest('details'));
+                        if (menu) menu.open = false;
+                        this.#deleteChatFolder(f.path);
+                      }}
+                    >Delete folder</button>
+                  </div>
+                </details>
               ` : nothing}
             </div>
           `;

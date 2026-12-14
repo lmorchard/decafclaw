@@ -5,7 +5,7 @@ import { fileURLToPath } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { DefaultService } from '../lib/api-client/index.js';
 import { showToast } from '../lib/toast.js';
-import { showPrompt } from '../lib/confirm.js';
+import { showPrompt, showConfirm } from '../lib/confirm.js';
 import { folderNameError } from './conversation-list.js';
 // The real store on a fake socket, for the folder-navigation loading tests
 // (#2321): the component's clear-and-flag behavior lives in the store, so a
@@ -151,6 +151,93 @@ describe('conversation-list session hierarchy (#1115, #2013)', () => {
     await list.updateComplete;
     expect(store.navigateToFolder).toHaveBeenCalledWith('', 'Work');
     expect(store.listSessions).not.toHaveBeenCalled();
+  });
+});
+
+// #2469 — folder rows carried only a bare delete button, and the double-click
+// rename could never fire because the first click navigates into the folder.
+// Folder actions now live in the row's kebab menu, like session rows.
+describe('conversation-list folder kebab menu (#2469)', () => {
+  /** @type {any} */
+  let list;
+
+  afterEach(() => {
+    list?.remove();
+    document.body.replaceChildren();
+    vi.clearAllMocks();
+    // Keep one-shot prompt values from leaking into later tests: the dblclick
+    // test queues a value that the new (handler-free) code never consumes.
+    showPrompt.mockReset();
+    showConfirm.mockReset();
+  });
+
+  async function mountFolders(storeOverrides = {}) {
+    const mounted = await mountSessionList({
+      folders: [
+        { name: 'Work', path: 'Work' },
+        { name: '_archived', path: '_archived', virtual: true },
+      ],
+      ...storeOverrides,
+    });
+    list = mounted.list;
+    return mounted;
+  }
+
+  const folderRow = () => list.querySelector('.wiki-folder-item[title="Work"]');
+  const menuItems = (/** @type {Element} */ row) =>
+    [...row.querySelectorAll('.conv-menu-item')].map((b) => b.textContent.trim());
+  const menuItem = (/** @type {string} */ text) =>
+    [...folderRow().querySelectorAll('.conv-menu-item')].find((b) => b.textContent.includes(text));
+
+  it('renders a kebab with Rename and Delete items on real folder rows', async () => {
+    await mountFolders();
+    const row = folderRow();
+    const kebab = row.querySelector('.conv-menu-btn');
+    expect(kebab).toBeTruthy();
+    expect(kebab.getAttribute('aria-label')).toBe('Folder actions');
+    expect(menuItems(row)).toEqual(['Rename…', 'Delete folder']);
+    // The bare delete button is gone — actions live in the menu now.
+    expect(row.querySelector('button.conv-archive')).toBeFalsy();
+  });
+
+  it('offers no actions on virtual folder rows', async () => {
+    await mountFolders();
+    const archived = [...list.querySelectorAll('.wiki-folder-item')].find((el) => el.title === '_archived');
+    expect(archived.querySelector('.conv-menu')).toBeFalsy();
+    expect(archived.querySelector('button.conv-archive')).toBeFalsy();
+  });
+
+  it('renaming from the menu calls the store with the new path', async () => {
+    const renameFolder = vi.fn(async () => true);
+    await mountFolders({ renameFolder });
+    showPrompt.mockResolvedValueOnce('Projects');
+    menuItem('Rename').click();
+    await vi.waitFor(() => expect(renameFolder).toHaveBeenCalledWith('Work', 'Projects'));
+  });
+
+  it('deleting from the menu confirms first, then calls the store', async () => {
+    const deleteFolder = vi.fn(async () => true);
+    await mountFolders({ deleteFolder });
+    showConfirm.mockResolvedValueOnce(true);
+    menuItem('Delete').click();
+    await vi.waitFor(() => expect(deleteFolder).toHaveBeenCalledWith('Work'));
+  });
+
+  it('toggling the kebab does not navigate into the folder', async () => {
+    const navigateToFolder = vi.fn();
+    await mountFolders({ navigateToFolder });
+    folderRow().querySelector('.conv-menu > summary').click();
+    await flush();
+    expect(navigateToFolder).not.toHaveBeenCalled();
+  });
+
+  it('double-clicking a folder row no longer triggers a rename', async () => {
+    const renameFolder = vi.fn(async () => true);
+    await mountFolders({ renameFolder });
+    showPrompt.mockResolvedValueOnce('Projects');
+    folderRow().dispatchEvent(new MouseEvent('dblclick', { bubbles: true }));
+    await flush();
+    expect(renameFolder).not.toHaveBeenCalled();
   });
 });
 
@@ -545,7 +632,7 @@ describe('conversation-list session move (#1277)', () => {
 
   it('closes with Escape and returns focus to the move action', async () => {
     const { list: el } = await mountMove();
-    const trigger = el.querySelector('.conv-menu-btn');
+    const trigger = el.querySelector('.conv-session .conv-item .conv-menu-btn');
     await openMovePicker(el);
     expect(el.querySelector('.conv-move-picker')).toBeTruthy();
 
@@ -562,7 +649,7 @@ describe('conversation-list session move (#1277)', () => {
       currentFolder: '',
       listAllFolders: vi.fn(async () => []),
     });
-    const trigger = el.querySelector('.conv-menu-btn');
+    const trigger = el.querySelector('.conv-session .conv-item .conv-menu-btn');
     await openMovePicker(el);
     const close = el.querySelector('.conv-move-picker-close');
     expect(close).toBeTruthy();
@@ -583,7 +670,7 @@ describe('conversation-list session move (#1277)', () => {
     const { list: el } = await mountMove({
       listAllFolders: vi.fn(() => pending),
     });
-    const trigger = el.querySelector('.conv-menu-btn');
+    const trigger = el.querySelector('.conv-session .conv-item .conv-menu-btn');
     await openMovePicker(el);
 
     const picker = el.querySelector('.conv-move-picker');

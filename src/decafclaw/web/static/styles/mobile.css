@@ -123,7 +123,6 @@
      the design. Each documented inline. */
   chat-message .copy-btn,                            /* corner-overlay button on code blocks */
   chat-input .attachment-remove,                     /* 18px corner X on attachment chip */
-  conversation-sidebar .conv-item .conv-archive,     /* secondary action inside a list row; bumping it stretches the row and mismatches vault/files lists */
   .vault-breadcrumb-segment,                         /* inline link styled like text */
   .wiki-bc-segment,
   .file-bc-segment {
@@ -134,10 +133,6 @@
      on mobile. */
   chat-message pre .copy-btn {
     opacity: 1;
-  }
-
-  conversation-sidebar .conv-item .conv-archive {
-    display: block;
   }
 
   /* Sidebar footer icon buttons get more horizontal padding on mobile so

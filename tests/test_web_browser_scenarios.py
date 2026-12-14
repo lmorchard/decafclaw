@@ -835,6 +835,11 @@ def test_browser_conversation_folders(built_static, chromium, config):
         ]
 
 
+def folder_row_sel(title):
+    """Row locator for a real (non-virtual) folder row, selected by its path."""
+    return f"conversation-list .wiki-folder-item[title='{title}']"
+
+
 def test_browser_folder_rename_branded_dialogs(built_static, chromium, config):
     """#1417: folder create/rename/delete drive the branded prompt/confirm dialogs.
 
@@ -860,8 +865,12 @@ def test_browser_folder_rename_branded_dialogs(built_static, chromium, config):
         row = page.wait_for_selector(f"conversation-list .wiki-folder-item[title='{folder_name}']")
         assert row is not None and folder_name in row.inner_text()
 
-        # Rename through the branded prompt opened by double-clicking the row.
-        page.locator(f"conversation-list .wiki-folder-item[title='{folder_name}']").dispatch_event("dblclick")
+        # Rename through the branded prompt opened from the row's kebab menu
+        # (#2469: double-click never fired in real browsers because the first
+        # click navigates into the folder).
+        page.hover(folder_row_sel(folder_name))
+        page.click(f"{folder_row_sel(folder_name)} .conv-menu > summary")
+        page.locator(folder_row_sel(folder_name)).get_by_role("menuitem", name="Rename").click()
         message = page.wait_for_selector(".dc-confirm-dialog .dc-confirm-message")
         assert message is not None and message.inner_text() == "Rename folder:"
         input_el = page.wait_for_selector(".dc-confirm-input")
@@ -872,11 +881,13 @@ def test_browser_folder_rename_branded_dialogs(built_static, chromium, config):
         renamed_row = page.wait_for_selector(f"conversation-list .wiki-folder-item[title='{renamed_name}']")
         assert renamed_row is not None
 
-        # Delete through the branded confirm. The button only appears on row
-        # hover, so hover first like a user would.
-        folder_row = f"conversation-list .wiki-folder-item[title='{renamed_name}']"
+        # Delete through the branded confirm, also from the kebab menu. The
+        # menu only appears on row hover (hover-capable devices), so hover
+        # first like a user would.
+        folder_row = folder_row_sel(renamed_name)
         page.hover(folder_row)
-        page.click(f"{folder_row} .conv-archive")
+        page.click(f"{folder_row} .conv-menu > summary")
+        page.locator(folder_row).get_by_role("menuitem", name="Delete folder").click()
         message = page.wait_for_selector(".dc-confirm-dialog .dc-confirm-message")
         assert message is not None and message.inner_text() == f'Delete folder "{renamed_name}"? It must be empty.'
         page.click(".dc-confirm-dialog .dc-confirm-ok")
