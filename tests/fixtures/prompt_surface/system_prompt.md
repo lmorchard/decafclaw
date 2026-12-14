@@ -313,6 +313,7 @@ Specialist profiles available to delegate_task(agent=...):
 - browser-qa: Browser QA specialist — drive Playwright against web UIs, verify flows, capture results
 - cad-television: CAD and television artifact crafter — build123d models and iterative HTML/canvas drafts
 - decafclaw-dev: DecafClaw bugfix and PR burndown specialist — repo edits, tests, and remote fleet execution
+- ghflow-burndown: ghflow task burndown specialist — queue preflight, scavenger container reservation and smoke-test, detached run_queue launch, and observation turns without approval prompts
 - homelab-ops: Homelab operations and triage — SSH into fleet hosts, restart services, check backups and deploys
 - publishing: Blog and prose editing specialist — draft, edit, and publish posts from the vault and blog workspace
 - research-ingest: Fast web research and ingestion specialist — extract pages, automate lookups, file findings into the vault

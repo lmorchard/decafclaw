@@ -343,3 +343,67 @@ def test_bundled_starter_profiles_encode_audit_candidates():
     cad = parse_agent_md(bundled / "cad-television.md")
     assert cad is not None
     assert {"canvas_new_tab", "canvas_update", "workspace_copy", "workspace_delete"} <= set(cad.tools)
+
+
+def test_bundled_ghflow_burndown_profile_is_approval_free_specialist(config):
+    """The ghflow-burndown starter encodes the #2338 specialist contract.
+
+    Burndown sessions must run as a minimal-context specialist whose declared
+    tool surface is exactly the ghflow orchestration set — no broader — so
+    routine ghflow CLI checks, credential resolution, and detached
+    ``run_queue.py`` launches never hit an interactive approval prompt.
+    """
+    bundled = _bundled_profiles_dir()
+    path = bundled / "ghflow-burndown.md"
+    assert path.is_file(), "expected a bundled ghflow-burndown specialist profile"
+
+    profile = parse_agent_md(path)
+    assert profile is not None
+
+    # Usable both interactively (session_create) and by scheduled runs.
+    assert profile.mode == "all"
+
+    # Bundled starters must not pin model keys: they ship to every instance
+    # and cannot know that instance's config.model_configs keys (#2489).
+    # Operators who want a preference list pin one at a higher-trust tier.
+    assert profile.model_preferences() == ["inherit"]
+
+    # Tightly scoped: the scavenger orchestration tools plus the workspace,
+    # schedule, notification, and clock primitives the burndown turns use.
+    expected_tools = {
+        "scavenger_probe",
+        "scavenger_env_create",
+        "scavenger_env_exec",
+        "scavenger_env_set",
+        "scavenger_env_info",
+        "scavenger_env_list",
+        "scavenger_env_destroy",
+        "scavenger_runner_path",
+        "workspace_read",
+        "workspace_write",
+        "workspace_list",
+        "schedule_turn",
+        "send_notification",
+        "current_time",
+        "shell",
+    }
+    assert set(profile.tools) == expected_tools
+
+    # Pins the burndown orchestration skills; uninstalled ones degrade
+    # gracefully (resolve_profile_skills skips them with a warning).
+    assert {"decafclaw-burndown", "ghflow-coord", "scavenger", "github", "send-notification"} <= set(profile.skills)
+
+    # Stripped context: the interactive hooks stay off.
+    for hook in (
+        "vault_retrieval",
+        "recent_journal",
+        "reflection",
+        "preempt_hints",
+        "aside_observer",
+        "improvement_scout",
+    ):
+        assert not profile.hook_enabled(hook)
+
+    # Delegation-eligible: it must appear in the delegate_task catalog.
+    catalog = agents_mod.render_agent_catalog(config)
+    assert "ghflow-burndown" in catalog
