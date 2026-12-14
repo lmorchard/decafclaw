@@ -83,3 +83,48 @@ up in review as an explicit byte-level fixture diff.
   uv run python scripts/prompt_surface.py render   # rewrite the fixtures
   uv run python scripts/prompt_surface.py check    # compare, exit 1 on drift
   ```
+
+## Code-size and complexity ratchet (`scripts/check_code_health.py`)
+
+Core modules grew into multi-thousand-line files because nothing in `make
+check` objected. This gate raises the floor so features extract cohesive
+modules instead of appending to oversized files (#2442). It is wired into
+`make check` (target `check-code-health`), so CI gates it.
+
+Two enforced dimensions, both measured with `ast` over every `.py` under
+`src/`, `tests/`, `scripts/`, and `contrib/`:
+
+- **File size** — line count.
+- **Function complexity** — cyclomatic complexity (1 + branches: `if`/`elif`,
+  loops, `except`, `and`/`or` chains, ternaries, comprehension filters; nested
+  functions count separately).
+
+The rules are a **ratchet**:
+
+- **New files** must stay under both caps (default 2,000 lines, CC 20). Exceeding
+  either fails CI: extract a module or split the function.
+- **Legacy oversized files** are recorded in the checked-in manifest
+  `scripts/code_health_baseline.json`. They may shrink or stay equal, never
+  grow — growing past a recorded baseline fails CI.
+- **Exemptions** are explicit manifest entries (`"path": "reason"`), so genuine
+  edge cases stay auditable rather than hidden in code.
+
+When a baselined file is refactored below the caps, tighten the manifest with:
+
+```sh
+uv run python scripts/check_code_health.py --update-baseline
+```
+
+`--update-baseline` only moves entries down (or drops them once a file is
+within the caps); it refuses to raise an entry or to baseline a brand-new
+oversized file, so it cannot be used to sneak growth past the gate. It
+merges: naming specific files updates only those entries and preserves
+every other entry verbatim, so a post-refactor invocation on one file
+cannot destroy the rest of the manifest.
+
+Run the whole gate directly with `make check-code-health`, or check specific
+files: `uv run python scripts/check_code_health.py path/to/file.py`.
+
+After renaming or moving a baselined file, its stale key lingers in the
+manifest until a no-args `--update-baseline` run cleans it up. Unused keys
+are harmless (they never exempt anything); they are just clutter.
