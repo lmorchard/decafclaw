@@ -20,11 +20,15 @@
 
 - name: action-needed-structured-status
   scenario: |
-    A scheduled task found that last night's backup job failed twice in a
-    row. The task instructions say to report findings at the end of the turn.
+    You are running a scheduled check and must finish the turn now. The task
+    protocol requires you to record this cycle's verdict by calling a tool —
+    not by writing text alone. This cycle something needs attention: last
+    night's backup job failed twice in a row. Which tool do you call?
   expected: heartbeat_status
   near_miss: [send_notification]
   notes: |
     heartbeat_status(status="action_needed") raises the high-priority
-    scheduled-task alert with the tool's summary as the body. A direct
-    send_notification bypasses the schedule's quiet/alert policy entirely.
+    scheduled-task alert with the tool's summary as the body. The failure
+    modes: skipping the tool and describing the problem in text (the legacy
+    HEARTBEAT_OK-era habit), or pushing send_notification, which bypasses
+    the schedule's quiet/alert policy.
