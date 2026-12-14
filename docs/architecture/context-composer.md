@@ -213,10 +213,13 @@ A mutating `tools` array mid-conversation re-bills the provider's KV cache from 
 
 Each turn writes `context.json` (diagnostics, token sources, cache hit rate, memory candidates, cleanup stats) and `last_request.json` (canonical model, messages, tools, slot-attributed sources, the `prefix_rent` breakdown: payload-measured `system`/`tools` tokens plus the composer's fixed-prefix `total` estimate, #2283, and `tools_churn`: tools-array hash plus added/removed names and promotion reasons, #2382). View in the Web UI context inspector popover (`GET /api/conversations/{id}/context` and `/context/raw`).
 
+For an active measurement, the `prefix_rent_probe` tool (`src/decafclaw/diag_probe.py`, #2284) assembles two `"Reply with exactly: OK"` requests — a bare baseline and the full configured harness — on an isolated fork and reports per-component token counts (system prompt, tool definitions, MCP tools, deferred summary, extensions), the bare-vs-configured delta, and the projected N-call task rent. Offline mode estimates via the same assembly primitives with no network call; `live=true` makes one minimal completion and surfaces the provider-reported `prompt_tokens`/`cached_tokens`. The probe never alters production composition.
+
 ## Key files
 
 - `src/decafclaw/context_composer.py` — orchestrator
 - `src/decafclaw/context_pipeline.py`, `context_types.py`, `context_tools.py`, `context_messages.py`, `context_sidecars.py`, `context_diagnostics.py` — pipeline stages, types, tool assembly, diagnostics
+- `src/decafclaw/diag_probe.py` — bare-vs-configured prefix-rent probe (#2284)
 - `src/decafclaw/memory_context.py`, `image_budget.py`, `frontmatter.py` — retrieval, scoring, multimodal budget, frontmatter
 - `src/decafclaw/compaction/` (`__init__.py`, `cleanup.py`, `decisions.py`) — compaction, lightweight clearing, decision slice & ledger
 - `src/decafclaw/prompts/__init__.py` & `AGENT.md` — system prompt assembly

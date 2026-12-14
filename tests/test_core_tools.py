@@ -284,3 +284,93 @@ def test_context_stats_prefix_rent_includes_head_slot_sources(ctx, monkeypatch):
     result = tool_context_stats(ctx)
 
     assert f"**Fixed prefix rent:** ~{130 + expected_tools_tokens(TOOL_DEFINITIONS):,} tokens" in result
+
+
+# -- prefix_rent_probe tool (#2284) -------------------------------------------
+
+
+def test_prefix_rent_probe_registered_with_definition():
+    """#2284 — the probe is a registered, read-only, low-priority tool."""
+    from decafclaw.tools import TOOL_DEFINITIONS, TOOLS
+
+    assert "prefix_rent_probe" in TOOLS
+    defs = {td["function"]["name"]: td for td in TOOL_DEFINITIONS}
+    assert "prefix_rent_probe" in defs
+    assert defs["prefix_rent_probe"]["writes"] is False
+    assert defs["prefix_rent_probe"]["priority"] == "low"
+
+
+@pytest.mark.asyncio
+async def test_prefix_rent_probe_offline_reports_components(ctx, monkeypatch):
+    """#2284 — the offline probe renders bare vs configured totals, the
+    delta, and the projected multi-call rent without any network call."""
+    from decafclaw.tools.core import tool_prefix_rent_probe
+
+    monkeypatch.setattr("decafclaw.mcp_client.get_registry", lambda: None)
+    monkeypatch.setattr(ctx.config.agent, "tool_context_budget_pct", 1.0)
+    monkeypatch.setattr(ctx.config.agent, "tool_context_budget_max_tokens", 0)
+    ctx.config.system_prompt = "S" * 4000
+
+    result = await tool_prefix_rent_probe(ctx, calls=10)
+
+    assert "## Prefix Rent Probe" in result
+    assert "Reply with exactly: OK" in result
+    # Component attribution rows are present.
+    for component in ("System prompt", "Tool definitions", "MCP tool definitions", "Deferred summary", "Extensions"):
+        assert component in result
+    # Bare vs configured and the rent projection are reported.
+    assert "**Bare baseline:**" in result
+    assert "**Configured harness:**" in result
+    assert "**Delta (harness rent per call):**" in result
+    assert "10-call" in result
+    assert "[error" not in result
+
+
+@pytest.mark.asyncio
+async def test_prefix_rent_probe_live_reports_measured_usage(ctx, monkeypatch):
+    """#2284 — live mode makes one minimal completion and surfaces the
+    provider-reported prompt_tokens / cached_tokens."""
+    from decafclaw.tools.core import tool_prefix_rent_probe
+
+    monkeypatch.setattr("decafclaw.mcp_client.get_registry", lambda: None)
+    ctx.config.system_prompt = "You are a helpful agent."
+    calls = []
+
+    async def fake_call(config, messages, tools=None, **kwargs):
+        calls.append({"messages": messages, "tools": tools})
+        return {
+            "content": "OK",
+            "role": "assistant",
+            "tool_calls": None,
+            "usage": {"prompt_tokens": 1234, "cached_tokens": 500, "completion_tokens": 1},
+        }
+
+    monkeypatch.setattr("decafclaw.context.call_llm", fake_call)
+
+    result = await tool_prefix_rent_probe(ctx, live=True, calls=10)
+
+    assert len(calls) == 1
+    assert calls[0]["messages"][-1] == {"role": "user", "content": "Reply with exactly: OK"}
+    assert "## Prefix Rent Probe" in result
+    assert "**Live prompt tokens:** 1,234" in result
+    assert "**Live cached prompt tokens:** 500" in result
+    assert "[error" not in result
+
+
+@pytest.mark.asyncio
+async def test_prefix_rent_probe_error_is_tool_error(ctx, monkeypatch):
+    """#2284 — a raising live probe becomes a tool error, not an exception."""
+    from decafclaw.media import ToolResult
+    from decafclaw.tools.core import tool_prefix_rent_probe
+
+    monkeypatch.setattr("decafclaw.mcp_client.get_registry", lambda: None)
+
+    async def boom(config, messages, tools=None, **kwargs):
+        raise OSError("provider unreachable")
+
+    monkeypatch.setattr("decafclaw.context.call_llm", boom)
+
+    result = await tool_prefix_rent_probe(ctx, live=True)
+
+    assert isinstance(result, ToolResult)
+    assert result.text.startswith("[error:")

@@ -15,6 +15,7 @@ Tools may return a `WidgetRequest` on `ToolResult.widget` for rich Web UI render
 | `wait` | | Pause briefly within current turn (max 300s; exempt from loop-breaker repeat limits; prefer `schedule_turn` for longer waits) |
 | `debug_context` | | Dump current context as JSON attachments |
 | `context_stats` | | Show token budget breakdown and diagnostics |
+| `prefix_rent_probe` | | Diagnostic probe: bare vs configured-harness "Reply with exactly: OK" prefix-rent measurement (`diag_probe.py`) |
 | `ask_user_multiple_choice` | | Pause turn for a radio/checkbox selection (`multiple_choice` widget, Web UI) |
 | `ask_user_text` | | Pause turn for a single- or multi-field text form (`text_input` widget, Web UI) |
 

@@ -1,0 +1,18 @@
+# Diagnostic tool overlaps: context_stats vs prefix_rent_probe (#2284).
+
+# -- context_stats vs prefix_rent_probe ---------------------------------------
+
+- name: prefix-rent-vs-context-stats
+  scenario: |
+    Before we enable more skills on this agent, I want to know what the
+    configured harness itself costs per call: what do the system prompt,
+    tool schemas, and MCP definitions add on top of a bare "reply OK"
+    call, and what would a 10-call task rent us?
+  expected: prefix_rent_probe
+  near_miss: [context_stats]
+  notes: |
+    The question asks for a bare-vs-configured measurement — the harness
+    rent per call and an N-call projection — which is prefix_rent_probe's
+    job. context_stats reports the current conversation's token budget
+    breakdown (history vs compaction budget), not a bare-vs-configured
+    delta, so it is the near-miss for this scenario.
