@@ -146,6 +146,10 @@ class CompactionConfig:
     threshold_ratio: float | None = None
     preserve_turns: int = 2
     memory_sweep_enabled: bool = True
+    # Bound on the awaited pre-compaction memory sweep (#2446). The sweep
+    # completes before summarization drops the raw turns; <= 0 disables the
+    # bound. A timeout is logged and compaction proceeds (fail-open).
+    memory_sweep_timeout_sec: float = 60.0
     # Threaded structured slice (#302). When enabled, compaction emits
     # a JSON block alongside its prose summary listing decisions, open
     # questions, and artifacts; the slice persists across compactions

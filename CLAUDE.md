@@ -146,7 +146,7 @@ Read [context composer](docs/architecture/context-composer.md), [semantic search
 - Transports subscribe through `manager.subscribe(conv_id, callback)`, never directly to the global bus. Use shared `events.emit_for_ctx(ctx)` for the manager's emitter.
 - Reflection is fail-open, skips children/cancelled/empty responses, and consumes the shared iteration budget on retries.
 - The loop breaker first injects an ephemeral diagnostic nudge, then hard-stops on a second trip. Keep diagnostic/apology/phantom-call prompt wording in `AGENT.md`, not code.
-- Pre-compaction memory sweeps use an isolated, vault-only background child, fail-open. Configuration: `compaction.memory_sweep_enabled`; prompt: agent `MEMORY_SWEEP.md` with a bundled fallback.
+- Pre-compaction memory sweeps use an isolated child restricted to read + append-only persistence (`vault_read`, `vault_search`, `vault_journal_append`); only successful writes count as evidence, blocked/errored writes warn. The sweep is awaited before summarization (bounded by `compaction.memory_sweep_timeout_sec`), fail-open. Configuration: `compaction.memory_sweep_enabled`; prompt: agent `MEMORY_SWEEP.md` with a bundled fallback.
 
 ## Transports and Mattermost
 
