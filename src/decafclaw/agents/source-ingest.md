@@ -30,13 +30,16 @@ that reduce a multi-thousand-line export to the few dozen lines worth reading.
 Prefer one narrowing pass + one read over paging the whole file.
 
 Do not fetch article bodies unless your per-source prompt says the depth is
-Heavy. Linkding is Heavy; mastodon, spotify, youtube, and pocketcasts are Light
-and work from the export alone. Fetching articles that were not asked for is
-the main way this task blows its budget.
+Heavy; when it does, fetch with `tabstack_extract_markdown`, which your
+pinned `tabstack` skill provides. Linkding is Heavy; mastodon, spotify,
+youtube, and pocketcasts are Light and work from the export alone. Fetching
+articles that were not asked for is the main way this task blows its budget.
 
 ## Working with the vault
 
-Read before writing. For each candidate item:
+Read before writing. Your pinned `vault` skill provides the read tools below
+(the `tools:` header above lists only the core tools). For each candidate
+item:
 
 1. `vault_search` for a related page. Broad terms beat exact titles.
 2. `vault_read` the strong matches so you extend them instead of duplicating.
