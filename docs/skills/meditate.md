@@ -3,7 +3,8 @@
 User-invokable bundled skill (`src/decafclaw/skills/meditate/SKILL.md`) for a
 supervised "skill meditation" pass: it closes the loop from accumulated
 friction back into skill definitions. Native tools: `meditation_scan`,
-`meditation_propose` (`src/decafclaw/skills/meditate/tools.py`, audit core in
+`meditation_read_skill`, `meditation_propose`
+(`src/decafclaw/skills/meditate/tools.py`, audit core in
 `src/decafclaw/skill_meditation.py`). Inspired by the `meditate` skill in
 Lauren Tan's Noodle ecosystem; related to epic #2160.
 
@@ -28,7 +29,9 @@ read-only sources:
 The digest lists each record with provenance plus deterministic
 name-mention hints against the registered skills; the mapping from friction
 to skill is a judgment call the agent makes from the digest, never a guessed
-path.
+path. Before drafting, `meditation_read_skill` returns a target skill's
+current body as source data — bundled skill bodies live outside the
+workspace, where `workspace_read` cannot reach them.
 
 ## Proposal barrier (supervised mode)
 

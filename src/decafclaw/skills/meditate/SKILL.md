@@ -31,7 +31,10 @@ topic, or a time window) and steer the pass accordingly.
    procedural guidance, ambiguity in existing text, or an absent negative
    constraint. The fix must name its category — a gap you cannot classify is
    not ready to amend.
-4. **Draft surgically.** One idea per amendment. Prefer `append` for a new
+4. **Draft surgically.** Read the target's current body with
+   `meditation_read_skill` first — bundled skills live outside the workspace,
+   where `workspace_read` cannot reach them, and a surgical amendment needs
+   the existing text. One idea per amendment. Prefer `append` for a new
    rule; use `replace_section` (with `heading`) to tighten existing text.
    Concise, no fluff, explicit reasoning, Strunk-style brevity — the
    amendment should read like it belonged all along.

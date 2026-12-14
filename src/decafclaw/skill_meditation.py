@@ -481,6 +481,22 @@ def _stamp_dir(base: Path, now: datetime | None = None) -> Path:
     return out_dir
 
 
+def read_skill_body(config: Any, name: str) -> tuple[Path, str]:
+    """Return ``(path, text)`` for a registered skill's SKILL.md.
+
+    The amendment source-data read: the model needs the CURRENT body to draft
+    a minimal amendment (especially for ``replace_section``), and bundled
+    skill bodies live outside the workspace, where ``workspace_read`` cannot
+    reach them. Registry validation is the same anti-hallucination barrier
+    :func:`propose_amendment` uses.
+    """
+    path = _resolve_skill_path(config, name)
+    text = _read_text(path)
+    if text is None:
+        raise ValueError(f"cannot read the SKILL.md at {path}")
+    return path, text
+
+
 def propose_amendment(
     config: Any,
     *,

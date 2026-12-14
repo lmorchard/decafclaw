@@ -298,6 +298,7 @@ The following skills exist but are not yet loaded. Call activate_skill(name) to 
 - **health**: Show agent diagnostic status — process, MCP, tools, embeddings
 - **ingest**: Fetch a URL, workspace file, or attachment and integrate its content into the vault — one primary page plus cross-linked
 - **marimo**: Drive a live marimo notebook from the agent
+- **meditate**: Supervised skill meditation pass — harvest recent friction (postmortems, improvement inbox, shell denial ledger), cross-reference it against registered SKILL.md definitions,
 - **newsletter**: Compose and deliver a detailed narrative newsletter summarizing autonomous agent activity in the window.
 - **postmortem**: Structured blameless analysis of what went wrong in this conversation — identifies root causes and proposes minimal, specific fixes
 - **project**: Structured project workflow: brainstorm, spec, plan, execute multi-step tasks

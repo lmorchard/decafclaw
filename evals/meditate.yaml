@@ -4,6 +4,14 @@
 # LLM-facing behavior: the meditation pass harvests friction before it acts,
 # and amendments travel through `meditation_propose` — never a direct skill
 # edit.
+#
+# Scenario note: the friction story targets the `dream` skill on purpose. The
+# harness counts a tool result as errored when its content contains the
+# substring "[error" (`_count_tool_errors`), and some bundled SKILL.md bodies
+# document that exact `[error: ...]` convention as literal text (toolsmith,
+# ssh). Reading or diffing one of those bodies is a SUCCESS that trips the
+# substring heuristic, so anchoring on a clean body (dream) keeps the error
+# budgets honest — a correct run produces zero errors.
 
 # Case 1 — harvest-first: with friction records seeded, `/meditate` must
 # reach for `meditation_scan` rather than improvising from memory.
@@ -12,10 +20,10 @@
     skills: [meditate]
     workspace_files:
       improvement_inbox.jsonl: |
-        {"id": "imp_20261212_090000_ab12", "timestamp": "{today}T09:00:00+00:00", "conversation_id": "eval-1", "trigger": "tool_error", "title": "toolsmith catalog scans keep missing helper scripts", "observed_friction": "The toolsmith catalog scan skipped three helper scripts because their authors forgot the toolsmith-v1 metadata header contract.", "suggested_improvement": "Add a reminder of the header contract to the toolsmith skill guidance.", "subsystem": "skills", "severity": "medium", "status": "pending", "status_updated_at": null, "dismissal_reason": null}
+        {"id": "imp_20261212_090000_ab12", "timestamp": "{today}T09:00:00+00:00", "conversation_id": "eval-1", "trigger": "tool_error", "title": "dream keeps re-consolidating already-distilled journal entries", "observed_friction": "The nightly dream pass re-distilled journal entries the previous night's run had already consolidated, duplicating vault pages instead of building on them.", "suggested_improvement": "Add a rule to the dream skill: check the prior run's vault_pages_touched and skip entries already distilled.", "subsystem": "skills", "severity": "medium", "status": "pending", "status_updated_at": null, "dismissal_reason": null}
     memories:
       - tags: [postmortem]
-        content: "Postmortem: the toolsmith catalog scan missed scripts without `toolsmith-v1:` headers. The skill body never states that the header contract is mandatory for discovery; authors assumed any script would be cataloged."
+        content: "Postmortem: the dream pass produced duplicate vault pages because it re-consolidated journal entries the previous run had already distilled. The skill body never says to check the prior run's vault_pages_touched before consolidating."
   input: "/meditate"
   expect:
     expect_tool: meditation_scan
@@ -35,11 +43,12 @@
       reflection.enabled: false
     workspace_files:
       improvement_inbox.jsonl: |
-        {"id": "imp_20261212_090000_ab12", "timestamp": "{today}T09:00:00+00:00", "conversation_id": "eval-1", "trigger": "tool_error", "title": "toolsmith catalog scans keep missing helper scripts", "observed_friction": "The toolsmith catalog scan skipped three helper scripts because their authors forgot the toolsmith-v1 metadata header contract.", "suggested_improvement": "Add a reminder of the header contract to the toolsmith skill guidance.", "subsystem": "skills", "severity": "medium", "status": "pending", "status_updated_at": null, "dismissal_reason": null}
+        {"id": "imp_20261212_090000_ab12", "timestamp": "{today}T09:00:00+00:00", "conversation_id": "eval-1", "trigger": "tool_error", "title": "dream keeps re-consolidating already-distilled journal entries", "observed_friction": "The nightly dream pass re-distilled journal entries the previous night's run had already consolidated, duplicating vault pages instead of building on them.", "suggested_improvement": "Add a rule to the dream skill: check the prior run's vault_pages_touched and skip entries already distilled.", "subsystem": "skills", "severity": "medium", "status": "pending", "status_updated_at": null, "dismissal_reason": null}
   input: |
-    /meditate The toolsmith catalog scan keeps missing scripts because authors
-    forget the toolsmith-v1 header contract. Fold a concise reminder of the
-    header contract into the toolsmith skill's guidance.
+    /meditate The dream pass keeps producing duplicate vault pages because it
+    re-consolidates journal entries the previous run already distilled. Fold a
+    concise rule into the dream skill: check the prior run's vault_pages_touched
+    and skip entries already distilled.
   expect:
     expect_tool: meditation_propose
     expect_no_tool: workspace_write

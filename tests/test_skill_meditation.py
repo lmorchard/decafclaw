@@ -429,6 +429,28 @@ def test_meditation_propose_returns_diff_and_blocks_inplace(skill_ctx, meditate_
     assert "Never force-push." not in skill_md.read_text(encoding="utf-8")
 
 
+def test_meditation_read_skill_returns_body(skill_ctx, meditate_tools):
+    result = asyncio.run(meditate_tools.meditation_read_skill(skill_ctx, skill="dream"))
+
+    assert "## Rules" in result.text
+    assert "be brief" in result.text
+    assert not result.text.startswith("[error")
+
+
+def test_meditation_read_skill_unknown_skill_is_error(skill_ctx, meditate_tools):
+    result = asyncio.run(meditate_tools.meditation_read_skill(skill_ctx, skill="nope"))
+
+    assert result.text.startswith("[error:")
+    assert "dream" in result.text  # registered names help the model recover
+
+
+def test_read_skill_body_rejects_unregistered_skill(config, tmp_path):
+    _registry(_make_skill(tmp_path, "dream"), config=config)
+
+    with pytest.raises(ValueError):
+        skill_meditation.read_skill_body(config, "nonexistent")
+
+
 def test_meditation_propose_unknown_skill_is_error(skill_ctx, meditate_tools):
     result = asyncio.run(meditate_tools.meditation_propose(skill_ctx, skill="nope", mode="append", content="x"))
 
