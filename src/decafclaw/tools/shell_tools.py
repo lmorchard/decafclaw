@@ -93,7 +93,9 @@ def _load_allow_patterns(config) -> list[str]:
 
 
 def _save_allow_pattern(config, pattern: str) -> None:
-    """Add a pattern to the allow list. Called by host-side confirmation handler."""
+    """Add a pattern to the allow list. The shell_patterns tool is the only
+    writer (#2352); human confirmations land in shell_scope_ledger.jsonl
+    instead of mutating this operator-managed bypass."""
     path = _allow_patterns_path(config)
     path.parent.mkdir(parents=True, exist_ok=True)
     patterns = _load_allow_patterns(config)
