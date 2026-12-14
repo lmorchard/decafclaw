@@ -1010,10 +1010,14 @@ async def run_test(config: Config, test_case: dict) -> dict:
         for name, ext_cfg in config.extensions.items()
         if (ext_cfg.type or name) in ("reflection", "compaction")
     }
-    if "reflection" not in extension_entries and config.reflection.enabled:
+    if config.reflection.enabled and not any(
+        (ext_cfg.type or name) == "reflection" for name, ext_cfg in extension_entries.items()
+    ):
         # Programmatically built Configs (no load_config seeding) still had
-        # inline reflection before #1508; keep that behavior. An explicit
-        # `enabled: false` entry suppresses this because the entry exists.
+        # inline reflection before #1508; keep that behavior. A reflection-
+        # type entry under any key name suppresses this, matching the
+        # type-aware compaction check below — an explicit ``enabled: false``
+        # entry counts as present and keeps reflection off in eval mode.
         extension_entries["reflection"] = ExtensionConfig(enabled=True, type="reflection", options={})
     if not any((ext_cfg.type or name) == "compaction" for name, ext_cfg in extension_entries.items()):
         extension_entries["compaction"] = ExtensionConfig(enabled=True, type="compaction", options={})

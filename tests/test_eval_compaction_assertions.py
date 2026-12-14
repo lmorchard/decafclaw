@@ -647,3 +647,50 @@ async def test_run_test_respects_explicit_compaction_disable(tmp_path, monkeypat
     config = _build_test_config(base, {"setup": {}}, str(tmp_path))
     result = await run_test(config, {"name": "disabled", "input": "hello", "expect": {}})
     assert result["status"] == "pass", result.get("failure_reason")
+
+
+@pytest.mark.asyncio
+async def test_run_test_no_default_reflection_mount_under_noncanonical_key(tmp_path, monkeypatch):
+    """A base config carrying a reflection-type extension under a
+    non-canonical key name must not also receive the default reflection
+    mount.
+
+    The compaction side suppresses its default mount with a type-aware
+    check; the reflection check must align, or a config with
+    ``extensions: {judge: {type: reflection}}`` would get a second,
+    default reflection extension mounted on top of the author's own.
+    """
+    from dataclasses import replace
+
+    from decafclaw.config import Config
+    from decafclaw.config_types import ExtensionConfig
+    from decafclaw.eval.runner import _build_test_config, run_test
+    from decafclaw.extensions.reflection import ReflectionExtension
+    from decafclaw.media import ToolResult
+
+    counts: list[int] = []
+
+    async def _fake_turn(ctx, user_message, history, *args, **kwargs):
+        manager = ctx.extension_manager
+        counts.append(
+            sum(
+                1
+                for name in manager.list_extensions()
+                if manager.is_enabled(name) and isinstance(manager.get(name), ReflectionExtension)
+            )
+        )
+        history.append({"role": "assistant", "content": "ok"})
+        return ToolResult(text="ok")
+
+    monkeypatch.setattr("decafclaw.eval.runner.run_agent_turn", _fake_turn)
+
+    base = replace(
+        Config(),
+        extensions={
+            "judge": ExtensionConfig(enabled=True, type="reflection", options={}),
+        },
+    )
+    config = _build_test_config(base, {"setup": {}}, str(tmp_path))
+    result = await run_test(config, {"name": "no-double-mount", "input": "hello", "expect": {}})
+    assert result["status"] == "pass", result.get("failure_reason")
+    assert counts == [1], f"expected exactly one reflection extension, got {counts}"

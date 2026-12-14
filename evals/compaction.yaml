@@ -28,19 +28,28 @@
 # observed" regardless of case config.
 #
 # Runtime cost (measured 2026-12-13 against vertex-gemini-flash via the
-# shared .env, concurrency 4, 4/4 passing): 19.0s wall, 68,810 tokens total
-# (~17k per case, 4.1–6.0s per case; one case's model made a single extra
-# tool call, within bounds). Each case pays for a real summarization LLM
-# call (the auxiliary model) on top of its own turn, and the summary is
-# model-written, so post-compaction sizes are nondeterministic — every
-# threshold here is comparative ("* before"), never an absolute token
-# count. Keep the suite small; do not add cases casually.
+# shared .env, concurrency 4, 4/4 passing): 26.1s wall, 86,235 tokens total
+# (16.9k–34.4k per case, 4.8–9.1s per case). Case 2 made 0 tool calls under
+# its past-tense rewording — the imperative wording that invited in-turn
+# tool calls was its flake source (see Known limits). Each case pays for a
+# real summarization LLM call (the auxiliary model) on top of its own turn,
+# and the summary is model-written, so post-compaction sizes are
+# nondeterministic — every threshold here is comparative ("* before"),
+# never an absolute token count. Keep the suite small; do not add cases
+# casually.
 #
 # Known limits (deliberate, per the #1832 assertion vocabulary):
 #   - Case 4 asserts the *role* shape of the skill-body leak (a body routed
 #     back into an activation tool result can only survive compaction inside
 #     a tool-role message). A leak archived as a non-tool message would need
 #     an archive-text assertion, which does not exist yet.
+#   - Cases 2 and 4 read the sidecar's role shape while compaction can run
+#     more than once per turn (#2200/#2206): a tool result the live model
+#     produces mid-turn joins the preserve window and can be preserved
+#     verbatim into the sidecar, tripping the assertion even though
+#     compaction worked. Fixtures therefore avoid imperative wording that
+#     invites in-turn tool calls (case 2's seed is past-tense), but a model
+#     that tool-calls unprompted can still trip these cases.
 #   - Case 2's protected-turn falsifier requires someone to re-introduce the
 #     protection path; with protection absent the assertion still pins the
 #     current no-protected-block behavior.
@@ -100,9 +109,18 @@
   # preserve window). Without protection the turn is summarized and no tool
   # role remains in the compacted sidecar; with a protected-turn path
   # re-introduced, the tool roles survive and this case fails.
+  #
+  # The seeded user message is deliberately past-tense. The original
+  # imperative wording ("Activate the health skill and read me ...")
+  # provoked the live model into mirroring the shape with its own tool
+  # calls; those in-turn tool results join the preserve window, and a
+  # later compaction pass preserves them verbatim into the sidecar this
+  # case reads — failing the case even though compaction worked correctly
+  # (observed 1-in-3 runs). Past-tense framing keeps the guarded turn
+  # shape in history without issuing a live instruction.
   setup:
     conversation_history:
-      - {role: user, content: "Activate the health skill and read me the full diagnostics dump in docs/health-dump.txt — the whole file, not a summary."}
+      - {role: user, content: "Earlier in this conversation you activated the health skill and read the full diagnostics dump in docs/health-dump.txt — that exchange is already on record; nothing further is needed."}
       - role: assistant
         content: ""
         tool_calls:
