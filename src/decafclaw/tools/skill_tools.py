@@ -30,6 +30,7 @@ from .native_tools import (
     check_tools_contract,
     invalidate_skill_cache,
 )
+from .tool_registry import record_tool_promotions
 from .tool_sources import BUILTIN_TOOL_NAMES
 
 if TYPE_CHECKING:
@@ -899,6 +900,19 @@ async def activate_skill_internal(ctx: "Context", skill_info, reloading: bool = 
             # Import succeeded, so it's safe to drop the previous generation.
             # A no-op on first activation (nothing recorded yet).
             _register_skill_tools(ctx, name, tools, tool_defs)
+
+            # Tail-append promotions (#2382): interactively activated skill
+            # tools enter the tools array at the tail in discovery order.
+            # Always-loaded skills are base — active from turn zero — so they
+            # are not promotions and keep canonical ordering. The ledger is
+            # sidecar-persisted, so re-activation after a restart is a deduped
+            # no-op.
+            if not skill_info.always_loaded:
+                record_tool_promotions(
+                    ctx,
+                    {td.get("function", {}).get("name", "") for td in tool_defs},
+                    "activate_skill",
+                )
 
             # Register dynamic tool provider if the skill exports get_tools()
             get_tools_fn = getattr(module, "get_tools", None)

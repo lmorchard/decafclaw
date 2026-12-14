@@ -14,12 +14,17 @@ from decafclaw.tools.tool_registry import (
     build_tool_guidance_text,
     classify_tools,
     estimate_tool_tokens,
+    get_active_floor,
     get_critical_names,
     get_description,
     get_fetched_tools,
     get_priority,
+    get_tool_promotions,
     get_tool_summary,
     normalize_deferred_description,
+    order_tools_by_promotions,
+    record_active_floor,
+    record_tool_promotions,
 )
 
 
@@ -1357,3 +1362,157 @@ class TestGuidanceProvenance:
         ctx.tools.skill_contributions = {"ws_skill": ({}, [ws_def])}
 
         assert "Workspace activated guidance." not in self._guidance(ctx)
+
+
+# -- Promotion ledger (#2382) --------------------------------------------------
+
+
+class TestToolPromotionLedger:
+    """The ledger records, in discovery order, tools that entered the active
+    set via a disclosure event, so build_tool_list can append them at the
+    tools-array tail instead of re-sorting them into the middle."""
+
+    def test_record_appends_names_with_reason(self, ctx):
+        record_tool_promotions(ctx, {"bbb", "aaa"}, "tool_search")
+        ledger = get_tool_promotions(ctx)
+        # Within one event names are sorted: set iteration order varies
+        # between processes and the ledger must be deterministic.
+        assert [entry["name"] for entry in ledger] == ["aaa", "bbb"]
+        assert all(entry["reason"] == "tool_search" for entry in ledger)
+
+    def test_discovery_order_is_append_order(self, ctx):
+        record_tool_promotions(ctx, {"ccc"}, "tool_search")
+        record_tool_promotions(ctx, {"aaa"}, "activate_skill")
+        assert [entry["name"] for entry in get_tool_promotions(ctx)] == ["ccc", "aaa"]
+
+    def test_dedupe_first_reason_wins(self, ctx):
+        record_tool_promotions(ctx, {"aaa"}, "tool_search")
+        record_tool_promotions(ctx, {"aaa"}, "activate_skill")
+        ledger = get_tool_promotions(ctx)
+        assert len(ledger) == 1
+        assert ledger[0]["reason"] == "tool_search"
+
+    def test_ledger_lives_in_persisted_skills_data(self, ctx):
+        """skills.data is sidecar-persisted, so the ledger survives restarts
+        and the tail ordering stays stable across them."""
+        record_tool_promotions(ctx, {"aaa"}, "tool_search")
+        assert ctx.skills.data["tool_promotions"] == [{"name": "aaa", "reason": "tool_search"}]
+
+    def test_get_tolerates_absent_ledger(self, ctx):
+        assert get_tool_promotions(ctx) == []
+
+    def test_get_tolerates_corrupt_ledger(self, ctx):
+        ctx.skills.data["tool_promotions"] = "not-a-list"
+        assert get_tool_promotions(ctx) == []
+
+
+# -- Tail-append ordering (#2382) ----------------------------------------------
+
+
+class TestOrderToolsByPromotions:
+    @staticmethod
+    def _names(defs):
+        return [td["function"]["name"] for td in defs]
+
+    def test_promoted_tools_append_at_tail_in_ledger_order(self):
+        active = [_make_tool_def(n) for n in ("aaa", "bbb", "ccc")]
+        promotions = [
+            {"name": "ccc", "reason": "tool_search"},
+            {"name": "aaa", "reason": "activate_skill"},
+        ]
+        ordered = order_tools_by_promotions(active, promotions)
+        # Ledger order is discovery order: ccc was promoted first, so it
+        # sits ahead of aaa at the tail.
+        assert self._names(ordered) == ["bbb", "ccc", "aaa"]
+
+    def test_base_tools_keep_their_relative_order(self):
+        active = [_make_tool_def(n) for n in ("mmm", "aaa", "zzz")]
+        promotions = [{"name": "zzz", "reason": "tool_search"}]
+        ordered = order_tools_by_promotions(active, promotions)
+        assert self._names(ordered) == ["mmm", "aaa", "zzz"]
+
+    def test_empty_ledger_is_identity(self):
+        active = [_make_tool_def(n) for n in ("aaa", "bbb")]
+        assert order_tools_by_promotions(active, []) == active
+
+    def test_ledgered_name_absent_from_active_changes_nothing(self):
+        """A promotion that classification deferred (budget) stays deferred —
+        ordering never invents membership."""
+        active = [_make_tool_def(n) for n in ("aaa", "bbb")]
+        promotions = [{"name": "ccc", "reason": "tool_search"}]
+        assert order_tools_by_promotions(active, promotions) == active
+
+
+# -- Active-membership floor (#2382) -------------------------------------------
+
+
+class TestActiveMembershipFloor:
+    """Once a tool is active for a conversation it stays active: a promotion
+    must never evict it, even when the budget would no longer afford it."""
+
+    def test_floor_keeps_budget_deferred_tool_active(self, config):
+        tools = [_make_tool_def(f"tool_{i}", "x" * 200) for i in range(3)]
+        config.agent.tool_context_budget_pct = 1.0
+        cost = estimate_tool_tokens([tools[0]])
+        config.compaction.max_tokens = cost * 2  # exactly two fit
+        active, deferred, _ = classify_tools(tools, config)
+        assert {td["function"]["name"] for td in active} == {"tool_0", "tool_1"}
+        assert {td["function"]["name"] for td in deferred} == {"tool_2"}
+
+        active2, deferred2, _ = classify_tools(tools, config, active_floor={"tool_2"})
+        assert {td["function"]["name"] for td in active2} == {"tool_0", "tool_1", "tool_2"}
+        assert {td["function"]["name"] for td in deferred2} == set()
+
+    def test_tripped_tool_wins_over_floor(self, config):
+        """The circuit breaker (#326) is a safety exclusion: a tripped tool
+        stays deferred even when the floor names it."""
+        tools = [_make_tool_def(f"tool_{i}", "x" * 200) for i in range(3)]
+        config.agent.tool_context_budget_pct = 1.0
+        config.compaction.max_tokens = estimate_tool_tokens([tools[0]]) * 2
+        active, deferred, _ = classify_tools(tools, config, tripped_names={"tool_2"}, active_floor={"tool_2"})
+        assert {td["function"]["name"] for td in active} == {"tool_0", "tool_1"}
+        assert {td["function"]["name"] for td in deferred} == {"tool_2"}
+
+    def test_suppressed_mcp_tool_wins_over_floor(self, config):
+        """A suppressed on-demand MCP server (#2381) stays out of the payload
+        even when the floor names its tools."""
+        tools = [_make_tool_def("mcp__srv__thing", "x" * 200)]
+        config.agent.tool_context_budget_pct = 1.0
+        config.compaction.max_tokens = 100000
+        active, deferred, _ = classify_tools(
+            tools, config, suppressed_mcp_servers={"srv"}, active_floor={"mcp__srv__thing"}
+        )
+        assert active == []
+        assert [td["function"]["name"] for td in deferred] == ["mcp__srv__thing"]
+
+    def test_hidden_skill_tool_wins_over_floor(self, config):
+        """Tools owned by a non-activated skill stay hidden regardless of the
+        floor."""
+        tools = [_make_tool_def(f"tool_{i}", "x" * 200) for i in range(3)]
+        config.skill_tool_owners = {"tool_2": "some_skill"}
+        config.agent.tool_context_budget_pct = 1.0
+        config.compaction.max_tokens = estimate_tool_tokens([tools[0]]) * 2
+        active, deferred, _ = classify_tools(tools, config, active_floor={"tool_2"})
+        assert {td["function"]["name"] for td in active} == {"tool_0", "tool_1"}
+        assert {td["function"]["name"] for td in deferred} == {"tool_2"}
+
+    def test_record_grows_floor_monotonically(self, ctx):
+        active = [_make_tool_def("tool_a"), _make_tool_def("tool_b")]
+        record_active_floor(ctx, active)
+        assert get_active_floor(ctx) == {"tool_a", "tool_b"}
+        # A later, smaller active set does not shrink the floor.
+        record_active_floor(ctx, [_make_tool_def("tool_c")])
+        assert get_active_floor(ctx) == {"tool_a", "tool_b", "tool_c"}
+
+    def test_record_is_a_noop_when_floor_already_covers(self, ctx):
+        record_active_floor(ctx, [_make_tool_def("tool_a")])
+        before = ctx.skills.data["tools_active_floor"]
+        record_active_floor(ctx, [_make_tool_def("tool_a")])
+        assert ctx.skills.data["tools_active_floor"] == before
+
+    def test_floor_lives_in_persisted_skills_data(self, ctx):
+        record_active_floor(ctx, [_make_tool_def("tool_a")])
+        assert ctx.skills.data["tools_active_floor"] == ["tool_a"]
+
+    def test_get_tolerates_absent_floor(self, ctx):
+        assert get_active_floor(ctx) == set()

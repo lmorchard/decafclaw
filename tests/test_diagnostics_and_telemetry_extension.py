@@ -341,3 +341,104 @@ async def test_snapshot_omits_prefix_rent_when_nothing_composed(ctx):
     data = read_last_request_sidecar(ctx.config, ctx.conv_id)
     assert data is not None
     assert "prefix_rent" not in data
+
+
+# -- Tools-array churn telemetry (#2382) ---------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_tools_churn_unchanged_on_steady_turn(ctx):
+    """#2382 — a steady turn shows an unchanged tools hash, tracked as its
+    own signal alongside (not inside) prefix_rent."""
+    ext = _extension(ctx.config)
+    ext.enable(ctx.event_bus)
+    tools = [
+        {"type": "function", "function": {"name": "tool_a"}},
+        {"type": "function", "function": {"name": "tool_b"}},
+    ]
+
+    ext.on_before_llm_call(ctx, [{"role": "user", "content": "hi"}], tools)
+    await ext.on_turn_settle_hook(ctx)
+    ext.on_before_llm_call(ctx, [{"role": "user", "content": "again"}], tools)
+    await ext.on_turn_settle_hook(ctx)
+
+    data = read_last_request_sidecar(ctx.config, ctx.conv_id)
+    churn = data["tools_churn"]
+    assert churn["changed"] is False
+    assert churn["hash"]
+    assert churn["added"] == []
+    assert churn["removed"] == []
+    assert churn["reasons"] == {}
+
+
+@pytest.mark.asyncio
+async def test_tools_churn_reports_added_names_with_reasons(ctx):
+    """#2382 — a discovery turn shows the added names and the promotion
+    reason recorded in the ledger."""
+    from decafclaw.tools.tool_registry import record_tool_promotions
+
+    record_tool_promotions(ctx, {"tool_c"}, "tool_search")
+    ext = _extension(ctx.config)
+    ext.enable(ctx.event_bus)
+    base = [
+        {"type": "function", "function": {"name": "tool_a"}},
+        {"type": "function", "function": {"name": "tool_b"}},
+    ]
+
+    ext.on_before_llm_call(ctx, [{"role": "user", "content": "hi"}], base)
+    await ext.on_turn_settle_hook(ctx)
+    ext.on_before_llm_call(
+        ctx,
+        [{"role": "user", "content": "hi"}],
+        base + [{"type": "function", "function": {"name": "tool_c"}}],
+    )
+    await ext.on_turn_settle_hook(ctx)
+
+    data = read_last_request_sidecar(ctx.config, ctx.conv_id)
+    churn = data["tools_churn"]
+    assert churn["changed"] is True
+    assert churn["added"] == ["tool_c"]
+    assert churn["reasons"] == {"tool_c": "tool_search"}
+
+
+@pytest.mark.asyncio
+async def test_tools_churn_reports_removed_names(ctx):
+    """#2382 — removals (config changes, breaker trips) are visible too,
+    even though the ledger has no reason for them."""
+    ext = _extension(ctx.config)
+    ext.enable(ctx.event_bus)
+    tools = [
+        {"type": "function", "function": {"name": "tool_a"}},
+        {"type": "function", "function": {"name": "tool_b"}},
+    ]
+
+    ext.on_before_llm_call(ctx, [{"role": "user", "content": "hi"}], tools)
+    await ext.on_turn_settle_hook(ctx)
+    ext.on_before_llm_call(ctx, [{"role": "user", "content": "hi"}], tools[:1])
+    await ext.on_turn_settle_hook(ctx)
+
+    data = read_last_request_sidecar(ctx.config, ctx.conv_id)
+    churn = data["tools_churn"]
+    assert churn["changed"] is True
+    assert churn["added"] == []
+    assert churn["removed"] == ["tool_b"]
+
+
+@pytest.mark.asyncio
+async def test_tools_churn_tracked_separately_from_system_prompt_changes(ctx):
+    """#2382 — system-prompt edits do not mark tools churn changed: the two
+    signals are tracked separately."""
+    ext = _extension(ctx.config)
+    ext.enable(ctx.event_bus)
+    tools = [{"type": "function", "function": {"name": "tool_a"}}]
+
+    ext.on_before_llm_call(ctx, [{"role": "system", "content": "v1"}, {"role": "user", "content": "hi"}], tools)
+    await ext.on_turn_settle_hook(ctx)
+    ext.on_before_llm_call(ctx, [{"role": "system", "content": "v1, edited"}, {"role": "user", "content": "hi"}], tools)
+    await ext.on_turn_settle_hook(ctx)
+
+    data = read_last_request_sidecar(ctx.config, ctx.conv_id)
+    assert data["tools_churn"]["changed"] is False
+    # The system prompt did change — the payload snapshot reflects it while
+    # the tools signal stays quiet.
+    assert data["messages"][0]["content"] == "v1, edited"

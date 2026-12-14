@@ -218,6 +218,30 @@ warning (`resolve_profile_skills`), so starters degrade gracefully; add
 fleet-specific `standing-models` and hooks through a higher-trust tier
 (workspace/admin/extra) rather than editing the bundled bodies.
 
+## Fixed toolsets for heavy toolboxes (#2382)
+
+A `tools` array that grows mid-conversation invalidates the provider's KV
+cache from that turn onward and can break preserved-thinking history checks
+on newer Claude models. Beyond the tail-append ordering rules in
+[tool search](../tools/tool-search.md#ordering-rules-and-the-promotion-ledger-2382),
+the strongest mitigation is quarantine: route heavy domain toolboxes into
+specialist profiles whose `tools` array is **fixed from turn zero**.
+
+- **CAD** (`build123d` tooling) — `cad-television` starter.
+- **Firefox BiDi / browser automation** — `browser-qa` starter (isolates MCP
+  schema bloat); add a BiDi-specific profile the same way.
+- **Home Assistant** — declare a profile pinning exactly the HA MCP server(s)
+  the session cluster actually uses.
+
+Each pinned profile declares its empirical tool set in `tools` /
+`allowed-tools` plus `mcp-servers`, so the child's tools array never grows:
+no `tool_search` promotions, no skill activations adding tools, no MCP
+unsuppress churn. The primary conversation's tools prefix stays untouched
+while the heavy toolbox lives inside the specialist. Author new heavy-domain
+profiles in a higher-trust tier (workspace/admin/extra) rather than editing
+bundled bodies; the specialist run reviewer (#2304) proposes tuning diffs
+when telemetry shows a pinned set drifted from real usage.
+
 ## Specialist run review (#2304)
 
 Stripped specialists run without the per-turn observers (`improvement_scout`,

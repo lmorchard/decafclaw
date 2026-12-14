@@ -25,7 +25,11 @@ from .tools.tool_registry import (
     build_mcp_catalog_text,
     build_tool_guidance_text,
     classify_tools,
+    get_active_floor,
     get_fetched_tools,
+    get_tool_promotions,
+    order_tools_by_promotions,
+    record_active_floor,
 )
 
 if TYPE_CHECKING:
@@ -327,6 +331,7 @@ def build_tool_list(ctx: "Context", *, all_defs: list | None = None) -> tuple[li
         model_name=ctx.active_model,
         tripped_names=ctx.tools.tripped_tools,
         suppressed_mcp_servers=suppressed,
+        active_floor=get_active_floor(ctx),
     )
 
     # Apply allowed_tools / disallowed_tools filters
@@ -340,6 +345,12 @@ def build_tool_list(ctx: "Context", *, all_defs: list | None = None) -> tuple[li
     if disallowed:
         active = [t for t in active if t.get("function", {}).get("name") not in disallowed]
         deferred = [t for t in deferred if t.get("function", {}).get("name") not in disallowed]
+
+    # Monotonic membership (#2382): everything shown active in this or any
+    # earlier build of this conversation joins the floor, so a later budget
+    # or promotion can never evict it. Recorded after the explicit filters —
+    # those are deliberate config changes, not churn.
+    record_active_floor(ctx, active)
 
     trusted_guidelines = collect_trusted_tool_guidelines(ctx)
 
@@ -367,6 +378,13 @@ def build_tool_list(ctx: "Context", *, all_defs: list | None = None) -> tuple[li
     # nothing from the schema and should not pay its tokens every turn.
     if search_permitted and (deferred or allowed is not None):
         active = active + SEARCH_TOOL_DEFINITIONS
+
+    # Tail-append promotions (#2382): tools that entered the active set via
+    # a disclosure event (tool_search fetch, skill activation, MCP
+    # unsuppress) sit at the array tail in discovery order, appended after
+    # everything already in place — including the search hatch. Steady turns
+    # keep the tools array byte-identical for the provider's prefix cache.
+    active = order_tools_by_promotions(active, get_tool_promotions(ctx))
 
     if not deferred:
         return _strip_catalogue_metadata(active), None, build_tool_guidance_text(active, trusted_guidelines)
