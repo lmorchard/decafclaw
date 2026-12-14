@@ -15,6 +15,7 @@ worker chain with a real process kill.
 
 import json
 import os
+import shutil
 import signal
 import subprocess
 import sys
@@ -28,6 +29,12 @@ import pytest
 from contrib.skills.scavenger.runners import opencode_scavenger_runner as runner
 
 REPO_ROOT = Path(runner.__file__).resolve().parents[4]
+
+# The container's /bin/sh is dash, which rejects bash extensions like `read -u`
+# (the watcher would error instantly and kill the worker at once). Exercise the
+# guard under dash whenever it is installed, alongside whatever /bin/sh is.
+_DASH = shutil.which("dash")
+_SHELLS = ["/bin/sh", "dash"]
 
 FAKE_SSH = textwrap.dedent('''\
     #!/usr/bin/env python3
@@ -176,19 +183,24 @@ def _lease_and_fleet(tmp_path):
     return leases, fleet
 
 
-def test_guard_terminates_worker_when_stdin_hits_eof(tmp_path, monkeypatch):
+@pytest.mark.parametrize("shell", _SHELLS)
+def test_guard_terminates_worker_when_stdin_hits_eof(tmp_path, monkeypatch, shell):
     """The exec stream's stdin closing (controller death) must kill the worker.
 
     This is the mechanism the issue prescribes: a wrapper that reads the exec
-    stdin and kills the child at end of file.
+    stdin and kills the child at end of file. Runs under every installed POSIX
+    shell — the container's /bin/sh is dash, which is stricter than the bash
+    macOS dev machines may have as /bin/sh (#2411).
     """
+    if shell == "dash" and not _DASH:
+        pytest.skip("dash not installed")
     _write_fake_bin(tmp_path, monkeypatch)
     pidfile = tmp_path / "worker.pid"
     script = runner.build_worker_guard_script("opencode run --auto")
     env = {**os.environ, "TMPDIR": str(tmp_path), "FAKE_WORKER_PIDFILE": str(pidfile)}
     stdin_r, stdin_w = os.pipe()
     proc = subprocess.Popen(
-        ["/bin/sh", "-c", script],
+        [shell, "-c", script],
         stdin=stdin_r,
         env=env,
         stdout=subprocess.DEVNULL,
@@ -402,3 +414,7 @@ def test_build_exec_command_runs_worker_under_the_guard():
     assert "read -r" in script
     assert 'kill "$child"' in script
     assert runner.WORKER_GUARD_LOG_NAME in script
+    # POSIX-only reading: `read -u` is a bash extension the container's dash
+    # rejects, and an errored watcher would kill the worker instantly (#2411).
+    assert "read -u" not in script
+    assert "<&3" in script, "watcher stdin must come from the dup'd stream fd, not /dev/null"

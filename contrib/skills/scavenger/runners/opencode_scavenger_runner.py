@@ -228,7 +228,10 @@ _WORKER_GUARD_TEMPLATE = r"""
 #
 # POSIX sends /dev/null as the stdin of background commands when job control
 # is not active, so the stream stdin is dup'd to fd 3 here (in the foreground)
-# and the watcher reads from fd 3, which it inherits unchanged.
+# and the watcher group is started with its stdin redirected from fd 3. Plain
+# POSIX `read` then blocks on the real stream; bash's option for reading a
+# chosen descriptor is rejected by the container's dash, where an errored
+# watcher would kill the worker at once, so the script sticks to POSIX syntax.
 exec 3<&0
 if [ -n "${GHFLOW_SESSION_DIR:-}" ]; then
     mkdir -p "$GHFLOW_SESSION_DIR" || exit 1
@@ -236,7 +239,7 @@ fi
 __WORKER_CMD__ </dev/null &
 child=$!
 {
-    while IFS= read -r -u 3 _scavenger_guard_line; do :; done
+    while IFS= read -r _scavenger_guard_line; do :; done
     if kill -0 "$child" 2>/dev/null; then
         reason="exec stream stdin reached EOF; the controller's stream closed"
         stamp="$(date -u '+%Y-%m-%dT%H:%M:%SZ')"
@@ -247,7 +250,7 @@ child=$!
         # Escalate if the worker ignores SIGTERM so the orphan cannot linger.
         ( sleep 5; kill -0 "$child" 2>/dev/null && kill -9 "$child" ) &
     fi
-} &
+} <&3 &
 watcher=$!
 wait "$child"
 code=$?
