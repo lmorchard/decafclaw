@@ -1,7 +1,7 @@
 """Vault page notification channel adapter.
 
-Subscribes to ``notification_created`` and appends each matching record
-to a daily rollup file under the configured folder
+Subscribes to ``notification_created`` and ``ask_created`` and appends
+each matching record to a daily rollup file under the configured folder
 (default ``<vault_root>/agent/pages/notifications/YYYY-MM-DD.md``).
 
 Each entry becomes its own markdown section — subheading + metadata
@@ -23,9 +23,12 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Awaitable, Callable
 
+from decafclaw.ask_notifications import answer_page_url, ask_context_line
+from decafclaw.asks import get_ask_registry
 from decafclaw.notifications import NotificationRecord, _parse_iso
 
 from . import PRIORITY_GLYPH, meets_priority
@@ -149,6 +152,27 @@ def _resolve_link(record: NotificationRecord, base_url: str) -> str | None:
     return None
 
 
+def _format_ask_entry(config: Any, ask: Any) -> str:
+    """Format one ask as a markdown section on the daily page (#2407).
+
+    An audit-trail entry: the question, the context line, and the
+    answer-page link when the callback route is reachable. No
+    interaction — the vault page records that a question was asked.
+    """
+    try:
+        dt = datetime.fromtimestamp(ask.created, tz=timezone.utc)
+        time_str = dt.strftime("%H:%M UTC")
+    except (ValueError, OSError, OverflowError):
+        time_str = "??:?? UTC"
+
+    heading = f"## {time_str} · ❓ [ask] {ask.question}"
+    conv_id = ask.conv_id or "—"
+    link = answer_page_url(config, ask) or "—"
+    context = ask_context_line(ask) or "—"
+
+    return f"{heading}\n\n- ask_id: {ask.ask_id}\n- conv_id: {conv_id}\n- link: {link}\n\n{context}\n\n"
+
+
 def make_vault_page_adapter(
     config: Any,
 ) -> Callable[[dict], Awaitable[None]]:
@@ -160,18 +184,22 @@ def make_vault_page_adapter(
     in-process config mutations take effect on the next notification.
     """
 
+    async def _append_entry(path: Path, text: str) -> None:
+        """Serialize appends to one daily page under a per-path lock."""
+        lock = _get_lock(path)
+        async with lock:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            created_new = not path.exists()
+            with path.open("a", encoding="utf-8") as f:
+                if created_new:
+                    date_str = path.stem  # YYYY-MM-DD
+                    f.write(_format_new_page_header(date_str))
+                f.write(text)
+
     async def _deliver(record: NotificationRecord, path: Path, base_url: str) -> None:
         """Background-task write — fire-and-forget from the handler."""
         try:
-            lock = _get_lock(path)
-            async with lock:
-                path.parent.mkdir(parents=True, exist_ok=True)
-                created_new = not path.exists()
-                with path.open("a", encoding="utf-8") as f:
-                    if created_new:
-                        date_str = path.stem  # YYYY-MM-DD
-                        f.write(_format_new_page_header(date_str))
-                    f.write(_format_entry(record, base_url))
+            await _append_entry(path, _format_entry(record, base_url))
         except Exception as exc:
             log.warning(
                 "Vault page delivery failed (path=%s category=%s priority=%s conv=%s): %s",
@@ -182,11 +210,36 @@ def make_vault_page_adapter(
                 exc,
             )
 
+    async def _deliver_ask(ask: Any, path: Path) -> None:
+        """Background-task write for one ask entry (#2407)."""
+        try:
+            await _append_entry(path, _format_ask_entry(config, ask))
+        except Exception as exc:
+            log.warning(
+                "Vault page ask delivery failed (path=%s ask=%s): %s",
+                path,
+                ask.ask_id,
+                exc,
+            )
+
     async def handle(event: dict) -> None:
-        if event.get("type") != "notification_created":
+        event_type = event.get("type")
+        if event_type not in ("notification_created", "ask_created"):
             return
         ch = config.notifications.channels.vault_page
         if not ch.enabled:
+            return
+        if event_type == "ask_created":
+            ask = get_ask_registry().get(str(event.get("ask_id", "")))
+            if ask is None:
+                return
+            # The daily page is keyed by date; derive it from the ask's
+            # creation time (epoch) rather than the event's timestamp.
+            iso = datetime.fromtimestamp(ask.created, tz=timezone.utc).isoformat()
+            path = _daily_page_path(config, iso)
+            if path is None:
+                return
+            asyncio.create_task(_deliver_ask(ask, path))
             return
         record = NotificationRecord.from_dict(event["record"])
         if not meets_priority(record.priority, ch.min_priority):

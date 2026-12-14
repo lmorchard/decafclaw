@@ -11,6 +11,7 @@ does nothing. These tests pin the three remedies the issue settled on:
 - a parse failure echoes the command and names the interpreter.
 """
 
+import subprocess
 from pathlib import Path
 from unittest.mock import AsyncMock, patch
 
@@ -24,6 +25,16 @@ from decafclaw.tools.shell_tools import (
     _execute_command,
     tool_shell,
 )
+
+
+def _sh_accepts_bash_c_for() -> bool:
+    """True when ``/bin/sh`` parses bash's C-style ``for`` loops, i.e. it is
+    bash (macOS) rather than a POSIX-strict shell like dash (Linux)."""
+    proc = subprocess.run(
+        ["/bin/sh", "-c", "for ((i = 0; i < 1; i++)); do echo $i; done"],
+        capture_output=True,
+    )
+    return proc.returncode == 0
 
 
 def _shell_definition() -> dict:
@@ -145,6 +156,8 @@ async def test_bash_wrapper_is_not_refused(ctx):
 
 @pytest.mark.asyncio
 async def test_parse_failure_names_interpreter_and_command(ctx):
+    if _sh_accepts_bash_c_for():
+        pytest.skip("/bin/sh is bash (macOS): C-style for is no parse failure under it")
     command = "for ((i = 0; i < 2; i++)); do echo $i; done"
 
     result = await _execute_command(ctx, command)

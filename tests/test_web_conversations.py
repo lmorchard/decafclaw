@@ -2,6 +2,7 @@
 
 import os
 import time
+from pathlib import Path
 from unittest.mock import AsyncMock
 from urllib.parse import quote
 
@@ -13,6 +14,8 @@ from decafclaw.archive import append_message
 from decafclaw.conversation_paths import conversation_dir
 from decafclaw.events import EventBus
 from decafclaw.http_server import create_app
+from decafclaw.persistence import read_agent_profile_binding, read_skills_state
+from decafclaw.skills import SkillInfo
 from decafclaw.web.auth import create_token
 from decafclaw.web.conversation_routes import (
     ConversationListingResponse,
@@ -1175,7 +1178,10 @@ async def test_listing_special_folder_filter_order_and_shape(archived, authed_cl
     body = response.json()
     assert body["folder"] == folder
     assert [c["conv_id"] for c in body["conversations"]] == [second.conv_id, first.conv_id]
-    assert all(set(c) == {"conv_id", "title", "created_at", "updated_at", "status"} for c in body["conversations"])
+    assert all(
+        set(c) == {"conv_id", "title", "created_at", "updated_at", "status", "agent_profile"}
+        for c in body["conversations"]
+    )
     assert body["folders"] == []
     opposite = "/api/conversations" + ("" if archived else "/archived")
     assert (await authed_client.get(opposite, params={"folder": folder})).json()["conversations"] == []
@@ -1564,13 +1570,13 @@ def test_lifecycle_openapi_contracts(app):
     schema = app.openapi()
     create = schema["paths"]["/api/conversations"]["post"]
     body = create["requestBody"]["content"]["application/json"]["schema"]
-    assert set(body["properties"]) == {"title", "model", "folder", "effort"}
+    assert set(body["properties"]) == {"title", "model", "folder", "effort", "agent"}
     for field in body["properties"].values():
         assert field["type"] == "string"
     response = create["responses"]["201"]["content"]["application/json"]["schema"]
     model = schema["components"]["schemas"][response["$ref"].split("/")[-1]]
     assert set(model["required"]) == {"conv_id", "title", "created_at", "updated_at"}
-    assert set(model["properties"]) == set(model["required"]) | {"folder", "model"}
+    assert set(model["properties"]) == set(model["required"]) | {"folder", "model", "agent_profile"}
     for path, method in [
         ("/api/conversations/{id}", "delete"),
         ("/api/conversations/{id}/archive", "post"),
@@ -1916,3 +1922,129 @@ async def test_get_home_conversation_route(authed_client):
     data = resp.json()
     assert data["conv_id"] == "web-testuser-home"
     assert data["title"] == "Home"
+
+
+# -- Standalone specialist sessions from the web UI (#2339) -------------------
+
+
+def _write_agent_profile(config, name: str, frontmatter: str, body: str = "Specialist body.") -> Path:
+    """Write an admin-tier ``agents/<name>.md`` profile for route tests."""
+    base = config.agent_path / "agents"
+    base.mkdir(parents=True, exist_ok=True)
+    path = base / f"{name}.md"
+    path.write_text(f"---\n{frontmatter}\n---\n\n{body}\n")
+    return path
+
+
+@pytest.mark.asyncio
+async def test_list_agents_route_filters_to_standalone_modes(authed_client, config):
+    """GET /api/agents returns session/all profiles with launcher metadata,
+    and omits subagent-only profiles (they belong to delegate_task)."""
+    _write_agent_profile(
+        config,
+        "workbench",
+        "name: workbench\ndescription: Standalone workbench\nmode: session",
+    )
+    _write_agent_profile(
+        config,
+        "hybrid",
+        "name: hybrid\ndescription: Hybrid specialist\nmode: all\nmodel: inherit\ninitial_prompt: Begin.",
+    )
+    _write_agent_profile(config, "child-only", "name: child-only\ndescription: Sub only\nmode: subagent")
+
+    resp = await authed_client.get("/api/agents")
+    assert resp.status_code == 200
+    agents = resp.json()["agents"]
+    by_name = {a["name"]: a for a in agents}
+    assert "workbench" in by_name
+    assert "hybrid" in by_name
+    assert "child-only" not in by_name
+
+    assert by_name["hybrid"]["description"] == "Hybrid specialist"
+    assert by_name["hybrid"]["has_initial_prompt"] is True
+    assert by_name["workbench"]["has_initial_prompt"] is False
+    assert by_name["hybrid"]["model"] == "inherit"
+    # Trust/tier metadata (#2339): admin placement grants capability.
+    assert by_name["workbench"]["trust_tier"] == "admin"
+    assert by_name["workbench"]["capability_granted"] is True
+
+
+@pytest.mark.asyncio
+async def test_list_agents_route_requires_auth(unauthed_client):
+    assert (await unauthed_client.get("/api/agents")).status_code == 401
+
+
+@pytest.mark.asyncio
+async def test_create_conversation_with_agent_persists_binding(authed_client, config):
+    """POST /api/conversations with agent= boots a standalone specialist:
+    the #2301 sidecar, pinned-skill state, and index badge are persisted."""
+    _write_agent_profile(config, "worker", "name: worker\ndescription: generic worker")
+    resp = await authed_client.post("/api/conversations", json={"title": "T", "agent": "worker"})
+    assert resp.status_code == 201
+    conv_id = resp.json()["conv_id"]
+    assert resp.json().get("agent_profile") == "worker"
+
+    binding = read_agent_profile_binding(config, conv_id)
+    assert binding is not None
+    assert binding.agent_profile == "worker"
+    assert binding.is_child is False
+
+    conv = ConversationIndex(config).get(conv_id)
+    assert conv is not None
+    assert conv.agent_profile == "worker"
+
+
+@pytest.mark.asyncio
+async def test_create_conversation_with_agent_persists_pinned_skills(authed_client, config):
+    _write_agent_profile(config, "worker", "name: worker\ndescription: generic worker\nskills: [pinned]")
+    config.discovered_skills = [
+        SkillInfo(name="pinned", description="pinned skill", location=Path("/nonexistent"), trust_tier="bundled")
+    ]
+    resp = await authed_client.post("/api/conversations", json={"agent": "worker"})
+    assert resp.status_code == 201
+    state = read_skills_state(config, resp.json()["conv_id"])
+    assert "pinned" in state
+
+
+@pytest.mark.asyncio
+async def test_create_conversation_with_unknown_agent_404(authed_client):
+    resp = await authed_client.post("/api/conversations", json={"agent": "ghost"})
+    assert resp.status_code == 404
+    # No orphan session is created for a rejected profile.
+    listing = (await authed_client.get("/api/conversations")).json()
+    assert listing["conversations"] == []
+
+
+@pytest.mark.asyncio
+async def test_create_conversation_with_subagent_only_agent_400(authed_client, config):
+    _write_agent_profile(config, "child-only", "name: child-only\ndescription: sub\nmode: subagent")
+    resp = await authed_client.post("/api/conversations", json={"agent": "child-only"})
+    assert resp.status_code == 400
+    listing = (await authed_client.get("/api/conversations")).json()
+    assert listing["conversations"] == []
+
+
+@pytest.mark.asyncio
+async def test_create_conversation_without_agent_has_no_profile(authed_client):
+    resp = await authed_client.post("/api/conversations", json={"title": "Plain"})
+    assert resp.status_code == 201
+    assert "agent_profile" not in resp.json()
+
+
+@pytest.mark.asyncio
+async def test_listings_expose_agent_profile(authed_client, config):
+    """The sidebar badges specialist rows from the listings themselves."""
+    _write_agent_profile(config, "worker", "name: worker\ndescription: generic worker")
+    resp = await authed_client.post("/api/conversations", json={"agent": "worker"})
+    conv_id = resp.json()["conv_id"]
+
+    listing = (await authed_client.get("/api/conversations")).json()
+    item = next(c for c in listing["conversations"] if c["conv_id"] == conv_id)
+    assert item["agent_profile"] == "worker"
+
+    sessions = (await authed_client.get("/api/sessions")).json()
+    conv_item = next(c for s in sessions["sessions"] for c in s["conversations"] if c["conv_id"] == conv_id)
+    assert conv_item["agent_profile"] == "worker"
+
+    detail = (await authed_client.get("/api/sessions/{0}/conversations".format(conv_id))).json()
+    assert detail["conversations"][0]["agent_profile"] == "worker"

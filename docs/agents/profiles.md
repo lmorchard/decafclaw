@@ -145,6 +145,15 @@ surviving daemon restarts:
 - `mode: subagent` profiles are rejected — delegation cannot run them and a
   session cannot boot as one; use `delegate_task(agent=...)` for those.
   `mode: session` and `mode: all` profiles are accepted.
+- The web UI launches the same sessions through the REST API (#2339):
+  `GET /api/agents` lists the standalone-capable profiles (name, description,
+  preferred model, `has_initial_prompt`, trust tier, and a
+  `capability_granted` flag from `skills.grants_capability`), and
+  `POST /api/conversations` accepts an `agent` name — 404 for an unknown
+  profile, 400 for a `subagent`-only one — then delegates to the same
+  sidecar/skill-pinning persistence path as `session_create`. The sidebar's
+  specialist launcher menu appears beside `+ Chat` only when the agents list
+  is non-empty, and specialist session rows carry an `agent_profile` badge.
 - Before the kickoff turn queues, the spawn-time resolution is persisted as
   the same per-conversation binding sidecar `delegate.py` writes (#2300),
   with `is_child=False`: profile name, resolved tool allowlist, and resolved
@@ -233,11 +242,23 @@ session cluster actually used:
 | `browser-qa` | Playwright browser QA (isolates MCP schema bloat) |
 | `cad-television` | build123d CAD and television artifact drafts |
 | `agent-reviewer` | Reviews completed specialist runs; proposes profile-tuning diffs (#2304) |
+| `ghflow-burndown` | ghflow queue burndown: preflight, scavenger container reservation/smoke-test, detached `run_queue.py` launch, and observation (#2338) |
 
 Pinned skills that are not installed on an instance are skipped with a
 warning (`resolve_profile_skills`), so starters degrade gracefully; add
 fleet-specific `standing-models` and hooks through a higher-trust tier
 (workspace/admin/extra) rather than editing the bundled bodies.
+
+The `ghflow-burndown` starter (#2338) scopes ghflow queue burndown turns —
+preflight, scavenger container reservation/smoke-test, detached
+`run_queue.py` launch, and observation — to a fixed tool set so those
+sessions carry no orchestrator prefix bloat. Its approval-free shell
+behavior comes from the instance's pre-approved command patterns
+(`shell_allow_patterns.json` / skill `shell_patterns`), never from the
+profile's tool list; the profile deliberately grants no arbitrary-code
+tools. Like all bundled starters it pins `model: inherit` (#2489) — an
+operator who wants a cheap-model preference list pins one at an
+admin/workspace/extra-tier copy of the profile.
 
 ## Fixed toolsets for heavy toolboxes (#2382)
 

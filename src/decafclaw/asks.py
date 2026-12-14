@@ -42,11 +42,14 @@ Design notes on the three rules from the issue:
 
 from __future__ import annotations
 
+import asyncio
 import html
 import secrets
 import time
 from dataclasses import dataclass, field
 from typing import Any
+
+from decafclaw.notification_escalation import cancel_escalations
 
 # How long an ask stays resolvable. Purely to bound memory; see module docstring.
 DEFAULT_RETENTION_SECONDS = 24 * 3600
@@ -101,10 +104,20 @@ class Ask:
     # choice without the page needing to be trustworthy.
     tokens: dict[str, str] = field(default_factory=dict)
     answer: AskAnswer | None = None
+    # Set when the asker's deadline passed without an answer (#2406). A
+    # timed-out ask is terminal: it is not an answer (an answer is a decision
+    # a human pressed), and a late press reads as a duplicate rather than
+    # resurrecting the wait.
+    timed_out: bool = False
 
     @property
     def resolved(self) -> bool:
         return self.answer is not None
+
+    @property
+    def terminal(self) -> bool:
+        """True once the ask can no longer be answered: answered or timed out."""
+        return self.answer is not None or self.timed_out
 
     def option(self, value) -> AskOption | None:
         for opt in self.options:
@@ -125,6 +138,7 @@ class Ask:
             "conv_id": self.conv_id,
             "created": self.created,
             "resolved": self.resolved,
+            "timed_out": self.timed_out,
             "answer": ({"option": self.answer.option, "at": self.answer.at} if self.answer else None),
         }
 
@@ -140,6 +154,9 @@ class AskRegistry:
     def __init__(self, retention_seconds=DEFAULT_RETENTION_SECONDS, server_secret=""):
         self._asks: dict[str, Ask] = {}
         self._by_token: dict[str, str] = {}  # token -> ask_id
+        # ask_id -> futures parked by await_answer(). resolve() completes them
+        # exactly once; timeout_ask() cancels them. See #2406.
+        self._waiters: dict[str, list[asyncio.Future]] = {}
         self.retention_seconds = retention_seconds
         self.server_secret = server_secret
 
@@ -194,6 +211,9 @@ class AskRegistry:
             ask = self._asks.pop(ask_id)
             for token in ask.tokens:
                 self._by_token.pop(token, None)
+            for fut in self._waiters.pop(ask_id, []):
+                if not fut.done():
+                    fut.cancel()
 
     # -- lookup -----------------------------------------------------------
 
@@ -216,8 +236,19 @@ class AskRegistry:
         return ask, ask.tokens.get(token)
 
     def pending(self, conv_id=""):
-        """Unresolved asks, newest first."""
-        asks = [a for a in self._asks.values() if not a.resolved]
+        """Asks that can still be answered, newest first.
+
+        Terminal asks (answered or timed out) are excluded: the digest list is
+        for humans to act on, and a timed-out ask is over.
+        """
+        asks = [a for a in self._asks.values() if not a.terminal]
+        if conv_id:
+            asks = [a for a in asks if a.conv_id == conv_id]
+        return sorted(asks, key=lambda a: a.created, reverse=True)
+
+    def listing(self, conv_id=""):
+        """Every ask still held, newest first — terminal asks included."""
+        asks = list(self._asks.values())
         if conv_id:
             asks = [a for a in asks if a.conv_id == conv_id]
         return sorted(asks, key=lambda a: a.created, reverse=True)
@@ -249,12 +280,34 @@ class AskRegistry:
                 "at": prior.at,
                 "ask": ask,
             }
+        if ask.timed_out:
+            # The deadline passed; the asker moved on. Report success so a
+            # retrying client stops pressing, but record nothing and run no
+            # side effect — the wait is over, and a late answer must not
+            # resurrect it.
+            return {
+                "status": "duplicate",
+                "ask_id": ask.ask_id,
+                "option": "",
+                "at": 0.0,
+                "timed_out": True,
+                "ask": ask,
+            }
 
         chosen = option if option is not None else value
         if chosen is None or ask.option(chosen) is None:
             return {"status": "unknown", "ask_id": ask.ask_id}
 
         ask.answer = AskAnswer(option=chosen, token=token, at=time.time())
+        self._complete_waiters(
+            ask.ask_id,
+            {"option": chosen, "at": ask.answer.at, "ask": ask},
+        )
+        # Answering anywhere cancels an armed escalation for this ask
+        # (#2407): the deferred push must not buzz after the question is
+        # resolved. cancel_escalations is fail-open and a no-op when no
+        # scheduler is registered (tests, embedded use).
+        cancel_escalations(ask.ask_id)
         return {
             "status": "resolved",
             "ask_id": ask.ask_id,
@@ -262,6 +315,65 @@ class AskRegistry:
             "at": ask.answer.at,
             "ask": ask,
         }
+
+    # -- waiting ------------------------------------------------------------
+
+    def _complete_waiters(self, ask_id, payload):
+        for fut in self._waiters.pop(ask_id, []):
+            if not fut.done():
+                fut.set_result(payload)
+
+    async def await_answer(self, ask_id, timeout_sec=None):
+        """Park until a human answers ``ask_id``; return the resolve payload.
+
+        Returns ``None`` when the deadline passed with no answer (the ask is
+        then terminal — see :meth:`timeout_ask`) or the ask vanished. Already
+        resolved/timed-out asks answer immediately, so a caller that races the
+        HTTP resolver cannot miss the outcome.
+        """
+        ask = self._asks.get(ask_id)
+        if ask is None or ask.timed_out:
+            return None
+        if ask.answer is not None:
+            return {"option": ask.answer.option, "at": ask.answer.at, "ask": ask}
+
+        fut = asyncio.get_running_loop().create_future()
+        self._waiters.setdefault(ask_id, []).append(fut)
+        try:
+            if timeout_sec is not None and timeout_sec > 0:
+                return await asyncio.wait_for(fut, timeout_sec)
+            return await fut
+        except asyncio.TimeoutError:
+            self.timeout_ask(ask_id)
+            return None
+        finally:
+            waiters = self._waiters.get(ask_id)
+            if waiters is not None:
+                try:
+                    waiters.remove(fut)
+                except ValueError:
+                    pass
+                if not waiters:
+                    self._waiters.pop(ask_id, None)
+
+    def timeout_ask(self, ask_id):
+        """Close an ask terminally with no answer. Returns True if it was open.
+
+        First resolution wins: if a human's answer landed first, this is a
+        no-op and the recorded answer stands. A late press after a timeout is
+        a duplicate (:meth:`resolve`), not a turn resurrection.
+        """
+        ask = self._asks.get(ask_id)
+        if ask is None or ask.answer is not None or ask.timed_out:
+            return False
+        ask.timed_out = True
+        # A timed-out ask must not buzz later (#2407): the asker has moved
+        # on, so any armed escalation is cancelled with it.
+        cancel_escalations(ask.ask_id)
+        for fut in self._waiters.pop(ask_id, []):
+            if not fut.done():
+                fut.cancel()
+        return True
 
     def __len__(self):
         return len(self._asks)
@@ -347,15 +459,16 @@ def render_ask_page(ask, action_url, stale_detail=None):
     return _page(ask.question, body)
 
 
-def render_result_page(ask, option, duplicated=False):
+def render_result_page(ask, option, duplicated=False, note=None):
     """The outcome page shown after a POST."""
     opt = ask.option(option)
     label = opt.label if opt else option
-    note = (
-        "<p class='sub'>This answer had already been recorded; nothing changed.</p>"
-        if duplicated
-        else "<p class='sub'>Your answer has been recorded.</p>"
-    )
+    if note is None:
+        note = (
+            "<p class='sub'>This answer had already been recorded; nothing changed.</p>"
+            if duplicated
+            else "<p class='sub'>Your answer has been recorded.</p>"
+        )
     body = (
         "<div class='card'>"
         f"<h1>Answered: {html.escape(label)}</h1>"

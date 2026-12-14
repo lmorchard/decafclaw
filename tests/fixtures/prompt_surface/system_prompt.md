@@ -298,6 +298,7 @@ The following skills exist but are not yet loaded. Call activate_skill(name) to 
 - **health**: Show agent diagnostic status — process, MCP, tools, embeddings
 - **ingest**: Fetch a URL, workspace file, or attachment and integrate its content into the vault — one primary page plus cross-linked
 - **marimo**: Drive a live marimo notebook from the agent
+- **meditate**: Supervised skill meditation pass — harvest recent friction (postmortems, improvement inbox, shell denial ledger), cross-reference it against registered SKILL.md definitions,
 - **newsletter**: Compose and deliver a detailed narrative newsletter summarizing autonomous agent activity in the window.
 - **postmortem**: Structured blameless analysis of what went wrong in this conversation — identifies root causes and proposes minimal, specific fixes
 - **project**: Structured project workflow: brainstorm, spec, plan, execute multi-step tasks
@@ -313,6 +314,7 @@ Specialist profiles available to delegate_task(agent=...):
 - browser-qa: Browser QA specialist — drive Playwright against web UIs, verify flows, capture results
 - cad-television: CAD and television artifact crafter — build123d models and iterative HTML/canvas drafts
 - decafclaw-dev: DecafClaw bugfix and PR burndown specialist — repo edits, tests, and remote fleet execution
+- ghflow-burndown: ghflow task burndown specialist — queue preflight, scavenger container reservation and smoke-test, detached run_queue launch, and observation turns without approval prompts
 - homelab-ops: Homelab operations and triage — SSH into fleet hosts, restart services, check backups and deploys
 - publishing: Blog and prose editing specialist — draft, edit, and publish posts from the vault and blog workspace
 - research-ingest: Fast web research and ingestion specialist — extract pages, automate lookups, file findings into the vault

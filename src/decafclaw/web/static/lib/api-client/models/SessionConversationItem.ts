@@ -12,5 +12,6 @@ export type SessionConversationItem = {
     created_at?: string;
     updated_at?: string;
     status?: string;
+    agent_profile?: string;
 };
 

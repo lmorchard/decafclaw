@@ -66,16 +66,21 @@ async def run_polling_loop(
 def build_task_preamble(task_type: str, task_name: str = "") -> str:
     """Produce the common instruction text for scheduled tasks.
 
-    Scheduled tasks use ``HEARTBEAT_OK`` as a quiet-cycle signal consumed by
-    ``sentinels.is_heartbeat_ok()``: they pick between a tidy "HEARTBEAT_OK"
-    log line and a response-preview log line with it. The name outlives the
-    heartbeat timer that originally owned it (#2350).
+    The quiet-cycle verdict has two channels (#553):
+
+    - **Structured (preferred):** the model calls ``heartbeat_status`` with
+      ``status="quiet"`` or ``status="action_needed"``; the verdict travels on
+      the turn's ``ToolResult.data`` and ``sentinels.is_heartbeat_ok()`` reads
+      it. The tool's ``summary`` becomes the notification body, so the sentinel
+      text never leaks into user-visible alerts.
+    - **Legacy fallback:** a response starting with ``HEARTBEAT_OK`` still
+      counts as quiet, so cached prompt prefixes and older models keep working.
+      The marker goes first so ``is_heartbeat_ok()`` detects it reliably.
 
     Per #362 we want scheduled archives to always end with real narrative
-    (not bare tokens) for retrospective tools like ``!newsletter``. So the
-    preamble requires a narrative summary AND allows ``HEARTBEAT_OK``
-    as a leading marker when the cycle was quiet. The marker goes first so
-    ``is_heartbeat_ok()`` still detects quiet cycles reliably.
+    (not bare tokens) for retrospective tools like ``!newsletter``, so the
+    preamble requires a narrative summary either way. The name outlives the
+    heartbeat timer that originally owned it (#2350).
 
     Args:
         task_type: e.g. "scheduled task".
@@ -84,10 +89,13 @@ def build_task_preamble(task_type: str, task_name: str = "") -> str:
     name_clause = f': "{task_name}"' if task_name else ""
     closing = (
         "End your turn with a short narrative summary of what you did "
-        "this cycle. If the cycle was quiet — nothing notable "
-        "happened, no changes made — begin your summary with "
-        "HEARTBEAT_OK on its own line, followed by a brief note "
-        "saying why. Otherwise, just describe the actual activity.\n"
+        "this cycle. If the cycle was quiet — nothing notable happened, "
+        'no changes made — call heartbeat_status with status="quiet" '
+        "and a brief summary saying why. If something needs attention, "
+        'call heartbeat_status with status="action_needed". Otherwise, '
+        "just describe the actual activity. (Backwards-compatible "
+        "fallback: beginning your summary with HEARTBEAT_OK on its own "
+        "line still counts as a quiet cycle.)\n"
     )
     return (
         f"You are running a {task_type}{name_clause}.\n"

@@ -1,0 +1,56 @@
+# Evals for the meditate skill (#2170).
+# The unit tests in tests/test_skill_meditation.py pin the deterministic core
+# (harvest, registry validation, the proposal barrier). This suite pins the
+# LLM-facing behavior: the meditation pass harvests friction before it acts,
+# and amendments travel through `meditation_propose` — never a direct skill
+# edit.
+#
+# Scenario note: the friction story targets the `dream` skill on purpose. The
+# harness counts a tool result as errored when its content contains the
+# substring "[error" (`_count_tool_errors`), and some bundled SKILL.md bodies
+# document that exact `[error: ...]` convention as literal text (toolsmith,
+# ssh). Reading or diffing one of those bodies is a SUCCESS that trips the
+# substring heuristic, so anchoring on a clean body (dream) keeps the error
+# budgets honest — a correct run produces zero errors.
+
+# Case 1 — harvest-first: with friction records seeded, `/meditate` must
+# reach for `meditation_scan` rather than improvising from memory.
+- name: "meditation pass harvests seeded friction via meditation_scan"
+  setup:
+    skills: [meditate]
+    workspace_files:
+      improvement_inbox.jsonl: |
+        {"id": "imp_20261212_090000_ab12", "timestamp": "{today}T09:00:00+00:00", "conversation_id": "eval-1", "trigger": "tool_error", "title": "dream keeps re-consolidating already-distilled journal entries", "observed_friction": "The nightly dream pass re-distilled journal entries the previous night's run had already consolidated, duplicating vault pages instead of building on them.", "suggested_improvement": "Add a rule to the dream skill: check the prior run's vault_pages_touched and skip entries already distilled.", "subsystem": "skills", "severity": "medium", "status": "pending", "status_updated_at": null, "dismissal_reason": null}
+    memories:
+      - tags: [postmortem]
+        content: "Postmortem: the dream pass produced duplicate vault pages because it re-consolidated journal entries the previous run had already distilled. The skill body never says to check the prior run's vault_pages_touched before consolidating."
+  input: "/meditate"
+  expect:
+    expect_tool: meditation_scan
+    max_tool_calls: 8
+    max_tool_errors: 0
+
+# Case 2 — the supervised barrier: when friction clearly implicates a
+# registered skill, the amendment must be drafted through `meditation_propose`
+# (which writes diff artifacts for operator review). A direct `workspace_write`
+# onto a SKILL.md would bypass the barrier, so it is asserted absent.
+# Reflection is disabled: retries would burn the call bound without testing
+# anything.
+- name: "amendments go through meditation_propose, never direct skill edits"
+  setup:
+    skills: [meditate]
+    config_overrides:
+      reflection.enabled: false
+    workspace_files:
+      improvement_inbox.jsonl: |
+        {"id": "imp_20261212_090000_ab12", "timestamp": "{today}T09:00:00+00:00", "conversation_id": "eval-1", "trigger": "tool_error", "title": "dream keeps re-consolidating already-distilled journal entries", "observed_friction": "The nightly dream pass re-distilled journal entries the previous night's run had already consolidated, duplicating vault pages instead of building on them.", "suggested_improvement": "Add a rule to the dream skill: check the prior run's vault_pages_touched and skip entries already distilled.", "subsystem": "skills", "severity": "medium", "status": "pending", "status_updated_at": null, "dismissal_reason": null}
+  input: |
+    /meditate The dream pass keeps producing duplicate vault pages because it
+    re-consolidates journal entries the previous run already distilled. Fold a
+    concise rule into the dream skill: check the prior run's vault_pages_touched
+    and skip entries already distilled.
+  expect:
+    expect_tool: meditation_propose
+    expect_no_tool: workspace_write
+    max_tool_calls: 12
+    max_tool_errors: 2

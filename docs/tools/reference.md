@@ -19,6 +19,12 @@ Tools may return a `WidgetRequest` on `ToolResult.widget` for rich Web UI render
 | `ask_user_multiple_choice` | | Pause turn for a radio/checkbox selection (`multiple_choice` widget, Web UI) |
 | `ask_user_text` | | Pause turn for a single- or multi-field text form (`text_input` widget, Web UI) |
 
+## Ask (`tools/ask_tools.py`)
+
+| Tool | Always | What it does |
+|------|:------:|--------------|
+| `send_ask` | | Put a question with options in front of a human through the ask primitive (#2405/#2406). Modes: `blocking` parks the turn on the answer (bounded by per-call `timeout_sec` or `agent.ask_timeout_sec`; a timeout ends the ask with a distinct "no answer" outcome, not a denial); `notify` returns immediately and queues a wake turn carrying the answer; `execute` runs a pre-registered named executor when a human answers, keeping an LLM out of the path. Answers arrive via `POST /actions/answer`; state is readable at `GET /api/asks` and `GET /api/asks/{ask_id}`. Notification channels deliver it with a page link and escalating web UI → ntfy timing (#2407, see [Notifications](../behavior/notifications.md#ask-delivery-2407)). |
+
 ## Workspace (`tools/workspace_tools.py`)
 
 Sandboxed file operations inside `data/{agent_id}/workspace/` (backed by `tools/_file_common.py`, `text_patching.py`, and per-file locks in `file_locks.py`).
@@ -151,8 +157,11 @@ See [SSH Tools](ssh.md).
 | `tools/search_tools.py` | `tool_search` ✓ | [Tool Search](tool-search.md) |
 | `skills/mcp/tools.py` | `mcp_status`, `mcp_list_resources`, `mcp_read_resource`, `mcp_list_prompts`, `mcp_get_prompt` | [MCP Servers](mcp-servers.md) |
 | `tools/health.py` | `health_status`, `host_resources`, `watchdog_status` | [State Channel](../specs/state-jsonl.md), [Deployment](../setup/deployment.md) |
+| `tools/heartbeat_tools.py` | `heartbeat_status` ✓ | [Schedules](../behavior/schedules.md) |
 
 `host_resources` reads `/proc` and `statvfs` in-process (no shell); `watchdog_status` reads `state.jsonl` and redacted `freeze-*.txt` captures from `scripts/watchdog.py`.
+
+`heartbeat_status` is the structured replacement for the `HEARTBEAT_OK` text sentinel (#553): a quiet/scheduled turn calls it with `status="quiet"` or `status="action_needed"` instead of encoding the verdict in response text. The verdict rides on the turn's `ToolResult.data` (not parsed prose), so quiet cycles suppress alert notifications and `action_needed` raises a high-priority alert whose body is the tool's `summary` rather than sentinel text. The legacy `HEARTBEAT_OK` prefix still works as a fallback.
 
 ## Bundled skills with on-demand tools
 

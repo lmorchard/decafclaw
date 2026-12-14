@@ -1118,6 +1118,11 @@ async def run_schedule_task(config, event_bus, manager, task: ScheduleTask, conv
 
         ok = is_heartbeat_ok(result)
         result_text = result.text if result else "(no response)"
+        # The heartbeat_status tool's structured summary (#553), when the turn
+        # called it — preferred as the quiet-cycle notification body.
+        summary = ""
+        if result is not None and isinstance(result.data, dict):
+            summary = str(result.data.get("summary") or "")
         if response_starts_with_sentinel(result_text, SILENT_SENTINEL) and result and result.termination_reason is None:
             # Suppressed cycles must stay distinguishable from crashed ones in
             # the log — the notification that didn't happen is otherwise the
@@ -1131,6 +1136,7 @@ async def run_schedule_task(config, event_bus, manager, task: ScheduleTask, conv
                 result_text,
                 ok,
                 conv_id,
+                summary=summary,
             )
         return {
             "task_name": task.name,
@@ -1165,12 +1171,28 @@ async def _notify_task_complete(
     response: str,
     ok: bool,
     conv_id: str = "",
+    summary: str = "",
 ) -> None:
-    """Append an inbox notification for a scheduled-task run."""
+    """Append an inbox notification for a scheduled-task run.
+
+    ``summary`` is the structured reason recorded by the ``heartbeat_status``
+    tool (#553), carried on the turn result's ``data``. On a quiet cycle the
+    body prefers that summary and otherwise strips the legacy ``HEARTBEAT_OK``
+    sentinel, so the sentinel text never leaks into the user-visible body.
+    """
     from . import notifications
+    from .sentinels import strip_leading_sentinel
 
     title = f"Scheduled: {task_name}" if ok else f"Scheduled task alert: {task_name}"
-    body = response.strip().splitlines()[0] if response.strip() else ""
+    summary = summary.strip()
+    if ok:
+        # Quiet cycle: structured summary if present, else the response with
+        # the legacy sentinel removed so it can't leak into the body (#553).
+        body = summary or strip_leading_sentinel(response.strip(), "HEARTBEAT_OK")
+        if not body:
+            body = "Nothing to report."
+    else:
+        body = summary or (response.strip().splitlines()[0] if response.strip() else "")
     if len(body) > 160:
         body = body[:157] + "..."
     try:

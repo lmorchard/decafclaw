@@ -59,6 +59,7 @@ from .skills import activate_always_loaded
 from .telemetry import get_tracer
 from .tool_definitions import build_tool_list, reconcile_mcp_tools, refresh_dynamic_tools
 from .tool_execution import execute_tool_calls
+from .tools.heartbeat_tools import heartbeat_result_data
 from .wake_replay import silent_wake_body
 
 _tracer = get_tracer(__name__)
@@ -1884,6 +1885,11 @@ class TurnRunner:
         )
         handler = self.ctx.media_handler
         should_extract = handler is None or handler.strips_workspace_refs
+        # Carry the turn's structured heartbeat verdict (#553) onto the final
+        # result so sentinels.is_heartbeat_ok can read it instead of parsing
+        # text. None when heartbeat_status was never called, leaving the
+        # legacy text path untouched.
+        heartbeat_data = heartbeat_result_data(self.ctx)
         if should_extract:
             cleaned_text, workspace_media = extract_workspace_media(
                 content or "",
@@ -1895,8 +1901,11 @@ class TurnRunner:
                     media=workspace_media,
                     termination_reason=termination_reason,
                     thinking=thinking,
+                    data=heartbeat_data,
                 )
-        return ToolResult(text=content or "", termination_reason=termination_reason, thinking=thinking)
+        return ToolResult(
+            text=content or "", termination_reason=termination_reason, thinking=thinking, data=heartbeat_data
+        )
 
     def _inject_scoped_reminders(self) -> None:
         """Drain queued reminder hits into the LLM-facing message list only.

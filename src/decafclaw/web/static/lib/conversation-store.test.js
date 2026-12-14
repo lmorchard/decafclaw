@@ -446,6 +446,80 @@ describe('conversation creation transport', () => {
     else if (failure === 'network') expect(log).toHaveBeenCalledWith('Failed to create conversation:', 'offline');
     else expect(log).toHaveBeenCalledWith('Failed to create conversation:', 'Invalid response from server');
   });
+
+  // #2339 — the specialist launcher passes `agent` through to
+  // createConversation alongside the current model and folder, while the
+  // + Chat / ⌘K default path stays a single-click ordinary chat with no
+  // agent key in the request body.
+  it('sends agent only when a specialist was chosen', async () => {
+    store.setModel('chosen');
+    fetchMock.mockResolvedValueOnce(new Response(JSON.stringify(metadata), { status: 201 }));
+    fetchMock.mockResolvedValueOnce(new Response(JSON.stringify({ folder: '', sessions: [] }), { headers: { 'Content-Type': 'application/json' } }));
+    await store.createConversation('', 'chosen', '', 'worker');
+    expect(fetchMock.mock.calls[0][0]).toBe('/api/conversations');
+    expect(JSON.parse(fetchMock.mock.calls[0][1].body)).toEqual({ title: '', model: 'chosen', agent: 'worker' });
+
+    // Selection resets the active model (conv_selected re-supplies it), so
+    // re-arm it for the default-path call below.
+    store.setModel('chosen');
+    fetchMock.mockResolvedValueOnce(new Response(JSON.stringify(metadata), { status: 201 }));
+    fetchMock.mockResolvedValueOnce(new Response(JSON.stringify({ folder: '', sessions: [] }), { headers: { 'Content-Type': 'application/json' } }));
+    await store.createConversation();
+    const body = JSON.parse(fetchMock.mock.calls[2][1].body);
+    expect(body).toEqual({ title: '', model: 'chosen' });
+    expect('agent' in body).toBe(false);
+  });
+});
+
+// #2339 — the sidebar's specialist launcher lists the standalone-capable
+// profiles from GET /api/agents; an empty (or failed) fetch hides it.
+describe('specialist agents fetch (#2339)', () => {
+  let store, ws, fetchMock, log;
+  /** The generated GET path parses JSON only with an explicit content type. */
+  const jsonResponse = (body) => new Response(JSON.stringify(body), { headers: { 'Content-Type': 'application/json' } });
+  beforeEach(() => {
+    ws = new FakeWS();
+    store = makeStore(ws);
+    fetchMock = vi.fn();
+    vi.stubGlobal('fetch', fetchMock);
+    log = vi.spyOn(console, 'error').mockImplementation(() => {});
+  });
+  afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); });
+
+  it('fetchAgents populates the agents list and emits change', async () => {
+    const agents = [{ name: 'worker', description: 'generic worker', model: '', has_initial_prompt: false, trust_tier: 'admin', capability_granted: true }];
+    fetchMock.mockResolvedValueOnce(jsonResponse({ agents }));
+    const change = vi.fn();
+    store.addEventListener('change', change);
+    expect(store.agents).toEqual([]);
+    await store.fetchAgents();
+    expect(fetchMock.mock.calls[0][0]).toBe('/api/agents');
+    expect(store.agents).toEqual(agents);
+    expect(change).toHaveBeenCalledTimes(1);
+  });
+
+  it('fetchAgents keeps the previous list on failure', async () => {
+    fetchMock.mockResolvedValueOnce(jsonResponse({ agents: [{ name: 'worker', description: '' }] }));
+    await store.fetchAgents();
+    expect(store.agents).toHaveLength(1);
+    fetchMock.mockResolvedValueOnce(new Response('nope', { status: 500 }));
+    await store.fetchAgents();
+    expect(store.agents).toHaveLength(1);
+    expect(log).toHaveBeenCalledWith('Failed to fetch agent profiles:', 'Request failed (HTTP 500)');
+  });
+
+  it('the socket open handler refreshes agents alongside the listings', async () => {
+    fetchMock.mockImplementation(async (url) => {
+      const href = String(url);
+      if (href === '/api/agents') return jsonResponse({ agents: [{ name: 'worker', description: '' }] });
+      if (href.startsWith('/api/sessions')) return jsonResponse({ folder: '', sessions: [] });
+      return jsonResponse({ folder: '', folders: [], conversations: [] });
+    });
+    ws.fireOpen();
+    await flush();
+    await flush();
+    expect(store.agents).toHaveLength(1);
+  });
 });
 
 describe.each([

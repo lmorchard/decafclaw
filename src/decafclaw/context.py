@@ -249,6 +249,16 @@ class Context:
         self.reminder_state = ReminderState()
         self.reminder_hits: list[Any] = []
 
+        # Structured heartbeat status (#553): the heartbeat_status tool records
+        # {"status": "quiet"|"action_needed", "summary": ...} here during a
+        # turn; the agent loop copies the record onto the final ToolResult.data
+        # (tools/heartbeat_tools.heartbeat_result_data) so
+        # sentinels.is_heartbeat_ok can read the structured verdict instead of
+        # parsing text. A mutable dict so the shallow tool-call forks share it
+        # with the turn's ctx — the same sharing reminder_hits relies on. Each
+        # turn builds a fresh Context, so nothing leaks across turns.
+        self.heartbeat_status: dict[str, str] = {}
+
         # Per-conversation compaction threshold overrides (#1099). The
         # absolute override (integer token budget) and the ratio override
         # (fraction of the model context window to compact at) are externally

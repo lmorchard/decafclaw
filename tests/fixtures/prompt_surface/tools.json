@@ -1,8 +1,8 @@
 {
   "token_estimate": {
-    "active_tool_count": 38,
-    "deferred_text_tokens": 1432,
-    "deferred_tool_count": 120,
+    "active_tool_count": 39,
+    "deferred_text_tokens": 1450,
+    "deferred_tool_count": 124,
     "deferred_tools": [
       "admin_append",
       "admin_delete",
@@ -45,6 +45,9 @@
       "marimo_inspect",
       "marimo_list_sessions",
       "marimo_open_in_canvas",
+      "meditation_propose",
+      "meditation_read_skill",
+      "meditation_scan",
       "newsletter_list_recent_memories",
       "newsletter_list_scheduled_activity",
       "newsletter_list_vault_changes",
@@ -68,6 +71,7 @@
       "schedule_cancel",
       "schedule_list",
       "schedule_turn",
+      "send_ask",
       "send_email",
       "send_notification",
       "session_create",
@@ -126,9 +130,9 @@
       "workspace_search"
     ],
     "guidance_text_tokens": 176,
-    "system_prompt_tokens": 8808,
-    "tool_definitions_tokens": 11573,
-    "tool_surface_tokens": 13181
+    "system_prompt_tokens": 8903,
+    "tool_definitions_tokens": 11824,
+    "tool_surface_tokens": 13450
   },
   "tools": [
     {
@@ -323,6 +327,31 @@
       "timeout": null,
       "type": "function",
       "writes": true
+    },
+    {
+      "function": {
+        "description": "Record the structured status of this heartbeat or scheduled cycle instead of encoding the verdict in response text. Call with status=\"quiet\" when the cycle was quiet (nothing notable happened) so alert notifications are suppressed; call with status=\"action_needed\" when something needs attention, which raises a high-priority alert. Pass a short summary saying why (it becomes the notification body). Prefer this over writing HEARTBEAT_OK in your response text.",
+        "name": "heartbeat_status",
+        "parameters": {
+          "properties": {
+            "status": {
+              "description": "The cycle verdict: \"quiet\" (nothing to report) or \"action_needed\" (something needs attention). Any other value is rejected.",
+              "type": "string"
+            },
+            "summary": {
+              "description": "One-line reason for the status — why the cycle was quiet, or what needs attention. Used as the notification body.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "status"
+          ],
+          "type": "object"
+        }
+      },
+      "priority": "critical",
+      "type": "function",
+      "writes": false
     },
     {
       "function": {

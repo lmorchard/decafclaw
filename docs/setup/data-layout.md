@@ -74,6 +74,7 @@ data/{agent_id}/                    # Admin-level (read-only to workspace tools)
     asides.jsonl                    # Out-of-band aside records
     events.ndjson                   # Rolling out-of-band event buffer (#2166)
     improvement_inbox.jsonl         # Improvement scout & toil audit candidates
+    skill_meditations/              # Meditation-pass proposal artifacts (diffs + digest, never applied in place)
     audit.jsonl                     # Approval/execution audit log
     tool_usage.jsonl                # Tool-usage telemetry
     reflection/metrics.jsonl        # Reflection telemetry

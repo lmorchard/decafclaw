@@ -208,6 +208,77 @@ def collect_env_vars(
     return env_vars
 
 
+#: Name of the log file the in-container guard appends the termination reason
+#: to, under ``TMPDIR``: the session artifact tree when ``GHFLOW_SESSION_DIR``
+#: is set (TMPDIR points there), otherwise the container's ``/tmp``.
+WORKER_GUARD_LOG_NAME = "scavenger-worker-termination.log"
+
+# POSIX sh script template (the container's /bin/sh is dash). __WORKER_CMD__
+# is the already-quoted worker command line; __GUARD_LOG__ the quoted log
+# path. See build_worker_guard_script().
+_WORKER_GUARD_TEMPLATE = r"""
+# decafclaw #2411: the container engine does not signal an exec'd process when
+# the exec stream closes, so a worker whose controller died would be orphaned
+# and keep writing to GitHub. This guard runs the worker as a child and
+# terminates it when the stream's stdin hits EOF -- only a live controller
+# holds that end open. The headless worker never reads stdin, so the guard
+# consuming it is safe. The termination reason is recorded on stderr and in
+# $TMPDIR/__GUARD_LOG_NAME__ (the session artifact tree when
+# GHFLOW_SESSION_DIR is set).
+#
+# POSIX sends /dev/null as the stdin of background commands when job control
+# is not active, so the stream stdin is dup'd to fd 3 here (in the foreground)
+# and the watcher group is started with its stdin redirected from fd 3. Plain
+# POSIX `read` then blocks on the real stream; bash's option for reading a
+# chosen descriptor is rejected by the container's dash, where an errored
+# watcher would kill the worker at once, so the script sticks to POSIX syntax.
+exec 3<&0
+if [ -n "${GHFLOW_SESSION_DIR:-}" ]; then
+    mkdir -p "$GHFLOW_SESSION_DIR" || exit 1
+fi
+__WORKER_CMD__ </dev/null &
+child=$!
+{
+    while IFS= read -r _scavenger_guard_line; do :; done
+    if kill -0 "$child" 2>/dev/null; then
+        reason="exec stream stdin reached EOF; the controller's stream closed"
+        stamp="$(date -u '+%Y-%m-%dT%H:%M:%SZ')"
+        line="$stamp worker pid $child terminated: $reason"
+        printf '%s\n' "$line" >> __GUARD_LOG__ 2>/dev/null || true
+        printf '%s\n' "$line" >&2 || true
+        kill "$child" 2>/dev/null || true
+        # Escalate if the worker ignores SIGTERM so the orphan cannot linger.
+        ( sleep 5; kill -0 "$child" 2>/dev/null && kill -9 "$child" ) &
+    fi
+} <&3 &
+watcher=$!
+wait "$child"
+code=$?
+kill "$watcher" 2>/dev/null || true
+wait "$watcher" 2>/dev/null || true
+exit $code
+"""
+
+
+def build_worker_guard_script(worker_cmd: str) -> str:
+    """Build the ``sh -c`` script that runs a worker under the stdin-EOF guard (#2411).
+
+    The container engine does not signal an exec'd process when the exec
+    stream closes: a worker whose controller died was orphaned and kept
+    writing to GitHub for about 40 minutes. The guard runs ``worker_cmd`` as a
+    child and terminates it when the stream's stdin hits EOF -- only a live
+    controller holds that end open -- recording the reason on stderr and in
+    ``$TMPDIR/WORKER_GUARD_LOG_NAME``. The headless worker never reads stdin,
+    so the guard consuming it is safe.
+    """
+    guard_log = f'"${{TMPDIR:-/tmp}}/{WORKER_GUARD_LOG_NAME}"'
+    return (
+        _WORKER_GUARD_TEMPLATE.replace("__WORKER_CMD__", worker_cmd)
+        .replace("__GUARD_LOG_NAME__", WORKER_GUARD_LOG_NAME)
+        .replace("__GUARD_LOG__", guard_log)
+    )
+
+
 def build_exec_command(
     engine: str,
     container_name: str,
@@ -216,11 +287,12 @@ def build_exec_command(
 ) -> List[str]:
     """Build container exec command line with direct environment arguments.
 
-    When the session supplies ``GHFLOW_SESSION_DIR``, that directory is created
-    inside the container and used as ``TMPDIR``, so every temp file the worker
-    writes lands in the session's own tree instead of the shared ``/tmp``. The
-    directory is created here because the controller cannot touch the
-    container's filesystem directly.
+    The worker runs under the stdin-EOF guard (:func:`build_worker_guard_script`,
+    #2411). When the session supplies ``GHFLOW_SESSION_DIR``, the guard creates
+    that directory inside the container and it is used as ``TMPDIR``, so every
+    temp file the worker writes lands in the session's own tree instead of the
+    shared ``/tmp``. The directory is created there because the controller
+    cannot touch the container's filesystem directly.
     """
     cmd: List[str] = [engine, "exec", "-i"]
     session_dir = env_vars.get("GHFLOW_SESSION_DIR")
@@ -229,11 +301,7 @@ def build_exec_command(
     for k, v in env_vars.items():
         cmd.extend(["-e", f"{k}={v}"])
     opencode = " ".join(shlex.quote(a) for a in ["opencode", *args])
-    if session_dir:
-        script = f"mkdir -p {shlex.quote(session_dir)} && exec {opencode}"
-        cmd.extend([container_name, "sh", "-c", script])
-    else:
-        cmd.extend([container_name, "opencode", *args])
+    cmd.extend([container_name, "sh", "-c", build_worker_guard_script(opencode)])
     return cmd
 
 
@@ -276,9 +344,16 @@ def run_remote_opencode(
     leases_file: Optional[Path] = None,
     fleet_file: Optional[Path] = None,
     config_path: Optional[Path] = None,
-    stdin: Any = subprocess.DEVNULL,
+    stdin: Any = None,
 ) -> int:
-    """Execute opencode command inside remote scavenger container over SSH."""
+    """Execute opencode command inside remote scavenger container over SSH.
+
+    ``stdin`` defaults to a pipe this process holds open for the ssh session's
+    lifetime (#2411): any death of this process closes it, the exec stream's
+    stdin hits EOF inside the container, and the worker guard terminates the
+    worker instead of leaving it orphaned to write to GitHub. An explicit
+    ``stdin`` (an fd, ``subprocess.DEVNULL``, ...) is passed through unchanged.
+    """
     target_env = env_id or os.environ.get("SCAVENGER_ENV_ID") or DEFAULT_ENV_ID
 
     # `--version` answers a question about the ADAPTER's worker, and callers such
@@ -326,14 +401,30 @@ def run_remote_opencode(
     remote_script = " ".join(shlex.quote(c) for c in container_cmd)
     ssh_cmd = ["ssh", "-o", "BatchMode=yes", ssh_alias, remote_script]
 
-    proc = subprocess.Popen(
-        ssh_cmd,
-        stdin=stdin,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.STDOUT,
-        text=True,
-        bufsize=1,
-    )
+    # Liveness pipe (#2411): hold the write end for this process's lifetime.
+    # Any death of this process closes it, the exec stream's stdin hits EOF
+    # inside the container, and the worker guard terminates the worker instead
+    # of leaving it orphaned to write to GitHub. An explicit ``stdin`` from the
+    # caller is passed through unchanged.
+    stdin_r: Optional[int] = None
+    stdin_w: Optional[int] = None
+    if stdin is None:
+        stdin_r, stdin_w = os.pipe()
+        stdin = stdin_r
+    try:
+        proc = subprocess.Popen(
+            ssh_cmd,
+            stdin=stdin,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            bufsize=1,
+        )
+    finally:
+        if stdin_r is not None:
+            # The child holds its own dup; the parent's copy is not needed.
+            os.close(stdin_r)
+            stdin_r = None
 
     try:
         if proc.stdout:
@@ -342,6 +433,20 @@ def run_remote_opencode(
                 sys.stdout.flush()
         proc.wait()
         return proc.returncode
+    except BrokenPipeError:
+        # The controller's stdout is gone: it died or stopped reading. Close
+        # the stdin pipe now so the guard inside the container terminates the
+        # worker at once (#2411), then stop relaying.
+        log.debug("Controller stdout broke; closing the worker stdin pipe to trigger the guard")
+        if stdin_w is not None:
+            os.close(stdin_w)
+            stdin_w = None
+        try:
+            proc.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.wait()
+        return 130
     except KeyboardInterrupt:
         proc.terminate()
         try:
@@ -349,6 +454,9 @@ def run_remote_opencode(
         except subprocess.TimeoutExpired:
             proc.kill()
         return 130
+    finally:
+        if stdin_w is not None:
+            os.close(stdin_w)
 
 
 # =============================================================================

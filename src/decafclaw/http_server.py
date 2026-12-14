@@ -498,6 +498,7 @@ async def handle_answer(request: Request) -> Response:
 
     duplicated = result["status"] == "duplicate"
     chosen = result["option"]
+    timed_out_late = bool(result.get("timed_out"))
     log.info(
         "Ask answer: %s -> %s%s",
         result["ask_id"],
@@ -513,10 +514,27 @@ async def handle_answer(request: Request) -> Response:
         await _run_ask_executor(request, ask, chosen)
 
     if wants_html:
-        page, status = render_result_page(ask, chosen, duplicated=duplicated)
+        note = None
+        if timed_out_late:
+            note = (
+                "<p class='sub'>No answer arrived before this question's "
+                "deadline, so it has ended. Your press was not applied and "
+                "nothing was changed.</p>"
+            )
+        page, status = render_result_page(ask, chosen, duplicated=duplicated, note=note)
         return HTMLResponse(page, status_code=status)
 
     label = ask.option(chosen)
+    if timed_out_late:
+        return JSONResponse(
+            {
+                "update": {
+                    "message": f"{ask.question}\n\nThis question's deadline passed "
+                    "before an answer arrived; nothing was changed.",
+                    "props": {"attachments": []},
+                }
+            }
+        )
     return JSONResponse(
         {
             "update": {
@@ -551,6 +569,42 @@ async def _run_ask_executor(request: Request, ask, option):
             await result
     except Exception:
         log.exception("Ask %s executor %r failed", ask.ask_id, ask.executor)
+
+
+# -- Ask read API (#2406) -----------------------------------------------------
+
+
+@_authenticated
+async def asks_list(request: Request, username: str) -> JSONResponse:
+    """GET /api/asks?status=pending — the digest list of asks.
+
+    ``status=pending`` (the default) lists asks a human can still answer;
+    ``status=all`` includes answered and timed-out asks. ``conv_id`` narrows
+    to one conversation.
+    """
+    from .asks import get_ask_registry
+
+    registry = get_ask_registry()
+    status = (request.query_params.get("status") or "pending").strip().lower()
+    conv_id = request.query_params.get("conv_id", "")
+    if status == "pending":
+        asks = registry.pending(conv_id=conv_id)
+    elif status == "all":
+        asks = registry.listing(conv_id=conv_id)
+    else:
+        return JSONResponse({"error": f"unknown status {status!r}; use pending or all"}, status_code=400)
+    return JSONResponse({"asks": [a.public() for a in asks]})
+
+
+@_authenticated
+async def asks_get(request: Request, ask_id: str, username: str) -> JSONResponse:
+    """GET /api/asks/{ask_id} — one ask's state."""
+    from .asks import get_ask_registry
+
+    ask = get_ask_registry().get(ask_id)
+    if ask is None:
+        return JSONResponse({"error": "unknown_ask"}, status_code=404)
+    return JSONResponse(ask.public())
 
 
 # -- Auth routes -------------------------------------------------------------
@@ -1001,6 +1055,9 @@ def create_app(config, event_bus, app_ctx=None, manager=None) -> FastAPI:
         # Same one-route-per-method shape for the same operation-ID reason.
         APIRoute("/actions/answer", handle_answer, methods=["GET"], operation_id="answer_action_get"),
         APIRoute("/actions/answer", handle_answer, methods=["POST"], operation_id="answer_action_post"),
+        # Ask read API (#2406): the digest list and one ask's state.
+        APIRoute("/api/asks", asks_list, methods=["GET"], operation_id="asks_list"),
+        APIRoute("/api/asks/{ask_id}", asks_get, methods=["GET"], operation_id="asks_get"),
         APIRoute(
             "/api/auth/login",
             auth_login,

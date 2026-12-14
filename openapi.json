@@ -138,6 +138,61 @@
         }
       }
     },
+    "/api/asks": {
+      "get": {
+        "summary": "Asks List",
+        "description": "GET /api/asks?status=pending \u2014 the digest list of asks.\n\n``status=pending`` (the default) lists asks a human can still answer;\n``status=all`` includes answered and timed-out asks. ``conv_id`` narrows\nto one conversation.",
+        "operationId": "asks_list",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/asks/{ask_id}": {
+      "get": {
+        "summary": "Asks Get",
+        "description": "GET /api/asks/{ask_id} \u2014 one ask's state.",
+        "operationId": "asks_get",
+        "parameters": [
+          {
+            "name": "ask_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Ask Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/auth/login": {
       "post": {
         "summary": "Auth Login",
@@ -257,7 +312,7 @@
       },
       "post": {
         "summary": "Create Conversation",
-        "description": "Create a new conversation, optionally in a folder with a model.",
+        "description": "Create a new conversation, optionally in a folder with a model.\n\n``agent`` names a discovered specialist profile (``agents/<name>.md``\nwith ``mode: session`` or ``all``): the session boots pinned to that\nprofile through the same sidecar/skill-pinning helper\n``session_create(agent=...)`` uses (#2301, #2339). Unknown profiles are\n404; ``subagent``-only profiles are 400 \u2014 those belong to\n``delegate_task(agent=...)``.",
         "operationId": "create_conversation_api_conversations_post",
         "responses": {
           "201": {
@@ -295,6 +350,11 @@
                   "effort": {
                     "default": "",
                     "title": "Effort",
+                    "type": "string"
+                  },
+                  "agent": {
+                    "default": "",
+                    "title": "Agent",
                     "type": "string"
                   }
                 },
@@ -1412,6 +1472,25 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/agents": {
+      "get": {
+        "summary": "List Agents",
+        "description": "GET /api/agents \u2014 specialist profiles that can back standalone\nsessions (#2339).\n\nProfiles whose ``mode`` is ``session`` or ``all``; ``subagent``-only\nprofiles are omitted (they are reachable through ``delegate_task``\ninstead). Sorted by name for a stable sidebar launcher.",
+        "operationId": "list_agents_api_agents_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgentsResponse"
                 }
               }
             }
@@ -4915,6 +4994,61 @@
   },
   "components": {
     "schemas": {
+      "AgentProfileEntry": {
+        "properties": {
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "description": {
+            "type": "string",
+            "title": "Description"
+          },
+          "model": {
+            "type": "string",
+            "title": "Model",
+            "default": ""
+          },
+          "has_initial_prompt": {
+            "type": "boolean",
+            "title": "Has Initial Prompt",
+            "default": false
+          },
+          "trust_tier": {
+            "type": "string",
+            "title": "Trust Tier",
+            "default": ""
+          },
+          "capability_granted": {
+            "type": "boolean",
+            "title": "Capability Granted",
+            "default": false
+          }
+        },
+        "type": "object",
+        "required": [
+          "name",
+          "description"
+        ],
+        "title": "AgentProfileEntry",
+        "description": "One specialist profile eligible for standalone sessions (#2339)."
+      },
+      "AgentsResponse": {
+        "properties": {
+          "agents": {
+            "items": {
+              "$ref": "#/components/schemas/AgentProfileEntry"
+            },
+            "type": "array",
+            "title": "Agents"
+          }
+        },
+        "type": "object",
+        "required": [
+          "agents"
+        ],
+        "title": "AgentsResponse"
+      },
       "AsideAnswerRequest": {
         "properties": {
           "answer": {
@@ -6295,6 +6429,10 @@
           "model": {
             "type": "string",
             "title": "Model"
+          },
+          "agent_profile": {
+            "type": "string",
+            "title": "Agent Profile"
           }
         },
         "type": "object",
@@ -6429,6 +6567,11 @@
             "type": "string",
             "title": "Status",
             "default": "idle"
+          },
+          "agent_profile": {
+            "type": "string",
+            "title": "Agent Profile",
+            "default": ""
           }
         },
         "type": "object",
@@ -7601,6 +7744,11 @@
             "type": "string",
             "title": "Status",
             "default": "idle"
+          },
+          "agent_profile": {
+            "type": "string",
+            "title": "Agent Profile",
+            "default": ""
           }
         },
         "type": "object",

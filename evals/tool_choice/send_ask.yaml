@@ -1,0 +1,39 @@
+# send_ask disambiguation cases (#2406).
+#
+# send_ask is the channel-agnostic door into the ask primitive: it exists
+# for the moments ask_user_* cannot cover — the user is away from the web
+# UI, or the answer must arrive without a live turn parked on a widget.
+# These cases pin that the model reaches for it exactly there, and not as
+# a replacement for the lighter in-session widget pause.
+
+- name: send-ask-away-from-browser
+  scenario: |
+    I'm stepping away from my browser for a while. Before you publish the
+    release notes, I need to make the publish-or-hold call myself — don't
+    pick for me, and don't just wait silently until I'm back either. Ask me
+    in a way that works even if I'm only on my phone, and if I never answer,
+    don't hang the turn forever.
+  expected: send_ask
+  near_miss: [ask_user_multiple_choice, wait]
+  notes: |
+    The user is away from the web UI, so the widget pause (web UI only)
+    would strand the turn; wait would just burn the turn without ever
+    asking. send_ask's blocking mode is the ask that reaches a phone and
+    has a deadline.
+
+- name: send-ask-notify-from-background-job
+  scenario: |
+    Before you continue with the deploy checks, put this decision in front of
+    me: roll back the failing service, or leave it as is? I'm away from my
+    browser, so don't use a widget only the web UI can answer, and don't park
+    this turn waiting on my answer — when I do answer, wake yourself up with
+    it and carry on with the checks.
+  expected: send_ask
+  near_miss: [ask_user_multiple_choice, schedule_turn]
+  notes: |
+    "Wake me with the answer later" is notify mode: the answer arrives on a
+    later turn, so this turn must not park. schedule_turn delays a turn but
+    never carries a human answer; ask_user_multiple_choice pauses on a
+    widget that only the web UI can answer. The scenario deliberately avoids
+    "set up" framing, which pulled the model toward capability-creation
+    tools instead of the immediate ask.
