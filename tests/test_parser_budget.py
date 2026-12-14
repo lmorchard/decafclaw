@@ -17,7 +17,6 @@ from decafclaw.parser_budget import DEFAULT_MAX_COMMAND_CHARS, ParserBudget, Par
 from decafclaw.security_monitor import SecurityStatus, evaluate_command
 from decafclaw.shell_readonly import is_read_only_command
 
-
 # ---------------------------------------------------------------------------
 # The budget primitive
 # ---------------------------------------------------------------------------
