@@ -198,9 +198,20 @@ Ordinary interactive turns preserve the prompt prefix:
 - `WORKING_MEMORY` and `<activated_skills>` mount after history without replaying.
 - Explicit capability/model/config changes and compaction reset the prefix (logged as `Prompt prefix reset` and recorded in `prefix_changes`).
 
+### Tools-array prefix stability (#2382)
+
+A mutating `tools` array mid-conversation re-bills the provider's KV cache from that turn onward and can break preserved-thinking history checks on newer Claude models (thinking blocks dropped or requests rejected). The tools array is now cache-stable by construction:
+
+- **Base + promoted split.** `build_tool_list()` keeps the canonical, name-sorted base set in turn-0 order. Disclosures — `tool_search` fetches, newly activated skill tools, unsuppressed MCP servers — append at the **tail** in discovery order via `order_tools_by_promotions()` and are never re-sorted into the middle. Steady turns produce a byte-identical array.
+- **Promotion ledger.** Each disclosure records `{"name", "reason"}` in `ctx.skills.data["tool_promotions"]` (sidecar-persisted like `fetched_tools`, first-discovery-wins). Reasons: `tool_search`, `auto_fetch` (direct call of a deferred tool), `activate_skill` (always-loaded skills are base, not promotions), `mcp_unsuppress`. The ledger survives restarts, so ordering does not drift across sessions.
+- **Monotonic membership.** Active membership never shrinks within a conversation: `classify_tools(active_floor=...)` restores any floor-named tool the budget fill would defer, and `record_active_floor()` grows the floor (`ctx.skills.data["tools_active_floor"]`) with every active set. A promotion can never evict an already-active tool. Safety exclusions (tripped breakers, hidden-skill tools, suppressed MCP servers) still win — the floor cannot re-admit them.
+- **Churn telemetry.** `DiagnosticsAndTelemetryExtension` hashes the outgoing tools array (`tools_churn` in `last_request.json`: hash, `changed`, `added`/`removed` names, and ledger `reasons`), tracked separately from the system-prompt fingerprints and compared across turns, so mid-conversation tools mutations are visible per turn.
+- **Specialist quarantine.** Heavy domain toolboxes (CAD, Firefox BiDi, Home Assistant) belong in specialist agent profiles whose `tools` array is fixed from turn zero — see [agent profiles](../agents/profiles.md#fixed-toolsets-for-heavy-toolboxes-2382).
+- **Native `defer_loading` (investigation note).** Provider-native deferred tool schemas (Anthropic/OpenAI server-side tool search) would keep the declared list invariant across turns. Out of scope for this pass: local models often ignore a dispatch bridge, and provider support is uneven. The ledger/floor design above is provider-agnostic and works without it.
+
 ## Context inspection
 
-Each turn writes `context.json` (diagnostics, token sources, cache hit rate, memory candidates, cleanup stats) and `last_request.json` (canonical model, messages, tools, slot-attributed sources, and the `prefix_rent` breakdown: payload-measured `system`/`tools` tokens plus the composer's fixed-prefix `total` estimate, #2283). View in the Web UI context inspector popover (`GET /api/conversations/{id}/context` and `/context/raw`).
+Each turn writes `context.json` (diagnostics, token sources, cache hit rate, memory candidates, cleanup stats) and `last_request.json` (canonical model, messages, tools, slot-attributed sources, the `prefix_rent` breakdown: payload-measured `system`/`tools` tokens plus the composer's fixed-prefix `total` estimate, #2283, and `tools_churn`: tools-array hash plus added/removed names and promotion reasons, #2382). View in the Web UI context inspector popover (`GET /api/conversations/{id}/context` and `/context/raw`).
 
 ## Key files
 

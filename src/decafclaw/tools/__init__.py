@@ -211,7 +211,7 @@ async def execute_tool(ctx: "Context", name: str, arguments: dict) -> ToolResult
         is_skill_tool = name in skill_tool_owners
         if name in deferred_names and not is_skill_tool:
             log.debug(f"Auto-fetching deferred tool: {name}")
-            add_fetched_tools(ctx, {name})
+            add_fetched_tools(ctx, {name}, reason="auto_fetch")
             fn = extra_tools.get(name) or TOOLS.get(name)
         if fn is None:
             # Tool name belongs to a discovered skill — surface that

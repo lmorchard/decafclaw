@@ -108,6 +108,7 @@ async def _set_enabled(ctx: "Context", registry, server_name: str, enabled: bool
 def _set_suppressed(ctx: "Context", registry, server_name: str, suppressed: bool) -> ToolResult | str:
     """Toggle a server's tools for this conversation only (#2263)."""
     from decafclaw.mcp_suppression import set_server_suppressed
+    from decafclaw.tools.tool_registry import record_tool_promotions
 
     conv_id = ctx.key("")
     if not conv_id:
@@ -119,6 +120,19 @@ def _set_suppressed(ctx: "Context", registry, server_name: str, suppressed: bool
     set_server_suppressed(ctx.config, conv_id, server_name, suppressed)
     if suppressed:
         return f"MCP server '{server_name}' suppressed for this conversation."
+    # Tail-append promotions (#2382): the restored server's tools enter the
+    # active set at the tail in discovery order instead of being re-sorted
+    # into the middle. Enumerated from the registry; a server known only on
+    # disk (not connected yet) records nothing — its tools will be appended
+    # once they connect and are fetched or unsuppressed again.
+    if registry is not None:
+        state = registry.servers.get(server_name)
+        if state is not None:
+            record_tool_promotions(
+                ctx,
+                {td.get("function", {}).get("name", "") for td in state.tool_definitions},
+                "mcp_unsuppress",
+            )
     return f"MCP server '{server_name}' restored for this conversation."
 
 

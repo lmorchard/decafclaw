@@ -21,6 +21,7 @@ from __future__ import annotations
 import asyncio
 import copy
 import dataclasses
+import hashlib
 import json
 import logging
 from typing import Any, cast
@@ -100,6 +101,48 @@ def _write_snapshot(config: Any, conv_id: str, snapshot: dict[str, Any]) -> None
     path.write_text(json.dumps(snapshot, indent=2, default=str), encoding="utf-8")
 
 
+def _tool_names(tools: list[dict]) -> list[str]:
+    return [str(td.get("function", {}).get("name", "")) for td in tools]
+
+
+def _tools_churn(
+    ctx: Any, conv_id: str, tools: list[dict], history: dict[str, tuple[str, list[str]]]
+) -> dict[str, Any]:
+    """Mid-conversation tools-array churn for this request (#2382).
+
+    Hashes the outgoing ``tools`` array (same digest scheme as
+    ``record_prefix``), compares it against the previous LLM call for this
+    conversation, and reports what moved: the hash always, ``added`` /
+    ``removed`` names and the promotion ``reasons`` (from the ledger in
+    ``ctx.skills.data``) when the array changed. Tracked as its own signal —
+    separate from the system-prompt fingerprints — so tools-array churn is
+    visible per turn instead of hiding in token totals.
+    """
+    from decafclaw.tools.tool_registry import get_tool_promotions
+
+    digest = hashlib.sha256(json.dumps(tools, sort_keys=True).encode()).hexdigest()
+    names = _tool_names(tools)
+    previous = history.get(conv_id)
+    # History is kept after settle (unlike _snapshots) so churn is measured
+    # across turns, not just within one. First observation has no baseline:
+    # reported as unchanged.
+    history[conv_id] = (digest, names)
+    if previous is None or previous[0] == digest:
+        return {"hash": digest, "changed": False, "added": [], "removed": [], "reasons": {}}
+    prev_names = previous[1]
+    prev_set = set(prev_names)
+    added = [name for name in names if name not in prev_set]
+    removed = [name for name in prev_names if name not in set(names)]
+    reasons: dict[str, str] = {}
+    if added:
+        ledger = {entry.get("name"): entry.get("reason", "") for entry in get_tool_promotions(ctx)}
+        for name in added:
+            reason = ledger.get(name)
+            if reason:
+                reasons[name] = reason
+    return {"hash": digest, "changed": True, "added": added, "removed": removed, "reasons": reasons}
+
+
 class DiagnosticsAndTelemetryExtension(BaseExtension):
     """Observe the turn loop for the Context Inspector and Prometheus metrics."""
 
@@ -113,6 +156,10 @@ class DiagnosticsAndTelemetryExtension(BaseExtension):
         # Turns are serialized per conversation, so one entry is enough; it is
         # replaced on every call and consumed by the turn's settle hook.
         self._snapshots: dict[str, dict[str, Any]] = {}
+        # conv_id -> (tools-array digest, ordered tool names) from the
+        # previous BEFORE_LLM_CALL (#2382). Kept across settle so tools-array
+        # churn is measured between turns, not just within one.
+        self._tools_history: dict[str, tuple[str, list[str]]] = {}
 
     def enable(self, bus: EventBus) -> list[str]:
         self.disable(bus)
@@ -125,6 +172,7 @@ class DiagnosticsAndTelemetryExtension(BaseExtension):
     def disable(self, bus: EventBus) -> None:
         super().disable(bus)
         self._snapshots.clear()
+        self._tools_history.clear()
 
     def on_before_llm_call(self, ctx: Any, messages: list[dict], tools: list[dict]) -> None:
         """Capture the outgoing request payload; never mutate it."""
@@ -147,6 +195,10 @@ class DiagnosticsAndTelemetryExtension(BaseExtension):
             rent = _prefix_rent(ctx, messages, tools)
             if rent is not None:
                 snapshot["prefix_rent"] = rent
+            # #2382 — tools-array churn: hash plus added/removed names and
+            # promotion reasons, tracked separately from system-prompt
+            # changes so mid-conversation tools mutations are visible.
+            snapshot["tools_churn"] = _tools_churn(ctx, conv_id, tools, self._tools_history)
             self._snapshots[conv_id] = snapshot
         except Exception as exc:  # fail-open observer
             log.warning("Diagnostics snapshot capture failed for %s: %s", conv_id, exc)

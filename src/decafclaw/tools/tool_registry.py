@@ -124,6 +124,7 @@ def classify_tools(
     model_name: str = "",
     tripped_names: set[str] | None = None,
     suppressed_mcp_servers: set[str] | None = None,
+    active_floor: set[str] | None = None,
 ) -> tuple[list[dict], list[dict], int]:
     """Split tool definitions into active and deferred sets by priority.
 
@@ -164,6 +165,13 @@ def classify_tools(
     warning fires on every iteration even though the floor is included by
     design.
 
+    ``active_floor`` (#2382) names tools this conversation has already shown
+    active. A floor-named tool that the budget fill would defer is restored
+    to the active set: active membership is monotonic within a conversation,
+    and a promotion must never evict an already-active tool. Safety
+    exclusions still win — tripped, hidden-skill, and suppressed-MCP tools
+    never reach a bucket, so the floor cannot re-admit them.
+
     Returns ``(active, deferred, effective_budget)``. Callers that display
     token accounting must use the returned budget instead of recomputing it,
     so the report cannot diverge from the classification.
@@ -180,6 +188,7 @@ def classify_tools(
     fetched_names = set(fetched_names or ())
     skill_tool_names = set(skill_tool_names or ())
     tripped_names = set(tripped_names or ())
+    active_floor = set(active_floor or ())
     # Registry server names may contain hyphens, but namespaced tool names
     # carry the underscore-normalized segment (_normalize_server_segment).
     # Normalize both sides so the comparison matches either spelling.
@@ -290,6 +299,26 @@ def classify_tools(
 
     _fill(normal)
     _fill(low)
+
+    # Monotonic membership (#2382): a tool this conversation already showed
+    # active stays active — a promotion must never evict it, even when the
+    # budget would no longer afford it. Safety exclusions (tripped breakers,
+    # hidden skill tools, suppressed MCP servers) never reach a bucket above,
+    # so the floor cannot re-admit them: they sit in their own deferred lists.
+    if active_floor:
+        active_ids = {id(td) for td in active}
+        restored: list[dict] = []
+        remaining_deferred: list[dict] = []
+        for td in deferred:
+            name = td.get("function", {}).get("name", "")
+            if name in active_floor and id(td) not in active_ids:
+                restored.append(td)
+                active_ids.add(id(td))
+                active_tokens += token_cost[id(td)]
+            else:
+                remaining_deferred.append(td)
+        active.extend(restored)
+        deferred[:] = remaining_deferred
 
     # Hidden skill tools (from non-activated skills) always land in
     # deferred regardless of budget — they're for tool_search lookup,
@@ -640,10 +669,121 @@ def get_fetched_tools(ctx: "Context") -> set[str]:
     return set(raw)
 
 
-def add_fetched_tools(ctx: "Context", names: set[str]) -> None:
-    """Add tool names to the fetched set in ctx.skills.data."""
+def add_fetched_tools(ctx: "Context", names: set[str], reason: str = "tool_search") -> None:
+    """Add tool names to the fetched set in ctx.skills.data.
+
+    Each fetch is also recorded in the conversation's promotion ledger
+    (#2382) so the tools array can append the newly promoted tools at the
+    tail instead of re-sorting them into the middle.
+    """
     existing = get_fetched_tools(ctx)
     ctx.skills.data["fetched_tools"] = sorted(existing | names)
+    record_tool_promotions(ctx, names, reason)
+
+
+# -- Promotion ledger & tail-append ordering (#2382) ---------------------------
+
+
+def record_tool_promotions(ctx: "Context", names, reason: str) -> None:
+    """Append tool names to the conversation's promotion ledger.
+
+    The ledger records, in discovery order, the tools that entered the
+    active set through a disclosure event — ``tool_search`` matches, newly
+    activated skill tools, unsuppressed MCP tools. :func:`build_tool_list`
+    places ledgered tools at the tools-array tail in this order, so
+    promotions append without moving any earlier entry: the base prefix
+    stays byte-identical for the provider's cache.
+
+    Stored in ``ctx.skills.data`` (sidecar-persisted like ``fetched_tools``)
+    so the ordering survives restarts. Names are deduped first-discovery-
+    wins; within one event names are sorted because set iteration order
+    varies between processes and the ledger must be deterministic.
+    """
+    if ctx.skills.data is None:  # pragma: no cover - SkillState defaults to {}
+        ctx.skills.data = {}
+    ledger = ctx.skills.data.get("tool_promotions")
+    if not isinstance(ledger, list):
+        ledger = []
+    known = {entry.get("name") for entry in ledger if isinstance(entry, dict)}
+    for name in sorted({n for n in names if n}):
+        if name not in known:
+            ledger.append({"name": name, "reason": reason})
+            known.add(name)
+    ctx.skills.data["tool_promotions"] = ledger
+
+
+def get_tool_promotions(ctx: "Context") -> list[dict]:
+    """Return the conversation's promotion ledger, oldest discovery first."""
+    data = getattr(ctx.skills, "data", None) or {}
+    ledger = data.get("tool_promotions")
+    if not isinstance(ledger, list):
+        return []
+    return [entry for entry in ledger if isinstance(entry, dict) and entry.get("name")]
+
+
+def order_tools_by_promotions(active: list[dict], promotions: list[dict]) -> list[dict]:
+    """Split the active list into base + promoted sets (#2382).
+
+    Base tools keep their classified (canonical) order; ledgered tools move
+    to the tail in discovery order. Promotions append at the tail and are
+    never re-sorted into the middle, so steady turns keep the tools array
+    byte-identical. Membership is untouched: a ledgered tool that
+    classification deferred (budget) stays deferred.
+    """
+    if not promotions or not active:
+        return active
+    order: dict[str, int] = {}
+    for i, entry in enumerate(promotions):
+        name = entry.get("name")
+        if name:
+            order.setdefault(name, i)
+    if not order:
+        return active
+    base: list[dict] = []
+    promoted: list[tuple[int, dict]] = []
+    for td in active:
+        name = td.get("function", {}).get("name", "")
+        if name in order:
+            promoted.append((order[name], td))
+        else:
+            base.append(td)
+    promoted.sort(key=lambda pair: pair[0])
+    return base + [td for _index, td in promoted]
+
+
+# -- Active-membership floor (#2382) -------------------------------------------
+
+
+def get_active_floor(ctx: "Context") -> set[str]:
+    """Tool names this conversation has already shown active.
+
+    Membership is monotonic: a tool in the floor stays active even when a
+    later classification would defer it (a promotion must never evict an
+    already-active tool). Persisted in ``ctx.skills.data`` like the fetched
+    set, so the guarantee survives restarts.
+    """
+    data = getattr(ctx.skills, "data", None) or {}
+    raw = data.get("tools_active_floor")
+    if isinstance(raw, set):
+        return set(raw)
+    if isinstance(raw, list):
+        return {name for name in raw if isinstance(name, str) and name}
+    return set()
+
+
+def record_active_floor(ctx: "Context", active_defs: list[dict]) -> None:
+    """Grow the conversation's active-membership floor with the current
+    active set. Monotonic: later, smaller sets never shrink it."""
+    names = {td.get("function", {}).get("name", "") for td in active_defs}
+    names.discard("")
+    if not names:
+        return
+    if ctx.skills.data is None:  # pragma: no cover - SkillState defaults to {}
+        ctx.skills.data = {}
+    floor = get_active_floor(ctx)
+    if names <= floor:
+        return
+    ctx.skills.data["tools_active_floor"] = sorted(floor | names)
 
 
 # -- Tool guidance rendering & trust gating -----------------------------------
