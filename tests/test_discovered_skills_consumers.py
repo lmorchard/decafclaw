@@ -106,6 +106,15 @@ REVIEWED_CONSUMERS: dict[tuple[str, str], str] = {
     "is gated the same way.",
     # -- deliberate permits ----------------------------------------------------
     (
+        "skill_meditation.py",
+        "registered_skills",
+    ): "PERMITS read-only enumeration: names, trust tiers, and real SKILL.md "
+    "paths of registered skills for the meditation audit digest (#2170). "
+    "Grants no capability — no activation, no tools.py import, no in-place "
+    "mutation; proposals are diff artifacts under workspace/skill_meditations/ "
+    "that an operator reviews, so a workspace-tier (agent-writable) entry can "
+    "be listed safely.",
+    (
         "skills/__init__.py",
         "activate_skills_for_workflow",
     ): "PERMITS workspace tier deliberately — a workflow author named the "
