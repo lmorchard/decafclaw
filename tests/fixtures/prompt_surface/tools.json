@@ -2,7 +2,7 @@
   "token_estimate": {
     "active_tool_count": 39,
     "deferred_text_tokens": 1432,
-    "deferred_tool_count": 120,
+    "deferred_tool_count": 123,
     "deferred_tools": [
       "admin_append",
       "admin_delete",
@@ -45,6 +45,9 @@
       "marimo_inspect",
       "marimo_list_sessions",
       "marimo_open_in_canvas",
+      "meditation_propose",
+      "meditation_read_skill",
+      "meditation_scan",
       "newsletter_list_recent_memories",
       "newsletter_list_scheduled_activity",
       "newsletter_list_vault_changes",
@@ -126,7 +129,7 @@
       "workspace_search"
     ],
     "guidance_text_tokens": 176,
-    "system_prompt_tokens": 8770,
+    "system_prompt_tokens": 8817,
     "tool_definitions_tokens": 11824,
     "tool_surface_tokens": 13432
   },
