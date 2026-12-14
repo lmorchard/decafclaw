@@ -991,21 +991,33 @@ async def run_test(config: Config, test_case: dict) -> dict:
             compaction_events.append(event)
 
     bus.subscribe(_collect_compaction_end)
-    # Turn-loop reflection policy lives in a core extension (#1508). Mount it
-    # so eval turns keep the reflection behavior they had in core: several
-    # cases set `reflection.enabled: false` because the judge can retry into
-    # unexpected tool calls. Only reflection is mounted here — the rest of the
-    # default extension battery (vault retrieval, notes, journal) changes the
-    # composed context, which would move every eval baseline in one change.
-    reflection_entries = {
-        name: ext_cfg for name, ext_cfg in config.extensions.items() if (ext_cfg.type or name) == "reflection"
+    # Mount the turn-loop extensions eval mode needs. Reflection policy
+    # lives in a core extension (#1508); mounting it keeps eval turns on the
+    # same judge-retry behavior they had in core. Compaction must be mounted
+    # too (#1833): ``find_compaction_extension`` only sees extensions
+    # registered on this case's manager, and with no compaction entry there
+    # it returns None — proactive compaction is then skipped and every
+    # compaction assertion fails with "no compaction_end event observed"
+    # no matter what the case configures. The rest of the default extension
+    # battery (vault retrieval, notes, journal) stays unmounted: those
+    # change the composed context, which would move every eval baseline in
+    # one change. Compaction is baseline-neutral — with default thresholds
+    # no eval case compacts, and cases that lower ``compaction.max_tokens``
+    # get exactly the compaction they asked for. An explicit
+    # ``enabled: false`` entry in the base config is respected.
+    extension_entries = {
+        name: ext_cfg
+        for name, ext_cfg in config.extensions.items()
+        if (ext_cfg.type or name) in ("reflection", "compaction")
     }
-    if not reflection_entries and config.reflection.enabled:
+    if "reflection" not in extension_entries and config.reflection.enabled:
         # Programmatically built Configs (no load_config seeding) still had
         # inline reflection before #1508; keep that behavior. An explicit
         # `enabled: false` entry suppresses this because the entry exists.
-        reflection_entries = {"reflection": ExtensionConfig(enabled=True, type="reflection", options={})}
-    extension_manager = init_extensions(replace(config, extensions=reflection_entries), bus)
+        extension_entries["reflection"] = ExtensionConfig(enabled=True, type="reflection", options={})
+    if not any((ext_cfg.type or name) == "compaction" for name, ext_cfg in extension_entries.items()):
+        extension_entries["compaction"] = ExtensionConfig(enabled=True, type="compaction", options={})
+    extension_manager = init_extensions(replace(config, extensions=extension_entries), bus)
     manager = _EvalConversationManager(config, bus, auto_confirm=auto_confirm)
     ctx = Context(config=config, event_bus=bus)
     ctx.extension_manager = extension_manager

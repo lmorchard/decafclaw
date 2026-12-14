@@ -583,3 +583,67 @@ async def test_run_test_unknown_expect_key_raises(tmp_path, monkeypatch):
             config,
             {"name": "typo", "input": "hello", "expect": {"compaction_occured": True}},
         )
+
+
+# --- eval-mode extension mounting (#1833) ---
+
+
+@pytest.mark.asyncio
+async def test_run_test_mounts_compaction_extension(tmp_path, monkeypatch):
+    """Eval mode must mount the compaction extension on the case's bus.
+
+    ``find_compaction_extension`` only sees extensions registered on this
+    case's manager; without a compaction entry there it returns None,
+    proactive compaction is skipped, and every compaction assertion fails
+    with "no compaction_end event observed" no matter what the case
+    configures. The fake turn inspects the live context: if the mounting
+    regresses, nothing is found and the case fails.
+    """
+    from decafclaw.config import Config
+    from decafclaw.eval.runner import _build_test_config, run_test
+    from decafclaw.extensions.compaction import find_compaction_extension
+    from decafclaw.media import ToolResult
+
+    seen: list = []
+
+    async def _fake_turn(ctx, user_message, history, *args, **kwargs):
+        seen.append(find_compaction_extension(ctx))
+        history.append({"role": "assistant", "content": "ok"})
+        return ToolResult(text="ok")
+
+    monkeypatch.setattr("decafclaw.eval.runner.run_agent_turn", _fake_turn)
+
+    config = _build_test_config(Config(), {"setup": {}}, str(tmp_path))
+    result = await run_test(config, {"name": "mount", "input": "hello", "expect": {}})
+    assert result["status"] == "pass", result.get("failure_reason")
+    assert seen and seen[0] is not None, "compaction extension was not mounted for eval turns"
+
+
+@pytest.mark.asyncio
+async def test_run_test_respects_explicit_compaction_disable(tmp_path, monkeypatch):
+    """A base config with ``extensions.compaction.enabled: false`` keeps
+    compaction off in eval mode — the default mount must not resurrect it."""
+    from dataclasses import replace
+
+    from decafclaw.config import Config
+    from decafclaw.config_types import ExtensionConfig
+    from decafclaw.eval.runner import _build_test_config, run_test
+    from decafclaw.extensions.compaction import find_compaction_extension
+    from decafclaw.media import ToolResult
+
+    async def _fake_turn(ctx, user_message, history, *args, **kwargs):
+        assert find_compaction_extension(ctx) is None, "explicitly disabled compaction was mounted anyway"
+        history.append({"role": "assistant", "content": "ok"})
+        return ToolResult(text="ok")
+
+    monkeypatch.setattr("decafclaw.eval.runner.run_agent_turn", _fake_turn)
+
+    base = replace(
+        Config(),
+        extensions={
+            "compaction": ExtensionConfig(enabled=False, type="compaction", options={}),
+        },
+    )
+    config = _build_test_config(base, {"setup": {}}, str(tmp_path))
+    result = await run_test(config, {"name": "disabled", "input": "hello", "expect": {}})
+    assert result["status"] == "pass", result.get("failure_reason")

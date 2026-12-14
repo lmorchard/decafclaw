@@ -14,7 +14,9 @@ import re
 from collections import Counter
 from pathlib import PurePosixPath
 
-CANONICAL_AXES: frozenset[str] = frozenset({"retrieval", "routing", "answer_quality", "workflow_discipline"})
+CANONICAL_AXES: frozenset[str] = frozenset(
+    {"retrieval", "routing", "answer_quality", "workflow_discipline", "compaction"}
+)
 
 # Tools that load or discover context which stays visible for the rest of the
 # run (skill bodies, outlines). Calling one again within a single run repeats
