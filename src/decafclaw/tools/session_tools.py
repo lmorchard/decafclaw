@@ -654,7 +654,13 @@ async def tool_session_create(
     if profile is not None:
         # Persist the specialist identity BEFORE the kickoff turn queues, so
         # the first turn (and every later one) restores it from disk.
-        _persist_specialist_binding(ctx, new_conv.conv_id, profile)
+        _persist_specialist_binding(
+            ctx.config,
+            new_conv.conv_id,
+            profile,
+            active_model=ctx.active_model or "",
+            manager=ctx.manager,
+        )
 
     sender_conv_id = _resolve_conv_id(ctx)
 
@@ -785,7 +791,7 @@ def _resolve_specialist_model(config, profile, caller_model: str) -> str:
     return resolve_profile_model(config, profile, caller_model)
 
 
-def _persist_specialist_binding(ctx: "Context", conv_id: str, profile) -> str:
+def _persist_specialist_binding(config, conv_id: str, profile, *, active_model: str = "", manager=None) -> str:
     """Persist a standalone session's specialist identity before its first turn (#2301).
 
     Writes the same ``agent_profile.json`` sidecar :mod:`delegate` writes
@@ -794,17 +800,22 @@ def _persist_specialist_binding(ctx: "Context", conv_id: str, profile) -> str:
     turn that targets ``conv_id`` restores the identity through
     ``agent.py``'s ``_setup_turn_state``, so the workbench survives
     daemon restarts. Returns the resolved model name ("" when none).
+
+    Takes the pieces of ``ctx`` it needs (``config``, the caller's active
+    model, the manager) as arguments so non-tool callers — the web
+    ``POST /api/conversations`` route (#2339) — can share the exact
+    persistence path.
     """
     from ..agents import resolve_profile_skills  # deferred: circular dep
     from ..archive import append_message  # deferred: circular dep
     from ..persistence import AgentProfileBinding, write_agent_profile_binding, write_skills_state
     from .skill_tools import _compute_skill_hash  # deferred: circular dep
 
-    allowed = _resolve_specialist_toolset(ctx.config, profile)
-    model = _resolve_specialist_model(ctx.config, profile, ctx.active_model or "")
+    allowed = _resolve_specialist_toolset(config, profile)
+    model = _resolve_specialist_model(config, profile, active_model)
 
     write_agent_profile_binding(
-        ctx.config,
+        config,
         conv_id,
         AgentProfileBinding(
             agent_profile=profile.name,
@@ -815,21 +826,20 @@ def _persist_specialist_binding(ctx: "Context", conv_id: str, profile) -> str:
         ),
     )
 
-    pinned = resolve_profile_skills(ctx.config, profile)
+    pinned = resolve_profile_skills(config, profile)
     if pinned:
         # Record the pinned skills' activation state so the sidecar merge
         # in `_setup_turn_state` keeps them active across restarts. Their
         # bodies ride in the specialist prompt, so `_apply_agent_profile_
         # binding` marks them `body_in_prompt` and the composer never
         # renders them twice.
-        write_skills_state(ctx.config, conv_id, {s.name: _compute_skill_hash(s) for s in pinned})
+        write_skills_state(config, conv_id, {s.name: _compute_skill_hash(s) for s in pinned})
 
-    manager = ctx.manager
     if manager is not None and model:
         # Teach the manager the model so streaming/UI resolve it from the
         # kickoff turn, and archive the model row the reload path scans.
         manager.set_flag(conv_id, "active_model", model)
-        append_message(ctx.config, conv_id, {"role": "model", "content": model})
+        append_message(config, conv_id, {"role": "model", "content": model})
 
     return model
 

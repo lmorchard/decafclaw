@@ -739,6 +739,93 @@ conversation-sidebar .conv-list + .vault-action-btns {
   margin: 0;
 }
 
+/* Specialist launcher (#2339): a <details> menu beside + Chat that lists
+   the standalone-capable specialist profiles. The summary mimics the row's
+   outline buttons; the menu drops below it, anchored to the trigger. */
+.vault-action-btns .specialist-launcher {
+  position: relative;
+  flex: 1;
+  margin: 0;
+}
+
+.vault-action-btns .specialist-launcher > summary {
+  display: flex;
+  align-items: center;
+  list-style: none;
+  cursor: pointer;
+  font-size: 0.9rem;
+  padding: 0.4rem 0.75rem;
+  margin: 0;
+  border: 1px solid var(--pico-muted-border-color);
+  border-radius: var(--pico-border-radius);
+  background: transparent;
+  color: inherit;
+}
+
+.vault-action-btns .specialist-launcher > summary::-webkit-details-marker {
+  display: none;
+}
+
+/* Pico floats a chevron on every `details summary::after`; the launcher
+   label carries its own affordance, so suppress the injected one (same
+   treatment as the row kebab). */
+.vault-action-btns .specialist-launcher > summary::after {
+  display: none;
+  content: none;
+}
+
+.vault-action-btns .specialist-launcher[open] > summary {
+  background: var(--pico-form-element-background-color);
+}
+
+.vault-action-btns .specialist-launcher-items {
+  position: absolute;
+  left: 0;
+  top: 100%;
+  z-index: 30;
+  min-width: 14rem;
+  display: grid;
+  gap: 0.1rem;
+  padding: 0.25rem;
+  background: var(--pico-card-background-color);
+  border: 1px solid var(--pico-muted-border-color);
+  border-radius: 0.4rem;
+  box-shadow: 0 6px 18px rgb(0 0 0 / 25%);
+}
+
+.vault-action-btns .specialist-launcher-item {
+  display: block;
+  width: 100%;
+  text-align: left;
+  background: none;
+  border: none;
+  border-radius: 0.25rem;
+  padding: 0.4rem 0.5rem;
+  color: var(--pico-color);
+  font-size: 0.85rem;
+  cursor: pointer;
+}
+
+.vault-action-btns .specialist-launcher-item:hover,
+.vault-action-btns .specialist-launcher-item:focus-visible {
+  background: var(--pico-form-element-background-color);
+}
+
+.specialist-launcher-name {
+  display: block;
+  font-weight: 600;
+}
+
+.specialist-launcher-desc {
+  display: block;
+  color: var(--pico-muted-color);
+  font-size: 0.75rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 22rem;
+}
+
 .wiki-item {
   cursor: pointer;
   flex-wrap: wrap;

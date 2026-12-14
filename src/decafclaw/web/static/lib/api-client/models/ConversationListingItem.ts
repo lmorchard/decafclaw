@@ -8,5 +8,6 @@ export type ConversationListingItem = {
     created_at: string;
     updated_at: string;
     status?: string;
+    agent_profile?: string;
 };
 

@@ -9,5 +9,6 @@ export type ConversationCreateResponse = {
     updated_at: string;
     folder?: string;
     model?: string;
+    agent_profile?: string;
 };
 

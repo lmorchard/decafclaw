@@ -136,6 +136,8 @@ def _session_item(conv: "ConversationMeta", kind: str, manager) -> dict:
         "created_at": conv.created_at,
         "updated_at": conv.updated_at,
         "status": _activity_status(manager, conv.conv_id),
+        # Specialist badge metadata (#2301, #2339): "" for ordinary sessions.
+        "agent_profile": conv.agent_profile,
     }
 
 

@@ -67,6 +67,10 @@ class ConversationListingItem(BaseModel):
     created_at: str
     updated_at: str
     status: str = "idle"
+    #: Specialist profile name when the session was launched as a standalone
+    #: workbench (#2301, #2339); "" for ordinary sessions. The sidebar badges
+    #: specialist rows from this field.
+    agent_profile: str = ""
 
 
 class SystemConversationListingItem(BaseModel):
@@ -107,6 +111,9 @@ class SessionConversationItem(BaseModel):
     created_at: str = ""
     updated_at: str = ""
     status: str = "idle"
+    #: Specialist profile name for a standalone workbench (#2301, #2339);
+    #: "" for ordinary sessions.
+    agent_profile: str = ""
 
 
 class SessionEntry(BaseModel):
@@ -183,6 +190,7 @@ async def list_conversations(
     for c in filtered:
         item = c.to_dict()
         item["status"] = manager.get_activity_status(c.conv_id) if manager else "idle"
+        item["agent_profile"] = c.agent_profile
         conv_items.append(item)
     return ConversationListingResponse.model_validate(
         {
@@ -234,6 +242,7 @@ async def list_archived_conversations(
     for c in filtered:
         item = c.to_dict()
         item["status"] = manager.get_activity_status(c.conv_id) if manager else "idle"
+        item["agent_profile"] = c.agent_profile
         conv_items.append(item)
     return ConversationListingResponse.model_validate(
         {
@@ -478,6 +487,9 @@ class ConversationCreateRequest(BaseModel):
     model: str = ""
     folder: str = ""
     effort: str = ""
+    #: Specialist profile name (``agents/<name>.md``, ``mode: session|all``)
+    #: the new session boots pinned to (#2339); "" for an ordinary session.
+    agent: str = ""
 
 
 class ConversationCreateResponse(TypedDict):
@@ -487,6 +499,57 @@ class ConversationCreateResponse(TypedDict):
     updated_at: str
     folder: NotRequired[str]
     model: NotRequired[str]
+    agent_profile: NotRequired[str]
+
+
+class AgentProfileEntry(BaseModel):
+    """One specialist profile eligible for standalone sessions (#2339)."""
+
+    name: str
+    description: str
+    #: The profile's preferred model, as declared ("" when it declares none);
+    #: an ordered list joins with ", ".
+    model: str = ""
+    has_initial_prompt: bool = False
+    #: Discovery trust tier: workspace | admin | bundled | extra.
+    trust_tier: str = ""
+    #: ``skills.grants_capability()`` for the profile's placement — False for
+    #: agent-writable workspace profiles, whose capability fields discovery
+    #: stripped.
+    capability_granted: bool = False
+
+
+class AgentsResponse(BaseModel):
+    agents: list[AgentProfileEntry]
+
+
+@_authenticated
+async def list_agents(request: Request, username: str) -> AgentsResponse:
+    """GET /api/agents — specialist profiles that can back standalone
+    sessions (#2339).
+
+    Profiles whose ``mode`` is ``session`` or ``all``; ``subagent``-only
+    profiles are omitted (they are reachable through ``delegate_task``
+    instead). Sorted by name for a stable sidebar launcher.
+    """
+    from ..agents import discover_agents
+    from ..skills import grants_capability
+
+    config = request.app.state.config
+    entries = [
+        AgentProfileEntry(
+            name=p.name,
+            description=p.description,
+            model=", ".join(p.model_preferences()),
+            has_initial_prompt=bool(p.initial_prompt.strip()),
+            trust_tier=p.trust_tier,
+            capability_granted=grants_capability(p),  # type: ignore[arg-type]
+        )
+        for p in discover_agents(config)
+        if p.mode in ("session", "all")
+    ]
+    entries.sort(key=lambda e: e.name)
+    return AgentsResponse(agents=entries)
 
 
 class ConversationForkRequest(BaseModel):
@@ -511,7 +574,15 @@ class ConversationLifecycleResponse(BaseModel):
 
 @_authenticated
 async def create_conversation(request: Request, username: str) -> JSONResponse:
-    """Create a new conversation, optionally in a folder with a model."""
+    """Create a new conversation, optionally in a folder with a model.
+
+    ``agent`` names a discovered specialist profile (``agents/<name>.md``
+    with ``mode: session`` or ``all``): the session boots pinned to that
+    profile through the same sidecar/skill-pinning helper
+    ``session_create(agent=...)`` uses (#2301, #2339). Unknown profiles are
+    404; ``subagent``-only profiles are 400 — those belong to
+    ``delegate_task(agent=...)``.
+    """
     config = request.app.state.config
     body = await request.json()
     folder = str(body.get("folder", "")).strip()
@@ -520,6 +591,28 @@ async def create_conversation(request: Request, username: str) -> JSONResponse:
 
     if model_name and model_name not in config.model_configs and model_name not in picker_models(config):
         return JSONResponse({"error": f"Unknown model: {model_name}"}, status_code=400)
+
+    # Specialist validation before anything is created, so a rejected
+    # profile never leaves an orphan session (session_create's rule).
+    agent_name = str(body.get("agent", "")).strip()
+    profile = None
+    if agent_name:
+        from ..agents import load_agent_profile
+
+        profile = load_agent_profile(config, agent_name)
+        if profile is None:
+            return JSONResponse({"error": f"Unknown agent profile: {agent_name}"}, status_code=404)
+        if profile.mode == "subagent":
+            return JSONResponse(
+                {
+                    "error": (
+                        f"Agent profile '{profile.name}' is subagent-only (mode: subagent) and "
+                        "cannot back a standalone session; use delegate_task(agent=...) to consult it."
+                    )
+                },
+                status_code=400,
+            )
+
     if folder:
         from .conversation_folders import ConversationFolderIndex
 
@@ -529,9 +622,23 @@ async def create_conversation(request: Request, username: str) -> JSONResponse:
     from .conversations import ConversationIndex
 
     index = ConversationIndex(config)
-    conv = index.create(username, title=body.get("title", ""))
+    conv = index.create(username, title=body.get("title", ""), agent_profile=profile.name if profile else "")
     if folder:
         await folder_index.set_folder(conv.conv_id, folder)
+    if profile is not None:
+        # Persist the specialist identity BEFORE the first turn, via the
+        # same #2301 helper session_create uses: binding sidecar, pinned
+        # skills' state, and the resolved model's archive row.
+        from ..tools.session_tools import _persist_specialist_binding
+
+        manager = getattr(request.app.state, "manager", None)
+        _persist_specialist_binding(
+            config,
+            conv.conv_id,
+            profile,
+            active_model=model_name,
+            manager=manager,
+        )
     if model_name:
         from ..archive import append_message
 
@@ -541,6 +648,8 @@ async def create_conversation(request: Request, username: str) -> JSONResponse:
         result["folder"] = folder
     if model_name:
         result["model"] = model_name
+    if profile is not None:
+        result["agent_profile"] = profile.name
     return JSONResponse(result, status_code=201)
 
 
@@ -1410,3 +1519,6 @@ conversation_router.add_api_route(
     methods=["POST"],
     response_model=ConversationLifecycleResponse,
 )
+# Registered last so every historical route keeps its position in the
+# generated OpenAPI spec; the new path simply follows them (#2339).
+conversation_router.add_api_route("/api/agents", list_agents, methods=["GET"], response_model=AgentsResponse)

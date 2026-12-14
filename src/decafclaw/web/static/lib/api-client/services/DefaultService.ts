@@ -3,6 +3,7 @@ import { textRequest as __textRequest } from '../core/request';
 /* istanbul ignore file */
 /* tslint:disable */
 /* eslint-disable */
+import type { AgentsResponse } from '../models/AgentsResponse';
 import type { AsideAnswerRequest } from '../models/AsideAnswerRequest';
 import type { AsideForkRequest } from '../models/AsideForkRequest';
 import type { AsideForkResponse } from '../models/AsideForkResponse';
@@ -299,6 +300,13 @@ export class DefaultService {
     /**
      * Create Conversation
      * Create a new conversation, optionally in a folder with a model.
+     *
+     * ``agent`` names a discovered specialist profile (``agents/<name>.md``
+     * with ``mode: session`` or ``all``): the session boots pinned to that
+     * profile through the same sidecar/skill-pinning helper
+     * ``session_create(agent=...)`` uses (#2301, #2339). Unknown profiles are
+     * 404; ``subagent``-only profiles are 400 — those belong to
+     * ``delegate_task(agent=...)``.
      * @param requestBody
      * @returns ConversationCreateResponse Successful Response
      * @throws ApiError
@@ -309,6 +317,7 @@ export class DefaultService {
             model?: string;
             folder?: string;
             effort?: string;
+            agent?: string;
         },
     ): CancelablePromise<ConversationCreateResponse> {
         return __request(OpenAPI, {
@@ -968,6 +977,23 @@ export class DefaultService {
             errors: {
                 422: `Validation Error`,
             },
+        });
+    }
+    /**
+     * List Agents
+     * GET /api/agents — specialist profiles that can back standalone
+     * sessions (#2339).
+     *
+     * Profiles whose ``mode`` is ``session`` or ``all``; ``subagent``-only
+     * profiles are omitted (they are reachable through ``delegate_task``
+     * instead). Sorted by name for a stable sidebar launcher.
+     * @returns AgentsResponse Successful Response
+     * @throws ApiError
+     */
+    public static listAgentsApiAgentsGet(): CancelablePromise<AgentsResponse> {
+        return __request(OpenAPI, {
+            method: 'GET',
+            url: '/api/agents',
         });
     }
     /**

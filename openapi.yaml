@@ -196,7 +196,12 @@ paths:
                 $ref: '#/components/schemas/HTTPValidationError'
     post:
       summary: Create Conversation
-      description: Create a new conversation, optionally in a folder with a model.
+      description: "Create a new conversation, optionally in a folder with a model.\n\
+        \n``agent`` names a discovered specialist profile (``agents/<name>.md``\n\
+        with ``mode: session`` or ``all``): the session boots pinned to that\nprofile\
+        \ through the same sidecar/skill-pinning helper\n``session_create(agent=...)``\
+        \ uses (#2301, #2339). Unknown profiles are\n404; ``subagent``-only profiles\
+        \ are 400 \u2014 those belong to\n``delegate_task(agent=...)``."
       operationId: create_conversation_api_conversations_post
       responses:
         '201':
@@ -226,6 +231,10 @@ paths:
                 effort:
                   default: ''
                   title: Effort
+                  type: string
+                agent:
+                  default: ''
+                  title: Agent
                   type: string
               title: ConversationCreateRequest
               type: object
@@ -974,6 +983,21 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/HTTPValidationError'
+  /api/agents:
+    get:
+      summary: List Agents
+      description: "GET /api/agents \u2014 specialist profiles that can back standalone\n\
+        sessions (#2339).\n\nProfiles whose ``mode`` is ``session`` or ``all``; ``subagent``-only\n\
+        profiles are omitted (they are reachable through ``delegate_task``\ninstead).\
+        \ Sorted by name for a stable sidebar launcher."
+      operationId: list_agents_api_agents_get
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AgentsResponse'
   /api/notifications:
     get:
       summary: List Notifications
@@ -3204,6 +3228,47 @@ paths:
               schema: {}
 components:
   schemas:
+    AgentProfileEntry:
+      properties:
+        name:
+          type: string
+          title: Name
+        description:
+          type: string
+          title: Description
+        model:
+          type: string
+          title: Model
+          default: ''
+        has_initial_prompt:
+          type: boolean
+          title: Has Initial Prompt
+          default: false
+        trust_tier:
+          type: string
+          title: Trust Tier
+          default: ''
+        capability_granted:
+          type: boolean
+          title: Capability Granted
+          default: false
+      type: object
+      required:
+      - name
+      - description
+      title: AgentProfileEntry
+      description: One specialist profile eligible for standalone sessions (#2339).
+    AgentsResponse:
+      properties:
+        agents:
+          items:
+            $ref: '#/components/schemas/AgentProfileEntry'
+          type: array
+          title: Agents
+      type: object
+      required:
+      - agents
+      title: AgentsResponse
     AsideAnswerRequest:
       properties:
         answer:
@@ -4072,6 +4137,9 @@ components:
         model:
           type: string
           title: Model
+        agent_profile:
+          type: string
+          title: Agent Profile
       type: object
       required:
       - conv_id
@@ -4171,6 +4239,10 @@ components:
           type: string
           title: Status
           default: idle
+        agent_profile:
+          type: string
+          title: Agent Profile
+          default: ''
       type: object
       required:
       - conv_id
@@ -4998,6 +5070,10 @@ components:
           type: string
           title: Status
           default: idle
+        agent_profile:
+          type: string
+          title: Agent Profile
+          default: ''
       type: object
       required:
       - conv_id
