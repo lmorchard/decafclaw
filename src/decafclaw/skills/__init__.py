@@ -139,6 +139,69 @@ class SkillRejection:
     reason: str
 
 
+@dataclass
+class CandidateRecord:
+    """Diagnostic record for one SKILL.md considered during a discovery pass.
+
+    Produced by `discover_skills(candidates=...)` and consumed by
+    `explain_skill_resolution` (#1145): one record per candidate, in scan
+    order, so a read-only view can say which same-named definition won,
+    which alternatives were shadowed/rejected/skipped, and where a winner's
+    native tools actually come from. Recording is strictly observational —
+    passing an accumulator never changes what discovery selects or grants.
+
+    Outcomes:
+    - ``"selected"`` — won its name and entered the catalog. Carries the
+      tool-origin provenance (``has_tools``/``tools_location``/
+      ``tools_trust_tier``/``tools_inherited``) and the capability verdicts
+      (``grants``/``tools_grant``) computed by the existing
+      `grants_capability`/`tools_grant_capability` checks, plus any
+      capability requests trust policy ignored (``ignored``).
+    - ``"shadowed"`` — valid, but a higher-precedence candidate already won
+      this name. ``winner_location`` names the winning definition.
+    - ``"rejected"`` — SKILL.md failed validation; ``reason`` is the
+      actionable first failure (same text `rejections` carries).
+    - ``"skipped-env"`` — valid, but `requires.env` vars are unset;
+      ``reason`` lists them.
+    """
+
+    name: str
+    tier: str
+    path: Path  # the skill directory that was considered
+    outcome: str  # "selected" | "shadowed" | "rejected" | "skipped-env"
+    reason: str = ""
+    winner_location: Path | None = None  # shadowed: where the winning definition lives
+    # Winner-only provenance:
+    has_tools: bool = False
+    tools_location: Path | None = None  # where the native tools come from, if any
+    tools_trust_tier: str | None = None  # trust tier of the tools' origin
+    tools_inherited: bool = False  # True when the tools come from another skill's directory
+    grants: bool = False  # grants_capability(info) for the winner
+    tools_grant: bool = False  # tools_grant_capability(info) for the winner
+    ignored: list[str] = field(default_factory=list)  # capability requests denied by trust policy
+    promoted: bool = False  # schedule promotion applied via config.trusted_workspace_skills
+
+
+def display_skill_path(config, path: Path | None) -> str:
+    """Show a skill path relative to a meaningful root, redacting external ones.
+
+    For paths under the workspace or agent root, the relative path is shown.
+    For anything outside both roots (e.g. an absolute ``extra_skill_paths``
+    entry), only the trailing ``<skill-dir>/<file>`` segments are echoed so
+    host paths are not leaked into agent-visible output. Shared by
+    `explain_skill_resolution` and the refresh_skills rejection display.
+    A None path (no such location recorded) renders as "(unknown)".
+    """
+    if path is None:
+        return "(unknown)"
+    for root in (config.workspace_path, config.agent_path):
+        try:
+            return str(path.relative_to(root))
+        except ValueError:
+            continue
+    return str(Path(*path.parts[-2:])) if len(path.parts) >= 2 else str(path)
+
+
 def substitute_skill_placeholders(body: str, *, arguments: str = "", skill_dir: str = "") -> str:
     """Substitute `$ARGUMENTS`, positional (`$0`..`$n`), and `$SKILL_DIR`
     placeholders in a skill/schedule body.
@@ -625,7 +688,11 @@ def find_misplaced_skills(config) -> list[tuple[str, str]]:
     return found
 
 
-def discover_skills(config, rejections: list | None = None) -> list[SkillInfo]:
+def discover_skills(
+    config,
+    rejections: list | None = None,
+    candidates: list[CandidateRecord] | None = None,
+) -> list[SkillInfo]:
     """Scan skill directories and return discovered skills.
 
     Scan order (highest priority first):
@@ -645,6 +712,11 @@ def discover_skills(config, rejections: list | None = None) -> list[SkillInfo]:
     When `rejections` is provided, SKILL.md files that fail validation
     are appended as SkillRejection(path, reason) instead of being
     silently dropped — surfaced by refresh_skills (#595).
+
+    When `candidates` is provided, one CandidateRecord per considered
+    SKILL.md is appended (selected/shadowed/rejected/skipped-env),
+    which is what `explain_skill_resolution` renders (#1145). Recording
+    is observational: it never changes what discovery selects or grants.
     """
     # Each scan entry carries its trust tier so SkillInfo can record
     # where the skill came from. Extra-paths entries all share the
@@ -667,10 +739,26 @@ def discover_skills(config, rejections: list | None = None) -> list[SkillInfo]:
                 log.warning(f"Rejected skill {skill_md}: {reason}")
                 if rejections is not None:
                     rejections.append(SkillRejection(path=skill_md, reason=reason))
+                if candidates is not None:
+                    meta = result.meta or {}
+                    candidates.append(
+                        CandidateRecord(
+                            name=str(meta.get("name") or skill_dir.name),
+                            tier=tier,
+                            path=skill_dir,
+                            outcome="rejected",
+                            reason=reason,
+                        )
+                    )
                 continue
             info = build_skill_info(result)
 
             info.trust_tier = tier
+
+            # Capability requests the trust policy will deny, recorded for
+            # explain_skill_resolution as the strips happen (observational
+            # only — the strips themselves are unchanged).
+            ignored_requests: list[str] = []
 
             # auto-approve and always-loaded are allowed for trusted
             # tiers (bundled / admin / extra) but denied for workspace —
@@ -684,6 +772,7 @@ def discover_skills(config, rejections: list | None = None) -> list[SkillInfo]:
                     skill_dir,
                 )
                 info.auto_approve = False
+                ignored_requests.append("'auto-approve: true' ignored — workspace-tier skills cannot self-approve")
             if info.always_loaded and tier == "workspace":
                 log.warning(
                     "Ignoring 'always-loaded: true' on workspace skill "
@@ -692,6 +781,7 @@ def discover_skills(config, rejections: list | None = None) -> list[SkillInfo]:
                     skill_dir,
                 )
                 info.always_loaded = False
+                ignored_requests.append("'always-loaded: true' ignored — workspace-tier skills cannot always-load")
 
             # `skills_always_loaded` config: opt a trusted-tier skill
             # into always-loaded without editing its SKILL.md. Same
@@ -703,6 +793,9 @@ def discover_skills(config, rejections: list | None = None) -> list[SkillInfo]:
                         "workspace skill '%s' — workspace skills cannot "
                         "always-load.",
                         info.name,
+                    )
+                    ignored_requests.append(
+                        "config.skills_always_loaded entry ignored — workspace-tier skills cannot always-load"
                     )
                 else:
                     info.always_loaded = True
@@ -728,6 +821,16 @@ def discover_skills(config, rejections: list | None = None) -> list[SkillInfo]:
             # Name collision: first-found wins (higher precedence)
             if info.name in seen_skills:
                 log.debug(f"Skill '{info.name}' at {skill_dir} shadowed by {seen_skills[info.name].location}")
+                if candidates is not None:
+                    candidates.append(
+                        CandidateRecord(
+                            name=info.name,
+                            tier=tier,
+                            path=skill_dir,
+                            outcome="shadowed",
+                            winner_location=seen_skills[info.name].location,
+                        )
+                    )
                 continue
 
             # If prompt-only, inherit native tools from a lower-precedence tier before requires.env check
@@ -780,10 +883,37 @@ def discover_skills(config, rejections: list | None = None) -> list[SkillInfo]:
 
             if missing_env:
                 log.debug(f"Skipping skill '{info.name}': missing env vars {missing_env}")
+                if candidates is not None:
+                    candidates.append(
+                        CandidateRecord(
+                            name=info.name,
+                            tier=tier,
+                            path=skill_dir,
+                            outcome="skipped-env",
+                            reason=f"missing env vars: {', '.join(missing_env)}",
+                        )
+                    )
                 continue
 
             seen_skills[info.name] = info
             skills.append(info)
+            if candidates is not None:
+                candidates.append(
+                    CandidateRecord(
+                        name=info.name,
+                        tier=tier,
+                        path=skill_dir,
+                        outcome="selected",
+                        has_tools=info.has_native_tools,
+                        tools_location=info.tools_location,
+                        tools_trust_tier=info.tools_trust_tier,
+                        tools_inherited=info.tools_trust_tier is not None,
+                        grants=grants_capability(info),
+                        tools_grant=tools_grant_capability(info),
+                        ignored=list(ignored_requests),
+                        promoted=info.promoted,
+                    )
+                )
             if info.promoted:
                 promoted_names.add(info.name)
 
@@ -805,6 +935,120 @@ def discover_skills(config, rejections: list | None = None) -> list[SkillInfo]:
 
     log.info(f"Discovered {len(skills)} skills: {[s.name for s in skills]}")
     return skills
+
+
+def explain_skill_resolution(config, name: str | None = None) -> str:
+    """Read-only explanation of how skill discovery resolved each name (#1145).
+
+    Runs the same discovery pass (`discover_skills`) into throwaway
+    accumulators, so the view is derived from the actual resolution logic
+    rather than a parallel directory/precedence list: it names the winning
+    definition for each same-name candidate, every shadowed/rejected/
+    skipped alternative with an actionable reason, where a winner's native
+    tools actually come from (including prompt-only overrides that inherit
+    another tier's tools.py), and which capability requests trust policy
+    ignored — reported through the existing `grants_capability` /
+    `tools_grant_capability` checks, not a new policy.
+
+    Strictly observational: nothing in `config` or the live catalog is
+    mutated, no capability is granted, no tool module is imported beyond
+    what discovery itself imports (trusted tiers only — shadowed candidates
+    never reach the import step), and no configuration secret is echoed
+    (paths go through `display_skill_path`, env var NAMES are actionable
+    but their values never appear). Because it re-runs the scan, it
+    reflects current files without `refresh_skills` having to run first.
+    """
+    candidates: list[CandidateRecord] = []
+    discover_skills(config, candidates=candidates)
+
+    by_name: dict[str, list[CandidateRecord]] = {}
+    for rec in candidates:
+        by_name.setdefault(rec.name, []).append(rec)
+
+    if name is not None:
+        if name not in by_name:
+            considered = ", ".join(sorted(by_name)) if by_name else "(none)"
+            return f"No skill candidate named '{name}' was considered. Names considered: {considered}."
+        names = [name]
+    else:
+        names = [n for n in sorted(by_name) if _noteworthy(by_name[n])]
+        if not names:
+            if not by_name:
+                return "No skills were discovered — nothing to explain."
+            return (
+                f"All {len(by_name)} discovered skills resolved without shadowing, "
+                "rejections, skipped candidates, inherited tools, or policy denials."
+            )
+
+    return "\n\n".join(_explain_skill_block(config, n, by_name[n]) for n in names)
+
+
+def _noteworthy(records: list[CandidateRecord]) -> bool:
+    """True when a skill's resolution has a story worth telling: a non-selected
+    candidate, inherited tools, ignored capability requests, or promotion."""
+    if any(r.outcome != "selected" for r in records):
+        return True
+    winner = next((r for r in records if r.outcome == "selected"), None)
+    return bool(winner and (winner.tools_inherited or winner.ignored or winner.promoted))
+
+
+def _explain_skill_block(config, name: str, records: list[CandidateRecord]) -> str:
+    lines = [f"skill '{name}':"]
+    selected = next((r for r in records if r.outcome == "selected"), None)
+
+    if selected is None:
+        lines.append("  selected: none — every candidate was rejected or skipped (see below)")
+    else:
+        lines.append(f"  selected: {selected.tier} tier — {display_skill_path(config, selected.path)} (prompt body)")
+        if not selected.has_tools:
+            lines.append("  native tools: none — prompt-only skill")
+        elif selected.tools_inherited:
+            lines.append(
+                f"  native tools: INHERITED — {selected.tools_trust_tier} tier definition at "
+                f"{display_skill_path(config, selected.tools_location)} "
+                "(the selected prompt body has no tools.py of its own)"
+            )
+        else:
+            lines.append(f"  native tools: own tools.py at {display_skill_path(config, selected.tools_location)}")
+        if selected.grants:
+            lines.append(
+                f"  trust: grants capability — yes ({selected.tier} tier is trusted; activation skips confirmation)"
+            )
+        else:
+            lines.append(
+                f"  trust: grants capability — no ({selected.tier} tier is agent-writable; "
+                "activation requires user confirmation)"
+            )
+        if selected.has_tools:
+            if selected.tools_grant:
+                lines.append("  tool origin trust: trusted — tools.py may be imported before activation")
+            else:
+                lines.append("  tool origin trust: NOT trusted — tools.py is imported only after activation confirms")
+        for msg in selected.ignored:
+            lines.append(f"  ignored request: {msg}")
+        if selected.promoted:
+            lines.append("  note: promoted for scheduled turns via config.trusted_workspace_skills")
+
+    shadowed = [r for r in records if r.outcome == "shadowed"]
+    if shadowed:
+        lines.append("  shadowed candidates:")
+        for r in shadowed:
+            lines.append(
+                f"    - {r.tier} tier — {display_skill_path(config, r.path)}: "
+                f"shadowed by {display_skill_path(config, r.winner_location)}"
+            )
+    rejected = [r for r in records if r.outcome == "rejected"]
+    if rejected:
+        lines.append("  rejected candidates:")
+        for r in rejected:
+            lines.append(f"    - {r.tier} tier — {display_skill_path(config, r.path)}: {r.reason}")
+    skipped = [r for r in records if r.outcome == "skipped-env"]
+    if skipped:
+        lines.append("  skipped candidates:")
+        for r in skipped:
+            lines.append(f"    - {r.tier} tier — {display_skill_path(config, r.path)}: {r.reason}")
+
+    return "\n".join(lines)
 
 
 def build_skill_tool_owners(skills: list[SkillInfo]) -> dict[str, str]:

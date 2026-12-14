@@ -147,7 +147,7 @@ See [SSH Tools](ssh.md).
 
 | Module | Tools | Reference |
 |---|---|---|
-| `tools/skill_tools.py` | `activate_skill` ✓, `refresh_skills`, `skill_validate` | [Skills Overview](../skills/overview.md) |
+| `tools/skill_tools.py` | `activate_skill` ✓, `refresh_skills`, `skill_validate`, `skill_explain` | [Skills Overview](../skills/overview.md) |
 | `tools/search_tools.py` | `tool_search` ✓ | [Tool Search](tool-search.md) |
 | `skills/mcp/tools.py` | `mcp_status`, `mcp_list_resources`, `mcp_read_resource`, `mcp_list_prompts`, `mcp_get_prompt` | [MCP Servers](mcp-servers.md) |
 | `tools/health.py` | `health_status`, `host_resources`, `watchdog_status` | [State Channel](../specs/state-jsonl.md), [Deployment](../setup/deployment.md) |
