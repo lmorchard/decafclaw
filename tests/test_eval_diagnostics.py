@@ -64,7 +64,7 @@ def test_validate_axes_raises_on_unknown_axis_naming_the_case():
 
 
 def test_canonical_axes_exact_set():
-    assert CANONICAL_AXES == frozenset({"retrieval", "routing", "answer_quality", "workflow_discipline"})
+    assert CANONICAL_AXES == frozenset({"retrieval", "routing", "answer_quality", "workflow_discipline", "compaction"})
 
 
 def test_aggregate_single_axis_and_untagged():

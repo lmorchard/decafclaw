@@ -38,7 +38,7 @@ Eval suites are YAML files containing a list of test cases:
 | `setup` | Fixture setup (see [Setup fields](#setup-fields)) |
 | `expect` | Turn assertions (see [Expect assertions](#expect-assertions)) |
 | `allowed_tools` | Tool allowlist for the test |
-| `tests` | Failure-mode axis tag or list (`retrieval`, `routing`, `answer_quality`, `workflow_discipline`) |
+| `tests` | Failure-mode axis tag or list (`retrieval`, `routing`, `answer_quality`, `workflow_discipline`, `compaction`) |
 
 ### Setup fields
 
@@ -116,6 +116,8 @@ A case that triggers compaction but does **not** shrink history fails loudly: `h
 
 **Runtime cost per case:** a case that triggers compaction pays for a real summarization LLM call (the auxiliary model) on top of its own turn — on the order of a minute per triggering case plus real token spend — and the outcome is nondeterministic because the summary is model-written. Budget two or three such cases, not a suite. `archived_roles_not_contains` passes vacuously when compaction never ran (no sidecar exists), so pair it with `compaction_occurred: true` in cases that must compact.
 
+**Eval-mode mounting (#1833):** the runner mounts the compaction extension for every eval case. `find_compaction_extension` only sees extensions registered on the case's manager, so without a compaction entry there it returns None, proactive compaction is skipped, and every compaction assertion fails with "no compaction_end event observed" regardless of case config. The mount is baseline-neutral: with default thresholds no eval case compacts. A base config entry with `extensions.compaction.enabled: false` is respected. See `evals/compaction.yaml` for the suite that exercises these assertions.
+
 ### Post-turn workspace assertions (`expect_workspace`)
 
 Run once after all turns complete:
@@ -136,7 +138,7 @@ Each run writes `evals/results/{timestamp}-{model}/results.json` and failure ref
 
 `decafclaw.eval.diagnostics.audit_wasted_turns` flags redundant/no-op/repeated tool turns in each case's agent-produced transcript (#2285): duplicate identical calls (same tool + arguments, key-order-insensitive), repeated discovery/setup calls (`DISCOVERY_SETUP_TOOLS`, default `activate_skill`), and retries after tool errors. Each case result carries a `wasted_turn_audit` block (`wasted_turns`, `total_turns`, `waste_rate`, `offending_tools`, `findings`); `aggregate_wasted_turns` folds them into `summary.wasted_turn_audit`, printed at the end of every run. The audit is report-only by default — `--max-waste-rate <0-1>` exits 1 when the aggregate rate exceeds the threshold. `evals/history.jsonl` records carry `wasted_turns`/`total_tool_turns`/`waste_rate` for trend visibility.
 
-Cases tagged with `tests:` feed the axis scorecard (`retrieval`, `routing`, `answer_quality`, `workflow_discipline`, plus `untagged`). `make eval-history` prints pass-rate trends from `evals/history.jsonl`. `make eval-inventory` derives a read-only suite table across `evals/**/*.yaml`.
+Cases tagged with `tests:` feed the axis scorecard (`retrieval`, `routing`, `answer_quality`, `workflow_discipline`, `compaction`, plus `untagged`). `make eval-history` prints pass-rate trends from `evals/history.jsonl`. `make eval-inventory` derives a read-only suite table across `evals/**/*.yaml`.
 
 ## Tool-choice disambiguation eval
 

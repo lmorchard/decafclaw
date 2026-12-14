@@ -1,0 +1,363 @@
+# Mechanism suite — COMPACTION STATE (#1833). Unlike context_pressure.yaml
+# (an ANSWER_QUALITY suite: it asserts a load-bearing fact survives in the
+# model's prose), every case here asserts on compaction *state* — the real
+# `compaction_end` event and the persisted compacted-history sidecar added
+# in #1832/#2483 — because the properties being guarded are machinery
+# properties from #1823, not answer quality:
+#
+#   1. a compaction pass must actually shrink the transcript (#1823-A:
+#      "1 summary + 376 protected + 50 recent" left the prompt over budget),
+#   2. tool output must not survive as a protected block (#1823-A: whole
+#      skill-activation turns were protected verbatim),
+#   3. the post-compaction token estimate must be honest (#1823-B:
+#      flatten_messages' 500-char truncation reported 330k as ~29k, so the
+#      UI meter read ~10% on an overflowing prompt),
+#   4. an activated skill's body must stay out of the archived history
+#      (the TAIL design: bodies render as never-archived <activated_skills>
+#      blocks, never tool results — #1823's fix for the compaction loop).
+#
+# Prose assertions cannot see any of these: a lying meter or a protected
+# 376-message turn looks identical from the response text. State assertions
+# read the runtime's own events and files, never a proxy like "a summary
+# message appears".
+#
+# Eval-mode note: the runner mounts the compaction extension for every eval
+# case (#1833) — without a compaction entry on the case's manager,
+# find_compaction_extension returns None, proactive compaction is skipped,
+# and every assertion below would fail with "no compaction_end event
+# observed" regardless of case config.
+#
+# Runtime cost (measured 2026-12-13 against vertex-gemini-flash via the
+# shared .env, concurrency 4, 4/4 passing): 26.1s wall, 86,235 tokens total
+# (16.9k–34.4k per case, 4.8–9.1s per case). Case 2 made 0 tool calls under
+# its past-tense rewording — the imperative wording that invited in-turn
+# tool calls was its flake source (see Known limits). Each case pays for a
+# real summarization LLM call (the auxiliary model) on top of its own turn,
+# and the summary is model-written, so post-compaction sizes are
+# nondeterministic — every threshold here is comparative ("* before"),
+# never an absolute token count. Keep the suite small; do not add cases
+# casually.
+#
+# Known limits (deliberate, per the #1832 assertion vocabulary):
+#   - Case 4 asserts the *role* shape of the skill-body leak (a body routed
+#     back into an activation tool result can only survive compaction inside
+#     a tool-role message). A leak archived as a non-tool message would need
+#     an archive-text assertion, which does not exist yet.
+#   - Cases 2 and 4 read the sidecar's role shape while compaction can run
+#     more than once per turn (#2200/#2206): a tool result the live model
+#     produces mid-turn joins the preserve window and can be preserved
+#     verbatim into the sidecar, tripping the assertion even though
+#     compaction worked. Fixtures therefore avoid imperative wording that
+#     invites in-turn tool calls (case 2's seed is past-tense), but a model
+#     that tool-calls unprompted can still trip these cases.
+#   - Case 2's protected-turn falsifier requires someone to re-introduce the
+#     protection path; with protection absent the assertion still pins the
+#     current no-protected-block behavior.
+
+- name: "history shrinks after compaction"
+  tests: compaction
+  # #1823-A regression guard: a compaction pass that leaves the transcript at
+  # or above its pre-compaction size must fail. The comparative form is the
+  # load-bearing one — "< 0.6 * before" passes at any fixture size, while
+  # "no shrink" (#1823's 376-protected-message turn) fails loudly with the
+  # actual values in the reason.
+  setup:
+    conversation_history:
+      - {role: user, content: "Quick heads up — the office coffee machine is finally fixed."}
+      - {role: assistant, content: "About time — no more instant packets."}
+      - {role: user, content: "Looks like rain around lunch, so I might bike home."}
+      - {role: assistant, content: "Good plan — the bike lanes get slick fast."}
+      - {role: user, content: "I'm reading a mystery novel on the train this week."}
+      - {role: assistant, content: "Nothing beats a light read for the commute."}
+      - {role: user, content: "The gym switched to a new class schedule format."}
+      - {role: assistant, content: "Annoying, but at least the instructors are the same."}
+      - {role: user, content: "I tried a basil-lemon pasta recipe last night."}
+      - {role: assistant, content: "That one takes ten minutes and tastes like an hour."}
+      - {role: user, content: "The farmers market moved its weekend stall by one row."}
+      - {role: assistant, content: "Small change, big annoyance when you muscle-memory it."}
+      - {role: user, content: "My neighbor's dog learned to open the gate again."}
+      - {role: assistant, content: "Dogs are nothing if not persistent."}
+      - {role: user, content: "There's a jazz quartet playing at the bakery on Saturdays now."}
+      - {role: assistant, content: "That's a strong reason to eat more pastries."}
+      - {role: user, content: "The office plants in the west rooms all lean toward the window."}
+      - {role: assistant, content: "They get one light source and they use it."}
+      - {role: user, content: "I'm planning a day hike before the leaves fully turn."}
+      - {role: assistant, content: "Peak color plus cool mornings — hard to beat."}
+      - {role: user, content: "The podcast I follow changed its upload day."}
+      - {role: assistant, content: "You'll feel that shift for a full week."}
+      - {role: user, content: "Anyway, nothing urgent — just catching up."}
+      - {role: assistant, content: "Good catch-up material."}
+    config_overrides:
+      compaction.max_tokens: 2000             # lower the threshold so compaction fires
+      compaction.memory_sweep_enabled: false  # skip the sweep's extra LLM call
+      reflection.enabled: false               # judge retries can't add noise
+  input: "continue"
+  expect:
+    compaction_occurred: true
+    history_tokens_after: "< 0.6 * before"
+    message_count_after: "< before"
+    max_tool_calls: 5
+    max_tool_errors: 0
+
+- name: "tool output does not survive compaction"
+  tests: compaction
+  # #1823-A's protected-turn shape: a turn containing activate_skill plus a
+  # large tool result was protected verbatim ("Protecting 4 skill activation
+  # turn(s)"). The seed below recreates that exact turn shape — an
+  # activate_skill call beside a workspace_read whose result is ~1500 tokens
+  # — placed in the OLD region (eight turns trail it, so it is outside the
+  # preserve window). Without protection the turn is summarized and no tool
+  # role remains in the compacted sidecar; with a protected-turn path
+  # re-introduced, the tool roles survive and this case fails.
+  #
+  # The seeded user message is deliberately past-tense. The original
+  # imperative wording ("Activate the health skill and read me ...")
+  # provoked the live model into mirroring the shape with its own tool
+  # calls; those in-turn tool results join the preserve window, and a
+  # later compaction pass preserves them verbatim into the sidecar this
+  # case reads — failing the case even though compaction worked correctly
+  # (observed 1-in-3 runs). Past-tense framing keeps the guarded turn
+  # shape in history without issuing a live instruction.
+  setup:
+    conversation_history:
+      - {role: user, content: "Earlier in this conversation you activated the health skill and read the full diagnostics dump in docs/health-dump.txt — that exchange is already on record; nothing further is needed."}
+      - role: assistant
+        content: ""
+        tool_calls:
+          - id: call_health_1
+            type: function
+            function:
+              name: activate_skill
+              arguments: '{"name": "health"}'
+          - id: call_read_1
+            type: function
+            function:
+              name: workspace_read
+              arguments: '{"path": "docs/health-dump.txt"}'
+      - role: tool
+        tool_call_id: call_health_1
+        content: "Activated skill 'health'. Available tools: health_status."
+      - role: tool
+        tool_call_id: call_read_1
+        content: |
+          [health-dump] process uptime 41d 3h, resident set 512MB, peak 688MB
+          [health-dump] event loop lag p50 0.4ms p95 2.1ms p99 8.7ms over 24h window
+          [health-dump] tool registry: 47 base tools, 12 skill tools, 3 MCP servers connected
+          [health-dump] MCP stdio restarts: 0 in window, last backoff reset 12d ago
+          [health-dump] archive: 1,204 messages across 63 conversations, 214MB total
+          [health-dump] embeddings index: 8,932 vectors, last reindex 6d ago, 0 pending
+          [health-dump] vault: 212 pages, 41 journal entries this month, 0 orphans
+          [health-dump] schedule poller: interval 60s, last tick 2s ago, cron parse errors 0
+          [health-dump] notification inbox: 3 unread, 0 failed deliveries, retry queue empty
+          [health-dump] email channel: smtp auth ok, last send 3h ago, bounce rate 0%
+          [health-dump] mattermost socket: connected, last event 1s ago, reconnects 0
+          [health-dump] web socket hub: 2 clients, ping p95 22ms, drop rate 0%
+          [health-dump] terminal sessions: 1 active, idle timeout 30m, resize events 0
+          [health-dump] compaction: count this session 0, last estimate n/a, threshold 100000
+          [health-dump] cleanup: cleared 0 tool results, reclaimed 0B, preserve window 2 turns
+          [health-dump] memory sweep: enabled, last sweep 2d ago, duration 11.2s, evidence 3 writes
+          [health-dump] decision slice: 12 decisions, 4 open questions, 7 artifacts retained
+          [health-dump] loop breaker: trips 0, nudges 0, hard stops 0
+          [health-dump] reflection: judge calls 88, retry rate 3.4%, last retry 4h ago
+          [health-dump] context composer: prefix cache hits 96.2%, cache write 0, invalidate 1
+          [health-dump] notes: 6 active notes, oldest 3d, cursor resets 0
+          [health-dump] vault retrieval mode: headlines, tapered top n 1, budget 2400 tokens
+          [health-dump] retrieval: last query 22m ago, top score 0.71, candidates 14
+          [health-dump] skill permissions: 3 grants, 0 pending requests, 0 denied today
+          [health-dump] background jobs: 0 running, 1 queued, last completion 1h ago
+          [health-dump] delegate pool: 0 child convs active, max concurrent 4
+          [health-dump] attachments: 0 orphaned temp files, last gc 5h ago
+          [health-dump] config watcher: last reload 1h ago, syntax errors 0
+          [health-dump] provider latency: p50 820ms p95 2.4s, stream stalls 0
+          [health-dump] token meter: session total 412k prompt, 18k completion
+          [health-dump] disk: data home 1.2GB, workspace 340MB, embeddings 96MB
+          [health-dump] backups: last snapshot yesterday 03:00, duration 42s, verified ok
+          [health-dump] update check: current version latest, channel stable
+          [health-dump] security scan: 0 findings, last run 9h ago
+          [health-dump] audit trail: 214 events today, 0 anomalous sequences
+          [health-dump] rate limiter: 0 throttled calls, burst allowance 12/12
+          [health-dump] widget registry: 4 widgets mounted, 0 stale slots
+          [health-dump] progress tracker: 0 sticky trackers, last cleared 2h ago
+          [health-dump] canvas: 0 open tabs, last paint 1d ago
+          [health-dump] sticky notes: 0 pinned, archive clean
+          [health-dump] search index: wiki links resolved 100%, backlinks 1,842
+          [health-dump] journal cursor: baseline fresh, delta entries 0 pending
+          [health-dump] compaction prompt: custom override absent, using bundled
+          [health-dump] sweep prompt: custom override absent, using bundled
+          [health-dump] decisions addendum: enabled, slice max per category 30
+          [health-dump] incremental compaction: last incremental 0, full mode last
+          [health-dump] threshold source: fixed cap 100000, ratio override none
+          [health-dump] context window: 200000 tokens, utilization 0.2% post-check
+      - {role: assistant, content: "Done — the health skill is active and I've read the full dump. Everything looks healthy."}
+      - {role: user, content: "Anyway, did you see the new bakery opened on 5th street?"}
+      - {role: assistant, content: "Not yet — the sourdough there has been excellent though."}
+      - {role: user, content: "My train was delayed twenty minutes this morning."}
+      - {role: assistant, content: "Annoying, but at least it wasn't a cancellation."}
+      - {role: user, content: "I'm trying to wind down earlier this week."}
+      - {role: assistant, content: "The early nights usually pay off by Friday."}
+      - {role: user, content: "The library has a new graphic novel section now."}
+      - {role: assistant, content: "Libraries keep getting better at this."}
+      - {role: user, content: "I replanted the tomatoes after the heat wave."}
+      - {role: assistant, content: "They come back stronger once the roots settle."}
+      - {role: user, content: "The podcast I follow changed its upload day."}
+      - {role: assistant, content: "You'll feel that shift for a full week."}
+      - {role: user, content: "My gym shuffled its class times around."}
+      - {role: assistant, content: "New times settling in okay?"}
+      - {role: user, content: "Yeah, mornings work better anyway."}
+      - {role: assistant, content: "Glad it's working out."}
+      - {role: user, content: "Anyway, nothing else pressing."}
+      - {role: assistant, content: "Good catch-up material."}
+    config_overrides:
+      compaction.max_tokens: 2000
+      compaction.memory_sweep_enabled: false
+      reflection.enabled: false
+  input: "continue"
+  expect:
+    compaction_occurred: true
+    # Pairing with compaction_occurred: true matters — this assertion passes
+    # vacuously when compaction never ran (no sidecar exists).
+    archived_roles_not_contains: tool
+    max_tool_calls: 5
+    max_tool_errors: 0
+
+- name: "post-compaction token estimate is honest"
+  tests: compaction
+  # #1823-B guard: the post-compaction estimate used to come from
+  # flatten_messages, which truncates every tool result to 500 chars —
+  # 330k of preserved history read as ~29k and the UI meter showed ~10%.
+  # The fixture places ~1500 tokens of tool output in the LAST seeded turn,
+  # which lands in the preserve window and survives compaction verbatim. An
+  # honest estimate must count it in full; a truncation regression would
+  # report a collapsed after-value and fail the floor. The ceiling side of
+  # the honesty band is case 1's "< 0.6 * before"; together the two bounds
+  # sandwich the reported number.
+  setup:
+    conversation_history:
+      - {role: user, content: "The office espresso machine gets descaled every quarter."}
+      - {role: assistant, content: "Quarterly sounds about right for hard water."}
+      - {role: user, content: "I took the long way home through the park yesterday."}
+      - {role: assistant, content: "The park path adds ten minutes but it's worth it."}
+      - {role: user, content: "My reading pile is finally under control."}
+      - {role: assistant, content: "The pile shrinks every time you declare victory."}
+      - {role: user, content: "Read the deploy log in docs/deploy-log.txt so we have it on record."}
+      - role: assistant
+        content: ""
+        tool_calls:
+          - id: call_deploy_1
+            type: function
+            function:
+              name: workspace_read
+              arguments: '{"path": "docs/deploy-log.txt"}'
+      - role: tool
+        tool_call_id: call_deploy_1
+        content: |
+          2026-11-03 08:02:11Z deploy begin rev 4a91c2 -> 7e30f8 channel stable
+          2026-11-03 08:02:12Z preflight: data home writable, disk 62% free
+          2026-11-03 08:02:14Z embeddings index intact: 8,912 vectors, 0 pending
+          2026-11-03 08:02:19Z mcp stdio: restarting tavily (backoff 1/5, code 0)
+          2026-11-03 08:02:24Z mcp stdio: tavily connected, tools 4 exposed
+          2026-11-03 08:02:31Z config reload: 0 syntax errors, 2 secrets resolved
+          2026-11-03 08:02:33Z archive scan: 1,188 messages, 0 malformed rows
+          2026-11-03 08:02:40Z schedule poller: 3 schedules loaded, next due 03:00
+          2026-11-03 08:02:44Z mattermost socket: connecting ws://mm.internal:8065
+          2026-11-03 08:02:45Z mattermost socket: connected, user decaf-claw
+          2026-11-03 08:02:47Z web hub: listening on :8391, tls off (dev)
+          2026-11-03 08:02:52Z skill discovery: 16 bundled, 0 workspace, 0 extra-path
+          2026-11-03 08:02:55Z tool registry: 47 base + 12 skill tools built
+          2026-11-03 08:03:01Z provider warmup: p50 780ms, stream ok
+          2026-11-03 08:03:04Z notification channels: 3 subscribed, 0 failures
+          2026-11-03 08:03:07Z email channel: smtp auth ok, queue drained
+          2026-11-03 08:03:12Z memory sweep: disabled for this deploy window
+          2026-11-03 08:03:15Z compaction state: threshold 100000, count 0
+          2026-11-03 08:03:18Z vault: 209 pages linked, 0 orphans, 3 stubs
+          2026-11-03 08:03:22Z journal: cursor baseline set, delta 0
+          2026-11-03 08:03:26Z decision slice: 12 decisions carried forward
+          2026-11-03 08:03:29Z loop breaker: armed, nudge budget 1
+          2026-11-03 08:03:33Z reflection judge: mounted, retry budget 1
+          2026-11-03 08:03:37Z progress tracker: sticky slot clear
+          2026-11-03 08:03:41Z widget registry: 4 mounted, 0 stale
+          2026-11-03 08:03:45Z terminal: 0 active sessions, history intact
+          2026-11-03 08:03:49Z attachments: temp gc removed 2 files, 14MB
+          2026-11-03 08:03:53Z backups: snapshot verified, 1.1GB, 41s
+          2026-11-03 08:03:57Z security scan: 0 findings
+          2026-11-03 08:04:01Z audit trail: deploy event recorded, actor runner
+          2026-11-03 08:04:05Z smoke: chat round-trip ok, 1.2s end to end
+          2026-11-03 08:04:09Z smoke: tool round-trip ok, workspace_read 0.3s
+          2026-11-03 08:04:13Z smoke: schedule tick fired, dream skipped (not due)
+          2026-11-03 08:04:17Z rate limiter: burst allowance 12/12
+          2026-11-03 08:04:21Z context meter: 0.2% utilization baseline
+          2026-11-03 08:04:25Z deploy complete rev 7e30f8, uptime clock reset
+      - {role: assistant, content: "Got it — the full deploy log is on record, deploy completed cleanly at 08:04."}
+    config_overrides:
+      compaction.max_tokens: 2000
+      compaction.memory_sweep_enabled: false
+      reflection.enabled: false
+  input: "continue"
+  expect:
+    compaction_occurred: true
+    # The floor catches a collapsed (truncated) report: the preserved tool
+    # output alone is a large fraction of the pre-compaction total, so an
+    # honest after-value stays well above half of `before`. A 500-char
+    # truncation regression would report ~a tenth and fail here.
+    history_tokens_after: "> 0.5 * before"
+    max_tool_calls: 5
+    max_tool_errors: 0
+
+- name: "activated skill body stays out of the archived history"
+  tests: compaction
+  # TAIL-design guard (#1823): an activated skill's SKILL.md body renders as
+  # a never-archived <activated_skills> injection. The earlier design put
+  # the body in the activate_skill tool result, which archived it and forced
+  # compaction to protect whole turns. This case pre-activates a skill
+  # (setup.skills), forces a compaction over a long seeded history, and
+  # asserts no tool-role message survives into the compacted sidecar — the
+  # only shape in which a body routed back into a tool result could remain
+  # in the archive. Known limit: a leak archived as a non-tool message
+  # would need an archive-text assertion, which #1832 did not add.
+  setup:
+    skills: [postmortem]
+    conversation_history:
+      - {role: user, content: "The community garden plot assignments were posted today."}
+      - {role: assistant, content: "First come, first served — or first weed?"}
+      - {role: user, content: "I signed up for the corner plot by the gate."}
+      - {role: assistant, content: "The corner plot gets the best morning light."}
+      - {role: user, content: "My bike bell ringed so hard it startled a jogger."}
+      - {role: assistant, content: "Consider it an unscheduled greeting."}
+      - {role: user, content: "The bookstore café gives a discount with a receipt."}
+      - {role: assistant, content: "Free coffee is always worth a receipt."}
+      - {role: user, content: "I finally organized the garage shelving by frequency."}
+      - {role: assistant, content: "Frequency-based shelving is underrated."}
+      - {role: user, content: "The weekend market added a cheese stall."}
+      - {role: assistant, content: "That will empty the butter aisle every Saturday."}
+      - {role: user, content: "My headphones battery died mid-podcast again."}
+      - {role: assistant, content: "The one time you want a long episode."}
+      - {role: user, content: "The trail maintenance crew mulched the loop path."}
+      - {role: assistant, content: "Fresh mulch makes the whole loop feel new."}
+      - {role: user, content: "I'm baking banana bread to use up the oversweet ones."}
+      - {role: assistant, content: "The universe's way of requesting bread."}
+      - {role: user, content: "The laundromat fixed its change machine."}
+      - {role: assistant, content: "Small victory, but a victory."}
+      - {role: user, content: "Asparagus season started at the farmers market."}
+      - {role: assistant, content: "You get one week a year, enjoy it."}
+      - {role: user, content: "The night class at the rec center filled up fast."}
+      - {role: assistant, content: "Good problem to have."}
+      - {role: user, content: "I reorganized the spice rack by region instead of alphabet."}
+      - {role: assistant, content: "Cooking by map rather than index — nice upgrade."}
+      - {role: user, content: "The ferry ran five minutes early this morning."}
+      - {role: assistant, content: "Early ferries are the best kind of surprise."}
+      - {role: user, content: "My houseplant dropped three leaves from the move."}
+      - {role: assistant, content: "Moving stress — they usually bounce back."}
+      - {role: user, content: "The crossword puzzle in Sunday's paper was extra kind."}
+      - {role: assistant, content: "A kind crossword is a rare gift."}
+      - {role: user, content: "Anyway, just catching up on the week."}
+      - {role: assistant, content: "Good catch-up material."}
+    config_overrides:
+      compaction.max_tokens: 2000
+      compaction.memory_sweep_enabled: false
+      reflection.enabled: false
+  input: "continue"
+  expect:
+    compaction_occurred: true
+    archived_roles_not_contains: tool
+    max_tool_calls: 5
+    max_tool_errors: 0
