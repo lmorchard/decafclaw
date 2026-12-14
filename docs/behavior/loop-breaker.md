@@ -18,6 +18,8 @@ Two signals fire only on a **fresh** offense past the last trip's watermark:
 2. **Second fresh offense → `REDIRECT`:** Names the offending call/error, forbids repeating it in prose, and requires a falsifiable hypothesis, confirming observation, and one read-only fetch.
 3. **Third fresh offense → `STOP`:** Ends the turn immediately via `_finalize_with_note` with a handoff summary.
 
+Every rung's wording names the signal that fired, not a fixed noun (#2481): a repeat trip whose calls all succeeded reads `Stopped: repeated identical calls` and says outright that the calls did not fail (repeating an identical call cannot change the outcome); an error-surge trip reads `Stopped after repeated errors`. A hardcoded "repeated failures" headline on a successful repeat sent the reader hunting a fault that did not exist. `Offense.repeated_calls_succeeded` is the shared predicate for the no-error repeat case.
+
 Genuine end-turn signals (`WidgetInputPause`, `EndTurnConfirm`, `end_turn=True`) take precedence over the breaker.
 
 ### Hard-stop delivery (`_finalize_with_note`)

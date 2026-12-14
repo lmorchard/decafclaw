@@ -108,6 +108,15 @@ class Offense:
     error_text: str = ""
     signal: str = ""
 
+    @property
+    def repeated_calls_succeeded(self) -> bool:
+        """True when the repeat signal tripped with no error to show: the
+        repeated calls all succeeded. Messages must say so outright —
+        failure-shaped silence reads as lost evidence ("the error wasn't
+        captured"), and a hardcoded "failures" headline claims a fault that
+        does not exist (#2481)."""
+        return self.signal == "repeat" and not self.error_text
+
 
 @dataclasses.dataclass
 class _Offender:

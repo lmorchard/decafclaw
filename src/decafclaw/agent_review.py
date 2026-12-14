@@ -50,9 +50,12 @@ log = logging.getLogger(__name__)
 #: Archived termination notes this scanner attributes back to profiles.
 #: ``_finalize_max_iterations`` archives ``[Agent reached max tool iterations
 #: (N) without a final response]``; ``_finalize_loop_break`` archives
-#: ``[loop-breaker] Stopped after repeated failures: ...``.
+#: ``[loop-breaker] Stopped ...`` — matched on the stable prefix, since the
+#: wording names the signal that fired (#2481): "repeated failures" (failing
+#: repeats), "repeated errors" (error surge), or "repeated identical calls"
+#: (successful repeats).
 MAX_ITERATIONS_NOTE_RE = re.compile(r"\[Agent reached max tool iterations", re.IGNORECASE)
-LOOP_BREAKER_NOTE_RE = re.compile(r"\[loop-breaker\] Stopped after repeated failures", re.IGNORECASE)
+LOOP_BREAKER_NOTE_RE = re.compile(r"\[loop-breaker\] Stopped", re.IGNORECASE)
 
 #: Context sources that make up the per-call fixed prefix rent (#2283/#2303):
 #: system prompt, tool schemas, activated skill bodies, and the agent profile
