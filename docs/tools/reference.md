@@ -19,6 +19,12 @@ Tools may return a `WidgetRequest` on `ToolResult.widget` for rich Web UI render
 | `ask_user_multiple_choice` | | Pause turn for a radio/checkbox selection (`multiple_choice` widget, Web UI) |
 | `ask_user_text` | | Pause turn for a single- or multi-field text form (`text_input` widget, Web UI) |
 
+## Ask (`tools/ask_tools.py`)
+
+| Tool | Always | What it does |
+|------|:------:|--------------|
+| `send_ask` | | Put a question with options in front of a human through the ask primitive (#2405/#2406). Modes: `blocking` parks the turn on the answer (bounded by per-call `timeout_sec` or `agent.ask_timeout_sec`; a timeout ends the ask with a distinct "no answer" outcome, not a denial); `notify` returns immediately and queues a wake turn carrying the answer; `execute` runs a pre-registered named executor when a human answers, keeping an LLM out of the path. Answers arrive via `POST /actions/answer`; state is readable at `GET /api/asks` and `GET /api/asks/{ask_id}`. |
+
 ## Workspace (`tools/workspace_tools.py`)
 
 Sandboxed file operations inside `data/{agent_id}/workspace/` (backed by `tools/_file_common.py`, `text_patching.py`, and per-file locks in `file_locks.py`).

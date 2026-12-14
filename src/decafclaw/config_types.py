@@ -516,6 +516,12 @@ class AgentConfig:
     # Wall-clock timeout for user confirmation prompts. `<= 0` or `None`
     # disables the timeout so the agent waits indefinitely.
     confirmation_timeout_sec: int | None = None
+    # Wall-clock timeout for generic asks (#2406). A `blocking` send_ask with
+    # no per-call `timeout_sec` waits this long; `<= 0` or `None` disables it
+    # so the agent waits indefinitely, mirroring confirmation_timeout_sec.
+    # The ask's deadline must stay strictly above any channel escalation
+    # delay, once asks escalate (#2407), the way confirmations do.
+    ask_timeout_sec: int | None = None
     turn_on_new_message: str = "queue"  # "queue" or "cancel"
     show_context_status: bool = True
     auto_refresh_skills: bool = True

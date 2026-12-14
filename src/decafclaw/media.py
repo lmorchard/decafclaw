@@ -116,6 +116,11 @@ class ToolStatus(StrEnum):
     # explicitly at the refusal site; text derivation has no marker for them,
     # so the explicit status is the contract consumers read.
     REFUSED = "refused"
+    # An ask's deadline passed with no answer (#2406). Like a denial it moves
+    # neither breaker counter — nobody engaged, so the tool did not break —
+    # but unlike DENIED a human never said no: silence is not consent. The
+    # leading ``[no answer`` text marker is the model-facing distinction.
+    TIMED_OUT = "timed_out"
 
 
 # Legacy cancellation markers, matched case-insensitively against the result's
@@ -142,15 +147,23 @@ _DENIAL_MARKERS = (
     "requires explicit confirmation",  # unattended writes that need a human
 )
 
+# Timeout markers (#2406): an ask's deadline passed with no answer. Distinct
+# from denial (a human engaged and said no) and from success; checked against
+# the leading text like the other markers.
+_TIMEOUT_MARKERS = (
+    "[no answer",  # send_ask blocking mode timed out without a human answer
+)
+
 
 def derive_tool_status(text: str | None) -> ToolStatus:
     """Map a tool result's text prefix to a structured :class:`ToolStatus`.
 
     The single source of truth for the legacy text conventions: a
     ``[cancelled...]`` / ``[tool interrupted...]`` prefix is a cancellation, a
-    refusal marker is a denial (:attr:`ToolStatus.DENIED`), an ``[error...``
-    prefix is an error (case-insensitive — extensions/mentions capitalizes the
-    marker), and anything else succeeded. Used to populate
+    ``[no answer...]`` prefix is an ask timeout (:attr:`ToolStatus.TIMED_OUT`,
+    #2406), a refusal marker is a denial (:attr:`ToolStatus.DENIED`), an
+    ``[error...`` prefix is an error (case-insensitive — extensions/mentions
+    capitalizes the marker), and anything else succeeded. Used to populate
     :attr:`ToolResult.status`; consumers should read that field rather than
     re-parsing text.
 
@@ -170,6 +183,8 @@ def derive_tool_status(text: str | None) -> ToolStatus:
     t = (text or "").lstrip()[:160].lower()
     if t.startswith(_CANCELLED_PREFIXES):
         return ToolStatus.CANCELLED
+    if t.startswith(_TIMEOUT_MARKERS):
+        return ToolStatus.TIMED_OUT
     if t.startswith("[error"):
         if any(marker in t for marker in _DENIAL_MARKERS):
             return ToolStatus.DENIED
