@@ -74,6 +74,7 @@
 - health_status — Show agent health and diagnostic status.
 - host_resources — Read live host capacity: memory, swap, root disk, /tmp tmpfs usage, load, and CPU.
 - http_request — Make an HTTP request.
+- prefix_rent_probe — Probe the fixed-prefix token cost of the configured harness versus a bare baseline.
 - refresh_skills — Rescan skill directories and refresh the skill catalog.
 - shell_guidance — Inspect and refine the global shell scope rulebook.
 - shell_patterns — Manage shell command allow patterns.
