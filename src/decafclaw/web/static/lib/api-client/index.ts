@@ -7,6 +7,8 @@ export { CancelablePromise, CancelError } from './core/CancelablePromise';
 export { OpenAPI } from './core/OpenAPI';
 export type { OpenAPIConfig } from './core/OpenAPI';
 
+export type { AgentProfileEntry } from './models/AgentProfileEntry';
+export type { AgentsResponse } from './models/AgentsResponse';
 export type { AsideAnswerRequest } from './models/AsideAnswerRequest';
 export type { AsideForkRequest } from './models/AsideForkRequest';
 export type { AsideForkResponse } from './models/AsideForkResponse';

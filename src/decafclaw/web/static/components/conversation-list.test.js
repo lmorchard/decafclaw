@@ -376,6 +376,7 @@ describe('conversation-list kebab visibility (#2013)', () => {
   const HOVER = 'conversation-sidebar .conv-item:hover .conv-menu > summary';
   const FOCUS = 'conversation-sidebar .conv-item:focus-within .conv-menu > summary';
   const OPEN = 'conversation-sidebar .conv-menu[open] > summary';
+  const LAUNCHER = '.vault-action-btns .specialist-launcher > summary';
 
   /** @param {Array<{selectors: string[], style: CSSStyleDeclaration, media: string[]}>} rules */
   const revealRules = (rules) => rules.flatMap((r) => r.selectors.map((selector) => ({
@@ -435,14 +436,27 @@ describe('conversation-list kebab visibility (#2013)', () => {
     expect(rule.style.display).toBe('none');
   });
 
-  // Scoped narrowly to session rows on purpose: the thought block and
-  // model-catalog provider are summaries too, and there Pico's chevron is the
-  // only expand affordance.
-  it('limits the summary-chevron suppression to session rows', async () => {
+  // The specialist launcher (#2339) is a <details> too; its label carries its
+  // own affordance, so the injected chevron gets the same suppression.
+  it('suppresses the injected summary chevron on the specialist launcher', async () => {
+    await mountStyled();
+    const rule = styleRules(styleEl.sheet)
+      .flatMap((r) => r.selectors.map((selector) => ({ selector, style: r.style })))
+      .find((r) => r.selector === `${LAUNCHER}::after`);
+    expect(rule).toBeTruthy();
+    expect(rule.style.display).toBe('none');
+  });
+
+  // Scoped narrowly to summaries that carry their own affordance: the thought
+  // block and model-catalog provider are summaries too, and there Pico's
+  // chevron is the only expand affordance.
+  it('limits the summary-chevron suppression to labeled summaries', async () => {
     await mountStyled();
     const offenders = styleRules(styleEl.sheet)
       .flatMap((r) => r.selectors)
-      .filter((selector) => selector.endsWith('::after') && !selector.startsWith(REST));
+      .filter((selector) => selector.endsWith('::after')
+        && !selector.startsWith(REST)
+        && !selector.startsWith(LAUNCHER));
     expect(offenders).toEqual([]);
   });
 });
@@ -1520,5 +1534,90 @@ describe('conversation-list sidebar navigation on selection (#2358)', () => {
     }));
     await list.updateComplete;
     expect(list.querySelector('.vault-breadcrumbs')?.textContent).toContain('Work');
+  });
+});
+
+// #2339 — launch standalone specialist sessions from the sidebar: the
+// launcher appears only when GET /api/agents has standalone profiles, + Chat
+// stays a single-click ordinary chat, and specialist rows badge their profile.
+describe('specialist launcher and badge (#2339)', () => {
+  /** @type {any} */
+  let list;
+
+  afterEach(() => {
+    list?.remove();
+    document.body.replaceChildren();
+    vi.clearAllMocks();
+  });
+
+  const agents = [{ name: 'worker', description: 'generic worker' }];
+
+  it('hides the launcher when no standalone profiles exist', async () => {
+    const mounted = await mountSessionList({ agents: [] });
+    list = mounted.list;
+    expect(list.querySelector('.specialist-launcher')).toBeFalsy();
+    // The ordinary + Chat button is untouched.
+    expect(list.querySelector('.new-conv-btn')?.textContent).toContain('+ Chat');
+  });
+
+  it('hides the launcher when the store has not loaded agents', async () => {
+    const mounted = await mountSessionList();
+    list = mounted.list;
+    expect(list.querySelector('.specialist-launcher')).toBeFalsy();
+  });
+
+  it('selecting a specialist creates the session in the active folder', async () => {
+    const createConversation = vi.fn();
+    const mounted = await mountSessionList({
+      agents,
+      createConversation,
+      activeModel: 'm1',
+      defaultModel: 'm2',
+    });
+    list = mounted.list;
+    // The launcher lists the available specialists with descriptions…
+    const launcher = list.querySelector('.specialist-launcher');
+    expect(launcher).toBeTruthy();
+    expect(launcher.querySelector('.specialist-launcher-item')?.textContent).toContain('worker');
+
+    list.querySelector('.specialist-launcher-item').click();
+    expect(createConversation).toHaveBeenCalledWith('', 'm1', '', 'worker');
+  });
+
+  it('keeps + Chat a single click without an agent', async () => {
+    const createConversation = vi.fn();
+    const mounted = await mountSessionList({ agents, createConversation, activeModel: 'm1', defaultModel: '' });
+    list = mounted.list;
+    list.querySelector('.new-conv-btn').click();
+    // Exactly the ordinary-chat signature: no agent argument at all.
+    expect(createConversation).toHaveBeenCalledWith('', 'm1', '');
+    expect(createConversation.mock.calls[0]).toHaveLength(3);
+  });
+
+  it('badges specialist session rows with their profile', async () => {
+    const specialist = { conv_id: 'web-alice-r9', title: 'Audit session', updated_at: '2026-01-04T00:00:00+00:00', agent_profile: 'worker', status: 'idle' };
+    const mounted = await mountSessionList({
+      conversations: [specialist],
+      sessions: [
+        {
+          session_id: 'web-alice-r9',
+          title: 'Audit session',
+          updated_at: '2026-01-04T00:00:00+00:00',
+          status: 'idle',
+          conversations: [{ ...specialist, kind: 'parent' }],
+        },
+      ],
+    });
+    list = mounted.list;
+    const row = list.querySelector('.conv-session .conv-item');
+    expect(row.textContent).toContain('Audit session');
+    expect(row.querySelector('.conv-type-badge')?.textContent).toBe('worker');
+  });
+
+  it('does not badge ordinary session rows', async () => {
+    const mounted = await mountSessionList();
+    list = mounted.list;
+    const row = list.querySelector('.conv-session .conv-item');
+    expect(row.querySelector('.conv-type-badge')).toBeFalsy();
   });
 });

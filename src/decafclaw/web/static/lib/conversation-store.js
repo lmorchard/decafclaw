@@ -13,6 +13,7 @@ import { apiCall, apiErrorMessage } from './api.js';
 /** @typedef {import('./api-client/index.js').ConversationListingResponse['folders'][number]} FolderEntry */
 /** @typedef {import('./api-client/index.js').SessionEntry} SessionEntry */
 /** @typedef {import('./api-client/index.js').SessionConversationItem} SessionConversationItem */
+/** @typedef {import('./api-client/index.js').AgentProfileEntry} AgentProfileEntry */
 
 /**
  * @typedef {object} ChatMessage
@@ -149,6 +150,15 @@ export class ConversationStore extends EventTarget {
   /** Debounce handle for the pushed-event hierarchy refresh (#1115 follow-up). */
   #sessionsRefreshTimer = 0;
 
+  // -- Specialist profiles for standalone sessions (#2339) --
+  /**
+   * Discovered agent profiles eligible for standalone sessions
+   * (`GET /api/agents`). Empty until fetched; the sidebar launcher hides
+   * itself while it stays empty.
+   * @type {AgentProfileEntry[]}
+   */
+  #agents = [];
+
   // -- Listing request ordering (#1443) --
   // Each listing can have several requests in flight (folder clicks, mutation
   // refreshes, reconnect). Only the newest request may apply its response.
@@ -257,6 +267,10 @@ export class ConversationStore extends EventTarget {
       this.#pendingSends = [];
       this.listConversations(this.#currentFolder);
       this.listSessions(this.#currentFolder);
+      // #2339 — specialist profiles are server config, not per-conversation
+      // state: one fetch per (re)connect feeds the sidebar's launcher, which
+      // hides itself while the list is empty.
+      this.fetchAgents();
     });
     // A reconnect gives us a brand-new socket, and the server tracks stream
     // subscriptions per socket — so without this, every per-conversation push
@@ -334,6 +348,8 @@ export class ConversationStore extends EventTarget {
   get sessions() { return this.#sessions; }
   /** @returns {SessionEntry[]} global pinned sessions, in pin order (#2144) */
   get pinnedSessions() { return this.#pinnedSessions; }
+  /** @returns {AgentProfileEntry[]} specialist profiles for standalone sessions (#2339) */
+  get agents() { return this.#agents; }
   /** @returns {string} last active-listing failure text ('' when healthy) */
   get conversationsError() { return this.#conversationsError; }
   /** @returns {string} last archived-listing failure text ('' when healthy) */
@@ -751,15 +767,34 @@ export class ConversationStore extends EventTarget {
   }
 
   /**
+   * Fetch the specialist profiles that can back standalone sessions
+   * (#2339). The sidebar launcher renders from `agents` and hides itself
+   * while the list is empty. A failed fetch keeps the previous list —
+   * the launcher is an enhancement, not a listing the UI must recover.
+   */
+  async fetchAgents() {
+    const result = await apiCall(() => DefaultService.listAgentsApiAgentsGet());
+    if (!result.ok) {
+      console.error('Failed to fetch agent profiles:', apiErrorMessage(result.error));
+      return;
+    }
+    this.#agents = result.data?.agents || [];
+    this.#emitChange();
+  }
+
+  /**
    * Create a conversation and select it. The model and folder default to the
-   * current ones, so ⌘K matches the + Chat button (#1443).
+   * current ones, so ⌘K matches the + Chat button (#1443). `agent` names a
+   * specialist profile (``agents/<name>.md``) the new session boots pinned
+   * to (#2339); '' keeps the ordinary primary-agent conversation.
    * @param {string} [title]
    * @param {string} [model]
    * @param {string} [folder]
+   * @param {string} [agent]
    */
-  async createConversation(title = '', model = this.#activeModel || this.#defaultModel, folder = this.#currentFolder) {
+  async createConversation(title = '', model = this.#activeModel || this.#defaultModel, folder = this.#currentFolder, agent = '') {
     const result = await apiCall(() => DefaultService.createConversationApiConversationsPost({
-      title, ...(model ? { model } : {}), ...(folder ? { folder } : {}),
+      title, ...(model ? { model } : {}), ...(folder ? { folder } : {}), ...(agent ? { agent } : {}),
     }));
     if (!result.ok) {
       // A failed create used to vanish silently: the + Chat button (or a send

@@ -173,6 +173,63 @@ export class ConversationList extends LitElement {
     this.store?.createConversation('', model, folder);
   }
 
+  /**
+   * Launch a standalone specialist session (#2339). Mirrors #handleNew's
+   * folder/model parity: create in the folder being viewed, on the current
+   * model, pinned to the chosen profile (the server persists the binding
+   * before the first turn).
+   * @param {string} agent specialist profile name
+   */
+  #handleSpecialist(agent) {
+    const folder = this._chatSection === '' ? this._chatFolder : '';
+    const model = this.store?.activeModel || this.store?.defaultModel || '';
+    void this.store?.createConversation('', model, folder, agent);
+  }
+
+  /**
+   * The specialist launcher beside + Chat (#2339): a compact menu listing
+   * the standalone-capable profiles from `GET /api/agents`. Hidden while
+   * the list is empty — instances without specialist profiles never see it.
+   * @returns {import('lit').TemplateResult | typeof nothing}
+   */
+  #renderSpecialistLauncher() {
+    const agents = this.store?.agents || [];
+    if (agents.length === 0) return nothing;
+    return html`
+      <details
+        class="specialist-launcher"
+        @toggle=${this.#handleConversationMenuToggle}
+        @keydown=${this.#handleConversationMenuKeydown}
+      >
+        <summary
+          class="specialist-launcher-btn"
+          aria-haspopup="menu"
+          aria-label="New specialist session"
+          title="Launch a standalone specialist session"
+        >+ Specialist</summary>
+        <div class="specialist-launcher-items" role="menu">
+          ${agents.map((a) => html`
+            <button
+              type="button"
+              role="menuitem"
+              class="specialist-launcher-item"
+              title=${a.description || a.name}
+              @click=${(/** @type {MouseEvent} */ e) => {
+                e.stopPropagation();
+                const target = /** @type {Element} */ (e.currentTarget);
+                /** @type {HTMLDetailsElement|null} */ (target.closest('details')).open = false;
+                this.#handleSpecialist(a.name);
+              }}
+            >
+              <span class="specialist-launcher-name">${a.name}</span>
+              ${a.description ? html`<span class="specialist-launcher-desc">${a.description}</span>` : nothing}
+            </button>
+          `)}
+        </div>
+      </details>
+    `;
+  }
+
   async #createChatFolder() {
     const name = await showPrompt('New folder name:');
     if (!name) return;
@@ -699,9 +756,9 @@ export class ConversationList extends LitElement {
     return nothing;
   }
 
-  /** Close every open per-row session menu. */
+  /** Close every open per-row session menu and the specialist launcher. */
   #closeConversationMenus() {
-    for (const menu of Array.from(this.renderRoot.querySelectorAll('details.conv-menu[open]'))) {
+    for (const menu of Array.from(this.renderRoot.querySelectorAll('details.conv-menu[open], details.specialist-launcher[open]'))) {
       /** @type {HTMLDetailsElement} */ (menu).open = false;
     }
   }
@@ -710,7 +767,7 @@ export class ConversationList extends LitElement {
   #handleConversationMenuToggle(e) {
     const menu = /** @type {HTMLDetailsElement} */ (e.currentTarget);
     if (!menu.open) return;
-    for (const other of Array.from(this.renderRoot.querySelectorAll('details.conv-menu[open]'))) {
+    for (const other of Array.from(this.renderRoot.querySelectorAll('details.conv-menu[open], details.specialist-launcher[open]'))) {
       if (other !== menu) /** @type {HTMLDetailsElement} */ (other).open = false;
     }
   }
@@ -727,7 +784,7 @@ export class ConversationList extends LitElement {
   /** @param {MouseEvent} e */
   #handleDocumentClick(e) {
     const target = /** @type {Element|null} */ (e.target);
-    if (target?.closest('conversation-list details.conv-menu')) return;
+    if (target?.closest('conversation-list details.conv-menu, conversation-list details.specialist-launcher')) return;
     this.#closeConversationMenus();
   }
 
@@ -924,6 +981,9 @@ export class ConversationList extends LitElement {
     const parent = (g.conversations || [])[0];
     const parentOpts = {
       isActive: parent?.conv_id === this.#activeId,
+      // #2339 — specialist workbenches badge their profile name so the
+      // sidebar can tell them apart from ordinary chats.
+      badge: parent?.agent_profile || '',
       actionTitle: 'Archive conversation',
       onAction: (id) => this.#handleArchive(id),
       action2Title: 'Regenerate title',
@@ -1157,6 +1217,7 @@ export class ConversationList extends LitElement {
         <div class="vault-action-btns">
           <button class="home-lobby-btn outline" @click=${() => this.#handleHome()} title="Home" aria-label="Home">⌂ Home</button>
           <button class="new-conv-btn outline" @click=${this.#handleNew} title="New chat (⌘K)" aria-label="New chat">+ Chat</button>
+          ${this.#renderSpecialistLauncher()}
           <button class="wiki-new-folder-btn outline" @click=${() => this.#createChatFolder()} aria-label="New chat folder">+ Folder</button>
         </div>
       ` : nothing}

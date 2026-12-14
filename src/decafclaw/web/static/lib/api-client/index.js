@@ -741,6 +741,13 @@ var DefaultService = class {
   /**
    * Create Conversation
    * Create a new conversation, optionally in a folder with a model.
+   *
+   * ``agent`` names a discovered specialist profile (``agents/<name>.md``
+   * with ``mode: session`` or ``all``): the session boots pinned to that
+   * profile through the same sidecar/skill-pinning helper
+   * ``session_create(agent=...)`` uses (#2301, #2339). Unknown profiles are
+   * 404; ``subagent``-only profiles are 400 — those belong to
+   * ``delegate_task(agent=...)``.
    * @param requestBody
    * @returns ConversationCreateResponse Successful Response
    * @throws ApiError
@@ -1204,6 +1211,23 @@ var DefaultService = class {
       errors: {
         422: `Validation Error`
       }
+    });
+  }
+  /**
+   * List Agents
+   * GET /api/agents — specialist profiles that can back standalone
+   * sessions (#2339).
+   *
+   * Profiles whose ``mode`` is ``session`` or ``all``; ``subagent``-only
+   * profiles are omitted (they are reachable through ``delegate_task``
+   * instead). Sorted by name for a stable sidebar launcher.
+   * @returns AgentsResponse Successful Response
+   * @throws ApiError
+   */
+  static listAgentsApiAgentsGet() {
+    return request2(OpenAPI, {
+      method: "GET",
+      url: "/api/agents"
     });
   }
   /**
