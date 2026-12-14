@@ -93,7 +93,7 @@ def extract_activity(
     path: Path,
     include_workspace_files: bool,
     include_errors: Literal[True],
-) -> tuple[str, list[str], list[str], bool, list[str]]: ...
+) -> tuple[str, list[str], list[str], bool, list[str], list[str]]: ...
 
 
 @overload
@@ -101,7 +101,11 @@ def extract_activity(
     path: Path,
     include_workspace_files: bool = False,
     include_errors: bool = False,
-) -> tuple[str, list[str]] | tuple[str, list[str], list[str]] | tuple[str, list[str], list[str], bool, list[str]]: ...
+) -> (
+    tuple[str, list[str]]
+    | tuple[str, list[str], list[str]]
+    | tuple[str, list[str], list[str], bool, list[str], list[str]]
+): ...
 
 
 def _is_error_result(content: str) -> bool:
@@ -122,6 +126,22 @@ def _is_error_result(content: str) -> bool:
     """
     stripped = content.lstrip()
     return stripped.startswith("[error") or stripped.startswith("[cancelled:")
+
+
+def _last_successful_tool_index(records: list[dict]) -> int:
+    """Index of the last successful (non-error) tool result, or -1.
+
+    Recovery context for tool errors (#2451): an error result at record index
+    ``i`` was self-corrected when a later tool result succeeded — the same
+    "hit a wall, worked around it, continued" shape :func:`extract_degradations`
+    uses, minus the refusal marker. A run whose errors all sit *after* the
+    last success never recovered them.
+    """
+    for index in range(len(records) - 1, -1, -1):
+        rec = records[index]
+        if rec.get("role") == "tool" and not _is_error_result(str(rec.get("content") or "")):
+            return index
+    return -1
 
 
 def read_archive_records(path: Path) -> list[dict]:
@@ -147,13 +167,26 @@ def read_archive_records(path: Path) -> list[dict]:
     return records
 
 
-def _activity_from_records(records: list[dict]) -> tuple[str, list[str], list[str], bool, list[str]]:
-    """Derive the activity fields from decoded archive records."""
+def _activity_from_records(
+    records: list[dict],
+) -> tuple[str, list[str], list[str], bool, list[str], list[str]]:
+    """Derive the activity fields from decoded archive records.
+
+    Returns ``(final_text, vault_touched, workspace_touched, has_error, errors,
+    recovered_errors)``. ``has_error``/``errors`` describe genuine run-level
+    failure evidence (#2451): terminal assistant ``[error: ...]`` messages,
+    high/urgent ``send_notification`` alerts, and tool errors with no
+    successful recovery. Tool errors the run recovered from (a later
+    successful tool result) go to ``recovered_errors`` as non-fault telemetry
+    instead — recovered retries must not hold the mise board red.
+    """
+    last_success = _last_successful_tool_index(records)
     final_text = ""
     vault_touched: list[str] = []
     workspace_touched: list[str] = []
     errors: list[str] = []
-    for rec in records:
+    recovered_errors: list[str] = []
+    for index, rec in enumerate(records):
         role = rec.get("role")
         if role == "tool":
             tool_content = str(rec.get("content") or "")
@@ -162,7 +195,10 @@ def _activity_from_records(records: list[dict]) -> tuple[str, list[str], list[st
                     (line_item.strip() for line_item in tool_content.splitlines() if "[error:" in line_item),
                     tool_content.strip(),
                 )
-                errors.append(err_line[:200])
+                if index < last_success:
+                    recovered_errors.append(err_line[:200])
+                else:
+                    errors.append(err_line[:200])
         elif role == "assistant":
             content = rec.get("content") or ""
             if content and not is_status_token(content):
@@ -199,19 +235,26 @@ def _activity_from_records(records: list[dict]) -> tuple[str, list[str], list[st
     vault_touched = list(dict.fromkeys(vault_touched))
     workspace_touched = list(dict.fromkeys(workspace_touched))
     errors = list(dict.fromkeys(errors))
+    recovered_errors = list(dict.fromkeys(recovered_errors))
     has_error = bool(errors)
-    return final_text, vault_touched, workspace_touched, has_error, errors
+    return final_text, vault_touched, workspace_touched, has_error, errors, recovered_errors
 
 
 def extract_activity(
     path: Path,
     include_workspace_files: bool = False,
     include_errors: bool = False,
-) -> tuple[str, list[str]] | tuple[str, list[str], list[str]] | tuple[str, list[str], list[str], bool, list[str]]:
-    """Read a conversation JSONL; return (final_assistant_text, vault_pages_touched[, workspace_files_touched][, has_error, errors])."""
-    final_text, vault_touched, workspace_touched, has_error, errors = _activity_from_records(read_archive_records(path))
+) -> (
+    tuple[str, list[str]]
+    | tuple[str, list[str], list[str]]
+    | tuple[str, list[str], list[str], bool, list[str], list[str]]
+):
+    """Read a conversation JSONL; return (final_assistant_text, vault_pages_touched[, workspace_files_touched][, has_error, errors, recovered_errors])."""
+    final_text, vault_touched, workspace_touched, has_error, errors, recovered_errors = _activity_from_records(
+        read_archive_records(path)
+    )
     if include_errors:
-        return final_text, vault_touched, workspace_touched, has_error, errors
+        return final_text, vault_touched, workspace_touched, has_error, errors, recovered_errors
     if include_workspace_files:
         return final_text, vault_touched, workspace_touched
     return final_text, vault_touched
@@ -296,7 +339,7 @@ def run_record(path: Path) -> dict:
     of the archive halves the per-run I/O and JSON parsing (#2401).
     """
     records = read_archive_records(path)
-    final, vault_touched, workspace_touched, has_error, errors = _activity_from_records(records)
+    final, vault_touched, workspace_touched, has_error, errors, recovered_errors = _activity_from_records(records)
     degradations = _degradations_from_records(records)
     return {
         "final_message": final,
@@ -304,6 +347,7 @@ def run_record(path: Path) -> dict:
         "workspace_files_touched": workspace_touched,
         "has_error": has_error,
         "errors": errors,
+        "recovered_errors": recovered_errors,
         "degraded": bool(degradations),
         "degradations": degradations,
     }
@@ -398,6 +442,7 @@ def collect_scheduled_activity(
       - workspace_files_touched: list[str]
       - has_error: bool
       - errors: list[str]
+      - recovered_errors: list[str] (tool errors the run recovered from — non-fault telemetry, #2451)
       - degraded: bool
       - degradations: list[dict] (refusal, tool, later_tools, message_index)
     """
