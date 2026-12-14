@@ -12,9 +12,12 @@ from typing import Any, Literal, NotRequired, TypedDict, cast
 from fastapi import FastAPI, Request
 from fastapi.routing import APIRoute
 from pydantic import BaseModel, JsonValue
+from starlette.datastructures import Headers
+from starlette.middleware.cors import CORSMiddleware
 from starlette.responses import FileResponse, HTMLResponse, JSONResponse, Response
 from starlette.routing import BaseRoute, Mount, WebSocketRoute
 from starlette.staticfiles import StaticFiles
+from starlette.types import Receive, Scope, Send
 
 from .mattermost_ui import get_token_registry
 from .web.aside_routes import aside_router
@@ -921,6 +924,52 @@ class RevalidatingStaticFiles(StaticFiles):
         return response
 
 
+class ActionCorsMiddleware(CORSMiddleware):
+    """CORS limited to the ``/actions/*`` notification callback routes (#1795).
+
+    The ntfy desktop web client runs on a different origin than the callback
+    server and ``fetch``es the Approve/Deny URLs from a browser document, so
+    the browser requires CORS headers on those routes — including Chrome's
+    Private Network Access probe (``Access-Control-Allow-Private-Network``)
+    when a public page reaches a private tailnet address. The web UI is
+    same-origin, so every other route passes through untouched.
+
+    Origins are read live from ``config.http.allowed_origins`` (the config
+    watcher mutates ``config`` in place, so updates apply without a restart).
+    An empty allowlist — the default — emits no CORS headers at all, and
+    requests from origins outside the allowlist pass through untouched, so
+    both keep the pre-#1795 behavior.
+    """
+
+    def __init__(self, app, config) -> None:
+        super().__init__(
+            app,
+            # Origins resolve through the live ``is_allowed_origin`` override;
+            # the constructor list would be a stale snapshot.
+            allow_origins=(),
+            allow_methods=("POST", "OPTIONS"),
+            # The safelisted browser headers (Accept, Accept-Language,
+            # Content-Language, Content-Type) stay allowed; the ntfy action
+            # buttons send no custom headers.
+            allow_headers=(),
+            allow_private_network=True,
+        )
+        self._config = config
+
+    def is_allowed_origin(self, origin: str) -> bool:
+        return origin in self._config.http.allowed_origins
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http" or not scope["path"].startswith("/actions/"):
+            await self.app(scope, receive, send)
+            return
+        origin = Headers(scope=scope).get("origin")
+        if origin is None or not self.is_allowed_origin(origin):
+            await self.app(scope, receive, send)
+            return
+        await super().__call__(scope, receive, send)
+
+
 def create_app(config, event_bus, app_ctx=None, manager=None) -> FastAPI:
     """Wire up the FastAPI ASGI app — handlers live at module level
     and read deps off ``request.app.state`` (populated below).
@@ -1129,6 +1178,12 @@ def create_app(config, event_bus, app_ctx=None, manager=None) -> FastAPI:
         routes.append(Mount("/static", RevalidatingStaticFiles(directory=str(static_dir)), name="static"))
 
     app = FastAPI(routes=routes)
+    # CORS for the notification action callback routes (#1795): the ntfy web
+    # client fetches /actions/* from a different origin. The middleware
+    # scopes itself to /actions/ internally; the same-origin web UI is
+    # untouched. Origins come from config.http.allowed_origins (default
+    # empty = no CORS headers, today's behavior).
+    app.add_middleware(ActionCorsMiddleware, config=config)
     # Module-level handlers read deps off ``request.app.state``. Closures
     # currently capture them via the enclosing scope; as handlers migrate
     # out of `create_app` they switch to the state-based lookup.

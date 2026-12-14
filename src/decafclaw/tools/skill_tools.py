@@ -15,6 +15,8 @@ from typing import TYPE_CHECKING
 from ..media import ToolResult
 from ..skills import (
     CheckResult,
+    display_skill_path,
+    explain_skill_resolution,
     find_misplaced_skills,
     find_skill,
     index_skills,
@@ -186,17 +188,13 @@ def _save_permission(config, skill_name: str, value: dict | str) -> None:
 def _rejection_display_path(config, path: Path) -> str:
     """Show a rejected SKILL.md path relative to a meaningful root.
 
-    For skills outside workspace/agent roots (e.g. absolute
-    extra_skill_paths entries) we redact to the trailing
-    <skill-dir>/SKILL.md segments rather than echo the full host path
-    into refresh_skills output.
+    Delegates to `skills.display_skill_path` so the explain view and the
+    refresh_skills rejection list redact identically: for skills outside
+    workspace/agent roots (e.g. absolute extra_skill_paths entries) we
+    redact to the trailing <skill-dir>/SKILL.md segments rather than echo
+    the full host path into agent-visible output.
     """
-    for root in (config.workspace_path, config.agent_path):
-        try:
-            return str(path.relative_to(root))
-        except ValueError:
-            continue
-    return str(Path(*path.parts[-2:])) if len(path.parts) >= 2 else str(path)
+    return display_skill_path(config, path)
 
 
 def _skill_phantom_calls(skill_info, config) -> list[str]:
@@ -1138,10 +1136,17 @@ def tool_refresh_skills(ctx: "Context") -> str | ToolResult:
     return text
 
 
+def tool_skill_explain(ctx: "Context", name: str = "") -> str:
+    """Read-only explanation of how discovery resolved skills (#1145)."""
+    log.info(f"[tool:skill_explain] {name or '(all notable)'}")
+    return explain_skill_resolution(ctx.config, name=name.strip() or None)
+
+
 SKILL_TOOLS = {
     "activate_skill": tool_activate_skill,
     "refresh_skills": tool_refresh_skills,
     "skill_validate": tool_skill_validate,
+    "skill_explain": tool_skill_explain,
 }
 
 SKILL_TOOL_DEFINITIONS = [
@@ -1217,6 +1222,41 @@ SKILL_TOOL_DEFINITIONS = [
                     },
                 },
                 "required": ["path"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "priority": "low",
+        "writes": False,
+        "summary": "Explain how discovery resolved skills: winners, shadowed candidates, tool origins.",
+        "function": {
+            "name": "skill_explain",
+            "description": (
+                "Explain how skill discovery resolved, read-only: which same-named "
+                "candidate won (workspace > agent-level > bundled > extra), which "
+                "alternatives were shadowed, rejected, or skipped for missing env "
+                "vars, where a skill's native tools actually come from (including "
+                "prompt-only overrides that inherit another tier's tools.py), and "
+                "which capability requests trust policy ignored. Pass a skill name "
+                "for one skill; omit it to explain every skill with shadowed/"
+                "rejected/skipped candidates, inherited tools, or ignored "
+                "capability requests. Changes nothing and loads no tool code — "
+                "use skill_validate to pre-flight a workspace skill and "
+                "refresh_skills to reload the catalog."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "name": {
+                        "type": "string",
+                        "description": (
+                            "Skill name (frontmatter name) to explain. Omit to explain "
+                            "every skill whose resolution is notable."
+                        ),
+                    },
+                },
+                "required": [],
             },
         },
     },

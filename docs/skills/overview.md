@@ -85,8 +85,14 @@ def init(config, skill_config: SkillConfig):
 
 - **`extra_skill_paths`**: accepts directories of skills (`~/.claude/skills`, `~/.agents/skills`) or direct skill directories (`$DECAFCLAW_REPO/contrib/skills/kindle`), supporting `~`, `$VAR` expansion, and `config.agent_path`-relative resolution.
 - **Permissions**: "Always" approvals persist in `data/{agent_id}/skill_permissions.json` (outside the workspace).
-- **Tools**: `activate_skill(name)` (also hot-reloads `tools.py` from source without `__pycache__`, keeping old tools on import failure), `refresh_skills` (re-scans catalog and flags misplaced directories like `workspace/skills/<name>/`), and `skill_validate('skills/<name>')` (checks discoverability, frontmatter, `tools.py` contract, and static phantom-tool-call detection).
+- **Tools**: `activate_skill(name)` (also hot-reloads `tools.py` from source without `__pycache__`, keeping old tools on import failure), `refresh_skills` (re-scans catalog and flags misplaced directories like `workspace/skills/<name>/`), `skill_validate('skills/<name>')` (checks discoverability, frontmatter, `tools.py` contract, and static phantom-tool-call detection), and `skill_explain` (read-only resolution report — see below).
 - **In-context guide**: activate `skill-creator` (`/skill-creator`) before authoring a new workspace skill.
+
+### Resolution diagnostics (#1145)
+
+`discover_skills` accepts an optional `candidates` accumulator that records one `CandidateRecord` per considered SKILL.md — `selected`, `shadowed` (a higher-precedence same-name definition won), `rejected` (failed validation), or `skipped-env` (unmet `requires.env`) — with the source path, trust tier, and an actionable reason. Recording is observational: it never changes what discovery selects or grants.
+
+`explain_skill_resolution(config, name=None)` renders those records as a read-only view, and is what the `skill_explain` tool returns. It re-runs the same discovery scan (no parallel directory/precedence list, so it cannot drift from what the runtime resolves and reflects file changes without `refresh_skills` first). It shows prompt-body origin separately from inherited native-tool origin (a prompt-only override names the tier and location whose `tools.py` it inherits), reports capability verdicts through the existing `grants_capability`/`tools_grant_capability` checks, and lists capability requests trust policy ignored (workspace-tier `auto-approve`/`always-loaded` strips). Inspection imports no tool module for shadowed or untrusted candidates, mutates no state, redacts external host paths (`display_skill_path`), and never echoes env var values.
 
 ## Shell-based skill environment
 

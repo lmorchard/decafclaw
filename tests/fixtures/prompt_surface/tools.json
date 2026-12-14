@@ -1,8 +1,8 @@
 {
   "token_estimate": {
-    "active_tool_count": 38,
-    "deferred_text_tokens": 1406,
-    "deferred_tool_count": 122,
+    "active_tool_count": 39,
+    "deferred_text_tokens": 1432,
+    "deferred_tool_count": 123,
     "deferred_tools": [
       "admin_append",
       "admin_delete",
@@ -81,6 +81,7 @@
       "session_switch",
       "shell_guidance",
       "shell_patterns",
+      "skill_explain",
       "skill_validate",
       "ssh_background_list",
       "ssh_background_start",
@@ -129,8 +130,8 @@
     ],
     "guidance_text_tokens": 176,
     "system_prompt_tokens": 8817,
-    "tool_definitions_tokens": 11573,
-    "tool_surface_tokens": 13155
+    "tool_definitions_tokens": 11824,
+    "tool_surface_tokens": 13432
   },
   "tools": [
     {
@@ -325,6 +326,31 @@
       "timeout": null,
       "type": "function",
       "writes": true
+    },
+    {
+      "function": {
+        "description": "Record the structured status of this heartbeat or scheduled cycle instead of encoding the verdict in response text. Call with status=\"quiet\" when the cycle was quiet (nothing notable happened) so alert notifications are suppressed; call with status=\"action_needed\" when something needs attention, which raises a high-priority alert. Pass a short summary saying why (it becomes the notification body). Prefer this over writing HEARTBEAT_OK in your response text.",
+        "name": "heartbeat_status",
+        "parameters": {
+          "properties": {
+            "status": {
+              "description": "The cycle verdict: \"quiet\" (nothing to report) or \"action_needed\" (something needs attention). Any other value is rejected.",
+              "type": "string"
+            },
+            "summary": {
+              "description": "One-line reason for the status — why the cycle was quiet, or what needs attention. Used as the notification body.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "status"
+          ],
+          "type": "object"
+        }
+      },
+      "priority": "critical",
+      "type": "function",
+      "writes": false
     },
     {
       "function": {

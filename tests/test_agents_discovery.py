@@ -318,7 +318,9 @@ def test_bundled_starter_profiles_encode_audit_candidates():
     dev = parse_agent_md(bundled / "decafclaw-dev.md")
     assert dev is not None
     assert {"shell", "scavenger_env_exec", "ssh_exec", "workspace_read", "wait"} <= set(dev.tools)
-    assert dev.model_preferences() == ["qwen4-35b-a3b-256k"]
+    # Bundled starters must not pin model keys: they ship to every instance and
+    # cannot know that instance's config.model_configs keys (#2489).
+    assert dev.model_preferences() == ["inherit"]
 
     ops = parse_agent_md(bundled / "homelab-ops.md")
     assert ops is not None

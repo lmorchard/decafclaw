@@ -271,6 +271,16 @@ class HttpConfig:
     secret: str = field(default="", metadata={"secret": True})
     base_url: str = ""
     max_upload_bytes: int = 100 * 1024 * 1024  # 100 MB
+    # Origins allowed to call the ``/actions/*`` callback routes
+    # cross-origin (#1795). The ntfy web client (e.g.
+    # ``https://ntfy.lmorchard.com``) fetches Approve/Deny action URLs from a
+    # browser document, so its origin must be listed here for the server to
+    # answer its preflights (including Chrome's Private Network Access probe
+    # when a public page reaches a tailnet address). Empty (default) emits no
+    # CORS headers at all, preserving the same-origin behavior; the web UI is
+    # same-origin and needs no entry. Env: ``HTTP_ALLOWED_ORIGINS`` (JSON
+    # array or comma-separated).
+    allowed_origins: list[str] = field(default_factory=list)
 
 
 @dataclass

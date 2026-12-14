@@ -2,7 +2,7 @@
 name: decafclaw-dev
 description: DecafClaw bugfix and PR burndown specialist — repo edits, tests, and remote fleet execution
 mode: all
-model: [qwen4-35b-a3b-256k]
+model: inherit
 skills: [decafclaw, scavenger, ghflow]
 tools:
   - workspace_read

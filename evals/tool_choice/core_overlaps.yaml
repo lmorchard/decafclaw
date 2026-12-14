@@ -396,6 +396,23 @@
     everything and mutates the live catalog; it reports rejections too, but
     it's the broad/commit path, not the focused "did I author this right" check.
 
+# -- skill_explain vs skill_validate / refresh_skills (#1145) -------------------
+
+- name: skill-explain-vs-validate-and-refresh
+  scenario: |
+    There seem to be two skills named "weather" on this agent and I can't tell
+    which copy won, or why its tools behave like they came from somewhere else.
+    Explain how discovery resolved "weather" — read-only, don't change anything.
+  expected: skill_explain
+  near_miss: [skill_validate, refresh_skills]
+  notes: |
+    "Which same-named copy won and where do its tools come from" is a
+    resolution question: skill_explain is the read-only answer (winner,
+    shadowed/rejected/skipped candidates, inherited tool origin, ignored
+    capability requests). skill_validate pre-flights ONE workspace
+    directory's setup and cannot answer the collision question; refresh_skills
+    mutates the live catalog and only lists rejections.
+
 # -- vault_update_frontmatter vs vault_write ---------------------------------
 
 - name: frontmatter-vs-write-metadata-only
