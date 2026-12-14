@@ -837,6 +837,7 @@ def load_config() -> Config:
             "tool_error_budget": "TOOL_ERROR_BUDGET",
             "tool_breaker_cooldown_sec": "TOOL_BREAKER_COOLDOWN_SEC",
             "confirmation_timeout_sec": "CONFIRMATION_TIMEOUT_SEC",
+            "ask_timeout_sec": "ASK_TIMEOUT_SEC",
             "turn_on_new_message": "AGENT_TURN_ON_NEW_MESSAGE",
         },
     )

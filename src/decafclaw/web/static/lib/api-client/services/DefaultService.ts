@@ -213,6 +213,43 @@ export class DefaultService {
         });
     }
     /**
+     * Asks List
+     * GET /api/asks?status=pending — the digest list of asks.
+     *
+     * ``status=pending`` (the default) lists asks a human can still answer;
+     * ``status=all`` includes answered and timed-out asks. ``conv_id`` narrows
+     * to one conversation.
+     * @returns any Successful Response
+     * @throws ApiError
+     */
+    public static asksList(): CancelablePromise<any> {
+        return __request(OpenAPI, {
+            method: 'GET',
+            url: '/api/asks',
+        });
+    }
+    /**
+     * Asks Get
+     * GET /api/asks/{ask_id} — one ask's state.
+     * @param askId
+     * @returns any Successful Response
+     * @throws ApiError
+     */
+    public static asksGet(
+        askId: string,
+    ): CancelablePromise<any> {
+        return __request(OpenAPI, {
+            method: 'GET',
+            url: '/api/asks/{ask_id}',
+            path: {
+                'ask_id': askId,
+            },
+            errors: {
+                422: `Validation Error`,
+            },
+        });
+    }
+    /**
      * Auth Login
      * Validate a one-time login token, then set the session cookie.
      * @param requestBody

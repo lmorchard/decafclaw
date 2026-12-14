@@ -138,6 +138,61 @@
         }
       }
     },
+    "/api/asks": {
+      "get": {
+        "summary": "Asks List",
+        "description": "GET /api/asks?status=pending \u2014 the digest list of asks.\n\n``status=pending`` (the default) lists asks a human can still answer;\n``status=all`` includes answered and timed-out asks. ``conv_id`` narrows\nto one conversation.",
+        "operationId": "asks_list",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/asks/{ask_id}": {
+      "get": {
+        "summary": "Asks Get",
+        "description": "GET /api/asks/{ask_id} \u2014 one ask's state.",
+        "operationId": "asks_get",
+        "parameters": [
+          {
+            "name": "ask_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Ask Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/auth/login": {
       "post": {
         "summary": "Auth Login",

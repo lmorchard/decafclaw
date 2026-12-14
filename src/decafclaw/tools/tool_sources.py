@@ -13,6 +13,7 @@ registry position from ``tools/__init__`` instead.
 """
 
 from .admin_tools import ADMIN_TOOL_DEFINITIONS, ADMIN_TOOLS
+from .ask_tools import ASK_TOOL_DEFINITIONS, ASK_TOOLS
 from .attachment_tools import ATTACHMENT_TOOL_DEFINITIONS, ATTACHMENT_TOOLS
 from .calendar_tools import CALENDAR_TOOL_DEFINITIONS, CALENDAR_TOOLS
 from .canvas_tools import CANVAS_TOOL_DEFINITIONS, CANVAS_TOOLS
@@ -43,6 +44,7 @@ from .workspace_tools import WORKSPACE_TOOL_DEFINITIONS, WORKSPACE_TOOLS
 # concatenates entries in this order.
 BUILTIN_TOOL_SOURCES = (
     (CORE_TOOLS, CORE_TOOL_DEFINITIONS),
+    (ASK_TOOLS, ASK_TOOL_DEFINITIONS),
     (ADMIN_TOOLS, ADMIN_TOOL_DEFINITIONS),
     (CHECKLIST_TOOLS, CHECKLIST_TOOL_DEFINITIONS),
     (CONVERSATION_TOOLS, CONVERSATION_TOOL_DEFINITIONS),

@@ -76,6 +76,7 @@
 - http_request — Make an HTTP request.
 - prefix_rent_probe — Probe the fixed-prefix token cost of the configured harness versus a bare baseline.
 - refresh_skills — Rescan skill directories and refresh the skill catalog.
+- send_ask — Send a question with options to a human and get their answer.
 - shell_guidance — Inspect and refine the global shell scope rulebook.
 - shell_patterns — Manage shell command allow patterns.
 - skill_explain — Explain how discovery resolved skills: winners, shadowed candidates, tool origins.

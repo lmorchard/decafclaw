@@ -1,8 +1,8 @@
 {
   "token_estimate": {
     "active_tool_count": 39,
-    "deferred_text_tokens": 1432,
-    "deferred_tool_count": 123,
+    "deferred_text_tokens": 1450,
+    "deferred_tool_count": 124,
     "deferred_tools": [
       "admin_append",
       "admin_delete",
@@ -71,6 +71,7 @@
       "schedule_cancel",
       "schedule_list",
       "schedule_turn",
+      "send_ask",
       "send_email",
       "send_notification",
       "session_create",
@@ -131,7 +132,7 @@
     "guidance_text_tokens": 176,
     "system_prompt_tokens": 8865,
     "tool_definitions_tokens": 11824,
-    "tool_surface_tokens": 13432
+    "tool_surface_tokens": 13450
   },
   "tools": [
     {
