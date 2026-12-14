@@ -880,7 +880,13 @@ chat-message .copy-btn {
   line-height: 1.4;
 }
 
-chat-message pre:hover .copy-btn {
+/* Hover shows the button for mouse users; focus-within shows it for keyboard
+   users who Tab onto it (an opacity: 0 button stays in the Tab order, so
+   without this they could reach it but never see it). Same pattern as the
+   sidebar row buttons (#944/#945). jsdom applies :focus-within but not
+   :focus-visible, so focus-within is the testable choice (#948). */
+chat-message pre:hover .copy-btn,
+chat-message pre:focus-within .copy-btn {
   opacity: 1;
 }
 
