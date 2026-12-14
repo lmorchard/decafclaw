@@ -497,6 +497,12 @@ class AgentConfig:
     # `max_tasks_per_delegate_call` to prevent fan-out blowup.
     max_parallel_delegates: int = 3
     max_tasks_per_delegate_call: int = 10
+    # Prefix-cache stagger for `delegate_tasks` (#2437). Same-model
+    # siblings hold until the leader child emits its first LLM signal
+    # (the provider prompt prefix cache is then readable), the leader
+    # finishes, or this many seconds elapse — one cold prefill per model
+    # instead of N. `<= 0` disables the stagger.
+    delegate_prefix_stagger_sec: float = 60.0
     # Wall-clock timeout applied to each non-MCP tool call in execute_tool.
     # `<= 0` disables the wrapper globally. Per-tool overrides live on
     # TOOL_DEFINITIONS entries via the `timeout` key.
