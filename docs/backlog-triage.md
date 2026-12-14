@@ -76,3 +76,32 @@ Waves 1–5 are 28 issues, roughly 27 hours of sessions plus CI waits — comfor
 ## Deferred branches
 
 - `issue-2305-feat-agents-periodic-conversation-miner` — PR #2460 closed, #2305 returned to Backlog. Speculative discovery tooling; conflicts in `docs/index.md` and `evals/delegate.yaml` unresolved.
+
+## Triage pass — 2026-12-14
+
+All 17 open issues that carried no `triage:` label are now classified, so `gh issue list` filtered on a missing `triage:` label returns nothing. Classification records intent; promotion to the Ready column still happens one wave at a time.
+
+| Issue | Title (short) | Disposition | Labels |
+|---|---|---|---|
+| 914 | Agent loop, reflection, compaction (theme) | Umbrella, not executable | `theme`, `triage:parked` |
+| 912 | Evals, telemetry, test guards (theme) | Umbrella | `theme`, `triage:parked` |
+| 2143 | Browser companion + sidecar (epic) | Icebox until a design spike | `epic`, `triage:parked` |
+| 2298 | Agent profiles (epic) | Umbrella; one child left (#2339) | `epic`, `triage:parked` |
+| 1282 | Android voice transceiver | Needs a device in hand | `needs:host-access`, `triage:parked` |
+| 1710 | Android mic reopen | Needs a device in hand | `needs:host-access`, `triage:parked` |
+| 2175 | Mobile scroll-back bug | Needs a device to reproduce | `needs:host-access`, `triage:parked` |
+| 1708 | Silero VAD endpointing | Spike: tune against real audio first | `execution:spike`, `triage:parked` |
+| 2338 | Approval-free burndown specialist | Wave 3 (agent profiles) | `triage:ready` |
+| 2339 | Launch specialist sessions from sidebar | Wave 3 | `triage:ready` |
+| 2406 | `send_ask` tool | Wave 4 (autonomy) | `triage:ready` |
+| 2407 | Deliver asks by page link / escalation | Wave 4 | `triage:ready` |
+| 1011 | Downscale oversized image attachments | Wave 5 (perf, small) | `triage:ready` |
+| 2481 | Loop-breaker message wrong on repeat triage | Small fix, queueable now | `triage:ready` |
+| 2472 | Shell semicolon guard false-positive | Small fix, queueable now | `triage:ready` |
+| 2469 | Can't rename folders in sidebar | Small UI fix | `triage:ready` |
+| 1833 | Compaction evals (wave 2) | In flight; label was missing | `triage:ready` |
+
+Two findings from the pass:
+
+- **#695 was both `triage:ready` and `triage:agent-error`.** The stale error label survived its promotion, and its green draft PR (#2482, `evals/skill-authoring.yaml +20/-3`) had never been submitted — no `Closes #695`, still draft, issue reset to Backlog. Merged as `30367961` after adding the linkage; the stale label is gone. This is the same ineffective-park shape as #516/#513: correct detection, no executable next action.
+- **Epic and theme umbrellas are invisible to a "no triage label" audit.** They are now explicitly `triage:parked` rather than unlabeled, so an untriaged-items query means what it says.
