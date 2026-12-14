@@ -117,7 +117,14 @@ uv run python scripts/check_code_health.py --update-baseline
 
 `--update-baseline` only moves entries down (or drops them once a file is
 within the caps); it refuses to raise an entry or to baseline a brand-new
-oversized file, so it cannot be used to sneak growth past the gate.
+oversized file, so it cannot be used to sneak growth past the gate. It
+merges: naming specific files updates only those entries and preserves
+every other entry verbatim, so a post-refactor invocation on one file
+cannot destroy the rest of the manifest.
 
 Run the whole gate directly with `make check-code-health`, or check specific
 files: `uv run python scripts/check_code_health.py path/to/file.py`.
+
+After renaming or moving a baselined file, its stale key lingers in the
+manifest until a no-args `--update-baseline` run cleans it up. Unused keys
+are harmless (they never exempt anything); they are just clutter.

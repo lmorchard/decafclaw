@@ -199,6 +199,44 @@ def test_update_baseline_ratchets_down(tmp_path: Path):
     assert str(legacy) not in updated["baseline"]
 
 
+def test_update_baseline_scoped_keeps_untouched_entries(tmp_path: Path):
+    """Scoped --update-baseline merges: only the files it is given may change.
+
+    PR #2509 review finding: update_baseline() rebuilt the whole baseline map
+    from the invocation's paths alone, so `check_code_health.py <file-a>
+    --update-baseline` silently dropped every other entry — and _plan_entry
+    then refuses to re-add a dropped entry, bricking the gate until the JSON
+    is hand-edited or reverted via git.
+    """
+    legacy_a = write_lines_file(tmp_path / "legacy_a.py", 150)
+    legacy_b = write_lines_file(tmp_path / "legacy_b.py", 200)
+    manifest = write_manifest(
+        tmp_path, line_cap=100, baseline={str(legacy_a): {"lines": 150}, str(legacy_b): {"lines": 200}}
+    )
+
+    # Scoped invocation on a file that dropped under the caps: its entry is
+    # dropped, and the untouched file's entry must survive verbatim.
+    write_lines_file(tmp_path / "legacy_a.py", 90)
+    result = run_check(legacy_a, "--update-baseline", "--baseline", manifest)
+    assert result.returncode == 0, result.stdout + result.stderr
+    updated = json.loads(manifest.read_text(encoding="utf-8"))
+    assert str(legacy_a) not in updated["baseline"]
+    assert updated["baseline"][str(legacy_b)] == {"lines": 200}
+
+    # The surviving entry still ratchets: growing legacy_b fails.
+    write_lines_file(tmp_path / "legacy_b.py", 201)
+    result = run_check(legacy_b, "--baseline", manifest)
+    assert result.returncode == 1, result.stdout + result.stderr
+
+    # Scoped invocation on a file that only shrank: its entry tightens and
+    # the other entry is untouched.
+    write_lines_file(tmp_path / "legacy_b.py", 180)
+    result = run_check(legacy_b, "--update-baseline", "--baseline", manifest)
+    assert result.returncode == 0, result.stdout + result.stderr
+    updated = json.loads(manifest.read_text(encoding="utf-8"))
+    assert updated["baseline"][str(legacy_b)] == {"lines": 180}
+
+
 def test_update_baseline_refuses_to_raise_entry(tmp_path: Path):
     legacy = write_lines_file(tmp_path / "legacy.py", 130)
     manifest = write_manifest(tmp_path, line_cap=100, baseline={str(legacy): {"lines": 100}})

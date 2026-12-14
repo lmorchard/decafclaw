@@ -24,7 +24,8 @@ Remedy when the gate fires: split the file/function, or — for genuinely
 unavoidable cases — record an exemption in the manifest with a reason.
 Ratchet entries only ever move down: run `--update-baseline` after a
 refactor to tighten (or drop) an entry; it refuses to raise one or to
-baseline a brand-new oversized file.
+baseline a brand-new oversized file. Passing specific files updates only
+those entries — every other entry is preserved verbatim.
 
 Run via: make check-code-health (composed into `make check`, so CI gates it).
 """
@@ -248,10 +249,19 @@ def _plan_entry(
 
 
 def update_baseline(paths: list[Path], manifest_path: Path) -> int:
-    """Rewrite the manifest, tightening or dropping entries; never raising them."""
+    """Rewrite the manifest, tightening or dropping entries; never raising them.
+
+    Merge semantics: only the files named on the command line are
+    recomputed; every other existing entry is preserved verbatim. A scoped
+    invocation (the documented remedy after a single-file refactor) must not
+    destroy the rest of the manifest — and it cannot be undone, because
+    _plan_entry refuses to re-baseline a dropped entry.
+    """
     manifest = load_manifest(manifest_path)
     raw = json.loads(manifest_path.read_text(encoding="utf-8")) if manifest_path.exists() else {}
-    updated: dict[str, dict] = {}
+    # Start from the on-disk baseline so entries for files not passed here
+    # survive; a no-args invocation still recomputes every scanned file.
+    updated: dict[str, dict] = dict(raw.get("baseline", {}))
     errors: list[str] = []
     changes: list[str] = []
 
@@ -267,7 +277,8 @@ def update_baseline(paths: list[Path], manifest_path: Path) -> int:
             errors.append(error)
             continue
         if record is None:
-            if key in manifest.baseline:
+            if key in updated:
+                del updated[key]
                 changes.append(f"{key}: dropped entry (now within the caps)")
             continue
         updated[key] = record
@@ -285,7 +296,10 @@ def update_baseline(paths: list[Path], manifest_path: Path) -> int:
     manifest_path.write_text(json.dumps(raw, indent=2) + "\n", encoding="utf-8")
     for change in changes:
         print(change)
-    print(f"baseline updated: {manifest_path} ({len(updated)} entr{'y' if len(updated) == 1 else 'ies'})")
+    print(
+        f"baseline updated: {manifest_path} "
+        f"({len(changes)} change(s); {len(updated)} entr{'y' if len(updated) == 1 else 'ies'} total)"
+    )
     return 0
 
 
