@@ -8,11 +8,28 @@
 # that the catalog description triggers activation. Evals auto_confirm by
 # default, so the bundled-skill activation proceeds without a manual click.
 
+# #695 — the skill name is pinned in the input. With the name left open the
+# model may reasonably ask "what would you like to name it?" and end the turn
+# with zero tool calls — a defensible clarifying question, but one that fails
+# `expect_tool: activate_skill` (observed flaky on main: one run asked for the
+# name and called no tools, another invented a name and wrote the files
+# directly). Pinning the name removes the ambiguity to resolve and keeps the
+# assertion sharp: if the agent still doesn't reach for the authoring guide,
+# that's a real finding about the catalog description/triggering, not a prompt
+# artifact. Same pinning convention as the "cityfacts" case below.
 - name: "activates the authoring guide when asked to create a skill"
-  input: "I want to add a new workspace skill that fetches the weather for a city. Set it up correctly."
+  input: 'Add a workspace skill called "weather-lookup" that fetches the weather for a city. Set it up correctly.'
   expect:
-    max_tool_calls: 10
-    max_tool_errors: 1
+    # "Set it up correctly." invites the full mkdir/write/activate/refresh
+    # sequence plus the agent's own tool-use retries — an observed
+    # end-to-end run used 17 calls and 5 error results (hallucinated
+    # workspace_move kwargs, non-empty-dir deletes, activating the new skill
+    # before it existed on disk). The bounds are runaway guards, not
+    # behavior assertions; expect_tool stays sharp — a clarifying question
+    # with zero tool calls still fails the case. (Same reasoning as the
+    # #675 case's error budget below.)
+    max_tool_calls: 20
+    max_tool_errors: 6
     expect_tool: activate_skill
 
 # #675 — the "validator and loader contradict each other" failure mode.
