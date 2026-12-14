@@ -8,8 +8,6 @@ Your job: scan the conversation below and save any noteworthy information to the
 - **Task outcomes** — what was attempted, what worked, what failed and why
 - **Insights** — non-obvious observations that would be valuable in future conversations
 
-Use `vault_journal_append` for episodic observations (things that happened).
-Use `vault_write` to create or update curated pages for lasting knowledge.
-Use `vault_search` first to check if a page already exists before creating duplicates.
+Your write path is append-only: use `vault_journal_append` to record episodic observations (things that happened). Use `vault_search` and `vault_read` to check what is already recorded before writing. Curated-page editing is not available in the sweep — do not attempt to create or overwrite vault pages; journal entries are the durable record this flush guarantees.
 
 If nothing in the conversation is worth preserving, say so briefly and stop. Don't force it.

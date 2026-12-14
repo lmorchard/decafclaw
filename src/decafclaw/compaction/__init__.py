@@ -4,12 +4,14 @@ import asyncio
 import inspect
 import json
 import logging
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import TYPE_CHECKING
 
 from ..archive import parse_timestamp, read_archive, read_compacted_history, write_compacted_history
 from ..events import TurnLifecycle
 from ..llm import call_llm
+from ..media import ToolResult, ToolStatus
 from ..model_catalog import effective_default_model
 from ..prompts import wrap_xml
 from ..util import estimate_tokens
@@ -83,12 +85,85 @@ def _build_sweep_user_input(flattened: str) -> str:
     return wrap_xml("messages_to_compact", flattened)
 
 
-async def _run_memory_sweep(ctx: "Context", old_messages: list[dict]) -> None:
-    """Run a background memory sweep over messages about to be compacted.
+# The memory-sweep child's tool surface (#2446): read-only vault lookups plus
+# the append-only journal writer. Curated-page writers (vault_write,
+# vault_edit, …) and destructive tools (vault_delete, vault_rename) are
+# deliberately absent — a sweep that rewrites knowledge pages mid-flight can
+# lose decisions to the lossy summary; appending an episode before
+# summarization cannot.
+_SWEEP_TOOL_NAMES = frozenset({"vault_read", "vault_search", "vault_journal_append"})
 
-    Fires off an isolated child agent turn with vault tools to save
-    noteworthy information before it's summarized away. Fail-open:
-    errors are logged and discarded.
+# Append-only persistence tools whose successful executions count as
+# persistence evidence (the openclaw ``wrapPersistenceTool`` pattern: a
+# resolved error result is not evidence, just like a thrown error).
+_SWEEP_PERSISTENCE_TOOLS = frozenset({"vault_journal_append"})
+
+
+@dataclass
+class SweepEvidence:
+    """What the pre-compaction flush actually persisted (#2446).
+
+    Filled by the wrapped persistence tool and summarized by
+    :func:`_run_memory_sweep` so a blocked or errored write can never
+    masquerade as a silent success.
+    """
+
+    # Successful (non-error, non-denied, non-cancelled) persistence calls.
+    persisted: int = 0
+    # Persistence tool names whose execution errored, was denied, or raised.
+    failed: list[str] = field(default_factory=list)
+
+
+def _make_sweep_tool(name: str, fn, evidence: SweepEvidence):
+    """Wrap the sweep's append-only persistence tool so success is verified (#2446).
+
+    Only a successful execution counts as persistence evidence. An errored,
+    denied, or cancelled write — a writer blocked by policy — logs a warning
+    naming the tool and its status instead of passing as a silent success.
+    The wrapper keeps the underlying function's signature so ``execute_tool``
+    still attributes argument TypeErrors to the caller, not the tool body.
+    """
+
+    async def wrapped(ctx_arg: "Context", *args, **kwargs) -> ToolResult:
+        try:
+            result = fn(ctx_arg, *args, **kwargs)
+            if inspect.isawaitable(result):
+                result = await result
+        except Exception as e:
+            evidence.failed.append(name)
+            log.warning("Memory sweep persistence tool %s raised %s", name, e)
+            raise
+        if not isinstance(result, ToolResult):
+            result = ToolResult(text="" if result is None else str(result))
+        if result.status is ToolStatus.SUCCESS:
+            evidence.persisted += 1
+        else:
+            evidence.failed.append(name)
+            log.warning(
+                "Memory sweep persistence failed: %s returned status=%s (%s)",
+                name,
+                getattr(result.status, "value", result.status),
+                (result.text or "")[:200],
+            )
+        return result
+
+    try:
+        wrapped.__signature__ = inspect.signature(fn)
+    except (ValueError, TypeError):
+        pass
+    return wrapped
+
+
+async def _run_memory_sweep(ctx: "Context", old_messages: list[dict]) -> None:
+    """Run a memory sweep over messages about to be compacted (#2446).
+
+    Fires an isolated child agent turn whose tool surface is restricted to
+    read + append-only persistence (``vault_read``, ``vault_search``,
+    ``vault_journal_append``). The persistence tool is wrapped so only
+    successful writes count as evidence; a blocked or errored write is
+    logged as a warning rather than passing as a silent success. The child
+    gets fresh tools/composer state, so the sweep never touches the parent's
+    prompt-prefix cache boundary. Fail-open: errors are logged and discarded.
     """
     from ..agent import run_agent_turn  # deferred: circular dep
     from ..context import Context, TaskMode
@@ -104,9 +179,10 @@ async def _run_memory_sweep(ctx: "Context", old_messages: list[dict]) -> None:
         flattened = flatten_messages(old_messages)
         task_prompt = _build_sweep_user_input(flattened)
 
-        # Build an isolated child context with vault tools only
-        from dataclasses import replace
-
+        # Build an isolated child context. ``replace`` copies the config and
+        # only the child's system prompt becomes the sweep prompt: the
+        # prompt is static, so repeated sweeps share one warm prefix, and
+        # the parent's own prompt prefix is never rewritten behind its back.
         child_config = replace(
             config,
             agent=replace(config.agent, max_tool_iterations=config.agent.child_max_tool_iterations),
@@ -125,16 +201,53 @@ async def _run_memory_sweep(ctx: "Context", old_messages: list[dict]) -> None:
         )
         child_ctx.is_child = True
 
-        # Only vault tools — preapproved so no confirmation prompts
-        child_ctx.tools.allowed = set(VAULT_TOOLS.keys())
-        child_ctx.tools.extra = dict(VAULT_TOOLS)
-        child_ctx.tools.extra_definitions = list(VAULT_TOOL_DEFS)
-        child_ctx.tools.preapproved = set(VAULT_TOOLS.keys())
+        # Restricted surface (#2446): read-only vault lookups plus the
+        # append-only journal writer. Preapproved so no confirmation prompts
+        # can stall the flush; the writer is wrapped so success is verified.
+        evidence = SweepEvidence()
+        child_ctx.tools.allowed = set(_SWEEP_TOOL_NAMES)
+        child_ctx.tools.extra = {
+            name: (_make_sweep_tool(name, fn, evidence) if name in _SWEEP_PERSISTENCE_TOOLS else fn)
+            for name, fn in VAULT_TOOLS.items()
+            if name in _SWEEP_TOOL_NAMES
+        }
+        child_ctx.tools.extra_definitions = [
+            td for td in VAULT_TOOL_DEFS if (td.get("function") or {}).get("name") in _SWEEP_TOOL_NAMES
+        ]
+        child_ctx.tools.preapproved = set(_SWEEP_TOOL_NAMES)
 
         result = await run_agent_turn(child_ctx, task_prompt, [])
-        log.info(f"Memory sweep completed for {conv_id}: {len(result.text)} chars response")
+        log.info(
+            "Memory sweep completed for %s: %d chars response; persisted=%d failed_writes=%d",
+            conv_id,
+            len(result.text),
+            evidence.persisted,
+            len(evidence.failed),
+        )
     except Exception as e:
         log.warning(f"Memory sweep failed for {conv_id}: {e}")
+
+
+async def _await_memory_sweep(ctx: "Context", old_messages: list[dict]) -> None:
+    """Await the memory sweep to completion, bounded by its timeout (#2446).
+
+    Compaction awaits the sweep before summarization drops the raw turns:
+    firing it unawaited raced teardown and lost unjournaled decisions. A
+    timeout (``compaction.memory_sweep_timeout_sec``; <= 0 disables the
+    bound) or a sweep error is logged and compaction proceeds — fail-open.
+    """
+    timeout_sec = float(ctx.config.compaction.memory_sweep_timeout_sec)
+    try:
+        await asyncio.wait_for(
+            _run_memory_sweep(ctx, old_messages),
+            timeout=timeout_sec if timeout_sec > 0 else None,
+        )
+    except asyncio.TimeoutError:
+        log.warning(
+            "Memory sweep for %s timed out after %.1fs; compaction proceeds without it",
+            ctx.key(),
+            timeout_sec,
+        )
 
 
 DEFAULT_COMPACTION_PROMPT = """\
@@ -757,10 +870,15 @@ async def compact_history(ctx: "Context", history: list) -> bool:
         f"{f', incremental ({len(mode.newly_old_turns)} new turns)' if mode.incremental else ''}"
     )
 
-    # Fire off background memory sweep before summarization loses detail
+    # Memory sweep (#2446): awaited to completion — bounded by
+    # ``memory_sweep_timeout_sec`` — before summarization drops the raw
+    # turns, so persistence either finishes or records explicit failure
+    # telemetry. Firing it unawaited raced teardown and lost unjournaled
+    # decisions. Fail-open: a sweep timeout/error is logged and compaction
+    # proceeds.
     if config.compaction.memory_sweep_enabled:
         sweep_messages = list(mode.old_messages)  # snapshot
-        asyncio.create_task(_run_memory_sweep(ctx, sweep_messages))
+        await _await_memory_sweep(ctx, sweep_messages)
 
     budget = config.compaction_context_budget
     estimated = 0

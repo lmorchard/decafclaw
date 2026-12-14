@@ -10,10 +10,14 @@ from decafclaw.archive import append_message, write_compacted_history
 from decafclaw.compaction import (
     DECISIONS_PROMPT_ADDENDUM,
     SUMMARY_PREFIX,
+    SweepEvidence,
+    _await_memory_sweep,
     _build_compaction_user_input,
     _build_sweep_user_input,
     _extract_file_operations,
     _extract_previous_summary,
+    _load_sweep_prompt,
+    _make_sweep_tool,
     _run_memory_sweep,
     _split_into_turns,
     compact_history,
@@ -22,6 +26,7 @@ from decafclaw.compaction import (
     flatten_messages,
 )
 from decafclaw.context_types import InjectionCursors
+from decafclaw.media import ToolResult
 
 
 class TestSplitIntoTurns:
@@ -784,10 +789,10 @@ class TestMemorySweep:
         return conv_id
 
     @pytest.mark.asyncio
-    async def test_sweep_runs_during_compaction(self, ctx, populated_archive):
-        """Memory sweep should be fired as a background task during compaction."""
-        import asyncio
-
+    async def test_sweep_completes_before_summarization(self, ctx, populated_archive):
+        """The sweep is awaited inside compact_history before summarization
+        drops the raw turns (#2446): no fire-and-forget task may outlive it."""
+        order: list[str] = []
         ctx.config.compaction.preserve_turns = 5
         ctx.config.compaction.memory_sweep_enabled = True
         history = [{"role": "user", "content": f"message {i}"} for i in range(8)]
@@ -799,24 +804,22 @@ class TestMemorySweep:
             "usage": None,
         }
 
-        created_tasks = []
-        original_create_task = asyncio.create_task
+        async def fake_summarize(*args, **kwargs):
+            order.append("summarize")
+            return mock_response
 
-        def capture_create_task(coro, **kwargs):
-            task = original_create_task(coro, **kwargs)
-            created_tasks.append(task)
-            return task
+        async def fake_turn(child_ctx, prompt, hist, *args, **kwargs):
+            order.append("sweep")
+            return ToolResult(text="sweep done")
 
         with (
-            patch("decafclaw.context.call_llm", new_callable=AsyncMock, return_value=mock_response),
-            patch("decafclaw.agent.run_agent_turn", new_callable=AsyncMock, return_value=AsyncMock(text="sweep done")),
-            patch("decafclaw.compaction.asyncio.create_task", side_effect=capture_create_task),
+            patch("decafclaw.context.call_llm", new_callable=AsyncMock, side_effect=fake_summarize),
+            patch("decafclaw.agent.run_agent_turn", new_callable=AsyncMock, side_effect=fake_turn),
         ):
             result = await compact_history(ctx, history)
 
         assert result is True
-        assert len(created_tasks) == 1  # sweep task was created
-        await asyncio.gather(*created_tasks, return_exceptions=True)
+        assert order == ["sweep", "summarize"]
 
     @pytest.mark.asyncio
     async def test_sweep_skipped_when_disabled(self, ctx, populated_archive):
@@ -834,38 +837,150 @@ class TestMemorySweep:
 
         with (
             patch("decafclaw.context.call_llm", new_callable=AsyncMock, return_value=mock_response),
-            patch("decafclaw.compaction.asyncio.create_task") as mock_ct,
+            patch("decafclaw.agent.run_agent_turn", new_callable=AsyncMock) as mock_turn,
         ):
             result = await compact_history(ctx, history)
 
         assert result is True
-        mock_ct.assert_not_called()
+        mock_turn.assert_not_called()
 
     @pytest.mark.asyncio
-    async def test_sweep_receives_vault_tools(self, ctx):
-        """The sweep child context should have vault tools available."""
-        from decafclaw.media import ToolResult
-
+    async def test_sweep_tool_surface_is_read_and_append_only(self, ctx):
+        """The sweep child may only read vault pages and append journal
+        entries (#2446): no curated-page writer, no destructive tools."""
         messages = [
             {"role": "user", "content": "hello"},
             {"role": "assistant", "content": "hi there"},
         ]
 
-        mock_result = ToolResult(text="Nothing noteworthy.")
+        captured: dict = {}
 
-        with patch("decafclaw.agent.run_agent_turn", new_callable=AsyncMock, return_value=mock_result) as mock_turn:
+        async def fake_turn(child_ctx, prompt, hist, *args, **kwargs):
+            captured["child"] = child_ctx
+            return ToolResult(text="Nothing noteworthy.")
+
+        with patch("decafclaw.agent.run_agent_turn", new_callable=AsyncMock, side_effect=fake_turn):
             await _run_memory_sweep(ctx, messages)
 
-        mock_turn.assert_called_once()
-        child_ctx = mock_turn.call_args[0][0]
-        # Child should have vault tools in its allowed set
-        assert "vault_write" in child_ctx.tools.allowed
-        assert "vault_journal_append" in child_ctx.tools.allowed
-        assert "vault_search" in child_ctx.tools.allowed
-        # Vault tools should be preapproved
-        assert "vault_write" in child_ctx.tools.preapproved
+        child = captured["child"]
+        expected = {"vault_read", "vault_search", "vault_journal_append"}
+        assert child.tools.allowed == expected
+        assert set(child.tools.extra) == expected
+        assert {td["function"]["name"] for td in child.tools.extra_definitions} == expected
+        # Vault tools are preapproved so no confirmation prompts can stall the flush
+        assert child.tools.preapproved == expected
+        # The mutating/destructive writers are absent from the surface
+        assert "vault_write" not in child.tools.allowed
+        assert "vault_write" not in child.tools.extra
+        assert "vault_delete" not in child.tools.allowed
         # Sweep must not archive into the parent conversation
-        assert child_ctx.skip_archive is True
+        assert child.skip_archive is True
+
+    @pytest.mark.asyncio
+    async def test_persistence_success_counts_as_evidence(self):
+        """Only a successful journal append counts as persistence evidence (#2446)."""
+
+        async def fake_write(ctx_arg, tags, content):
+            return ToolResult(text=f"Saved journal entry tagged [{', '.join(tags)}]")
+
+        evidence = SweepEvidence()
+        wrapped = _make_sweep_tool("vault_journal_append", fake_write, evidence)
+        result = await wrapped(None, tags=["decision"], content="use sqlite for storage")
+
+        assert evidence.persisted == 1
+        assert evidence.failed == []
+        assert result.text.startswith("Saved journal entry")
+
+    @pytest.mark.asyncio
+    async def test_policy_blocked_writer_warns_without_evidence(self, caplog):
+        """A writer blocked by policy (denied/error result) is not evidence:
+        the sweep warns instead of reporting a silent success (#2446)."""
+        import logging
+
+        async def denied_write(ctx_arg, tags, content):
+            return ToolResult(text="[error: vault_journal_append to 'agent/journal' was denied by user]")
+
+        evidence = SweepEvidence()
+        wrapped = _make_sweep_tool("vault_journal_append", denied_write, evidence)
+
+        with caplog.at_level(logging.WARNING):
+            result = await wrapped(None, tags=["x"], content="y")
+
+        assert evidence.persisted == 0
+        assert evidence.failed == ["vault_journal_append"]
+        assert result.text.startswith("[error:")
+        assert any("Memory sweep persistence failed" in record.getMessage() for record in caplog.records)
+
+    @pytest.mark.asyncio
+    async def test_raising_writer_warns_and_propagates(self, caplog):
+        """A persistence tool that raises is recorded as a failure and the
+        error propagates so execute_tool can render it (#2446)."""
+        import logging
+
+        async def broken_write(ctx_arg, tags, content):
+            raise RuntimeError("journal disk on fire")
+
+        evidence = SweepEvidence()
+        wrapped = _make_sweep_tool("vault_journal_append", broken_write, evidence)
+
+        with caplog.at_level(logging.WARNING):
+            with pytest.raises(RuntimeError):
+                await wrapped(None, tags=["x"], content="y")
+
+        assert evidence.persisted == 0
+        assert evidence.failed == ["vault_journal_append"]
+        assert any("journal disk on fire" in record.getMessage() for record in caplog.records)
+
+    @pytest.mark.asyncio
+    async def test_sweep_timeout_fails_open(self, ctx, caplog):
+        """A hung sweep is bounded by memory_sweep_timeout_sec: compaction
+        proceeds with a warning instead of blocking (#2446)."""
+        import asyncio
+        import logging
+
+        ctx.config.compaction.memory_sweep_timeout_sec = 0.05
+        messages = [{"role": "user", "content": "hello"}]
+
+        async def hang(child_ctx, prompt, hist, *args, **kwargs):
+            await asyncio.Event().wait()  # never completes
+
+        with patch("decafclaw.agent.run_agent_turn", new_callable=AsyncMock, side_effect=hang):
+            with caplog.at_level(logging.WARNING):
+                await _await_memory_sweep(ctx, messages)  # must not raise
+
+        assert any("timed out" in record.getMessage() for record in caplog.records)
+
+    @pytest.mark.asyncio
+    async def test_sweep_preserves_parent_prompt_prefix(self, ctx):
+        """The sweep child must not touch the parent's prompt-prefix boundary
+        (#2446): fresh tools/composer state and a copied config, so the
+        parent's warm prefix survives until compaction rewrites it."""
+        captured: dict = {}
+
+        async def fake_turn(child_ctx, prompt, hist, *args, **kwargs):
+            captured["child"] = child_ctx
+            return ToolResult(text="done")
+
+        parent_history = [{"role": "user", "content": "hello"}]
+        ctx.history = parent_history
+        parent_prompt = ctx.config.system_prompt
+
+        with patch("decafclaw.agent.run_agent_turn", new_callable=AsyncMock, side_effect=fake_turn):
+            await _run_memory_sweep(ctx, [{"role": "user", "content": "hello"}])
+
+        child = captured["child"]
+        # Isolated child: fresh state objects, config copied — not mutated
+        assert child is not ctx
+        assert child.tools is not ctx.tools
+        assert child.composer is not ctx.composer
+        assert child.config is not ctx.config
+        # Parent side untouched: warm prefix (system prompt, history) intact
+        assert ctx.config.system_prompt == parent_prompt
+        assert ctx.history is parent_history
+        assert ctx.tools.allowed is None
+        # The child carries the stable sweep prompt — identical across
+        # sweeps, so repeated flushes share one warm prefix
+        assert child.config.system_prompt == _load_sweep_prompt(ctx.config)
 
     @pytest.mark.asyncio
     async def test_sweep_error_is_logged_not_raised(self, ctx):

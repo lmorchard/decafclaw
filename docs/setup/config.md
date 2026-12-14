@@ -136,6 +136,7 @@ See [Context Composer](../architecture/context-composer.md), [Conversations](../
 | `compaction.threshold_ratio` | float \| null | `null` | `COMPACTION_THRESHOLD_RATIO` | |
 | `compaction.preserve_turns` | int | `2` | `COMPACTION_PRESERVE_TURNS` | |
 | `compaction.memory_sweep_enabled` | bool | `true` | `COMPACTION_MEMORY_SWEEP_ENABLED` | |
+| `compaction.memory_sweep_timeout_sec` | float | `60.0` | `COMPACTION_MEMORY_SWEEP_TIMEOUT_SEC` | Bound on the awaited pre-compaction sweep (#2446); `<= 0` disables the bound, a timeout is logged and compaction proceeds |
 | `compaction.decisions_enabled` | bool | `true` | `COMPACTION_DECISIONS_ENABLED` | |
 | `compaction.decisions_max_per_category` | int | `30` | `COMPACTION_DECISIONS_MAX_PER_CATEGORY` | |
 | `cleanup.enabled` | bool | `true` | `CLEANUP_ENABLED` | |

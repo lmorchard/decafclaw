@@ -146,6 +146,9 @@ async def test_pre_flight_budget_check_compacts_before_llm_call(ctx, config, mon
     conv_id = "preflight-conv"
     ctx.conv_id = conv_id
     config.compaction.preserve_turns = 5
+    # The awaited sweep child (#2446) makes its own LLM call; this test is
+    # about the pre-flight compaction path, not the sweep.
+    config.compaction.memory_sweep_enabled = False
 
     append_message(config, conv_id, {"role": "user", "content": "turn 0"})
     append_message(config, conv_id, {"role": "assistant", "content": "turn 0 reply"})
