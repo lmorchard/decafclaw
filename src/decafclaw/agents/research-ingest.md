@@ -2,7 +2,7 @@
 name: research-ingest
 description: Fast web research and ingestion specialist — extract pages, automate lookups, file findings into the vault
 mode: all
-model: [gemini-3.5-flash-lite, gemma-4-12b-qat, qwen4-35b-a3b]
+model: inherit
 skills: [tabstack, youtube-ingest, ingest]
 tools:
   - tabstack_extract_markdown

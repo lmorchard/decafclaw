@@ -776,17 +776,13 @@ def _resolve_specialist_toolset(config, profile) -> set[str] | None:
 def _resolve_specialist_model(config, profile, caller_model: str) -> str:
     """The profile's preferred model for a standalone session (#2301).
 
-    Ordered ``model`` preferences resolve to the first entry present in
-    ``config.model_configs``; ``inherit`` means the caller's active model.
-    A preference list that resolves to nothing falls back to the caller's
-    model, mirroring the delegate path's stale-name behavior.
+    Delegates to :func:`decafclaw.agents.resolve_profile_model`, shared with the
+    delegate path so a stale ``model:`` pin warns in both places instead of
+    inheriting the caller's model silently (#2489).
     """
-    for pref in profile.model_preferences():
-        if pref == "inherit":
-            return caller_model
-        if pref in config.model_configs:
-            return pref
-    return caller_model
+    from ..agents import resolve_profile_model  # deferred: circular dep
+
+    return resolve_profile_model(config, profile, caller_model)
 
 
 def _persist_specialist_binding(ctx: "Context", conv_id: str, profile) -> str:
