@@ -344,6 +344,19 @@ def test_bundled_starter_profiles_encode_audit_candidates():
     assert cad is not None
     assert {"canvas_new_tab", "canvas_update", "workspace_copy", "workspace_delete"} <= set(cad.tools)
 
+    # source-ingest (#2490) is the first profile with live traffic: the
+    # meta-ingest schedule's per-source children.
+    source = parse_agent_md(bundled / "source-ingest.md")
+    assert source is not None
+    assert source.mode == "subagent"
+    assert set(source.skills) == {"vault", "tabstack", "meta-ingest"}
+    # A specialist's tool surface starts from core TOOLS only; vault/tabstack
+    # tools arrive through the pinned skills, so `tools` here stays a handful.
+    assert source.tools == ["workspace_read", "shell", "current_time", "tool_output_read"]
+    assert source.disallowed_tools == []
+    # No model pin: the caller (the schedule) owns the model choice (#2489).
+    assert source.model_preferences() == []
+
 
 def test_bundled_ghflow_burndown_profile_is_approval_free_specialist(config):
     """The ghflow-burndown starter encodes the #2338 specialist contract.

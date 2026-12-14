@@ -318,6 +318,7 @@ Specialist profiles available to delegate_task(agent=...):
 - homelab-ops: Homelab operations and triage — SSH into fleet hosts, restart services, check backups and deploys
 - publishing: Blog and prose editing specialist — draft, edit, and publish posts from the vault and blog workspace
 - research-ingest: Fast web research and ingestion specialist — extract pages, automate lookups, file findings into the vault
+- source-ingest: One me-to-markdown source per child — read the exported file, research the vault, return a vault-write plan
 </agent_catalog>
 
 <loaded_skills>

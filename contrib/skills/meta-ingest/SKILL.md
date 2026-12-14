@@ -64,14 +64,17 @@ If the manifest is empty or every file is below the empty-header threshold, star
 
 One `delegate_task(task=[...])` call, one task per source file. The children run **in parallel** and each writes to a **different** vault folder, so there are no cross-source conflicts. Call `delegate_task` with:
 
+- `agent: "source-ingest"` — run each child as the `source-ingest` specialist profile rather than a generic child. A generic child inherits every skill the parent has activated, which on this install means ~8.8k tokens of `background` + `mcp` + `vault` + `meta-ingest` + `tabstack` bodies in its system prompt before it reads a single source. The profile replaces that with its own concise body plus the three skills it actually needs.
+  **If the profile is not installed**, the call fails with `[error: unknown agent profile 'source-ingest']` and no children run. That is deliberate — see "Degrading" below — so probe it if you are unsure.
 - `allow_vault_read: true` — children must browse the vault for context.
 - `return_schema`: the shape shown below.
 - `task`: a flat JSON **array of plain strings** — one string per delegated source, each being the fully-substituted per-source prompt from the template below. It is **NOT** a list of objects: pass `["<prompt for github>", "<prompt for linkding>", …]`, never `[{"prompt": "…"}]`. At most 6 sources — well under the 10-task cap — so a single call covers them all.
 
-The call looks like this (only the `task` array varies per source; the other two params are shared across the whole batch):
+The call looks like this (only the `task` array varies per source; the other params are shared across the whole batch):
 
 ```
 delegate_task(
+    agent="source-ingest",
     task=[
         "<github prompt, fully substituted>",
         "<linkding prompt, fully substituted>",
@@ -84,6 +87,13 @@ delegate_task(
 ```
 
 Each child reads its own source file with `workspace_read(<path from the manifest>)`; you never load the source content into this turn.
+
+### Degrading when the profile is absent
+
+`source-ingest` ships as a **bundled starter profile** (`src/decafclaw/agents/source-ingest.md`), so it is present on any install that has this skill. It is still worth knowing the failure mode: `agent=` naming an undiscovered profile is a hard error, not a silent downgrade, so a missing profile fails loudly on the first child rather than quietly reverting to generic children that cost 8.8k tokens each.
+
+If you need to run without the profile — a trimmer install, or debugging the generic path — drop the `agent=` argument entirely. Both paths otherwise take identical parameters, and the per-source prompt template below is written to stand on its own without the profile body.
+
 
 ### `return_schema`
 
@@ -127,6 +137,7 @@ Output folder: {output_folder} (flat namespace — no subdirectories; use [[wiki
 
 Tools available to you:
 - workspace_read(path) — read your source file (above), and re-read ranges if it's large
+- shell(command) — grep/awk/python one-liners to narrow a large export before reading it (see the source-ingest profile)
 - vault_search(query) — search the vault for related pages
 - vault_read(page) — read an existing vault page
 - vault_backlinks(page) — find pages linking to a page
