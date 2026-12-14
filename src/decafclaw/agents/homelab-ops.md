@@ -2,7 +2,7 @@
 name: homelab-ops
 description: Homelab operations and triage — SSH into fleet hosts, restart services, check backups and deploys
 mode: all
-model: [gemma-4-31b-qat, qwen4-35b-a3b, gemini-flash]
+model: inherit
 skills: [homelab-ops, homelab-triage, ssh]
 tools:
   - ssh_exec

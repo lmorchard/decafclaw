@@ -29,7 +29,7 @@ Required:
 Optional:
 
 - `mode` — `subagent`, `session`, or `all` (default `all`)
-- `model` — a model name or an ordered preference list
+- `model` — a model name, the sentinel `inherit`, or an ordered preference list
 - `skills` — skill names pinned into the specialist prompt
 - `tools` / `allowed-tools` — pre-approved tool names
 - `disallowedTools` / `disallowed-tools` — denied tool names
@@ -47,6 +47,27 @@ Optional:
 **Unknown keys are a discovery rejection.** Claude Code silently ignores
 unrecognized fields; DecafClaw refuses to load the profile, so a typo like
 `tool: shell` can never grant unrestricted tools.
+
+## Model resolution
+
+`agents.resolve_profile_model` is the single resolver for both doors —
+`delegate_task(agent=...)` and `session_create(agent=...)`. An explicit
+`model=` on the caller wins; otherwise the profile's ordered preferences
+resolve to the first entry present in `config.model_configs`, and `inherit`
+selects the caller's model.
+
+A preference list that matches nothing **falls back to the caller's model** —
+a stale pin must never hard-fail a specialist — but it logs a warning naming
+the profile, every candidate it tried, and the configured keys. The fallback
+is deliberately loud: a silently-inherited model looks identical to a
+working pin, and the whole point of a specialist model preference is to run
+focused work on a cheaper local model.
+
+**Bundled profiles must not pin model keys.** A bundled starter ships to
+every instance and cannot know that instance's `config.model_configs` keys —
+`qwen4-35b-a3b-256k` here is `portia-llamacpp/qwen/qwen4-35b-a3b-256k`. Pin
+`inherit` (or omit `model:`) at the bundled tier; pin real keys only in an
+admin/workspace/extra-tier override, where the file belongs to one instance.
 
 ## Trust
 

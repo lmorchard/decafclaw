@@ -241,24 +241,14 @@ def _resolve_child_max_iterations(config, max_iterations: int) -> int:
 def _resolve_child_model(config, profile, parent_model: str, explicit: str) -> str:
     """Resolve the child's active model (#2302).
 
-    An explicit ``model=`` on the caller wins. Otherwise a specialist
-    profile's ordered ``model`` preferences resolve to the first entry
-    present in ``config.model_configs``; the sentinel ``inherit`` means
-    the parent's active model. Anything that resolves to nothing (no
-    preferences, or only stale names) falls back to the parent's model —
-    a stale preference must not hard-fail the child, mirroring
-    ``model_catalog.effective_turn_model``'s stale-name behavior.
+    An explicit ``model=`` on the caller wins. Otherwise the profile's ordered
+    ``model`` preferences resolve through :func:`decafclaw.agents.resolve_profile_model`,
+    which warns when a declared pin matches no configured model instead of
+    inheriting silently (#2489).
     """
-    if explicit:
-        return explicit
-    if profile is not None:
-        for pref in profile.model_preferences():
-            if pref == "inherit":
-                return parent_model
-            if pref in config.model_configs:
-                return pref
-        return parent_model
-    return parent_model
+    from ..agents import resolve_profile_model  # deferred: circular dep
+
+    return resolve_profile_model(config, profile, parent_model, explicit)
 
 
 def _mcp_entry_covers(name: str, entry: str) -> bool:

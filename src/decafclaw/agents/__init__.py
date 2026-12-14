@@ -176,6 +176,54 @@ class AgentProfile:
         return [self.model] if str(self.model).strip() else []
 
 
+def resolve_profile_model(
+    config,
+    profile: AgentProfile | None,
+    caller_model: str,
+    explicit: str = "",
+) -> str:
+    """Resolve the active model for a specialist turn (#2302, #2301, #2489).
+
+    An explicit ``model=`` from the caller wins. Otherwise the profile's
+    ordered ``model`` preferences resolve to the first entry present in
+    ``config.model_configs``; the sentinel ``inherit`` selects the caller's
+    model. A list that resolves to nothing falls back to the caller's model:
+    a stale preference must not hard-fail a specialist.
+
+    The fallback is deliberately **not** silent. A bundled profile ships to
+    every instance and cannot know that instance's model keys, so a pin like
+    ``qwen4-35b-a3b-256k`` against a config keyed
+    ``portia-llamacpp/qwen/qwen4-35b-a3b-256k`` matches nothing — and the
+    specialist then runs on the caller's model with no sign that its declared
+    intent was ignored. One warning per resolution names the profile and the
+    candidates it tried so the mismatch is visible instead of looking like a
+    working pin.
+    """
+    if explicit:
+        return explicit
+    if profile is None:
+        return caller_model
+
+    preferences = profile.model_preferences()
+    for pref in preferences:
+        if pref == "inherit":
+            return caller_model
+        if pref in config.model_configs:
+            return pref
+
+    if preferences:
+        configured = sorted(config.model_configs)
+        log.warning(
+            "Agent profile '%s' declares model preference(s) %s but none are configured; "
+            "falling back to the caller model '%s'. Configured models: %s",
+            profile.name,
+            ", ".join(repr(pref) for pref in preferences),
+            caller_model,
+            ", ".join(configured) if configured else "(none)",
+        )
+    return caller_model
+
+
 def _coerce_str_list(value: Any) -> list[str]:
     if value is None:
         return []
