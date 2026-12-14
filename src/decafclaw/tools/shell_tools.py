@@ -14,10 +14,12 @@ import shutil
 import sys
 import time
 import uuid
+from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from decafclaw import output_redaction
 from decafclaw.activity import Activity, derive_activity
 from decafclaw.conversation_paths import conversation_dir
 from decafclaw.loop_breaker import fingerprint
@@ -3174,11 +3176,19 @@ class _StreamCollector:
     ``disk_cap`` bytes). Memory stays O(max_bytes), never the full output.
     """
 
-    def __init__(self, path: Path, max_bytes: int, disk_cap: int, max_lines: int):
+    def __init__(
+        self,
+        path: Path,
+        max_bytes: int,
+        disk_cap: int,
+        max_lines: int,
+        secret_values: Sequence[str] = (),
+    ):
         self._path = path
         self._max_bytes = max_bytes
         self._disk_cap = disk_cap
         self._max_lines = max_lines
+        self._secret_values = tuple(secret_values)
         self._decoder = codecs.getincrementaldecoder("utf-8")("replace")
         self._tail = ""  # rolling tail (decoded), bounded to max_bytes
         self._newline_count = 0
@@ -3287,6 +3297,31 @@ class _StreamCollector:
             except OSError as exc:
                 log.debug(f"[tool:shell] closing output artifact {self._path} failed: {exc}")
             self._spill = None
+            self._scrub_artifact()
+
+    def _scrub_artifact(self) -> None:
+        """Rewrite the spill file with high-confidence secrets scrubbed (#2444).
+
+        The stream is written raw while it flows, so a secret could be read
+        mid-stream; close() is the bounded point where the whole artifact is
+        known, so it is rewritten once here. The rewrite is bounded by the
+        disk cap (``max_tool_output_disk_bytes``), and a scrub that changes
+        nothing skips the write entirely.
+        """
+        if self._path is None or not self.spilled or self._spilled_bytes == 0:
+            return
+        try:
+            data = self._path.read_bytes()
+        except OSError as exc:
+            log.debug(f"[tool:shell] output artifact scrub skipped ({self._path}): {exc}")
+            return
+        scrubbed = output_redaction.scrub_bytes(data, self._secret_values)
+        if scrubbed == data:
+            return
+        try:
+            self._path.write_bytes(scrubbed)
+        except OSError as exc:
+            log.warning(f"[tool:shell] output artifact scrub failed ({self._path}): {exc}")
 
 
 async def _kill_process_group(process: asyncio.subprocess.Process) -> None:
@@ -3349,8 +3384,16 @@ async def _execute_command(
     # directly (tests) without a forked tool-call context.
     call_id = ctx.tools.current_call_id or uuid.uuid4().hex[:8]
     tool_outputs_dir = conversation_dir(ctx.config, ctx.conv_id, create=True) / "tool_outputs"
-    stdout_collector = _StreamCollector(tool_outputs_dir / f"{call_id}.stdout.txt", max_bytes, disk_cap, max_lines)
-    stderr_collector = _StreamCollector(tool_outputs_dir / f"{call_id}.stderr.txt", max_bytes, disk_cap, max_lines)
+    # #2444: the runtime's own secret values (env section + secret-annotated
+    # config fields) are matched against the spilled artifacts on close, so a
+    # command that echoes a token never persists it to disk.
+    secret_values = output_redaction.runtime_secret_values(ctx.config)
+    stdout_collector = _StreamCollector(
+        tool_outputs_dir / f"{call_id}.stdout.txt", max_bytes, disk_cap, max_lines, secret_values=secret_values
+    )
+    stderr_collector = _StreamCollector(
+        tool_outputs_dir / f"{call_id}.stderr.txt", max_bytes, disk_cap, max_lines, secret_values=secret_values
+    )
 
     # Run the command under a transient cgroup scope when caps are available:
     # the kernel then kills this command instead of the daemon when it outgrows
