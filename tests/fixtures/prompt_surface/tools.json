@@ -1,8 +1,8 @@
 {
   "token_estimate": {
     "active_tool_count": 38,
-    "deferred_text_tokens": 1380,
-    "deferred_tool_count": 118,
+    "deferred_text_tokens": 1406,
+    "deferred_tool_count": 119,
     "deferred_tools": [
       "admin_append",
       "admin_delete",
@@ -51,6 +51,7 @@
       "newsletter_publish",
       "newsletter_scheduled_faults",
       "notes_read",
+      "prefix_rent_probe",
       "project_add_steps",
       "project_advance",
       "project_create",
@@ -126,7 +127,7 @@
     "guidance_text_tokens": 176,
     "system_prompt_tokens": 8770,
     "tool_definitions_tokens": 11573,
-    "tool_surface_tokens": 13129
+    "tool_surface_tokens": 13155
   },
   "tools": [
     {
