@@ -993,6 +993,8 @@ class NtfyChannelConfig:
     # the operator has not answered them in the transcript (#1664).
     notify_on_confirmation: bool = True
     default_priority: int = 1  # ntfy priority scale 1-5 (1=min/lowest urgency)
+    # Governs confirmation pushes and ask pushes (#2407) — both are
+    # decision requests, not routine summaries.
     confirmation_priority: int = 3  # ntfy priority scale 1-5 (3=default/medium urgency)
     # Deferred delivery (#1664): ntfy is the interrupting escalation
     # channel, so it defers by default. "immediate" restores the pre-#1664

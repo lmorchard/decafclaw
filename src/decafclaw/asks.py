@@ -49,6 +49,8 @@ import time
 from dataclasses import dataclass, field
 from typing import Any
 
+from decafclaw.notification_escalation import cancel_escalations
+
 # How long an ask stays resolvable. Purely to bound memory; see module docstring.
 DEFAULT_RETENTION_SECONDS = 24 * 3600
 
@@ -301,6 +303,11 @@ class AskRegistry:
             ask.ask_id,
             {"option": chosen, "at": ask.answer.at, "ask": ask},
         )
+        # Answering anywhere cancels an armed escalation for this ask
+        # (#2407): the deferred push must not buzz after the question is
+        # resolved. cancel_escalations is fail-open and a no-op when no
+        # scheduler is registered (tests, embedded use).
+        cancel_escalations(ask.ask_id)
         return {
             "status": "resolved",
             "ask_id": ask.ask_id,
@@ -360,6 +367,9 @@ class AskRegistry:
         if ask is None or ask.answer is not None or ask.timed_out:
             return False
         ask.timed_out = True
+        # A timed-out ask must not buzz later (#2407): the asker has moved
+        # on, so any armed escalation is cancelled with it.
+        cancel_escalations(ask.ask_id)
         for fut in self._waiters.pop(ask_id, []):
             if not fut.done():
                 fut.cancel()

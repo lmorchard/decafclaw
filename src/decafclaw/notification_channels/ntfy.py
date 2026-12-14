@@ -10,6 +10,10 @@ Subscribes to two event types:
   (default priority 3, default) with
   ``Approve`` / ``Deny`` action buttons (``action=http``) and an
   ``Open Session`` link (``action=view``).
+- ``ask_created`` — pushes a generic ask (#2407) as title = question,
+  message = context line, and one ``view`` action opening the answer
+  page (never inline option buttons). A deferred channel arms
+  ``escalate_after_sec``; answering anywhere cancels by ``ask_id``.
 
 The action buttons POST a single-use token from the shared
 ``ConfirmTokenRegistry`` to ``/actions/confirm``; the HTTP handler
@@ -32,6 +36,8 @@ from typing import Any, Awaitable, Callable
 import httpx
 
 from decafclaw import notifications
+from decafclaw.ask_notifications import build_ask_payload
+from decafclaw.asks import get_ask_registry
 from decafclaw.mattermost_ui import get_token_registry
 from decafclaw.notification_escalation import EscalationScheduler
 from decafclaw.notifications import NotificationRecord
@@ -278,9 +284,27 @@ def make_ntfy_adapter(
             return
         await _deliver(config.notifications.channels.ntfy, build_confirmation_payload(config, event))
 
+    async def deliver_ask(payload: dict) -> None:
+        """Deferred ask push: rebuild from the live registry, then deliver.
+
+        The registry is in-process: after a restart the ask is gone and the
+        push drops rather than buzzing with a dead token. A terminal ask
+        (answered or timed out) drops too — cancellation normally removed
+        the entry already, but a race could leave one armed.
+        """
+        ask = get_ask_registry().get(str(payload.get("ask_id", "")))
+        if ask is None:
+            log.info("Deferred ask push dropped: ask %r no longer live", payload.get("ask_id"))
+            return
+        if ask.terminal:
+            log.info("Deferred ask push cancelled: ask %s already resolved", ask.ask_id)
+            return
+        await _deliver(config.notifications.channels.ntfy, build_ask_payload(config, ask))
+
     if scheduler is not None:
         scheduler.register("ntfy", deliver_notification)
         scheduler.register("ntfy_confirmation", deliver_confirmation)
+        scheduler.register("ntfy_ask", deliver_ask)
 
     async def handle(event: dict) -> None:
         cfg = config.notifications.channels.ntfy
@@ -314,6 +338,19 @@ def make_ntfy_adapter(
                 )
                 return
             payload = build_confirmation_payload(config, event)
+        elif event_type == "ask_created":
+            # Ask delivery (#2407): the ask is surfaced immediately where a
+            # human may be watching; a deferred channel waits
+            # escalate_after_sec, and answering anywhere cancels the armed
+            # escalation by ask_id (the registry calls cancel_escalations).
+            ask = get_ask_registry().get(str(event.get("ask_id", "")))
+            if ask is None:
+                log.info("ask_created for unknown ask %r; nothing to deliver", event.get("ask_id"))
+                return
+            if scheduler is not None and cfg.delivery == "deferred":
+                scheduler.arm("ntfy_ask", ask.ask_id, cfg.escalate_after_sec, {"ask_id": ask.ask_id})
+                return
+            payload = build_ask_payload(config, ask)
         else:
             return
 
