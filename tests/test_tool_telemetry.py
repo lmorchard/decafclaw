@@ -58,6 +58,8 @@ def test_infer_outcome_prefers_structured_status():
     assert tool_telemetry.infer_outcome("partial failure", "error") == "error"
     assert tool_telemetry.infer_outcome("[error: boom]", "success") == "success"
     assert tool_telemetry.infer_outcome("[error: boom]", None) == "error"  # no field → text fallback
+    # A deterministic pre-flight refusal is recorded distinctly (#2472).
+    assert tool_telemetry.infer_outcome("[error: boom]", "refused") == "refused"
 
 
 def test_infer_outcome_ignores_unknown_status_values():

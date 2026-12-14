@@ -539,6 +539,93 @@ async def test_tool_shell_allows_literal_semicolons(ctx, command):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
+    "command",
+    [
+        'for f in a b; do echo "$f"; done',
+        'while read -r line; do echo "$line"; done < file.txt',
+        'case "$1" in a) echo a;; esac',
+        "if true; then echo yes; fi",
+        "{ echo group; }",
+    ],
+)
+async def test_tool_shell_allows_semicolons_inside_compound_commands(ctx, command):
+    """A ``;`` inside a POSIX compound command separates its statements, it is
+    not a top-level chain (#2472): the guard must not reject valid shell."""
+    _workspace(ctx)
+
+    with (
+        patch(
+            "decafclaw.tools.shell_tools.check_shell_approval",
+            new_callable=AsyncMock,
+            return_value={"approved": True},
+        ),
+        patch(
+            "decafclaw.tools.shell_tools._execute_command",
+            new_callable=AsyncMock,
+            return_value=ToolResult(text="ok"),
+        ),
+    ):
+        result = await tool_shell(ctx, command)
+
+    assert result.text == "ok"
+
+
+def test_check_semicolon_rejection_is_depth_aware():
+    """Unit contract for #2472: only a top-level ``;`` chain is refused;
+    ``;`` inside a compound command is statement separation, not chaining."""
+    from decafclaw.tools.shell_tools import _check_semicolon_rejection
+
+    assert _check_semicolon_rejection('for f in a b; do echo "$f"; done') is None
+    assert _check_semicolon_rejection('while read -r line; do echo "$line"; done < file.txt') is None
+    assert _check_semicolon_rejection('case "$1" in a) echo a;; esac') is None
+    assert _check_semicolon_rejection("if true; then echo yes; fi") is None
+    assert _check_semicolon_rejection("{ echo group; }") is None
+    # Top-level chaining is still refused.
+    assert _check_semicolon_rejection("rm -rf build; echo done") is not None
+    assert _check_semicolon_rejection("cat log.txt | tail -5; wc -l log.txt") is not None
+
+
+def test_semicolon_suggested_rewrite_is_valid_shell():
+    """The suggested ``&&`` rewrite must parse under a real shell (#2472):
+    the old rewrite spliced ``&&`` inside a compound command, which is not
+    valid shell."""
+    import re
+    import subprocess
+
+    from decafclaw.tools.shell_tools import _check_semicolon_rejection
+
+    message = _check_semicolon_rejection('for f in a b; do echo "$f"; done; rm -rf build')
+    assert message is not None
+    suggestion = re.findall(r"`([^`]+)`", message)[-1]
+    assert "&&" in suggestion
+    proc = subprocess.run(["sh", "-n"], input=suggestion, capture_output=True, text=True)
+    assert proc.returncode == 0, f"suggested rewrite is not valid shell: {suggestion!r}\n{proc.stderr}"
+
+
+@pytest.mark.asyncio
+async def test_tool_shell_semicolon_suggestion_keeps_compound_intact(ctx):
+    """A chain that follows a compound command names the chained segment and
+    keeps the compound whole in the rewrite (#2472)."""
+    _workspace(ctx)
+
+    with (
+        patch("decafclaw.tools.shell_tools.check_shell_approval", new_callable=AsyncMock) as mock_approval,
+        patch("decafclaw.tools.shell_tools._execute_command", new_callable=AsyncMock) as mock_exec,
+    ):
+        result = await tool_shell(ctx, 'for f in a b; do echo "$f"; done; rm -rf build')
+
+    assert "';' chaining" in result.text
+    # The segment after the top-level ';' is named.
+    assert "`rm -rf build`" in result.text
+    # The rewrite must not splice '&&' inside the loop.
+    assert "&& do" not in result.text
+    assert "&& done" not in result.text
+    mock_approval.assert_not_awaited()
+    mock_exec.assert_not_called()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
     "cmd",
     [
         "cd-hit -i input",

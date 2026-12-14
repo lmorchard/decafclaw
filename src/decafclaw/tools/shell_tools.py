@@ -35,7 +35,7 @@ from decafclaw.shell_readonly import is_read_only_command
 from decafclaw.subprocess_limits import describe_kill, resource_cap_prefix
 from decafclaw.tool_outputs import CAPPED, COMPLETE, format_handle, record_artifact
 
-from ..media import ToolResult
+from ..media import ToolResult, ToolStatus
 from .confirmation import publish_approval_event, request_confirmation
 
 if TYPE_CHECKING:
@@ -1848,19 +1848,54 @@ def _blank_ansi_c_quotes(command: str) -> str:
     return "".join(masked)
 
 
-def _has_unquoted_semicolon(command: str) -> bool:
-    """Report whether ``command`` contains a semicolon outside quotes.
+# Compound-command keywords that change the nesting depth of a ``;`` (#2472).
+# Inside a compound command, ``;`` separates the construct's own statements
+# (``for f in a b; do echo "$f"; done``); only a ``;`` at depth zero chains
+# two top-level commands, which is the #1751 hazard this guard exists for.
+# The openers are the keywords that *start* a construct — the ``;`` that ends
+# a ``for``/``while``/``if`` header sits inside the construct, not at depth
+# zero. Quoted words never count (``echo "done"`` is an argument, not a
+# terminator). The scan can only ever under-count (an argument that looks
+# like a keyword relaxes the guard, which is guidance, not a boundary);
+# over-counting would reject valid shell, the #2472 defect.
+_COMPOUND_OPENERS = frozenset({"for", "while", "until", "select", "if", "case", "{"})
+_COMPOUND_CLOSERS = frozenset({"done", "fi", "esac", "}"})
 
-    Escaped and quoted semicolons are literal data, and heredoc bodies and
-    ANSI-C strings are masked before the scan so their text is not read as
-    syntax (#2080, #2108).
+# Characters that end an unquoted word: whitespace and control operators.
+_WORD_BREAKS = frozenset(" \t\r\n;|&()<>()")
+
+
+def _semicolon_depths(command: str) -> list[int]:
+    """Return the compound-nesting depth of every unquoted ``;`` in ``command``.
+
+    Depth 0 is a top-level chain (the #1751 hazard). Depth > 0 is inside a
+    compound command (``for``/``while``/``until``/``select``/``if``/``case``/
+    ``{``), where ``;`` separates statements within the construct (#2472).
+    Heredoc bodies and ANSI-C strings are masked first, so their text is not
+    read as syntax (#2080, #2108).
     """
     command = _blank_ansi_c_quotes(mask_heredoc_bodies(command))
+    depths: list[int] = []
+    depth = 0
     quote = ""
     escaped = False
+    word = ""
+    quoted_word = False  # a quoted span was seen: never a keyword (#2472)
+
+    def flush() -> None:
+        nonlocal word, quoted_word, depth
+        if word and not quoted_word:
+            if word in _COMPOUND_OPENERS:
+                depth += 1
+            elif word in _COMPOUND_CLOSERS:
+                depth = max(0, depth - 1)
+        word = ""
+        quoted_word = False
+
     for char in command:
         if escaped:
             escaped = False
+            word += char
             continue
         if char == "\\" and quote != "'":
             escaped = True
@@ -1868,56 +1903,95 @@ def _has_unquoted_semicolon(command: str) -> bool:
         if quote:
             if char == quote:
                 quote = ""
+            else:
+                word += char
+            quoted_word = True
             continue
         if char in "'\"":
             quote = char
+            quoted_word = True
             continue
         if char == ";":
-            return True
-    return False
+            flush()
+            depths.append(depth)
+            continue
+        if char in _WORD_BREAKS:
+            flush()
+            continue
+        word += char
+    flush()
+    return depths
 
 
 _SEMICOLON_SAFE_JOINERS = frozenset({";", "\n", "&&"})
 
 
-def _semicolon_chunks(pairs: list[tuple[str, str]]) -> list[str]:
-    """Group chain segments at ``;`` boundaries, keeping pipes inside a group."""
+def _semicolon_chunks(pairs: list[tuple[str, str]], splits: list[bool]) -> list[str]:
+    """Group chain segments at top-level ``;`` boundaries, keeping pipes and
+    compound-internal ``;`` inside a group.
+
+    ``splits`` aligns with ``pairs``: True marks the segment that follows a
+    top-level ``;`` (a new chunk). A ``;`` inside a compound command keeps
+    its segment in the current chunk, so the chunk stays one valid command
+    and the suggested rewrite remains valid shell (#2472).
+    """
     if not pairs:
         return []
     chunks = [pairs[0][0].strip()]
-    for segment, separator in pairs[1:]:
-        if separator == ";":
+    for (segment, separator), split in zip(pairs[1:], splits[1:]):
+        if separator == ";" and split:
             chunks.append(segment.strip())
-        else:
+        elif separator == ";":
+            chunks[-1] = f"{chunks[-1]}; {segment.strip()}"
+        elif separator:
             chunks[-1] = f"{chunks[-1]} {separator} {segment.strip()}"
+        else:
+            chunks[-1] = f"{chunks[-1]} {segment.strip()}"
     return chunks
 
 
 def _check_semicolon_rejection(command: str) -> str | None:
-    """Reject ``;`` chaining: a later command runs even when an earlier fails (#1751).
+    """Reject top-level ``;`` chaining: a later command runs even when an
+    earlier fails (#1751).
 
-    The rejection names the first segment after ``;`` and spells out the split
+    Only a ``;`` at compound-nesting depth zero is a chain: inside a compound
+    command (``for``/``while``/``if``/``case``/``{``) it separates the
+    construct's own statements and must not be rejected (#2472). The rejection
+    names the first segment after the chain separator and spells out the split
     (#2080), so the agent can retry from the message instead of abandoning the
     whole batch. A chain containing pipes is listed as separate calls rather
     than rewritten with ``&&``, which would change its meaning. Segment text
     comes from the same ANSI-C mask as the scan, so both agree on quoting
-    (#2108).
+    (#2108), and chunks keep compound commands intact, so the suggested
+    rewrite is always valid shell (#2472).
     """
-    if not _has_unquoted_semicolon(command):
+    depths = _semicolon_depths(command)
+    if not any(depth == 0 for depth in depths):
         return None
     # Blanking keeps length, so each masked segment maps back to the command
     # text the user wrote, even where the splitter cannot read the quoting.
     masked = _blank_ansi_c_quotes(mask_heredoc_bodies(command))
     pairs: list[tuple[str, str]] = []
+    splits: list[bool] = []  # aligned with pairs: True = new chunk after a top-level ';'
+    depth_iter = iter(depths)
     cursor = 0
     for segment, separator in chain_segments(masked):
         pairs.append((command[cursor : cursor + len(segment)], separator))
         cursor += len(segment) + 1
+        if separator == ";":
+            # Pair order matches the scan's ``;`` order; empty segments
+            # between consecutive ``;`` consume depths without a pair.
+            splits.append(next(depth_iter, 0) == 0)
+        else:
+            splits.append(False)
     separators = [separator for _, separator in pairs[1:]]
 
-    chunks = _semicolon_chunks(pairs)
+    chunks = _semicolon_chunks(pairs, splits)
     message = "Shell commands must not use ';' chaining: a later command runs even when an earlier one fails. "
-    offending = next((segment.strip() for segment, separator in pairs[1:] if separator == ";"), "")
+    offending = next(
+        (segment.strip() for (segment, separator), split in zip(pairs[1:], splits[1:]) if separator == ";" and split),
+        "",
+    )
     if offending:
         message += f"The segment after ';' is `{_single_line(offending, limit=200)}`. "
     if len(chunks) > 1 and all(separator in _SEMICOLON_SAFE_JOINERS for separator in separators):
@@ -2992,19 +3066,19 @@ async def tool_shell(
 
     if cd_err := _check_cd_rejection(command):
         log.info(f"[tool:shell] rejected command {command}: {cd_err}")
-        return ToolResult(text=f"[error: {cd_err}]")
+        return ToolResult(text=f"[error: {cd_err}]", status=ToolStatus.REFUSED)
 
     if semicolon_err := _check_semicolon_rejection(command):
         log.info(f"[tool:shell] rejected command {command}: {semicolon_err}")
-        return ToolResult(text=f"[error: {semicolon_err}]")
+        return ToolResult(text=f"[error: {semicolon_err}]", status=ToolStatus.REFUSED)
 
     if transport_err := _check_shell_transport_rejection(command):
         log.info(f"[tool:shell] rejected command {command}: {transport_err}")
-        return ToolResult(text=f"[error: {transport_err}]")
+        return ToolResult(text=f"[error: {transport_err}]", status=ToolStatus.REFUSED)
 
     if dialect_err := _check_bash_only_construct(command):
         log.info(f"[tool:shell] rejected command {command}: {dialect_err}")
-        return ToolResult(text=f"[error: {dialect_err}]")
+        return ToolResult(text=f"[error: {dialect_err}]", status=ToolStatus.REFUSED)
 
     try:
         workdir = _resolve_shell_cwd(ctx, cwd)

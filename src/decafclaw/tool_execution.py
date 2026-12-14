@@ -16,6 +16,7 @@ import functools
 import inspect
 import json
 import logging
+import math
 import re as _re
 import time
 from typing import TYPE_CHECKING
@@ -419,10 +420,14 @@ async def _execute_single_tool_impl(call_ctx, tc, semaphore):
                 # The fast-fail is not an execution, so it leaves the count
                 # untouched (the breaker is already open). Once the half-open
                 # cooldown elapses this reports closed again, letting one probe
-                # call through (#2395).
-                result = ToolResult(
-                    text=f"[error: Tool {fn_name} is temporarily unavailable due to repeated failures.]"
-                )
+                # call through (#2395). The message names the budget and the
+                # retry time so an outage reads as a halt with a deadline, not
+                # a mystery (#2472).
+                remaining = breaker.remaining_cooldown(fn_name, cooldown=cooldown)
+                detail = f"Tool {fn_name} halted after {budget} consecutive errors"
+                if remaining is not None:
+                    detail += f"; retrying is allowed in {math.ceil(remaining)}s"
+                result = ToolResult(text=f"[error: {detail}.]")
                 log.info("Circuit breaker open for tool %s (conv %s); failing fast", fn_name, call_ctx.conv_id)
             else:
                 heartbeat_task = asyncio.create_task(_tool_heartbeat(call_ctx, fn_name, tool_call_id, time.monotonic()))
