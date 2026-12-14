@@ -108,6 +108,14 @@ class ToolStatus(StrEnum):
     # prefix (pinned for LoopBreaker / cleanup / scheduled-activity refusal
     # markers, #2289) but classify to this distinct outcome.
     DENIED = "denied"
+    # A deterministic pre-flight refusal (#2472): the guard declined the
+    # request before anything ran. Like a denial it must not count as a
+    # failure for the per-tool circuit breaker, but unlike DENIED it is not
+    # an approval decision — nothing was asked of a human or a judge.
+    # Refusals keep the legacy ``[error:`` text prefix and set this status
+    # explicitly at the refusal site; text derivation has no marker for them,
+    # so the explicit status is the contract consumers read.
+    REFUSED = "refused"
 
 
 # Legacy cancellation markers, matched case-insensitively against the result's

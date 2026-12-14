@@ -75,6 +75,17 @@ def test_cancelled_result_carries_cancelled_status():
     assert ToolResult(text="[cancelled]").status is ToolStatus.CANCELLED
 
 
+def test_explicit_refused_status_overrides_text_derivation():
+    """A deterministic pre-flight refusal sets ``ToolStatus.REFUSED``
+    explicitly (#2472). The legacy ``[error:`` text prefix alone derives
+    ERROR — there is no text marker for refusals, so the explicit status is
+    the contract the breaker and telemetry read."""
+    result = ToolResult(text="[error: Shell commands must not use ';' chaining]", status=ToolStatus.REFUSED)
+    assert result.status is ToolStatus.REFUSED
+    # The text derivation has no marker for it: it stays ERROR.
+    assert derive_tool_status("[error: Shell commands must not use ';' chaining]") is ToolStatus.ERROR
+
+
 def test_interrupted_result_carries_cancelled_status():
     assert ToolResult(text="[tool interrupted: agent turn cancelled]").status is ToolStatus.CANCELLED
 

@@ -9,7 +9,7 @@ The `shell` tool (`src/decafclaw/tools/shell_tools.py`) runs commands under `/bi
 - Commands run under `/bin/sh` (`dash` on Debian/Ubuntu, **not** `bash`). Use `bash -c '...'` when bash syntax is needed.
 - Pre-flight rejects bash-only forms outside quotes, comments, heredocs, and arithmetic (`[[ ]]`, `<<<`, `<(...)`/`>(...)`, `name=(...)`, `set -o pipefail`) and annotates `sh: 1:` syntax errors with `/bin/sh` guidance.
 - **`cwd`**: pass `cwd` (workspace-relative or inside workspace) instead of `cd <dir> && ...`. Leading or standalone `cd` is rejected.
-- **`;` chaining**: rejected before approval, naming the first chained segment and suggesting `&&` or separate calls.
+- **`;` chaining**: top-level `;` chains are rejected before approval, naming the first chained segment and suggesting `&&` or separate calls. A `;` inside a compound command (`for`/`while`/`until`/`select`/`if`/`case`/`{`) separates the construct's own statements and is allowed (#2472); refusals classify as `ToolStatus.REFUSED`, which the per-tool circuit breaker ignores.
 - **`purpose`**: optional untrusted summary shown to the auxiliary judge, security classifier, and human confirmation card.
 
 ### Verbatim inline code (`code` + `interpreter`)

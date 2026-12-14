@@ -174,7 +174,7 @@ Non-MCP tools default to `agent.tool_timeout_sec` (180s; definitions may overrid
 
 ### Per-tool circuit breaker
 
-`circuit_breaker.py` opens a tool's circuit for the conversation after `agent.tool_error_budget` (default 3, `TOOL_ERROR_BUDGET`) consecutive failures, fast-failing subsequent calls until a success or restart. Distinct from the per-turn [Loop Breaker](../behavior/loop-breaker.md).
+`circuit_breaker.py` opens a tool's circuit for the conversation after `agent.tool_error_budget` (default 3, `TOOL_ERROR_BUDGET`) consecutive failures, fast-failing subsequent calls until a success or restart; the fast-fail names the budget and the retry time (`retrying is allowed in {s}s`). A security denial (`ToolStatus.DENIED`, #2395) or a deterministic pre-flight refusal (`ToolStatus.REFUSED`, #2472) moves neither counter. Distinct from the per-turn [Loop Breaker](../behavior/loop-breaker.md).
 
 ### Batch execution policy (`shared` vs `exclusive`)
 

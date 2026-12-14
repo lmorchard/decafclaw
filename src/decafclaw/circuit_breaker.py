@@ -13,7 +13,9 @@ through as a probe. If it succeeds the circuit closes; if it fails the breaker
 re-opens and the cooldown restarts. ``cooldown <= 0`` restores the original
 permanent latch (#2395). A security denial is classified
 ``ToolStatus.DENIED`` by :func:`decafclaw.media.derive_tool_status`, so it moves
-neither counter — the guard fired, the tool did not break.
+neither counter — the guard fired, the tool did not break. A deterministic
+pre-flight refusal is classified ``ToolStatus.REFUSED`` (set explicitly at the
+refusal site, #2472) and likewise moves neither counter.
 
 This is distinct from the two other breakers that sound similar:
 
@@ -92,6 +94,23 @@ class ToolCircuitBreaker:
     def count(self, name: str) -> int:
         """Current consecutive failure count for ``name`` (0 if never seen)."""
         return self._counts.get(name, 0)
+
+    def remaining_cooldown(self, name: str, *, cooldown: float = 0, now: float | None = None) -> float | None:
+        """Seconds left in the half-open window, or None when no retry time exists.
+
+        Returns None when ``cooldown <= 0``: the breaker stays latched until a
+        success, so no retry time can be named. Otherwise it reports how long
+        until the half-open probe is allowed. ``is_open`` stamps ``_opened_at``
+        on the first check that finds the count at or above budget, so the
+        first call after opening reports the full cooldown.
+        """
+        if cooldown <= 0:
+            return None
+        opened = self._opened_at.get(name)
+        if opened is None:
+            return float(cooldown)
+        current = time.monotonic() if now is None else now
+        return max(0.0, cooldown - (current - opened))
 
     def record_failure(self, name: str) -> None:
         """Increment ``name``'s consecutive failure count after an errored call."""

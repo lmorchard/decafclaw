@@ -19,7 +19,7 @@ import pytest
 from decafclaw.circuit_breaker import ToolCircuitBreaker, clear_breakers, get_breaker
 from decafclaw.conversation_manager import ConversationManager, ConversationState
 from decafclaw.events import EventBus
-from decafclaw.media import ToolResult
+from decafclaw.media import ToolResult, ToolStatus
 from decafclaw.tool_execution import execute_single_tool
 
 
@@ -256,7 +256,7 @@ async def test_execute_trips_breaker_after_n_failures(ctx):
 
     # The breaker is now open: this call must fail fast without running flaky.
     content = await _run_tool(ctx, "flaky")
-    assert content == "[error: Tool flaky is temporarily unavailable due to repeated failures.]"
+    assert content == "[error: Tool flaky halted after 3 consecutive errors; retrying is allowed in 60s.]"
     assert executed["count"] == 3  # the tool function was NOT executed
 
 
@@ -295,7 +295,7 @@ async def test_execute_raising_tool_counts_as_failure(ctx):
     await _run_tool(ctx, "explode")  # failure 1
     await _run_tool(ctx, "explode")  # failure 2 → breaker open
     content = await _run_tool(ctx, "explode")
-    assert content == "[error: Tool explode is temporarily unavailable due to repeated failures.]"
+    assert content == "[error: Tool explode halted after 2 consecutive errors; retrying is allowed in 60s.]"
 
 
 @pytest.mark.asyncio
@@ -340,7 +340,7 @@ async def test_execute_other_tools_continue_normally(ctx):
     ctx.tools.extra["healthy"] = healthy
 
     await _run_tool(ctx, "flaky")  # trips flaky's breaker
-    assert "temporarily unavailable" in await _run_tool(ctx, "flaky")  # flaky blocked
+    assert "halted after" in await _run_tool(ctx, "flaky")  # flaky blocked
     assert await _run_tool(ctx, "healthy") == "all good"  # healthy unaffected
     assert await _run_tool(ctx, "healthy") == "all good"
 
@@ -465,6 +465,93 @@ async def test_genuine_failures_still_open_after_a_denial(ctx):
     assert get_breaker(ctx.key()).is_open("alternating", 2)
 
 
+# -- Pre-flight refusals (#2472): a guard refusal is neither failure nor denial --
+#
+# The shell pre-flight guards (semicolon chaining, cd, transport, bash-only
+# constructs) refuse deterministically before anything runs. They classify as
+# ``ToolStatus.REFUSED``, which moves neither breaker counter: the guard fired,
+# the tool did not break. Before this, three refusals in one conversation
+# opened the breaker and every later call fast-failed as "repeated failures".
+
+
+def test_remaining_cooldown_is_none_when_latched():
+    breaker = ToolCircuitBreaker()
+    breaker.record_failure("flaky")
+    # cooldown <= 0 keeps the latch until a success: no retry time to name.
+    assert breaker.remaining_cooldown("flaky", cooldown=0) is None
+
+
+def test_remaining_cooldown_counts_down_from_the_open_instant():
+    breaker = ToolCircuitBreaker()
+    breaker.record_failure("flaky")
+    assert breaker.is_open("flaky", 1, cooldown=60, now=1000.0)  # stamps t=1000
+    assert breaker.remaining_cooldown("flaky", cooldown=60, now=1010.0) == 50.0
+    assert breaker.remaining_cooldown("flaky", cooldown=60, now=2000.0) == 0.0
+
+
+@pytest.mark.asyncio
+async def test_refused_call_does_not_move_breaker_count(ctx):
+    """A pre-flight refusal classifies ``ToolStatus.REFUSED`` and moves
+    neither counter (#2472)."""
+    _set_tool_error_budget(ctx, 3)
+
+    async def refused(ctx):
+        return ToolResult(text="[error: Shell commands must not use ';' chaining]", status=ToolStatus.REFUSED)
+
+    ctx.tools.extra["refused"] = refused
+    breaker = get_breaker(ctx.key())
+    for _ in range(10):
+        content = await _run_tool(ctx, "refused")
+        assert "halted after" not in content  # never latches
+    assert breaker.count("refused") == 0
+
+
+@pytest.mark.asyncio
+async def test_three_refusals_do_not_open_the_breaker(ctx):
+    """The reported bug (#2472): three guard refusals used to open the
+    breaker, fast-failing every later call with 'repeated failures' though
+    nothing ever executed."""
+    _set_tool_error_budget(ctx, 3)
+    executed = {"count": 0}
+
+    async def refused(ctx):
+        executed["count"] += 1
+        return ToolResult(text="[error: guard refusal]", status=ToolStatus.REFUSED)
+
+    ctx.tools.extra["refused"] = refused
+    for _ in range(3):
+        await _run_tool(ctx, "refused")
+    assert not get_breaker(ctx.key()).is_open("refused", 3)
+    # ...and the tool is still reachable afterwards, rather than fast-failing.
+    content = await _run_tool(ctx, "refused")
+    assert "halted after" not in content
+    assert executed["count"] == 4
+
+
+@pytest.mark.asyncio
+async def test_shell_guard_refusal_does_not_open_the_breaker(ctx):
+    """End-to-end (#2472): three ';' chains through the real shell tool are
+    refused before approval and the breaker stays closed."""
+    from decafclaw.tools.shell_tools import tool_shell
+
+    _set_tool_error_budget(ctx, 3)
+
+    async def guarded(ctx):
+        return await tool_shell(ctx, "rm -rf build; echo done")
+
+    ctx.tools.extra["guarded"] = guarded
+    for _ in range(3):
+        content = await _run_tool(ctx, "guarded")
+        assert "';' chaining" in content
+    breaker = get_breaker(ctx.key())
+    assert breaker.count("guarded") == 0
+    assert not breaker.is_open("guarded", 3)
+    # Still reachable afterwards rather than fast-failing.
+    content = await _run_tool(ctx, "guarded")
+    assert "';' chaining" in content
+    assert "halted after" not in content
+
+
 # -- Half-open recovery (#2395): the latch must break without a restart --------
 #
 # Independently of classification, ANY `budget` genuine failures latched a tool
@@ -547,7 +634,7 @@ async def test_breaker_recovers_after_cooldown_without_restart(ctx, monkeypatch)
     await _run_tool(ctx, "flaky")
     await _run_tool(ctx, "flaky")
     # The next call fails fast (and starts the cooldown at t=5000).
-    assert "temporarily unavailable" in await _run_tool(ctx, "flaky")
+    assert "halted after" in await _run_tool(ctx, "flaky")
 
     # Advance past the cooldown: the next call runs as a probe and succeeds.
     clock["now"] = 5061.0
