@@ -118,9 +118,6 @@
     "src/decafclaw/runner.py": {
       "cc": 26
     },
-    "src/decafclaw/scheduled_activity.py": {
-      "cc": 31
-    },
     "src/decafclaw/schedules.py": {
       "cc": 29
     },

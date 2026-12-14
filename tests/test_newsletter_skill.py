@@ -1661,6 +1661,58 @@ def test_mise_probe_post_newsletter_degraded_run_counts_as_fault(ctx):
     assert section.data["post_newsletter_faults"][0]["degraded"] is True
 
 
+def test_mise_probe_post_newsletter_recovered_retry_is_not_a_fault(ctx):
+    """#2451: a run that hit a transient tool error and recovered (a later
+    successful tool result) must not fault the newsletter section."""
+    from decafclaw.skills.newsletter.tools import newsletter_mise_probe
+
+    _write_newsletter(ctx.config, "2026-12-08.md", "# 2026-12-08\n\nclean\n", age_hours=2)
+    _write_sched_conv(
+        ctx.config.workspace_path,
+        "ambient-vibes",
+        _naive_local(1),
+        [
+            {
+                "role": "assistant",
+                "content": "",
+                "tool_calls": [
+                    {
+                        "id": "c1",
+                        "type": "function",
+                        "function": {
+                            "name": "vault_edit",
+                            "arguments": json.dumps({"page": "agent/pages/Vibes"}),
+                        },
+                    }
+                ],
+            },
+            {
+                "role": "tool",
+                "tool_call_id": "c1",
+                "content": "[error: stale version for agent/pages/Vibes: expected 3, found 4]",
+            },
+            {
+                "role": "assistant",
+                "content": "",
+                "tool_calls": [
+                    {
+                        "id": "c2",
+                        "type": "function",
+                        "function": {"name": "vault_read", "arguments": json.dumps({"page": "agent/pages/Vibes"})},
+                    }
+                ],
+            },
+            {"role": "tool", "tool_call_id": "c2", "content": "page body"},
+            {"role": "assistant", "content": "Updated the vibes page with the latest version."},
+        ],
+    )
+
+    section = newsletter_mise_probe(ctx)
+
+    assert section.status == "ok"
+    assert section.data["post_newsletter_faults"] == []
+
+
 def test_mise_probe_excludes_newsletter_own_runs(ctx):
     from decafclaw.skills.newsletter.tools import newsletter_mise_probe
 
