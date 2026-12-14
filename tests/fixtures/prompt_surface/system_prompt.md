@@ -309,6 +309,7 @@ The following skills exist but are not yet loaded. Call activate_skill(name) to 
 
 <agent_catalog>
 Specialist profiles available to delegate_task(agent=...):
+- agent-miner: Mines recent conversation history for net-new specialist candidates and drafts starter agents/<name>.md definitions for operator review
 - agent-reviewer: Reviews completed specialist runs for friction (tool errors, iteration-cap truncations, unused declared tools) and proposes reviewable agents/<name>.md tuning diffs
 - browser-qa: Browser QA specialist — drive Playwright against web UIs, verify flows, capture results
 - cad-television: CAD and television artifact crafter — build123d models and iterative HTML/canvas drafts
