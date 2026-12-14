@@ -122,6 +122,53 @@ def test_build_run_record_handles_zero_total():
     assert record["pass_rate"] == 0.0
 
 
+def test_build_run_record_includes_wasted_turn_stats():
+    """Per-case wasted-turn audits fold into the run record for trend visibility."""
+    test_results = [
+        {
+            "name": "v1",
+            "status": "pass",
+            "wasted_turn_audit": {
+                "wasted_turns": 2,
+                "total_turns": 5,
+                "waste_rate": 0.4,
+                "offending_tools": {"vault_read": 2},
+                "findings": [],
+            },
+        },
+        {"name": "v2", "status": "pass"},  # no audit attached → skipped
+    ]
+    record = build_run_record(
+        timestamp="t",
+        model="m",
+        judge_model="m",
+        sources=[],
+        test_results=test_results,
+        cases=[{"name": "v1"}, {"name": "v2"}],
+        duration_sec=1.0,
+        total_tokens=10,
+    )
+    assert record["wasted_turns"] == 2
+    assert record["total_tool_turns"] == 5
+    assert record["waste_rate"] == 0.4
+
+
+def test_build_run_record_wasted_turn_stats_zero_without_audits():
+    record = build_run_record(
+        timestamp="t",
+        model="m",
+        judge_model="m",
+        sources=[],
+        test_results=[{"name": "v1", "status": "pass"}],
+        cases=[{"name": "v1"}],
+        duration_sec=1.0,
+        total_tokens=10,
+    )
+    assert record["wasted_turns"] == 0
+    assert record["total_tool_turns"] == 0
+    assert record["waste_rate"] == 0.0
+
+
 def test_render_table_empty():
     s = render_table([])
     assert "No history" in s

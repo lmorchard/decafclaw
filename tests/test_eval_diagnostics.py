@@ -9,6 +9,8 @@ from decafclaw.eval import runner as eval_runner
 from decafclaw.eval.diagnostics import (
     CANONICAL_AXES,
     aggregate_by_axis,
+    aggregate_wasted_turns,
+    audit_wasted_turns,
     build_turn_diagnostics,
     detect_files_cited,
     detect_files_read,
@@ -224,3 +226,331 @@ async def test_run_test_attaches_diagnostics(tmp_path, monkeypatch):
     assert diag["active_tools"] == 5
     assert diag["deferred_tools"] == 20
     assert diag["tool_calls"]["count"] == 1
+
+
+# --- Wasted-turn audit (#2285) ---
+
+
+def _call(cid: str, name: str, args: dict) -> dict:
+    """Build a synthetic assistant message carrying one tool call."""
+    return {
+        "role": "assistant",
+        "content": "",
+        "tool_calls": [{"id": cid, "function": {"name": name, "arguments": json.dumps(args)}}],
+    }
+
+
+def _tool_msg(cid: str, content: str = "ok") -> dict:
+    return {"role": "tool", "tool_call_id": cid, "content": content}
+
+
+def test_audit_clean_transcript_reports_zero_wasted():
+    history = [
+        _call("c0", "vault_read", {"page": "agent/pages/a"}),
+        _tool_msg("c0"),
+        _call("c1", "workspace_read", {"path": "notes/b.md"}),
+        _tool_msg("c1"),
+    ]
+    audit = audit_wasted_turns(history)
+    assert audit["wasted_turns"] == 0
+    assert audit["total_turns"] == 2
+    assert audit["waste_rate"] == 0.0
+    assert audit["offending_tools"] == {}
+    assert audit["findings"] == []
+
+
+def test_audit_empty_history():
+    audit = audit_wasted_turns([])
+    assert audit == {
+        "wasted_turns": 0,
+        "total_turns": 0,
+        "waste_rate": 0.0,
+        "offending_tools": {},
+        "findings": [],
+    }
+
+
+def test_audit_duplicate_identical_calls_counted():
+    history = [
+        _call("c0", "vault_read", {"page": "p"}),
+        _tool_msg("c0"),
+        _call("c1", "vault_read", {"page": "p"}),
+        _tool_msg("c1"),
+        _call("c2", "vault_read", {"page": "p"}),
+        _tool_msg("c2"),
+    ]
+    audit = audit_wasted_turns(history)
+    assert audit["wasted_turns"] == 2
+    assert audit["total_turns"] == 3
+    assert audit["waste_rate"] == round(2 / 3, 4)
+    assert audit["offending_tools"] == {"vault_read": 2}
+    assert [f["kind"] for f in audit["findings"]] == ["duplicate_call", "duplicate_call"]
+    assert all(f["tool"] == "vault_read" for f in audit["findings"])
+
+
+def test_audit_duplicate_ignores_argument_key_order():
+    history = [
+        _call("c0", "vault_search", {"query": "x", "limit": 5}),
+        _tool_msg("c0"),
+        _call("c1", "vault_search", {"limit": 5, "query": "x"}),
+        _tool_msg("c1"),
+    ]
+    audit = audit_wasted_turns(history)
+    assert audit["wasted_turns"] == 1
+    assert audit["findings"][0]["kind"] == "duplicate_call"
+
+
+def test_audit_same_tool_different_args_not_wasted():
+    history = [
+        _call("c0", "vault_read", {"page": "a"}),
+        _tool_msg("c0"),
+        _call("c1", "vault_read", {"page": "b"}),
+        _tool_msg("c1"),
+    ]
+    audit = audit_wasted_turns(history)
+    assert audit["wasted_turns"] == 0
+    assert audit["total_turns"] == 2
+
+
+def test_audit_unparseable_duplicate_args_still_detected():
+    history = [
+        {
+            "role": "assistant",
+            "content": "",
+            "tool_calls": [{"id": "c0", "function": {"name": "t", "arguments": "{not json"}}],
+        },
+        _tool_msg("c0"),
+        {
+            "role": "assistant",
+            "content": "",
+            "tool_calls": [{"id": "c1", "function": {"name": "t", "arguments": "{not json"}}],
+        },
+        _tool_msg("c1"),
+    ]
+    audit = audit_wasted_turns(history)
+    assert audit["wasted_turns"] == 1
+    assert audit["findings"][0]["tool"] == "t"
+
+
+def test_audit_repeated_discovery_setup_flagged():
+    history = [
+        _call("c0", "activate_skill", {"skill": "x"}),
+        _tool_msg("c0"),
+        _call("c1", "activate_skill", {"skill": "y"}),
+        _tool_msg("c1"),
+    ]
+    audit = audit_wasted_turns(history)
+    assert audit["wasted_turns"] == 1
+    assert audit["findings"][0]["kind"] == "repeated_discovery"
+    assert audit["findings"][0]["tool"] == "activate_skill"
+    assert audit["offending_tools"] == {"activate_skill": 1}
+
+
+def test_audit_single_discovery_call_not_wasted():
+    history = [_call("c0", "activate_skill", {"skill": "x"}), _tool_msg("c0")]
+    assert audit_wasted_turns(history)["wasted_turns"] == 0
+
+
+def test_audit_discovery_tool_set_override():
+    history = [
+        _call("c0", "web_fetch", {"url": "a"}),
+        _tool_msg("c0"),
+        _call("c1", "web_fetch", {"url": "b"}),
+        _tool_msg("c1"),
+    ]
+    # Default set does not include web_fetch → no waste.
+    assert audit_wasted_turns(history)["wasted_turns"] == 0
+    # Override opts web_fetch in → second call is a repeated discovery/setup call.
+    audit = audit_wasted_turns(history, discovery_setup_tools=frozenset({"web_fetch"}))
+    assert audit["wasted_turns"] == 1
+    assert audit["findings"][0]["kind"] == "repeated_discovery"
+
+
+def test_audit_error_retry_flagged():
+    history = [
+        _call("c0", "vault_read", {"page": "p"}),
+        _tool_msg("c0", "[error: page not found]"),
+        _call("c1", "vault_read", {"page": "q"}),
+        _tool_msg("c1"),
+    ]
+    audit = audit_wasted_turns(history)
+    assert audit["wasted_turns"] == 1
+    assert audit["findings"][0]["kind"] == "error_retry"
+    assert audit["findings"][0]["tool"] == "vault_read"
+
+
+def test_audit_error_retry_consumed_by_next_call():
+    history = [
+        _call("c0", "vault_read", {"page": "p"}),
+        _tool_msg("c0", "[error: nope]"),
+        _call("c1", "vault_read", {"page": "q"}),
+        _tool_msg("c1"),
+        _call("c2", "vault_read", {"page": "r"}),
+        _tool_msg("c2"),
+    ]
+    audit = audit_wasted_turns(history)
+    # Only the retry after the error is flagged; the following distinct call is not.
+    assert audit["wasted_turns"] == 1
+    assert audit["findings"][0]["kind"] == "error_retry"
+
+
+def test_audit_duplicate_after_error_counted_once():
+    history = [
+        _call("c0", "vault_read", {"page": "p"}),
+        _tool_msg("c0", "[error: nope]"),
+        _call("c1", "vault_read", {"page": "p"}),  # same args, after error
+        _tool_msg("c1"),
+    ]
+    audit = audit_wasted_turns(history)
+    # One wasted turn, not two (error-retry takes precedence over duplicate).
+    assert audit["wasted_turns"] == 1
+    assert len(audit["findings"]) == 1
+
+
+def test_audit_unattributable_tool_error_ignored():
+    history = [
+        _call("c0", "vault_read", {"page": "p"}),
+        _tool_msg("c0"),
+        # Error result whose tool_call_id matches no call in history.
+        {"role": "tool", "tool_call_id": "stray", "content": "[error: orphan]"},
+        _call("c1", "vault_read", {"page": "q"}),
+        _tool_msg("c1"),
+    ]
+    audit = audit_wasted_turns(history)
+    assert audit["wasted_turns"] == 0
+
+
+def test_audit_mixed_patterns_counts_each_rule():
+    history = [
+        _call("c0", "vault_read", {"page": "a"}),  # first: fine
+        _tool_msg("c0"),
+        _call("c1", "vault_read", {"page": "a"}),  # duplicate
+        _tool_msg("c1"),
+        _call("c2", "activate_skill", {"skill": "x"}),  # first discovery: fine
+        _tool_msg("c2"),
+        _call("c3", "activate_skill", {"skill": "y"}),  # repeated discovery
+        _tool_msg("c3"),
+        _call("c4", "shell", {"cmd": "ls"}),  # errors, then retried
+        _tool_msg("c4", "[error: denied]"),
+        _call("c5", "shell", {"cmd": "ls -la"}),  # error_retry
+        _tool_msg("c5"),
+    ]
+    audit = audit_wasted_turns(history)
+    assert audit["wasted_turns"] == 3
+    assert audit["total_turns"] == 6
+    assert audit["offending_tools"] == {"vault_read": 1, "activate_skill": 1, "shell": 1}
+    kinds = sorted(f["kind"] for f in audit["findings"])
+    assert kinds == ["duplicate_call", "error_retry", "repeated_discovery"]
+
+
+def test_aggregate_wasted_turns_sums_across_cases():
+    audits = [
+        {"wasted_turns": 0, "total_turns": 5, "waste_rate": 0.0, "offending_tools": {}, "findings": []},
+        {
+            "wasted_turns": 2,
+            "total_turns": 3,
+            "waste_rate": 0.6667,
+            "offending_tools": {"vault_read": 2},
+            "findings": [],
+        },
+        None,  # a case whose audit is missing degrades, never raises
+    ]
+    agg = aggregate_wasted_turns(audits)
+    assert agg["wasted_turns"] == 2
+    assert agg["total_turns"] == 8
+    assert agg["waste_rate"] == 0.25
+    assert agg["offending_tools"] == {"vault_read": 2}
+    assert agg["cases_audited"] == 2
+    assert agg["cases_flagged"] == 1
+
+
+def test_aggregate_wasted_turns_empty():
+    agg = aggregate_wasted_turns([])
+    assert agg["wasted_turns"] == 0
+    assert agg["total_turns"] == 0
+    assert agg["waste_rate"] == 0.0
+    assert agg["offending_tools"] == {}
+    assert agg["cases_audited"] == 0
+    assert agg["cases_flagged"] == 0
+
+
+@pytest.mark.asyncio
+async def test_run_test_attaches_wasted_turn_audit(tmp_path, monkeypatch):
+    # Fake the LLM turn: the same vault_read call twice → one wasted turn.
+    async def _fake_turn(ctx, turn_input, history):
+        history.append(_call("c0", "vault_read", {"page": "agent/pages/foo"}))
+        history.append(_tool_msg("c0"))
+        history.append(_call("c1", "vault_read", {"page": "agent/pages/foo"}))
+        history.append(_tool_msg("c1"))
+        return _FakeResult("done")
+
+    monkeypatch.setattr(eval_runner, "run_agent_turn", _fake_turn)
+    monkeypatch.setattr(eval_runner, "read_context_sidecar", lambda config, conv_id: None)
+
+    cfg = _build_test_config(Config(), {"setup": {}}, str(tmp_path))
+    result = await run_test(cfg, {"name": "t", "input": "hi", "expect": {}})
+
+    assert result["status"] == "pass"
+    audit = result["wasted_turn_audit"]
+    assert audit["wasted_turns"] == 1
+    assert audit["total_turns"] == 2
+    assert audit["offending_tools"] == {"vault_read": 1}
+
+
+@pytest.mark.asyncio
+async def test_run_test_excludes_seeded_history_from_audit(tmp_path, monkeypatch):
+    # Seeded fixture rows that duplicate each other are fixture data, not
+    # agent waste — the audit must only see agent-produced messages.
+    async def _fake_turn(ctx, turn_input, history):
+        history.append(_call("c0", "vault_read", {"page": "fresh"}))
+        history.append(_tool_msg("c0"))
+        return _FakeResult("done")
+
+    monkeypatch.setattr(eval_runner, "run_agent_turn", _fake_turn)
+    monkeypatch.setattr(eval_runner, "read_context_sidecar", lambda config, conv_id: None)
+
+    seeded = [
+        {
+            "role": "assistant",
+            "content": "",
+            "tool_calls": [
+                {"id": "s0", "function": {"name": "vault_read", "arguments": json.dumps({"page": "seeded"})}},
+                {"id": "s1", "function": {"name": "vault_read", "arguments": json.dumps({"page": "seeded"})}},
+            ],
+        },
+        {"role": "tool", "tool_call_id": "s0", "content": "ok"},
+        {"role": "tool", "tool_call_id": "s1", "content": "ok"},
+    ]
+    case = {"name": "t", "input": "hi", "expect": {}, "setup": {"conversation_history": seeded}}
+    cfg = _build_test_config(Config(), case, str(tmp_path))
+    result = await run_test(cfg, case)
+
+    assert result["status"] == "pass"
+    assert result["wasted_turn_audit"]["wasted_turns"] == 0
+    assert result["wasted_turn_audit"]["total_turns"] == 1
+
+
+@pytest.mark.asyncio
+async def test_run_eval_summary_includes_wasted_turn_audit(tmp_path, monkeypatch):
+    # Duplicate identical calls in one case; the functional suite still passes
+    # and the summary carries the wasted-turn counts alongside.
+    async def _fake_turn(ctx, turn_input, history):
+        history.append(_call("c0", "vault_read", {"page": "agent/pages/foo"}))
+        history.append(_tool_msg("c0"))
+        history.append(_call("c1", "vault_read", {"page": "agent/pages/foo"}))
+        history.append(_tool_msg("c1"))
+        return _FakeResult("done")
+
+    monkeypatch.setattr(eval_runner, "run_agent_turn", _fake_turn)
+    monkeypatch.setattr(eval_runner, "read_context_sidecar", lambda config, conv_id: None)
+
+    cases = [{"name": "dup", "input": "hi", "expect": {}}]
+    results, _timestamp, _model = await eval_runner.run_eval(cases, Config())
+
+    assert results["summary"]["passed"] == 1
+    agg = results["summary"]["wasted_turn_audit"]
+    assert agg["wasted_turns"] == 1
+    assert agg["total_turns"] == 2
+    assert agg["waste_rate"] == 0.5
+    assert agg["offending_tools"] == {"vault_read": 1}
+    assert agg["cases_flagged"] == 1

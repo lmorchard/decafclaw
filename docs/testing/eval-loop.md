@@ -96,6 +96,8 @@ Each run writes `evals/results/{timestamp}-{model}/results.json` and failure ref
 
 `decafclaw.eval.diagnostics.build_turn_diagnostics` attaches per-turn diagnostics from `context.json` (`tokens_by_section`, `total_tokens_estimated`, `total_tokens_actual`, `context_window_size`, `compaction_threshold`, `active_tools`, `deferred_tools`, `retrieved_candidates`) plus derived `files_read`, `files_cited`, and `tool_calls`.
 
+`decafclaw.eval.diagnostics.audit_wasted_turns` flags redundant/no-op/repeated tool turns in each case's agent-produced transcript (#2285): duplicate identical calls (same tool + arguments, key-order-insensitive), repeated discovery/setup calls (`DISCOVERY_SETUP_TOOLS`, default `activate_skill`), and retries after tool errors. Each case result carries a `wasted_turn_audit` block (`wasted_turns`, `total_turns`, `waste_rate`, `offending_tools`, `findings`); `aggregate_wasted_turns` folds them into `summary.wasted_turn_audit`, printed at the end of every run. The audit is report-only by default — `--max-waste-rate <0-1>` exits 1 when the aggregate rate exceeds the threshold. `evals/history.jsonl` records carry `wasted_turns`/`total_tool_turns`/`waste_rate` for trend visibility.
+
 Cases tagged with `tests:` feed the axis scorecard (`retrieval`, `routing`, `answer_quality`, `workflow_discipline`, plus `untagged`). `make eval-history` prints pass-rate trends from `evals/history.jsonl`. `make eval-inventory` derives a read-only suite table across `evals/**/*.yaml`.
 
 ## Tool-choice disambiguation eval

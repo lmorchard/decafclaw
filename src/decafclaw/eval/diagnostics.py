@@ -3,15 +3,24 @@
 Pure functions — no LLM calls, no I/O. `runner.py` wires these into the eval
 result bundle. Per-turn diagnostics reuse the context sidecar written by
 `agent.py:_write_diagnostics` (see #531); axis aggregation powers the
-failure-mode scorecard (see #528).
+failure-mode scorecard (see #528); the wasted-turn audit (#2285) flags
+redundant/no-op/repeated tool turns across eval transcripts.
 """
 
 from __future__ import annotations
 
+import json
 import re
+from collections import Counter
 from pathlib import PurePosixPath
 
 CANONICAL_AXES: frozenset[str] = frozenset({"retrieval", "routing", "answer_quality", "workflow_discipline"})
+
+# Tools that load or discover context which stays visible for the rest of the
+# run (skill bodies, outlines). Calling one again within a single run repeats
+# context the model can already see, so second-and-later calls count as
+# wasted. Heuristic default — audits can override via ``discovery_setup_tools``.
+DISCOVERY_SETUP_TOOLS: frozenset[str] = frozenset({"activate_skill"})
 
 # Read-shaped tool calls whose named arg identifies the file/page read.
 READ_TOOL_ARGS: dict[str, str] = {
@@ -167,4 +176,135 @@ def build_turn_diagnostics(
         "files_read": files_read,
         "files_cited": files_cited,
         "tool_calls": {"names": [n for n, _ in tool_calls], "count": len(tool_calls)},
+    }
+
+
+def _canonical_args(raw) -> str:
+    """Stable comparison key for tool-call arguments.
+
+    JSON argument strings are parsed and re-serialized with sorted keys so
+    key order can never hide a duplicate. Unparseable strings fall back to
+    the raw string; missing/empty arguments canonicalize to ``""``.
+    """
+    if isinstance(raw, dict):
+        return json.dumps(raw, sort_keys=True)
+    if isinstance(raw, str) and raw.strip():
+        try:
+            parsed = json.loads(raw)
+        except (ValueError, TypeError):
+            return raw
+        if isinstance(parsed, dict):
+            return json.dumps(parsed, sort_keys=True)
+    return ""
+
+
+def audit_wasted_turns(
+    history: list,
+    *,
+    discovery_setup_tools: frozenset[str] = DISCOVERY_SETUP_TOOLS,
+) -> dict:
+    """Flag redundant/no-op/repeated tool turns in one eval-run transcript (#2285).
+
+    The unit of measurement is the individual tool call: ``total_turns``
+    counts every tool call in ``history`` (assistant ``tool_calls`` entries),
+    and ``wasted_turns`` counts the calls matching a waste pattern. Three
+    deterministic heuristics, each flagged at most once per call (first match
+    wins):
+
+    - ``error_retry`` — a tool result carried ``[error ...]`` and the next
+      call to the same tool retries it (any args). One flag per error.
+    - ``duplicate_call`` — the same tool + identical arguments (canonical
+      JSON, key-order-insensitive) was already called this run. Each repeat
+      beyond the first is wasted.
+    - ``repeated_discovery`` — a tool in ``discovery_setup_tools`` is called
+      again after its first call this run; discovery/setup results stay
+      visible, so repeats re-inject context the model already has.
+
+    Tool errors whose ``tool_call_id`` matches no call in ``history`` cannot
+    be attributed and are ignored. Returns
+    ``{wasted_turns, total_turns, waste_rate, offending_tools, findings}``.
+    """
+    seen_args: set[tuple[str, str]] = set()
+    tool_counts: Counter = Counter()
+    error_pending: set[str] = set()
+    id_to_name: dict[str, str] = {}
+    offending: Counter = Counter()
+    findings: list[dict] = []
+    wasted = 0
+    total = 0
+
+    for msg in history:
+        role = msg.get("role")
+        if role == "assistant":
+            for call in msg.get("tool_calls") or []:
+                fn = call.get("function") or {}
+                name = fn.get("name")
+                if not name:
+                    continue
+                total += 1
+                tool_counts[name] += 1
+                cid = call.get("id")
+                if cid:
+                    id_to_name[cid] = name
+                canon = _canonical_args(fn.get("arguments"))
+                kind = None
+                if name in error_pending:
+                    error_pending.discard(name)
+                    kind = "error_retry"
+                elif (name, canon) in seen_args:
+                    kind = "duplicate_call"
+                elif name in discovery_setup_tools and tool_counts[name] > 1:
+                    kind = "repeated_discovery"
+                if kind:
+                    wasted += 1
+                    offending[name] += 1
+                    findings.append({"kind": kind, "tool": name, "args": canon[:120]})
+                seen_args.add((name, canon))
+        elif role == "tool":
+            content = msg.get("content", "")
+            if isinstance(content, str) and "[error" in content.lower():
+                name = id_to_name.get(msg.get("tool_call_id", ""))
+                if name:
+                    error_pending.add(name)
+
+    return {
+        "wasted_turns": wasted,
+        "total_turns": total,
+        "waste_rate": round(wasted / total, 4) if total else 0.0,
+        "offending_tools": dict(offending),
+        "findings": findings,
+    }
+
+
+def aggregate_wasted_turns(audits: list) -> dict:
+    """Fold per-case wasted-turn audits into run-level totals (#2285).
+
+    ``audits[i]`` is a case's ``audit_wasted_turns`` output (or ``None`` for
+    a case whose audit is missing — skipped, never raises). Returns
+    ``{wasted_turns, total_turns, waste_rate, offending_tools,
+    cases_audited, cases_flagged}``.
+    """
+    total_wasted = 0
+    total_turns = 0
+    offending: Counter = Counter()
+    cases_audited = 0
+    cases_flagged = 0
+    for audit in audits:
+        if not isinstance(audit, dict):
+            continue
+        cases_audited += 1
+        wasted = audit.get("wasted_turns", 0)
+        total_wasted += wasted
+        total_turns += audit.get("total_turns", 0)
+        if wasted:
+            cases_flagged += 1
+        for name, count in (audit.get("offending_tools") or {}).items():
+            offending[name] += count
+    return {
+        "wasted_turns": total_wasted,
+        "total_turns": total_turns,
+        "waste_rate": round(total_wasted / total_turns, 4) if total_turns else 0.0,
+        "offending_tools": dict(offending),
+        "cases_audited": cases_audited,
+        "cases_flagged": cases_flagged,
     }
