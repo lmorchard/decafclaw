@@ -12,9 +12,9 @@ pin the committed weekly-run schedule template so it stays parseable.
 
 import pathlib
 import subprocess
+from datetime import datetime
 
 from croniter import croniter
-from datetime import datetime
 
 from decafclaw.schedules import parse_schedule_file
 
