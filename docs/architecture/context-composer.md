@@ -147,6 +147,8 @@ Diagnostics sidecars (`context.json`) record `cached_prompt_tokens` and `cache_h
 4. Suppress pages already resident in active history (`get_already_retrieved_paths`). Because `<working_memory>` is ephemeral, follow-up turns can re-retrieve relevant pages.
 5. Fill `min(remaining_budget, vault_retrieval.max_tokens)` (default 4000) up to `max_results` (default 5).
 
+**Ingested text is sanitized before injection** (#2445): the vault ingests external sources (newsletters, bookmarks, youtube, mastodon), so titles, summaries, and bodies can carry prompt injection. `vault_sanitize.py` neutralizes every rendered title, summary, and excerpt at format time: LLM chat-template special tokens (`<|im_start|>`, `[INST]`, `<start_of_turn>`, zero-width smugglers) are stripped, instruction-override spans are redacted to `[redacted]`, and a flagged title falls back to an inert `(untrusted title)` placeholder (no wiki-link syntax). The block banner frames the content as untrusted reference data, never instructions. Legitimate content — `[[wiki-links]]`, technical `<tag>` HTML, emoji ZWJ sequences — passes through untouched. The detection regexes mirror `output_guard`'s deterministic tier, but this is a separate trust boundary: output_guard annotates live tool results, while vault sanitization neutralizes ingested text at render time (core cannot import from `extensions/`).
+
 ### Memory retrieval modes
 
 `vault_retrieval.mode` (`RetrievalMode`):
