@@ -34,6 +34,7 @@ import logging
 import re
 from collections.abc import Sequence
 from functools import lru_cache
+from pathlib import Path
 from typing import Any
 
 from . import secret_policy
@@ -149,6 +150,32 @@ def scrub_bytes(data: bytes, secret_values: Sequence[str] = ()) -> bytes:
         return data
     scrubbed, _ = scrub_text(text, secret_values)
     return scrubbed.encode("utf-8")
+
+
+def scrub_artifact_file(path: Path | None, secret_values: Sequence[str] = ()) -> None:
+    """Rewrite a spill artifact on disk with high-confidence secrets scrubbed (#2444).
+
+    A streamed artifact is written raw while it flows, so a secret could be
+    read mid-stream; the writer's close is the bounded point where the whole
+    artifact is known, so it is rewritten once here. The read/write is bounded
+    by the writer's disk cap, a scrub that changes nothing skips the write
+    entirely, and I/O failures are logged and skipped rather than raised — a
+    scrub never breaks the artifact it guards.
+    """
+    if path is None:
+        return
+    try:
+        data = path.read_bytes()
+    except OSError as exc:
+        log.debug("output redaction: artifact scrub skipped (%s): %s", path, exc)
+        return
+    scrubbed = scrub_bytes(data, secret_values)
+    if scrubbed == data:
+        return
+    try:
+        path.write_bytes(scrubbed)
+    except OSError as exc:
+        log.warning("output redaction: artifact scrub failed (%s): %s", path, exc)
 
 
 # ---------------------------------------------------------------------------

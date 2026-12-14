@@ -14,8 +14,8 @@ import json
 import pytest
 
 from decafclaw.output_redaction import REDACTED, runtime_secret_values, scrub_bytes, scrub_text
+from decafclaw.stream_outputs import StreamCollector
 from decafclaw.tool_outputs import COMPLETE, capture
-from decafclaw.tools.shell_tools import _StreamCollector
 
 
 def _tool_call(call_id: str, name: str) -> dict:
@@ -211,7 +211,7 @@ def test_capture_scrubs_saved_artifact(config):
 
 def test_stream_collector_scrubs_spill_artifact(tmp_path):
     path = tmp_path / "call1.stdout.txt"
-    collector = _StreamCollector(path, max_bytes=10, disk_cap=1024, max_lines=100, secret_values=("Sup3rSecretPass",))
+    collector = StreamCollector(path, max_bytes=10, disk_cap=1024, max_lines=100, secret_values=("Sup3rSecretPass",))
     collector.feed(b"token=Sup3rSecretPass\n" + b"x" * 64)
     collector.finish()
     collector.close()
@@ -224,7 +224,7 @@ def test_stream_collector_scrubs_spill_artifact(tmp_path):
 
 def test_stream_collector_without_secret_values_is_unchanged(tmp_path):
     path = tmp_path / "call1.stdout.txt"
-    collector = _StreamCollector(path, max_bytes=10, disk_cap=1024, max_lines=100)
+    collector = StreamCollector(path, max_bytes=10, disk_cap=1024, max_lines=100)
     collector.feed(b"token=Sup3rSecretPass\n" + b"x" * 64)
     collector.finish()
     collector.close()
