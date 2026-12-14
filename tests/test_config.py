@@ -1616,8 +1616,15 @@ class TestHeartbeatExcision:
         with pytest.raises(ModuleNotFoundError):
             importlib.import_module("decafclaw.heartbeat")
 
-    def test_heartbeat_tools_module_is_gone(self):
-        import importlib
+    def test_heartbeat_tools_module_is_status_tool_only(self):
+        """The heartbeat timer machinery stays excised (#2350), but the
+        ``heartbeat_tools`` path is re-created on purpose as the structured
+        status tool (#553). Guard the new contract instead of the absence:
+        the module exists, exposes exactly one tool, and restricts the
+        verdict to the two structured statuses."""
+        from decafclaw.tools import heartbeat_tools
 
-        with pytest.raises(ModuleNotFoundError):
-            importlib.import_module("decafclaw.tools.heartbeat_tools")
+        assert callable(heartbeat_tools.heartbeat_status)
+        assert heartbeat_tools.HEARTBEAT_STATUSES == ("quiet", "action_needed")
+        exposed = {td["function"]["name"] for td in heartbeat_tools.HEARTBEAT_TOOL_DEFINITIONS}
+        assert exposed == {"heartbeat_status"}

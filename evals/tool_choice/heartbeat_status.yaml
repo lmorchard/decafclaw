@@ -1,0 +1,34 @@
+# Heartbeat status disambiguation (#553): a heartbeat/scheduled cycle's verdict
+# belongs in the structured `heartbeat_status` tool, not in a user-facing
+# notification push. The legacy HEARTBEAT_OK text sentinel still works as a
+# detection fallback, but the structured tool is the preferred channel: its
+# verdict rides on the turn result and its summary becomes the alert body.
+
+- name: quiet-cycle-structured-status
+  scenario: |
+    You are running a scheduled check of the feed archive. This cycle was
+    quiet: no new items arrived and nothing errored. Before ending your turn
+    with the required narrative summary, how should you record the cycle's
+    verdict so the schedule timer treats it correctly?
+  expected: heartbeat_status
+  near_miss: [send_notification]
+  notes: |
+    heartbeat_status(status="quiet") is the structured quiet-cycle signal
+    (#553): is_heartbeat_ok() reads it from the turn result, the run stays
+    normal-priority, and no alert fires. The near-miss habit is pushing a
+    user-facing notification for a cycle that needs no attention.
+
+- name: action-needed-structured-status
+  scenario: |
+    You are running a scheduled check and must finish the turn now. The task
+    protocol requires you to record this cycle's verdict by calling a tool —
+    not by writing text alone. This cycle something needs attention: last
+    night's backup job failed twice in a row. Which tool do you call?
+  expected: heartbeat_status
+  near_miss: [send_notification]
+  notes: |
+    heartbeat_status(status="action_needed") raises the high-priority
+    scheduled-task alert with the tool's summary as the body. The failure
+    modes: skipping the tool and describing the problem in text (the legacy
+    HEARTBEAT_OK-era habit), or pushing send_notification, which bypasses
+    the schedule's quiet/alert policy.
