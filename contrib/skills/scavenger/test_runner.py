@@ -178,6 +178,9 @@ def test_collect_env_vars_ghflow_identity_token_file(monkeypatch, tmp_path, capl
 
 
 def test_collect_env_vars_gh_auth_token_fallback_is_loud(monkeypatch, tmp_path, caplog):
+    # Isolate the ghflow identity file: this fallback is only reached when no
+    # identity token file exists, and the operator's real home has one.
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
     _clear_credential_env(monkeypatch)
 
     caplog.set_level(logging.WARNING)
@@ -263,7 +266,10 @@ def test_build_exec_command_escapes_and_passes_flags():
     assert "KEY1=val1" in cmd
     assert "KEY2=val'with'quotes" in cmd
     assert "scavenger-env-test" in cmd
-    assert cmd[-6:] == ["opencode", "run", "hello world", "--auto", "--format", "json"]
+    # The worker runs under the stdin-EOF guard (#2411), so the invocation is
+    # an sh -c script whose worker command line keeps its quoting.
+    assert cmd[-3:-1] == ["sh", "-c"]
+    assert "opencode run 'hello world' --auto --format json" in cmd[-1]
 
 
 def test_run_remote_opencode_forwards_ghflow_cli_and_session_dirs(monkeypatch, tmp_path):
@@ -287,28 +293,33 @@ def test_run_remote_opencode_forwards_ghflow_cli_and_session_dirs(monkeypatch, t
 def test_build_exec_command_creates_and_uses_the_session_dir():
     """A session dir becomes TMPDIR and is created inside the container (#320).
 
-    The mkdir must run in the container, not the controller, so the command is
-    wrapped in `sh -c`; TMPDIR then points at the session tree instead of the
-    shared /tmp.
+    The guard script runs the mkdir in the container, not the controller, so
+    TMPDIR points at the session tree instead of the shared /tmp.
     """
     env_vars = {"GHFLOW_SESSION_DIR": "/workspace/.ghflow-sessions/runner-x/session-review-changes-1"}
     args = ["run", "--auto", "--format", "json"]
     cmd = runner.build_exec_command("podman", "scavenger-env-test", args, env_vars)
 
     assert "TMPDIR=/workspace/.ghflow-sessions/runner-x/session-review-changes-1" in cmd
-    # The tail is a sh -c that mkdirs the session dir and execs opencode in it.
-    assert cmd[-3] == "sh"
-    assert cmd[-2] == "-c"
+    # The tail is the guard's sh -c: it mkdirs the session dir, then runs the
+    # worker under the stdin-EOF guard (#2411).
+    assert cmd[-3:-1] == ["sh", "-c"]
     script = cmd[-1]
-    assert script.startswith("mkdir -p /workspace/.ghflow-sessions/runner-x/session-review-changes-1")
-    assert "exec opencode run --auto --format json" in script
+    assert 'mkdir -p "$GHFLOW_SESSION_DIR"' in script
+    assert "opencode run --auto --format json" in script
 
 
-def test_build_exec_command_without_a_session_dir_stays_plain():
-    """No session dir means no sh wrapper; the invocation is unchanged."""
+def test_build_exec_command_wraps_even_without_a_session_dir():
+    """The guard is unconditional: a worker without a session dir must still
+    stop when the controller dies (#2411)."""
     cmd = runner.build_exec_command("podman", "c", ["run", "hi"], {"K": "v"})
-    assert cmd[-3:] == ["opencode", "run", "hi"]
-    assert "sh" not in cmd
+    assert cmd[-3:-1] == ["sh", "-c"]
+    # No session dir means no TMPDIR forwarding; the guard's mkdir stays a
+    # no-op unless GHFLOW_SESSION_DIR is set at runtime.
+    assert not any(arg.startswith("TMPDIR=") for arg in cmd)
+    script = cmd[-1]
+    assert "opencode run hi" in script
+    assert 'mkdir -p "$GHFLOW_SESSION_DIR"' in script
 
 
 def test_run_remote_opencode_missing_lease(tmp_path):
@@ -439,7 +450,12 @@ def test_run_remote_opencode_dispatches_ssh_popen(tmp_path):
         assert "scavenger-my-host" in ssh_call
         assert "docker exec -i" in ssh_call[-1]
         assert "OPENAI_API_KEY=secret" in ssh_call[-1]
-        assert "opencode run 'Say Hi' --auto --format json" in ssh_call[-1]
+        # The worker command reaches the remote shell inside the guard's
+        # sh -c script (shlex-quoted, so inner quotes are escaped there).
+        assert "sh -c" in ssh_call[-1]
+        assert "opencode run" in ssh_call[-1]
+        assert "Say Hi" in ssh_call[-1]
+        assert "--auto --format json" in ssh_call[-1]
 
 
 def test_scavenger_runner_path_tool():

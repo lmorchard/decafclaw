@@ -96,6 +96,15 @@ DecafClaw observes the streaming events forwarded by the adapter:
 
 If a turn stalls or exceeds budget, the local runner terminates the remote container process over SSH.
 
+## Worker lifecycle: the controller-death guard (#2411)
+
+Container engines do not signal an exec'd process when the exec stream closes. Before this guard existed, a worker whose controller died was orphaned inside the container and kept writing to GitHub for roughly 40 minutes. The adapter now closes both ends of that gap:
+
+- **Controller side** (`run_remote_opencode`): unless the caller supplies an explicit `stdin`, the adapter creates an `os.pipe()` and holds the write end open for the lifetime of the ssh session. Any death of the controller process (crash, SIGKILL, lost connection) closes the write end, so the remote exec stream's stdin hits EOF inside the container. A `BrokenPipeError` while pumping events is treated as controller death: the adapter closes the write end and waits a bounded time for the remote process to exit.
+- **Container side** (`build_exec_command` wraps the worker in `sh -c` via `build_worker_guard_script`): the guard runs the worker as a child and dup's the stream's stdin to fd 3 in the foreground — POSIX gives background commands `/dev/null` as stdin when job control is inactive, which would otherwise look like instant EOF. A background watcher reads fd 3 until EOF, then sends the worker SIGTERM (escalating to SIGKILL after 5 seconds), records the reason on stderr and in `$TMPDIR/scavenger-worker-termination.log`, and the guard exits with the worker's own exit code.
+
+The headless worker never reads stdin, so the guard consuming it is safe. When `GHFLOW_SESSION_DIR` is set, the guard creates that directory inside the container and uses it as `TMPDIR`, so the termination log lands in the session's artifact tree next to the event stream.
+
 ## Verified behavior
 
 - Environment: `opencode-dev` recipe in a rootless container, built and cached on the target host.
