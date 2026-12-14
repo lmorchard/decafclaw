@@ -27,4 +27,6 @@ Each resource defines its Pydantic models, handlers, and `APIRouter` in `src/dec
 
 ## Configuration
 
-See [Configuration Reference](../setup/config.md#http) for `http.enabled`, `http.host`, `http.port`, `http.secret`, and `http.callback_base`.
+See [Configuration Reference](../setup/config.md#http) for `http.enabled`, `http.host`, `http.port`, `http.secret`, `http.callback_base`, and `http.allowed_origins`.
+
+The `/actions/*` callback routes answer cross-origin preflights — including Chrome's Private Network Access probe — for origins listed in `http.allowed_origins` (#1795), so browser-based notification clients such as the ntfy web UI can invoke Approve/Deny. The default empty allowlist emits no CORS headers, and every other route stays same-origin-only. See [Deployment](../setup/deployment.md#https-callback-endpoint-for-notification-actions) for the endpoint setup.

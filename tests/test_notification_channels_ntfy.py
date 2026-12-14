@@ -233,6 +233,18 @@ class TestConfirmationPayload:
         payload = build_confirmation_payload(config, _confirm_event(conv_id="", confirmation_id=""))
         assert "actions" not in payload
 
+    def test_action_urls_follow_configured_base_url_scheme(self, config):
+        """#1795: the buttons must point at the configured base so an HTTPS
+        notification page never fetches a mixed-content ``http://`` URL."""
+        _enable_ntfy(config)
+        _enable_http(config, base_url="https://decafclaw.bun-velociraptor.ts.net")
+        payload = build_confirmation_payload(config, _confirm_event())
+        urls = [a["url"] for a in payload["actions"] if a["action"] == "http"]
+        assert urls, "expected Approve/Deny actions"
+        for url in urls:
+            assert url.startswith("https://decafclaw.bun-velociraptor.ts.net/actions/")
+            assert "http://" not in url
+
 
 # -- Adapter handler ---------------------------------------------------------
 
