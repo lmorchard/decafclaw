@@ -1,0 +1,1271 @@
+{
+  "token_estimate": {
+    "active_tool_count": 38,
+    "deferred_text_tokens": 1380,
+    "deferred_tool_count": 118,
+    "deferred_tools": [
+      "admin_append",
+      "admin_delete",
+      "admin_edit",
+      "admin_list",
+      "admin_read",
+      "admin_replace_lines",
+      "admin_restart",
+      "admin_write",
+      "ask_user_multiple_choice",
+      "ask_user_text",
+      "calendar_cancel",
+      "calendar_create",
+      "calendar_list",
+      "calendar_snooze",
+      "calendar_update",
+      "canvas_clear",
+      "canvas_close_tab",
+      "canvas_new_tab",
+      "canvas_read",
+      "canvas_update",
+      "context_stats",
+      "conversation_compact",
+      "conversation_search",
+      "debug_context",
+      "deploy_watch_scan",
+      "dream_recent_runs",
+      "file_share",
+      "get_attachment",
+      "health_status",
+      "host_resources",
+      "http_request",
+      "list_attachments",
+      "llm_models",
+      "llm_query",
+      "marimo_add_cell",
+      "marimo_delete_cell",
+      "marimo_edit_cell",
+      "marimo_eval",
+      "marimo_inspect",
+      "marimo_list_sessions",
+      "marimo_open_in_canvas",
+      "newsletter_list_recent_memories",
+      "newsletter_list_scheduled_activity",
+      "newsletter_list_vault_changes",
+      "newsletter_publish",
+      "newsletter_scheduled_faults",
+      "notes_read",
+      "project_add_steps",
+      "project_advance",
+      "project_create",
+      "project_list",
+      "project_next_task",
+      "project_note",
+      "project_status",
+      "project_switch",
+      "project_task_done",
+      "project_update_plan",
+      "project_update_spec",
+      "project_update_step",
+      "refresh_skills",
+      "schedule_cancel",
+      "schedule_list",
+      "schedule_turn",
+      "send_email",
+      "send_notification",
+      "session_create",
+      "session_home",
+      "session_list",
+      "session_search",
+      "session_send",
+      "session_switch",
+      "shell_guidance",
+      "shell_patterns",
+      "skill_validate",
+      "ssh_background_list",
+      "ssh_background_start",
+      "ssh_background_status",
+      "ssh_background_stop",
+      "ssh_copy",
+      "ssh_exec",
+      "ssh_rule_add",
+      "ssh_rule_list",
+      "ssh_rule_remove",
+      "subagent_cancel",
+      "subagent_list",
+      "tool_output_read",
+      "toolsmith_scan",
+      "update_system_prompt",
+      "vault_apply_link_plan",
+      "vault_broken_links",
+      "vault_delete_plan",
+      "vault_drift_check",
+      "vault_find_duplicate_candidates",
+      "vault_frontmatter_audit",
+      "vault_graph_report",
+      "vault_link_opportunities",
+      "vault_recompute_importance",
+      "vault_reorganize_folders",
+      "wait",
+      "watch_cancel",
+      "watch_file",
+      "watch_list",
+      "watchdog_status",
+      "widget_pin_sticky",
+      "widget_unpin_sticky",
+      "workspace_append",
+      "workspace_copy",
+      "workspace_delete",
+      "workspace_diff",
+      "workspace_glob",
+      "workspace_insert",
+      "workspace_list",
+      "workspace_mkdir",
+      "workspace_move",
+      "workspace_outline",
+      "workspace_preview_markdown",
+      "workspace_replace_lines",
+      "workspace_search"
+    ],
+    "guidance_text_tokens": 176,
+    "system_prompt_tokens": 8770,
+    "tool_definitions_tokens": 11573,
+    "tool_surface_tokens": 13129
+  },
+  "tools": [
+    {
+      "function": {
+        "description": "Activate a skill to make its tools available in this conversation. You MUST call this before using any skill tools — skill tools do not exist until activated. Check the Available Skills section in your instructions for what's available. REQUIRES USER CONFIRMATION unless previously approved. Once activated, the skill's tools become available for the rest of this conversation.",
+        "name": "activate_skill",
+        "parameters": {
+          "properties": {
+            "name": {
+              "description": "Name of the skill to activate",
+              "type": "string"
+            }
+          },
+          "required": [
+            "name"
+          ],
+          "type": "object"
+        }
+      },
+      "priority": "critical",
+      "timeout": null,
+      "type": "function",
+      "writes": true
+    },
+    {
+      "function": {
+        "description": "Abandon the current checklist. Use when the plan needs rethinking or the task is no longer relevant.",
+        "name": "checklist_abort",
+        "parameters": {
+          "properties": {
+            "reason": {
+              "description": "Why the checklist is being abandoned",
+              "type": "string"
+            }
+          },
+          "required": [],
+          "type": "object"
+        }
+      },
+      "priority": "critical",
+      "type": "function",
+      "writes": true
+    },
+    {
+      "function": {
+        "description": "Optional progress tracking: assembles a task's steps into the sticky tracker the user sees. Use it when live progress visibility helps — long or multi-file work — and call checklist_step_done after each step finishes. This is for direct execution of known steps — not for tasks that need brainstorming or planning first (use the project skill for those). Each step will be presented one at a time. Overwrites any existing checklist.",
+        "name": "checklist_create",
+        "parameters": {
+          "properties": {
+            "steps": {
+              "description": "List of step descriptions",
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            }
+          },
+          "required": [
+            "steps"
+          ],
+          "type": "object"
+        }
+      },
+      "priority": "critical",
+      "type": "function",
+      "writes": true
+    },
+    {
+      "function": {
+        "description": "Show current checklist progress without advancing.",
+        "name": "checklist_status",
+        "parameters": {
+          "properties": {},
+          "required": [],
+          "type": "object"
+        }
+      },
+      "priority": "critical",
+      "type": "function",
+      "writes": false
+    },
+    {
+      "function": {
+        "description": "Mark the current checklist step as complete and advance to the next one. You MUST call this after finishing each step — the checklist will not advance otherwise. Optionally include a brief note about what was done.",
+        "name": "checklist_step_done",
+        "parameters": {
+          "properties": {
+            "note": {
+              "description": "Brief note about what was done (optional)",
+              "type": "string"
+            }
+          },
+          "required": [],
+          "type": "object"
+        }
+      },
+      "priority": "critical",
+      "type": "function",
+      "writes": true
+    },
+    {
+      "function": {
+        "description": "Get the current date and time. Use this instead of shell commands like 'date'.",
+        "name": "current_time",
+        "parameters": {
+          "properties": {},
+          "required": [],
+          "type": "object"
+        }
+      },
+      "priority": "critical",
+      "type": "function",
+      "writes": false
+    },
+    {
+      "function": {
+        "description": "Delegate a subtask (or a list of subtasks in parallel) to child agents (forks) that run as independent agent turns with access to the same tools and skills. Use this whenever the user asks you to spin up, fork off, or hand off a task to a sub-agent / child agent and you need the child's result back in this turn, or when a task has independent parts that benefit from running in isolated contexts. For a background subagent run set background=true; for an awaited run keep background unset (the default) and pass return_schema for structured output.\n\nResult shapes on ToolResult.data:\n- Single task: child's parsed return_schema object arrives on ToolResult.data, plus `child_conv_id` — the child conversation id. Pass it back as conv_id on a later delegate_task call to consult the same child again across turns (multi-turn consultation: prior turns, profile, and tool restrictions are kept).\n- Task list: structured summary arrives on ToolResult.data with shape {'summary': {'total': N, 'ok': M, 'failed': K}, 'results': [{'index': 0, 'ok': True, 'text': ..., 'data': ...}, ...}].\n\nFor analysis, review, search, or planning subtasks that must not change anything, pass read_only=true to strip write-capable tools and add read-only instructions to the child. To run the child as a minimal-context specialist, pass agent=<profile name> from your system prompt's <agent_catalog> — the child then gets only that profile's prompt, pinned skills, and declared tools/model instead of yours.",
+        "name": "delegate_task",
+        "parameters": {
+          "properties": {
+            "agent": {
+              "description": "Name of a specialist profile (agents/<name>.md, listed in the <agent_catalog> of your system prompt) to run the child as. The child then gets ONLY that profile's prompt, its trusted pinned skills, and its declared tool/MCP/model/iteration policy — not the parent's activated skills or extra tools. Use this to spawn a minimal-context specialist instead of a general child. Omit for a general child with the parent's tools and skills.",
+              "type": "string"
+            },
+            "allow_vault_read": {
+              "description": "When true, the child can call read-side vault tools (vault_read, vault_search, vault_list, vault_backlinks). Default false. Vault write tools are categorically blocked.",
+              "type": "boolean"
+            },
+            "allow_vault_retrieval": {
+              "description": "When true, the child runs the proactive memory retrieval at turn start. Default false.",
+              "type": "boolean"
+            },
+            "background": {
+              "description": "When true, run the subagent asynchronously (fire-and-forget): return a spawn ack immediately with a child_conv_id you can poll via subagent_list and abort via subagent_cancel; the child runs in the background and its result is not returned to this turn. Default false. Cannot be combined with return_schema.",
+              "type": "boolean"
+            },
+            "conv_id": {
+              "description": "Continue an existing child conversation instead of spawning a fresh one: pass the `child_conv_id` returned on ToolResult.data by an earlier delegate_task call. The child keeps its prior turns, its specialist profile and pinned skills, and its tool restrictions — use for multi-turn consultation of the same child. Must be a child of this conversation (`{this_conv}--child-...`); unrelated ids are refused. Omit to spawn a fresh child.",
+              "type": "string"
+            },
+            "max_iterations": {
+              "description": "Tool-iteration budget for each child. Omit (or 0) for the default child_max_tool_iterations (10), which suits focused subtasks that read a few files and report. Raise it for research-heavy children that fetch multiple sources or run multi-step investigation, where the default cap truncates work mid-stream. Clamped to the parent's agent.max_tool_iterations.",
+              "type": "integer"
+            },
+            "model": {
+              "description": "Named model config for the subtask. Omit to inherit parent's model.",
+              "type": "string"
+            },
+            "read_only": {
+              "description": "When true, run the child in read-only mode: its tool set is filtered to tools that cannot change state and its system prompt gains read-only instructions. Use for analysis, review, search, and planning subtasks that must not change anything. Default false.",
+              "type": "boolean"
+            },
+            "return_schema": {
+              "description": "Optional JSON-schema-shaped object describing the structured return shape from the child. For a single task, the parsed object arrives directly on ToolResult.data. For a batch of tasks, each child's parsed object arrives under ToolResult.data['results'][i]['data']. Treat as a hint.",
+              "type": "object"
+            },
+            "strict": {
+              "description": "When true, require the child to return a parseable JSON block matching return_schema and validate the parsed fields and types before accepting the result; validation failures return an explicit error instead of a silent fallback. Requires return_schema. Default false.",
+              "type": "boolean"
+            },
+            "task": {
+              "anyOf": [
+                {
+                  "description": "Single task description string with context for the child agent.",
+                  "type": "string"
+                },
+                {
+                  "description": "List of task descriptions to execute concurrently in parallel.",
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                }
+              ],
+              "description": "Task description string with enough context for the child agent to work independently, or a list of task descriptions to execute in parallel."
+            },
+            "tasks": {
+              "description": "Optional alias for passing a list of task descriptions to execute in parallel.",
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            }
+          },
+          "required": [
+            "task"
+          ],
+          "type": "object"
+        }
+      },
+      "priority": "critical",
+      "timeout": null,
+      "type": "function",
+      "writes": true
+    },
+    {
+      "function": {
+        "description": "Get a prompt from an MCP server and return its messages. The prompt may include templated content based on the arguments.",
+        "name": "mcp_get_prompt",
+        "parameters": {
+          "properties": {
+            "arguments": {
+              "description": "Object of prompt arguments (default: empty object)",
+              "type": "object"
+            },
+            "name": {
+              "description": "Prompt name",
+              "type": "string"
+            },
+            "server": {
+              "description": "MCP server name",
+              "type": "string"
+            }
+          },
+          "required": [
+            "server",
+            "name"
+          ],
+          "type": "object"
+        }
+      },
+      "priority": "low",
+      "type": "function",
+      "writes": false
+    },
+    {
+      "function": {
+        "description": "List all prompts from connected MCP servers. Shows name, description, and arguments for each prompt.",
+        "name": "mcp_list_prompts",
+        "parameters": {
+          "properties": {},
+          "required": [],
+          "type": "object"
+        }
+      },
+      "priority": "low",
+      "type": "function",
+      "writes": false
+    },
+    {
+      "function": {
+        "description": "List all resources and resource templates from connected MCP servers. Shows URI, name, description, and MIME type for each resource.",
+        "name": "mcp_list_resources",
+        "parameters": {
+          "properties": {},
+          "required": [],
+          "type": "object"
+        }
+      },
+      "priority": "low",
+      "type": "function",
+      "writes": false
+    },
+    {
+      "function": {
+        "description": "Read a resource from an MCP server by URI. Returns text content or binary attachments.",
+        "name": "mcp_read_resource",
+        "parameters": {
+          "properties": {
+            "server": {
+              "description": "MCP server name",
+              "type": "string"
+            },
+            "uri": {
+              "description": "Resource URI to read",
+              "type": "string"
+            }
+          },
+          "required": [
+            "server",
+            "uri"
+          ],
+          "type": "object"
+        }
+      },
+      "priority": "low",
+      "type": "function",
+      "writes": false
+    },
+    {
+      "function": {
+        "description": "Show status of MCP servers, enable/disable them globally or for this conversation, or restart them. Use 'status' (default) to see servers and their tools, resources, and prompts. Use 'disable'/'enable' with a server to persist and apply the change live without a restart. Use 'suppress'/'unsuppress' with a server to hide its tools from this conversation only. Servers with mode on_demand load no tools until unsuppressed or fetched via tool_search. Use 'restart' to reconnect a specific server or reload all config. Restart also re-reads the MCP config file to pick up changes.",
+        "name": "mcp_status",
+        "parameters": {
+          "properties": {
+            "action": {
+              "description": "Action to perform (default: status)",
+              "enum": [
+                "status",
+                "restart",
+                "disable",
+                "enable",
+                "suppress",
+                "unsuppress"
+              ],
+              "type": "string"
+            },
+            "server": {
+              "description": "Server name for targeted restart, enable/disable, or suppression.",
+              "type": "string"
+            }
+          },
+          "required": [],
+          "type": "object"
+        }
+      },
+      "priority": "low",
+      "type": "function",
+      "writes": false
+    },
+    {
+      "function": {
+        "description": "Jot a single note to the per-conversation scratchpad — use for things you want to remember **across turns within this conversation**: 'user said X', 'we decided Y', 'try Z next', a partial result you'll come back to. **Prefer this over `vault_write` for transient conversation-scoped facts** (vault is for curated, cross-conversation knowledge), and over `checklist_create` when you don't have a fixed multi-step plan to execute. Recent notes are auto-loaded into your context every turn — you do NOT need to read them back unless you want older entries.",
+        "name": "notes_append",
+        "parameters": {
+          "properties": {
+            "text": {
+              "description": "Single-line note (newlines are collapsed). Truncated silently if very long.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "text"
+          ],
+          "type": "object"
+        }
+      },
+      "priority": "critical",
+      "type": "function",
+      "writes": true
+    },
+    {
+      "function": {
+        "description": "Run a shell command. REQUIRES USER CONFIRMATION before execution unless the command matches an admin-configured allow pattern. Commands run under `/bin/sh` (POSIX sh), not bash: bash-only syntax such as `[[ ]]`, `<<<`, `<(...)`, array assignments, and `set -o pipefail` is refused before execution with the construct named. Wrap bash-only syntax as `bash -c '...'`. The command runs in the workspace directory, or in the `cwd` subdirectory when given. Use `cwd` instead of `cd <path> && ...` so the command stays a single atomic invocation. Do not chain with ';': it runs the next segment even when the first fails and is rejected. Join safe steps with '&&' only when each should run after the previous succeeds, or make separate shell calls. Read-only chains may run unconfirmed; a chain that needs review is denied in unattended turns, so split it and retry the safe segments. Use for tasks that need system interaction: checking disk space, running scripts, installing packages, etc. The user will see the command and must approve it before it runs. If a foreground time budget is configured, a command that exceeds it is automatically moved to the background: you receive a job ID and can inspect or stop it with shell_background_status / shell_background_stop — you do not need to predict whether a command will run long. Always fill `purpose` with what you are trying to accomplish; the security and auto-approval evaluators use it, and the user sees it on the confirmation prompt. If a command is denied with feedback, read the feedback carefully, revise your approach to address the concern, and execute the safer alternative. For an inline script (Python, bash, sh), prefer `code` + `interpreter` over quoting source into `command`: the payload is written to a temp file and run directly, so quotes, backslashes, newlines, and f-strings arrive exactly as written. `interpreter=\"python3\"` runs the project interpreter, so `import decafclaw` loads this checkout rather than an installed copy.",
+        "name": "shell",
+        "parameters": {
+          "properties": {
+            "code": {
+              "description": "Inline source text to run, written verbatim to a temp file and executed by `interpreter`. Use instead of quoting a script into `command`. Omit when passing `command`.",
+              "type": "string"
+            },
+            "command": {
+              "description": "The shell command to execute. Omit when passing `code`.",
+              "type": "string"
+            },
+            "cwd": {
+              "description": "Optional working directory, relative to the workspace root (an absolute path inside the workspace also works). Must be an existing directory inside the workspace. Defaults to the workspace root.",
+              "type": "string"
+            },
+            "interpreter": {
+              "description": "Interpreter for `code` (default: python3). Python resolves to the project interpreter; `bash`/`sh` resolve on PATH.",
+              "enum": [
+                "python3",
+                "python",
+                "bash",
+                "sh"
+              ],
+              "type": "string"
+            },
+            "purpose": {
+              "description": "Brief explanation of what you intend to accomplish with this command and why it is needed. Used by the security and auto-approval evaluators, and shown to the user on confirmation.",
+              "type": "string"
+            }
+          },
+          "required": [],
+          "type": "object"
+        }
+      },
+      "priority": "critical",
+      "timeout": null,
+      "type": "function",
+      "writes": true
+    },
+    {
+      "function": {
+        "description": "List all background jobs for the current conversation. Shows job ID, command, status, PID, and elapsed time.",
+        "name": "shell_background_list",
+        "parameters": {
+          "properties": {},
+          "required": [],
+          "type": "object"
+        }
+      },
+      "priority": "low",
+      "type": "function",
+      "writes": false
+    },
+    {
+      "function": {
+        "description": "Start a long-running command or background process (server, watcher, build, progress monitor). Returns immediately with a job_id. Use when a command runs longer than a few seconds. Use shell_background_status to monitor progress and check back on output, shell_background_stop to terminate. Pair with wait or schedule_turn to check status without busy-looping. REQUIRES USER CONFIRMATION unless the command matches an allow pattern. Jobs expire after config.background.default_max_lifetime_sec (default 1 hour); pass max_lifetime_sec to extend it, or 0 to disable expiry for unbounded runs. On expiry or stop, shell_background_status and the completion record keep the partial stdout/stderr captured before termination. Always fill `purpose` with what you are trying to accomplish; the security and auto-approval evaluators use it, and the user sees it on the confirmation prompt. If a command is denied with feedback, read it carefully and run the safer alternative. When the job delegates to worker subprocesses that write their own logs, pass follow_files so shell_background_status reports those files too, each with its own cursor.",
+        "name": "shell_background_start",
+        "parameters": {
+          "properties": {
+            "command": {
+              "description": "The shell command to run in the background",
+              "type": "string"
+            },
+            "completion_tail_lines": {
+              "description": "Number of trailing stdout/stderr lines to capture in the archive record when the job exits. Optional; default from config.background.default_completion_tail_lines; clamped to [0, 500].",
+              "type": "integer"
+            },
+            "cwd": {
+              "description": "Working directory, relative to the workspace root (or an absolute path inside it). Defaults to the workspace root. An invalid path fails before any process starts.",
+              "type": "string"
+            },
+            "follow_files": {
+              "description": "Log files written by this job or by worker subprocesses it delegates to (e.g. 'tmp/run/session-*.log'), as workspace-relative paths or globs. Every path must resolve inside the workspace; escapes are rejected before the process starts. Files are resolved at start and followed for the job's lifetime: shell_background_status reports each file's new lines with its own server-owned cursor, so cursor='auto' polls never overlap, and a glob that matches nothing yet is re-resolved on each read so late-created files are still followed. At most 5 files are followed; files are only read, never written or deleted. Optional.",
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "max_lifetime_sec": {
+              "description": "Maximum seconds before the job is terminated (SIGTERM, then SIGKILL after 2s). Optional; defaults to config.background.default_max_lifetime_sec (3600s). Set 0 to disable expiry for runs whose duration you cannot bound, such as a full test suite. Partial stdout/stderr is kept in shell_background_status and the completion record.",
+              "type": "number"
+            },
+            "pin_sticky": {
+              "description": "Stream the job's live output to the sticky slot above the conversation controls (progress_tracker widget: throttled updates while running, final completed/failed state on exit). Use for long jobs the user should watch instead of polling. Optional; default false.",
+              "type": "boolean"
+            },
+            "progress_parser": {
+              "description": "Progress parser preset to derive live progress_tracker updates from ordinary command output when pin_sticky is true. Options: 'auto' (detects format, falls back to line counts), 'step' (e.g. [3/10], Step 3 of 10), 'percent' (e.g. 45%), 'pytest' (collected count, passed/failed counts), or 'none' (raw line counting). Optional; default 'auto'.",
+              "enum": [
+                "auto",
+                "step",
+                "percent",
+                "pytest",
+                "none"
+              ],
+              "type": "string"
+            },
+            "purpose": {
+              "description": "Brief explanation of what you intend to accomplish with this command and why it is needed. Used by the security and auto-approval evaluators, and shown to the user on confirmation.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "command"
+          ],
+          "type": "object"
+        }
+      },
+      "priority": "low",
+      "timeout": null,
+      "type": "function",
+      "writes": true
+    },
+    {
+      "function": {
+        "description": "Check the status and monitor progress of a background job or running build. Returns running/completed/error/expired/stopped/unknown status, exit code, and recent stdout/stderr. While the job runs, the default is its last 20 lines (tail_lines overrides); a finished job returns its full buffered output. Use wait to block until the job finishes or the timeout expires instead of guessing sleeps. Use wait_until=regex (with wait=N as a ceiling) to block until a newly appended output line matches a milestone, instead of polling in a wait loop. Use cursor='auto' for only the output since the previous cursor read in this conversation: the cursor is server-owned, the completion read returns everything unread, and a gap is reported instead of silently dropping lines. from_start=true re-reads the whole buffer and leaves the cursor untouched. Jobs started with follow_files also report each followed file's new lines here, with per-file cursors (#2199).",
+        "name": "shell_background_status",
+        "parameters": {
+          "properties": {
+            "cursor": {
+              "description": "Set to 'auto' to return only stdout/stderr lines since this conversation's previous cursor read. The server owns the position. A finished job's next cursor read returns everything unread.",
+              "enum": [
+                "auto"
+              ],
+              "type": "string"
+            },
+            "from_start": {
+              "description": "Re-read the entire buffered output instead of the cursor delta. Does not advance the cursor. Mutually exclusive with cursor='auto'. Optional; default false.",
+              "type": "boolean"
+            },
+            "job_id": {
+              "description": "Job ID from shell_background_start",
+              "type": "string"
+            },
+            "tail_lines": {
+              "description": "Number of trailing buffered lines to return while the job is still running (default 20, max 500). Ignored for a finished job and for cursor='auto'. Optional.",
+              "type": "integer"
+            },
+            "wait": {
+              "description": "Seconds to block waiting for the job to leave running. Returns immediately when it finishes. Optional; default 0 (do not block). Negative values are rejected. Required (> 0) with wait_until, as that wait's timeout ceiling.",
+              "type": "number"
+            },
+            "wait_until": {
+              "description": "Regex milestone to wait for: blocks until a line appended after this call starts matches it, or wait seconds elapse (whichever first). Only lines appended after the call starts are scanned, so milestone text already in the buffer never matches. On a match the result carries matched_line and wait_until, and the job keeps running — the completion wake still fires. Requires wait > 0; an invalid regex is rejected.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "job_id"
+          ],
+          "type": "object"
+        }
+      },
+      "priority": "low",
+      "timeout": null,
+      "type": "function",
+      "writes": false
+    },
+    {
+      "function": {
+        "description": "Terminate a background job. Sends SIGTERM, then SIGKILL after 2 seconds if the process is still alive. Returns final output.",
+        "name": "shell_background_stop",
+        "parameters": {
+          "properties": {
+            "job_id": {
+              "description": "Job ID to stop",
+              "type": "string"
+            }
+          },
+          "required": [
+            "job_id"
+          ],
+          "type": "object"
+        }
+      },
+      "priority": "low",
+      "type": "function",
+      "writes": true
+    },
+    {
+      "function": {
+        "description": "Find skills and deferred tools by keyword or exact name. For SKILLS, returns the skill name and description — call activate_skill(name) to load the skill's body and tools. For non-skill deferred tools, returns the tool schema and makes the tool immediately callable. Use 'select:name1,name2' for exact lookup by name; otherwise the query is a case-insensitive keyword matched against skill names, skill descriptions, and hidden skill-tool names + descriptions.",
+        "name": "tool_search",
+        "parameters": {
+          "properties": {
+            "max_results": {
+              "description": "Max combined skill+tool matches for keyword search (default 10)",
+              "type": "integer"
+            },
+            "query": {
+              "description": "Keyword search term, or 'select:name1,name2' for exact selection by skill or tool name",
+              "type": "string"
+            }
+          },
+          "required": [
+            "query"
+          ],
+          "type": "object"
+        }
+      },
+      "priority": "critical",
+      "type": "function",
+      "writes": false
+    },
+    {
+      "function": {
+        "description": "Append text to the end of a vault page without reading it first. Creates the page when it does not exist and adds a newline separator when the page doesn't end with one. Use for journal-like additions, running logs, or appending a section. Content over 60,000 characters is refused. Pages outside the agent folder (agent/pages/, agent/journal/) require user confirmation per call.",
+        "name": "vault_append",
+        "parameters": {
+          "properties": {
+            "content": {
+              "description": "Text to append to the page",
+              "type": "string"
+            },
+            "page": {
+              "description": "Page path relative to vault root or bare name (e.g. 'agent/pages/note', 'My Page').",
+              "type": "string"
+            }
+          },
+          "required": [
+            "page",
+            "content"
+          ],
+          "type": "object"
+        }
+      },
+      "priority": "normal",
+      "timeout": null,
+      "type": "function",
+      "writes": true
+    },
+    {
+      "function": {
+        "description": "Find all vault pages that link to the given page via [[wiki-links]]. Useful for understanding how a topic connects to other knowledge.",
+        "name": "vault_backlinks",
+        "parameters": {
+          "properties": {
+            "page": {
+              "description": "Page name to find backlinks for",
+              "type": "string"
+            }
+          },
+          "required": [
+            "page"
+          ],
+          "type": "object"
+        }
+      },
+      "priority": "normal",
+      "type": "function",
+      "writes": false
+    },
+    {
+      "function": {
+        "description": "DESTRUCTIVE — permanently delete a vault page and its embedding entries. Refuses when other pages link to it unless allow_broken_links=true, which reports the pages left with dangling links. In unattended contexts (no interactive confirmation available), dry_run defaults to true and only reports what would happen. Pages outside the agent folder (agent/pages/, agent/journal/) require user confirmation per call. For batch operations use vault_delete_plan from the garden skill. Prefer vault_write with updated content to retire or mark pages superseded; use delete only when the page is definitively wrong, duplicate, or no longer reachable.",
+        "name": "vault_delete",
+        "parameters": {
+          "properties": {
+            "allow_broken_links": {
+              "description": "Delete even when other pages link here, and report which pages now contain dangling links.",
+              "type": "boolean"
+            },
+            "dry_run": {
+              "description": "Report what would happen without deleting. Defaults to true in unattended contexts.",
+              "type": "boolean"
+            },
+            "page": {
+              "description": "Page path relative to vault root (e.g. 'agent/pages/Stale Draft').",
+              "type": "string"
+            }
+          },
+          "required": [
+            "page"
+          ],
+          "type": "object"
+        }
+      },
+      "priority": "normal",
+      "timeout": null,
+      "type": "function",
+      "writes": true
+    },
+    {
+      "function": {
+        "description": "The default tool for surgical edits to a vault page — single-line or multi-line. Replace an exact block of text with another without rewriting the whole page. Copy old_text from a fresh vault_read (or a prior edit's diff) so the match is exact; never reconstruct it from memory — matching is character-for-character, every space, tab, and newline. Fails if old_text is not found or matches more than once; set replace_all=true for bulk replacement. Pages outside the agent folder (agent/pages/, agent/journal/) require user confirmation per call. For edits by line number use vault_replace_lines; for a new page or full rewrite use vault_write.",
+        "name": "vault_edit",
+        "parameters": {
+          "properties": {
+            "expected_version": {
+              "description": "Content version from a fresh vault_read; when stale the edit is rejected and not written.",
+              "type": "string"
+            },
+            "new_text": {
+              "description": "Text to replace old_text with",
+              "type": "string"
+            },
+            "old_text": {
+              "description": "Exact text currently in the page to replace, single-line or multi-line. Copy it from a fresh vault_read (or a previous edit's diff) so it matches the page character-for-character, including every space, tab, and newline.",
+              "type": "string"
+            },
+            "page": {
+              "description": "Page path relative to vault root or bare name (e.g. 'agent/pages/note', 'My Page').",
+              "type": "string"
+            },
+            "replace_all": {
+              "description": "Replace all occurrences instead of requiring a unique match (default: false)",
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "page",
+            "old_text",
+            "new_text"
+          ],
+          "type": "object"
+        }
+      },
+      "priority": "critical",
+      "timeout": null,
+      "type": "function",
+      "writes": true
+    },
+    {
+      "function": {
+        "description": "Request user trust for a vault folder for the rest of this conversation. Use this BEFORE a batch operation on user-owned folders (3+ writes/deletes/renames in the same area) to avoid per-page confirmations. After approval, vault_write, vault_delete, and vault_rename under the folder skip confirmation. For one-off operations, the regular tools handle confirmation per-call — don't call this for a single page.",
+        "name": "vault_grant_folder",
+        "parameters": {
+          "properties": {
+            "folder": {
+              "description": "Vault-relative folder path (e.g. 'creative/in-progress/fungal-world').",
+              "type": "string"
+            },
+            "reason": {
+              "description": "Short user-facing reason. Shown in the confirmation message so the user knows why the grant is being requested.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "folder",
+            "reason"
+          ],
+          "type": "object"
+        }
+      },
+      "priority": "low",
+      "timeout": null,
+      "type": "function",
+      "writes": true
+    },
+    {
+      "function": {
+        "description": "Save a journal entry — a timestamped observation, fact, or note. Entries are appended to today's journal file. Use this for anything worth recording: user preferences, facts, project details, decisions, conversation context. Rich tagging is critical for future retrieval.",
+        "name": "vault_journal_append",
+        "parameters": {
+          "properties": {
+            "content": {
+              "description": "The journal entry content",
+              "type": "string"
+            },
+            "tags": {
+              "description": "Free-form tags to categorize this entry. Be GENEROUS — include specific terms, broader categories, synonyms, and related concepts. More tags = more searchable.",
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            }
+          },
+          "required": [
+            "tags",
+            "content"
+          ],
+          "type": "object"
+        }
+      },
+      "priority": "critical",
+      "type": "function",
+      "writes": true
+    },
+    {
+      "function": {
+        "description": "List vault pages with last-modified dates. Optionally filter by folder and/or name pattern.",
+        "name": "vault_list",
+        "parameters": {
+          "properties": {
+            "folder": {
+              "description": "Subfolder to list (e.g. 'agent/pages', 'agent/journal/2026'). Empty = entire vault.",
+              "type": "string"
+            },
+            "limit": {
+              "description": "Maximum pages to return in one call (default 50, clamped to 1-200). Large vaults are paginated instead of dumped in full.",
+              "type": "integer"
+            },
+            "offset": {
+              "description": "Zero-based offset into the sorted match list, for paging through larger results (e.g. offset=50 for the second page of 50).",
+              "type": "integer"
+            },
+            "pattern": {
+              "description": "Optional filter pattern (e.g. 'project' to match pages with 'project' in the name)",
+              "type": "string"
+            },
+            "summary_only": {
+              "description": "Return a folder-grouped summary (total matching pages plus per-subfolder counts) instead of page lines. Cheapest way to survey a large vault before paging or reading.",
+              "type": "boolean"
+            }
+          },
+          "required": [],
+          "type": "object"
+        }
+      },
+      "priority": "critical",
+      "type": "function",
+      "writes": false
+    },
+    {
+      "function": {
+        "description": "Read a vault page (knowledge base) by name or path. ONLY for vault knowledge pages — NOT for workspace files, blog posts, code, or project files (use workspace_read for those). Returns the full page content, or a 1-based inclusive line range with start_line/end_line. Use metadata_only=true to inspect just the page's parsed frontmatter, or headings_only=true to list its headings with line numbers, without paying for the body. Each read returns a content version token; pass it as expected_version to vault_edit to reject edits against a stale read.",
+        "name": "vault_read",
+        "parameters": {
+          "properties": {
+            "end_line": {
+              "description": "Last line to read (1-based, inclusive). Omit to read to the end of the page.",
+              "type": "integer"
+            },
+            "headings_only": {
+              "description": "Return only the page's headings with their line numbers (frontmatter and fenced code excluded), then read a range with start_line/end_line. Cannot combine with metadata_only.",
+              "type": "boolean"
+            },
+            "metadata_only": {
+              "description": "Return only the page's parsed frontmatter (as structured data) and skip the body. Use before scanning or sorting many pages by tags/summary.",
+              "type": "boolean"
+            },
+            "page": {
+              "description": "Page name or path (e.g. 'Les Orchard', 'agent/pages/DecafClaw')",
+              "type": "string"
+            },
+            "start_line": {
+              "description": "First line to read (1-based, inclusive). Omit to start from the beginning.",
+              "type": "integer"
+            }
+          },
+          "required": [
+            "page"
+          ],
+          "type": "object"
+        }
+      },
+      "priority": "critical",
+      "type": "function",
+      "writes": false
+    },
+    {
+      "function": {
+        "description": "List vault pages MODIFIED in the last N days (newest first), with each page's modified date and source_type. This is the 'what changed / what's new / recent activity' tool — use it to review everything added or updated lately, whether from me or from ingestion. Unlike vault_search (which needs a content query and only returns matching pages) and vault_list (which lists a folder regardless of date), vault_recent is purely recency-based. Optionally scope by folder and/or source_type (e.g. source_type='user' for my own notes/journal).",
+        "name": "vault_recent",
+        "parameters": {
+          "properties": {
+            "days": {
+              "description": "Look back this many days (by modified time). Defaults to 7.",
+              "type": "integer"
+            },
+            "folder": {
+              "description": "Optional subfolder to scope to (e.g. 'agent/pages', 'journals'). Empty = entire vault.",
+              "type": "string"
+            },
+            "source_type": {
+              "description": "Optional filter: 'page' (agent pages), 'journal' (agent journal), or 'user' (my own notes/journal outside agent/). Empty = all.",
+              "type": "string"
+            }
+          },
+          "required": [],
+          "type": "object"
+        }
+      },
+      "priority": "normal",
+      "type": "function",
+      "writes": false
+    },
+    {
+      "function": {
+        "description": "Rename or move a vault page. Updates the embedding index so search results stay consistent. Pages outside the agent folder (agent/pages/, agent/journal/) require user confirmation per call. For batch operations, request folder trust via vault_grant_folder first. Use this to reorganize or refine page names — prefer it over delete + rewrite when the content stays the same. Target must not already exist.",
+        "name": "vault_rename",
+        "parameters": {
+          "properties": {
+            "page": {
+              "description": "Current page path relative to vault root (e.g. 'agent/pages/old-name').",
+              "type": "string"
+            },
+            "rename_to": {
+              "description": "New page path relative to vault root (e.g. 'agent/pages/new-name', or 'agent/pages/people/Alice' to move into a subfolder).",
+              "type": "string"
+            }
+          },
+          "required": [
+            "page",
+            "rename_to"
+          ],
+          "type": "object"
+        }
+      },
+      "priority": "low",
+      "timeout": null,
+      "type": "function",
+      "writes": true
+    },
+    {
+      "function": {
+        "description": "Replace the span between two literal anchor lines in a vault page. PREFER the anchor form: before is the exact line just above the span and after the exact line just below it (omit either at the start or end of the page). The span runs from the line after before to the line before after, so neither anchor nor the newline after it is touched — you cannot clip a neighbour. Pass empty content to delete the span. The result echoes the replaced lines with context. Use this instead of vault_edit when replacing a whole block by its boundaries, or when appending at a marker with before=<last line> and no after. Copy anchors from a fresh vault_read. The numeric start_line/end_line form still works for same-step reads but shifts if the page changed since the read. Content over 60,000 characters is refused. Pages outside the agent folder require user confirmation per call.",
+        "name": "vault_replace_lines",
+        "parameters": {
+          "properties": {
+            "after": {
+              "description": "Exact text of the anchor line below the span. Omit to replace to the end of the page.",
+              "type": "string"
+            },
+            "before": {
+              "description": "Exact text of the anchor line above the span. Omit to start at the beginning of the page.",
+              "type": "string"
+            },
+            "content": {
+              "description": "Replacement text (empty string to delete the span)",
+              "type": "string"
+            },
+            "end_line": {
+              "description": "Numeric form only: last line to replace (1-based, inclusive). Do not combine with before/after.",
+              "type": "integer"
+            },
+            "page": {
+              "description": "Page path relative to vault root or bare name (e.g. 'agent/pages/note', 'My Page').",
+              "type": "string"
+            },
+            "start_line": {
+              "description": "Numeric form only: first line to replace (1-based, inclusive). Do not combine with before/after.",
+              "type": "integer"
+            }
+          },
+          "required": [
+            "page"
+          ],
+          "type": "object"
+        }
+      },
+      "priority": "normal",
+      "timeout": null,
+      "type": "function",
+      "writes": true
+    },
+    {
+      "function": {
+        "description": "Search the vault — your curated knowledge base of pages, journal entries, and user notes — using semantic or substring matching. **Use this for resolved knowledge: decisions, conclusions, design choices, project facts, and anything you previously wrote down.** Prefer this over conversation_search whenever the user is asking about a settled question, even when phrased as 'what did we decide' or 'we talked about' — decisions live as curated vault pages, not in raw chat history. ALWAYS try this BEFORE web search.\n\nUse natural language queries.\n\n**IMPORTANT:** When this tool returns results, you MUST use them. Do NOT ignore results or claim you have no information when results were returned. Try at least 3 query variations before giving up.",
+        "name": "vault_search",
+        "parameters": {
+          "properties": {
+            "any_tag": {
+              "description": "With tags set, match ANY listed tag (OR) instead of requiring all (AND, the default). Ignored if tags is empty.",
+              "type": "boolean"
+            },
+            "days": {
+              "description": "Limit to files modified in the last N days. Useful for recent context.",
+              "type": "integer"
+            },
+            "folder": {
+              "description": "Limit search to a vault subfolder (e.g. 'agent/journal' or 'agent/pages')",
+              "type": "string"
+            },
+            "query": {
+              "description": "Search text (natural language or keywords). Optional: omit it (or pass an empty string) together with `tags` to run a pure tag filter that skips search entirely. Do NOT omit it with no other filter — an empty query with no `tags`/`folder`/`source_type`/`days` is refused, because it would return every page in the vault rather than searching. Use `vault_list` when you want to enumerate pages.",
+              "type": "string"
+            },
+            "source_type": {
+              "description": "Filter by source type: 'journal' (agent journal), 'page' (agent pages), 'user' (user notes). Empty = all.",
+              "type": "string"
+            },
+            "tags": {
+              "description": "Filter to pages/entries carrying these tags (case-insensitive, leading '#' optional). Default AND: must have ALL listed tags — set any_tag=true for OR. Empty query + tags = pure tag filter (skips search); query + tags = search first, then drop non-matching results. Empty/omitted = no tag filter.",
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            }
+          },
+          "required": [],
+          "type": "object"
+        }
+      },
+      "priority": "critical",
+      "type": "function",
+      "writes": false
+    },
+    {
+      "function": {
+        "description": "List all tags currently in use across the vault with usage counts, sorted by count descending. Use this to see what tags exist before filtering — e.g. 'what tags have I used' or 'list all my tags'. Unlike vault_search (which finds or filters content by tag/query), vault_tags takes no arguments and just enumerates the tag vocabulary itself.",
+        "name": "vault_tags",
+        "parameters": {
+          "properties": {},
+          "required": [],
+          "type": "object"
+        }
+      },
+      "priority": "normal",
+      "type": "function",
+      "writes": false
+    },
+    {
+      "function": {
+        "description": "Merge frontmatter fields (summary, importance, tags, keywords, etc.) into an existing vault page. By default only fills fields that are absent or empty — set overwrite=true to replace existing values. Reindexes the page afterward. Does not touch the page body.",
+        "name": "vault_update_frontmatter",
+        "parameters": {
+          "properties": {
+            "fields": {
+              "description": "Frontmatter fields to merge, e.g. {\"summary\": \"...\", \"importance\": 0.7, \"tags\": [\"a\", \"b\"]}.",
+              "type": "object"
+            },
+            "overwrite": {
+              "description": "If true, replace existing field values. If false (default), only fill absent or empty fields.",
+              "type": "boolean"
+            },
+            "page": {
+              "description": "Page path relative to vault root or bare name (e.g. 'agent/pages/note', 'My Page').",
+              "type": "string"
+            }
+          },
+          "required": [
+            "page",
+            "fields"
+          ],
+          "type": "object"
+        }
+      },
+      "priority": "low",
+      "timeout": null,
+      "type": "function",
+      "writes": true
+    },
+    {
+      "function": {
+        "description": "Create or overwrite a vault page (knowledge base). ONLY for vault knowledge pages — NOT for workspace files, blog posts, code, configs, or any file in a project directory. Use workspace_write for those. ALWAYS vault_read first if updating an existing page to preserve content you want to keep. Use [[Page Name]] syntax to link to other pages. Include a ## Sources section. Pass `sources` to record provenance refs (journal dates, conversation ids, source URLs) in the page's frontmatter — the list appends to any refs the page already lists, and garden's drift-check pass reads them later. Pass `frontmatter` to create a page with metadata (summary, tags, keywords) in the same call. Every [[link]] must resolve to an existing page: the write is refused when a link matches no page (with near-miss suggestions), and a clearly misspelled link that has a close match is rewritten automatically. Pass break_links=true to write unresolved links deliberately. Content over 60,000 characters is refused; split it into a first write plus appends. Pages outside the agent folder (agent/pages/, agent/journal/) require user confirmation per call. For batch operations on user folders, request folder trust via vault_grant_folder first.",
+        "name": "vault_write",
+        "parameters": {
+          "properties": {
+            "break_links": {
+              "description": "Write even when a [[link]] resolves to no page. Default false refuses the write so a guessed link path is caught at authoring time.",
+              "type": "boolean"
+            },
+            "content": {
+              "description": "Full markdown content of the page",
+              "type": "string"
+            },
+            "frontmatter": {
+              "description": "Optional frontmatter fields to set on the page in the same call, e.g. {\"summary\": \"...\", \"tags\": [\"a\", \"b\"], \"keywords\": [\"x\"]}. These override matching fields in the content's own frontmatter block; a block is created if absent. `sources` is the exception: it appends (see the `sources` parameter).",
+              "type": "object"
+            },
+            "page": {
+              "description": "Page path relative to vault root (e.g. 'agent/pages/Les Orchard'). Default to agent/pages/ for new pages.",
+              "type": "string"
+            },
+            "sources": {
+              "description": "Optional provenance refs for the page — journal dates ('journal:YYYY-MM-DD'), conversation ids ('conv:<id>'), vault pages ('vault:[[Page]]'), or source URLs. Appended to any sources the page already lists, never replacing them. Leave empty when the page has no external provenance.",
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            }
+          },
+          "required": [
+            "page",
+            "content"
+          ],
+          "type": "object"
+        }
+      },
+      "priority": "critical",
+      "timeout": null,
+      "type": "function",
+      "writes": true
+    },
+    {
+      "function": {
+        "description": "Fetch raw HTML from a URL via HTTP GET. Use this when you need the original markup or headers. If the tabstack skill is activated, prefer tabstack_extract_markdown for clean readable content.",
+        "name": "web_fetch",
+        "parameters": {
+          "properties": {
+            "url": {
+              "description": "The URL to fetch",
+              "type": "string"
+            }
+          },
+          "required": [
+            "url"
+          ],
+          "type": "object"
+        }
+      },
+      "priority": "critical",
+      "type": "function",
+      "writes": false
+    },
+    {
+      "execution": "shared",
+      "function": {
+        "description": "The default tool for surgical file edits — single-line or multi-line. Replace an exact block of text with another in any file under the workspace, including git checkouts like decafclaw/src/decafclaw/foo.py. Works across lines; no line-number arithmetic or repeated re-reads.\n\nCopy old_text from a fresh workspace_read (or a prior edit's diff) so the match is exact; never reconstruct it from memory — matching is character-for-character, every space, tab, and newline, and reconstructed text fails.\n\nFor edits by line number, use workspace_replace_lines or workspace_insert; for a new file or full rewrite, use workspace_write. Fails if old_text is not found or matches more than once; set replace_all=true for bulk replacement.",
+        "name": "workspace_edit",
+        "parameters": {
+          "properties": {
+            "expected_version": {
+              "description": "Content version from a fresh workspace_read; when stale the edit is rejected and not written.",
+              "type": "string"
+            },
+            "new_text": {
+              "description": "Text to replace old_text with",
+              "type": "string"
+            },
+            "old_text": {
+              "description": "Exact text currently in the file to replace, single-line or multi-line. Copy it from a fresh workspace_read (or a previous edit's diff) so it matches the file character-for-character, including every space, tab, and newline. Do not reconstruct it from memory.",
+              "type": "string"
+            },
+            "path": {
+              "description": "Relative path within the workspace",
+              "type": "string"
+            },
+            "replace_all": {
+              "description": "Replace all occurrences instead of requiring a unique match (default: false)",
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "path",
+            "old_text",
+            "new_text"
+          ],
+          "type": "object"
+        }
+      },
+      "priority": "critical",
+      "prompt_guidelines": [
+        "Use workspace_edit as the default for surgical edits where you have the text in view: single-line or multi-line. Replace an exact block with another; no line-number arithmetic. Copy old_text from a fresh workspace_read (or a prior edit's diff) — never reconstruct it from memory. Fails if the text isn't found or matches more than once.",
+        "Pass expected_version from the most recent workspace_read of the same file on every edit to reject stale-content edits; on stale the tool returns an error and no write happens."
+      ],
+      "type": "function",
+      "writes": true
+    },
+    {
+      "function": {
+        "description": "Read a file from your workspace filesystem (blog posts, code, configs, scripts, project files). NOT for vault knowledge pages (use vault_read for those). Returns content with line numbers. Optionally read a specific line range with start_line/end_line (1-based, inclusive) or a targeted section by name/symbol. Paths are relative to the workspace root — do NOT prefix with 'workspace/'. Each read returns a content version token; pass it as expected_version to workspace_edit to reject edits against a stale read.",
+        "name": "workspace_read",
+        "parameters": {
+          "properties": {
+            "end_line": {
+              "description": "Last line to read (1-based, inclusive). Omit to read to end of file.",
+              "type": "integer"
+            },
+            "path": {
+              "description": "Relative path within the workspace",
+              "type": "string"
+            },
+            "section": {
+              "description": "Optional section name or symbol to read (e.g. 'MyClass', 'my_func', 'Overview'). Mutually exclusive with start_line/end_line.",
+              "type": "string"
+            },
+            "start_line": {
+              "description": "First line to read (1-based, inclusive). Omit to start from beginning.",
+              "type": "integer"
+            }
+          },
+          "required": [
+            "path"
+          ],
+          "type": "object"
+        }
+      },
+      "priority": "critical",
+      "prompt_guidelines": [
+        "Use workspace_read to see the exact current content and line numbers before modifying a file."
+      ],
+      "type": "function",
+      "writes": false
+    },
+    {
+      "execution": "shared",
+      "function": {
+        "description": "Write content to a file in your workspace filesystem. Use this for blog posts, code, configs, scripts, and any project files. NOT for vault knowledge pages (use vault_write for those). NOT for HTML/CSS/JS demos the user wants to SEE — when the user asks you to 'show', 'display', 'render', or 'demo' interactive web content, use canvas_new_tab with widget_type='iframe_sandbox' so it renders directly in their UI instead of forcing them to open a saved file. Creates parent directories as needed. Paths are relative to the workspace root — do NOT prefix with 'workspace/' (use 'blog/post.md' not 'workspace/blog/post.md').",
+        "name": "workspace_write",
+        "parameters": {
+          "properties": {
+            "content": {
+              "description": "Content to write to the file",
+              "type": "string"
+            },
+            "path": {
+              "description": "Relative path within the workspace",
+              "type": "string"
+            }
+          },
+          "required": [
+            "path",
+            "content"
+          ],
+          "type": "object"
+        }
+      },
+      "priority": "critical",
+      "prompt_guidelines": [
+        "Use workspace_write for new files or full rewrites only."
+      ],
+      "type": "function",
+      "writes": true
+    }
+  ]
+}
