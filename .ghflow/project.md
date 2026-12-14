@@ -11,7 +11,7 @@ sources:
   - tests/web/conftest.py 10cc18c08878e55b406bd3c1d6ed80e8baae60b8
   - pyproject.toml bb34f1af30b0d973cbb64653bc9b324b95dd8a47
   - scripts/gen_message_types.py 37603ac125aa2090923d2ae90555b519db070b7b
-  - docs/setup/config.md 9ee8cf1362e13ab951ca973d2bb9f0298b320a54
+  - docs/setup/config.md f6a8e74b8a3241dd64c9e65c2ffbebeadb2a78e7
   - docs/testing/testing.md e39d0dd1bdf13b6fd6455f66d0536399fb582cff
 worktree:
   copy:
