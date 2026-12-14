@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING, Any
 
 from ..media import ToolResult, ToolStatus, derive_tool_status
 from ._batch_common import run_concurrent
+from ._prefix_gate import PrefixCacheGate
 
 if TYPE_CHECKING:
     from decafclaw.context import Context
@@ -1041,6 +1042,7 @@ async def _run_one_delegated(
     read_only: bool = False,
     strict: bool = False,
     agent: str = "",
+    event_id_prefix: str = "delegate-tasks-child",
 ) -> dict:
     """Run one child of a `delegate_tasks` batch.
 
@@ -1049,7 +1051,9 @@ async def _run_one_delegated(
 
     Per-child events are routed to a dedicated id (the child's own
     conv id) so they don't flood the parent UI; the batch engine emits
-    one aggregate ``tool_status`` event per completion.
+    one aggregate ``tool_status`` event per completion. ``event_id_prefix``
+    namespaces those ids; ``tool_delegate_tasks`` appends a per-batch nonce
+    so concurrent batches never collide on the leader's id (#2437).
     """
     try:
         text, data = await run_child_turn(
@@ -1061,7 +1065,7 @@ async def _run_one_delegated(
             allow_vault_read=allow_vault_read,
             allow_vault_write=allow_vault_write,
             return_schema=return_schema,
-            event_context_id_override=f"delegate-tasks-child-{idx}",
+            event_context_id_override=f"{event_id_prefix}-{idx}",
             read_only=read_only,
             strict=strict,
             agent=agent,
@@ -1166,6 +1170,38 @@ async def tool_delegate_tasks(
         "yes" if return_schema else "no",
     )
 
+    # Prefix-cache stagger (#2437): same-model siblings hold until the
+    # leader child (child 0) emits its first LLM signal — the provider
+    # prompt prefix cache is then readable — or the leader finishes or the
+    # stagger cap elapses. The batch pays one cold prefill per model
+    # instead of N. `delegate_prefix_stagger_sec <= 0` disables it; batches
+    # of one never stagger. Children on a different model never wait.
+    stagger_sec = float(config.agent.delegate_prefix_stagger_sec or 0.0)
+    gate: PrefixCacheGate | None = None
+    event_id_prefix = "delegate-tasks-child"
+    profile = None
+    if len(tasks) >= 2 and stagger_sec > 0:
+        if agent:
+            from ..agents import load_agent_profile  # deferred: circular dep
+
+            profile = load_agent_profile(config, agent)
+        # Per-batch nonce keeps concurrent batches' child event ids distinct
+        # so the gate only ever sees its own leader's signals.
+        batch_nonce = secrets.token_hex(4)
+        event_id_prefix = f"delegate-tasks-child-{batch_nonce}"
+        gate = PrefixCacheGate(
+            max_wait_s=stagger_sec,
+            event_bus=ctx.event_bus,
+            leader_context_id=f"{event_id_prefix}-0",
+            leader_model=_resolve_child_model(config, profile, ctx.active_model, model),
+        )
+        gate.start()
+        log.debug(
+            "delegate_tasks: prefix-cache stagger active (cap=%.1fs, leader_model=%s)",
+            stagger_sec,
+            gate.leader_model or "(inherit)",
+        )
+
     async def _publish(done: int, total: int) -> None:
         await ctx.publish(
             "tool_status",
@@ -1174,28 +1210,56 @@ async def tool_delegate_tasks(
         )
 
     async def _worker(idx: int, task: str) -> dict:
-        return await _run_one_delegated(
-            ctx,
-            task=task,
-            idx=idx,
-            model=model,
-            max_iterations=max_iterations,
-            allow_vault_retrieval=allow_vault_retrieval,
-            allow_vault_read=allow_vault_read,
-            allow_vault_write=allow_vault_write,
-            return_schema=return_schema,
-            read_only=read_only,
-            strict=strict,
-            agent=agent,
-        )
+        if gate is not None and idx > 0:
+            # Hold same-model siblings behind the leader's first signal;
+            # children on a different model start immediately.
+            model_key = _resolve_child_model(config, profile, ctx.active_model, model)
+            reason = await gate.wait(model_key, ctx.cancelled)
+            if reason == "cancelled":
+                # Parent cancellation must not launch orphaned LLM calls.
+                return {
+                    "index": idx,
+                    "ok": False,
+                    "error": "[error: cancelled while waiting for the leader's first response]",
+                }
+            if reason == "timeout":
+                log.info(
+                    "delegate_tasks: stagger cap (%.1fs) elapsed; starting child %d",
+                    stagger_sec,
+                    idx,
+                )
+        try:
+            return await _run_one_delegated(
+                ctx,
+                task=task,
+                idx=idx,
+                model=model,
+                max_iterations=max_iterations,
+                allow_vault_retrieval=allow_vault_retrieval,
+                allow_vault_read=allow_vault_read,
+                allow_vault_write=allow_vault_write,
+                return_schema=return_schema,
+                read_only=read_only,
+                strict=strict,
+                agent=agent,
+                event_id_prefix=event_id_prefix,
+            )
+        finally:
+            if gate is not None and idx == 0:
+                # The leader is done — no further signal can come from it.
+                gate.release("leader-finished")
 
-    results, summary = await run_concurrent(
-        _worker,
-        tasks,
-        cap_parallel,
-        _publish,
-        failure_text=lambda idx, exc: f"delegate_tasks internal error: {exc}",
-    )
+    try:
+        results, summary = await run_concurrent(
+            _worker,
+            tasks,
+            cap_parallel,
+            _publish,
+            failure_text=lambda idx, exc: f"delegate_tasks internal error: {exc}",
+        )
+    finally:
+        if gate is not None:
+            gate.stop()
 
     summary_line = f"{summary['total']} subtasks: {summary['ok']} succeeded, {summary['failed']} failed"
     return ToolResult(

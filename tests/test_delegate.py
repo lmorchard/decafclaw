@@ -882,6 +882,11 @@ class TestDelegateTasks:
         in-flight simultaneously."""
         ctx.config.agent.max_parallel_delegates = 2
         ctx.config.agent.max_tasks_per_delegate_call = 10
+        # This fake requires two children in fake_run at once; the #2437
+        # stagger gate would hold a sibling before its first LLM call and
+        # deadlock the barrier. The semaphore cap is what's under test
+        # here — the stagger has its own tests.
+        ctx.config.agent.delegate_prefix_stagger_sec = 0
 
         state = {"in_flight": 0, "max_observed": 0}
         state_lock = asyncio.Lock()
