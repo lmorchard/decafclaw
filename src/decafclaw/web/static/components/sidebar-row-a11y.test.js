@@ -345,42 +345,24 @@ describe('conversation-sidebar row keyboard access', () => {
 
     afterEach(() => styleEl?.remove());
 
-    /**
-     * jsdom caches computed styles and drops the cache on attribute changes,
-     * not on focus changes. Touch an attribute so each read sees current focus.
-     * @param {Element} el
-     */
-    function display(el) {
-      el.toggleAttribute('data-style-read');
-      return getComputedStyle(el).display;
-    }
-
-    for (const [name, rowSelector, labels] of [
-      ['chat folder', '.conv-list .wiki-folder-item', ['Delete folder']],
-    ]) {
-      it(`shows the ${name} row buttons while focus is in the row, with their labels`, async () => {
-        const { sidebar } = await mountStyled();
-        const row = sidebar.querySelector(rowSelector);
-        const buttons = [...row.querySelectorAll('button.conv-archive')];
-        expect(buttons.map(b => b.getAttribute('aria-label'))).toEqual(labels);
-
-        // Hidden (and so out of the tab order) while the row has no focus.
-        for (const b of buttons) expect(display(b)).toBe('none');
-
-        row.focus();
-        expect(document.activeElement).toBe(row);
-        for (const b of buttons) expect(display(b)).toBe('block');
-
-        // Focus moving from the row to a button keeps the buttons shown.
-        // (jsdom has no Tab order; the PR's manual check covers real Tab.)
-        buttons[0].focus();
-        expect(document.activeElement).toBe(buttons[0]);
-        for (const b of buttons) expect(display(b)).toBe('block');
-
-        buttons[0].blur();
-        for (const b of buttons) expect(display(b)).toBe('none');
-      });
-    }
+    // #2469 — folder rows expose their actions through the shared kebab menu
+    // instead of a bare delete button. The kebab's hover/focus reveal rules
+    // are the session rows' own (asserted in conversation-list.test.js
+    // #2013), so what matters here is the menu's presence, label, and items.
+    it('gives the chat folder row a labeled kebab menu with its actions', async () => {
+      const { sidebar } = await mountStyled();
+      const row = sidebar.querySelector('.conv-list .wiki-folder-item');
+      const kebab = row.querySelector('.conv-menu-btn');
+      expect(kebab).toBeTruthy();
+      expect(kebab.getAttribute('aria-label')).toBe('Folder actions');
+      const menu = /** @type {HTMLDetailsElement} */ (row.querySelector('details.conv-menu'));
+      menu.open = true;
+      await sidebar.updateComplete;
+      const labels = [...row.querySelectorAll('.conv-menu-item')].map((b) => b.textContent.trim());
+      expect(labels).toEqual(['Rename…', 'Delete folder']);
+      // The bare delete button is gone (#2469).
+      expect(row.querySelector('button.conv-archive')).toBeFalsy();
+    });
   });
 });
 
