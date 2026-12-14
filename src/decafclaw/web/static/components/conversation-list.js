@@ -1109,7 +1109,8 @@ export class ConversationList extends LitElement {
                       class="conv-menu-item"
                       @click=${(/** @type {MouseEvent} */ e) => {
                         e.stopPropagation();
-                        const menu = /** @type {HTMLDetailsElement|null} */ (e.currentTarget.closest('details'));
+                        const target = /** @type {Element} */ (e.currentTarget);
+                        const menu = /** @type {HTMLDetailsElement|null} */ (target.closest('details'));
                         if (menu) menu.open = false;
                         this.#renameChatFolder(f.path, f.name);
                       }}
@@ -1120,7 +1121,8 @@ export class ConversationList extends LitElement {
                       class="conv-menu-item"
                       @click=${(/** @type {MouseEvent} */ e) => {
                         e.stopPropagation();
-                        const menu = /** @type {HTMLDetailsElement|null} */ (e.currentTarget.closest('details'));
+                        const target = /** @type {Element} */ (e.currentTarget);
+                        const menu = /** @type {HTMLDetailsElement|null} */ (target.closest('details'));
                         if (menu) menu.open = false;
                         this.#deleteChatFolder(f.path);
                       }}
