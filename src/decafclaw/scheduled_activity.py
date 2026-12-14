@@ -167,6 +167,35 @@ def read_archive_records(path: Path) -> list[dict]:
     return records
 
 
+def _note_write_tool_calls(
+    calls: list[dict],
+    vault_touched: list[str],
+    workspace_touched: list[str],
+    errors: list[str],
+) -> None:
+    """Accumulate vault/workspace pages touched and high-priority alerts from
+    one assistant message's ``tool_calls`` (appended in place)."""
+    for call in calls:
+        fn = (call.get("function") or {}).get("name")
+        if fn not in VAULT_WRITE_TOOLS and fn not in WORKSPACE_WRITE_TOOLS and fn != "send_notification":
+            continue
+        try:
+            args = json.loads((call.get("function") or {}).get("arguments") or "{}")
+        except json.JSONDecodeError:
+            continue
+        if fn in VAULT_WRITE_TOOLS:
+            page = args.get("page")
+            if page:
+                vault_touched.append(page)
+        elif fn in WORKSPACE_WRITE_TOOLS:
+            ws_path = args.get("path")
+            if ws_path:
+                workspace_touched.append(ws_path)
+        elif args.get("priority") in ("high", "urgent"):
+            err_msg = args.get("message") or args.get("title") or "High-priority alert"
+            errors.append(err_msg[:200])
+
+
 def _activity_from_records(
     records: list[dict],
 ) -> tuple[str, list[str], list[str], bool, list[str], list[str]]:
@@ -205,32 +234,7 @@ def _activity_from_records(
                 final_text = content
             if content.startswith("[error:"):
                 errors.append(content.strip()[:200])
-            for call in rec.get("tool_calls") or []:
-                fn = (call.get("function") or {}).get("name")
-                if fn in VAULT_WRITE_TOOLS:
-                    try:
-                        args = json.loads((call.get("function") or {}).get("arguments") or "{}")
-                    except json.JSONDecodeError:
-                        continue
-                    page = args.get("page")
-                    if page:
-                        vault_touched.append(page)
-                elif fn in WORKSPACE_WRITE_TOOLS:
-                    try:
-                        args = json.loads((call.get("function") or {}).get("arguments") or "{}")
-                    except json.JSONDecodeError:
-                        continue
-                    ws_path = args.get("path")
-                    if ws_path:
-                        workspace_touched.append(ws_path)
-                elif fn == "send_notification":
-                    try:
-                        args = json.loads((call.get("function") or {}).get("arguments") or "{}")
-                        if args.get("priority") in ("high", "urgent"):
-                            err_msg = args.get("message") or args.get("title") or "High-priority alert"
-                            errors.append(err_msg[:200])
-                    except json.JSONDecodeError:
-                        pass
+            _note_write_tool_calls(rec.get("tool_calls") or [], vault_touched, workspace_touched, errors)
     # Deduplicate while preserving insertion order
     vault_touched = list(dict.fromkeys(vault_touched))
     workspace_touched = list(dict.fromkeys(workspace_touched))
