@@ -1,0 +1,94 @@
+<deferred_tools>
+## Available tools (use tool_search to load)
+
+### Core
+- calendar_cancel — Cancel a pending calendar event.
+- calendar_create — Create a calendar event, optionally recurring.
+- calendar_list — List calendar events for this conversation.
+- calendar_snooze — Move a calendar event forward.
+- calendar_update — Update a pending calendar event.
+- canvas_clear — Close every canvas tab and hide the panel.
+- canvas_close_tab — Close one canvas tab by id.
+- canvas_new_tab — Open a new canvas tab and make it active.
+- canvas_read — Read the canvas tabs, their data, and the active tab id.
+- canvas_update — Replace the data of an existing canvas tab.
+- conversation_compact — Compact the conversation history into a summary.
+- conversation_search — Search the raw chat history of past conversations.
+- file_share — Share a workspace file as a conversation attachment.
+- get_attachment — Fetch a conversation attachment by filename.
+- list_attachments — List files uploaded to this conversation.
+- llm_models — List configured models accepted by llm_query and delegate_task.
+- llm_query — Run a completion on a named model, with no tools.
+- notes_read — Read recent notes from this conversation's scratchpad.
+- schedule_cancel — Cancel a pending scheduled wake by its id.
+- schedule_list — List pending scheduled wakes for this conversation.
+- schedule_turn — Schedule an autonomous wake turn after a delay.
+- send_email — Send an email through the configured SMTP provider.
+- send_notification — Send a notification to the agent inbox and configured channels.
+- session_create — Create a new conversation session, optionally switching the client to it.
+- session_home — Tell the client to return to the Home conversation.
+- session_list — List recent sessions with ids, titles, and update times.
+- session_search — Search past sessions by topic, keyword, or title.
+- session_send — Send a message to another conversation in this session tree, or cross-session.
+- session_switch — Tell the client to switch to another conversation.
+- ssh_background_list — List SSH background jobs.
+- ssh_background_start — Start a long-running command on an SSH host alias.
+- ssh_background_status — Check an SSH background job.
+- ssh_background_stop — Stop an SSH background job.
+- ssh_copy — Copy a file to or from an SSH host alias.
+- ssh_exec — Run a command on an SSH host alias.
+- ssh_rule_add — Add a validated SSH host approval rule.
+- ssh_rule_list — List SSH host approval rules.
+- ssh_rule_remove — Remove an SSH host approval rule.
+- subagent_cancel — Abort an active subagent's turn.
+- subagent_list — List this session's subagents with status and task.
+- tool_output_read — Read a saved tool output by handle, one page at a time.
+- watch_cancel — Disarm a pending file watch by id.
+- watch_file — Watch a workspace file and wake this conversation when it changes.
+- watch_list — List pending file watches for this conversation.
+- widget_pin_sticky — Pin a display-only widget above the chat input for this workflow.
+- widget_unpin_sticky — Clear the sticky widget slot.
+- workspace_append — Append content to the end of a workspace file.
+- workspace_copy — Copy a file within the workspace.
+- workspace_delete — Delete a file or directory from the workspace.
+- workspace_diff — Show a unified diff between two workspace files.
+- workspace_glob — Find workspace files by glob pattern.
+- workspace_list — List files and directories in the workspace.
+- workspace_mkdir — Create a directory and its parents in the workspace.
+- workspace_move — Move or rename a workspace file.
+- workspace_outline — Show a file's structure or read one named section.
+- workspace_preview_markdown — Render a workspace Markdown file as a preview for the user.
+- workspace_search — Search the workspace for a regex pattern.
+- admin_append — Append text to an agent admin file.
+- admin_delete — Delete a file or directory under the agent admin root.
+- admin_edit — Replace exact text matches in an agent admin file.
+- admin_list — List files and directories under the agent admin root.
+- admin_read — Read an agent admin file such as a skill, prompt, or config.
+- admin_replace_lines — Replace a line range in an agent admin file.
+- admin_restart — Request a restart of the DecafClaw service.
+- admin_write — Create or overwrite an agent admin file.
+- ask_user_multiple_choice — Ask the user to pick from a fixed list of options.
+- ask_user_text — Ask the user a free-form question or small form.
+- context_stats — Show token budget statistics for this conversation.
+- debug_context — Dump the current conversation context for debugging.
+- health_status — Show agent health and diagnostic status.
+- host_resources — Read live host capacity: memory, swap, root disk, /tmp tmpfs usage, load, and CPU.
+- http_request — Make an HTTP request.
+- refresh_skills — Rescan skill directories and refresh the skill catalog.
+- shell_guidance — Inspect and refine the global shell scope rulebook.
+- shell_patterns — Manage shell command allow patterns.
+- skill_validate — Check a workspace skill before loading it and list rejection reasons.
+- update_system_prompt — Update the USER.md or CUSTOM.md section of the system prompt.
+- wait — Pause for a number of seconds within the current turn.
+- watchdog_status — Read watchdog freeze evidence and lifecycle state.jsonl without shell access.
+- workspace_insert — Insert text at a line number in a workspace file.
+- workspace_replace_lines — Replace a line range in a workspace file.
+
+</deferred_tools>
+
+<tool_guidance>
+- Use workspace_edit as the default for surgical edits where you have the text in view: single-line or multi-line. Replace an exact block with another; no line-number arithmetic. Copy old_text from a fresh workspace_read (or a prior edit's diff) — never reconstruct it from memory. Fails if the text isn't found or matches more than once.
+- Pass expected_version from the most recent workspace_read of the same file on every edit to reject stale-content edits; on stale the tool returns an error and no write happens.
+- Use workspace_read to see the exact current content and line numbers before modifying a file.
+- Use workspace_write for new files or full rewrites only.
+</tool_guidance>

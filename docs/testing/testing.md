@@ -56,3 +56,30 @@ async def test_tool_roundtrip(tmp_path):
 ## `@pytest.mark.scripted_provider`
 
 This marker keeps `call_llm` and `call_llm_streaming` live so `ScriptedProvider` works, while keeping real network providers guarded. Any configuration that resolves outside the scripted provider still fails loudly.
+
+## Prompt-surface snapshot guard (`tests/test_prompt_surface_snapshot.py`)
+
+The stock system prompt and active `tools[]` surface have a committed golden
+snapshot, so accidental prompt bloat, tool-description growth, or
+`<skill_catalog>`/`<agent_catalog>`/`<tool_guidance>` rendering changes show
+up in review as an explicit byte-level fixture diff.
+
+- `decafclaw.testing.prompt_surface.build_stock_surface()` renders the stock
+  surface from a hermetic temp agent home: bundled `AGENT.md` sections plus
+  the skill and agent catalogs (no user `USER.md`/`CUSTOM.md`, no MCP servers,
+  no network). It returns the HEAD system message, the `<deferred_tools>`/
+  `<tool_guidance>` blocks, the active tool definitions, and a token/count
+  summary.
+- `tests/test_prompt_surface_snapshot.py` compares that render byte-for-byte
+  against `tests/fixtures/prompt_surface/` (`system_prompt.md`,
+  `tool_context.md`, `tools.json`) and fails on any drift. A second test
+  asserts two renders in one process agree, catching order/time/host
+  dependence before it churns the fixture.
+- When the snapshot test fails, the finding names the changed file or tool
+  and prints the regeneration command. After reviewing a deliberate change,
+  regenerate and commit the fixture diff:
+
+  ```sh
+  uv run python scripts/prompt_surface.py render   # rewrite the fixtures
+  uv run python scripts/prompt_surface.py check    # compare, exit 1 on drift
+  ```
