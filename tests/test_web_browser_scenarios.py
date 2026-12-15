@@ -2931,9 +2931,9 @@ def test_browser_right_column_client_tabs(built_static, chromium, config):
 
         # No vault/file rows remain in #wiki-main — it hosts config/schedule/
         # calendar only now.
-        assert page.evaluate(
-            "() => document.querySelectorAll('#wiki-main wiki-page, #wiki-main file-page').length"
-        ) == 0
+        assert (
+            page.evaluate("() => document.querySelectorAll('#wiki-main wiki-page, #wiki-main file-page').length") == 0
+        )
 
         # 1. Opening a vault page creates a tab in the right column, not a
         #    separate #wiki-main view.
@@ -2973,7 +2973,8 @@ def test_browser_right_column_client_tabs(built_static, chromium, config):
         # 4. Switching tabs does not refetch or reset content: the vault tab
         #    was fetched exactly once when it opened.
         vault_fetches = lambda: [
-            request for request in scenario.requests
+            request
+            for request in scenario.requests
             if request.method == "GET" and request.url_path == f"/api/vault/{VAULT_PAGE_NAME}"
         ]
         assert len(vault_fetches()) == 1
