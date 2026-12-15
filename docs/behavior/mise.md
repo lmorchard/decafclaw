@@ -40,6 +40,19 @@ needs attention*, …). Unknown skill-contributed sections keep their raw
 name and render no detail rows; `data` remains the programmatic channel, so
 the `MiseSection` schema and trigger consumers are unchanged.
 
+Each section header — and each individual fault row — carries a **Talk to
+Moka** dispatch button (#2515), turning the panel from a status report into
+a dispatch surface. A click hands the agent the raw material, not a bare
+question: a section-level click builds the whole section payload (status,
+attention count, summary, every detail row with its `conv://` pointer —
+including rows hidden behind "+N more"), a row-level click sends just that
+fault's row + pointer. The payload dispatches a `talk-to-moka` event;
+`app.js` routes it through `ConversationStore.sendToHome()`, which resolves
+the user's Home/Lobby conversation (`GET /api/conversations/home`, cached
+per page load; failures are not cached), switches the client to it, and
+sends the payload as a user message — switch-and-send, matching the voice
+flow. The panel closes after the handoff.
+
 The board reads `GET /api/mise` (`web/mise_routes.py`):
 
 - default: serves the persisted `<workspace>/mise.json` when it exists,
