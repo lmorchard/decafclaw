@@ -80,6 +80,11 @@ def build_run_record(
     # record so `evals/history.jsonl` carries waste trends alongside pass rate.
     waste = aggregate_wasted_turns([r.get("wasted_turn_audit") for r in test_results])
 
+    # JSON-dump counter (#2211): failed runs whose final text was a
+    # tool-call-shaped JSON blob instead of a function call. Carried in the
+    # history line for trend visibility alongside pass rate.
+    json_dumps = sum(1 for r in test_results if r.get("json_dump"))
+
     return {
         "timestamp": timestamp,
         "model": model,
@@ -94,6 +99,7 @@ def build_run_record(
         "wasted_turns": waste["wasted_turns"],
         "total_tool_turns": waste["total_turns"],
         "waste_rate": waste["waste_rate"],
+        "json_dumps": json_dumps,
     }
 
 

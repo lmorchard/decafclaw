@@ -28,6 +28,7 @@ from .diagnostics import (
     aggregate_wasted_turns,
     audit_wasted_turns,
     build_turn_diagnostics,
+    detect_json_dump,
     validate_axes,
 )
 
@@ -1221,6 +1222,14 @@ async def run_test(config: Config, test_case: dict) -> dict:
         "failure_reason": failure_reason,
         "wasted_turn_audit": wasted_audit,
     }
+    # JSON-dump detection (#2211): on a failure, a tool-call-shaped JSON
+    # blob in the final text means the model tried to act through prose
+    # instead of the function interface — a different bug than declining to
+    # act, and one the ``expect_tool`` failure text alone cannot show. Flag
+    # the run so the bundle and the aggregate separate the two classes.
+    # Report-only: pass/fail is unaffected.
+    if not overall_passed and detect_json_dump(final_response):
+        result["json_dump"] = True
     if all_responses:
         # help/fork command-dispatch turns (~line 759) don't build a
         # diagnostics block — .get() degrades to None rather than KeyError.
@@ -1345,6 +1354,14 @@ async def run_eval(
         results["summary"]["duration_sec"] += dur
         results["summary"]["total_tokens"] += tokens
 
+    # JSON-dump counter (#2211): failed runs whose final text was a
+    # tool-call-shaped JSON blob instead of a function call. Reported
+    # alongside the pass rates as a distinct counter, the way Turnstone's
+    # ``json_dumps`` is — it separates "model declined to act" from "model
+    # acted through the wrong channel". Report-only; pass/fail unchanged.
+    json_dump_names = [r["name"] for r in results["tests"] if r.get("json_dump")]
+    results["summary"]["json_dumps"] = len(json_dump_names)
+
     # Per-axis failure-mode scorecard (#528). Cases align with results by index.
     results["summary"]["by_axis"] = aggregate_by_axis(results["tests"], yaml_data)
 
@@ -1375,5 +1392,10 @@ async def run_eval(
             for name, count in sorted(waste["offending_tools"].items(), key=lambda kv: (-kv[1], kv[0]))
         )
         print(f"  Offending tools: {offenders}")
+
+    if json_dump_names:
+        print(f"\nJSON dumps: {len(json_dump_names)} failed case(s) emitted a tool call as prose JSON:")
+        for name in json_dump_names:
+            print(f"  - {name}")
 
     return results, timestamp, effective_model
