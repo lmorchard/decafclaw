@@ -447,10 +447,11 @@ describe('chat-view scroll restoration on visibility regain (#2175)', () => {
     setVisibility('hidden');
     // …while hidden the browser moves the scroll offset (scroll restoration,
     // viewport recalculation, or its own scroll anchoring fighting the app's
-    // follow logic) and fires a scroll event for the move.
+    // follow logic) and fires a scroll event for the move. That event is not
+    // the user scrolling, so it must not flip the follow intent.
     el.scrollTop = 300;
     el.dispatchEvent(new Event('scroll'));
-    expect(el._showScrollBtn).toBe(true);
+    expect(el._showScrollBtn).toBe(false);
 
     // Focus regained: the view must return to the bottom it was pinned to.
     setVisibility('visible');
@@ -489,6 +490,52 @@ describe('chat-view scroll restoration on visibility regain (#2175)', () => {
 
     // No listener leak: the detached view is not scrolled on its behalf.
     expect(el.scrollTop).toBe(300);
+  });
+
+  it('re-pins when focus is lost and regained without visibilitychange (#2175)', async () => {
+    const { el } = await mountWithGeometry(1000);
+    el.scrollTop = 500;
+    el._showScrollBtn = false;
+    await nextFrame();
+
+    window.dispatchEvent(new Event('blur'));
+    el.scrollTop = 300;
+    el.dispatchEvent(new Event('scroll'));
+    window.dispatchEvent(new Event('focus'));
+    await nextFrame();
+
+    expect(el.scrollTop).toBe(1000);
+    expect(el._showScrollBtn).toBe(false);
+  });
+
+  it('re-pins after a bfcache pagehide/pageshow round trip (#2175)', async () => {
+    const { el } = await mountWithGeometry(1000);
+    el.scrollTop = 500;
+    el._showScrollBtn = false;
+    await nextFrame();
+
+    window.dispatchEvent(new Event('pagehide'));
+    el.scrollTop = 300;
+    el.dispatchEvent(new Event('scroll'));
+    window.dispatchEvent(new Event('pageshow'));
+    await nextFrame();
+
+    expect(el.scrollTop).toBe(1000);
+    expect(el._showScrollBtn).toBe(false);
+  });
+
+  it('does not force a deliberate scroll-up onto the bottom on focus regain (#2175)', async () => {
+    const { el } = await mountWithGeometry(1000);
+    el.scrollTop = 200;
+    el._showScrollBtn = true;
+    await nextFrame();
+
+    window.dispatchEvent(new Event('blur'));
+    window.dispatchEvent(new Event('focus'));
+    await nextFrame();
+
+    expect(el.scrollTop).toBe(200);
+    expect(el._showScrollBtn).toBe(true);
   });
 });
 
