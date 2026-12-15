@@ -12,12 +12,62 @@
   overflow: hidden;
   transition: width 0.25s ease, min-width 0.25s ease;
 }
-/* Desktop: collapse the column to zero width (chat reclaims the space).
-   Mobile @media below overrides with a translateX slide. */
+/* Desktop: collapse the column to the ~2rem rail (#2514) — the rail shows
+   the active tab's label rotated vertically plus the unread status dot, and
+   is the tap/click target that expands the column back. Mobile @media below
+   keeps the slide-over presentation with the rail as its collapsed handle. */
 #canvas-main.canvas-collapsed {
-  width: 0;
+  width: var(--canvas-rail-width, 2rem);
+  min-width: var(--canvas-rail-width, 2rem);
+  border-left: 1px solid var(--pico-muted-border-color);
+}
+
+/* Collapse rail: rendered always, shown only while collapsed. The strip,
+   header, and panes hide via CSS so their mounted hosts (widget connections,
+   editor state, scroll positions) survive the collapse. */
+.canvas-rail {
+  display: none;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.6rem;
+  padding-top: 0.5rem;
+  height: 100%;
+  cursor: pointer;
+  overflow: hidden;
+}
+#canvas-main.canvas-collapsed .canvas-rail { display: flex; }
+#canvas-main.canvas-collapsed .canvas-tab-strip-desktop,
+#canvas-main.canvas-collapsed .canvas-header-mobile,
+#canvas-main.canvas-collapsed .canvas-mobile-list,
+#canvas-main.canvas-collapsed .canvas-body,
+#canvas-main.canvas-collapsed .canvas-client-body { display: none; }
+.canvas-rail-expand {
+  flex: 0 0 auto;
+  /* Match the sidebar's collapsed toggle: fill the rail's width rather than
+     shrink to the glyph's intrinsic box. */
+  width: 100%;
   min-width: 0;
-  border-left: 0;
+  min-height: 0;
+  padding: 0.25rem 0;
+}
+.canvas-rail-label {
+  flex: 0 1 auto;
+  /* Vertical label, like status info turned sideways in the left sidebar's
+     collapsed rail. */
+  writing-mode: vertical-rl;
+  text-orientation: mixed;
+  overflow: hidden;
+  white-space: nowrap;
+  font-size: 0.8rem;
+  color: var(--pico-muted-color);
+  max-height: 60%;
+}
+.canvas-rail-dot {
+  flex: 0 0 auto;
+  width: 0.5rem;
+  height: 0.5rem;
+  border-radius: 50%;
+  background: var(--pico-primary);
 }
 
 #canvas-resize-handle {
@@ -92,6 +142,26 @@ canvas-panel {
    `[hidden] { display: none }` (0,1,0) — without this override, hidden
    hosts would still render and stack in the flex column. */
 .canvas-body > dc-widget-host[hidden] { display: none; }
+/* Client tab hosts (Vault pages, workspace files) — the column replaces
+   #wiki-main as their scroll container: auto overflow like #wiki-main had,
+   except when a file editor is present (CodeMirror scrolls itself). All
+   hosts stay mounted; non-active ones are hidden via the `hidden`
+   attribute. The element rules in wiki-editor.css (`file-page` display/
+   height) outgun the UA `[hidden]` default, so the `[hidden]` overrides
+   below are required or hidden tabs would still render. */
+.canvas-client-body {
+  flex: 1;
+  overflow-y: auto;
+  min-height: 0;
+  padding: 0.25rem 1.25rem 0.5rem;
+}
+.canvas-client-body:has(file-page file-editor) {
+  overflow-y: hidden;
+}
+.canvas-client-body[hidden] { display: none; }
+.canvas-client-body > wiki-page { display: block; }
+.canvas-client-body > wiki-page[hidden],
+.canvas-client-body > file-page[hidden] { display: none; }
 .canvas-empty { padding: 1rem; color: var(--pico-muted-color); }
 /* Orphaned tab: its artifact was deleted (#2083). The server closes these
    views; this covers a stale client view that missed the close event. */
@@ -106,26 +176,10 @@ canvas-panel {
 }
 .canvas-orphaned code { word-break: break-all; }
 
-/* Resummon pill uses .dc-floating-btn for border/radius/shadow.
-   Local styles cover sizing + the unread dot. */
-.canvas-resummon-pill {
-  padding: 0 0.85rem;
-  font-size: 0.85rem;
-}
-.canvas-resummon-pill[data-unread="true"]::after {
-  content: "•";
-  font-weight: bold;
-}
-
-/* Positioning lives on the chat-controls action cluster (see chat-controls.css).
-   The pill only contributes its own sizing. */
+/* The canvas resummon pill (#1190) is gone: the collapse rail replaced it
+   (#2514). The unread indicator moved to the rail's status dot. */
 
 @media (max-width: 639px) {
-  /* Mobile: collapse the pill to icon-only and shrink padding to fit
-     the cluster comfortably alongside any other buttons. */
-  .canvas-resummon-pill { padding: 0.25rem 0.85rem; }
-  .canvas-resummon-pill .resummon-label { display: none; }
-
   #canvas-main {
     position: fixed;
     top: 0;
@@ -138,20 +192,20 @@ canvas-panel {
     z-index: 100;
     border-left: 0;
     transform: translateX(0);
-    transition: transform 0.25s ease;
+    transition: transform 0.25s ease, width 0.25s ease, min-width 0.25s ease;
     box-shadow: -2px 0 12px rgba(0, 0, 0, 0.2);
   }
-  /* Mobile: slide off-screen to the right. Override the desktop
-     width-collapse so the slide animates instead. */
+  /* Mobile: the collapsed column is the ~2rem rail itself — the handle that
+     slides the panel back in (#2514), not an off-screen translate. */
   #canvas-main.canvas-collapsed {
-    width: 90%;
-    transform: translateX(100%);
-    pointer-events: none;
+    width: var(--canvas-rail-width, 2rem);
+    min-width: var(--canvas-rail-width, 2rem);
+    transform: translateX(0);
+    pointer-events: auto;
   }
   #canvas-resize-handle { display: none !important; }
   .canvas-btn { min-width: 44px; min-height: 44px; }
 }
-
 body.canvas-standalone {
   margin: 0;
   display: flex;

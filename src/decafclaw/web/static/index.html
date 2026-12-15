@@ -43,8 +43,6 @@
       <conversation-sidebar></conversation-sidebar>
       <div id="sidebar-resize-handle"></div>
       <div id="wiki-main" class="hidden">
-        <wiki-page></wiki-page>
-        <file-page class="hidden"></file-page>
         <config-panel class="hidden"></config-panel>
         <schedule-page class="hidden"></schedule-page>
         <calendar-page class="hidden"></calendar-page>
@@ -59,7 +57,11 @@
         <visor-terminal></visor-terminal>
       </div>
       <div id="canvas-resize-handle" class="hidden"></div>
-      <div id="canvas-main" class="canvas-collapsed">
+      <!-- Shared right-hand column: one tabbed surface for canvas artifact
+           tabs plus client-owned Vault and File tabs (components/
+           canvas-panel.js + lib/right-tabs.js). `canvas-collapsed` shrinks
+           it to the ~2rem collapse rail; `.hidden` means no tabs at all. -->
+      <div id="canvas-main" class="hidden">
         <canvas-panel></canvas-panel>
       </div>
     </div>

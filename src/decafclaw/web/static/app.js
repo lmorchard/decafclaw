@@ -23,10 +23,11 @@ import { showToast } from './lib/toast.js';
 import {
   setActiveConv,
   applyEvent,
-  dismiss as canvasDismiss,
-  currentSnapshot as canvasSnapshot,
   resummon,
 } from './lib/canvas-state.js';
+import {
+  openVaultTab, openFileTab, closeVaultTab, closeFileTab, requestEdit,
+} from './lib/right-tabs.js';
 import {
   setActiveConv as stickySetActiveConv,
   applyEvent as stickyApplyEvent,
@@ -221,17 +222,17 @@ document.addEventListener('keydown', (e) => {
   }
 });
 
-// -- Wiki / file / config side panel -----------------------------------------
+// -- Right-column tabs (Vault / File) and #wiki-main panels -----------------
 //
-// The #wiki-main element is a shared side-panel area that hosts at most ONE
-// of: <wiki-page>, <file-page>, or <config-panel>. Opening one hides the
-// others (mutual exclusion). The side panel itself is only visible when any
-// of them is shown.
+// Vault pages and workspace files are client-owned tabs in the shared right
+// column (#canvas-main — see components/canvas-panel.js and
+// lib/right-tabs.js): workspace-wide, kept mounted when inactive, persisted
+// across reloads, and never closed by a left-sidebar section switch (#2514).
+// #wiki-main remains the host for config, schedule, and calendar only;
+// those three stay mutually exclusive as before.
 
 const wikiMainEl = document.getElementById('wiki-main');
 const wikiResizeHandle = document.getElementById('wiki-resize-handle');
-const wikiPageEl = /** @type {any} */ (document.querySelector('#wiki-main wiki-page'));
-const filePageEl = /** @type {any} */ (document.querySelector('#wiki-main file-page'));
 const configPanelEl = /** @type {any} */ (document.querySelector('#wiki-main config-panel'));
 const schedulePageEl = /** @type {any} */ (document.querySelector('#wiki-main schedule-page'));
 const calendarPageEl = /** @type {any} */ (document.querySelector('#wiki-main calendar-page'));
@@ -240,28 +241,21 @@ const calendarPageEl = /** @type {any} */ (document.querySelector('#wiki-main ca
 // when hidden so a later re-open starts clean. The config panel has no URL
 // state and nothing to reset.
 const sidePanels = {
-  wiki: { el: wikiPageEl, reset: () => { if (wikiPageEl) wikiPageEl.page = ''; } },
-  file: { el: filePageEl, reset: () => { if (filePageEl) filePageEl.path = ''; } },
   schedule: { el: schedulePageEl, reset: () => { if (schedulePageEl) schedulePageEl.name = ''; } },
   calendar: { el: calendarPageEl, reset: () => { if (calendarPageEl) calendarPageEl.eventId = ''; } },
   config: { el: configPanelEl },
 };
 
-/** Show a wiki page alongside chat.
+/** Show a wiki page as a tab in the right column.
  * @param {string} page vault-relative page path (extensionless)
  * @param {{replace?: boolean, switchSidebar?: boolean}} [opts]
  *   `switchSidebar: false` keeps the sidebar tab where it is — used for
  *   opens from the Tags tab so the highlight stays visible (#949).
  */
 function showWikiPage(page, { replace = false, switchSidebar = true } = {}) {
-  if (wikiPageEl) wikiPageEl.page = page;
-  wikiPageEl?.classList.remove('hidden');
-  // Mutual exclusion: close any open file-page / config-panel / schedule-page.
-  hideSiblingPanels(sidePanels, 'wiki');
-  if (sidebar) sidebar.clearOpenSchedule();
-  if (sidebar) sidebar.clearOpenFile();
-  wikiMainEl?.classList.remove('hidden');
-  wikiResizeHandle?.classList.remove('hidden');
+  openVaultTab(page);
+  // Opening a page expands the column when it was collapsed to the rail.
+  resummon();
   // Switch sidebar to wiki tab and navigate to page's folder — unless the
   // open came from the Tags tab, which keeps the sidebar where it is (#949).
   if (sidebar) {
@@ -283,13 +277,14 @@ window.getOpenWikiPage = function() {
   return getPanel('wiki');
 };
 
-/** Hide the wiki view. */
-function hideWikiView() {
-  wikiMainEl?.classList.add('hidden');
-  wikiResizeHandle?.classList.add('hidden');
+/** Close a vault tab: unmount it, clear its URL param, drop the sidebar
+ * highlight. Used by the page's × button and the tab-strip × alike.
+ * @param {string} page */
+function closeVaultTabFor(page) {
+  if (!page) return;
+  closeVaultTab(page);
+  if (getPanel('wiki') === page) clearPanel('wiki');
   if (sidebar) sidebar.clearOpenPage();
-  // Clear wiki param from URL
-  clearPanel('wiki');
 }
 
 // Kind inference mirrors backend detect_kind's extension-based fast path
@@ -315,34 +310,23 @@ function inferFileKindFromPath(path) {
 }
 
 /**
- * Show a workspace file in the side panel.
+ * Show a workspace file as a tab in the right column.
  * @param {{path: string, kind?: string, readonly?: boolean}} detail
  * @param {{replace?: boolean}} [opts]
  */
 function showFilePage(detail, { replace = false } = {}) {
-  if (!detail?.path || !filePageEl) return;
-  // For rename-triggered file-open / popstate / init-from-?file=, kind and
-  // readonly may be omitted. Infer kind from the path (extension) so a
-  // rename across kinds (e.g. foo.txt → foo.png) picks the correct renderer.
-  // Readonly still falls back to the current value; #fetchFile corrects it
-  // from the server response as soon as the text fetch completes.
-  const sameFile = filePageEl.path === detail.path
-    && !filePageEl.classList.contains('hidden');
-  filePageEl.path = detail.path;
-  filePageEl.kind = detail.kind != null ? detail.kind : inferFileKindFromPath(detail.path);
-  filePageEl.readonly = detail.readonly != null ? !!detail.readonly : !!filePageEl.readonly;
-  // Re-clicking the currently-open file is a manual refresh: willUpdate
-  // only fires #fetchFile on path *change*, so force it here.
-  if (sameFile && typeof filePageEl.reload === 'function') {
-    void filePageEl.reload();
-  }
-  filePageEl.classList.remove('hidden');
-  // Mutual exclusion: close any open wiki-page / config-panel / schedule-page.
-  hideSiblingPanels(sidePanels, 'file');
-  if (sidebar) sidebar.clearOpenSchedule();
-  if (sidebar) sidebar.clearOpenPage();
-  wikiMainEl?.classList.remove('hidden');
-  wikiResizeHandle?.classList.remove('hidden');
+  if (!detail?.path) return;
+  // For rename-triggered file-open / popstate / init-from-?file=, kind may
+  // be omitted. Infer kind from the path (extension) so a rename across
+  // kinds (e.g. foo.txt → foo.png) picks the correct renderer. Readonly is
+  // per-tab: omitted keeps the open tab's current value.
+  openFileTab({
+    path: detail.path,
+    kind: detail.kind != null ? detail.kind : inferFileKindFromPath(detail.path),
+    readonly: detail.readonly,
+  });
+  // Opening a file expands the column when it was collapsed to the rail.
+  resummon();
   // Sync sidebar tab + file highlight
   if (sidebar) {
     sidebar.navigateToFileFolder(detail.path);
@@ -351,38 +335,26 @@ function showFilePage(detail, { replace = false } = {}) {
   setPanel('file', detail.path, { replace });
 }
 
-/** Hide the file view. */
-function hideFileView() {
-  filePageEl?.classList.add('hidden');
-  if (filePageEl) filePageEl.path = '';
-  // If nothing else is visible in the side panel, hide it entirely.
-  const wikiVisible = wikiPageEl && !wikiPageEl.classList.contains('hidden');
-  const configVisible = configPanelEl && !configPanelEl.classList.contains('hidden');
-  if (!wikiVisible && !configVisible) {
-    wikiMainEl?.classList.add('hidden');
-    wikiResizeHandle?.classList.add('hidden');
-  }
+/** Close a file tab: unmount it, clear its URL param, drop the sidebar
+ * highlight. @param {string} path */
+function closeFileTabFor(path) {
+  if (!path) return;
+  closeFileTab(path);
+  if (getPanel('file') === path) clearPanel('file');
   if (sidebar) sidebar.clearOpenFile();
-  clearPanel('file');
 }
 
-/** Show the config panel in the wiki/side panel area. */
+/** Show the config panel in the #wiki-main area. */
 function showConfigPanel() {
-  wikiPageEl?.classList.add('hidden');
-  filePageEl?.classList.add('hidden');
-  if (filePageEl) filePageEl.path = '';
-  schedulePageEl?.classList.add('hidden');
-  if (schedulePageEl) schedulePageEl.name = '';
-  calendarPageEl?.classList.add('hidden');
-  if (calendarPageEl) calendarPageEl.eventId = '';
-  if (sidebar) sidebar.clearOpenFile();
+  // Mutual exclusion: config replaces any open schedule/calendar page.
+  hideSiblingPanels(sidePanels, 'config');
   if (sidebar) sidebar.clearOpenSchedule();
   configPanelEl?.classList.remove('hidden');
   wikiMainEl?.classList.remove('hidden');
   wikiResizeHandle?.classList.remove('hidden');
 }
 
-/** Show a schedule in the wiki/side panel area. */
+/** Show a schedule in the #wiki-main area. */
 function showSchedulePage(name, { replace = false } = {}) {
   if (!schedulePageEl) return;
   if (schedulePageEl.name === name && !schedulePageEl.classList.contains('hidden')) {
@@ -390,10 +362,9 @@ function showSchedulePage(name, { replace = false } = {}) {
   }
   schedulePageEl.name = name;
   schedulePageEl.classList.remove('hidden');
-  // Mutual exclusion: close any open wiki-page / file-page / config-panel.
+  // Mutual exclusion: close any open config-panel / calendar-page.
   hideSiblingPanels(sidePanels, 'schedule');
-  if (sidebar) sidebar.clearOpenPage();
-  if (sidebar) sidebar.clearOpenFile();
+  if (sidebar) sidebar.clearOpenSchedule();
   wikiMainEl?.classList.remove('hidden');
   wikiResizeHandle?.classList.remove('hidden');
   if (sidebar) sidebar.setOpenSchedule(name);
@@ -407,24 +378,21 @@ function hideSchedulePage() {
   if (schedulePageEl) schedulePageEl.name = '';
   if (sidebar) sidebar.clearOpenSchedule();
   clearPanel('schedule');
-  // If nothing else is visible in the side panel, hide it entirely.
-  const wikiVisible = wikiPageEl && !wikiPageEl.classList.contains('hidden');
-  const fileVisible = filePageEl && !filePageEl.classList.contains('hidden');
+  // If nothing else is visible in #wiki-main, hide it entirely.
   const configVisible = configPanelEl && !configPanelEl.classList.contains('hidden');
-  if (!wikiVisible && !fileVisible && !configVisible) {
+  const calendarVisible = calendarPageEl && !calendarPageEl.classList.contains('hidden');
+  if (!configVisible && !calendarVisible) {
     wikiMainEl?.classList.add('hidden');
     wikiResizeHandle?.classList.add('hidden');
   }
 }
 
-/** Show the calendar editor/page in the wiki/side panel area. */
+/** Show the calendar editor/page in the #wiki-main area. */
 function showCalendarPage(eventId = '') {
   if (!calendarPageEl) return;
   calendarPageEl.eventId = eventId;
   calendarPageEl.classList.remove('hidden');
   hideSiblingPanels(sidePanels, 'calendar');
-  if (sidebar) sidebar.clearOpenPage();
-  if (sidebar) sidebar.clearOpenFile();
   if (sidebar) sidebar.clearOpenSchedule();
   wikiMainEl?.classList.remove('hidden');
   wikiResizeHandle?.classList.remove('hidden');
@@ -434,20 +402,23 @@ function showCalendarPage(eventId = '') {
 function hideCalendarPage() {
   calendarPageEl?.classList.add('hidden');
   if (calendarPageEl) calendarPageEl.eventId = '';
-  const wikiVisible = wikiPageEl && !wikiPageEl.classList.contains('hidden');
-  const fileVisible = filePageEl && !filePageEl.classList.contains('hidden');
   const configVisible = configPanelEl && !configPanelEl.classList.contains('hidden');
   const scheduleVisible = schedulePageEl && !schedulePageEl.classList.contains('hidden');
-  if (!wikiVisible && !fileVisible && !configVisible && !scheduleVisible) {
+  if (!configVisible && !scheduleVisible) {
     wikiMainEl?.classList.add('hidden');
     wikiResizeHandle?.classList.add('hidden');
   }
 }
 
-/** Hide the config panel and the side panel area. */
+/** Hide the config panel and the #wiki-main area. */
 function hideConfigPanel() {
   configPanelEl?.classList.add('hidden');
-  hideWikiView();
+  const scheduleVisible = schedulePageEl && !schedulePageEl.classList.contains('hidden');
+  const calendarVisible = calendarPageEl && !calendarPageEl.classList.contains('hidden');
+  if (!scheduleVisible && !calendarVisible) {
+    wikiMainEl?.classList.add('hidden');
+    wikiResizeHandle?.classList.add('hidden');
+  }
 }
 
 // Intercept clicks on conversation links to vault pages, workspace files,
@@ -466,31 +437,34 @@ document.addEventListener('wiki-open', (e) => {
   const detail = /** @type {CustomEvent} */ (e).detail;
   const page = detail?.page;
   if (page) {
+    // A rename moves the file server-side: close the tab on the old path so
+    // the rename replaces it instead of leaving a stale tab behind.
+    if (detail?.renamedFrom && detail.renamedFrom !== page) closeVaultTab(detail.renamedFrom);
     // Tags-row opens carry `fromTags` so the sidebar stays on the Tags tab
     // and the open-page highlight is visible where the user clicked (#949).
     showWikiPage(page, { switchSidebar: detail?.fromTags !== true });
-    if (detail.editing && wikiPageEl) {
-      // Start editing after the page loads
-      wikiPageEl.startEditing();
+    if (detail?.editing) {
+      // Start editing once the tab's page is mounted (canvas-panel consumes).
+      requestEdit(page);
     }
   }
 });
 
 // A bare-name open ([[Rust]]) resolves server-side to a canonical path
 // (notes/Rust). Adopt it so both sidebar lists highlight the row (#949).
-wikiMainEl?.addEventListener('wiki-page-resolved', (e) => {
+document.addEventListener('wiki-page-resolved', (e) => {
   const path = /** @type {CustomEvent} */ (e).detail?.path;
   if (path && sidebar) sidebar.setOpenPage(path);
 });
 
-// Navigate within wiki-main (wiki-page dispatches wiki-navigate)
-wikiMainEl?.addEventListener('wiki-navigate', (e) => {
+// Navigate within the right column (wiki-page dispatches wiki-navigate)
+document.addEventListener('wiki-navigate', (e) => {
   const page = /** @type {CustomEvent} */ (e).detail?.page;
   if (page) showWikiPage(page);
 });
 
 // Navigate sidebar to folder from editor breadcrumbs
-wikiMainEl?.addEventListener('wiki-navigate-folder', (e) => {
+document.addEventListener('wiki-navigate-folder', (e) => {
   const folder = /** @type {CustomEvent} */ (e).detail?.folder ?? '';
   if (sidebar) {
     sidebar.switchToWiki();
@@ -498,59 +472,58 @@ wikiMainEl?.addEventListener('wiki-navigate-folder', (e) => {
   }
 });
 
-// Close wiki pane via X button
-wikiMainEl?.addEventListener('wiki-close', () => hideWikiView());
+// Close a vault tab: the page's × button and the tab-strip × both route here
+// (the tab strip reuses the same events with a `page`/`path` detail).
+document.addEventListener('wiki-close', (e) => {
+  closeVaultTabFor(/** @type {CustomEvent} */ (e).detail?.page || null);
+});
 
 // Open a workspace file from the files-sidebar (or file-page rename)
 document.addEventListener('file-open', (e) => {
   const detail = /** @type {CustomEvent} */ (e).detail;
-  if (detail?.path) showFilePage(detail);
+  if (detail?.path) {
+    // A rename moves the file server-side: close the tab on the old path.
+    if (detail.renamedFrom && detail.renamedFrom !== detail.path) closeFileTab(detail.renamedFrom);
+    showFilePage(detail);
+  }
 });
 
-// Close file pane via file-page X button
-wikiMainEl?.addEventListener('file-close', () => hideFileView());
+// Close a file tab: the file page's × button and the tab-strip × route here.
+document.addEventListener('file-close', (e) => {
+  closeFileTabFor(/** @type {CustomEvent} */ (e).detail?.path || null);
+});
 
 // Navigate files-sidebar to folder from file-page breadcrumbs
-wikiMainEl?.addEventListener('file-navigate-folder', (e) => {
+document.addEventListener('file-navigate-folder', (e) => {
   const folder = /** @type {CustomEvent} */ (e).detail?.folder ?? '';
   if (sidebar) sidebar.navigateToFilesFolder(folder);
 });
 
-// Handle browser back/forward for wiki/file/schedule navigation
+// Handle browser back/forward. The ?vault= / ?file= params name the active
+// right-column tab; going back to a state without them leaves the client tab
+// list as-is (it persists in client storage) and only dismisses the schedule
+// page, which has no tab state.
 window.addEventListener('popstate', () => {
   const open = getOpenPanel();
-  if (!open) {
-    hideWikiView();
-    hideFileView();
-    hideSchedulePage();
-    return;
-  }
-  if (open.name === 'wiki') {
+  if (open?.name === 'wiki') {
     showWikiPage(open.value, { replace: true });
-  } else if (open.name === 'file') {
+  } else if (open?.name === 'file') {
     showFilePage({ path: open.value }, { replace: true });
-  } else {
+  } else if (open?.name === 'schedule') {
     showSchedulePage(open.value, { replace: true });
+  } else {
+    hideSchedulePage();
   }
 });
 
-// Switch back to chat when sidebar switches to the Chats section.
-// On mobile, opening wiki/files auto-closes the canvas overlay (mutual
-// exclusion with the canvas full-screen overlay; reverse direction is
-// handled in canvas-panel._reflectVisibility).
+// Switching the left sidebar never closes a right-column tab (#2514) — the
+// Chats branch that used to hide the wiki/file views is gone. The schedule
+// and calendar pages still live in #wiki-main and keep their old behavior.
 document.addEventListener('sidebar-section-change', (e) => {
   const section = /** @type {CustomEvent} */ (e).detail?.section;
   if (section === 'conversations') {
-    hideWikiView();
-    hideFileView();
     hideSchedulePage();
     hideCalendarPage();
-  }
-  if ((section === 'wiki' || section === 'files' || section === 'tags')
-      && window.matchMedia('(max-width: 639px)').matches) {
-    if (canvasSnapshot().visible) {
-      canvasDismiss();
-    }
   }
 });
 

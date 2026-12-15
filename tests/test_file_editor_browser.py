@@ -83,17 +83,17 @@ def test_browser_file_editor_scroll_follow_and_overflow(config):
                     document.head.appendChild(style);
 
                     const container = document.createElement('div');
-                    container.id = 'wiki-main';
+                    // The right column's client-pane container (#2514): the
+                    // file editor now lives there instead of #wiki-main.
+                    container.className = 'canvas-client-body';
                     container.style.height = '400px';
-                    container.style.display = 'flex';
-                    container.style.flexDirection = 'column';
                     document.body.appendChild(container);
                 }""")
 
                 # Mount file-page in text mode
                 page.evaluate("""async () => {
                     await import('/static/components/file-page.js');
-                    const wikiMain = document.getElementById('wiki-main');
+                    const wikiMain = document.querySelector('.canvas-client-body');
                     const filePage = document.createElement('file-page');
                     filePage.path = 'tall.py';
                     filePage.kind = 'text';
@@ -103,9 +103,9 @@ def test_browser_file_editor_scroll_follow_and_overflow(config):
                 page.wait_for_selector(".cm-editor")
                 page.wait_for_selector(".cm-scroller")
 
-                # Verify #wiki-main has overflow-y: hidden when file-editor is present
+                # Verify the client pane has overflow-y: hidden when file-editor is present
                 wiki_overflow = page.evaluate("""() => {
-                    return getComputedStyle(document.getElementById('wiki-main')).overflowY;
+                    return getComputedStyle(document.querySelector('.canvas-client-body')).overflowY;
                 }""")
                 assert wiki_overflow == "hidden"
 
@@ -151,9 +151,9 @@ def test_browser_file_editor_scroll_follow_and_overflow(config):
                 assert result["scrollTop"] > 0
                 assert result["cursorVisible"] is True
 
-                # Test non-editor file-page (image mode): #wiki-main must NOT have overflow-y: hidden
+                # Test non-editor file-page (image mode): the client pane must NOT have overflow-y: hidden
                 page.evaluate("""() => {
-                    const wikiMain = document.getElementById('wiki-main');
+                    const wikiMain = document.querySelector('.canvas-client-body');
                     wikiMain.innerHTML = '';
                     const imgPage = document.createElement('file-page');
                     imgPage.path = 'sample.png';
@@ -162,7 +162,7 @@ def test_browser_file_editor_scroll_follow_and_overflow(config):
                 }""")
                 page.wait_for_selector(".file-page-image")
                 img_wiki_overflow = page.evaluate("""() => {
-                    return getComputedStyle(document.getElementById('wiki-main')).overflowY;
+                    return getComputedStyle(document.querySelector('.canvas-client-body')).overflowY;
                 }""")
                 assert img_wiki_overflow != "hidden"
             finally:
