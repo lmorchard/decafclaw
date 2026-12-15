@@ -149,6 +149,51 @@ def test_prose_command_is_advisory(ctx):
     assert "paired skill" in result.text
 
 
+def _draft(ctx, name: str, frontmatter: str):
+    drafts = ctx.config.workspace_path / "agents" / "drafts"
+    drafts.mkdir(parents=True, exist_ok=True)
+    path = drafts / f"{name}.md"
+    path.write_text(_profile_text(frontmatter))
+    return path
+
+
+def test_workspace_draft_reports_stripped_tools(ctx):
+    path = _draft(ctx, "draft", "name: draft\ndescription: draft\ntools: [workspace_read]")
+
+    result = _tools()["agent_profile_validate"](ctx, path=str(path))
+
+    kinds = {finding["kind"] for finding in result.data["findings"]}
+    assert "trust-tier" in kinds
+    assert result.data["tier"] == "workspace"
+
+
+def test_workspace_draft_validates_as_admin_target(ctx):
+    path = _draft(ctx, "draft", "name: draft\ndescription: draft\ntools: [workspace_read]")
+
+    result = _tools()["agent_profile_validate"](ctx, path=str(path), target_tier="admin")
+
+    kinds = {finding["kind"] for finding in result.data["findings"]}
+    assert "trust-tier" not in kinds
+    assert result.data["target_tier"] == "admin"
+    assert "Target tier (simulated): admin" in result.text
+
+
+def test_target_workspace_warns_tools_are_stripped(ctx):
+    text = _profile_text("name: t\ndescription: t\ntools: [workspace_read]")
+
+    result = _tools()["agent_profile_validate"](ctx, text=text, target_tier="workspace")
+
+    messages = " ".join(finding["message"] for finding in result.data["findings"])
+    assert "strips `tools`" in messages
+
+
+def test_unknown_target_tier_is_an_error(ctx):
+    result = _tools()["agent_profile_validate"](ctx, text=_profile_text("name: t\ndescription: t"), target_tier="root")
+
+    assert result.text.startswith("[error:")
+    assert "target_tier" in result.text
+
+
 @pytest.mark.parametrize("missing", [{}, {"path": "", "text": ""}])
 def test_requires_path_or_text(ctx, missing):
     result = _tools()["agent_profile_validate"](ctx, **missing)

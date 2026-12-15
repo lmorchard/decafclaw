@@ -216,6 +216,14 @@ def test_workspace_profile_cannot_preapprove_tools_or_mcp(config, bundled_dir):
     assert profile.mcp_servers == []
 
 
+def test_workspace_drafts_subdirectory_is_not_discovered(config, bundled_dir):
+    drafts = _workspace_dir(config) / "drafts"
+    _write_profile(drafts, "halfbuilt", "name: halfbuilt\ndescription: x\ntools: [workspace_read]")
+
+    assert load_agent_profile(config, "halfbuilt") is None
+    assert "halfbuilt" not in {profile.name for profile in discover_agents(config)}
+
+
 def test_trusted_profile_keeps_tools_and_mcp(config, bundled_dir):
     _write_profile(
         _admin_dir(config),
