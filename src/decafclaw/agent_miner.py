@@ -73,6 +73,9 @@ COVERAGE_TARGET = 0.9
 #: tier hint instead of ``local-fast``.
 FRONTIER_ERROR_RATE = 0.2
 
+#: Per-candidate evidence stays bounded: top tools by call count.
+EVIDENCE_TOP_TOOLS = 8
+
 #: Sidecar files whose mtimes make up a conversation's recency signal.
 _RECENCY_FILES = ("archive.jsonl", "skills.json", "context.json")
 
@@ -113,6 +116,7 @@ class _ConvUsage:
     calls: int = 0
     errors: int = 0
     tool_counts: Counter[str] = field(default_factory=Counter)
+    tool_errors: Counter[str] = field(default_factory=Counter)
 
     @property
     def tools(self) -> frozenset[str]:
@@ -140,6 +144,8 @@ def _telemetry_index(config, *, since: datetime) -> tuple[dict[str, _ConvUsage],
                 usage.tool_counts[tool] += 1
             if record.get("outcome") == "error":
                 usage.errors += 1
+                if tool:
+                    usage.tool_errors[tool] += 1
         if tool:
             tool_totals[tool] += 1
     return per_conv, tool_totals, records
@@ -232,6 +238,10 @@ class SessionSlice:
     tools: tuple[str, ...] = ()
     #: Exact per-tool call counts for this conversation.
     tool_counts: dict[str, int] = field(default_factory=dict)
+    #: Exact per-tool error counts for this conversation.
+    tool_error_counts: dict[str, int] = field(default_factory=dict)
+    #: A scheduled turn's conversation (``schedule-`` prefix).
+    scheduled: bool = False
     #: Fixed-prefix token estimate from ``context.json``; None without it.
     prefix_tokens: int | None = None
 
@@ -262,6 +272,8 @@ def scan_sessions(config, *, since: datetime, usage: dict[str, _ConvUsage]) -> l
                 tool_errors=conv_usage.errors if conv_usage else 0,
                 tools=tuple(sorted(conv_usage.tool_counts)) if conv_usage else (),
                 tool_counts=dict(conv_usage.tool_counts) if conv_usage else {},
+                tool_error_counts=dict(conv_usage.tool_errors) if conv_usage else {},
+                scheduled=conv_id.startswith("schedule-"),
                 prefix_tokens=_prefix_tokens(conv_dir),
             )
         )
@@ -274,9 +286,11 @@ class FootprintCluster:
 
     tools: tuple[str, ...]
     tool_calls: Counter[str]
+    tool_errors: Counter[str]
     conversation_ids: list[str]
     calls: int
     errors: int
+    scheduled_sessions: int = 0
 
     @property
     def sessions(self) -> int:
@@ -314,15 +328,19 @@ def skillless_themes(
     for tools, group in groups.items():
         if len(group) >= min_conversations:
             tool_calls: Counter[str] = Counter()
+            tool_errors: Counter[str] = Counter()
             for session in group:
                 tool_calls.update(session.tool_counts)
+                tool_errors.update(session.tool_error_counts)
             clusters.append(
                 FootprintCluster(
                     tools=tuple(sorted(tools)),
                     tool_calls=tool_calls,
+                    tool_errors=tool_errors,
                     conversation_ids=sorted(s.conv_id for s in group),
                     calls=sum(s.tool_calls for s in group),
                     errors=sum(s.tool_errors for s in group),
+                    scheduled_sessions=sum(1 for s in group if s.scheduled),
                 )
             )
         else:
@@ -339,6 +357,7 @@ class CooccurrencePair:
     skills: tuple[str, str]
     session_count: int
     sample_sessions: list[str]
+    session_ids: list[str]
 
 
 def cooccurrence_pairs(
@@ -362,11 +381,12 @@ def cooccurrence_pairs(
     pairs = [
         CooccurrencePair(
             skills=pair,
-            session_count=len(conv_ids),
+            session_count=len(set(conv_ids)),
             sample_sessions=sorted(set(conv_ids))[:3],
+            session_ids=sorted(set(conv_ids)),
         )
         for pair, conv_ids in pair_sessions.items()
-        if len(conv_ids) >= min_sessions
+        if len(set(conv_ids)) >= min_sessions
     ]
     pairs.sort(key=lambda p: (-p.session_count, p.skills))
     return pairs[:top]
@@ -415,6 +435,24 @@ def _tier_hint(error_rate: float) -> tuple[str, str]:
     return "local-fast", f"observed tool-error rate {error_rate:.0%} — routine work a fast local model handles"
 
 
+def _schedule_share(scheduled: int, sessions: int) -> float:
+    return round(scheduled / sessions, 3) if sessions else 0.0
+
+
+def _tool_evidence(tool_calls: Counter[str], tool_errors: Counter[str]) -> list[dict[str, Any]]:
+    """Top tools by call count with per-tool error rates (bounded)."""
+    ordered = sorted(tool_calls.items(), key=lambda kv: (-kv[1], kv[0]))[:EVIDENCE_TOP_TOOLS]
+    return [
+        {
+            "tool": tool,
+            "calls": calls,
+            "errors": tool_errors.get(tool, 0),
+            "error_rate": round(tool_errors.get(tool, 0) / calls, 3) if calls else 0.0,
+        }
+        for tool, calls in ordered
+    ]
+
+
 def _slug(text: str) -> str:
     slug = re.sub(r"[^a-z0-9]+", "-", text.lower()).strip("-")
     return slug or "candidate"
@@ -446,6 +484,8 @@ def _footprint_candidate(cluster: FootprintCluster, *, taken: set[str], days: in
     ordered = sorted(cluster.tool_calls.items(), key=lambda kv: (-kv[1], kv[0]))
     name = _unique_name(_slug("-".join(tool for tool, _ in ordered[:2])), taken)
     tier, rationale = _tier_hint(cluster.error_rate)
+    tool_evidence = _tool_evidence(cluster.tool_calls, cluster.tool_errors)
+    share = _schedule_share(cluster.scheduled_sessions, cluster.sessions)
     return Candidate(
         name=name,
         kind="tool-footprint",
@@ -458,13 +498,21 @@ def _footprint_candidate(cluster: FootprintCluster, *, taken: set[str], days: in
                 f"{cluster.calls} tool calls in {days} days)"
             ),
             "sessions": cluster.sessions,
+            "scheduled_sessions": cluster.scheduled_sessions,
+            "schedule_share": share,
             "calls": cluster.calls,
             "errors": cluster.errors,
             "error_rate": round(cluster.error_rate, 3),
             "tools": list(cluster.tools),
             "tool_calls": dict(cluster.tool_calls),
+            "tool_errors": dict(cluster.tool_errors),
+            "tool_evidence": tool_evidence,
             "sample_conversations": cluster.conversation_ids[:5],
-            "summary_line": f"{cluster.sessions} sessions / {cluster.calls} calls — {', '.join(cluster.tools)}",
+            "summary_line": (
+                f"{cluster.sessions} sessions ({cluster.scheduled_sessions} scheduled, {share:.0%}) / "
+                f"{cluster.calls} calls / {cluster.errors} errors ({cluster.error_rate:.0%}) — "
+                f"{', '.join(cluster.tools)}"
+            ),
             "draft_note": (
                 f"Generated from {cluster.sessions} sessions / {cluster.calls} tool calls in the last "
                 f"{days} days. Review before installing."
@@ -478,29 +526,63 @@ def _footprint_candidate(cluster: FootprintCluster, *, taken: set[str], days: in
     )
 
 
-def _pair_candidate(pair: CooccurrencePair, *, taken: set[str], days: int) -> Candidate:
+def _pair_candidate(
+    pair: CooccurrencePair,
+    *,
+    sessions_by_id: dict[str, SessionSlice],
+    taken: set[str],
+    days: int,
+) -> Candidate:
     name = _unique_name(_slug(f"{pair.skills[0]}-{pair.skills[1]}"), taken)
+    group = [sessions_by_id[sid] for sid in pair.session_ids if sid in sessions_by_id]
+    calls = sum(session.tool_calls for session in group)
+    errors = sum(session.tool_errors for session in group)
+    tool_calls: Counter[str] = Counter()
+    tool_errors: Counter[str] = Counter()
+    for session in group:
+        tool_calls.update(session.tool_counts)
+        tool_errors.update(session.tool_error_counts)
+    error_rate = errors / calls if calls else 0.0
+    tier, rationale = _tier_hint(error_rate)
+    tool_evidence = _tool_evidence(tool_calls, tool_errors)
+    tools = [entry["tool"] for entry in tool_evidence]
+    scheduled = sum(1 for session in group if session.scheduled)
+    share = _schedule_share(scheduled, len(group))
     return Candidate(
         name=name,
         kind="skill-pair",
-        tier_hint="local-fast",
-        tier_rationale="skill-pair candidates carry no tool-error signal; start local-fast and escalate on friction",
+        tier_hint=tier,
+        tier_rationale=rationale,
         evidence={
             "description": (
                 f"Specialist pairing the {pair.skills[0]} and {pair.skills[1]} skills "
                 f"({pair.session_count} sessions in {days} days)"
             ),
             "sessions": pair.session_count,
+            "scheduled_sessions": scheduled,
+            "schedule_share": share,
+            "calls": calls,
+            "errors": errors,
+            "error_rate": round(error_rate, 3),
             "skills": list(pair.skills),
+            "tools": tools,
+            "tool_calls": {entry["tool"]: entry["calls"] for entry in tool_evidence},
+            "tool_errors": {entry["tool"]: entry["errors"] for entry in tool_evidence},
+            "tool_evidence": tool_evidence,
             "sample_sessions": pair.sample_sessions,
-            "summary_line": f"{pair.session_count} sessions — {' + '.join(pair.skills)}",
+            "summary_line": (
+                f"{pair.session_count} sessions ({scheduled} scheduled, {share:.0%}) / "
+                f"{calls} calls / {errors} errors ({error_rate:.0%}) — "
+                f"{' + '.join(pair.skills)}; tools: {', '.join(tools) or '(none)'}"
+            ),
             "draft_note": (
                 f"Generated from {pair.session_count} sessions co-activating these skills in the last "
                 f"{days} days. Review before installing."
             ),
             "body_guidance": (
-                f"Your work mirrors {pair.session_count} recent sessions that paired these skills; pin "
-                f"them and stay inside the skills' tool surface."
+                f"Your work mirrors {pair.session_count} recent sessions that paired these skills. "
+                f"Pin them, declare exactly the observed tools in `tools`, and say so when a task "
+                f"needs a tool outside that set."
             ),
         },
     )
@@ -558,6 +640,7 @@ def mine_candidates(
     sessions = scan_sessions(config, since=since, usage=per_conv)
     clusters, solos = skillless_themes(sessions)
     pairs = cooccurrence_pairs(sessions)
+    sessions_by_id = {session.conv_id: session for session in sessions}
 
     profiles = discover_agents(config)
     known = sorted(profile.name for profile in profiles)
@@ -589,7 +672,7 @@ def mine_candidates(
             continue
         if fresh_pairs >= top:
             continue
-        candidates.append(_pair_candidate(pair, taken=taken, days=days))
+        candidates.append(_pair_candidate(pair, sessions_by_id=sessions_by_id, taken=taken, days=days))
         fresh_pairs += 1
 
     return MiningResult(
@@ -702,13 +785,24 @@ def build_summary_markdown(result: MiningResult) -> str:
     lines.append("")
     if result.candidates:
         for candidate in result.candidates:
+            evidence = candidate.evidence
             lines.append(f"### {candidate.name} ({candidate.kind}, tier hint: {candidate.tier_hint})")
-            lines.append(f"- {candidate.evidence['summary_line']}")
+            lines.append(f"- {evidence['summary_line']}")
             lines.append(f"- Tier rationale: {candidate.tier_rationale}")
-            if candidate.evidence.get("tools"):
-                lines.append("- Observed tool allowlist: " + ", ".join(f"`{t}`" for t in candidate.evidence["tools"]))
-            if candidate.evidence.get("skills"):
-                lines.append("- Co-activated skills: " + ", ".join(f"`{s}`" for s in candidate.evidence["skills"]))
+            if evidence.get("tool_evidence"):
+                tools = ", ".join(
+                    f"`{entry['tool']}` ({entry['calls']} calls, {entry['error_rate']:.0%} errors)"
+                    for entry in evidence["tool_evidence"][:5]
+                )
+                lines.append(f"- Observed tools: {tools}")
+            if evidence.get("skills"):
+                lines.append("- Co-activated skills: " + ", ".join(f"`{s}`" for s in evidence["skills"]))
+            if evidence.get("calls"):
+                lines.append(
+                    f"- Calls: {evidence['calls']} — errors: {evidence['errors']} "
+                    f"({evidence['error_rate']:.0%}) — scheduled: "
+                    f"{evidence.get('scheduled_sessions', 0)} ({evidence.get('schedule_share', 0.0):.0%})"
+                )
     else:
         lines.append("(none — every recurring pattern in this window is covered by an existing profile)")
     lines.append("")
