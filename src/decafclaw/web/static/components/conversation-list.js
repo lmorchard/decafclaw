@@ -1,10 +1,18 @@
-import { LitElement, html, nothing } from 'lit';
+import { LitElement, html, nothing, render } from 'lit';
 import { ApiError, DefaultService } from '../lib/api-client/index.js';
 import { parentConvIdOf } from '../lib/conversation-store.js';
 import { STATUS_TITLE_LABELS } from '../lib/constants.js';
 import { activateOnEnterOrSpace } from '../lib/row-activation.js';
 import { showConfirm, showPrompt } from '../lib/confirm.js';
 import { showToast } from '../lib/toast.js';
+
+/**
+ * Tallest the new-session menu grows before it scrolls (#2519), and the
+ * space under the trigger below which the menu flips above it instead of
+ * running off the viewport bottom.
+ */
+const NEW_MENU_MAX_HEIGHT = 320;
+const NEW_MENU_MIN_SPACE = 120;
 
 /**
  * Validate a folder display name (one segment, not a full path). Folder names
@@ -23,6 +31,13 @@ export function folderNameError(name) {
  * parent row per session with per-row status badges (#1115, #2013), the folder
  * breadcrumbs and rows (#1277 drag-and-drop move targets), the session search
  * box (#1451), and the create actions at the bottom of the list (#1524).
+ *
+ * The Chats action row carries exactly two create controls (#2519): the
+ * new-session menu — a fixed-positioned popover portaled to a body-level
+ * mount and anchored to its trigger with `--nsm-*` variables the way the MCP
+ * panel anchors its own (#2351) — and `+ Folder`. Home is not a button: the
+ * first Chats render of a page load makes sure the store's listing includes
+ * the Home conversation so it lists as an ordinary row.
  *
  * The parent {@link ConversationSidebar} keeps tab state (which sidebar section
  * is shown) and forwards the shared store; this component owns everything that
@@ -44,6 +59,8 @@ export class ConversationList extends LitElement {
     _searchMatches: { type: Array, state: true },
     _searchPending: { type: Boolean, state: true },
     _searchError: { type: String, state: true },
+    /** Whether the new-session menu popover is open (#2519). */
+    _newSessionMenuOpen: { type: Boolean, state: true },
   };
 
   createRenderRoot() { return this; }
@@ -78,6 +95,25 @@ export class ConversationList extends LitElement {
     this._searchTimer = null;
     /** @type {number} newest search request; stale responses are dropped */
     this._searchSeq = 0;
+    /** Whether the new-session menu is open (#2519) */
+    this._newSessionMenuOpen = false;
+    /**
+     * Body-level mount the new-session menu portals into, so the fixed
+     * popover floats over the page instead of being clipped by the sidebar's
+     * `overflow: hidden` (or by the mobile drawer's transform) (#2519).
+     * @type {HTMLElement|null}
+     */
+    this._menuMount = null;
+    /** Inline `--nsm-*` variables anchoring the menu near the trigger (#2519). */
+    this._menuAnchorStyle = '';
+    /** @type {((e: MouseEvent) => void)|null} outside-click dismissal while the menu is open */
+    this._onMenuDocClick = null;
+    /** @type {((e: KeyboardEvent) => void)|null} Escape dismissal while open */
+    this._onMenuKeydown = null;
+    /** @type {(() => void)|null} viewport re-anchoring while the menu is open */
+    this._onMenuViewportChange = null;
+    /** Whether this page load already resolved the Home conversation (#2519). */
+    this._homeChecked = false;
   }
 
   connectedCallback() {
@@ -92,6 +128,11 @@ export class ConversationList extends LitElement {
     // Close any open per-row session menu on an outside click.
     this._onDocumentClick = (/** @type {MouseEvent} */ e) => this.#handleDocumentClick(e);
     document.addEventListener('click', this._onDocumentClick);
+    if (!this._menuMount) {
+      this._menuMount = document.createElement('div');
+      this._menuMount.className = 'new-session-menu-mount';
+      document.body.appendChild(this._menuMount);
+    }
   }
 
   disconnectedCallback() {
@@ -99,6 +140,12 @@ export class ConversationList extends LitElement {
     document.removeEventListener('click', this._onDocumentClick);
     this.store?.removeEventListener('change', this._onStoreChange);
     this.store?.removeEventListener('conv-folder', this._onConvFolder);
+    this.#cleanupNewSessionMenuListeners();
+    if (this._menuMount) {
+      render(nothing, this._menuMount);
+      this._menuMount.remove();
+      this._menuMount = null;
+    }
   }
 
   /** @param {Map} changedProps */
@@ -115,6 +162,8 @@ export class ConversationList extends LitElement {
         this._onStoreChange();
       }
     }
+    this.#syncNewSessionMenu();
+    if (this.active && this._chatSection === '') this.#maybeEnsureHome();
   }
 
   /**
@@ -137,15 +186,47 @@ export class ConversationList extends LitElement {
     return this.store?.currentConvId || '';
   }
 
-  async #handleHome() {
-    try {
-      const data = await DefaultService.getHomeConversationApiConversationsHomeGet();
-      if (data?.conv_id) {
-        this.#selectConversation(data.conv_id);
+  /**
+   * Home is an ordinary Chats row now, not a sidebar button (#2519): on the
+   * first Chats render of a page load, make sure the store's listing includes
+   * the Home conversation — fetch (or lazily create) it through
+   * `GET /api/conversations/home` and refresh the session list so its row
+   * appears like any other. Session tools and notification links keep
+   * creating Home on their own.
+   */
+  #maybeEnsureHome() {
+    if (this._homeChecked) return;
+    const store = this.store;
+    if (!store) return;
+    this._homeChecked = true;
+    if (this.#storeHasHome()) return;
+    void (async () => {
+      try {
+        const data = await DefaultService.getHomeConversationApiConversationsHomeGet();
+        if (data?.conv_id) {
+          await store.listSessions(store.currentFolder ?? '');
+        }
+      } catch (e) {
+        console.warn('Failed to fetch home conversation', e);
       }
-    } catch (e) {
-      console.warn('Failed to fetch home conversation', e);
-    }
+    })();
+  }
+
+  /**
+   * Whether the store's listings already include the user's Home
+   * conversation. Mirrors the server's `is_home_conv_id`: the canonical id
+   * is `web-{user}-home`, so a `web-*`-prefixed, `-home`-suffixed id in the
+   * flat listing or the session hierarchy counts.
+   * @returns {boolean}
+   */
+  #storeHasHome() {
+    const store = this.store;
+    if (!store) return false;
+    /** @param {string} id */
+    const isHome = (id) => typeof id === 'string' && id.startsWith('web-') && id.endsWith('-home');
+    if ((store.conversations || []).some((c) => isHome(c?.conv_id || ''))) return true;
+    const sessions = [...(store.sessions || []), ...(store.pinnedSessions || [])];
+    return sessions.some((s) => (s?.conversations || []).some((c) => isHome(c?.conv_id || '')));
   }
 
   /**
@@ -187,46 +268,168 @@ export class ConversationList extends LitElement {
   }
 
   /**
-   * The specialist launcher beside + Chat (#2339): a compact menu listing
-   * the standalone-capable profiles from `GET /api/agents`. Hidden while
-   * the list is empty — instances without specialist profiles never see it.
+   * The new-session menu trigger (#2519): one button in the Chats action row
+   * that summons the object-class creator — ordinary Chat first, then every
+   * standalone-capable specialist profile from `GET /api/agents`. The menu
+   * itself portals to a body-level mount and anchors near this trigger with
+   * `--nsm-*` variables (see #syncNewSessionMenu).
+   * @returns {import('lit').TemplateResult}
+   */
+  #renderNewSessionMenuTrigger() {
+    return html`
+      <button
+        type="button"
+        class="new-session-menu-btn outline"
+        aria-haspopup="menu"
+        aria-expanded=${this._newSessionMenuOpen ? 'true' : 'false'}
+        aria-label="New session"
+        title="Start a new chat or specialist session"
+        @click=${() => { this._newSessionMenuOpen = !this._newSessionMenuOpen; }}
+      >+ New</button>
+    `;
+  }
+
+  /**
+   * Keep the portaled new-session menu in sync with `_newSessionMenuOpen`
+   * (#2519): attach the dismissal and re-anchoring listeners when it opens
+   * and detach them when it closes, then render the menu (or nothing) into
+   * the body-level mount — the same lifecycle the MCP panel's anchor uses
+   * (#2351). The menu closes itself when the action row it belongs to stops
+   * rendering (tab switch, archived/system section, active search).
+   */
+  #syncNewSessionMenu() {
+    const rowVisible = this.active && this._chatSection === '' && !this._searchQuery.trim();
+    if (this._newSessionMenuOpen && !rowVisible) {
+      this._newSessionMenuOpen = false;
+    }
+    if (this._newSessionMenuOpen && !this._onMenuDocClick) {
+      this.#positionNewSessionMenu();
+      this._onMenuViewportChange = () => {
+        this.#positionNewSessionMenu();
+        this.requestUpdate();
+      };
+      window.addEventListener('resize', this._onMenuViewportChange);
+      window.addEventListener('scroll', this._onMenuViewportChange, true);
+      this._onMenuDocClick = (/** @type {MouseEvent} */ e) => {
+        const target = /** @type {Element|null} */ (e.target);
+        if (this._menuMount?.contains(target)) return;
+        if (this.contains(target)) return;
+        this._newSessionMenuOpen = false;
+      };
+      document.addEventListener('click', this._onMenuDocClick);
+      this._onMenuKeydown = (/** @type {KeyboardEvent} */ e) => {
+        if (e.key !== 'Escape') return;
+        this._newSessionMenuOpen = false;
+        /** @type {HTMLElement|null} */ (this.querySelector('.new-session-menu-btn'))?.focus();
+      };
+      document.addEventListener('keydown', this._onMenuKeydown);
+    } else if (!this._newSessionMenuOpen && this._onMenuDocClick) {
+      this.#cleanupNewSessionMenuListeners();
+      this._menuAnchorStyle = '';
+    }
+    if (this._menuMount) render(this.#newSessionMenu(), this._menuMount, { host: this });
+  }
+
+  #cleanupNewSessionMenuListeners() {
+    if (this._onMenuDocClick) {
+      document.removeEventListener('click', this._onMenuDocClick);
+      this._onMenuDocClick = null;
+    }
+    if (this._onMenuKeydown) {
+      document.removeEventListener('keydown', this._onMenuKeydown);
+      this._onMenuKeydown = null;
+    }
+    if (this._onMenuViewportChange) {
+      window.removeEventListener('resize', this._onMenuViewportChange);
+      window.removeEventListener('scroll', this._onMenuViewportChange, true);
+      this._onMenuViewportChange = null;
+    }
+  }
+
+  /**
+   * Popover-style proximity anchoring (#2519), mirroring the MCP panel
+   * (#2351): read the trigger's viewport rect and publish the position as
+   * `--nsm-*` variables the menu's fixed layout consumes, so it opens beside
+   * the button that summoned it instead of clipping at the sidebar edge. The
+   * action row hugs the viewport bottom, so the menu flips above the trigger
+   * when the space below is too small. With no trigger in view (collapsed or
+   * hidden sidebar) no variables are published and the menu keeps its
+   * default bottom-right placement.
+   */
+  #positionNewSessionMenu() {
+    const trigger = this.querySelector('.new-session-menu-btn');
+    if (!trigger) {
+      this._menuAnchorStyle = '';
+      return;
+    }
+    const rect = trigger.getBoundingClientRect();
+    if (rect.width === 0 && rect.height === 0) {
+      // No trigger in view: keep the default placement (#2519).
+      this._menuAnchorStyle = '';
+      return;
+    }
+    const viewportWidth = window.innerWidth || 1024;
+    const viewportHeight = window.innerHeight || 768;
+    const width = Math.min(240, viewportWidth - 16);
+    const left = Math.min(Math.max(8, rect.left), Math.max(8, viewportWidth - width - 8));
+    const spaceBelow = viewportHeight - rect.bottom - 8;
+    const spaceAbove = rect.top - 8;
+    if (spaceBelow < NEW_MENU_MIN_SPACE && spaceAbove > spaceBelow) {
+      const bottom = viewportHeight - rect.top + 4;
+      const maxHeight = Math.max(120, Math.min(NEW_MENU_MAX_HEIGHT, spaceAbove));
+      this._menuAnchorStyle = `--nsm-left:${left}px;--nsm-right:auto;--nsm-top:auto;`
+        + `--nsm-bottom:${bottom}px;--nsm-width:${width}px;--nsm-max:${maxHeight}px;`;
+    } else {
+      const top = rect.bottom + 4;
+      const maxHeight = Math.max(120, Math.min(NEW_MENU_MAX_HEIGHT, spaceBelow));
+      this._menuAnchorStyle = `--nsm-left:${left}px;--nsm-right:auto;--nsm-top:${top}px;`
+        + `--nsm-bottom:auto;--nsm-width:${width}px;--nsm-max:${maxHeight}px;`;
+    }
+  }
+
+  /**
+   * The portaled new-session menu: ordinary Chat first, then one item per
+   * standalone specialist profile (#2339, #2519). Choosing an item creates
+   * the session in the folder being viewed on the current model and closes
+   * the menu.
    * @returns {import('lit').TemplateResult | typeof nothing}
    */
-  #renderSpecialistLauncher() {
+  #newSessionMenu() {
+    if (!this._newSessionMenuOpen) return nothing;
     const agents = this.store?.agents || [];
-    if (agents.length === 0) return nothing;
     return html`
-      <details
-        class="specialist-launcher"
-        @toggle=${this.#handleConversationMenuToggle}
-        @keydown=${this.#handleConversationMenuKeydown}
-      >
-        <summary
-          class="specialist-launcher-btn"
-          aria-haspopup="menu"
-          aria-label="New specialist session"
-          title="Launch a standalone specialist session"
-        >+ Specialist</summary>
-        <div class="specialist-launcher-items" role="menu">
-          ${agents.map((a) => html`
-            <button
-              type="button"
-              role="menuitem"
-              class="specialist-launcher-item"
-              title=${a.description || a.name}
-              @click=${(/** @type {MouseEvent} */ e) => {
-                e.stopPropagation();
-                const target = /** @type {Element} */ (e.currentTarget);
-                /** @type {HTMLDetailsElement|null} */ (target.closest('details')).open = false;
-                this.#handleSpecialist(a.name);
-              }}
-            >
-              <span class="specialist-launcher-name">${a.name}</span>
-              ${a.description ? html`<span class="specialist-launcher-desc">${a.description}</span>` : nothing}
-            </button>
-          `)}
-        </div>
-      </details>
+      <div class="new-session-menu" role="menu" aria-label="New session" style=${this._menuAnchorStyle}>
+        <button
+          type="button"
+          role="menuitem"
+          class="new-session-menu-item"
+          title="Start an ordinary chat"
+          @click=${(/** @type {MouseEvent} */ e) => {
+            e.stopPropagation();
+            this._newSessionMenuOpen = false;
+            this.#handleNew();
+          }}
+        >
+          <span class="new-session-menu-item-name">Chat</span>
+          <span class="new-session-menu-item-desc">A new ordinary chat</span>
+        </button>
+        ${agents.map((a) => html`
+          <button
+            type="button"
+            role="menuitem"
+            class="new-session-menu-item"
+            title=${a.description || a.name}
+            @click=${(/** @type {MouseEvent} */ e) => {
+              e.stopPropagation();
+              this._newSessionMenuOpen = false;
+              this.#handleSpecialist(a.name);
+            }}
+          >
+            <span class="new-session-menu-item-name">${a.name}</span>
+            ${a.description ? html`<span class="new-session-menu-item-desc">${a.description}</span>` : nothing}
+          </button>
+        `)}
+      </div>
     `;
   }
 
@@ -756,9 +959,9 @@ export class ConversationList extends LitElement {
     return nothing;
   }
 
-  /** Close every open per-row session menu and the specialist launcher. */
+  /** Close every open per-row session menu. */
   #closeConversationMenus() {
-    for (const menu of Array.from(this.renderRoot.querySelectorAll('details.conv-menu[open], details.specialist-launcher[open]'))) {
+    for (const menu of Array.from(this.renderRoot.querySelectorAll('details.conv-menu[open]'))) {
       /** @type {HTMLDetailsElement} */ (menu).open = false;
     }
   }
@@ -767,7 +970,7 @@ export class ConversationList extends LitElement {
   #handleConversationMenuToggle(e) {
     const menu = /** @type {HTMLDetailsElement} */ (e.currentTarget);
     if (!menu.open) return;
-    for (const other of Array.from(this.renderRoot.querySelectorAll('details.conv-menu[open], details.specialist-launcher[open]'))) {
+    for (const other of Array.from(this.renderRoot.querySelectorAll('details.conv-menu[open]'))) {
       if (other !== menu) /** @type {HTMLDetailsElement} */ (other).open = false;
     }
   }
@@ -784,7 +987,7 @@ export class ConversationList extends LitElement {
   /** @param {MouseEvent} e */
   #handleDocumentClick(e) {
     const target = /** @type {Element|null} */ (e.target);
-    if (target?.closest('conversation-list details.conv-menu, conversation-list details.specialist-launcher')) return;
+    if (target?.closest('conversation-list details.conv-menu')) return;
     this.#closeConversationMenus();
   }
 
@@ -1215,9 +1418,7 @@ export class ConversationList extends LitElement {
       </div>
       ${this.active && this._chatSection === '' && !this._searchQuery.trim() ? html`
         <div class="vault-action-btns">
-          <button class="home-lobby-btn outline" @click=${() => this.#handleHome()} title="Home" aria-label="Home">⌂ Home</button>
-          <button class="new-conv-btn outline" @click=${this.#handleNew} title="New chat (⌘K)" aria-label="New chat">+ Chat</button>
-          ${this.#renderSpecialistLauncher()}
+          ${this.#renderNewSessionMenuTrigger()}
           <button class="wiki-new-folder-btn outline" @click=${() => this.#createChatFolder()} aria-label="New chat folder">+ Folder</button>
         </div>
       ` : nothing}
