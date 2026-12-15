@@ -54,7 +54,9 @@ starter profiles for human review.
    recommendation with its evidence (sessions, calls, errors, schedule
    share), the observed tool allowlist, and the full draft quoted in code
    fences, labeled PROPOSALS AWAITING HUMAN REVIEW. Mention suppressed
-   clusters and any schedule gaps the scan flagged.
+   clusters, any withheld candidates (qualified but lacking tool
+   evidence), the always-loaded baseline the scan excluded from pair
+   mining, and any schedule gaps the scan flagged.
 
 ## Safety barrier
 

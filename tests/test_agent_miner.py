@@ -23,6 +23,7 @@ from decafclaw.agent_miner import (
     Candidate,
     SessionSlice,
     _telemetry_index,
+    always_loaded_baseline,
     build_summary_markdown,
     cooccurrence_pairs,
     draft_candidate_markdown,
@@ -98,6 +99,26 @@ def _profile(base, name: str, tools: list[str] | None = None, skills: list[str] 
     path = base / f"{name}.md"
     path.write_text(f"---\n{frontmatter}---\n\nBody for {name}.\n")
     return path
+
+
+def _baseline_skills(config, *names: str) -> None:
+    """Pin ``config.discovered_skills`` to always-loaded trusted-tier skills.
+
+    Mirrors what the runtime populates at startup (#957/#744) so the miner
+    sees the same per-turn baseline an ordinary conversation carries.
+    """
+    from decafclaw.skills import SkillInfo
+
+    config.discovered_skills = [
+        SkillInfo(
+            name=name,
+            description=f"{name} baseline",
+            location=Path("/nonexistent-skill-location"),
+            always_loaded=True,
+            trust_tier="bundled",
+        )
+        for name in names
+    ]
 
 
 @pytest.fixture
@@ -220,6 +241,21 @@ def test_skillless_themes_clusters_and_solos():
     assert [s.conv_id for s in solos] == ["conv-solo"]
 
 
+def test_skillless_themes_baseline_only_sessions_count_as_skillless():
+    """Sessions whose skills are all always-loaded baseline count as skill-less (#2525)."""
+    sessions = [
+        _slice("conv-a", ["shell", "workspace_read"], skills=("background", "vault")),
+        _slice("conv-b", ["shell", "workspace_read"], skills=("mcp",)),
+        _slice("conv-c", ["shell"], skills=("background", "mcp", "vault", "dream")),  # on-demand dream — excluded
+        _slice("conv-d", ["shell"], calls_per_tool=25),  # truly skill-less — solo observation
+    ]
+    clusters, solos = skillless_themes(sessions, baseline=frozenset({"background", "mcp", "vault"}))
+    assert len(clusters) == 1
+    assert clusters[0].tools == ("shell", "workspace_read")
+    assert clusters[0].conversation_ids == ["conv-a", "conv-b"]
+    assert [s.conv_id for s in solos] == ["conv-d"]
+
+
 # -- Skill co-occurrence ------------------------------------------------------
 
 
@@ -263,8 +299,10 @@ def test_cooccurrence_pairs_threshold_and_ordering():
         _slice("conv-a", [], skills=("vault", "dream")),
         _slice("conv-b", [], skills=("vault", "dream")),
         _slice("conv-c", [], skills=("dream", "vault")),
-        _slice("conv-d", [], skills=("vault", "ssh")),  # below threshold
-        _slice("conv-e", [], skills=("vault",)),  # single skill — ignored
+        _slice("conv-d", [], skills=("ssh", "tab")),  # below threshold
+        _slice("conv-e", [], skills=("tab", "mail")),  # below threshold
+        _slice("conv-f", [], skills=("mail", "ssh")),  # below threshold
+        _slice("conv-g", [], skills=("vault",)),  # single skill — ignored
     ]
     pairs = cooccurrence_pairs(sessions)
     assert len(pairs) == 1
@@ -272,6 +310,83 @@ def test_cooccurrence_pairs_threshold_and_ordering():
     assert pairs[0].session_count == 3
     assert pairs[0].sample_sessions == ["conv-a", "conv-b", "conv-c"]
     assert pairs[0].session_ids == ["conv-a", "conv-b", "conv-c"]
+
+
+def test_cooccurrence_pairs_excludes_baseline_skills():
+    """Always-loaded baseline skills never form pair candidates (#2525 cause 1)."""
+    sessions = [
+        _slice("conv-a", [], skills=("background", "mcp", "vault")),
+        _slice("conv-b", [], skills=("background", "mcp", "vault")),
+        _slice("conv-c", [], skills=("background", "mcp", "vault")),
+        _slice("conv-d", [], skills=("background", "mcp", "vault", "skill-x")),
+        _slice("conv-e", [], skills=("background", "mcp", "vault", "skill-x")),
+        _slice("conv-f", [], skills=("background", "mcp", "vault", "skill-x")),
+        _slice("conv-g", [], skills=("skill-x", "skill-y")),
+        _slice("conv-h", [], skills=("skill-x", "skill-y")),
+        _slice("conv-i", [], skills=("skill-x", "skill-y")),
+        # Noise sessions: without the exclusion the baseline trio would sit
+        # at 6/10 marginals and pass the lift guard — so a regression that
+        # ignores `baseline` emits the baseline pairs and fails here.
+        _slice("conv-n1", [], skills=("skill-p", "skill-q")),
+        _slice("conv-n2", [], skills=("skill-q", "skill-r")),
+        _slice("conv-n3", [], skills=("skill-r", "skill-p")),
+        _slice("conv-n4", [], skills=("skill-p", "skill-t")),
+    ]
+    pairs = cooccurrence_pairs(sessions, baseline=frozenset({"background", "mcp", "vault"}))
+    assert [(p.skills, p.session_count) for p in pairs] == [(("skill-x", "skill-y"), 3)]
+
+
+def test_cooccurrence_pairs_requires_lift_over_marginals():
+    """A pair at chance level (lift ≈ 1.0) is explained by frequency, not task shape (#2525)."""
+    chance = [
+        _slice("conv-a", [], skills=("skill-x", "skill-y")),
+        _slice("conv-b", [], skills=("skill-x", "skill-y")),
+        _slice("conv-c", [], skills=("skill-x", "skill-y")),
+    ]
+    # Both skills sit in every eligible session: co-occurrence is exactly
+    # what the marginals predict, so no pair qualifies.
+    assert cooccurrence_pairs(chance) == []
+    # The guard is the lift itself — relaxing it admits the chance pair.
+    assert [(p.skills, p.session_count) for p in cooccurrence_pairs(chance, min_lift=1.0)] == [
+        (("skill-x", "skill-y"), 3)
+    ]
+    # A correlated pair beats independence: the noise sessions drop the
+    # marginals, so (skill-x, skill-y) co-occurs above chance.
+    correlated = chance + [
+        _slice("conv-n1", [], skills=("skill-p", "skill-q")),
+        _slice("conv-n2", [], skills=("skill-q", "skill-r")),
+        _slice("conv-n3", [], skills=("skill-r", "skill-p")),
+    ]
+    assert [(p.skills, p.session_count) for p in cooccurrence_pairs(correlated)] == [(("skill-x", "skill-y"), 3)]
+
+
+def test_cooccurrence_pairs_collapses_schedule_wakeups():
+    """Recurring schedule wakeups count as one entity per schedule, not per wakeup (#2525 cause 2)."""
+
+    def _wake(name: str, day: str) -> SessionSlice:
+        return SessionSlice(
+            conv_id=f"schedule-{name}-202612{day}-030000",
+            activated_skills=("skill-x", "skill-y"),
+            scheduled=True,
+            schedule_name=name,
+        )
+
+    sessions = [
+        _slice("conv-a", [], skills=("skill-x", "skill-y")),
+        _slice("conv-b", [], skills=("skill-x", "skill-y")),
+        _wake("dream", "10"),
+        _wake("dream", "11"),
+        _wake("dream", "12"),
+        _wake("garden", "10"),
+        # Noise sessions keep the pair above its independent expectation.
+        _slice("conv-n1", [], skills=("skill-p", "skill-q")),
+        _slice("conv-n2", [], skills=("skill-q", "skill-r")),
+        _slice("conv-n3", [], skills=("skill-r", "skill-p")),
+    ]
+    pairs = cooccurrence_pairs(sessions)
+    # Distinct entities: conv-a, conv-b, schedule:dream (3 wakeups → 1),
+    # schedule:garden. Counting wakeups would report 6.
+    assert [(p.skills, p.session_count) for p in pairs] == [(("skill-x", "skill-y"), 4)]
 
 
 def test_pair_candidate_carries_tool_and_error_evidence(config):
@@ -284,7 +399,11 @@ def test_pair_candidate_carries_tool_and_error_evidence(config):
     _telemetry(config, "conv-b", "beta_tool", n=2, outcome="error")
     _telemetry(config, "conv-c", "alpha_tool", n=2)
     _telemetry(config, "conv-c", "beta_tool", n=2, outcome="error")
-    _session(config, "schedule-conv-d", skills=["skill-x", "skill-y"])
+    _session(config, "schedule-dream-20261210-030000", skills=["skill-x", "skill-y"])
+    # Noise sessions keep the pair above its independent expectation.
+    _session(config, "conv-n1", skills=["skill-p", "skill-q"])
+    _session(config, "conv-n2", skills=["skill-q", "skill-r"])
+    _session(config, "conv-n3", skills=["skill-r", "skill-p"])
 
     result = mine_candidates(config, now=NOW)
     pair = next(candidate for candidate in result.candidates if candidate.kind == "skill-pair")
@@ -305,6 +424,26 @@ def test_pair_candidate_carries_tool_and_error_evidence(config):
     assert "  - alpha_tool" in draft
     assert "  - beta_tool" in draft
     assert "shell" not in draft
+
+
+def test_pair_candidate_withheld_without_tool_evidence(config):
+    """A pair with no observed tool calls has no allowlist to draft — withhold it (#2525 cause 3)."""
+    for conv_id in ("conv-a", "conv-b", "conv-c"):
+        _session(config, conv_id, skills=["skill-x", "skill-y"])
+    # Noise sessions keep the pair above its independent expectation, so the
+    # only reason the candidate disappears is the missing tool evidence.
+    _session(config, "conv-n1", skills=["skill-p", "skill-q"])
+    _session(config, "conv-n2", skills=["skill-q", "skill-r"])
+    _session(config, "conv-n3", skills=["skill-r", "skill-p"])
+
+    result = mine_candidates(config, now=NOW)
+    assert [c for c in result.candidates if c.kind == "skill-pair"] == []
+    assert len(result.withheld) == 1
+    assert result.withheld[0]["kind"] == "skill-pair"
+    assert result.withheld[0]["pattern"] == "skill-x + skill-y"
+    summary = build_summary_markdown(result)
+    assert "Withheld" in summary
+    assert "skill-x + skill-y" in summary
 
 
 # -- Suppression --------------------------------------------------------------
@@ -331,6 +470,10 @@ def test_suppresses_pair_covered_by_profile_skills(config, profile_dir):
     _profile(profile_dir, "paired", skills=["skill-x", "skill-y"])
     for conv_id in ("conv-a", "conv-b", "conv-c"):
         _session(config, conv_id, skills=["skill-x", "skill-y"])
+    # Noise sessions keep the pair above its independent expectation.
+    _session(config, "conv-n1", skills=["skill-p", "skill-q"])
+    _session(config, "conv-n2", skills=["skill-q", "skill-r"])
+    _session(config, "conv-n3", skills=["skill-r", "skill-p"])
 
     result = mine_candidates(config, now=NOW)
     assert result.candidates == []
@@ -348,6 +491,13 @@ def test_uncovered_patterns_become_candidates(config):
     _telemetry(config, "conv-b", "beta_tool", n=15)
     for conv_id in ("conv-c", "conv-d", "conv-e"):
         _session(config, conv_id, skills=["skill-x", "skill-y"])
+        # Telemetry keeps the pair's tool evidence non-empty; without it the
+        # candidate would be withheld (#2525 cause 3).
+        _telemetry(config, conv_id, "pair_tool", n=5)
+    # Noise sessions keep the pair above its independent expectation.
+    _session(config, "conv-n1", skills=["skill-p", "skill-q"])
+    _session(config, "conv-n2", skills=["skill-q", "skill-r"])
+    _session(config, "conv-n3", skills=["skill-r", "skill-p"])
 
     result = mine_candidates(config, now=NOW)
     kinds = {candidate.kind for candidate in result.candidates}
@@ -407,6 +557,15 @@ def test_suppression_runs_before_capping_for_skill_pairs(config, profile_dir):
         _session(config, f"covered-c-{i}", skills=["skill-a", "skill-c"])
     for i in range(3):
         _session(config, f"fresh-{i}", skills=["skill-d", "skill-e"])
+        # Telemetry keeps the pair's tool evidence non-empty; without it the
+        # candidate would be withheld (#2525 cause 3).
+        _telemetry(config, f"fresh-{i}", "fresh_pair_tool", n=5)
+    # Noise sessions keep every pair above its independent expectation
+    # (#2525 lift guard).
+    _session(config, "conv-n1", skills=["skill-p", "skill-q"])
+    _session(config, "conv-n2", skills=["skill-q", "skill-r"])
+    _session(config, "conv-n3", skills=["skill-r", "skill-p"])
+    _session(config, "conv-n4", skills=["skill-p", "skill-t"])
 
     result = mine_candidates(config, now=NOW, top=2)
 
@@ -669,3 +828,62 @@ def test_mine_candidates_end_to_end(config, profile_dir):
     result2 = mine_candidates(config, now=NOW)
     assert result2.conversations == result.conversations
     assert [c.name for c in result2.candidates] == [c.name for c in result.candidates]
+
+
+# -- Always-loaded baseline (#2525) --------------------------------------------
+
+
+def test_always_loaded_baseline_prefers_configured_skills(config):
+    _baseline_skills(config, "skill-x")
+    assert always_loaded_baseline(config) == {"skill-x"}
+
+
+def test_always_loaded_baseline_falls_back_to_discovery(config):
+    # The CLI path (``load_config``) leaves discovered_skills empty; the
+    # baseline must still be discovered instead of silently vanishing.
+    assert config.discovered_skills == []
+    assert always_loaded_baseline(config) >= {"background", "mcp", "vault"}
+
+
+def test_mine_candidates_excludes_always_loaded_baseline_pairs(config):
+    _baseline_skills(config, "background", "mcp", "vault")
+    for conv_id in ("conv-a", "conv-b", "conv-c", "conv-d"):
+        _session(config, conv_id, skills=["background", "mcp", "vault"])
+    # Noise sessions lower the marginals so the baseline trio would pass the
+    # lift guard if it were not excluded — a regression that ignores the
+    # baseline emits the three mass pairs and fails here.
+    _session(config, "conv-n1", skills=["skill-p", "skill-q"])
+    _session(config, "conv-n2", skills=["skill-q", "skill-r"])
+    _session(config, "conv-n3", skills=["skill-r", "skill-p"])
+    _session(config, "conv-n4", skills=["skill-p", "skill-t"])
+
+    result = mine_candidates(config, now=NOW)
+    assert result.candidates == []
+    assert result.baseline_skills == ["background", "mcp", "vault"]
+
+
+def test_baseline_only_sessions_count_as_skillless_end_to_end(config):
+    _baseline_skills(config, "background", "vault")
+    for conv_id in ("conv-a", "conv-b"):
+        _session(config, conv_id, skills=["background"])
+    _session(config, "conv-d", skills=["background", "dream"])  # on-demand dream — not skill-less
+    for conv_id in ("conv-a", "conv-b", "conv-d"):
+        _telemetry(config, conv_id, "gamma_tool", n=25)
+
+    result = mine_candidates(config, now=NOW)
+    footprints = [c for c in result.candidates if c.kind == "tool-footprint"]
+    assert len(footprints) == 1
+    assert footprints[0].name == "gamma-tool"
+    assert footprints[0].evidence["sessions"] == 2
+    assert footprints[0].evidence["sample_conversations"] == ["conv-a", "conv-b"]
+
+
+def test_mine_candidates_reports_always_loaded_baseline(config):
+    _baseline_skills(config, "background", "mcp", "vault")
+    result = mine_candidates(config, now=NOW)
+    assert result.baseline_skills == ["background", "mcp", "vault"]
+    summary = build_summary_markdown(result)
+    assert "Always-loaded baseline" in summary
+    assert "`background`, `mcp`, `vault`" in summary
+    payload = result_to_json(result)
+    assert payload["baseline_skills"] == ["background", "mcp", "vault"]

@@ -403,16 +403,25 @@ cost). `make agent-miner` (or `uv run python -m decafclaw.agent_miner`)
 streams the rolling window (default 45 days, `--days N`) of
 `workspace/tool_usage.jsonl` and the per-conversation sidecars, then:
 
-- computes **skill co-occurrence pairs** (the same two skills carrying
-  ≥ 3 in-window sessions — `MIN_COOCCURRENCE_SESSIONS`),
+- computes **skill co-occurrence pairs** between on-demand skills (the
+  same two skills carrying ≥ 3 in-window sessions —
+  `MIN_COOCCURRENCE_SESSIONS`). Guards (#2525): always-loaded baseline
+  skills never pair; recurring schedule wakeups collapse to one entity
+  per schedule name; a pair must co-occur at least `MIN_PAIR_LIFT` (1.5×)
+  more often than its independent marginal frequencies predict; and a
+  pair whose sessions recorded no tool calls is **withheld** (no tool
+  allowlist to draft) and reported under `Withheld`,
+- reports the **always-loaded baseline** (`baseline_skills`) in the
+  summary, so the synthesis pass can judge it without reading source,
 - carries **per-candidate evidence** for every candidate, including pairs:
   the top tools by call count with per-tool error rates, total calls and
   errors, and the share of sessions that came from scheduled turns
   (`schedule-` conversation prefix),
 - clusters high-call **skill-less interactive sessions** by identical
-  tool footprint (`MIN_CLUSTER_CONVERSATIONS` sessions per theme,
-  `SKILLESS_MIN_CALLS` calls to qualify; single high-call sessions are
-  kept as solo observations),
+  tool footprint — a session whose only skills are always-loaded baseline
+  counts as skill-less (#2525); `MIN_CLUSTER_CONVERSATIONS` sessions per
+  theme, `SKILLESS_MIN_CALLS` calls to qualify; single high-call sessions
+  are kept as solo observations),
 - derives the **empirical 90%-coverage minimal toolset** (the smallest
   call-ranked prefix covering ≥ 90% of recorded calls),
 - carries the in-window **fixed-prefix rent** context from
