@@ -5,6 +5,7 @@ import codecs
 import fnmatch
 import io
 import json
+import keyword
 import logging
 import math
 import os
@@ -13,6 +14,7 @@ import shlex
 import shutil
 import sys
 import time
+import tokenize
 import uuid
 from dataclasses import dataclass
 from pathlib import Path
@@ -2101,6 +2103,164 @@ def _check_shell_transport_rejection(command: str) -> str | None:
     return None
 
 
+# -- pre-flight shell-syntax detection for python payloads (#2500) --------------
+#
+# ``code`` defaults to interpreter="python3". Agents that paste shell command
+# lines into it — curl one-liners, ``cd x && y`` chains, heredocs — burned an
+# execution turn on a SyntaxError that was preventable before dispatch. The
+# command path refuses its deterministic hazards up front (#2082); the code
+# path now does the same: compile the payload as Python before any subprocess
+# runs, and refuse with the two fixes named (``command=...`` for a command
+# line, ``interpreter="bash"`` for a shell script).
+
+# Shell command words whose name in a statement's first word position means
+# the payload is a command line, not Python source. Only consulted for
+# python/python3 payloads, and only when the name is followed by a token that
+# cannot be Python's own continuation of that name (call, assignment,
+# annotation, attribute access, operator, or keyword).
+_SHELL_COMMAND_WORDS = frozenset(
+    {
+        "apt",
+        "apt-get",
+        "brew",
+        "cat",
+        "cd",
+        "chmod",
+        "chown",
+        "cp",
+        "curl",
+        "df",
+        "docker",
+        "du",
+        "echo",
+        "find",
+        "gh",
+        "git",
+        "head",
+        "kill",
+        "kubectl",
+        "ls",
+        "make",
+        "mkdir",
+        "mv",
+        "node",
+        "nohup",
+        "npm",
+        "npx",
+        "pip",
+        "pip3",
+        "podman",
+        "ps",
+        "rm",
+        "rsync",
+        "scp",
+        "sleep",
+        "sort",
+        "ssh",
+        "tar",
+        "top",
+        "touch",
+        "uniq",
+        "uv",
+        "watch",
+        "wc",
+        "wget",
+        "xargs",
+    }
+)
+
+# Tokens that, directly following a command word on the same line, make the
+# payload Python's own syntax — a call, subscript, assignment, annotation,
+# attribute access, or operator applied to a variable — rather than a command
+# line with arguments. A name followed by one of these is not an invocation.
+_PYTHON_CONTINUATION_TOKENS = frozenset({"(", "[", "{", "=", "==", ":=", ".", ",", ":", "*", "**", "%", "//", "+"})
+
+
+def _leading_shell_command_word(code: str) -> str | None:
+    """Return the shell command word that starts a statement, else ``None``.
+
+    Catches payloads that parse as Python but are command lines: ``cd /tmp``
+    divides two names, ``curl -s`` subtracts them. Only the first word of a
+    statement counts — at bracket depth zero, at the start of its line — and
+    only when the following token cannot be Python's own continuation of that
+    name. Strings and comments carry no tokens here, so shell text stored as
+    data never triggers the guard.
+    """
+    try:
+        tokens = list(tokenize.generate_tokens(io.StringIO(code).readline))
+    except (tokenize.TokenError, IndentationError, SyntaxError):
+        return None  # compile() already refused such a payload, with more detail
+    significant = [
+        t
+        for t in tokens
+        if t.type
+        not in (tokenize.NEWLINE, tokenize.NL, tokenize.INDENT, tokenize.DEDENT, tokenize.COMMENT, tokenize.ENDMARKER)
+    ]
+    depth = 0
+    for index, tok in enumerate(significant):
+        if tok.type == tokenize.OP:
+            if tok.string in "([{":
+                depth += 1
+                continue
+            if tok.string in ")]}":
+                depth = max(depth - 1, 0)
+                continue
+        if depth or tok.type != tokenize.NAME or tok.string not in _SHELL_COMMAND_WORDS:
+            continue
+        previous = significant[index - 1] if index else None
+        if previous is not None and previous.end[0] == tok.start[0]:
+            continue  # mid-line: not the statement's first word
+        if index + 1 >= len(significant):
+            continue  # a lone name statement, not a command with arguments
+        following = significant[index + 1]
+        if following.start[0] != tok.end[0]:
+            continue  # the name ends its line; the next token opens a new one
+        if following.string in _PYTHON_CONTINUATION_TOKENS or keyword.iskeyword(following.string):
+            continue  # Python's own syntax continues the name, not an argument
+        return tok.string
+    return None
+
+
+def _check_python_payload(code: str) -> str | None:
+    """Refuse a python payload that is really a shell command line (#2500).
+
+    Returns the refusal text when running ``python3`` on ``code`` would fail
+    before doing any work, else ``None``. Two detectors, in order of
+    confidence:
+
+    * ``compile`` — shell constructs (``&&``/``||`` chains, pipes, heredocs,
+      bare ``curl``/``git``/``gh`` words, JavaScript) are not valid Python;
+      executing the payload would die with a SyntaxError that blames the
+      caller's source.
+    * A leading shell command word — ``cd /tmp`` and ``curl -s`` parse as
+      Python (division and subtraction of names) but fail at runtime; the
+      agent meant a command line.
+
+    Both name the fixes: ``command=...`` for a command line, or
+    ``interpreter="bash"`` for a shell script.
+    """
+    try:
+        compile(code, "<code>", "exec")
+    except SyntaxError as exc:
+        detail = f"{exc.msg} on line {exc.lineno}" if exc.lineno else exc.msg
+        return (
+            f"the `code` payload is not valid Python ({detail}), so "
+            'interpreter="python3" would fail with a SyntaxError before running '
+            "anything. A shell command line belongs in `command=...`; a "
+            "multi-line shell script can be passed as `code` with "
+            'interpreter="bash". If this is meant to be Python, fix the syntax '
+            "and retry."
+        )
+    word = _leading_shell_command_word(code)
+    if word is not None:
+        return (
+            f"the `code` payload starts with the shell command {word!r}, which "
+            "Python cannot execute as a command line. Pass it as `command=...`, "
+            'or as `code` with interpreter="bash".'
+        )
+    return None
+
+
 def _resolve_code_interpreter(interpreter: str) -> tuple[Path, str] | str:
     """Resolve a ``code`` payload's interpreter, returning ``(path, extension)``.
 
@@ -3086,6 +3246,14 @@ async def _tool_shell_code(
         log.info(f"[tool:shell] rejected code payload: {resolved}")
         return ToolResult(text=f"[error: {resolved}]")
     interpreter_path, extension = resolved
+
+    # Shell-syntax payloads must not reach the interpreter: python3 would die
+    # with a SyntaxError that blames the agent's source (#2500). The refusal
+    # is deterministic, so it is classified REFUSED and moves no breaker
+    # counter — the guard fired; the tool did not break.
+    if name in ("python", "python3") and (syntax_err := _check_python_payload(code)):
+        log.info(f"[tool:shell] rejected code payload: {syntax_err}")
+        return ToolResult(text=f"[error: {syntax_err}]", status=ToolStatus.REFUSED)
 
     try:
         workdir = _resolve_shell_cwd(ctx, cwd)
