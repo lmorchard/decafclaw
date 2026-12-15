@@ -26,6 +26,7 @@ decafclaw config import [.env]     # migrate .env entries into config.json
 | `default_model` | str | `""` | `DECAFCLAW_DEFAULT_MODEL` / `DEFAULT_MODEL` | Default `model_configs` key |
 | `auxiliary_model` | str | `""` | `DECAFCLAW_AUXILIARY_MODEL` / `AUXILIARY_MODEL` | Background model for compaction, titling, judge fallback |
 | `extra_skill_paths` | list[str] | `[]` | `EXTRA_SKILL_PATHS` | Additional skill directories or direct skill paths |
+| `extra_agent_paths` | list[str] | `[]` | `EXTRA_AGENT_PATHS` | Additional agent-profile directories (`agents/<name>.md`); resolved like `extra_skill_paths`. See [Agent Profiles](../agents/profiles.md) |
 | `skills_always_loaded` | list[str] | `[]` | `SKILLS_ALWAYS_LOADED` | Trusted-tier skills to always load at startup |
 | `trusted_workspace_skills` | list[str] | `[]` | `TRUSTED_WORKSPACE_SKILLS` | Workspace skill names promoted for scheduled turns |
 | `max_tool_output_bytes` | int \| null | `51200` | `MAX_TOOL_OUTPUT_BYTES` | Tool output preview byte cap (`null` disables) |
@@ -283,6 +284,19 @@ See [Scheduled Tasks](../behavior/schedules.md), [Deployment](deployment.md), an
 | `file_watch.max_timeout_sec` | int | `86400` | `FILE_WATCH_MAX_TIMEOUT_SEC` |
 | `file_watch.max_watches_per_conversation` | int | `16` | `FILE_WATCH_MAX_WATCHES_PER_CONVERSATION` |
 | `file_watch.notify_on_timeout` | bool | `false` | `FILE_WATCH_NOTIFY_ON_TIMEOUT` |
+
+### `mise` & `work_items`
+
+See [Mise en Place](../behavior/mise.md) and [Work Items](../behavior/work-items.md).
+
+| Group.Field | Type | Default | Env Var |
+|-------------|------|---------|---------|
+| `mise.enabled` | bool | `true` | `MISE_ENABLED` |
+| `mise.probe_timeout_sec` | float | `5.0` | `MISE_PROBE_TIMEOUT_SEC` |
+| `mise.max_concurrency` | int | `8` | `MISE_MAX_CONCURRENCY` |
+| `mise.cache_ttl_sec` | float | `60.0` | `MISE_CACHE_TTL_SEC` |
+| `work_items.adapters` | list[dict] | `[]` | *(no env var — config.json only)* |
+| `work_items.sync_timeout_sec` | float | `4.0` | `WORK_ITEMS_SYNC_TIMEOUT_SEC` |
 
 ### `notifications` & `email`
 
