@@ -19,7 +19,10 @@ constraints with their reasons, but not tool mechanics — those live where they
 are enforced (tool schemas, `<tool_guidance>` from `prompt_guidelines`, skill
 bodies, the deferred-tool catalog) and are not restated in prose.
 `checklist_create` is optional progress tracking for the sticky tracker, not a
-mandated first move for multi-step tasks.
+mandated first move for multi-step tasks. One authoring precedence rule is
+explicit because direct file writes otherwise win: creating or editing a
+skill or `agents/<name>.md` profile must go through `skill-creator` /
+`agent-creator`, not a write tool (#2562).
 
 Each section is wrapped in XML delimiters during assembly (`load_system_prompt` in `prompts/__init__.py`, `build_deferred_list_text` in `tools/tool_registry.py`); empty sections emit no wrapper:
 
