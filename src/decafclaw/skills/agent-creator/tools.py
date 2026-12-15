@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from decafclaw.agents import (
+    AGENT_TIERS,
     SHELL_TOOL_FAMILY,
     agent_scan_entries,
     build_agent_profile,
@@ -54,6 +55,11 @@ def _tier_for_path(config, path: Path) -> str:
     return "workspace"
 
 
+def _promotion_path(profile) -> str:
+    """The admin-tier path a draft is promoted to."""
+    return f"data/{{agent_id}}/agents/{profile.name}.md"
+
+
 def _prose_findings(body: str) -> list[dict[str, str]]:
     """Advisory: lines that tell the model to run a command by hand."""
     findings: list[dict[str, str]] = []
@@ -74,9 +80,11 @@ def _prose_findings(body: str) -> list[dict[str, str]]:
     return findings
 
 
-def _report(result, profile, tier: str, findings: list[dict[str, str]]) -> str:
+def _report(result, profile, tier: str, findings: list[dict[str, str]], target_tier: str | None = None) -> str:
     status = "PASS" if result.ok else "FAIL"
     lines = [f"Agent profile validation: {status}", f"Location: {result.path}", f"Trust tier: {tier}"]
+    if target_tier:
+        lines.append(f"Target tier (simulated): {target_tier}")
     for check in result.checks:
         mark = "PASS" if check.passed else "FAIL"
         lines.append(f"- {check.name}: {mark} — {check.message}")
@@ -137,8 +145,13 @@ def _skill_findings(ctx: "Context", profile, declared: set[str]) -> list[dict[st
     return findings
 
 
-def _profile_findings(ctx: "Context", profile, tier: str) -> list[dict[str, str]]:
-    """All advisories for a validated profile."""
+def _profile_findings(ctx: "Context", profile, tier: str, installed_tier: str | None = None) -> list[dict[str, str]]:
+    """All advisories for a validated profile.
+
+    ``tier`` is the placement that owns the file; ``installed_tier`` is the
+    tier being simulated for a draft, so promotion advice can be checked
+    before a human moves the file.
+    """
     findings: list[dict[str, str]] = []
     declared = set(profile.tools)
     shell_tools = sorted(declared & SHELL_TOOL_FAMILY)
@@ -153,13 +166,24 @@ def _profile_findings(ctx: "Context", profile, tier: str) -> list[dict[str, str]
                 ),
             }
         )
-    if tier == "workspace" and (profile.tools or profile.mcp_servers or profile.allow_shell):
+    if installed_tier is None and tier == "workspace" and (profile.tools or profile.mcp_servers or profile.allow_shell):
         findings.append(
             {
                 "kind": "trust-tier",
                 "message": (
                     "workspace-tier profiles cannot pre-approve tools, MCP servers, or shell; "
-                    "discovery strips these fields. Promote the draft to admin or bundled."
+                    f"discovery strips these fields. Validate with target_tier=admin to check the "
+                    f"promoted form, and promote the draft to {_promotion_path(profile)}."
+                ),
+            }
+        )
+    elif installed_tier is not None and installed_tier == "workspace" and profile.tools:
+        findings.append(
+            {
+                "kind": "trust-tier",
+                "message": (
+                    "target_tier=workspace strips `tools`; install this profile at admin or bundled, "
+                    "or it runs with no tools."
                 ),
             }
         )
@@ -185,10 +209,13 @@ def _validation_target(ctx: "Context", path: str, text: str) -> tuple[Path | Non
     return Path(handle.name), "workspace", Path(handle.name)
 
 
-def agent_profile_validate(ctx: "Context", path: str = "", text: str = "") -> ToolResult:
+def agent_profile_validate(ctx: "Context", path: str = "", text: str = "", target_tier: str = "") -> ToolResult:
     """Validate a specialist profile from a path or inline Markdown."""
     if not path and not text:
         return ToolResult(text="[error: provide either path or text]")
+    target_tier = target_tier.strip().lower()
+    if target_tier and target_tier not in AGENT_TIERS:
+        return ToolResult(text=f"[error: target_tier must be one of {', '.join(AGENT_TIERS)}]")
 
     temp_path: Path | None = None
     try:
@@ -198,15 +225,16 @@ def agent_profile_validate(ctx: "Context", path: str = "", text: str = "") -> To
 
         result = validate_agent_md(target)
         profile = build_agent_profile(result) if result.ok else None
-        findings = _profile_findings(ctx, profile, tier) if profile is not None else []
+        findings = _profile_findings(ctx, profile, tier, target_tier or None) if profile is not None else []
 
-        report = _report(result, profile, tier, findings)
+        report = _report(result, profile, tier, findings, target_tier or None)
         return ToolResult(
             text=report,
             data={
                 "ok": result.ok,
                 "path": str(result.path),
                 "tier": tier,
+                "target_tier": target_tier or None,
                 "checks": [
                     {"name": check.name, "passed": check.passed, "message": check.message} for check in result.checks
                 ],
@@ -244,7 +272,8 @@ TOOL_DEFINITIONS = [
                 "Validate a decafclaw specialist profile (agents/<name>.md) from a workspace path "
                 "or inline Markdown. Reports frontmatter checks, trust-tier conflicts, shell "
                 "grants, pinned-skill tools outside the declared set, and prose that tells the "
-                "model to run a command."
+                "model to run a command. Use target_tier=admin on a workspace draft to check the "
+                "form it will have after promotion."
             ),
             "parameters": {
                 "type": "object",
@@ -256,6 +285,14 @@ TOOL_DEFINITIONS = [
                     "text": {
                         "type": "string",
                         "description": "Inline profile Markdown (frontmatter + body) instead of a path.",
+                    },
+                    "target_tier": {
+                        "type": "string",
+                        "enum": ["workspace", "admin", "bundled", "extra"],
+                        "description": (
+                            "Simulate discovery at this tier. Use admin on a workspace draft to "
+                            "check that its tools and shell grant survive promotion."
+                        ),
                     },
                 },
             },

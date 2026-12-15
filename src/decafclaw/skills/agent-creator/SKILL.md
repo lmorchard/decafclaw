@@ -50,6 +50,22 @@ MCP servers; discovery strips those fields.
 
 Precedence is workspace > admin > bundled > extra.
 
+### Drafting a profile that grants tools
+
+Discovery scans only `workspace/agents/*.md`, not subdirectories. A draft
+under `workspace/agents/drafts/<name>.md` is therefore inert: it cannot be
+delegated to and cannot appear as a tool-less specialist.
+
+1. Write the draft to `workspace/agents/drafts/<name>.md`.
+2. Validate it as the promoted form:
+   `agent_profile_validate(path="agents/drafts/<name>.md", target_tier="admin")`.
+   The target tier simulates the installed profile, so declared tools and a
+   valid shell opt-in are checked as they will behave.
+3. Ask the human to approve installation. Only after approval, write the same
+   content to `data/{agent_id}/agents/<name>.md` with `admin_write`, which
+   requires confirmation.
+4. Validate the installed path. Never install into admin or bundled silently.
+
 ## Frontmatter contract
 
 Required: `name`, `description`. Common keys and aliases:
@@ -122,10 +138,12 @@ reach the checkout. Put the needed source in the workspace and use
 ## Validate before installing
 
 `agent_profile_validate(path="agents/<name>.md")` checks a path, or pass
-`text=` for inline Markdown. It reports:
+`text=` for inline Markdown. Pass `target_tier="admin"` on a workspace draft
+to check the form it will have after promotion. It reports:
 
 - frontmatter checks and required fields;
-- trust-tier conflicts (a workspace profile that grants tools);
+- trust-tier conflicts (a workspace profile that grants tools, or a simulated
+  tier that would strip them);
 - a shell grant without `allow-shell: true`;
 - pinned skill tools the profile declares and any the skill provides outside
   `tools`;

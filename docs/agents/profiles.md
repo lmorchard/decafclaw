@@ -35,6 +35,14 @@ The first profile with a given `name` wins. Invalid files are reported as
 Startup creates `workspace/agents/`, so an authoring turn can list the
 writable profile directory instead of searching the checkout.
 
+A workspace-tier profile cannot grant tools, MCP servers, or a shell opt-in;
+discovery strips those fields. Drafts therefore belong in
+`workspace/agents/drafts/`, which discovery does not scan because it reads
+only `workspace/agents/*.md`. Validate a draft against its intended tier with
+`agent_profile_validate(..., target_tier="admin")`, then promote it to
+`data/{agent_id}/agents/` through confirmation-gated `admin_write` after a
+human approves. An unfinished draft never runs as a tool-less specialist.
+
 ## Frontmatter
 
 Required:

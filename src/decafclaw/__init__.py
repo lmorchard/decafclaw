@@ -30,9 +30,13 @@ def ensure_workspace_dirs(config) -> None:
     `workspace/agents/` is the agent-writable profile location. Without it,
     a profile-authoring turn that lists `agents/` gets "path not found" and
     starts searching the checkout instead.
+
+    `workspace/agents/drafts/` holds inert drafts: discovery scans only
+    `workspace/agents/*.md`, so a half-finished profile never runs.
     """
     config.workspace_path.mkdir(parents=True, exist_ok=True)
     (config.workspace_path / "agents").mkdir(parents=True, exist_ok=True)
+    (config.workspace_path / "agents" / "drafts").mkdir(parents=True, exist_ok=True)
 
 
 def start_app(extra_provider_hook: Callable[[Any], None] | None = None) -> None:
