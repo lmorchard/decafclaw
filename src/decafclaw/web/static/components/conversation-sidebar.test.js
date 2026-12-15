@@ -4,6 +4,15 @@ import './conversation-sidebar.js';
 
 vi.mock('../lib/toast.js', () => ({ showToast: vi.fn() }));
 
+// #2519 — the conversation list inside the sidebar ensures a Home
+// conversation on its first Chats render (GET /api/conversations/home).
+// Stub it so these mounts make no network call.
+beforeEach(() => {
+  const getHome = vi.spyOn(DefaultService, 'getHomeConversationApiConversationsHomeGet');
+  getHome.mockReset();
+  getHome.mockResolvedValue({ conv_id: '' });
+});
+
 describe('conversation-sidebar section selector', () => {
   let sidebar;
 

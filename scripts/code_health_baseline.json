@@ -240,7 +240,8 @@
       "lines": 2551
     },
     "tests/test_web_browser_scenarios.py": {
-      "lines": 2907
+      "lines": 2912,
+      "_reason": "#2519: the listing-error-state scenario must stub the session listing too — the first Chats render now ensures a Home conversation and refreshes the session list, so a lone flat-listing failure renders the Home row and correctly suppresses the #1415 error node (+5 lines)."
     },
     "tests/test_web_conversations.py": {
       "lines": 2050

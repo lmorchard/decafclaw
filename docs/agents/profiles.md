@@ -182,8 +182,10 @@ surviving daemon restarts:
   `POST /api/conversations` accepts an `agent` name — 404 for an unknown
   profile, 400 for a `subagent`-only one — then delegates to the same
   sidecar/skill-pinning persistence path as `session_create`. The sidebar's
-  specialist launcher menu appears beside `+ Chat` only when the agents list
-  is non-empty, and specialist session rows carry an `agent_profile` badge.
+  new-session menu (`+ New`) offers ordinary Chat first and the specialist
+  profiles after it, so the creator is available on every instance; picking a
+  profile creates its session from there, and specialist session rows carry
+  an `agent_profile` badge.
 - Before the kickoff turn queues, the spawn-time resolution is persisted as
   the same per-conversation binding sidecar `delegate.py` writes (#2300),
   with `is_child=False`: profile name, resolved tool allowlist, resolved
@@ -273,7 +275,7 @@ session cluster actually used:
 | `research-ingest` | Web research and ingestion into the vault (no local shell) |
 | `browser-qa` | Playwright browser QA via MCP (isolates schema bloat; no shell or SSH) |
 | `agent-reviewer` | Reviews completed specialist runs; proposes profile-tuning diffs (#2304) |
-| `ghflow-burndown` | ghflow queue burndown: preflight, scavenger container reservation/smoke-test, detached `run_queue.py` launch, and observation (#2338) |
+| `ghflow-burndown` | ghflow queue burndown: typed queue preflight/launch/status, scavenger reservation/smoke-test, and observation (#2338, #2531) |
 
 The former `decafclaw-dev` starter was dropped (#2530): its work spans repo
 edits, tests, PRs, and fleet execution, which the general conversation serves
@@ -290,15 +292,15 @@ fleet-specific `standing-models` and hooks through a higher-trust tier
 (workspace/admin/extra) rather than editing the bundled bodies.
 
 The `ghflow-burndown` starter (#2338) scopes ghflow queue burndown turns —
-preflight, scavenger container reservation/smoke-test, detached
-`run_queue.py` launch, and observation — to a fixed tool set so those
-sessions carry no orchestrator prefix bloat. Its approval-free shell
-behavior comes from the instance's pre-approved command patterns
-(`shell_allow_patterns.json` / skill `shell_patterns`), never from the
-profile's tool list; the profile deliberately grants no arbitrary-code
-tools. Like all bundled starters it pins `model: inherit` (#2489) — an
-operator who wants a cheap-model preference list pins one at an
-admin/workspace/extra-tier copy of the profile.
+preflight, scavenger container reservation/smoke-test, detached queue
+launch, and observation — to a fixed tool set so those sessions carry no
+orchestrator prefix bloat. As reworked in #2531 it has no shell: queue work
+requires the typed `ghflow_queue_preflight`, `ghflow_queue_launch`, and
+`ghflow_queue_status` tools. Until the ghflow skill provides them, the
+profile fails closed and reports the missing capability rather than falling
+back to commands. Like all bundled starters it pins `model: inherit`
+(#2489) — an operator who wants a cheap-model preference list pins one at
+an admin/workspace/extra-tier copy of the profile.
 
 ## Fixed toolsets for heavy toolboxes (#2382)
 

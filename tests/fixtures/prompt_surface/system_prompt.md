@@ -313,7 +313,7 @@ Specialist profiles available to delegate_task(agent=...):
 - agent-miner: Mines recent conversation history for net-new specialist candidates and drafts starter agents/<name>.md definitions for operator review
 - agent-reviewer: Reviews completed specialist runs for friction (tool errors, iteration-cap truncations, unused declared tools) and proposes reviewable agents/<name>.md tuning diffs
 - browser-qa: Browser QA specialist — drive Playwright against web UIs, verify flows, capture results
-- ghflow-burndown: ghflow task burndown specialist — queue preflight, scavenger container reservation and smoke-test, detached run_queue launch, and observation turns without approval prompts
+- ghflow-burndown: ghflow task burndown specialist — typed queue preflight, scavenger container reservation and smoke-test, detached queue launch, and observation
 - homelab-ops: Homelab operations and triage — SSH into fleet hosts, restart services, check backups and deploys
 - publishing: Blog and prose editing specialist — draft, edit, and publish posts from the vault and blog workspace
 - research-ingest: Fast web research and ingestion specialist — extract pages, automate lookups, file findings into the vault

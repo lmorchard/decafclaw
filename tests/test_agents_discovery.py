@@ -482,9 +482,14 @@ def test_bundled_ghflow_burndown_profile_is_approval_free_specialist(config):
         "schedule_turn",
         "send_notification",
         "current_time",
-        "shell",
+        "ghflow_queue_preflight",
+        "ghflow_queue_launch",
+        "ghflow_queue_status",
     }
     assert set(profile.tools) == expected_tools
+    # No shell fallback: queue work requires the typed tools (#2531).
+    assert not (set(profile.tools) & agents_mod.SHELL_TOOL_FAMILY)
+    assert "do not fall back to shell" in profile.body.lower()
 
     # Pins the burndown orchestration skills; uninstalled ones degrade
     # gracefully (resolve_profile_skills skips them with a warning).
