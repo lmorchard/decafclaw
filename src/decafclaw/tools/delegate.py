@@ -117,6 +117,20 @@ Do not call the write-capable tools (workspace_write, admin_write,
 vault_write, send_email, and similar). Use read-only tools, and report the
 changes you recommend in your answer instead of applying them."""
 
+# Parent-channel addendum (#2492): every delegated child — generic or
+# specialist — learns the named return channel, so the orchestrator +
+# specialist pattern works without the child knowing or being told any
+# conversation id. Without this the `parent` target alias exists but is
+# never used by the children the feature targets.
+_PARENT_CHANNEL_INSTRUCTION = """\
+
+You are a delegated child conversation. To report progress, ask a question,
+or hand work back to the conversation that gave you this task, use
+`session_send(target_conv_id="parent", text=...)` — it reaches your parent
+without you needing any conversation id. For a question that needs a human,
+add `expects_decision=true`: the question goes to the user and their answer
+is relayed back to you."""
+
 _FENCED_JSON_RE = re.compile(
     r"```json\s*\n(?P<body>.+?)\n```",
     re.DOTALL,
@@ -531,6 +545,10 @@ async def run_child_turn(
             skill = skill_map.get(name)
             if skill and skill.body:
                 prompt_parts.append(f"\n\n--- Skill: {name} ---\n{skill.body}")
+    # #2492: every delegated child learns the named parent channel, so the
+    # `parent` target alias has an audience even for specialist children
+    # whose prompt is the profile body only.
+    prompt_parts.append(_PARENT_CHANNEL_INSTRUCTION)
     if return_schema is not None:
         addendum = _render_schema_addendum(return_schema)
         if addendum:

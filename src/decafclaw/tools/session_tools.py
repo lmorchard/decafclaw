@@ -22,7 +22,10 @@ resume without triggering a turn.
 
 ``home``/``lobby`` targets resolve to the user's canonical Home
 conversation (``web-<user>-home``), lazily creating it — the same alias
-handling :func:`tool_session_switch` applies (#2341). ``expects_decision=True``
+handling :func:`tool_session_switch` applies (#2341). ``parent``/``root``
+targets give a delegated child a named route back to the conversation that
+delegated it, so a specialist can report without knowing any conv id
+(#2492). ``expects_decision=True``
 marks a wake as an attention/decision request: the target presents the
 question to the user and relays the human's answer back to ``reply_to``,
 and an unwatched target receives a high-priority ``conv://`` notification.
@@ -47,6 +50,14 @@ log = logging.getLogger(__name__)
 #: (``web-<user>-home``), lazily creating it when missing (#2341). Kept as
 #: backwards-compatible spellings: ``lobby`` is the historical name.
 HOME_ALIASES = ("home", "lobby", "default")
+
+#: Target aliases for a delegated child's return channel (#2492): they
+#: resolve to the conversation that delegated this task, so a specialist
+#: child can report back without knowing or being told any conversation id.
+#: ``parent_conv_id_of`` splits at the FIRST ``--child-`` marker, so for a
+#: grandchild "parent" is the top-level session owner (the session root),
+#: matching the session-root semantics the scope guard already enforces.
+PARENT_ALIASES = ("parent", "root")
 
 
 def _resolve_conv_id(ctx: "Context") -> str:
@@ -188,6 +199,26 @@ async def tool_session_send(
 
         target_conv_id = ConversationIndex(ctx.config).get_or_create_home(username).conv_id
 
+    # `parent`/`root` give a delegated child a named route to the
+    # conversation that delegated it (#2492) — the return channel for the
+    # orchestrator + specialist pattern, without the child needing any conv
+    # id. Resolves to the session root the scope guard below already
+    # permits; a non-child sender has no parent, so the alias is a clear
+    # error rather than a self-target.
+    sender_parent = parent_conv_id_of(sender_conv_id)
+    if target_conv_id.strip().lower() in PARENT_ALIASES:
+        if sender_parent is None:
+            return ToolResult(
+                text=(
+                    f"[error: target '{target_conv_id.strip().lower()}' is only available to a "
+                    f"delegated child conversation — this conversation ({sender_conv_id}) was "
+                    "not spawned by delegate_task and has no parent. Name a target conversation "
+                    "id (session_list / session_search), or 'home' for the canonical Home "
+                    "conversation.]"
+                )
+            )
+        target_conv_id = sender_parent
+
     # Resolve and validate an explicit decision-reply target (#2341): the
     # alias resolves like the send target; any other id must name a real
     # conversation owned by the same user.
@@ -199,6 +230,17 @@ async def tool_session_send(
         if reply_target:
             if reply_target.lower() in HOME_ALIASES:
                 reply_target = index.get_or_create_home(username).conv_id
+            elif reply_target.lower() in PARENT_ALIASES:
+                if sender_parent is None:
+                    return ToolResult(
+                        text=(
+                            f"[error: reply_to '{reply_to}' names 'parent', but this "
+                            f"conversation ({sender_conv_id}) is not a delegated child and has "
+                            "no parent. Leave reply_to unset to relay the answer back to the "
+                            "sending conversation, or name a conversation owned by the user.]"
+                        )
+                    )
+                reply_target = sender_parent
             else:
                 reply_meta = index.get(reply_target)
                 if reply_meta is None or reply_meta.user_id != username:
@@ -869,7 +911,11 @@ SESSION_TOOL_DEFINITIONS = [
                 "acts when the message calls for it — and must not be "
                 "auto-replied to. Pass 'home' (or 'lobby') as the target to "
                 "deliver to the user's canonical Home conversation, creating "
-                "it if needed. Delivered as a wake turn: it queues "
+                "it if needed. Pass 'parent' (or 'root') as the target from "
+                "a delegated child to deliver to the conversation that "
+                "delegated this task — for a nested child, 'parent' "
+                "resolves to the top-level session owner. Delivered as a "
+                "wake turn: it queues "
                 "behind any in-flight turn in the target conversation and "
                 "never interrupts it. This does NOT return the target's "
                 "reply — a reply, if any, arrives later as a session "
@@ -898,7 +944,9 @@ SESSION_TOOL_DEFINITIONS = [
                             "owned by the user (see session_list / "
                             "session_search); other targets are refused. "
                             "'home' (or 'lobby') resolves to the user's "
-                            "canonical Home conversation."
+                            "canonical Home conversation. 'parent' (or "
+                            "'root') resolves to the conversation that "
+                            "delegated this task — delegated children only."
                         ),
                     },
                     "text": {
@@ -947,7 +995,9 @@ SESSION_TOOL_DEFINITIONS = [
                             "user's answer back to (used with "
                             "expects_decision=true). Defaults to the "
                             "sending conversation. Accepts 'home'/'lobby' "
-                            "for the canonical Home conversation."
+                            "for the canonical Home conversation and "
+                            "'parent'/'root' for the sender's parent "
+                            "(delegated children only)."
                         ),
                     },
                 },

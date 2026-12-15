@@ -2773,8 +2773,6 @@ class ConversationManager:
 
             ctx.on_stream_chunk = on_stream_chunk
 
-        # Set up manager-based confirmation on the context so tools
-        # route through the manager instead of the event bus
         async def ctx_request_confirmation(request: ConfirmationRequest) -> ConfirmationResponse:
             if getattr(ctx, "is_unattended", False):
                 action_name = (
@@ -2792,7 +2790,15 @@ class ConversationManager:
                 )
             return await self.request_confirmation(conv_id, request)
 
-        ctx.request_confirmation = ctx_request_confirmation
+        # Set up manager-based confirmation on the context so tools
+        # route through the manager instead of the event bus. A
+        # context_setup may have installed one already: delegate.py's
+        # child setup inherits the PARENT's confirmation channel, so a
+        # child's ask_user_* widget surfaces in the parent conversation
+        # (the child conv id has no live subscribers of its own, #2492).
+        # Respect that binding instead of re-binding to this conv.
+        if ctx.request_confirmation is None:
+            ctx.request_confirmation = ctx_request_confirmation
         ctx.manager = self
 
         # Create the agent-facing terminal handle

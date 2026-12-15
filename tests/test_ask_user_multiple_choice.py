@@ -140,3 +140,22 @@ async def test_ask_user_multiple_choice_default_callback_wired_correctly():
     result = await tool_ask_user_multiple_choice(ctx, prompt="?", options=[{"value": "v1", "label": "Nice Label"}])
     inject = result.widget.on_response({"selected": "v1"})
     assert inject == "User selected: Nice Label"
+
+
+@pytest.mark.asyncio
+async def test_child_conversation_still_gets_widget(config):
+    """#2492: ask_user_multiple_choice carries no is_child guard — a delegated
+    child that calls it still gets the widget + end_turn. The child inherited
+    the parent's request_confirmation channel (pinned in test_delegate.py), so
+    the question surfaces in the PARENT conversation and the human's answer
+    resumes the child's turn."""
+    from decafclaw.context import Context
+    from decafclaw.events import EventBus
+
+    ctx = Context(config=config, event_bus=EventBus())
+    ctx.conv_id = "parent-conv--child-abc123"
+    ctx.is_child = True
+    result = await tool_ask_user_multiple_choice(ctx, prompt="Deploy now or tomorrow?", options=["now", "tomorrow"])
+    assert result.widget is not None
+    assert result.widget.widget_type == "multiple_choice"
+    assert result.end_turn is True
