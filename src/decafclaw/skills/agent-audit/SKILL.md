@@ -11,9 +11,11 @@ Two deterministic scans, exposed as tools so a specialist needs no shell.
 ## `agent_miner_scan`
 
 Runs the conversation miner over the rolling window. It writes `report.md`,
-`candidates.json`, and `drafts/<name>.md` under
-`workspace/agent_candidates/<stamp>/`, then returns the Markdown summary and
-the artifact path.
+`candidates.json`, and one bundle per candidate under
+`workspace/agent_candidates/<stamp>/drafts/<name>/`, then returns the
+Markdown summary and the artifact path. A bundle holds the profile draft,
+a README, and — when a command-family tool was observed — a paired skill
+with a `tools.py` stub.
 
 - `write=false` for a dry run.
 - `notify=true` to emit the inbox summary.
