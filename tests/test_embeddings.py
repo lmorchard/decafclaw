@@ -968,6 +968,57 @@ def test_format_progress():
     assert "vault pages: 100/100 (100.0%)" in completed_line
     assert "Total: 20s" in completed_line
 
+    # First instant: elapsed is ~0, so no rate can be computed yet. The line
+    # must not raise ZeroDivisionError and must show a placeholder ETA.
+    first_line = embeddings_module._format_progress(1, 100, 0.0, "vault pages")
+    assert "0.0 items/min" in first_line
+    assert "ETA: --" in first_line
+
+
+async def test_reindex_entries_batch_mode_narrates_progress(config, monkeypatch, capsys):
+    """Batch-provider mode (e.g. FastEmbed) prints percentage, rate, and ETA."""
+
+    class _BatchProvider:
+        async def embed_batch(self, _model, texts):
+            return [[1.0] * config.embedding.dimensions for _ in texts]
+
+    monkeypatch.setattr(
+        embeddings_module, "_resolve_embedding_provider", lambda _config: ("fakebatch", _BatchProvider())
+    )
+    entries = [(f"page-{i}.md", f"text {i}", "page", {}) for i in range(70)]
+
+    total = await embeddings_module._reindex_entries(entries, "test pages", config, concurrency=4)
+
+    assert total == 70
+    lines = [ln for ln in capsys.readouterr().out.splitlines() if "test pages:" in ln]
+    # One line per 32-item chunk: 32, 64, 70.
+    assert any("32/70" in ln and "ETA:" in ln for ln in lines)
+    assert any("70/70 (100.0%)" in ln and "Total:" in ln for ln in lines)
+    assert all("items/min" in ln for ln in lines)
+
+
+async def test_reindex_entries_semaphore_mode_narrates_progress(config, monkeypatch, capsys):
+    """Per-entry semaphore mode prints the same progress narration."""
+    monkeypatch.setattr(embeddings_module, "_resolve_embedding_provider", lambda _config: ("openai", None))
+
+    indexed = []
+
+    async def _fake_index(config, file_path, entry_text, source_type="memory", *, title="", summary=""):
+        indexed.append(file_path)
+
+    monkeypatch.setattr(embeddings_module, "index_entry", _fake_index)
+    entries = [(f"page-{i}.md", f"text {i}", "page", {}) for i in range(25)]
+
+    total = await embeddings_module._reindex_entries(entries, "test pages", config, concurrency=4)
+
+    assert total == 25
+    assert len(indexed) == 25
+    lines = [ln for ln in capsys.readouterr().out.splitlines() if "test pages:" in ln]
+    # Progress prints every 10 done plus the final entry: 10, 20, 25.
+    assert any("10/25" in ln and "ETA:" in ln for ln in lines)
+    assert any("25/25 (100.0%)" in ln and "Total:" in ln for ln in lines)
+    assert all("items/min" in ln for ln in lines)
+
 
 # -- FTS5 lexical index (#1816) -----------------------------------------------
 
