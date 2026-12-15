@@ -264,7 +264,7 @@ session cluster actually used:
 
 | Profile | Specialist shape |
 |---|---|
-| `homelab-ops` | SSH fleet operations, triage, backups, deploys |
+| `homelab-ops` | SSH fleet operations, triage, backups, deploys (local shell explicit opt-in) |
 | `publishing` | Blog/prose editing from vault + blog workspace (no local shell) |
 | `research-ingest` | Web research and ingestion into the vault (no local shell) |
 | `browser-qa` | Playwright browser QA via MCP (isolates schema bloat; no shell or SSH) |

@@ -388,6 +388,10 @@ def test_bundled_starter_profiles_encode_audit_candidates():
     assert ops is not None
     assert {"ssh_exec", "ssh_background_start", "ssh_background_status", "admin_read", "wait"} <= set(ops.tools)
     assert "ssh" in ops.skills
+    # Local shell is an explicit, reasoned exception (#2532); fleet work stays
+    # on the ssh tools.
+    assert ops.allow_shell is True
+    assert {"shell", "shell_background_start", "shell_background_status"} <= set(ops.tools)
 
     browser = parse_agent_md(bundled / "browser-qa.md")
     assert browser is not None
