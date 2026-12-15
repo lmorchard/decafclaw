@@ -352,6 +352,138 @@ class TestScheduledActivityDedup:
         assert not any("archive.jsonl" in pointer for pointer in schedules.pointers)
 
 
+def _write_schedule_archive(config, skill: str, hours_ago: float, records: list[dict]) -> str:
+    """Helper: write a synthetic scheduled-run archive under sessions/."""
+    ts = (datetime.now(timezone.utc) - timedelta(hours=hours_ago)).astimezone().replace(tzinfo=None)
+    conv_id = f"schedule-{skill}-{ts.strftime('%Y%m%d-%H%M%S')}"
+    conv_dir = config.workspace_path / "sessions" / conv_id
+    conv_dir.mkdir(parents=True, exist_ok=True)
+    (conv_dir / "archive.jsonl").write_text("".join(json.dumps(rec) + "\n" for rec in records), encoding="utf-8")
+    return conv_id
+
+
+class TestProbeSchedulesFaultClassification:
+    """#2451: only genuine run failures/degradations fault the schedules board.
+
+    A recovered intermediate tool error (a later successful tool result in the
+    same run) is self-corrected telemetry, not a fault — recovered retries must
+    not keep `schedules` perpetually red.
+    """
+
+    @pytest.mark.asyncio
+    async def test_recovered_retry_run_is_not_a_fault(self, ctx):
+        _write_schedule_archive(
+            ctx.config,
+            "ambient-vibes",
+            1,
+            [
+                {
+                    "role": "assistant",
+                    "content": "",
+                    "tool_calls": [
+                        {
+                            "id": "c1",
+                            "type": "function",
+                            "function": {
+                                "name": "vault_edit",
+                                "arguments": json.dumps({"page": "agent/pages/Vibes"}),
+                            },
+                        }
+                    ],
+                },
+                {
+                    "role": "tool",
+                    "tool_call_id": "c1",
+                    "content": "[error: stale version for agent/pages/Vibes: expected 3, found 4]",
+                },
+                {
+                    "role": "assistant",
+                    "content": "",
+                    "tool_calls": [
+                        {
+                            "id": "c2",
+                            "type": "function",
+                            "function": {"name": "vault_read", "arguments": json.dumps({"page": "agent/pages/Vibes"})},
+                        }
+                    ],
+                },
+                {"role": "tool", "tool_call_id": "c2", "content": "page body"},
+                {"role": "assistant", "content": "Updated the vibes page with the latest version."},
+            ],
+        )
+
+        snapshot = await MiseRegistry().collect(ctx, sections=["schedules"])
+        schedules = snapshot.section("schedules")
+        assert schedules is not None
+        assert schedules.status != STATUS_FAULT
+        assert not any("ambient-vibes" in fault.get("conv_id", "") for fault in schedules.data.get("recent_faults", []))
+        # Recovered retries surface separately as non-fault telemetry.
+        assert schedules.data.get("recovered_retries", 0) == 1
+
+    @pytest.mark.asyncio
+    async def test_unrecovered_tool_error_still_faults(self, ctx):
+        _write_schedule_archive(
+            ctx.config, "kindle", 1, [{"role": "tool", "content": "[error: Kindle session expired]"}]
+        )
+
+        snapshot = await MiseRegistry().collect(ctx, sections=["schedules"])
+        schedules = snapshot.section("schedules")
+        assert schedules is not None
+        assert schedules.status == STATUS_FAULT
+        assert any("kindle" in fault.get("conv_id", "") for fault in schedules.data.get("recent_faults", []))
+        assert schedules.data.get("recovered_retries", 0) == 0
+
+    @pytest.mark.asyncio
+    async def test_unattended_denial_still_faults(self, ctx):
+        """A refusal worked around mid-run is a *degraded* run, not a
+        recovered retry: it still faults (#2451 keeps denial tracking)."""
+        _write_schedule_archive(
+            ctx.config,
+            "ambient-vibes",
+            1,
+            [
+                {
+                    "role": "assistant",
+                    "content": "",
+                    "tool_calls": [
+                        {
+                            "id": "c1",
+                            "type": "function",
+                            "function": {
+                                "name": "activate_skill",
+                                "arguments": json.dumps({"name": "ambient-vibes"}),
+                            },
+                        }
+                    ],
+                },
+                {
+                    "role": "tool",
+                    "tool_call_id": "c1",
+                    "content": "[error: activation of skill 'ambient-vibes' was denied on an unattended turn]",
+                },
+                {
+                    "role": "assistant",
+                    "content": "",
+                    "tool_calls": [
+                        {
+                            "id": "c2",
+                            "type": "function",
+                            "function": {"name": "workspace_read", "arguments": json.dumps({"path": "SKILL.md"})},
+                        }
+                    ],
+                },
+                {"role": "tool", "tool_call_id": "c2", "content": "skill body"},
+                {"role": "assistant", "content": "Completed without the skill."},
+            ],
+        )
+
+        snapshot = await MiseRegistry().collect(ctx, sections=["schedules"])
+        schedules = snapshot.section("schedules")
+        assert schedules is not None
+        assert schedules.status == STATUS_FAULT
+        assert any("ambient-vibes" in fault.get("conv_id", "") for fault in schedules.data.get("recent_faults", []))
+
+
 def test_recent_journal_pointers_are_vault_wiki_links(tmp_path):
     """#2448: vault_cadence pointers are ``[[agent/journal/...]]`` wiki-links
     (the newsletter convention), not raw host paths, so the Web inspector

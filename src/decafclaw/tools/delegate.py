@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING, Any
 
 from ..media import ToolResult, ToolStatus, derive_tool_status
 from ._batch_common import run_concurrent
+from ._prefix_gate import PrefixCacheGate
 
 if TYPE_CHECKING:
     from decafclaw.context import Context
@@ -465,6 +466,8 @@ async def run_child_turn(
         load_agent_profile,
         render_specialist_system_prompt,
         resolve_profile_skills,
+        resolve_profile_tool_names,
+        specialist_denied_tools,
     )
     from ..conversation_manager import TurnKind  # deferred: circular dep
     from ..persistence import AgentProfileBinding, read_agent_profile_binding, write_agent_profile_binding
@@ -478,6 +481,8 @@ async def run_child_turn(
     # profiles cannot be delegated to.
     profile = None
     resolved_skills: list = []
+    declared_tools: set[str] = set()
+    profile_denied: set[str] = set()
     if agent:
         profile = load_agent_profile(config, agent)
         if profile is None:
@@ -506,6 +511,7 @@ async def run_child_turn(
                 None,
             )
         resolved_skills = resolve_profile_skills(config, profile)
+        declared_tools = resolve_profile_tool_names(config, profile)
 
     # Build child system prompt. Generic children get the shared base
     # prompt plus the parent's activated skill bodies; specialist children
@@ -583,6 +589,7 @@ async def run_child_turn(
     parent_event_id = parent_ctx.event_context_id or parent_ctx.context_id
 
     async def setup(child_ctx: "Context"):
+        nonlocal profile_denied
         # Swap in the child-specific config (smaller iteration budget + child
         # system prompt). Context was already built with parent's config by
         # Context.for_task, so we overwrite here.
@@ -628,19 +635,16 @@ async def run_child_turn(
             excluded |= _VAULT_READ_TOOLS
         parent_allowed = parent_ctx.tools.allowed
         if profile is not None:
-            # Specialist scoping (#2302): the core tool surface only — the
-            # child does NOT inherit the parent's activated skill tools.
-            # A declared non-MCP `tools` list narrows the core surface;
-            # MCP names come solely from the profile's declared
-            # servers/wildcards (#2263 gating applied above). Pinned
-            # skill tools join afterwards, from activation.
-            all_tools = set(TOOLS)
-            core_entries = {t for t in profile.tools if not t.startswith("mcp__")}
-            if profile.tools and not core_entries:
-                # The profile declared only MCP access: no core tools.
-                all_tools = set()
-            elif core_entries:
-                all_tools &= core_entries
+            # Specialist scoping (#2302): the child does NOT inherit the
+            # parent's activated skill tools. The profile's declared
+            # `tools` list is the definitive allowlist: core names plus
+            # names a pinned skill supplies. MCP names come solely from
+            # the profile's declared servers/wildcards (#2263 gating
+            # applied above). A pinned skill supplies implementations for
+            # declared names; it cannot add names.
+            # A profile with no declared tools gets no core tools: every
+            # tool must be explicitly enabled.
+            all_tools = set(declared_tools)
             if profile_mcp_names is not None:
                 all_tools |= profile_mcp_names
             if allowed_tools is not None:
@@ -648,9 +652,11 @@ async def run_child_turn(
             if parent_allowed is not None:
                 # A specialist cannot escalate past its caller's bounds.
                 all_tools &= parent_allowed
-            # The profile's own deny list wins over everything it (or a
-            # pinned skill) granted.
-            profile_denied = set(profile.disallowed_tools)
+            # The profile's deny list, plus the local shell family unless
+            # the profile opted in, wins over everything it (or a pinned
+            # skill) granted.
+            profile_denied = specialist_denied_tools(profile)
+            child_ctx.tools.disallowed = set(profile_denied)
             child_ctx.tools.allowed = all_tools - excluded - profile_denied
             from .skill_tools import SkillActivationResult, activate_skill_internal  # deferred: circular dep
 
@@ -668,9 +674,18 @@ async def run_child_turn(
                     )
                 contributions = child_ctx.tools.skill_contributions.get(skill.name)
                 if contributions and contributions[0]:
-                    # Pinning a skill brings its tools; the bodies already
-                    # ride in the child's system prompt.
-                    child_ctx.tools.allowed = (child_ctx.tools.allowed or set()) | set(contributions[0])
+                    # The declared allowlist already names every tool this
+                    # specialist may call. A skill supplies implementations
+                    # only; log any contribution outside that set instead of
+                    # widening the child's surface.
+                    blocked = set(contributions[0]) - set(declared_tools or ())
+                    if blocked:
+                        log.warning(
+                            "delegate_task(agent=%s): pinned skill '%s' provides undeclared tool(s): %s",
+                            agent,
+                            skill.name,
+                            ", ".join(sorted(blocked)),
+                        )
             # Categorical exclusions and the profile deny list still win
             # over pinned skill tools, and the child's `activated` stays
             # empty so the composer doesn't inject the pinned bodies a
@@ -739,6 +754,7 @@ async def run_child_turn(
                 is_child=True,
                 parent_conv_id=parent_conv,
                 allowed_tools=sorted(child_ctx.tools.allowed) if child_ctx.tools.allowed is not None else None,
+                disallowed_tools=sorted(profile_denied),
                 model=effective_child_model,
             ),
         )
@@ -1041,6 +1057,7 @@ async def _run_one_delegated(
     read_only: bool = False,
     strict: bool = False,
     agent: str = "",
+    event_id_prefix: str = "delegate-tasks-child",
 ) -> dict:
     """Run one child of a `delegate_tasks` batch.
 
@@ -1049,7 +1066,9 @@ async def _run_one_delegated(
 
     Per-child events are routed to a dedicated id (the child's own
     conv id) so they don't flood the parent UI; the batch engine emits
-    one aggregate ``tool_status`` event per completion.
+    one aggregate ``tool_status`` event per completion. ``event_id_prefix``
+    namespaces those ids; ``tool_delegate_tasks`` appends a per-batch nonce
+    so concurrent batches never collide on the leader's id (#2437).
     """
     try:
         text, data = await run_child_turn(
@@ -1061,7 +1080,7 @@ async def _run_one_delegated(
             allow_vault_read=allow_vault_read,
             allow_vault_write=allow_vault_write,
             return_schema=return_schema,
-            event_context_id_override=f"delegate-tasks-child-{idx}",
+            event_context_id_override=f"{event_id_prefix}-{idx}",
             read_only=read_only,
             strict=strict,
             agent=agent,
@@ -1166,6 +1185,38 @@ async def tool_delegate_tasks(
         "yes" if return_schema else "no",
     )
 
+    # Prefix-cache stagger (#2437): same-model siblings hold until the
+    # leader child (child 0) emits its first LLM signal — the provider
+    # prompt prefix cache is then readable — or the leader finishes or the
+    # stagger cap elapses. The batch pays one cold prefill per model
+    # instead of N. `delegate_prefix_stagger_sec <= 0` disables it; batches
+    # of one never stagger. Children on a different model never wait.
+    stagger_sec = float(config.agent.delegate_prefix_stagger_sec or 0.0)
+    gate: PrefixCacheGate | None = None
+    event_id_prefix = "delegate-tasks-child"
+    profile = None
+    if len(tasks) >= 2 and stagger_sec > 0:
+        if agent:
+            from ..agents import load_agent_profile  # deferred: circular dep
+
+            profile = load_agent_profile(config, agent)
+        # Per-batch nonce keeps concurrent batches' child event ids distinct
+        # so the gate only ever sees its own leader's signals.
+        batch_nonce = secrets.token_hex(4)
+        event_id_prefix = f"delegate-tasks-child-{batch_nonce}"
+        gate = PrefixCacheGate(
+            max_wait_s=stagger_sec,
+            event_bus=ctx.event_bus,
+            leader_context_id=f"{event_id_prefix}-0",
+            leader_model=_resolve_child_model(config, profile, ctx.active_model, model),
+        )
+        gate.start()
+        log.debug(
+            "delegate_tasks: prefix-cache stagger active (cap=%.1fs, leader_model=%s)",
+            stagger_sec,
+            gate.leader_model or "(inherit)",
+        )
+
     async def _publish(done: int, total: int) -> None:
         await ctx.publish(
             "tool_status",
@@ -1174,28 +1225,56 @@ async def tool_delegate_tasks(
         )
 
     async def _worker(idx: int, task: str) -> dict:
-        return await _run_one_delegated(
-            ctx,
-            task=task,
-            idx=idx,
-            model=model,
-            max_iterations=max_iterations,
-            allow_vault_retrieval=allow_vault_retrieval,
-            allow_vault_read=allow_vault_read,
-            allow_vault_write=allow_vault_write,
-            return_schema=return_schema,
-            read_only=read_only,
-            strict=strict,
-            agent=agent,
-        )
+        if gate is not None and idx > 0:
+            # Hold same-model siblings behind the leader's first signal;
+            # children on a different model start immediately.
+            model_key = _resolve_child_model(config, profile, ctx.active_model, model)
+            reason = await gate.wait(model_key, ctx.cancelled)
+            if reason == "cancelled":
+                # Parent cancellation must not launch orphaned LLM calls.
+                return {
+                    "index": idx,
+                    "ok": False,
+                    "error": "[error: cancelled while waiting for the leader's first response]",
+                }
+            if reason == "timeout":
+                log.info(
+                    "delegate_tasks: stagger cap (%.1fs) elapsed; starting child %d",
+                    stagger_sec,
+                    idx,
+                )
+        try:
+            return await _run_one_delegated(
+                ctx,
+                task=task,
+                idx=idx,
+                model=model,
+                max_iterations=max_iterations,
+                allow_vault_retrieval=allow_vault_retrieval,
+                allow_vault_read=allow_vault_read,
+                allow_vault_write=allow_vault_write,
+                return_schema=return_schema,
+                read_only=read_only,
+                strict=strict,
+                agent=agent,
+                event_id_prefix=event_id_prefix,
+            )
+        finally:
+            if gate is not None and idx == 0:
+                # The leader is done — no further signal can come from it.
+                gate.release("leader-finished")
 
-    results, summary = await run_concurrent(
-        _worker,
-        tasks,
-        cap_parallel,
-        _publish,
-        failure_text=lambda idx, exc: f"delegate_tasks internal error: {exc}",
-    )
+    try:
+        results, summary = await run_concurrent(
+            _worker,
+            tasks,
+            cap_parallel,
+            _publish,
+            failure_text=lambda idx, exc: f"delegate_tasks internal error: {exc}",
+        )
+    finally:
+        if gate is not None:
+            gate.stop()
 
     summary_line = f"{summary['total']} subtasks: {summary['ok']} succeeded, {summary['failed']} failed"
     return ToolResult(

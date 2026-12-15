@@ -1,11 +1,12 @@
 """Email notification channel adapter.
 
-Subscribes to the ``notification_created`` event bus event. When a
-record clears the configured ``min_priority`` threshold, formats a
-short plain-text email (priority glyph + title + body + optional link)
-and hands off delivery to :func:`decafclaw.mail.send_mail` via an
+Subscribes to the ``notification_created`` and ``ask_created`` event bus
+events. When a record clears the configured ``min_priority`` threshold,
+formats a short plain-text email (priority glyph + title + body + optional
+link) and hands off delivery to :func:`decafclaw.mail.send_mail` via an
 ``asyncio.create_task`` so the publishing ``notify()`` call doesn't
-wait on SMTP I/O.
+wait on SMTP I/O. An ask is emailed as question + context + answer-page
+link, tolerant of a slow reply (#2407).
 
 Wired up at startup from ``runner.py``; delivery failures log at
 warning level and are otherwise swallowed — the inbox is the source of
@@ -22,6 +23,8 @@ import logging
 from typing import Any, Awaitable, Callable
 
 from decafclaw import notifications
+from decafclaw.ask_notifications import answer_page_url, ask_context_line
+from decafclaw.asks import get_ask_registry
 from decafclaw.notification_escalation import EscalationScheduler
 from decafclaw.notifications import NotificationRecord
 
@@ -66,6 +69,29 @@ def _format_subject(agent_id: str, record: NotificationRecord) -> str:
     return f"[{agent_id}] [{record.category}] {record.title}"
 
 
+def format_ask_subject(config: Any, ask: Any) -> str:
+    """Subject for an ask email (#2407): ``[<agent_id>] [ask] <question>``."""
+    return f"[{config.agent.id}] [ask] {ask.question}"
+
+
+def format_ask_body(config: Any, ask: Any) -> str:
+    """Render an ask as a short plain-text email body (#2407).
+
+    Same shape as the Mattermost DM body — question + context line +
+    optional answer-page link — but tolerant of a slow reply: the link
+    only appears when the callback route is reachable
+    (``http.enabled``), and the ask stays answerable from the web UI.
+    """
+    parts = [f"❓ {ask.question}"]
+    context = ask_context_line(ask)
+    if context:
+        parts.append(context)
+    page = answer_page_url(config, ask)
+    if page:
+        parts.append(f"-> {page}")
+    return "\n".join(parts)
+
+
 def _active_recipients(channel_cfg: Any, email_cfg: Any) -> list[str]:
     """Recipients for the current config, or [] when the channel cannot run."""
     recipients = [r.strip() for r in channel_cfg.recipient_addresses if r and r.strip()]
@@ -108,6 +134,37 @@ async def _deliver_record(config: Any, record: NotificationRecord) -> None:
         )
 
 
+async def _deliver_ask(config: Any, ask: Any) -> None:
+    """Send one ask email, resolving recipients at delivery time (#2407).
+
+    The channel's ``recipient_addresses`` is the trust boundary here too:
+    ``_active_recipients`` returns [] when the channel or core email
+    config cannot run, and the ask simply isn't emailed.
+    """
+    channel_cfg = config.notifications.channels.email
+    recipients = _active_recipients(channel_cfg, config.email)
+    if not recipients:
+        return
+    from decafclaw.mail import send_mail
+
+    body = format_ask_body(config, ask)
+    subject = format_ask_subject(config, ask)
+    try:
+        await send_mail(
+            config,
+            to=recipients,
+            subject=subject,
+            body=body,
+        )
+    except Exception as exc:
+        log.warning(
+            "Email ask delivery failed (recipients=%s ask=%s): %s",
+            recipients,
+            ask.ask_id,
+            exc,
+        )
+
+
 def make_email_adapter(
     config: Any,
     scheduler: EscalationScheduler | None = None,
@@ -133,11 +190,28 @@ def make_email_adapter(
             return
         await _deliver_record(config, record)
 
+    async def deliver_deferred_ask(payload: dict) -> None:
+        """Deferred ask push: rebuild from the live registry, then deliver.
+
+        After a restart the registry is empty and the push drops rather
+        than emailing a dead page link; a terminal ask drops too.
+        """
+        ask = get_ask_registry().get(str(payload.get("ask_id", "")))
+        if ask is None:
+            log.info("Deferred email ask dropped: ask %r no longer live", payload.get("ask_id"))
+            return
+        if ask.terminal:
+            log.info("Deferred email ask cancelled: ask %s already resolved", ask.ask_id)
+            return
+        await _deliver_ask(config, ask)
+
     if scheduler is not None:
         scheduler.register("email", deliver_deferred)
+        scheduler.register("email_ask", deliver_deferred_ask)
 
     async def handle(event: dict) -> None:
-        if event.get("type") != "notification_created":
+        event_type = event.get("type")
+        if event_type not in ("notification_created", "ask_created"):
             return
         # Per-event config read — see mattermost_dm.py for the rationale.
         # Also strip + filter recipients here so whitespace from JSON
@@ -145,6 +219,16 @@ def make_email_adapter(
         channel_cfg = config.notifications.channels.email
         recipients = _active_recipients(channel_cfg, config.email)
         if not recipients:
+            return
+        if event_type == "ask_created":
+            ask = get_ask_registry().get(str(event.get("ask_id", "")))
+            if ask is None:
+                log.info("ask_created for unknown ask %r; nothing to deliver", event.get("ask_id"))
+                return
+            if scheduler is not None and channel_cfg.delivery == "deferred":
+                scheduler.arm("email_ask", ask.ask_id, channel_cfg.escalate_after_sec, {"ask_id": ask.ask_id})
+                return
+            asyncio.create_task(_deliver_ask(config, ask))
             return
         record = NotificationRecord.from_dict(event["record"])
         if not meets_priority(record.priority, channel_cfg.min_priority):

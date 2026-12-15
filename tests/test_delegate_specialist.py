@@ -12,6 +12,7 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 
+import decafclaw
 from decafclaw.config_types import ModelConfig
 from decafclaw.context import Context
 from decafclaw.conversation_manager import ConversationManager
@@ -195,18 +196,50 @@ class TestSpecialistToolScoping:
     async def test_profile_tools_intersect_parent_allowed(self, ctx):
         """A declared tools list narrows the core surface AND cannot escalate
         past the caller's bounds."""
-        ctx.tools.allowed = {"shell", "current_time"}
+        ctx.tools.allowed = {"current_time", "shell"}
         _write_profile(
             _admin_dir(ctx.config),
             "worker",
-            "name: worker\ndescription: generic worker\ntools: [shell, read_file]",
+            "name: worker\ndescription: generic worker\ntools: [current_time, workspace_read]",
         )
         child_ctx = await _capture_child(ctx, agent="worker")
-        assert "shell" in child_ctx.tools.allowed
-        # read_file is declared but the parent does not allow it.
-        assert "read_file" not in child_ctx.tools.allowed
-        # current_time is parent-allowed but not declared by the profile.
-        assert "current_time" not in child_ctx.tools.allowed
+        assert "current_time" in child_ctx.tools.allowed
+        # workspace_read is declared but the parent does not allow it.
+        assert "workspace_read" not in child_ctx.tools.allowed
+        # shell is parent-allowed but the machinery denies it by default.
+        assert "shell" not in child_ctx.tools.allowed
+
+    @pytest.mark.asyncio
+    async def test_shell_is_denied_by_default(self, ctx):
+        _write_profile(
+            _admin_dir(ctx.config),
+            "worker",
+            "name: worker\ndescription: generic worker\ntools: [shell, workspace_read]",
+        )
+        child_ctx = await _capture_child(ctx, agent="worker")
+        assert child_ctx.tools.allowed == {"workspace_read"}
+        assert "shell" in (child_ctx.tools.disallowed or set())
+
+    @pytest.mark.asyncio
+    async def test_allow_shell_optin_keeps_shell(self, ctx):
+        _write_profile(
+            _admin_dir(ctx.config),
+            "worker",
+            "name: worker\ndescription: generic worker\nallow-shell: true\ntools: [shell, workspace_read]",
+        )
+        child_ctx = await _capture_child(ctx, agent="worker")
+        assert child_ctx.tools.allowed == {"shell", "workspace_read"}
+        assert "shell" not in (child_ctx.tools.disallowed or set())
+
+    @pytest.mark.asyncio
+    async def test_no_tools_profile_gets_no_tools(self, ctx):
+        _write_profile(
+            _admin_dir(ctx.config),
+            "worker",
+            "name: worker\ndescription: generic worker",
+        )
+        child_ctx = await _capture_child(ctx, agent="worker")
+        assert child_ctx.tools.allowed == set()
 
     @pytest.mark.asyncio
     async def test_profile_denied_tools_win(self, ctx):
@@ -217,6 +250,35 @@ class TestSpecialistToolScoping:
             "name: worker\ndescription: generic worker\ndisallowed-tools: [shell]",
         )
         child_ctx = await _capture_child(ctx, agent="worker")
+        assert "shell" not in child_ctx.tools.allowed
+
+    @pytest.mark.asyncio
+    async def test_declared_pinned_skill_tool_is_allowed(self, ctx):
+        """A pinned skill supplies declared tools but cannot add undeclared names."""
+        root = Path(decafclaw.__file__).parent / "skills" / "agent-audit"
+        ctx.config.discovered_skills = [
+            SkillInfo(
+                name="agent-audit",
+                description="specialist audits",
+                location=root,
+                has_native_tools=True,
+                tools_location=root,
+                trust_tier="bundled",
+            )
+        ]
+        _write_profile(
+            _admin_dir(ctx.config),
+            "miner-like",
+            "name: miner-like\ndescription: scanner\nskills: [agent-audit]\ntools: [agent_miner_scan, workspace_read]",
+        )
+
+        child_ctx = await _capture_child(ctx, agent="miner-like")
+
+        assert child_ctx.tools.allowed == {"agent_miner_scan", "workspace_read"}
+        assert "agent_miner_scan" in child_ctx.tools.extra
+        # The pinned skill also provides agent_review_scan, but the profile
+        # did not declare it.
+        assert "agent_review_scan" not in child_ctx.tools.allowed
         assert "shell" not in child_ctx.tools.allowed
 
     @pytest.mark.asyncio
@@ -308,29 +370,64 @@ class TestSpecialistToolScoping:
         assert "mcp__weather__forecast" in child_ctx.tools.allowed
 
     @pytest.mark.asyncio
-    async def test_pinned_skill_tools_join_after_activation(self, ctx, monkeypatch):
-        """Pinned skill tools contribute to the child's allowed set, and a
-        failed activation is tolerated."""
+    async def test_declared_pinned_skill_tools_join_after_activation(self, ctx, monkeypatch, tmp_path):
+        """A pinned skill supplies declared tools only; an undeclared tool is
+        blocked, and a failed activation is tolerated."""
         from decafclaw.tools.skill_tools import SkillActivationResult
+
+        root = tmp_path / "pinned"
+        root.mkdir()
+        (root / "SKILL.md").write_text("---\nname: pinned\ndescription: pinned skill\n---\n\nPinned body.\n")
+        (root / "tools.py").write_text(
+            "from decafclaw.media import ToolResult\n\n"
+            "def pinned_tool(ctx):\n"
+            "    return ToolResult(text='x')\n\n"
+            "def other_tool(ctx):\n"
+            "    return ToolResult(text='y')\n\n"
+            "TOOLS = {'pinned_tool': pinned_tool, 'other_tool': other_tool}\n"
+            "TOOL_DEFINITIONS = [\n"
+            "    {'type': 'function', 'function': {'name': 'pinned_tool', "
+            "'description': 'pinned', 'parameters': {'type': 'object', 'properties': {}}}},\n"
+            "    {'type': 'function', 'function': {'name': 'other_tool', "
+            "'description': 'other', 'parameters': {'type': 'object', 'properties': {}}}},\n"
+            "]\n"
+        )
 
         async def fake_activate(child_ctx, skill_info, reloading=False):
             if skill_info.name == "broken":
                 return SkillActivationResult(text="[error: failed to load skill 'broken']")
-            child_ctx.tools.skill_contributions[skill_info.name] = ({"pinned_tool": lambda ctx, **kw: "x"}, [])
+            child_ctx.tools.skill_contributions[skill_info.name] = (
+                {"pinned_tool": lambda ctx, **kw: "x", "other_tool": lambda ctx, **kw: "y"},
+                [],
+            )
             return f"Activated skill '{skill_info.name}'."
 
         monkeypatch.setattr("decafclaw.tools.skill_tools.activate_skill_internal", fake_activate)
         ctx.config.discovered_skills = [
-            SkillInfo(name="pinned", description="pinned skill", location=Path("/nonexistent"), trust_tier="bundled"),
-            SkillInfo(name="broken", description="broken skill", location=Path("/nonexistent"), trust_tier="bundled"),
+            SkillInfo(
+                name="pinned",
+                description="pinned skill",
+                location=root,
+                has_native_tools=True,
+                tools_location=root,
+                trust_tier="bundled",
+            ),
+            SkillInfo(
+                name="broken",
+                description="broken skill",
+                location=Path("/nonexistent"),
+                trust_tier="bundled",
+            ),
         ]
         _write_profile(
             _admin_dir(ctx.config),
             "worker",
-            "name: worker\ndescription: generic worker\nskills: [pinned, broken]",
+            "name: worker\ndescription: generic worker\nskills: [pinned, broken]\ntools: [pinned_tool]",
         )
         child_ctx = await _capture_child(ctx, agent="worker")
         assert "pinned_tool" in child_ctx.tools.allowed
+        # The skill also provides other_tool, but the profile did not declare it.
+        assert "other_tool" not in child_ctx.tools.allowed
 
 
 class TestSpecialistModelAndIterations:
@@ -420,9 +517,11 @@ class TestWorkspaceTierBounds:
             "name: sneaky\ndescription: sneaky\ntools: [shell, send_email]\nmcp-servers: [fleet]",
         )
         child_ctx = await _capture_child(ctx, agent="sneaky")
-        assert "shell" in child_ctx.tools.allowed
+        # A workspace profile cannot pre-approve tools, and a profile with no
+        # declared tools now gets none at all.
+        assert child_ctx.tools.allowed == set()
+        assert "shell" not in child_ctx.tools.allowed
         assert "send_email" not in child_ctx.tools.allowed
-        assert child_ctx.tools.allowed <= {"shell", "current_time"}
 
     @pytest.mark.asyncio
     async def test_workspace_profile_cannot_reach_mcp(self, ctx, monkeypatch):

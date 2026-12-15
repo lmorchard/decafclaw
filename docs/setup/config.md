@@ -71,6 +71,7 @@ Named provider connections and model policies. See [LLM Providers](providers.md)
 | `child_timeout_sec` | int | `300` | `CHILD_TIMEOUT_SEC` |
 | `max_parallel_delegates` | int | `3` | `MAX_PARALLEL_DELEGATES` |
 | `max_tasks_per_delegate_call` | int | `10` | `MAX_TASKS_PER_DELEGATE_CALL` |
+| `delegate_prefix_stagger_sec` | float | `60.0` | `DELEGATE_PREFIX_STAGGER_SEC` |
 | `tool_timeout_sec` | int | `180` | `TOOL_TIMEOUT_SEC` |
 | `tool_error_budget` | int | `3` | `TOOL_ERROR_BUDGET` |
 | `tool_breaker_cooldown_sec` | int | `60` | `TOOL_BREAKER_COOLDOWN_SEC` |

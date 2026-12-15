@@ -53,6 +53,7 @@ See [Agent Profiles](../agents/profiles.md) for the full scoping rules.
 ## Parallel dispatch
 
 - Up to `agent.max_parallel_delegates` (3) children run concurrently; batch size is capped at `agent.max_tasks_per_delegate_call` (10).
+- Prefix-cache stagger (#2437): same-model siblings hold until the leader child (child 0) emits its first LLM signal — the provider prompt prefix cache is then readable — or the leader finishes, or `agent.delegate_prefix_stagger_sec` (default 60s, `<= 0` disables) elapses. The batch pays one cold prefill per model instead of N; children on a different model never wait on each other.
 - Child failures/timeouts (`[subtask timed out after Ns]`) are isolated per item in `ToolResult.data.results`.
 - Per-child UI events are suppressed in batch mode; parent emits aggregate `tool_status`.
 
@@ -74,6 +75,7 @@ See [Agent Profiles](../agents/profiles.md) for the full scoping rules.
 | `CHILD_TIMEOUT_SEC` | `300` | Per-child timeout (seconds) |
 | `MAX_PARALLEL_DELEGATES` | `3` | Concurrent batch cap |
 | `MAX_TASKS_PER_DELEGATE_CALL` | `10` | Max tasks per `delegate_tasks` call |
+| `DELEGATE_PREFIX_STAGGER_SEC` | `60` | Prefix-cache stagger cap for same-model batch siblings (seconds; `<= 0` disables) |
 | `MAX_CONCURRENT_TOOLS` | `5` | Global outer tool semaphore |
 
 Limitations: no nested delegation, no live text streaming to parent UI, and `delegate_tasks` shares one parameter set across the batch.

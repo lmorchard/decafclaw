@@ -491,6 +491,12 @@ class AgentConfig:
     # `max_tasks_per_delegate_call` to prevent fan-out blowup.
     max_parallel_delegates: int = 3
     max_tasks_per_delegate_call: int = 10
+    # Prefix-cache stagger for `delegate_tasks` (#2437). Same-model
+    # siblings hold until the leader child emits its first LLM signal
+    # (the provider prompt prefix cache is then readable), the leader
+    # finishes, or this many seconds elapse — one cold prefill per model
+    # instead of N. `<= 0` disables the stagger.
+    delegate_prefix_stagger_sec: float = 60.0
     # Wall-clock timeout applied to each non-MCP tool call in execute_tool.
     # `<= 0` disables the wrapper globally. Per-tool overrides live on
     # TOOL_DEFINITIONS entries via the `timeout` key.
@@ -510,6 +516,12 @@ class AgentConfig:
     # Wall-clock timeout for user confirmation prompts. `<= 0` or `None`
     # disables the timeout so the agent waits indefinitely.
     confirmation_timeout_sec: int | None = None
+    # Wall-clock timeout for generic asks (#2406). A `blocking` send_ask with
+    # no per-call `timeout_sec` waits this long; `<= 0` or `None` disables it
+    # so the agent waits indefinitely, mirroring confirmation_timeout_sec.
+    # The ask's deadline must stay strictly above any channel escalation
+    # delay, once asks escalate (#2407), the way confirmations do.
+    ask_timeout_sec: int | None = None
     turn_on_new_message: str = "queue"  # "queue" or "cancel"
     show_context_status: bool = True
     auto_refresh_skills: bool = True
@@ -981,6 +993,8 @@ class NtfyChannelConfig:
     # the operator has not answered them in the transcript (#1664).
     notify_on_confirmation: bool = True
     default_priority: int = 1  # ntfy priority scale 1-5 (1=min/lowest urgency)
+    # Governs confirmation pushes and ask pushes (#2407) — both are
+    # decision requests, not routine summaries.
     confirmation_priority: int = 3  # ntfy priority scale 1-5 (3=default/medium urgency)
     # Deferred delivery (#1664): ntfy is the interrupting escalation
     # channel, so it defers by default. "immediate" restores the pre-#1664

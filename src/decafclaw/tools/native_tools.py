@@ -134,6 +134,19 @@ def _load_native_tools(skill_info) -> tuple[dict, list, object]:
     return tools, tool_defs, module
 
 
+def skill_tool_names(skill_info) -> set[str]:
+    """The tool names a skill's ``tools.py`` provides, without activating it.
+
+    Names come from both ``TOOLS`` keys and ``TOOL_DEFINITIONS`` entries,
+    matching the registration bookkeeping in ``_register_skill_tools``.
+    Callers that need to resolve a profile's declared tool set use this to
+    see what a pinned skill can supply.
+    """
+    tools, tool_defs, _ = _load_native_tools(skill_info)
+    declared = {td.get("function", {}).get("name") for td in tool_defs}
+    return set(tools) | {name for name in declared if name}
+
+
 # Cache preloaded skill definitions by config id, avoiding Config mutation.
 # Cleared by `invalidate_skill_cache` after `refresh_skills`. Lives here so
 # `skill_tools` can invalidate it without importing `tool_definitions` (the

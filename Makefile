@@ -156,7 +156,7 @@ test-tui: install-tui
 # `check` used to carry its own `ruff check src/ tests/` line, so widening the
 # `lint` target did not widen what CI actually gates — the same duplication
 # that let check-message-types and check-js run nowhere before #854.
-check: install-js check-npm-policy check-message-types check-skill-annotations check-async-blocking fmt-check lint typecheck check-js check-browser-assets
+check: install-js check-npm-policy check-message-types check-skill-annotations check-async-blocking check-code-health fmt-check lint typecheck check-js check-browser-assets
 
 # Regenerate every committed generated output. Run this before committing code
 # that changes wire types or the HTTP API; `make check` verifies the committed
@@ -197,6 +197,13 @@ check-skill-annotations:
 # so CI gates it.
 check-async-blocking:
 	uv run python scripts/check_async_blocking.py
+
+# Fail when a Python file grows past the size/complexity ratchet (#2442):
+# new files must stay under the line/complexity caps, and legacy oversized
+# files recorded in scripts/code_health_baseline.json may shrink but never
+# grow. Composed into `check` below so CI gates it.
+check-code-health:
+	uv run python scripts/check_code_health.py
 
 # Auto-fix lint issues
 lint-fix:
@@ -294,6 +301,12 @@ agent-review:
 # agent-profile candidates (#2303)
 audit-conversation-history:
 	uv run python scripts/audit_conversation_history.py
+
+# Periodic conversation miner: rolling-window scan for net-new specialist
+# candidates; writes provisional drafts under workspace/agent_candidates/
+# (#2305). Add --notify for the inbox summary.
+agent-miner:
+	uv run python -m decafclaw.agent_miner --write
 
 # Reflection cost/effectiveness stats from workspace/reflection/metrics.jsonl (#409)
 reflection-stats:

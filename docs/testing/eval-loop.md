@@ -13,6 +13,8 @@ uv run python -m decafclaw.eval evals/memory.yaml    # Run one file
 uv run python -m decafclaw.eval evals/ --model gemini-3.8-flash --verbose --concurrency 1
 ```
 
+Results are published through `evals/history.jsonl`; see [Publishing results](#publishing-results-committed-history-and-the-weekly-scheduled-run) for the committed design and the weekly scheduled run.
+
 ## System prompt
 
 Eval turns assemble the real system prompt via `load_system_prompt(config)` after applying the per-case sandbox. The sandbox redirects `agent.data_home` to a temporary directory and clears `extra_skill_paths` to `[]` so local `USER.md` overrides and personal skills do not leak into eval runs.
@@ -139,6 +141,20 @@ Each run writes `evals/results/{timestamp}-{model}/results.json` and failure ref
 `decafclaw.eval.diagnostics.audit_wasted_turns` flags redundant/no-op/repeated tool turns in each case's agent-produced transcript (#2285): duplicate identical calls (same tool + arguments, key-order-insensitive), repeated discovery/setup calls (`DISCOVERY_SETUP_TOOLS`, default `activate_skill`), and retries after tool errors. Each case result carries a `wasted_turn_audit` block (`wasted_turns`, `total_turns`, `waste_rate`, `offending_tools`, `findings`); `aggregate_wasted_turns` folds them into `summary.wasted_turn_audit`, printed at the end of every run. The audit is report-only by default — `--max-waste-rate <0-1>` exits 1 when the aggregate rate exceeds the threshold. `evals/history.jsonl` records carry `wasted_turns`/`total_tool_turns`/`waste_rate` for trend visibility.
 
 Cases tagged with `tests:` feed the axis scorecard (`retrieval`, `routing`, `answer_quality`, `workflow_discipline`, `compaction`, plus `untagged`). `make eval-history` prints pass-rate trends from `evals/history.jsonl`. `make eval-inventory` derives a read-only suite table across `evals/**/*.yaml`.
+
+## Publishing results: committed history and the weekly scheduled run
+
+`evals/history.jsonl` is the published record: one append-only summary line per run, **committed to git** so pass-rate trends survive fresh clones and can be reviewed in a PR. The per-run detail bundles stay in the gitignored `evals/results/` directory — only the summary line is published. The `Last run` / `Pass rate` columns of `make eval-inventory` read this file; its `—` means **"no record on this clone"**, not "never run" — before a run publishes a line, a fresh clone shows `—` everywhere.
+
+A scheduled agent turn runs the full suite on a **weekly** cadence on the credentialed host and delivers the new history line as a **PR**, never a direct commit to main — the line stays reviewable. The schedule template is [`evals/schedules/weekly-eval-run.md`](../../evals/schedules/weekly-eval-run.md); install it by copying it into the agent's admin schedules directory (`data/{agent_id}/schedules/weekly-eval-run.md`, see [schedules](../behavior/schedules.md)). Its `allowed-tools` `shell(...)` patterns are the pre-approval grant for the unattended turn; tighten or widen them when installing.
+
+Publication procedure per run:
+
+1. Branch from `origin/main` and run `make eval` — a nonzero exit on case failures is expected; the history line is appended either way.
+2. Confirm `evals/history.jsonl` gained exactly one line; if not, report the failure instead of opening an empty PR.
+3. Commit only that file, push, and open a PR with the run summary (model, passed/total, failures, trend via `make eval-history`). Merging stays a human decision.
+
+`tests/test_eval_history_publication.py` pins both halves of the layout: the summary JSONL must stay committable and `evals/results/` must stay ignored, and the schedule template must keep parsing as a valid weekly cron.
 
 ## Tool-choice disambiguation eval
 
