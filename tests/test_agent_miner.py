@@ -142,6 +142,7 @@ def test_telemetry_index_counts_calls_errors_and_tools(config):
     assert per_conv["conv-a"].calls == 4
     assert per_conv["conv-a"].errors == 1
     assert per_conv["conv-a"].tool_counts["shell"] == 4
+    assert per_conv["conv-a"].tool_errors["shell"] == 1
     assert tool_totals["shell"] == 4
     assert "web_fetch" not in tool_totals
     assert "conv-b" not in per_conv
@@ -270,6 +271,40 @@ def test_cooccurrence_pairs_threshold_and_ordering():
     assert pairs[0].skills == ("dream", "vault")
     assert pairs[0].session_count == 3
     assert pairs[0].sample_sessions == ["conv-a", "conv-b", "conv-c"]
+    assert pairs[0].session_ids == ["conv-a", "conv-b", "conv-c"]
+
+
+def test_pair_candidate_carries_tool_and_error_evidence(config):
+    """Skill-pair candidates carry the same tool/error evidence as footprints."""
+    for conv_id in ("conv-a", "conv-b", "conv-c"):
+        _session(config, conv_id, skills=["skill-x", "skill-y"])
+    _telemetry(config, "conv-a", "alpha_tool", n=6)
+    _telemetry(config, "conv-a", "beta_tool", n=2, outcome="error")
+    _telemetry(config, "conv-b", "alpha_tool", n=4)
+    _telemetry(config, "conv-b", "beta_tool", n=2, outcome="error")
+    _telemetry(config, "conv-c", "alpha_tool", n=2)
+    _telemetry(config, "conv-c", "beta_tool", n=2, outcome="error")
+    _session(config, "schedule-conv-d", skills=["skill-x", "skill-y"])
+
+    result = mine_candidates(config, now=NOW)
+    pair = next(candidate for candidate in result.candidates if candidate.kind == "skill-pair")
+
+    evidence = pair.evidence
+    assert evidence["sessions"] == 4
+    assert evidence["scheduled_sessions"] == 1
+    assert evidence["schedule_share"] == 0.25
+    assert evidence["calls"] == 18
+    assert evidence["errors"] == 6
+    assert evidence["error_rate"] == 0.333
+    assert pair.tier_hint == "frontier"
+    assert evidence["tools"] == ["alpha_tool", "beta_tool"]
+    assert evidence["tool_errors"] == {"alpha_tool": 0, "beta_tool": 6}
+    assert evidence["tool_evidence"][1]["error_rate"] == 1.0
+
+    draft = draft_candidate_markdown(pair)
+    assert "  - alpha_tool" in draft
+    assert "  - beta_tool" in draft
+    assert "shell" not in draft
 
 
 # -- Suppression --------------------------------------------------------------
@@ -474,8 +509,15 @@ def test_summary_markdown_is_bounded_and_complete(config):
     summary = build_summary_markdown(result)
     assert "gamma-tool" in summary
     assert "Net-new candidates (1)" in summary
+    assert "Observed tools:" in summary
+    assert "errors:" in summary
+    assert "scheduled:" in summary
     payload = result_to_json(result)
     assert payload["minimal_toolset"]["coverage"] >= 0.9
+    evidence = payload["candidates"][0]["evidence"]
+    assert evidence["tool_evidence"][0]["tool"] == "gamma_tool"
+    assert evidence["error_rate"] == 0.0
+    assert "scheduled_sessions" in evidence
 
 
 # -- Notification -------------------------------------------------------------

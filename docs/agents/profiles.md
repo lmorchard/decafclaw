@@ -405,6 +405,10 @@ streams the rolling window (default 45 days, `--days N`) of
 
 - computes **skill co-occurrence pairs** (the same two skills carrying
   ≥ 3 in-window sessions — `MIN_COOCCURRENCE_SESSIONS`),
+- carries **per-candidate evidence** for every candidate, including pairs:
+  the top tools by call count with per-tool error rates, total calls and
+  errors, and the share of sessions that came from scheduled turns
+  (`schedule-` conversation prefix),
 - clusters high-call **skill-less interactive sessions** by identical
   tool footprint (`MIN_CLUSTER_CONVERSATIONS` sessions per theme,
   `SKILLESS_MIN_CALLS` calls to qualify; single high-call sessions are
@@ -435,8 +439,10 @@ notification summary (fail-open).
 specialist that reviews ONLY the condensed aggregation summary — never
 raw mega-transcripts — confirms candidate names, recommends a `model`
 tier (`local-fast` vs `frontier`, driven by the observed error rate), and
-drafts starter `agents/<name>.md` definitions. The specialist calls
-`agent_miner_scan` from the pinned `agent-audit` skill; it has no shell.
+drafts starter `agents/<name>.md` definitions from the observed tool
+evidence. Pair candidates carry the same tool and error evidence as
+footprint candidates. The specialist calls `agent_miner_scan` from the
+pinned `agent-audit` skill; it has no shell.
 Run it on demand with `delegate_task(agent="agent-miner", task=...)`; the
 `<agent_catalog>` rides in the orchestrator's prompt, so no profile
 context is loaded until a child spawns.

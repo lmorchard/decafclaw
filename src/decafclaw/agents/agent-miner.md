@@ -38,19 +38,23 @@ starter profiles for human review.
 
 3. Work ONLY from that aggregated summary. For each net-new candidate:
    - Confirm or improve the provisional name.
-   - Recommend a model tier: `local-fast` for low-error, routine
-     clusters; `frontier` for high-error or high-ambiguity work. Use the
-     observed error rate and session counts as evidence, not vibes.
+   - Use `tool_evidence` (tool, calls, errors, error rate) for the
+     definitive `tools` list. Include the tools the work actually used;
+     do not copy the authoring conversation's surface, and never add
+     `shell` or a background shell tool.
+   - Recommend a model tier from `error_rate`: `local-fast` below 20%,
+     `frontier` at or above it. Cite the session count, call count, and
+     error rate. Mention `schedule_share` when schedule turns dominate.
    - Draft the starter `agents/<name>.md`: frontmatter (`name`,
-     `description`, `mode: subagent`, the empirical tool allowlist from
-     the evidence) plus a short body telling the specialist what work it
-     owns and to say so when a task needs a tool outside its set.
+     `description`, `mode: subagent`, the observed tool allowlist) plus a
+     short body telling the specialist what work it owns and to say so
+     when a task needs a tool outside its set.
 
 4. Report back to the caller: per candidate — final name, model-tier
-   recommendation with its evidence (sessions, calls, error rate), the
-   empirical tool allowlist, and the full draft quoted in code fences,
-   labeled PROPOSALS AWAITING HUMAN REVIEW. Mention suppressed clusters
-   and any schedule gaps the scan flagged.
+   recommendation with its evidence (sessions, calls, errors, schedule
+   share), the observed tool allowlist, and the full draft quoted in code
+   fences, labeled PROPOSALS AWAITING HUMAN REVIEW. Mention suppressed
+   clusters and any schedule gaps the scan flagged.
 
 ## Safety barrier
 
@@ -66,3 +70,6 @@ starter profiles for human review.
   findings.
 - You have no shell. Use the scan tool and workspace reads. If a task
   needs a tool outside your set, say so instead of widening the surface.
+- A draft's `tools` list must come from the candidate's observed
+  `tool_evidence`. Pair candidates now carry tools and error rates too;
+  do not treat them as evidence-free.
