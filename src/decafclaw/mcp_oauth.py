@@ -1,15 +1,17 @@
-"""OAuth token storage for MCP HTTP servers (#36).
+"""OAuth for MCP HTTP servers (#36): token storage and the client provider.
 
 The MCP SDK's ``OAuthClientProvider`` (``mcp.client.auth``) handles discovery,
 dynamic client registration, PKCE, and refresh — but it delegates persistence
-to a ``TokenStorage``. This module supplies the file-based implementation:
-one JSON file per server under ``data/{agent_id}/mcp_oauth/``.
+to a ``TokenStorage``. This module supplies:
 
-The store lives in the admin data directory on purpose: the agent must not be
-able to read or change its own credentials, so ``secret_policy`` refuses every
-admin-tool operation on ``mcp_oauth/**`` (and the shell read-only tier treats
-the directory as a credential store). To remove an authorization, an admin
-deletes the file by hand.
+- ``FileTokenStorage`` — one JSON file per server under
+  ``data/{agent_id}/mcp_oauth/``. The store lives in the admin data directory
+  on purpose: the agent must not be able to read or change its own credentials,
+  so ``secret_policy`` refuses every admin-tool operation on ``mcp_oauth/**``
+  (and the shell read-only tier treats the directory as a credential store). To
+  remove an authorization, an admin deletes the file by hand.
+- ``DecafClawOAuthClientProvider`` — the SDK provider with one RFC 6749 §2.3
+  conformance fix (see below).
 
 SDK gap workaround (pinned by tests/test_mcp_oauth.py): ``OAuthClientProvider``
 loads stored tokens without an expiry, so after a restart an expired access
@@ -17,8 +19,20 @@ token counts as valid and the SDK forces a full re-authorization instead of a
 refresh. ``FileTokenStorage`` records ``token_expires_at`` beside the tokens;
 the registry restores it onto ``provider.context.token_expiry_time`` before
 first use so a restart refreshes without user action.
+
+RFC 6749 §2.3.1 gap workaround: the SDK's ``OAuthContext.prepare_token_auth``
+switches a ``client_secret_basic`` client to HTTP Basic by setting the
+``Authorization`` header and stripping ``client_secret`` from the POST body —
+but leaves ``client_id`` in the body. Strict authorization servers (Linear's
+``mcp.linear.app`` among them) reject a token request that carries both Basic
+credentials and ``client_id`` in the form with ``400 invalid_request: Client
+must not use multiple authentication methods``. ``prepare_token_auth`` is the
+single choke point through which both the authorization-code exchange and the
+refresh build their request, so overriding it here covers both paths and
+already-stored ``client_secret_basic`` registrations alike.
 """
 
+import dataclasses
 import json
 import logging
 import os
@@ -27,6 +41,8 @@ import time
 from pathlib import Path
 from typing import Any
 
+from mcp.client.auth import OAuthClientProvider
+from mcp.client.auth.oauth2 import OAuthContext
 from mcp.shared.auth import OAuthClientInformationFull, OAuthToken
 
 log = logging.getLogger(__name__)
@@ -37,6 +53,57 @@ OAUTH_DIR = "mcp_oauth"
 # The redirect URI is not configurable: it is always
 # {config.http_callback_base}{OAUTH_CALLBACK_PATH}.
 OAUTH_CALLBACK_PATH = "/api/mcp/oauth/callback"
+
+
+class _BasicAuthFixedContext(OAuthContext):
+    """``OAuthContext`` that drops ``client_id`` when HTTP Basic auth is used.
+
+    RFC 6749 §2.3.1: a client authenticates at the token endpoint with exactly
+    one method. The SDK's ``prepare_token_auth`` handles ``client_secret_basic``
+    by setting ``Authorization: Basic ...`` and stripping ``client_secret`` from
+    the form body — but leaves ``client_id`` in the body, so the request carries
+    two authentication methods. Strict authorization servers (Linear's
+    ``mcp.linear.app`` among them) reject that with
+    ``400 invalid_request: Client must not use multiple authentication methods``.
+
+    This override builds on the SDK's method and removes ``client_id`` from the
+    body whenever it produced a ``Basic`` Authorization header. Both the
+    authorization-code exchange (``_exchange_token_authorization_code``) and the
+    refresh (``_refresh_token``) funnel through ``prepare_token_auth``, so one
+    override covers both — and it applies to already-stored
+    ``client_secret_basic`` registrations, since the decision is driven by the
+    loaded ``client_info.token_endpoint_auth_method``.
+    """
+
+    def prepare_token_auth(self, data: dict[str, str], headers: dict[str, str] | None = None):
+        data, headers = super().prepare_token_auth(data, headers)
+        client_info = self.client_info
+        if (
+            client_info is not None
+            and client_info.token_endpoint_auth_method == "client_secret_basic"
+            and headers.get("Authorization", "").startswith("Basic ")
+            and "client_id" in data
+        ):
+            data = {k: v for k, v in data.items() if k != "client_id"}
+        return data, headers
+
+
+class DecafClawOAuthClientProvider(OAuthClientProvider):
+    """The SDK OAuth provider, using ``_BasicAuthFixedContext``.
+
+    Identical to ``OAuthClientProvider`` except that its ``context`` applies the
+    RFC 6749 §2.3.1 Basic-auth fix (no ``client_id`` in the token POST body
+    alongside ``Authorization: Basic``), which strict servers such as Linear's
+    require (#2575).
+    """
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        # OAuthClientProvider builds its own OAuthContext in __init__; swap in
+        # the fixed subclass carrying the same field values.
+        self.context = _BasicAuthFixedContext(
+            **{field_.name: getattr(self.context, field_.name) for field_ in dataclasses.fields(self.context)}
+        )
 
 
 class FileTokenStorage:

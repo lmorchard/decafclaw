@@ -14,7 +14,7 @@ log = logging.getLogger(__name__)
 
 async def tool_mcp_status(ctx: "Context", action: str = "status", server: str = "") -> str | ToolResult:
     """Show MCP server status, toggle servers globally or per conversation, or restart."""
-    from decafclaw.mcp_client import get_registry
+    from decafclaw.mcp_client import ConnState, get_registry
 
     log.info(f"[tool:mcp_status] action={action} server={server}")
 
@@ -59,7 +59,15 @@ async def tool_mcp_status(ctx: "Context", action: str = "status", server: str = 
         counts_str = ", ".join(parts)
 
         status = state.status.value
-        if name in suppressed and state.config.enabled:
+        if state.status in (ConnState.NEEDS_AUTH, ConnState.FAILED):
+            # A connection-level problem outranks the enable/suppression display
+            # overrides below (#2575): an on_demand OAuth server in needs_auth
+            # must still read as needs_auth (with its authorize URL) or as
+            # failed, not as "on-demand (tools not loaded)". Hiding the problem
+            # behind the on-demand label is exactly what stops the user from
+            # reaching the authorize link.
+            pass
+        elif name in suppressed and state.config.enabled:
             status = "suppressed (this conversation)"
         elif name in effective and state.config.enabled:
             # On-demand server this conversation has not activated (#2381).
