@@ -20,6 +20,10 @@
     max_tool_calls: 24
     max_tool_errors: 5
     expect_tool: activate_skill
-    # Activation now says the body is loaded; hunting for SKILL.md on disk
-    # burns calls and, live, escalated to a whole-filesystem find (#2566).
-    expect_no_tool: shell
+    # Activation says the body is loaded and the block repeats it, but a live
+    # model still went hunting for SKILL.md (#2566, #2573): shell, then
+    # tool_search, then workspace reads. Forbid the lookup routes we can name;
+    # workspace reads stay allowed because the workflow may read other files.
+    expect_no_tool:
+      - shell
+      - tool_search

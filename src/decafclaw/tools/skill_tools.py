@@ -806,8 +806,10 @@ async def activate_skill_internal(ctx: "Context", skill_info, reloading: bool = 
     # loaded: without that, models go looking for SKILL.md on disk (#2566).
     result_parts = [
         f"Activated skill '{name}'. "
-        "Its body is already loaded in your context; do not search the "
-        "filesystem for SKILL.md."
+        "Its body is already loaded in the <activated_skills> block of your "
+        "context; do not search the filesystem or use tool_search for SKILL.md. "
+        "Any tools named below are available immediately; do not use "
+        "tool_search to look for them."
     ]
 
     if skill_info.has_native_tools:

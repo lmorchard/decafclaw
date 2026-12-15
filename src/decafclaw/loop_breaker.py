@@ -94,6 +94,40 @@ class CallSignature(NamedTuple):
     error_text: str = ""
 
 
+def extract_call_signatures(tool_calls, messages) -> list[CallSignature]:
+    """Map each tool_call to a CallSignature using the tool-result messages
+    just appended by execute_tool_calls. Errors are tool-role messages whose
+    content starts with '[error' (see tool_execution.py:ToolResult(
+    text="[error: ...]")).
+
+    Arguments and error bodies are retained (truncated) so the loop-breaker's
+    redirect can name the actual failing call rather than giving generic
+    advice (#707).
+    """
+    results_by_id = {m.get("tool_call_id"): (m.get("content") or "") for m in messages if m.get("role") == "tool"}
+    out = []
+    for tc in tool_calls:
+        fn = tc.get("function", {})
+        name = fn.get("name") or tc.get("name", "")
+        raw_args = fn.get("arguments", tc.get("arguments", ""))
+        try:
+            args = json.loads(raw_args) if isinstance(raw_args, str) else raw_args
+        except (TypeError, ValueError):
+            args = raw_args
+        content = results_by_id.get(tc.get("id"), "")
+        is_error = content.lstrip().startswith("[error")
+        out.append(
+            CallSignature(
+                tool_name=name,
+                fingerprint=fingerprint(name, args),
+                is_error=is_error,
+                args_text=summarize_args(args),
+                error_text=summarize_error(content) if is_error else "",
+            )
+        )
+    return out
+
+
 @dataclasses.dataclass(frozen=True)
 class Offense:
     """What tripped the breaker, in enough detail to name it in a redirect.

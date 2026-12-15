@@ -30,18 +30,16 @@ from .candidate_response import CandidateResponse, dispatch_candidate_response
 from .compaction.cleanup import clear_old_tool_results
 from .config_types import LoopBreakerConfig
 from .context import TaskMode, TurnLifecycle
-from .context_composer import ContextComposer
+from .context_composer import ContextComposer, render_activated_skills
 from .context_types import UNWATCHED_TASK_MODES, ComposerMode, composer_mode_for
 from .iteration_budget import IterationBudget
 from .llm import call_llm
 from .llm.history import assistant_message
 from .llm.types import LLMRetryExhaustedError
 from .loop_breaker import (
-    CallSignature,
     LoopBreaker,
     LoopVerdict,
-    fingerprint,
-    summarize_args,
+    extract_call_signatures,
     summarize_error,
 )
 from .media import EndTurnConfirm, TerminationReason, ToolResult, WidgetInputPause, extract_workspace_media
@@ -212,40 +210,6 @@ async def _maybe_compact(ctx: "Context", config, history, prompt_tokens, lowered
         log.debug("Compaction extension disabled; skipping proactive compaction")
         return False
     return await policy.maybe_compact(ctx, history, prompt_tokens, lowered=lowered)
-
-
-def _extract_call_signatures(tool_calls, messages) -> list[CallSignature]:
-    """Map each tool_call to a CallSignature using the tool-result messages
-    just appended by execute_tool_calls. Errors are tool-role messages whose
-    content starts with '[error' (see tool_execution.py:ToolResult(
-    text="[error: ...]")).
-
-    Arguments and error bodies are retained (truncated) so the loop-breaker's
-    redirect can name the actual failing call rather than giving generic
-    advice (#707).
-    """
-    results_by_id = {m.get("tool_call_id"): (m.get("content") or "") for m in messages if m.get("role") == "tool"}
-    out = []
-    for tc in tool_calls:
-        fn = tc.get("function", {})
-        name = fn.get("name") or tc.get("name", "")
-        raw_args = fn.get("arguments", tc.get("arguments", ""))
-        try:
-            args = json.loads(raw_args) if isinstance(raw_args, str) else raw_args
-        except (TypeError, ValueError):
-            args = raw_args
-        content = results_by_id.get(tc.get("id"), "")
-        is_error = content.lstrip().startswith("[error")
-        out.append(
-            CallSignature(
-                tool_name=name,
-                fingerprint=fingerprint(name, args),
-                is_error=is_error,
-                args_text=summarize_args(args),
-                error_text=summarize_error(content) if is_error else "",
-            )
-        )
-    return out
 
 
 # -- Agent turn helpers --------------------------------------------------------
@@ -806,6 +770,9 @@ class TurnRunner:
     retrieved_context_text: str = ""
     composed: "ComposedContext | None" = None
     composer: "ContextComposer | None" = None
+    # Skills whose bodies are already in this turn's messages. Seeded after the
+    # initial compose; activation during tool iterations adds the rest (#2573).
+    injected_skill_bodies: set[str] = field(default_factory=set)
     budget: IterationBudget = field(
         default_factory=lambda: IterationBudget(remaining=0),
     )
@@ -837,6 +804,8 @@ class TurnRunner:
             reconcile_mcp_tools(self.ctx)
             self.ctx.tools.mcp_frozen = True
             await self._compose()
+            # The composer rendered every skill active at turn start.
+            self.injected_skill_bodies = set(self.ctx.skills.activated)
             self.prompt_tokens = 0
             self.empty_retries = 0
             self.candidate_state = {}
@@ -1281,6 +1250,7 @@ class TurnRunner:
         # behind their tool results, and append to self.messages only — never
         # archived, so restore_history can never resurrect one.
         self._inject_scoped_reminders()
+        self._inject_activated_skill_bodies()
 
         if self.ctx.steer_event and self.ctx.steer_event.is_set():
             log.info("Agent loop interrupted by steering message")
@@ -1385,7 +1355,7 @@ class TurnRunner:
         # Gated on `enabled` so a disabled breaker is a true no-op — nothing
         # is extracted or recorded, not just the verdict skipped.
         if self.loop_breaker.enabled:
-            sigs = _extract_call_signatures(tool_calls, self.messages)
+            sigs = extract_call_signatures(tool_calls, self.messages)
             self.loop_breaker.record(sigs)
             verdict = self.loop_breaker.verdict()
             if verdict is LoopVerdict.NUDGE:
@@ -1944,6 +1914,24 @@ class TurnRunner:
         self.ctx.reminder_hits = []
         for hit in hits:
             self.messages.append(reminder_message(hit))
+
+    def _inject_activated_skill_bodies(self) -> None:
+        """Add bodies of skills activated during this turn's tool iterations.
+
+        The composer runs once at turn start, so a mid-turn `activate_skill`
+        otherwise leaves the model without the body until the next user turn
+        (#2573). Append to the LLM-facing list only; the block is re-rendered by
+        the composer next turn and is never archived (#1823).
+        """
+        new = set(self.ctx.skills.activated) - self.injected_skill_bodies
+        if not new:
+            return
+        self.injected_skill_bodies |= new
+        rendered = render_activated_skills(self.ctx, only=new)
+        if rendered is None:
+            return
+        self.messages.append(rendered[0])
+        log.info("Injected activated skill bodies mid-turn: %s", ", ".join(sorted(new)))
 
     async def _write_diagnostics(self) -> None:
         """Persist context diagnostics + skill state on any turn-exit path.

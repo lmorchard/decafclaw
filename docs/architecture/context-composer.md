@@ -85,7 +85,7 @@ Auxiliary prompt surfaces (`REFLECTION.md`, memory sweep, compaction full/increm
 
 #### Activated skills block
 
-On-demand skills in `ctx.skills.activated` render into one ephemeral `<activated_skills>` message mounted after the user message and before `EPILOGUE` hints (always-loaded skills already live in `<loaded_skills>`). `activate_skill` returns only a short ack, so activation turns summarize normally during compaction. A warning logs if `<activated_skills>` exceeds `ACTIVATED_SKILLS_WARN_TOKENS` (20k).
+On-demand skills in `ctx.skills.activated` render into one ephemeral `<activated_skills>` message mounted after the user message and before `EPILOGUE` hints (always-loaded skills already live in `<loaded_skills>`). The block opens with a directive that the bodies are complete and must not be looked up on disk; the ack points at it. A live model still searched for `SKILL.md` after the ack alone (#2573). `activate_skill` returns only a short ack, so activation turns summarize normally during compaction. A warning logs if `<activated_skills>` exceeds `ACTIVATED_SKILLS_WARN_TOKENS` (20k).
 
 ## Token budget & compaction gating
 

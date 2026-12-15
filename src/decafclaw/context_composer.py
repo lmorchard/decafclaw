@@ -96,7 +96,7 @@ log = logging.getLogger(__name__)
 ACTIVATED_SKILLS_WARN_TOKENS = 20_000
 
 
-def render_activated_skills(ctx: "Context") -> tuple[dict, int, int] | None:
+def render_activated_skills(ctx: "Context", *, only: set[str] | None = None) -> tuple[dict, int, int] | None:
     """Render activated skill bodies as one transient <activated_skills> block.
 
     Never archived and never replayed (#1823): the block re-renders from
@@ -104,9 +104,14 @@ def render_activated_skills(ctx: "Context") -> tuple[dict, int, int] | None:
     previous assistant turn stays cacheable and compaction never has to
     preserve a skill-activation turn to keep the instructions alive.
 
+    ``only`` narrows the render to newly activated names when the agent loop
+    injects bodies mid-turn (#2573).
+
     Returns ``(message, tokens, skill_count)``, or None when nothing is active.
     """
     activated = ctx.skills.activated
+    if only is not None:
+        activated = {name: state for name, state in activated.items() if name in only}
     if not activated:
         return None
     already_in_prompt = ctx.skills.body_in_prompt
@@ -151,7 +156,13 @@ def render_activated_skills(ctx: "Context") -> tuple[dict, int, int] | None:
             ", ".join(f"{name} (~{cost} tokens)" for name, cost in costs),
         )
 
-    content = "<activated_skills>\n" + "\n".join(blocks) + "\n</activated_skills>"
+    content = (
+        "<activated_skills>\n"
+        "The skill bodies below are complete and already loaded from their "
+        "SKILL.md files. Do not search the filesystem, run shell commands, or "
+        "use tool_search to locate or read a skill body; use these "
+        "instructions directly.\n" + "\n".join(blocks) + "\n</activated_skills>"
+    )
     return {"role": "user", "content": content}, estimate_tokens(content), len(blocks)
 
 

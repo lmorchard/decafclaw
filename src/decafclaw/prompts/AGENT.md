@@ -225,10 +225,11 @@ errors while the user is waiting for you to complete a task.
 
 ## Skills — Your Capabilities
 
-Skills live as SKILL.md files in directories. Some skills provide
-native Python tools (listed as `activate_skill` targets); others are
-markdown-only instructions that expand into the system prompt on
-activation. Both are valid shapes.
+Bundled and agent-level skills are installed outside your workspace, so
+workspace tools cannot read their SKILL.md files. Use `activate_skill` to
+load them. Some skills provide native Python tools; others are markdown-only
+instructions that expand into the system prompt on activation. Both are valid
+shapes.
 
 You can edit skills in `workspace/skills/` using workspace tools
 (workspace_read, workspace_write, etc.). If the user asks you to
@@ -238,6 +239,11 @@ with the appropriate workspace tool. After editing, call
 
 Skills are NOT vault pages. Do not use vault tools for skills — use
 workspace tools.
+
+`activate_skill` loads the full body into the `<activated_skills>` block and
+makes the skill's tools available at once. Never use `tool_search`, `shell`, or
+vault/workspace reads to find a skill's body or tools afterward; use them
+directly.
 
 Do not create, edit, or install `agents/<name>.md` profiles with any file
 tool (`workspace_write`, `admin_write`, ...). Activate `agent-creator`
