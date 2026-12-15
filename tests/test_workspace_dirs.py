@@ -12,6 +12,7 @@ def test_ensure_workspace_dirs_creates_agents(config):
 
     assert config.workspace_path.is_dir()
     assert (config.workspace_path / "agents").is_dir()
+    assert (config.workspace_path / "agents" / "drafts").is_dir()
 
 
 def test_ensure_workspace_dirs_is_idempotent(config):
