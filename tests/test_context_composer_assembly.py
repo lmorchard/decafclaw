@@ -1508,6 +1508,11 @@ class TestActivatedSkillsBlock:
         assert block is not None
         assert "Use the fetch tool." in block
         assert '<skill name="tabstack">' in block
+        # The block states that it is the complete body, so a model that reads
+        # the ack cannot conclude it still needs the file (#2573).
+        assert "Do not search the filesystem" in block
+        assert "use tool_search" in block
+        assert block.index("Do not search") < block.index('<skill name="tabstack">')
         # Never archived: archiving it would duplicate every body every turn.
         assert not any("<activated_skills>" in str(m.get("content", "")) for m in composed.messages_to_archive)
 

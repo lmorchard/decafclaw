@@ -5,8 +5,9 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 
-from decafclaw.agent import _extract_call_signatures, run_agent_turn
+from decafclaw.agent import run_agent_turn
 from decafclaw.context import TaskMode
+from decafclaw.loop_breaker import extract_call_signatures
 
 
 def _mock_llm_response(content="Hello!", tool_calls=None, usage=None):
@@ -34,7 +35,7 @@ def _fake_success_execute(content="Upload complete."):
     return fake_execute_tool_calls
 
 
-# -- _extract_call_signatures ---------------------------------------------------
+# -- extract_call_signatures ---------------------------------------------------
 
 
 def test_extract_signatures_flags_errors():
@@ -46,7 +47,7 @@ def test_extract_signatures_flags_errors():
         {"role": "tool", "tool_call_id": "1", "content": "[error: bad edit]"},
         {"role": "tool", "tool_call_id": "2", "content": "ok"},
     ]
-    sigs = _extract_call_signatures(tool_calls, messages)
+    sigs = extract_call_signatures(tool_calls, messages)
     assert sigs[0][0] == "edit" and sigs[0][2] is True
     assert sigs[1][0] == "read" and sigs[1][2] is False
     assert sigs[0][1] != sigs[1][1]
@@ -59,7 +60,7 @@ def test_extract_signatures_handles_missing_tool_result():
     tool_calls = [
         {"id": "missing", "function": {"name": "edit", "arguments": "{}"}},
     ]
-    sigs = _extract_call_signatures(tool_calls, [])
+    sigs = extract_call_signatures(tool_calls, [])
     assert sigs[0].tool_name == "edit"
     assert sigs[0].is_error is False
     assert sigs[0].error_text == ""
@@ -72,7 +73,7 @@ def test_extract_signatures_retains_args_and_error_text():
     messages = [
         {"role": "tool", "tool_call_id": "1", "content": "[error: bad edit]"},
     ]
-    sigs = _extract_call_signatures(tool_calls, messages)
+    sigs = extract_call_signatures(tool_calls, messages)
     assert '"path": "x"' in sigs[0].args_text
     assert "bad edit" in sigs[0].error_text
 
@@ -83,7 +84,7 @@ def test_extract_signatures_handles_malformed_json_args():
         {"id": "1", "function": {"name": "edit", "arguments": "not json"}},
     ]
     messages = [{"role": "tool", "tool_call_id": "1", "content": "ok"}]
-    sigs = _extract_call_signatures(tool_calls, messages)
+    sigs = extract_call_signatures(tool_calls, messages)
     assert sigs[0][0] == "edit"
     assert sigs[0][2] is False
 
