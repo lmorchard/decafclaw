@@ -266,8 +266,8 @@ session cluster actually used:
 |---|---|
 | `decafclaw-dev` | DecafClaw bugfix/PR burndown (repo + fleet execution) |
 | `homelab-ops` | SSH fleet operations, triage, backups, deploys |
-| `publishing` | Blog/prose editing from vault + blog workspace |
-| `research-ingest` | Web research and ingestion into the vault |
+| `publishing` | Blog/prose editing from vault + blog workspace (no local shell) |
+| `research-ingest` | Web research and ingestion into the vault (no local shell) |
 | `browser-qa` | Playwright browser QA (isolates MCP schema bloat) |
 | `cad-television` | build123d CAD and television artifact drafts |
 | `agent-reviewer` | Reviews completed specialist runs; proposes profile-tuning diffs (#2304) |

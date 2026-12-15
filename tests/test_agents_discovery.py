@@ -400,10 +400,12 @@ def test_bundled_starter_profiles_encode_audit_candidates():
     research = parse_agent_md(bundled / "research-ingest.md")
     assert research is not None
     assert {"tabstack_automate", "web_fetch", "vault_write", "vault_journal_append"} <= set(research.tools)
+    assert not (set(research.tools) & agents_mod.SHELL_TOOL_FAMILY)
 
     publishing = parse_agent_md(bundled / "publishing.md")
     assert publishing is not None
     assert {"vault_search", "vault_read", "web_fetch", "http_request"} <= set(publishing.tools)
+    assert not (set(publishing.tools) & agents_mod.SHELL_TOOL_FAMILY)
 
     cad = parse_agent_md(bundled / "cad-television.md")
     assert cad is not None
