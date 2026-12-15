@@ -802,8 +802,13 @@ async def activate_skill_internal(ctx: "Context", skill_info, reloading: bool = 
     # block (#1823). Returning it here put it in the archived tool result,
     # where keeping it alive forced compaction to protect an entire turn of
     # unrelated tool output. The ack names the activation and lists the
-    # tools; that is all this turn needs.
-    result_parts = [f"Activated skill '{name}'."]
+    # tools; that is all this turn needs. It also says the body is already
+    # loaded: without that, models go looking for SKILL.md on disk (#2566).
+    result_parts = [
+        f"Activated skill '{name}'. "
+        "Its body is already loaded in your context; do not search the "
+        "filesystem for SKILL.md."
+    ]
 
     if skill_info.has_native_tools:
         # Phantom decaf-tool calls, before the import. They import cleanly and

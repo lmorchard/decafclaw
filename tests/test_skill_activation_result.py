@@ -28,6 +28,8 @@ async def test_activation_ack_omits_the_skill_body(ctx):
 
     assert isinstance(result, str)
     assert "Activated skill 'tabstack'." in result
+    assert "already loaded in your context" in result
+    assert "do not search the filesystem for SKILL.md" in result
     assert "SECRET BODY INSTRUCTIONS" not in result
     assert "# Tabstack Skill" not in result
     assert "tabstack" in ctx.skills.activated
