@@ -18,7 +18,7 @@ from typing import TYPE_CHECKING
 
 from .skills import grants_capability
 from .tools import TOOL_DEFINITIONS
-from .tools.native_tools import _load_native_tools, _skill_def_cache
+from .tools.native_tools import _load_native_tools, cached_skill_defs, remember_skill_defs
 from .tools.search_tools import SEARCH_TOOL_DEFINITIONS
 from .tools.tool_registry import (
     build_deferred_list_text,
@@ -157,8 +157,7 @@ def _preloaded_skill_defs(ctx: "Context") -> list:
 
     Cached by config id to avoid re-executing tools.py every iteration.
     """
-    config_id = id(ctx.config)
-    _cached = _skill_def_cache.get(config_id)
+    _cached = cached_skill_defs(ctx.config)
     if _cached is None:
         _cached = []
         for skill_info in ctx.config.discovered_skills:
@@ -172,7 +171,7 @@ def _preloaded_skill_defs(ctx: "Context") -> list:
                     _cached.extend(tool_defs)
                 except Exception as e:
                     log.warning(f"Failed to pre-load skill '{skill_info.name}' tools: {e}")
-        _skill_def_cache[config_id] = _cached
+        remember_skill_defs(ctx.config, _cached)
     return _cached
 
 

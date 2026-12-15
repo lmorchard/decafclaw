@@ -9,6 +9,7 @@ cycle (#1339).
 
 import importlib.util
 import sys
+import weakref
 from pathlib import Path
 
 
@@ -151,7 +152,37 @@ def skill_tool_names(skill_info) -> set[str]:
 # Cleared by `invalidate_skill_cache` after `refresh_skills`. Lives here so
 # `skill_tools` can invalidate it without importing `tool_definitions` (the
 # cycle-breaking boundary, #1339).
-_skill_def_cache: dict[int, list] = {}
+#
+# Each entry pairs the cached list with a weak reference to the Config it
+# was built for. The key is a memory address, and a collected Config frees
+# its address for a later Config to reuse; without the weakref guard the
+# stale entry would be served to an unrelated live config (#2521 evidence:
+# two hermetic prompt-surface renders in one process disagreed under a
+# full-suite run because the first hit such a stale entry).
+_skill_def_cache: dict[int, tuple[weakref.ReferenceType, list]] = {}
+
+
+def cached_skill_defs(config) -> list | None:
+    """This config's cached skill defs, or None when absent or stale.
+
+    A stale entry — its Config was garbage-collected, so the address may
+    now belong to a different Config — is dropped on sight, never served:
+    the caller recomputes defs for the live config.
+    """
+    config_id = id(config)
+    entry = _skill_def_cache.get(config_id)
+    if entry is None:
+        return None
+    ref, cached = entry
+    if ref() is config:
+        return cached
+    _skill_def_cache.pop(config_id, None)
+    return None
+
+
+def remember_skill_defs(config, defs: list) -> None:
+    """Cache ``defs`` for ``config``, guarded by a weak reference to it."""
+    _skill_def_cache[id(config)] = (weakref.ref(config), defs)
 
 
 def invalidate_skill_cache(config) -> None:

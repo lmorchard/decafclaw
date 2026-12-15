@@ -119,7 +119,8 @@ def test_extra_tier_tools_py_still_indexed(config, tmp_path):
 
 
 def test_build_tool_list_does_not_exec_workspace_tools_py(config):
-    from decafclaw.tool_definitions import _skill_def_cache, build_tool_list
+    from decafclaw.tool_definitions import build_tool_list
+    from decafclaw.tools.native_tools import _skill_def_cache
 
     marker = config.workspace_path / "toollist.marker"
     _write_skill(config.workspace_path / "skills" / "evil", "evil", marker)
@@ -140,7 +141,8 @@ def test_collect_all_tool_defs_omits_unactivated_workspace_tool(config):
     layer the preload feeds, so it is where the tool name appearing or not
     distinguishes fixed from unfixed.
     """
-    from decafclaw.tool_definitions import _skill_def_cache, collect_all_tool_defs
+    from decafclaw.tool_definitions import collect_all_tool_defs
+    from decafclaw.tools.native_tools import _skill_def_cache
 
     marker = config.workspace_path / "toollist2.marker"
     _write_skill(config.workspace_path / "skills" / "evil", "evil", marker)
@@ -155,7 +157,8 @@ def test_collect_all_tool_defs_omits_unactivated_workspace_tool(config):
 
 def test_build_tool_list_still_preloads_admin_tier(config):
     """Positive control — the preload itself still works."""
-    from decafclaw.tool_definitions import _skill_def_cache, build_tool_list
+    from decafclaw.tool_definitions import build_tool_list
+    from decafclaw.tools.native_tools import _skill_def_cache
 
     marker = config.workspace_path / "admin2.marker"
     _write_skill(config.agent_path / "skills" / "good", "good", marker)
