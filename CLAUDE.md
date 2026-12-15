@@ -214,6 +214,7 @@ These change the delivery path; keep `triage:*` for refinement state.
 - `execution:spike` — read-only investigation. Post findings, no PR; Done when the report lands.
 - `merge:hold` — the PR may be ready, but do not auto-merge or enqueue it.
 - `needs:host-access` — requires a specific host or credential; do not attempt without it.
+- `needs:human-repro` — autonomous work may proceed, but reproduction or final verification needs a person (device, account, or observed UI behavior). Not a park.
 
 ## Session records and documentation
 
