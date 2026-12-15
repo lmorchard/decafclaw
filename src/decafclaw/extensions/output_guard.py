@@ -15,7 +15,10 @@ is a default-enabled, composable ``TurnLifecycle.TOOL_RESULT`` filter:
   the tool output itself is retained. ``is_error`` is not forced on a clean
   tool success.
 - **Credential redaction is deterministic** and runs whenever the extension is
-  enabled, independently of the LLM tier.
+  enabled, independently of the LLM tier. High-confidence credential shapes
+  (URL userinfo, authorization headers, runtime-configured secret values)
+  come from the shared :mod:`decafclaw.output_redaction` scrubber (#2444),
+  which also protects saved ``tool_outputs`` artifacts.
 
 Because the filter runs inside ``execute_single_tool`` before truncation,
 ``tool_outputs`` capture, and archive writes, redactions and warnings apply to
@@ -29,10 +32,12 @@ import inspect
 import json
 import logging
 import re
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from enum import IntEnum
 from typing import Any, Callable
 
+from decafclaw import output_redaction
 from decafclaw.context_types import ALL_MODES
 from decafclaw.events import EventBus, TurnLifecycle
 from decafclaw.media import ToolResult
@@ -263,16 +268,36 @@ def merge_llm_finding(verdict: GuardVerdict, finding: Finding | None) -> GuardVe
     )
 
 
-def _sanitize_data(value: Any) -> tuple[Any, list[Finding]]:
+def _scrub_shared(verdict: GuardVerdict, secret_values: Sequence[str]) -> GuardVerdict:
+    """Apply the shared #2444 scrubber on top of a guard verdict.
+
+    URL userinfo credentials, authorization headers, and runtime-configured
+    secret values are redacted to :data:`output_redaction.REDACTED`, and each
+    category becomes a credential finding so the result is annotated like the
+    guard's own credential redactions.
+    """
+    text, categories = output_redaction.scrub_text(verdict.text, secret_values)
+    if not categories:
+        return verdict
+    findings = _dedupe(
+        [
+            *verdict.findings,
+            *(Finding("credential", RiskLevel.HIGH, f"{category} redacted") for category in categories),
+        ]
+    )
+    return GuardVerdict(text=text, findings=findings, redacted=True)
+
+
+def _sanitize_data(value: Any, secret_values: Sequence[str] = ()) -> tuple[Any, list[Finding]]:
     """Recursively redact/scan string values inside structured result data."""
     if isinstance(value, str):
-        verdict = scan_and_redact(value)
+        verdict = _scrub_shared(scan_and_redact(value), secret_values)
         return verdict.text, verdict.findings
     if isinstance(value, list):
         findings: list[Finding] = []
         sanitized: list[Any] = []
         for item in value:
-            new_item, item_findings = _sanitize_data(item)
+            new_item, item_findings = _sanitize_data(item, secret_values)
             sanitized.append(new_item)
             findings.extend(item_findings)
         return sanitized, findings
@@ -280,7 +305,7 @@ def _sanitize_data(value: Any) -> tuple[Any, list[Finding]]:
         findings = []
         sanitized_dict: dict[Any, Any] = {}
         for key, item in value.items():
-            new_item, item_findings = _sanitize_data(item)
+            new_item, item_findings = _sanitize_data(item, secret_values)
             sanitized_dict[key] = new_item
             findings.extend(item_findings)
         return sanitized_dict, findings
@@ -411,11 +436,15 @@ class OutputGuardExtension(BaseExtension):
 
     async def guard(self, ctx: Any, result: ToolResult) -> ToolResult:
         """Scan and sanitize a tool result in place."""
-        verdict = scan_and_redact(result.text or "")
+        # #2444: the shared scrubber's configured-secret values come from the
+        # same config the admin tools consult (env section + secret-annotated
+        # fields), so a key the runtime already knows never reappears here.
+        secret_values = output_redaction.runtime_secret_values(self.config)
+        verdict = _scrub_shared(scan_and_redact(result.text or ""), secret_values)
         result.text = verdict.text
 
         if result.data is not None:
-            result.data, data_findings = _sanitize_data(result.data)
+            result.data, data_findings = _sanitize_data(result.data, secret_values)
             if data_findings:
                 verdict = GuardVerdict(
                     text=verdict.text,

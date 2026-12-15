@@ -18,6 +18,8 @@ Pass `code` and `interpreter` (`python3`/`python` using `sys.executable`, or `ba
 
 In `command` mode, `python -c` payloads containing mangled escapes (`\x27`/`\x22`/`\x5c` before identifiers) or calling `decafclaw` on a `PATH` python different from `sys.executable` are rejected before approval.
 
+Under the `python3`/`python` default, the payload is compiled as Python before any subprocess runs (#2500): shell command text that Python cannot parse (`curl` one-liners, `&&`/`||` chains, pipes, heredocs, JavaScript) or that merely parses but starts with a shell command word (`cd /tmp`, `curl -s`) is refused with `ToolStatus.REFUSED`, naming the two fixes — `command=...` for a command line, `interpreter="bash"` for a shell script. The refusal fires before the approval gate, so no human is asked to confirm a payload that would die with a `SyntaxError`, and the circuit breaker does not count it as a tool failure.
+
 ## Approval pipeline (`check_shell_approval()`)
 
 1. **Tier 1 catastrophic filter (`SecurityStatus.BLOCK`)**: destructive patterns (`rm -rf /`, `rm -rf ~`, `mkfs`, fork bombs) are always blocked.
@@ -44,6 +46,11 @@ When the auxiliary judge declines with a concrete risk category and actionable `
 - `data/{agent_id}/shell_scope_rules.jsonl` stores scope-keyed rules (`admin_*` writable only).
 - `shell_guidance(action="list"|"promote_scope_rules"|"condense_scope_rules")` drafts rule updates for human-confirmed `admin_write`.
 - CLI inspection: `decafclaw approvals report`, `decafclaw approvals calibration`, and `decafclaw approvals replay` (`--check-denials`).
+
+## Parser budget and output secret scrubbing (#2444)
+
+- `security_monitor.evaluate_command` and the read-only classifier check a character budget (`parser_budget.DEFAULT_MAX_COMMAND_CHARS`, 64 KiB) *before* any regex or lexer pass. Oversized or deeply nested commands fail closed in bounded time: `evaluate_command` returns an ASK naming the budget, and the read-only classifier refuses to prove them read-only.
+- Tool results, saved `tool_outputs` artifacts, and shell stdout/stderr spill artifacts are scrubbed for high-confidence secrets by `output_redaction` (URL userinfo credentials, HTTP Authorization headers, runtime-configured secret values, partial-prefix-safe whole-token matching). Like `secret_policy`, this is harm reduction, not a watertight secret boundary.
 
 ## Foreground time budget and auto-backgrounding
 

@@ -32,6 +32,7 @@ Layout:
 from collections.abc import Sequence
 from pathlib import Path
 
+from ..parser_budget import DEFAULT_MAX_COMMAND_CHARS, ParserBudget, ParserBudgetExceeded
 from .segment import split_segments, tokenize_segment
 from .verbs import READ_ONLY_VERBS, VERB_OWNERS
 from .verbs import allows as _verb_allows
@@ -66,6 +67,7 @@ def is_read_only_command(
     workspace: Path,
     read_only_allowed_roots: Sequence[str | Path] | None = None,
     read_only_secret_patterns: Sequence[str] = (),
+    parser_max_chars: int | None = None,
 ) -> bool:
     """True only when every segment is a provably read-only, contained command.
 
@@ -73,7 +75,18 @@ def is_read_only_command(
     the workspace (``shell.read_only_allowed_roots``, #2290). Paths inside one
     are admitted unless they match the built-in secret exclusions or
     ``read_only_secret_patterns``.
+
+    ``parser_max_chars`` overrides the parser budget ceiling (#2444). An
+    oversized command is not *provably* read-only, so it fails closed: the
+    classifier returns False and the command falls through to the normal
+    approval pipeline, where the security monitor's own budget check turns
+    it into an explicit ASK in bounded time.
     """
+    budget = ParserBudget(max_chars=DEFAULT_MAX_COMMAND_CHARS if parser_max_chars is None else parser_max_chars)
+    try:
+        budget.check_length(command or "")
+    except ParserBudgetExceeded:
+        return False
     try:
         resolved_cwd = cwd.resolve()
         resolved_workspace = workspace.resolve()

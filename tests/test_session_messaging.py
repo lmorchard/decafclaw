@@ -445,6 +445,120 @@ class TestSessionSendHomeTarget:
         assert result.data["mode"] == "note"
 
 
+class TestSessionSendParentAlias:
+    """A delegated child can name its parent as the send target (#2492).
+
+    ``parent``/``root`` resolve to the already-computed session root, so a
+    specialist child has a return channel to the conversation that delegated
+    it without knowing or being told any conversation id.
+    """
+
+    @pytest.mark.asyncio
+    async def test_child_parent_alias_resolves_to_parent_conv(self, ctx, deliver_mock):
+        ctx.conv_id = "test-conv--child-abc123"
+        result = await tool_session_send(ctx, "parent", "progress: half done")
+
+        assert not result.text.startswith("[error:")
+        assert deliver_mock["target"] == "test-conv"
+        assert deliver_mock["source"] == "test-conv--child-abc123"
+        assert result.data["target_conv_id"] == "test-conv"
+        # Bare-prompt attribution so the parent can route a reply.
+        assert "test-conv--child-abc123" in deliver_mock["text"]
+        assert "progress: half done" in deliver_mock["text"]
+
+    @pytest.mark.asyncio
+    async def test_root_synonym_resolves_like_parent(self, ctx, deliver_mock):
+        ctx.conv_id = "test-conv--child-abc123"
+        result = await tool_session_send(ctx, "ROOT", "synonym check")
+
+        assert not result.text.startswith("[error:")
+        assert deliver_mock["target"] == "test-conv"
+
+    @pytest.mark.asyncio
+    async def test_alias_is_case_and_whitespace_insensitive(self, ctx, deliver_mock):
+        ctx.conv_id = "test-conv--child-abc123"
+        result = await tool_session_send(ctx, " Parent ", "spaced alias")
+
+        assert not result.text.startswith("[error:")
+        assert deliver_mock["target"] == "test-conv"
+
+    @pytest.mark.asyncio
+    async def test_grandchild_parent_alias_resolves_to_session_root(self, ctx, deliver_mock):
+        """``parent_conv_id_of`` splits at the FIRST ``--child-`` marker, so a
+        grandchild's "parent" is the top-level session owner — the documented
+        meaning of the alias for nested children (#2492)."""
+        ctx.conv_id = "test-conv--child-aaa111--child-bbb222"
+        result = await tool_session_send(ctx, "parent", "report from the grandchild")
+
+        assert not result.text.startswith("[error:")
+        assert deliver_mock["target"] == "test-conv"
+        assert result.data["target_conv_id"] == "test-conv"
+
+    @pytest.mark.asyncio
+    async def test_non_child_parent_alias_is_clear_error(self, ctx, deliver_mock):
+        """A non-child naming 'parent' gets a clear error, never a
+        self-target: its session root is itself."""
+        ctx.conv_id = "standalone-conv"
+        result = await tool_session_send(ctx, "parent", "who is my parent?")
+
+        assert result.text.startswith("[error:")
+        assert "parent" in result.text
+        assert deliver_mock == {}
+
+    @pytest.mark.asyncio
+    async def test_note_mode_to_parent_appends_without_wake(self, config, deliver_mock):
+        """``mode='note'`` to the parent alias appends to the parent's
+        transcript with no turn started (#2492 acceptance criterion)."""
+        from decafclaw.archive import read_archive
+        from decafclaw.context import Context
+
+        bare = Context(config=config, event_bus=EventBus())
+        bare.conv_id = "note-parent--child-n1"
+        bare.user_id = "testuser"
+        bare.manager = None  # note mode needs no manager
+
+        result = await tool_session_send(bare, "parent", "Passive status.", mode="note")
+
+        assert not result.text.startswith("[error:")
+        assert deliver_mock == {}  # no wake turn enqueued
+
+        rows = read_archive(config, "note-parent")
+        assert len(rows) == 1
+        assert "Passive status." in rows[0]["content"]
+        assert result.data["target_conv_id"] == "note-parent"
+        assert result.data["mode"] == "note"
+
+    @pytest.mark.asyncio
+    async def test_decision_request_to_parent_defaults_reply_to_child(self, ctx, deliver_mock):
+        """``expects_decision=true`` from a child: the human's answer relays
+        back to the child that asked (default reply_to is the sending
+        conversation, which is the child)."""
+        ctx.conv_id = "test-conv--child-abc123"
+        result = await tool_session_send(ctx, "parent", "Retry or skip?", expects_decision=True)
+
+        assert not result.text.startswith("[error:")
+        assert deliver_mock["target"] == "test-conv"
+        assert deliver_mock["metadata_extra"]["expects_decision"] is True
+        assert deliver_mock["metadata_extra"]["reply_to"] == "test-conv--child-abc123"
+
+    @pytest.mark.asyncio
+    async def test_decision_request_reply_to_parent_alias_resolves(self, ctx, deliver_mock):
+        ctx.conv_id = "sess-root--child-a"
+        result = await tool_session_send(ctx, "sess-root--child-b", "Decide?", expects_decision=True, reply_to="parent")
+
+        assert not result.text.startswith("[error:")
+        assert deliver_mock["metadata_extra"]["reply_to"] == "sess-root"
+
+    @pytest.mark.asyncio
+    async def test_decision_request_reply_to_parent_from_non_child_refused(self, ctx, deliver_mock):
+        ctx.conv_id = "standalone-conv"
+        result = await tool_session_send(ctx, "test-conv", "Decide?", expects_decision=True, reply_to="parent")
+
+        assert result.text.startswith("[error:")
+        assert "reply_to" in result.text
+        assert deliver_mock == {}
+
+
 class TestSessionSendDecisionRequest:
     """Explicit attention/decision-request wakes (#2341).
 
