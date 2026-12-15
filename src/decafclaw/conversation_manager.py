@@ -2790,15 +2790,9 @@ class ConversationManager:
                 )
             return await self.request_confirmation(conv_id, request)
 
-        # Set up manager-based confirmation on the context so tools
-        # route through the manager instead of the event bus. A
-        # context_setup may have installed one already: delegate.py's
-        # child setup inherits the PARENT's confirmation channel, so a
-        # child's ask_user_* widget surfaces in the parent conversation
-        # (the child conv id has no live subscribers of its own, #2492).
-        # Respect that binding instead of re-binding to this conv.
-        if ctx.request_confirmation is None:
-            ctx.request_confirmation = ctx_request_confirmation
+        # Manager-bound confirmation default; an existing binding wins —
+        # delegate children inherit the parent's channel there (#2492).
+        ctx.request_confirmation = ctx.request_confirmation or ctx_request_confirmation
         ctx.manager = self
 
         # Create the agent-facing terminal handle

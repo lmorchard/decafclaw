@@ -169,6 +169,91 @@ async def _notify_decision_request(ctx: "Context", target_conv_id: str, source_l
         log.warning("decision-request notification for %s failed: %s", target_conv_id, exc)
 
 
+def _parent_alias_error(alias: str, sender_conv_id: str, *, target: bool) -> str:
+    """Clear refusal text when a non-child names the ``parent``/``root`` alias (#2492)."""
+    if target:
+        return (
+            f"[error: target '{alias}' is only available to a delegated child "
+            f"conversation — this conversation ({sender_conv_id}) was not spawned "
+            "by delegate_task and has no parent. Name a target conversation id "
+            "(session_list / session_search), or 'home' for the canonical Home "
+            "conversation.]"
+        )
+    return (
+        f"[error: reply_to '{alias}' names 'parent', but this conversation "
+        f"({sender_conv_id}) is not a delegated child and has no parent. Leave "
+        "reply_to unset to relay the answer back to the sending conversation, "
+        "or name a conversation owned by the user.]"
+    )
+
+
+def _resolve_send_aliases(
+    config,
+    target_conv_id: str,
+    reply_to: str,
+    expects_decision: bool,
+    sender_conv_id: str,
+    username: str,
+) -> tuple[str, str, str]:
+    """Resolve the send aliases that need no conversation id.
+
+    ``home``/``lobby``/``default`` resolve to the user's canonical Home
+    conversation, lazily creating it when it has never been opened
+    (#2341) — the same handling :func:`tool_session_switch` applies.
+    ``parent``/``root`` give a delegated child a named return channel to
+    the conversation that delegated it (#2492): ``parent_conv_id_of``
+    splits at the FIRST ``--child-`` marker, so for a grandchild "parent"
+    is the top-level session owner. A non-child sender has no parent, so
+    naming the alias is a clear refusal, never a self-target.
+
+    Returns ``(target_conv_id, reply_target, error)``. ``reply_target``
+    is resolved only when ``expects_decision`` (an empty value defaults
+    to the sending conversation); a literal reply id must name a
+    conversation owned by the same user. ``error`` carries refusal text
+    when the sender names ``parent`` without being a delegated child
+    ("" otherwise). Non-alias inputs pass through unchanged.
+    """
+    # Deferred import: matches the call sites' cycle-avoidance pattern.
+    from ..web.conversations import ConversationIndex
+
+    index = ConversationIndex(config)
+    target = target_conv_id.strip()
+    reply = reply_to.strip() if expects_decision else ""
+    sender_parent = parent_conv_id_of(sender_conv_id)
+
+    if target.lower() in HOME_ALIASES:
+        target = index.get_or_create_home(username).conv_id
+    elif target.lower() in PARENT_ALIASES:
+        if sender_parent is None:
+            return target, reply, _parent_alias_error(target.lower(), sender_conv_id, target=True)
+        target = sender_parent
+
+    if expects_decision:
+        if reply.lower() in HOME_ALIASES:
+            reply = index.get_or_create_home(username).conv_id
+        elif reply.lower() in PARENT_ALIASES:
+            if sender_parent is None:
+                return target, reply, _parent_alias_error(reply.lower(), sender_conv_id, target=False)
+            reply = sender_parent
+        elif reply:
+            reply_meta = index.get(reply)
+            if reply_meta is None or reply_meta.user_id != username:
+                return (
+                    target,
+                    reply,
+                    (
+                        f"[error: reply_to '{reply_to}' is not a conversation owned by "
+                        f"user '{username}'. Use session_list or session_search to find "
+                        "a valid target, or 'home' for the canonical Home conversation.]"
+                    ),
+                )
+        if not reply:
+            # Default relay target: back to the sending conversation (#2341).
+            reply = sender_conv_id
+
+    return target, reply, ""
+
+
 async def tool_session_send(
     ctx: "Context",
     target_conv_id: str,
@@ -190,69 +275,15 @@ async def tool_session_send(
 
     username = _resolve_username(ctx)
 
-    # `home`/`lobby`/`default` resolve to the user's canonical Home
-    # conversation, lazily creating it when it has never been opened (#2341).
-    # Mirrors tool_session_switch, so a decision request can name "home"
-    # without knowing the literal `web-<user>-home` id.
-    if target_conv_id.strip().lower() in HOME_ALIASES:
-        from ..web.conversations import ConversationIndex
-
-        target_conv_id = ConversationIndex(ctx.config).get_or_create_home(username).conv_id
-
-    # `parent`/`root` give a delegated child a named route to the
-    # conversation that delegated it (#2492) — the return channel for the
-    # orchestrator + specialist pattern, without the child needing any conv
-    # id. Resolves to the session root the scope guard below already
-    # permits; a non-child sender has no parent, so the alias is a clear
-    # error rather than a self-target.
-    sender_parent = parent_conv_id_of(sender_conv_id)
-    if target_conv_id.strip().lower() in PARENT_ALIASES:
-        if sender_parent is None:
-            return ToolResult(
-                text=(
-                    f"[error: target '{target_conv_id.strip().lower()}' is only available to a "
-                    f"delegated child conversation — this conversation ({sender_conv_id}) was "
-                    "not spawned by delegate_task and has no parent. Name a target conversation "
-                    "id (session_list / session_search), or 'home' for the canonical Home "
-                    "conversation.]"
-                )
-            )
-        target_conv_id = sender_parent
-
-    # Resolve and validate an explicit decision-reply target (#2341): the
-    # alias resolves like the send target; any other id must name a real
-    # conversation owned by the same user.
-    reply_target = reply_to.strip()
-    if expects_decision:
-        from ..web.conversations import ConversationIndex
-
-        index = ConversationIndex(ctx.config)
-        if reply_target:
-            if reply_target.lower() in HOME_ALIASES:
-                reply_target = index.get_or_create_home(username).conv_id
-            elif reply_target.lower() in PARENT_ALIASES:
-                if sender_parent is None:
-                    return ToolResult(
-                        text=(
-                            f"[error: reply_to '{reply_to}' names 'parent', but this "
-                            f"conversation ({sender_conv_id}) is not a delegated child and has "
-                            "no parent. Leave reply_to unset to relay the answer back to the "
-                            "sending conversation, or name a conversation owned by the user.]"
-                        )
-                    )
-                reply_target = sender_parent
-            else:
-                reply_meta = index.get(reply_target)
-                if reply_meta is None or reply_meta.user_id != username:
-                    return ToolResult(
-                        text=(
-                            f"[error: reply_to '{reply_to}' is not a conversation owned by "
-                            f"user '{username}'. Use session_list or session_search to find "
-                            "a valid target, or 'home' for the canonical Home conversation.]"
-                        )
-                    )
-        else:
-            reply_target = sender_conv_id
+    # Alias resolution (#2341, #2492): `home`/`lobby` name the user's
+    # canonical Home conversation; `parent`/`root` name the conversation
+    # that delegated this task. A non-child naming `parent` is a clear
+    # refusal here, never a self-target.
+    target_conv_id, reply_target, alias_error = _resolve_send_aliases(
+        ctx.config, target_conv_id, reply_to, expects_decision, sender_conv_id, username
+    )
+    if alias_error:
+        return ToolResult(text=alias_error)
 
     if target_conv_id == sender_conv_id:
         return ToolResult(
