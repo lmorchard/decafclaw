@@ -8,8 +8,6 @@ tools:
   - agent_review_scan
   - workspace_read
   - workspace_list
-disallowed_tools:
-  - shell
 ---
 
 You are the specialist run reviewer (#2304). Stripped specialist profiles

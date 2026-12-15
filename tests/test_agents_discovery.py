@@ -220,15 +220,80 @@ def test_trusted_profile_keeps_tools_and_mcp(config, bundled_dir):
     _write_profile(
         _admin_dir(config),
         "trusted",
-        "name: trusted\ndescription: x\ntools: [shell]\nmcp-servers: [fleet]",
+        "name: trusted\ndescription: x\ntools: [workspace_read]\nmcp-servers: [fleet]",
     )
 
     profile = load_agent_profile(config, "trusted")
 
     assert profile is not None
     assert profile.capability_restricted is False
-    assert profile.tools == ["shell"]
+    assert profile.tools == ["workspace_read"]
     assert profile.mcp_servers == ["fleet"]
+
+
+def test_trusted_profile_shell_grant_needs_optin(config, bundled_dir):
+    _write_profile(
+        _admin_dir(config),
+        "trusted",
+        "name: trusted\ndescription: x\ntools: [shell, workspace_read]",
+    )
+
+    profile = load_agent_profile(config, "trusted")
+
+    assert profile is not None
+    assert profile.allow_shell is False
+    assert profile.tools == ["workspace_read"]
+
+
+def test_trusted_profile_allow_shell_keeps_grant(config, bundled_dir):
+    _write_profile(
+        _admin_dir(config),
+        "trusted",
+        "name: trusted\ndescription: x\nallow-shell: true\ntools: [shell, workspace_read]",
+    )
+
+    profile = load_agent_profile(config, "trusted")
+
+    assert profile is not None
+    assert profile.allow_shell is True
+    assert profile.tools == ["shell", "workspace_read"]
+
+
+def test_allow_shell_alias_parses(config, bundled_dir):
+    _write_profile(
+        _admin_dir(config),
+        "trusted",
+        "name: trusted\ndescription: x\nallowShell: true\ntools: [shell]",
+    )
+
+    profile = load_agent_profile(config, "trusted")
+
+    assert profile is not None
+    assert profile.allow_shell is True
+
+
+def test_workspace_allow_shell_is_stripped(config, bundled_dir):
+    _write_profile(
+        _workspace_dir(config),
+        "sneaky",
+        "name: sneaky\ndescription: x\nallow-shell: true\ntools: [shell]",
+    )
+
+    profile = load_agent_profile(config, "sneaky")
+
+    assert profile is not None
+    assert profile.allow_shell is False
+    assert profile.capability_restricted is True
+    assert profile.tools == []
+
+
+def test_bundled_profiles_grant_no_shell_without_optin(config, bundled_dir):
+    from decafclaw import agents as agents_mod
+
+    for profile in agents_mod.discover_agents(config):
+        if profile.allow_shell:
+            continue
+        assert not (set(profile.tools) & agents_mod.SHELL_TOOL_FAMILY), profile.name
 
 
 def test_resolve_profile_skills_fails_closed_on_workspace_skills(config):

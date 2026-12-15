@@ -31,8 +31,11 @@ Optional:
 - `mode` — `subagent`, `session`, or `all` (default `all`)
 - `model` — a model name, the sentinel `inherit`, or an ordered preference list
 - `skills` — skill names pinned into the specialist prompt
-- `tools` / `allowed-tools` — pre-approved tool names
-- `disallowedTools` / `disallowed-tools` — denied tool names
+- `tools` / `allowed-tools` — the definitive allowlist; an absent list grants
+  no tools at all
+- `disallowedTools` / `disallowed-tools` — per-profile denied tool names
+- `allowShell` / `allow-shell` — boolean opt-in for the local shell family
+  (trusted tiers only; default `false`)
 - `mcpServers` / `mcp-servers` — MCP servers available to the profile
 - `maxTurns` / `max-iterations` / `max-turns` — per-turn iteration cap
 - `background` — boolean
@@ -47,6 +50,23 @@ Optional:
 **Unknown keys are a discovery rejection.** Claude Code silently ignores
 unrecognized fields; DecafClaw refuses to load the profile, so a typo like
 `tool: shell` can never grant unrestricted tools.
+
+## Specialist tool policy
+
+A specialist's `tools` list is its entire tool surface. A profile with no
+`tools` and no `mcp-servers` gets no tools at all — not core tools, not
+pinned-skill tools, not `tool_search`. A pinned skill supplies
+implementations for names the profile declares; it cannot widen the set.
+
+The local command family — `shell`, `shell_patterns`, `shell_guidance`, and
+the `shell_background_*` tools — is denied by default. A profile that needs it
+sets `allow-shell: true` (trusted tiers only) **and** names the specific shell
+tools in `tools`. A trusted profile that lists a shell tool without the
+opt-in has that grant rejected at discovery; a workspace-tier profile cannot
+set the opt-in.
+
+`disallowed-tools` is for per-profile exceptions. It is not how the default
+shell policy is expressed.
 
 ## Model resolution
 
@@ -117,6 +137,9 @@ Scoping rules enforced at spawn time:
   `mcp-servers` / `mcp__…` entries (`mcp__<server>__*` and `mcp__*`
   wildcards supported). A child without declared MCP access gets no MCP
   tools, matching historical children.
+- A profile that declares no `tools` and no `mcp-servers` gets no tools.
+- The local shell family is denied by default unless the profile sets
+  `allow-shell: true` and names the shell tools in `tools`.
 - The resolved set is intersected with the caller's
   `tools.allowed`, so a specialist cannot escalate past its caller's
   bounds. Workspace-tier profiles cannot pre-approve tools or MCP servers
@@ -159,8 +182,8 @@ surviving daemon restarts:
   is non-empty, and specialist session rows carry an `agent_profile` badge.
 - Before the kickoff turn queues, the spawn-time resolution is persisted as
   the same per-conversation binding sidecar `delegate.py` writes (#2300),
-  with `is_child=False`: profile name, resolved tool allowlist, and resolved
-  model. Every later turn — the kickoff, a `session_send` WAKE, a resume, or
+  with `is_child=False`: profile name, resolved tool allowlist, resolved
+  deny list, and resolved model. Every later turn — the kickoff, a `session_send` WAKE, a resume, or
   a process restart — restores it through `agent.py`'s `_setup_turn_state`,
   so the session never reverts to the global `AGENT.md` / `USER.md` /
   `<skill_catalog>`.
@@ -176,12 +199,12 @@ surviving daemon restarts:
   `tools`; it cannot add a name.
 - Unlike a delegated child (`is_child=True`), the workbench keeps the
   interactive user-facing tools its `allowed-tools` permit (`ask_user_*`,
-  `canvas_*`, …) and streams normally to the web UI. A profile that declares
-  no tool policy leaves the session's surface unrestricted; the declared
-  `tools` list is resolved against core and pinned skill tools, declared
-  `mcp-servers` add MCP names, and the profile's `disallowed-tools` deny
-  list still wins. Workspace-tier profiles cannot pre-approve tools —
-  discovery strips those fields.
+  `canvas_*`, …) and streams normally to the web UI. The declared `tools`
+  list is resolved against core and pinned skill tools; a profile that
+  declares none gets no tools. Declared `mcp-servers` add MCP names. The
+  profile's `disallowed-tools` plus the default shell deny are recorded in
+  the binding and applied on every turn. Workspace-tier profiles cannot
+  pre-approve tools — discovery strips those fields.
 - The ordered `model` preferences resolve to the first entry present in
   `config.model_configs`; the sentinel `inherit` takes the launching
   conversation's active model. The resolved model is recorded on the binding,

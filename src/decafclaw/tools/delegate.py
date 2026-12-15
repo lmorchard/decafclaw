@@ -467,6 +467,7 @@ async def run_child_turn(
         render_specialist_system_prompt,
         resolve_profile_skills,
         resolve_profile_tool_names,
+        specialist_denied_tools,
     )
     from ..conversation_manager import TurnKind  # deferred: circular dep
     from ..persistence import AgentProfileBinding, read_agent_profile_binding, write_agent_profile_binding
@@ -480,7 +481,8 @@ async def run_child_turn(
     # profiles cannot be delegated to.
     profile = None
     resolved_skills: list = []
-    declared_tools: set[str] | None = None
+    declared_tools: set[str] = set()
+    profile_denied: set[str] = set()
     if agent:
         profile = load_agent_profile(config, agent)
         if profile is None:
@@ -587,6 +589,7 @@ async def run_child_turn(
     parent_event_id = parent_ctx.event_context_id or parent_ctx.context_id
 
     async def setup(child_ctx: "Context"):
+        nonlocal profile_denied
         # Swap in the child-specific config (smaller iteration budget + child
         # system prompt). Context was already built with parent's config by
         # Context.for_task, so we overwrite here.
@@ -639,12 +642,9 @@ async def run_child_turn(
             # the profile's declared servers/wildcards (#2263 gating
             # applied above). A pinned skill supplies implementations for
             # declared names; it cannot add names.
-            if declared_tools is None:
-                # No declared tool policy: keep the historical full core
-                # surface for compat.
-                all_tools = set(TOOLS)
-            else:
-                all_tools = set(declared_tools)
+            # A profile with no declared tools gets no core tools: every
+            # tool must be explicitly enabled.
+            all_tools = set(declared_tools)
             if profile_mcp_names is not None:
                 all_tools |= profile_mcp_names
             if allowed_tools is not None:
@@ -652,9 +652,11 @@ async def run_child_turn(
             if parent_allowed is not None:
                 # A specialist cannot escalate past its caller's bounds.
                 all_tools &= parent_allowed
-            # The profile's own deny list wins over everything it (or a
-            # pinned skill) granted.
-            profile_denied = set(profile.disallowed_tools)
+            # The profile's deny list, plus the local shell family unless
+            # the profile opted in, wins over everything it (or a pinned
+            # skill) granted.
+            profile_denied = specialist_denied_tools(profile)
+            child_ctx.tools.disallowed = set(profile_denied)
             child_ctx.tools.allowed = all_tools - excluded - profile_denied
             from .skill_tools import SkillActivationResult, activate_skill_internal  # deferred: circular dep
 
@@ -752,6 +754,7 @@ async def run_child_turn(
                 is_child=True,
                 parent_conv_id=parent_conv,
                 allowed_tools=sorted(child_ctx.tools.allowed) if child_ctx.tools.allowed is not None else None,
+                disallowed_tools=sorted(profile_denied),
                 model=effective_child_model,
             ),
         )
