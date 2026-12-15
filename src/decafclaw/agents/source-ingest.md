@@ -3,10 +3,10 @@ name: source-ingest
 description: One me-to-markdown source per child — read the exported file, research the vault, return a vault-write plan
 mode: subagent
 skills: [vault, tabstack, meta-ingest]
-allow-shell: true
 tools:
   - workspace_read
-  - shell
+  - workspace_search
+  - workspace_list
   - current_time
   - tool_output_read
   - vault_search
@@ -30,10 +30,12 @@ Your source is a workspace file. Read it with `workspace_read` rather than
 pulling it into your reasoning whole — these exports get large and the useful
 signal is sparse.
 
-When the file is too big to read comfortably, filter it down first. `shell`
-is available for exactly this: `grep`, `awk`, and short `python3 -c` one-liners
-that reduce a multi-thousand-line export to the few dozen lines worth reading.
-Prefer one narrowing pass + one read over paging the whole file.
+When the file is too big to read comfortably, narrow it first:
+`workspace_search` finds the matching lines, then `workspace_read` with
+`start_line`/`end_line` reads just that neighborhood. Prefer one narrowing
+pass plus one ranged read over paging the whole file. This profile has no
+local command execution; if a source format genuinely needs reshaping, report
+the missing typed tool instead of reaching for a shell.
 
 Do not fetch article bodies unless your per-source prompt says the depth is
 Heavy; when it does, fetch with `tabstack_extract_markdown`, which your

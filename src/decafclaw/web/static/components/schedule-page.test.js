@@ -287,22 +287,43 @@ describe('schedule-page', () => {
  * The model list resolves at once; it is not part of the race.
  */
 function controlledFetch() {
-  /** @type {{url: string, method: string, resolve: (body: unknown, status?: number) => void}[]} */
+  /** @type {{url: string, method: string, resolve: (body: unknown, status?: number) => void, reject: (error: unknown) => void}[]} */
   const pending = [];
   const fetch = vi.fn((/** @type {string} */ url, /** @type {any} */ init) => {
     if (url.startsWith('/api/models')) {
       return Promise.resolve({ ok: true, json: async () => ({ models: ['a'], default: 'a' }) });
     }
-    return new Promise(resolve => {
+    return new Promise((resolve, reject) => {
       pending.push({
         url,
         method: init?.method ?? 'GET',
         resolve: (body, status = 200) => resolve({
           ok: status < 400, status, json: async () => body,
         }),
+        reject,
       });
     });
   });
+  /**
+   * Remove and return the oldest pending request for this method and URL
+   * (the newest one when `newest` is set), so the caller can resolve or
+   * reject it. Fake-timer tests call this directly: `respond`/`fail` await
+   * `settle()`, which hangs while setTimeout is faked.
+   * @param {string} method
+   * @param {string} url
+   * @param {{newest?: boolean}} [options]
+   */
+  function take(method, url, { newest = false } = {}) {
+    const matches = (/** @type {{method: string, url: string}} */ p) =>
+      p.method === method && p.url === url;
+    const index = newest ? pending.findLastIndex(matches) : pending.findIndex(matches);
+    if (index < 0) {
+      const open = pending.map(p => `${p.method} ${p.url}`).join(', ');
+      throw new Error(`no pending ${method} ${url}; pending: ${open}`);
+    }
+    const [request] = pending.splice(index, 1);
+    return request;
+  }
   /**
    * Resolve the oldest pending request for this method and URL, or the
    * newest one when `newest` is set.
@@ -315,18 +336,22 @@ function controlledFetch() {
   async function respond(method, url, body, status, { newest = false } = {}) {
     // The generated client reaches fetch() a few microtasks after the call.
     await settle();
-    const matches = (/** @type {{method: string, url: string}} */ p) =>
-      p.method === method && p.url === url;
-    const index = newest ? pending.findLastIndex(matches) : pending.findIndex(matches);
-    if (index < 0) {
-      const open = pending.map(p => `${p.method} ${p.url}`).join(', ');
-      throw new Error(`no pending ${method} ${url}; pending: ${open}`);
-    }
-    const [request] = pending.splice(index, 1);
-    request.resolve(body, status);
+    take(method, url, { newest }).resolve(body, status);
     await settle();
   }
-  return { fetch, pending, respond };
+  /**
+   * Reject the oldest pending request for this method and URL, the way an
+   * offline or restarting server would.
+   * @param {string} method
+   * @param {string} url
+   * @param {unknown} [error]
+   */
+  async function fail(method, url, error = new TypeError('Failed to fetch')) {
+    await settle();
+    take(method, url).reject(error);
+    await settle();
+  }
+  return { fetch, pending, respond, fail, take };
 }
 
 async function settle() {
@@ -639,5 +664,209 @@ describe('schedule-page without a selection change', () => {
     expect(remounted).not.toBe(editor);
     expect(remounted.content).toBe('Dream body.');
     expect(el.querySelector('.schedule-overlay-badge')).toBeNull();
+  });
+});
+
+describe('schedule-page "Run now" status (#904)', () => {
+  /** @type {ReturnType<typeof controlledFetch>} */
+  let server;
+
+  beforeEach(() => {
+    server = controlledFetch();
+    vi.stubGlobal('fetch', server.fetch);
+  });
+
+  afterEach(() => {
+    document.body.innerHTML = '';
+    vi.unstubAllGlobals();
+  });
+
+  /** Mount the page with dream loaded. */
+  async function mountDream() {
+    const el = /** @type {any} */ (document.createElement('schedule-page'));
+    el.name = 'dream';
+    document.body.appendChild(el);
+    await el.updateComplete;
+    await server.respond('GET', '/api/schedules/dream', { schedule: DREAM });
+    await el.updateComplete;
+    expect(el._data.name).toBe('dream');
+    return el;
+  }
+
+  /** The run status line text, or null when no status is shown. */
+  function statusText(el) {
+    return el.querySelector('.schedule-run-status')?.textContent ?? null;
+  }
+
+  /** Click "Run now" and let the panel render the in-flight state. */
+  async function clickRun(el) {
+    el.querySelector('.schedule-run-btn').click();
+    await settle();
+    await el.updateComplete;
+  }
+
+  it('shows Running… while the run request is in flight', async () => {
+    const el = await mountDream();
+    await clickRun(el);
+    expect(statusText(el)).toBe('Running…');
+  });
+
+  it('shows Started ✓ for three seconds after a successful run, then clears it', async () => {
+    vi.useFakeTimers();
+    try {
+      const el = /** @type {any} */ (document.createElement('schedule-page'));
+      el.name = 'dream';
+      document.body.appendChild(el);
+      await el.updateComplete;
+      // Under fake timers, advanceTimersByTimeAsync(0) flushes the
+      // promise chains that settle() would flush with real timers.
+      await vi.advanceTimersByTimeAsync(0);
+      server.take('GET', '/api/schedules/dream').resolve({ schedule: DREAM }, 200);
+      await vi.advanceTimersByTimeAsync(0);
+      await el.updateComplete;
+      expect(el._data.name).toBe('dream');
+
+      el.querySelector('.schedule-run-btn').click();
+      await vi.advanceTimersByTimeAsync(0);
+      server.take('POST', '/api/schedules/dream/run').resolve({}, 200);
+      await vi.advanceTimersByTimeAsync(0);
+      await el.updateComplete;
+      expect(statusText(el)).toBe('Started ✓');
+
+      // The timer fires at exactly three seconds: one millisecond early
+      // still shows the status, one millisecond later clears it.
+      await vi.advanceTimersByTimeAsync(2999);
+      await el.updateComplete;
+      expect(statusText(el)).toBe('Started ✓');
+      await vi.advanceTimersByTimeAsync(1);
+      await el.updateComplete;
+      expect(statusText(el)).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('shows Failed (404) when the run request returns an error status', async () => {
+    const el = await mountDream();
+    await clickRun(el);
+    await server.respond('POST', '/api/schedules/dream/run', { detail: 'not found' }, 404);
+    await el.updateComplete;
+    expect(statusText(el)).toBe('Failed (404)');
+  });
+
+  it('shows Network error when the run request rejects', async () => {
+    const el = await mountDream();
+    await clickRun(el);
+    await server.fail('POST', '/api/schedules/dream/run');
+    await el.updateComplete;
+    expect(statusText(el)).toBe('Network error');
+  });
+
+  it('clears a finished run error when the user selects another schedule', async () => {
+    const el = await mountDream();
+    await clickRun(el);
+    await server.respond('POST', '/api/schedules/dream/run', { detail: 'not found' }, 404);
+    await el.updateComplete;
+    expect(statusText(el)).toBe('Failed (404)');
+
+    // The user selects garden while the error status is on screen.
+    el.name = 'garden';
+    await el.updateComplete;
+    await settle();
+    await server.respond('GET', '/api/schedules/garden', { schedule: GARDEN });
+    await el.updateComplete;
+
+    expectPanelShowsGarden(el);
+    expect(statusText(el)).toBeNull();
+  });
+
+  it('does not show a late dream run success on garden', async () => {
+    const el = await mountDream();
+    await clickRun(el);
+
+    // The user selects garden while dream's run POST is in flight.
+    el.name = 'garden';
+    await el.updateComplete;
+    await settle();
+    await server.respond('GET', '/api/schedules/garden', { schedule: GARDEN });
+    await el.updateComplete;
+
+    // Dream's run POST finishes only now; garden's panel must stay clean.
+    await server.respond('POST', '/api/schedules/dream/run', {});
+    await el.updateComplete;
+
+    expectPanelShowsGarden(el);
+    expect(statusText(el)).toBeNull();
+    expect(el._runStatus).toBe('');
+  });
+
+  it('does not show a late dream run error on garden', async () => {
+    const el = await mountDream();
+    await clickRun(el);
+
+    el.name = 'garden';
+    await el.updateComplete;
+    await settle();
+    await server.respond('GET', '/api/schedules/garden', { schedule: GARDEN });
+    await el.updateComplete;
+
+    await server.respond('POST', '/api/schedules/dream/run', { detail: 'not found' }, 404);
+    await el.updateComplete;
+
+    expectPanelShowsGarden(el);
+    expect(statusText(el)).toBeNull();
+  });
+
+  it('does not let a dream started timer clear garden\'s status', async () => {
+    vi.useFakeTimers();
+    try {
+      const el = /** @type {any} */ (document.createElement('schedule-page'));
+      el.name = 'dream';
+      document.body.appendChild(el);
+      await el.updateComplete;
+      await vi.advanceTimersByTimeAsync(0);
+      server.take('GET', '/api/schedules/dream').resolve({ schedule: DREAM }, 200);
+      await vi.advanceTimersByTimeAsync(0);
+      await el.updateComplete;
+
+      // Dream runs; its three-second timer is armed at t=3000.
+      el.querySelector('.schedule-run-btn').click();
+      await vi.advanceTimersByTimeAsync(0);
+      server.take('POST', '/api/schedules/dream/run').resolve({}, 200);
+      await vi.advanceTimersByTimeAsync(0);
+      await el.updateComplete;
+      expect(statusText(el)).toBe('Started ✓');
+
+      // One second later the user selects garden and runs it too; its
+      // timer is armed at t=4000.
+      await vi.advanceTimersByTimeAsync(1000);
+      el.name = 'garden';
+      await el.updateComplete;
+      await vi.advanceTimersByTimeAsync(0);
+      server.take('GET', '/api/schedules/garden').resolve({ schedule: GARDEN }, 200);
+      await vi.advanceTimersByTimeAsync(0);
+      await el.updateComplete;
+      expect(statusText(el)).toBeNull();
+
+      el.querySelector('.schedule-run-btn').click();
+      await vi.advanceTimersByTimeAsync(0);
+      server.take('POST', '/api/schedules/garden/run').resolve({}, 200);
+      await vi.advanceTimersByTimeAsync(0);
+      await el.updateComplete;
+      expect(statusText(el)).toBe('Started ✓');
+
+      // t=3000: dream's timer fires. It belongs to a superseded run, so
+      // garden's "Started ✓" must survive.
+      await vi.advanceTimersByTimeAsync(2000);
+      await el.updateComplete;
+      expect(statusText(el)).toBe('Started ✓');
+
+      // t=4000: garden's own timer clears garden's own status.
+      await vi.advanceTimersByTimeAsync(1000);
+      await el.updateComplete;
+      expect(statusText(el)).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
