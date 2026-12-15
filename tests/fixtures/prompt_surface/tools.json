@@ -2,7 +2,7 @@
   "token_estimate": {
     "active_tool_count": 39,
     "deferred_text_tokens": 1450,
-    "deferred_tool_count": 126,
+    "deferred_tool_count": 127,
     "deferred_tools": [
       "admin_append",
       "admin_delete",
@@ -13,6 +13,7 @@
       "admin_restart",
       "admin_write",
       "agent_miner_scan",
+      "agent_profile_validate",
       "agent_review_scan",
       "ask_user_multiple_choice",
       "ask_user_text",
@@ -132,7 +133,7 @@
       "workspace_search"
     ],
     "guidance_text_tokens": 176,
-    "system_prompt_tokens": 8939,
+    "system_prompt_tokens": 8981,
     "tool_definitions_tokens": 11824,
     "tool_surface_tokens": 13450
   },

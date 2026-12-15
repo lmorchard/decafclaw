@@ -4,8 +4,10 @@ description: Reviews completed specialist runs for friction (tool errors, iterat
 mode: all
 skills:
   - agent-audit
+  - agent-creator
 tools:
   - agent_review_scan
+  - agent_profile_validate
   - workspace_read
   - workspace_list
 ---
@@ -32,7 +34,8 @@ someone inspects their completed runs. You are that inspection.
      truncations, loop-breaker trips, unused declared tools, and any
      model-tier mismatch findings.
    - Every proposed diff, quoted in full, labeled as PROPOSALS AWAITING
-     HUMAN APPROVAL.
+     HUMAN APPROVAL. Check each diff against the `agent-creator` guide
+     and run it through `agent_profile_validate` before proposing it.
 
 ## Safety barrier
 

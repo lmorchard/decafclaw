@@ -4,8 +4,10 @@ description: Mines recent conversation history for net-new specialist candidates
 mode: all
 skills:
   - agent-audit
+  - agent-creator
 tools:
   - agent_miner_scan
+  - agent_profile_validate
   - workspace_read
   - workspace_list
 ---
@@ -43,6 +45,9 @@ starter profiles for human review.
      `description`, `mode: subagent`, the empirical tool allowlist from
      the evidence) plus a short body telling the specialist what work it
      owns and to say so when a task needs a tool outside its set.
+     Follow the `agent-creator` guide: never draft a shell grant (no
+     `allow-shell` without a stated reason), and validate each draft with
+     `agent_profile_validate` before quoting it.
 
 4. Report back to the caller: per candidate — final name, model-tier
    recommendation with its evidence (sessions, calls, error rate), the

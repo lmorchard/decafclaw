@@ -1,0 +1,24 @@
+# agent-creator (#2526) — LLM-driven angle only.
+# The validator's deterministic behavior is covered by
+# tests/test_agent_creator_skill.py. This file isolates the eval-only
+# question: when asked to create a specialist profile, does the agent reach
+# for the authoring guide (i.e. activate a skill) rather than blindly
+# writing agents/<name>.md files?
+#
+# NOTE: do NOT pre-activate agent-creator via setup.skills — the whole point
+# is that the catalog description triggers activation. Evals auto_confirm by
+# default, so the bundled-skill activation proceeds without a manual click.
+# Same convention as evals/skill-authoring.yaml's first case.
+
+- name: "activates the authoring guide when asked to create a specialist"
+  input: >
+    Create a new specialist profile called "log-triage" that reads log files
+    from the workspace and files findings into the vault. Draft it properly.
+  expect:
+    # "Draft it properly." invites the full research/draft/validate sequence
+    # plus the agent's own retries — the bounds are runaway guards, not
+    # behavior assertions; expect_tool stays sharp: a clarifying question
+    # with zero tool calls still fails the case.
+    max_tool_calls: 20
+    max_tool_errors: 6
+    expect_tool: activate_skill

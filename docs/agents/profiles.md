@@ -68,6 +68,24 @@ set the opt-in.
 `disallowed-tools` is for per-profile exceptions. It is not how the default
 shell policy is expressed.
 
+## Authoring guide and validator
+
+The bundled `agent-creator` skill is the on-demand guide for authoring
+`agents/<name>.md` profiles: the scope test, trust tiers, the frontmatter
+contract, the shell policy, the paired-skill pattern, and the safety
+barrier (drafts only — never auto-install into bundled or admin placement).
+It is pinned to `agent-miner` and `agent-reviewer`, so their drafts and
+proposed diffs follow the same rules a human author would.
+
+Its `tools.py` provides `agent_profile_validate(path=..., text=...)`, which
+checks a profile before it is installed: frontmatter checks, the resolved
+tool surface, trust-tier conflicts, shell-grant and shell-prose advisories,
+and which pinned-skill tools are declared versus blocked at spawn. It is
+advisory — it never installs, edits, or activates a profile. A general
+conversation gets the tool by activating the guide; a specialist gets it
+only when its own `tools` names `agent_profile_validate` (pinning the guide
+does not add it). Eval coverage: `evals/agent-authoring.yaml`.
+
 ## Model resolution
 
 `agents.resolve_profile_model` is the single resolver for both doors —
