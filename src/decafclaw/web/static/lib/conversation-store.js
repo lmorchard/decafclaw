@@ -784,9 +784,9 @@ export class ConversationStore extends EventTarget {
 
   /**
    * Create a conversation and select it. The model and folder default to the
-   * current ones, so ⌘K matches the + Chat button (#1443). `agent` names a
-   * specialist profile (``agents/<name>.md``) the new session boots pinned
-   * to (#2339); '' keeps the ordinary primary-agent conversation.
+   * current ones, so ⌘K matches the new-session menu's Chat item (#1443).
+   * `agent` names a specialist profile (``agents/<name>.md``) the new session
+   * boots pinned to (#2339); '' keeps the ordinary primary-agent conversation.
    * @param {string} [title]
    * @param {string} [model]
    * @param {string} [folder]
@@ -797,8 +797,8 @@ export class ConversationStore extends EventTarget {
       title, ...(model ? { model } : {}), ...(folder ? { folder } : {}), ...(agent ? { agent } : {}),
     }));
     if (!result.ok) {
-      // A failed create used to vanish silently: the + Chat button (or a send
-      // with no conversation selected) did nothing at all. Toast UX is out of
+      // A failed create used to vanish silently: the new-session menu's Chat
+      // item (or a send with no conversation selected) did nothing at all. Toast UX is out of
       // scope for #1415; the wrapper's wording is the record.
       console.error('Failed to create conversation:', apiErrorMessage(result.error));
       return;

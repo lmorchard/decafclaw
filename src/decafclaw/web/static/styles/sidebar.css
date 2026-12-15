@@ -146,15 +146,6 @@ conversation-sidebar conversation-list {
   display: contents;
 }
 
-conversation-sidebar .new-conv-btn {
-  display: block;
-  width: 100%;
-  text-align: left;
-  margin-bottom: 0.5rem;
-  font-size: 0.9rem;
-  padding: 0.4rem 0.75rem;
-}
-
 /* Global pinned sessions above the folder tree (#2144): a compact label keeps
    the section visually distinct from the folders and unpinned sessions below. */
 conversation-sidebar .conv-pinned {
@@ -737,53 +728,28 @@ conversation-sidebar .conv-list + .vault-action-btns {
   font-size: 0.9rem;
   padding: 0.4rem 0.75rem;
   margin: 0;
+  /* Glyphs and labels never wrap, even at the minimum sidebar width (#2519). */
+  white-space: nowrap;
 }
 
-/* Specialist launcher (#2339): a <details> menu beside + Chat that lists
-   the standalone-capable specialist profiles. The summary mimics the row's
-   outline buttons; the menu drops below it, anchored to the trigger. */
-.vault-action-btns .specialist-launcher {
-  position: relative;
-  flex: 1;
-  margin: 0;
-}
-
-.vault-action-btns .specialist-launcher > summary {
-  display: flex;
-  align-items: center;
-  list-style: none;
-  cursor: pointer;
-  font-size: 0.9rem;
-  padding: 0.4rem 0.75rem;
-  margin: 0;
-  border: 1px solid var(--pico-muted-border-color);
-  border-radius: var(--pico-border-radius);
-  background: transparent;
-  color: inherit;
-}
-
-.vault-action-btns .specialist-launcher > summary::-webkit-details-marker {
-  display: none;
-}
-
-/* Pico floats a chevron on every `details summary::after`; the launcher
-   label carries its own affordance, so suppress the injected one (same
-   treatment as the row kebab). */
-.vault-action-btns .specialist-launcher > summary::after {
-  display: none;
-  content: none;
-}
-
-.vault-action-btns .specialist-launcher[open] > summary {
-  background: var(--pico-form-element-background-color);
-}
-
-.vault-action-btns .specialist-launcher-items {
-  position: absolute;
-  left: 0;
-  top: 100%;
-  z-index: 30;
-  min-width: 14rem;
+/* New-session menu (#2519): the Chats action row's object-class creator. The
+   trigger is a plain button; the menu portals to the body-level
+   `.new-session-menu-mount` (see conversation-list.js) so its fixed layout
+   floats over the page instead of clipping at the sidebar's overflow:hidden
+   edge — or at the mobile drawer's transform. Position and size come from
+   `--nsm-*` variables published when the menu opens, mirroring #2351's MCP
+   panel; the fallbacks below keep the default bottom-right placement when no
+   anchor is published. */
+.new-session-menu-mount .new-session-menu {
+  position: fixed;
+  z-index: 1000;
+  left: var(--nsm-left, auto);
+  right: var(--nsm-right, 1.5rem);
+  top: var(--nsm-top, auto);
+  bottom: var(--nsm-bottom, 1.5rem);
+  width: var(--nsm-width, min(15rem, calc(100vw - 3rem)));
+  max-height: var(--nsm-max, 20rem);
+  overflow-y: auto;
   display: grid;
   gap: 0.1rem;
   padding: 0.25rem;
@@ -793,7 +759,7 @@ conversation-sidebar .conv-list + .vault-action-btns {
   box-shadow: 0 6px 18px rgb(0 0 0 / 25%);
 }
 
-.vault-action-btns .specialist-launcher-item {
+.new-session-menu-mount .new-session-menu-item {
   display: block;
   width: 100%;
   text-align: left;
@@ -801,22 +767,22 @@ conversation-sidebar .conv-list + .vault-action-btns {
   border: none;
   border-radius: 0.25rem;
   padding: 0.4rem 0.5rem;
-  color: var(--pico-color);
+  color: inherit; /* escape the button-scoped --pico-color alias */
   font-size: 0.85rem;
   cursor: pointer;
 }
 
-.vault-action-btns .specialist-launcher-item:hover,
-.vault-action-btns .specialist-launcher-item:focus-visible {
+.new-session-menu-mount .new-session-menu-item:hover,
+.new-session-menu-mount .new-session-menu-item:focus-visible {
   background: var(--pico-form-element-background-color);
 }
 
-.specialist-launcher-name {
+.new-session-menu-item-name {
   display: block;
   font-weight: 600;
 }
 
-.specialist-launcher-desc {
+.new-session-menu-item-desc {
   display: block;
   color: var(--pico-muted-color);
   font-size: 0.75rem;
