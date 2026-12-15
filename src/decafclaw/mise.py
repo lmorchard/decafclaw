@@ -781,7 +781,13 @@ def _iso_from_ts(timestamp: float) -> str | None:
 
 
 async def probe_schedules(ctx: "Context") -> MiseSection:
-    """Cron inventory plus degraded/failed runs in the last 24 hours."""
+    """Cron inventory plus degraded/failed runs in the last 24 hours.
+
+    Only genuine run failures count as faults (#2451): terminal assistant
+    errors, high-priority alerts, unattended denials (``degraded``), and tool
+    errors with no successful recovery. Recovered intermediate tool errors are
+    reported as ``recovered_retries`` telemetry instead.
+    """
     from . import schedules
 
     config = ctx.config
@@ -813,7 +819,11 @@ async def probe_schedules(ctx: "Context") -> MiseSection:
             }
         )
 
+    # #2451: has_error now carries only genuine run-level failure evidence
+    # (terminal assistant errors, high-priority alerts, unrecovered tool
+    # errors); recovered intermediate tool errors are separate telemetry.
     faults = [record for record in activity if record.get("has_error") or record.get("degraded")]
+    recovered_retries = sum(len(record.get("recovered_errors") or []) for record in activity)
 
     if faults:
         status = STATUS_FAULT
@@ -836,6 +846,7 @@ async def probe_schedules(ctx: "Context") -> MiseSection:
             "enabled_count": enabled_count,
             "due": due,
             "tasks": sorted(task_rows, key=lambda row: row["name"]),
+            "recovered_retries": recovered_retries,
             "recent_faults": [
                 {
                     "schedule": record.get("skill_name"),

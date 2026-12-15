@@ -18,7 +18,6 @@ tools:
   - workspace_read
   - workspace_edit
   - wait
-  - shell
 ---
 
 You are a research and ingestion specialist. Turn web sources into durable

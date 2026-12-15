@@ -14,6 +14,7 @@ from decafclaw.scheduled_activity import (
     extract_degradations,
     is_status_token,
     parse_scheduled_conv_id,
+    run_record,
 )
 
 
@@ -276,7 +277,7 @@ def test_extract_activity_errors(tmp_path):
         for m in messages:
             f.write(json.dumps(m) + "\n")
 
-    final, touched_vault, touched_ws, has_error, errors = extract_activity(
+    final, touched_vault, touched_ws, has_error, errors, recovered_errors = extract_activity(
         archive_file, include_workspace_files=True, include_errors=True
     )
     assert final == "Sync failed due to expired session."
@@ -284,6 +285,185 @@ def test_extract_activity_errors(tmp_path):
     assert len(errors) == 2
     assert any("Kindle session expired" in e for e in errors)
     assert any("Kindle auth failed" in e for e in errors)
+    # The Kindle tool error had no successful recovery — it is a fault, not
+    # recovered telemetry (#2451).
+    assert recovered_errors == []
+
+
+def test_run_record_recovered_tool_error_is_not_a_fault(tmp_path):
+    """#2451: a transient tool error the run recovers from (a later successful
+    tool result follows) is self-corrected telemetry, not a run failure.
+
+    Reconstructed from `ambient-vibes`: a `vault_edit` hit a stale version,
+    the agent re-read the page, and the edit succeeded. The run completed
+    normally and must not hold the schedules board red.
+    """
+    path = tmp_path / "archive.jsonl"
+    _write_jsonl(
+        path,
+        [
+            {
+                "role": "assistant",
+                "content": "",
+                "tool_calls": [
+                    {
+                        "id": "c1",
+                        "type": "function",
+                        "function": {
+                            "name": "vault_edit",
+                            "arguments": json.dumps({"page": "agent/pages/Vibes"}),
+                        },
+                    }
+                ],
+            },
+            {
+                "role": "tool",
+                "tool_call_id": "c1",
+                "content": "[error: stale version for agent/pages/Vibes: expected 3, found 4]",
+            },
+            {
+                "role": "assistant",
+                "content": "",
+                "tool_calls": [
+                    {
+                        "id": "c2",
+                        "type": "function",
+                        "function": {"name": "vault_read", "arguments": json.dumps({"page": "agent/pages/Vibes"})},
+                    }
+                ],
+            },
+            {"role": "tool", "tool_call_id": "c2", "content": "page body"},
+            {"role": "assistant", "content": "Updated the vibes page with the latest version."},
+        ],
+    )
+
+    record = run_record(path)
+
+    assert record["has_error"] is False
+    assert record["errors"] == []
+    assert len(record["recovered_errors"]) == 1
+    assert "stale version" in record["recovered_errors"][0]
+    assert record["final_message"] == "Updated the vibes page with the latest version."
+
+
+def test_run_record_recovered_lookup_miss_is_not_a_fault(tmp_path):
+    """#2451: a `vault_read` lookup that misses ("page not found") and is
+    followed by further successful tool calls is a recovered retry, not a
+    fault — reconstructed from `people-scout`."""
+    path = tmp_path / "archive.jsonl"
+    _write_jsonl(
+        path,
+        [
+            {
+                "role": "assistant",
+                "content": "",
+                "tool_calls": [
+                    {
+                        "id": "c1",
+                        "type": "function",
+                        "function": {"name": "vault_read", "arguments": json.dumps({"page": "people/Michael Crone"})},
+                    }
+                ],
+            },
+            {
+                "role": "tool",
+                "tool_call_id": "c1",
+                "content": "[error: vault page 'people/Michael Crone' not found. Did you mean: 'people/Michael Cronin'?]",
+            },
+            {
+                "role": "assistant",
+                "content": "",
+                "tool_calls": [
+                    {
+                        "id": "c2",
+                        "type": "function",
+                        "function": {
+                            "name": "vault_write",
+                            "arguments": json.dumps({"page": "people/Jane Doe"}),
+                        },
+                    }
+                ],
+            },
+            {"role": "tool", "tool_call_id": "c2", "content": "Wrote vault page 'people/Jane Doe'"},
+            {"role": "assistant", "content": "Scouted two people."},
+        ],
+    )
+
+    record = run_record(path)
+
+    assert record["has_error"] is False
+    assert record["errors"] == []
+    assert len(record["recovered_errors"]) == 1
+    assert "not found" in record["recovered_errors"][0]
+
+
+def test_run_record_unrecovered_tool_error_is_a_fault(tmp_path):
+    """#2451: a tool error with no successful recovery (no later successful
+    tool result) is still a run-level failure."""
+    path = tmp_path / "archive.jsonl"
+    _write_jsonl(
+        path,
+        [
+            {
+                "role": "assistant",
+                "content": "",
+                "tool_calls": [
+                    {"id": "c1", "type": "function", "function": {"name": "kindle_list_books", "arguments": "{}"}},
+                ],
+            },
+            {
+                "role": "tool",
+                "tool_call_id": "c1",
+                "content": "[error: failed to fetch books list: Kindle session expired]",
+            },
+        ],
+    )
+
+    record = run_record(path)
+
+    assert record["has_error"] is True
+    assert len(record["errors"]) == 1
+    assert "Kindle session expired" in record["errors"][0]
+    assert record["recovered_errors"] == []
+
+
+def test_run_record_high_priority_notification_is_a_fault(tmp_path):
+    """#2451: a high/urgent `send_notification` alert stays a fault even when
+    the run otherwise completes cleanly."""
+    path = tmp_path / "archive.jsonl"
+    _write_jsonl(
+        path,
+        [
+            {
+                "role": "assistant",
+                "content": "",
+                "tool_calls": [
+                    {
+                        "id": "c1",
+                        "type": "function",
+                        "function": {
+                            "name": "send_notification",
+                            "arguments": json.dumps(
+                                {
+                                    "title": "Scheduled task alert: kindle",
+                                    "message": "Kindle auth failed",
+                                    "priority": "high",
+                                }
+                            ),
+                        },
+                    }
+                ],
+            },
+            {"role": "tool", "tool_call_id": "c1", "content": "Notification queued"},
+            {"role": "assistant", "content": "Sync failed due to expired session."},
+        ],
+    )
+
+    record = run_record(path)
+
+    assert record["has_error"] is True
+    assert any("Kindle auth failed" in e for e in record["errors"])
+    assert record["recovered_errors"] == []
 
 
 def _write_jsonl(path, records):

@@ -90,17 +90,6 @@ def _load_allow_patterns(config) -> list[str]:
         return []
 
 
-def _save_allow_pattern(config, pattern: str) -> None:
-    """Add a pattern to the HTTP allow list."""
-    path = _allow_patterns_path(config)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    patterns = _load_allow_patterns(config)
-    if pattern not in patterns:
-        patterns.append(pattern)
-        path.write_text(json.dumps(patterns, indent=2) + "\n")
-        log.info(f"Added HTTP allow pattern: {pattern}")
-
-
 def _url_matches_pattern(url: str, patterns: list[str]) -> bool:
     """Check if a URL matches any allow pattern (glob-style)."""
     for pattern in patterns:
@@ -163,8 +152,6 @@ async def tool_http_request(
                 text="[error: HTTP request was denied by user]",
                 data={"status_code": None, "error": "denied", "method": method, "url": url},
             )
-        if result.get("add_pattern"):
-            _save_allow_pattern(ctx.config, suggested_pattern)
 
     # Make the request
     start = time.monotonic()

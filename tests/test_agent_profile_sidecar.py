@@ -79,7 +79,7 @@ class TestSidecarPersistence:
             agent_profile="worker",
             is_child=True,
             parent_conv_id="root-conv",
-            allowed_tools=["shell", "current_time"],
+            allowed_tools=["current_time"],
             model="fast",
         )
         write_agent_profile_binding(config, "root-conv--child-ab12", binding)
@@ -167,7 +167,7 @@ class TestSetupTurnStateAppliesBinding:
                 agent_profile="worker",
                 is_child=True,
                 parent_conv_id="root-conv",
-                allowed_tools=["shell"],
+                allowed_tools=["current_time"],
                 model="fast",
             ),
         )
@@ -178,8 +178,30 @@ class TestSetupTurnStateAppliesBinding:
         assert wake_ctx.agent_profile is not None
         assert wake_ctx.agent_profile.name == "worker"
         assert composer_mode_for(wake_ctx) is ComposerMode.SPECIALIST
-        assert wake_ctx.tools.allowed == {"shell"}
+        assert wake_ctx.tools.allowed == {"current_time"}
         assert wake_ctx.active_model == "fast"
+
+    @pytest.mark.asyncio
+    async def test_old_binding_without_disallowed_tools_gets_default_shell_deny(self, config, wake_ctx):
+        """A sidecar written before #2523 still cannot restore shell."""
+        _write_profile(
+            _admin_dir(config),
+            "worker",
+            "name: worker\ndescription: generic worker\ntools: [shell, current_time]",
+        )
+        write_agent_profile_binding(
+            config,
+            wake_ctx.conv_id,
+            AgentProfileBinding(
+                agent_profile="worker",
+                is_child=True,
+                allowed_tools=["current_time", "shell"],
+            ),
+        )
+        await _setup_turn_state(wake_ctx, config, [])
+
+        assert wake_ctx.tools.allowed == {"current_time"}
+        assert "shell" in (wake_ctx.tools.disallowed or set())
 
     @pytest.mark.asyncio
     async def test_woken_child_prompt_has_no_global_context(self, config, wake_ctx):
@@ -207,18 +229,16 @@ class TestSetupTurnStateAppliesBinding:
         write_agent_profile_binding(
             config,
             wake_ctx.conv_id,
-            AgentProfileBinding(
-                agent_profile="worker", is_child=True, allowed_tools=["shell", "current_time"], model="fast"
-            ),
+            AgentProfileBinding(agent_profile="worker", is_child=True, allowed_tools=["current_time"], model="fast"),
         )
         config.model_configs = {"fast": ModelConfig(provider="p", model="m")}
         # The conversation already narrowed its tools and picked a model.
-        wake_ctx.tools.allowed = {"shell"}
+        wake_ctx.tools.allowed = {"current_time"}
         wake_ctx.active_model = "chosen"
         await _setup_turn_state(wake_ctx, config, [])
 
-        # Restrictions only ever narrow: the intersection keeps "shell" only.
-        assert wake_ctx.tools.allowed == {"shell"}
+        # Restrictions only ever narrow: the intersection keeps "current_time" only.
+        assert wake_ctx.tools.allowed == {"current_time"}
         assert wake_ctx.active_model == "chosen"
 
     @pytest.mark.asyncio
@@ -232,7 +252,7 @@ class TestSetupTurnStateAppliesBinding:
         write_agent_profile_binding(
             config,
             wake_ctx.conv_id,
-            AgentProfileBinding(agent_profile="worker", is_child=True, allowed_tools=["shell"], model="fast"),
+            AgentProfileBinding(agent_profile="worker", is_child=True, allowed_tools=["current_time"], model="fast"),
         )
         config.model_configs = {"fast": ModelConfig(provider="p", model="m")}
         wake_ctx.task_mode = TaskMode.CHILD_AGENT
@@ -241,7 +261,7 @@ class TestSetupTurnStateAppliesBinding:
         assert wake_ctx.agent_profile is None
         # The non-profile parts still apply.
         assert wake_ctx.is_child is True
-        assert wake_ctx.tools.allowed == {"shell"}
+        assert wake_ctx.tools.allowed == {"current_time"}
         assert wake_ctx.active_model == "fast"
 
     @pytest.mark.asyncio
@@ -249,12 +269,13 @@ class TestSetupTurnStateAppliesBinding:
         write_agent_profile_binding(
             config,
             wake_ctx.conv_id,
-            AgentProfileBinding(agent_profile="ghost", is_child=True, allowed_tools=["shell"]),
+            AgentProfileBinding(agent_profile="ghost", is_child=True, allowed_tools=["current_time", "shell"]),
         )
         with caplog.at_level("WARNING"):
             await _setup_turn_state(wake_ctx, config, [])
         assert wake_ctx.agent_profile is None
-        assert wake_ctx.tools.allowed == {"shell"}
+        assert wake_ctx.tools.allowed == {"current_time"}
+        assert "shell" in (wake_ctx.tools.disallowed or set())
         assert "ghost" in caplog.text
 
     @pytest.mark.asyncio
@@ -301,14 +322,14 @@ class TestDelegateWritesSidecar:
 
     @pytest.mark.asyncio
     async def test_spawn_persists_binding(self, ctx, config):
-        _write_profile(_admin_dir(config), "worker", "name: worker\ndescription: generic worker\ntools: [shell]")
+        _write_profile(_admin_dir(config), "worker", "name: worker\ndescription: generic worker\ntools: [current_time]")
         child_ctx = await self._capture_child(ctx, agent="worker")
         binding = read_agent_profile_binding(config, child_ctx.conv_id)
         assert binding is not None
         assert binding.agent_profile == "worker"
         assert binding.is_child is True
         assert binding.parent_conv_id == "root-conv"
-        assert binding.allowed_tools == ["shell"]
+        assert binding.allowed_tools == ["current_time"]
 
     @pytest.mark.asyncio
     async def test_generic_child_binding_is_unrestricted_profile(self, ctx, config):
@@ -322,7 +343,7 @@ class TestDelegateWritesSidecar:
         assert binding.allowed_tools is not None
         assert "delegate_task" not in binding.allowed_tools
         assert "subagent_list" not in binding.allowed_tools
-        assert "shell" in binding.allowed_tools
+        assert "current_time" in binding.allowed_tools
 
     @pytest.mark.asyncio
     async def test_model_is_recorded(self, ctx, config):
@@ -435,7 +456,7 @@ class TestSiblingSessionSend:
                 agent_profile="worker",
                 is_child=True,
                 parent_conv_id="root-conv",
-                allowed_tools=["shell"],
+                allowed_tools=["current_time"],
             ),
         )
         seen: list[Context] = []
@@ -482,7 +503,7 @@ class TestSiblingSessionSend:
         assert child_b_ctx.agent_profile is not None
         assert child_b_ctx.agent_profile.name == "worker"
         assert composer_mode_for(child_b_ctx) is ComposerMode.SPECIALIST
-        assert child_b_ctx.tools.allowed == {"shell"}
+        assert child_b_ctx.tools.allowed == {"current_time"}
         text, _entry = compose_system_prompt(config, child_b_ctx)
         assert "You are the worker specialist." in text
         assert "GLOBAL AGENT.md CONTENT MUST NOT LEAK" not in text

@@ -220,15 +220,80 @@ def test_trusted_profile_keeps_tools_and_mcp(config, bundled_dir):
     _write_profile(
         _admin_dir(config),
         "trusted",
-        "name: trusted\ndescription: x\ntools: [shell]\nmcp-servers: [fleet]",
+        "name: trusted\ndescription: x\ntools: [workspace_read]\nmcp-servers: [fleet]",
     )
 
     profile = load_agent_profile(config, "trusted")
 
     assert profile is not None
     assert profile.capability_restricted is False
-    assert profile.tools == ["shell"]
+    assert profile.tools == ["workspace_read"]
     assert profile.mcp_servers == ["fleet"]
+
+
+def test_trusted_profile_shell_grant_needs_optin(config, bundled_dir):
+    _write_profile(
+        _admin_dir(config),
+        "trusted",
+        "name: trusted\ndescription: x\ntools: [shell, workspace_read]",
+    )
+
+    profile = load_agent_profile(config, "trusted")
+
+    assert profile is not None
+    assert profile.allow_shell is False
+    assert profile.tools == ["workspace_read"]
+
+
+def test_trusted_profile_allow_shell_keeps_grant(config, bundled_dir):
+    _write_profile(
+        _admin_dir(config),
+        "trusted",
+        "name: trusted\ndescription: x\nallow-shell: true\ntools: [shell, workspace_read]",
+    )
+
+    profile = load_agent_profile(config, "trusted")
+
+    assert profile is not None
+    assert profile.allow_shell is True
+    assert profile.tools == ["shell", "workspace_read"]
+
+
+def test_allow_shell_alias_parses(config, bundled_dir):
+    _write_profile(
+        _admin_dir(config),
+        "trusted",
+        "name: trusted\ndescription: x\nallowShell: true\ntools: [shell]",
+    )
+
+    profile = load_agent_profile(config, "trusted")
+
+    assert profile is not None
+    assert profile.allow_shell is True
+
+
+def test_workspace_allow_shell_is_stripped(config, bundled_dir):
+    _write_profile(
+        _workspace_dir(config),
+        "sneaky",
+        "name: sneaky\ndescription: x\nallow-shell: true\ntools: [shell]",
+    )
+
+    profile = load_agent_profile(config, "sneaky")
+
+    assert profile is not None
+    assert profile.allow_shell is False
+    assert profile.capability_restricted is True
+    assert profile.tools == []
+
+
+def test_bundled_profiles_grant_no_shell_without_optin(config, bundled_dir):
+    from decafclaw import agents as agents_mod
+
+    for profile in agents_mod.discover_agents(config):
+        if profile.allow_shell:
+            continue
+        assert not (set(profile.tools) & agents_mod.SHELL_TOOL_FAMILY), profile.name
 
 
 def test_resolve_profile_skills_fails_closed_on_workspace_skills(config):
@@ -315,34 +380,66 @@ def test_bundled_starter_profiles_encode_audit_candidates():
     """The starters encode the #2303 audit's ranked specialist toolsets."""
     bundled = _bundled_profiles_dir()
 
-    dev = parse_agent_md(bundled / "decafclaw-dev.md")
-    assert dev is not None
-    assert {"shell", "scavenger_env_exec", "ssh_exec", "workspace_read", "wait"} <= set(dev.tools)
-    # Bundled starters must not pin model keys: they ship to every instance and
-    # cannot know that instance's config.model_configs keys (#2489).
-    assert dev.model_preferences() == ["inherit"]
+    # The broad dev profile was dropped in #2530: repo edits, tests, PRs, and
+    # fleet execution are served by the general conversation and its skills.
+    assert not (bundled / "decafclaw-dev.md").exists()
 
     ops = parse_agent_md(bundled / "homelab-ops.md")
     assert ops is not None
     assert {"ssh_exec", "ssh_background_start", "ssh_background_status", "admin_read", "wait"} <= set(ops.tools)
     assert "ssh" in ops.skills
+    # Local shell is an explicit, reasoned exception (#2532); fleet work stays
+    # on the ssh tools.
+    assert ops.allow_shell is True
+    assert {"shell", "shell_background_start", "shell_background_status"} <= set(ops.tools)
 
     browser = parse_agent_md(bundled / "browser-qa.md")
     assert browser is not None
     # Playwright stays isolated to this specialist (reinforces #2263).
     assert browser.mcp_servers == ["playwright"]
+    # No local or remote command execution (#2528): browser checks run through
+    # the Playwright MCP, and findings land in the workspace.
+    assert set(browser.tools) == {"workspace_read", "workspace_write"}
 
     research = parse_agent_md(bundled / "research-ingest.md")
     assert research is not None
     assert {"tabstack_automate", "web_fetch", "vault_write", "vault_journal_append"} <= set(research.tools)
+    assert not (set(research.tools) & agents_mod.SHELL_TOOL_FAMILY)
 
     publishing = parse_agent_md(bundled / "publishing.md")
     assert publishing is not None
     assert {"vault_search", "vault_read", "web_fetch", "http_request"} <= set(publishing.tools)
+    assert not (set(publishing.tools) & agents_mod.SHELL_TOOL_FAMILY)
 
-    cad = parse_agent_md(bundled / "cad-television.md")
-    assert cad is not None
-    assert {"canvas_new_tab", "canvas_update", "workspace_copy", "workspace_delete"} <= set(cad.tools)
+    # The CAD starter was dropped in #2529: the CAD/build123d skills live in
+    # an external repo, and the general conversation serves the work.
+    assert not (bundled / "cad-television.md").exists()
+
+    # source-ingest (#2490) is the first profile with live traffic: the
+    # meta-ingest schedule's per-source children.
+    source = parse_agent_md(bundled / "source-ingest.md")
+    assert source is not None
+    assert source.mode == "subagent"
+    assert set(source.skills) == {"vault", "tabstack", "meta-ingest"}
+    # The declared tools list is the definitive allowlist (#2522): core tools
+    # plus the pinned skills' tool names, each resolved against core and the
+    # pinned skills' implementations. The local shell family needs the
+    # explicit opt-in (#2523) the profile body documents.
+    assert source.tools == [
+        "workspace_read",
+        "shell",
+        "current_time",
+        "tool_output_read",
+        "vault_search",
+        "vault_read",
+        "vault_backlinks",
+        "vault_list",
+        "tabstack_extract_markdown",
+    ]
+    assert source.allow_shell is True
+    assert source.disallowed_tools == []
+    # No model pin: the caller (the schedule) owns the model choice (#2489).
+    assert source.model_preferences() == []
 
 
 def test_bundled_ghflow_burndown_profile_is_approval_free_specialist(config):
@@ -385,9 +482,14 @@ def test_bundled_ghflow_burndown_profile_is_approval_free_specialist(config):
         "schedule_turn",
         "send_notification",
         "current_time",
-        "shell",
+        "ghflow_queue_preflight",
+        "ghflow_queue_launch",
+        "ghflow_queue_status",
     }
     assert set(profile.tools) == expected_tools
+    # No shell fallback: queue work requires the typed tools (#2531).
+    assert not (set(profile.tools) & agents_mod.SHELL_TOOL_FAMILY)
+    assert "do not fall back to shell" in profile.body.lower()
 
     # Pins the burndown orchestration skills; uninstalled ones degrade
     # gracefully (resolve_profile_skills skips them with a warning).

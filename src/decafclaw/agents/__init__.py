@@ -65,6 +65,20 @@ _ALLOWED_CONTEXT_KEYS = frozenset(CONTEXT_HOOK_KEYS) | {"standing_models"}
 
 _AGENT_MODES = frozenset({"subagent", "session", "all"})
 
+# Local command execution is denied to specialists by default (#2523). The
+# family covers direct shell use plus the background-job and guidance helpers.
+SHELL_TOOL_FAMILY = frozenset(
+    {
+        "shell",
+        "shell_patterns",
+        "shell_guidance",
+        "shell_background_start",
+        "shell_background_status",
+        "shell_background_stop",
+        "shell_background_list",
+    }
+)
+
 _CANONICAL_FIELDS = frozenset(
     {
         "name",
@@ -74,6 +88,7 @@ _CANONICAL_FIELDS = frozenset(
         "skills",
         "tools",
         "disallowed_tools",
+        "allow_shell",
         "mcp_servers",
         "max_turns",
         "background",
@@ -89,6 +104,8 @@ _ALIASES = {
     "allowedTools": "tools",
     "disallowedTools": "disallowed_tools",
     "disallowed-tools": "disallowed_tools",
+    "allowShell": "allow_shell",
+    "allow-shell": "allow_shell",
     "mcpServers": "mcp_servers",
     "mcp-servers": "mcp_servers",
     "maxTurns": "max_turns",
@@ -147,6 +164,9 @@ class AgentProfile:
     skills: list[str] = field(default_factory=list)
     tools: list[str] = field(default_factory=list)
     disallowed_tools: list[str] = field(default_factory=list)
+    # Local command execution is denied to specialists unless this profile
+    # opts in. Valid only at trusted tiers; workspace discovery strips it.
+    allow_shell: bool = False
     mcp_servers: list[str] = field(default_factory=list)
     max_turns: int | None = None
     background: bool = False
@@ -255,6 +275,16 @@ def _normalize_meta(meta: dict) -> tuple[dict, str | None]:
     return normalized, None
 
 
+def _validate_bool_fields(meta: dict) -> str | None:
+    """Validate the boolean frontmatter fields; return an error or None."""
+    for key in ("background", "allow_shell"):
+        value = meta.get(key, False)
+        if not isinstance(value, bool):
+            return f"field '{key}' must be a boolean"
+        meta[key] = value
+    return None
+
+
 def _validate_types(meta: dict) -> str | None:
     """Validate/coerce recognized frontmatter values; return an error or None."""
     name = meta.get("name")
@@ -297,10 +327,9 @@ def _validate_types(meta: dict) -> str | None:
         if meta["max_turns"] <= 0:
             return "field 'max_turns' must be a positive integer"
 
-    background = meta.get("background", False)
-    if not isinstance(background, bool):
-        return "field 'background' must be a boolean"
-    meta["background"] = background
+    error = _validate_bool_fields(meta)
+    if error:
+        return error
 
     initial_prompt = meta.get("initial_prompt", "")
     meta["initial_prompt"] = "" if initial_prompt is None else str(initial_prompt)
@@ -384,6 +413,7 @@ def build_agent_profile(result: AgentValidation) -> AgentProfile:
         skills=list(meta.get("skills", [])),
         tools=list(meta.get("tools", [])),
         disallowed_tools=list(meta.get("disallowed_tools", [])),
+        allow_shell=bool(meta.get("allow_shell", False)),
         mcp_servers=list(meta.get("mcp_servers", [])),
         max_turns=meta.get("max_turns"),
         background=bool(meta.get("background", False)),
@@ -461,7 +491,7 @@ def discover_agents(config, rejections: list | None = None) -> list[AgentProfile
             # themselves but may not pre-approve tools, reach MCP servers, or
             # pin a workspace skill's body as instructions in force.
             if not grants_capability(profile):  # type: ignore[arg-type]
-                if profile.tools or profile.mcp_servers:
+                if profile.tools or profile.mcp_servers or profile.allow_shell:
                     log.warning(
                         "Ignoring capability-granting fields on workspace agent profile "
                         "'%s' at %s — workspace profiles cannot pre-approve tools or MCP servers.",
@@ -471,6 +501,17 @@ def discover_agents(config, rejections: list | None = None) -> list[AgentProfile
                     profile.capability_restricted = True
                     profile.tools = []
                     profile.mcp_servers = []
+                    profile.allow_shell = False
+            elif not profile.allow_shell:
+                declared_shell = [t for t in profile.tools if t in SHELL_TOOL_FAMILY]
+                if declared_shell:
+                    log.warning(
+                        "Rejecting shell grant on agent profile '%s' at %s: %s (add allow-shell: true to opt in).",
+                        profile.name,
+                        profile_path,
+                        ", ".join(sorted(declared_shell)),
+                    )
+                    profile.tools = [t for t in profile.tools if t not in SHELL_TOOL_FAMILY]
 
             if profile.name in seen:
                 log.debug(
@@ -549,6 +590,65 @@ def resolve_profile_skills(config, profile: AgentProfile) -> list["SkillInfo"]:
             )
             continue
         resolved.append(skill)
+    return resolved
+
+
+def specialist_denied_tools(profile: AgentProfile) -> set[str]:
+    """The tools a specialist turn must deny.
+
+    The profile's own ``disallowed-tools`` always apply. The local shell
+    family joins them unless the profile opted in with ``allow-shell: true``.
+    Used by both delegation and standalone-session setup and persisted into
+    the binding so later turns and restarts keep the deny.
+    """
+    denied = set(profile.disallowed_tools)
+    if not profile.allow_shell:
+        denied |= SHELL_TOOL_FAMILY
+    return denied
+
+
+def resolve_profile_tool_names(config, profile: AgentProfile) -> set[str]:
+    """Resolve a profile's declared non-MCP tools against core and pinned skills.
+
+    A specialist's declared ``tools`` list is the definitive allowlist. A
+    pinned skill supplies implementations for names the profile declared; it
+    cannot add a tool the profile did not name.
+
+    A profile that declares neither ``tools`` nor ``mcp_servers`` gets an
+    empty set: a specialist must explicitly enable every tool. Declared names
+    that resolve to no core tool and no pinned-skill tool are logged and
+    dropped. MCP names are resolved separately by the callers from the
+    profile's MCP declarations.
+    """
+    if not profile.tools and not profile.mcp_servers:
+        return set()
+    declared = {str(t) for t in profile.tools if not str(t).startswith("mcp__")}
+    if not declared:
+        return set()
+
+    from decafclaw.tools import TOOLS  # deferred: tools imports agents
+    from decafclaw.tools.native_tools import skill_tool_names  # deferred
+
+    resolved = declared & set(TOOLS)
+    for skill in resolve_profile_skills(config, profile):
+        if not skill.has_native_tools:
+            continue
+        try:
+            resolved |= declared & skill_tool_names(skill)
+        except Exception as exc:  # noqa: BLE001 — one broken skill must not hide the rest
+            log.warning(
+                "Agent profile '%s': cannot load pinned skill '%s' tools: %s",
+                profile.name,
+                skill.name,
+                exc,
+            )
+    unknown = declared - resolved
+    if unknown:
+        log.warning(
+            "Agent profile '%s' declares unknown tool(s): %s",
+            profile.name,
+            ", ".join(sorted(unknown)),
+        )
     return resolved
 
 

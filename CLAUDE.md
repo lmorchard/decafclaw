@@ -85,7 +85,7 @@ Read [web UI design](docs/interfaces/web-ui-design.md), [web UI](docs/interfaces
 
 - Per-resource route modules: one `web/<resource>_routes.py` holds a resource's models + handlers + router; `create_app` aggregates the routers (see [web UI](docs/interfaces/web-ui.md#backend--per-resource-route-modules)).
 - Use shared primitives in `primitives.css` before adding component-specific border, radius, shadow, or hover rules: `.dc-floating-btn`, `.dc-overlay-header`, `.dc-overlay-close-x`, `.dc-icon-btn`.
-- Summon-button popovers anchor near their trigger: publish the trigger's viewport rect as `--<prefix>-*` CSS variables (`--mfp-*`, `--sp-*`, `--mcp-*`) consumed by the panel's fixed layout — never hardcode a detached corner position. With no trigger in view the panel keeps its default bottom-right placement. See [web UI](docs/interfaces/web-ui.md#floating-panels-anchor-to-their-trigger).
+- Summon-button popovers anchor near their trigger: publish the trigger's viewport rect as `--<prefix>-*` CSS variables (`--mfp-*`, `--sp-*`, `--mcp-*`, `--nsm-*`) consumed by the panel's fixed layout — never hardcode a detached corner position. With no trigger in view the panel keeps its default bottom-right placement. See [web UI](docs/interfaces/web-ui.md#floating-panels-anchor-to-their-trigger).
 - Pico v2 re-scopes `--pico-color` and `--pico-background-color` inside buttons to button colors. Use `color: inherit` or a non-aliased variable such as `--pico-card-background-color`.
 - `--pico-secondary-background` is a text color, not a panel background.
 - Tag-qualify custom button rules (`button.foo`); `.foo` loses to Pico's `button:not(...)` specificity.
@@ -173,7 +173,7 @@ Python modules below are under `src/decafclaw/`. Use [docs/index.md](docs/index.
 | UI/transports | `mattermost*.py`, `http_server.py`, `web/`, `terminals.py`, `canvas.py`, `sticky.py`, `widgets.py` |
 | Skills | `skills/` (vault/background/mcp always-loaded); opt-in skills under `contrib/skills/`; `agents/` (`agents/<name>.md` specialist profiles, #2299; `agent_review.py` run reviewer, #2304) |
 | Other subsystems | `notifications.py`, `notification_channels/`, `mail.py`, `schedules.py`, `scheduled_wakes.py`, `polling.py`, `mise.py`, `event_buffer.py`, `extensions/` (see [docs/architecture/extensions.md](docs/architecture/extensions.md)) |
-| Telemetry | `metrics.py`, `tool_telemetry.py`, `reflection_metrics.py`, `eval/` |
+| Telemetry | `metrics.py`, `tool_telemetry.py`, `reflection_metrics.py`, `agent_miner.py` (periodic candidate miner, #2305), `eval/` |
 
 [Workflows](docs/behavior/workflows.md) use the durable replay engine in `workflow/` (`engine.py`, `journal.py`, `handle.py`, `resume.py`). The project skill emits a sticky progress tracker while EXECUTING and clears it on DONE or leaving EXECUTING.
 

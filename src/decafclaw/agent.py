@@ -577,9 +577,16 @@ async def _apply_agent_profile_binding(ctx: "Context", config, binding) -> None:
     - ``allowed_tools`` (when recorded) restricts the turn to the
       spawn-time resolved set, intersected with any allowlist already on
       ctx — restrictions only ever narrow.
+    - ``disallowed_tools`` (plus the default shell deny for a bound
+      profile) is applied on every turn and subtracted from the allowlist.
     - ``model`` fills ``active_model`` when nothing else set it.
     """
-    from .agents import load_agent_profile, resolve_profile_skills  # deferred: circular dep
+    from .agents import (  # deferred: circular dep
+        SHELL_TOOL_FAMILY,
+        load_agent_profile,
+        resolve_profile_skills,
+        specialist_denied_tools,
+    )
     from .tools.skill_tools import SkillActivationResult, activate_skill_internal  # deferred: circular dep
 
     conv_id = ctx.conv_id or ctx.channel_id
@@ -606,6 +613,20 @@ async def _apply_agent_profile_binding(ctx: "Context", config, binding) -> None:
 
     if binding.model and not ctx.active_model:
         ctx.active_model = binding.model
+
+    denied = set(binding.disallowed_tools)
+    if profile is not None:
+        # Old sidecars predate ``disallowed_tools``; recompute the default
+        # shell deny so a restored specialist cannot regain shell.
+        denied |= specialist_denied_tools(profile)
+    elif binding.agent_profile:
+        # The bound specialist no longer resolves. Fail closed on the shell
+        # family rather than trusting a sidecar written before #2523.
+        denied |= SHELL_TOOL_FAMILY
+    if denied:
+        ctx.tools.disallowed = denied | (ctx.tools.disallowed or set())
+        if ctx.tools.allowed is not None:
+            ctx.tools.allowed -= denied
 
     if profile is not None:
         # Pre-activate the profile's pinned skills exactly like the delegate

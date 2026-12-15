@@ -7,7 +7,6 @@ dist/
 data/
 data-dev/
 evals/results/
-evals/history.jsonl
 node_modules/
 tmp/
 .playwright-mcp/

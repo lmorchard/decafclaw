@@ -292,6 +292,7 @@ The following skills are always active — their tools are available now.
 
 The following skills exist but are not yet loaded. Call activate_skill(name) to load a skill's body and tools — the tools are not visible until the skill is activated.
 
+- **agent-audit**: Deterministic specialist audits — run the conversation miner or the specialist run reviewer as native tools.
 - **deploy_watch**: Post-deploy health watch — inspect the runtime window after a forward deploy for subtle regressions and alert only when something
 - **dream**: Review recent journal entries and conversations, distill insights into vault pages
 - **garden**: Vault gardening sweep — merge, link, split, and tidy agent pages
@@ -309,14 +310,14 @@ The following skills exist but are not yet loaded. Call activate_skill(name) to 
 
 <agent_catalog>
 Specialist profiles available to delegate_task(agent=...):
+- agent-miner: Mines recent conversation history for net-new specialist candidates and drafts starter agents/<name>.md definitions for operator review
 - agent-reviewer: Reviews completed specialist runs for friction (tool errors, iteration-cap truncations, unused declared tools) and proposes reviewable agents/<name>.md tuning diffs
 - browser-qa: Browser QA specialist — drive Playwright against web UIs, verify flows, capture results
-- cad-television: CAD and television artifact crafter — build123d models and iterative HTML/canvas drafts
-- decafclaw-dev: DecafClaw bugfix and PR burndown specialist — repo edits, tests, and remote fleet execution
-- ghflow-burndown: ghflow task burndown specialist — queue preflight, scavenger container reservation and smoke-test, detached run_queue launch, and observation turns without approval prompts
+- ghflow-burndown: ghflow task burndown specialist — typed queue preflight, scavenger container reservation and smoke-test, detached queue launch, and observation
 - homelab-ops: Homelab operations and triage — SSH into fleet hosts, restart services, check backups and deploys
 - publishing: Blog and prose editing specialist — draft, edit, and publish posts from the vault and blog workspace
 - research-ingest: Fast web research and ingestion specialist — extract pages, automate lookups, file findings into the vault
+- source-ingest: One me-to-markdown source per child — read the exported file, research the vault, return a vault-write plan
 </agent_catalog>
 
 <loaded_skills>

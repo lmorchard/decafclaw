@@ -85,7 +85,6 @@ async def run_respond(transport, args: SmokeArgs) -> list[TurnSummary]:
         "confirmation_id": args.confirmation_id or "",
         "approved": args.approved,
         "always": False,
-        "add_pattern": False,
     }
     if args.value:
         payload["data"] = {"value": args.value}

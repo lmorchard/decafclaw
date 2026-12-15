@@ -31,8 +31,11 @@ Optional:
 - `mode` — `subagent`, `session`, or `all` (default `all`)
 - `model` — a model name, the sentinel `inherit`, or an ordered preference list
 - `skills` — skill names pinned into the specialist prompt
-- `tools` / `allowed-tools` — pre-approved tool names
-- `disallowedTools` / `disallowed-tools` — denied tool names
+- `tools` / `allowed-tools` — the definitive allowlist; an absent list grants
+  no tools at all
+- `disallowedTools` / `disallowed-tools` — per-profile denied tool names
+- `allowShell` / `allow-shell` — boolean opt-in for the local shell family
+  (trusted tiers only; default `false`)
 - `mcpServers` / `mcp-servers` — MCP servers available to the profile
 - `maxTurns` / `max-iterations` / `max-turns` — per-turn iteration cap
 - `background` — boolean
@@ -47,6 +50,23 @@ Optional:
 **Unknown keys are a discovery rejection.** Claude Code silently ignores
 unrecognized fields; DecafClaw refuses to load the profile, so a typo like
 `tool: shell` can never grant unrestricted tools.
+
+## Specialist tool policy
+
+A specialist's `tools` list is its entire tool surface. A profile with no
+`tools` and no `mcp-servers` gets no tools at all — not core tools, not
+pinned-skill tools, not `tool_search`. A pinned skill supplies
+implementations for names the profile declares; it cannot widen the set.
+
+The local command family — `shell`, `shell_patterns`, `shell_guidance`, and
+the `shell_background_*` tools — is denied by default. A profile that needs it
+sets `allow-shell: true` (trusted tiers only) **and** names the specific shell
+tools in `tools`. A trusted profile that lists a shell tool without the
+opt-in has that grant rejected at discovery; a workspace-tier profile cannot
+set the opt-in.
+
+`disallowed-tools` is for per-profile exceptions. It is not how the default
+shell policy is expressed.
 
 ## Model resolution
 
@@ -110,10 +130,19 @@ Scoping rules enforced at spawn time:
 
 - `mode: session` profiles are rejected — delegation cannot run a session
   turn.
-- The profile's `tools` entries narrow the child's core tool surface; MCP
-  access comes solely from the profile's `mcp-servers` / `mcp__…` entries
-  (`mcp__<server>__*` and `mcp__*` wildcards supported). A child without
-  declared MCP access gets no MCP tools, matching historical children.
+- `agent=` naming an undiscovered profile is a hard error
+  (`[error: unknown agent profile ...]`), not a silent downgrade to a generic
+  child; a caller that must run without a profile drops the `agent=` argument.
+- The profile's `tools` list is the definitive allowlist. It names every
+  tool the specialist may call: core tools, plus tools its pinned skills
+  provide. A pinned skill supplies implementations for declared names; it
+  cannot add a name. MCP access comes solely from the profile's
+  `mcp-servers` / `mcp__…` entries (`mcp__<server>__*` and `mcp__*`
+  wildcards supported). A child without declared MCP access gets no MCP
+  tools, matching historical children.
+- A profile that declares no `tools` and no `mcp-servers` gets no tools.
+- The local shell family is denied by default unless the profile sets
+  `allow-shell: true` and names the shell tools in `tools`.
 - The resolved set is intersected with the caller's
   `tools.allowed`, so a specialist cannot escalate past its caller's
   bounds. Workspace-tier profiles cannot pre-approve tools or MCP servers
@@ -128,7 +157,8 @@ Scoping rules enforced at spawn time:
 - Pinned skills are pre-activated on the child context only, through
   `resolve_profile_skills`' `grants_capability` filter; the child's
   `skills.activated` is emptied afterward so pinned bodies are not injected
-  twice.
+  twice. A pinned skill supplies implementations for names the profile
+  declared in `tools`; it cannot add a name.
 - Ordered `model` preferences resolve to the first entry present in
   `config.model_configs` when the caller omits `model`; the sentinel
   `inherit` means the parent's active model. An explicit `model=` on
@@ -152,12 +182,14 @@ surviving daemon restarts:
   `POST /api/conversations` accepts an `agent` name — 404 for an unknown
   profile, 400 for a `subagent`-only one — then delegates to the same
   sidecar/skill-pinning persistence path as `session_create`. The sidebar's
-  specialist launcher menu appears beside `+ Chat` only when the agents list
-  is non-empty, and specialist session rows carry an `agent_profile` badge.
+  new-session menu (`+ New`) offers ordinary Chat first and the specialist
+  profiles after it, so the creator is available on every instance; picking a
+  profile creates its session from there, and specialist session rows carry
+  an `agent_profile` badge.
 - Before the kickoff turn queues, the spawn-time resolution is persisted as
   the same per-conversation binding sidecar `delegate.py` writes (#2300),
-  with `is_child=False`: profile name, resolved tool allowlist, and resolved
-  model. Every later turn — the kickoff, a `session_send` WAKE, a resume, or
+  with `is_child=False`: profile name, resolved tool allowlist, resolved
+  deny list, and resolved model. Every later turn — the kickoff, a `session_send` WAKE, a resume, or
   a process restart — restores it through `agent.py`'s `_setup_turn_state`,
   so the session never reverts to the global `AGENT.md` / `USER.md` /
   `<skill_catalog>`.
@@ -168,14 +200,17 @@ surviving daemon restarts:
   `grants_capability` filter and recorded in the conversation's skills
   sidecar (`write_skills_state`); their bodies ride in the specialist prompt
   (`body_in_prompt`), so the composer never renders them twice. Each turn
-  pre-activates them for their tools, exactly like a delegated child.
+  pre-activates them for their tools, exactly like a delegated child. A
+  pinned skill supplies implementations for names the profile declared in
+  `tools`; it cannot add a name.
 - Unlike a delegated child (`is_child=True`), the workbench keeps the
   interactive user-facing tools its `allowed-tools` permit (`ask_user_*`,
-  `canvas_*`, …) and streams normally to the web UI. A profile that declares
-  no tool policy leaves the session's surface unrestricted; declared
-  `tools`/`mcp-servers` narrow it as they do for children, and the
-  profile's `disallowed-tools` deny list still wins. Workspace-tier profiles
-  cannot pre-approve tools — discovery strips those fields.
+  `canvas_*`, …) and streams normally to the web UI. The declared `tools`
+  list is resolved against core and pinned skill tools; a profile that
+  declares none gets no tools. Declared `mcp-servers` add MCP names. The
+  profile's `disallowed-tools` plus the default shell deny are recorded in
+  the binding and applied on every turn. Workspace-tier profiles cannot
+  pre-approve tools — discovery strips those fields.
 - The ordered `model` preferences resolve to the first entry present in
   `config.model_configs`; the sentinel `inherit` takes the launching
   conversation's active model. The resolved model is recorded on the binding,
@@ -235,14 +270,21 @@ session cluster actually used:
 
 | Profile | Specialist shape |
 |---|---|
-| `decafclaw-dev` | DecafClaw bugfix/PR burndown (repo + fleet execution) |
-| `homelab-ops` | SSH fleet operations, triage, backups, deploys |
-| `publishing` | Blog/prose editing from vault + blog workspace |
-| `research-ingest` | Web research and ingestion into the vault |
-| `browser-qa` | Playwright browser QA (isolates MCP schema bloat) |
-| `cad-television` | build123d CAD and television artifact drafts |
+| `homelab-ops` | SSH fleet operations, triage, backups, deploys (local shell explicit opt-in) |
+| `publishing` | Blog/prose editing from vault + blog workspace (no local shell) |
+| `research-ingest` | Web research and ingestion into the vault (no local shell) |
+| `browser-qa` | Playwright browser QA via MCP (isolates schema bloat; no shell or SSH) |
 | `agent-reviewer` | Reviews completed specialist runs; proposes profile-tuning diffs (#2304) |
-| `ghflow-burndown` | ghflow queue burndown: preflight, scavenger container reservation/smoke-test, detached `run_queue.py` launch, and observation (#2338) |
+| `ghflow-burndown` | ghflow queue burndown: typed queue preflight/launch/status, scavenger reservation/smoke-test, and observation (#2338, #2531) |
+
+The former `decafclaw-dev` starter was dropped (#2530): its work spans repo
+edits, tests, PRs, and fleet execution, which the general conversation serves
+with the `decafclaw`, `ghflow`, and `scavenger` skills and the project
+instructions.
+
+The former `cad-television` starter was dropped (#2529): its CAD/build123d
+skills live in an external repository, and the general conversation serves
+the work with those skills and shell.
 
 Pinned skills that are not installed on an instance are skipped with a
 warning (`resolve_profile_skills`), so starters degrade gracefully; add
@@ -250,15 +292,15 @@ fleet-specific `standing-models` and hooks through a higher-trust tier
 (workspace/admin/extra) rather than editing the bundled bodies.
 
 The `ghflow-burndown` starter (#2338) scopes ghflow queue burndown turns —
-preflight, scavenger container reservation/smoke-test, detached
-`run_queue.py` launch, and observation — to a fixed tool set so those
-sessions carry no orchestrator prefix bloat. Its approval-free shell
-behavior comes from the instance's pre-approved command patterns
-(`shell_allow_patterns.json` / skill `shell_patterns`), never from the
-profile's tool list; the profile deliberately grants no arbitrary-code
-tools. Like all bundled starters it pins `model: inherit` (#2489) — an
-operator who wants a cheap-model preference list pins one at an
-admin/workspace/extra-tier copy of the profile.
+preflight, scavenger container reservation/smoke-test, detached queue
+launch, and observation — to a fixed tool set so those sessions carry no
+orchestrator prefix bloat. As reworked in #2531 it has no shell: queue work
+requires the typed `ghflow_queue_preflight`, `ghflow_queue_launch`, and
+`ghflow_queue_status` tools. Until the ghflow skill provides them, the
+profile fails closed and reports the missing capability rather than falling
+back to commands. Like all bundled starters it pins `model: inherit`
+(#2489) — an operator who wants a cheap-model preference list pins one at
+an admin/workspace/extra-tier copy of the profile.
 
 ## Fixed toolsets for heavy toolboxes (#2382)
 
@@ -269,7 +311,8 @@ on newer Claude models. Beyond the tail-append ordering rules in
 the strongest mitigation is quarantine: route heavy domain toolboxes into
 specialist profiles whose `tools` array is **fixed from turn zero**.
 
-- **CAD** (`build123d` tooling) — `cad-television` starter.
+- **CAD** (`build123d` tooling) — no bundled starter; the CAD skills live in
+  an external repository.
 - **Firefox BiDi / browser automation** — `browser-qa` starter (isolates MCP
   schema bloat); add a BiDi-specific profile the same way.
 - **Home Assistant** — declare a profile pinning exactly the HA MCP server(s)
@@ -317,8 +360,9 @@ reviewable proposals — never in-place edits.
 - `make agent-review` (or `uv run python -m decafclaw.agent_review --write`;
   add `--profile <name>` or `--json`).
 - On demand: `delegate_task(agent="agent-reviewer", task="...")` — the
-  bundled `agent-reviewer` profile runs the scan via shell and reports the
-  findings and proposed diffs for approval.
+  bundled `agent-reviewer` profile calls the pinned `agent-audit` skill's
+  `agent_review_scan` tool and reports the findings and proposed diffs for
+  approval. It has no shell.
 - Periodic: any schedule can delegate to the profile (e.g. an admin
   schedule at `data/{agent_id}/schedules/agent-review.md` whose body says
   "Delegate to the agent-reviewer specialist and present the proposals for
@@ -334,3 +378,92 @@ call and error rates, pure tool-footprint clusters (specialist candidates),
 unused-tool consolidation candidates, and fixed-prefix rent estimates.
 `--json` prints machine-readable findings; `--top N` sizes the ranked
 sections.
+
+## Mining new candidates
+
+The periodic conversation miner (#2305) turns the one-off audit into a
+standing, low-cost scan for NET-NEW specialist candidates. It has two
+halves:
+
+**Deterministic pre-pass** (`src/decafclaw/agent_miner.py`, zero LLM
+cost). `make agent-miner` (or `uv run python -m decafclaw.agent_miner`)
+streams the rolling window (default 45 days, `--days N`) of
+`workspace/tool_usage.jsonl` and the per-conversation sidecars, then:
+
+- computes **skill co-occurrence pairs** (the same two skills carrying
+  ≥ 3 in-window sessions — `MIN_COOCCURRENCE_SESSIONS`),
+- carries **per-candidate evidence** for every candidate, including pairs:
+  the top tools by call count with per-tool error rates, total calls and
+  errors, and the share of sessions that came from scheduled turns
+  (`schedule-` conversation prefix),
+- clusters high-call **skill-less interactive sessions** by identical
+  tool footprint (`MIN_CLUSTER_CONVERSATIONS` sessions per theme,
+  `SKILLESS_MIN_CALLS` calls to qualify; single high-call sessions are
+  kept as solo observations),
+- derives the **empirical 90%-coverage minimal toolset** (the smallest
+  call-ranked prefix covering ≥ 90% of recorded calls),
+- carries the in-window **fixed-prefix rent** context from
+  ``sessions/*/context.json`` (median/p90/max token estimates) so the
+  synthesis pass knows what a scoped specialist cuts,
+- **suppresses** any pattern an existing `agents/<name>.md` profile
+  already covers (a profile whose declared `tools` are a superset of the
+  cluster's, or whose pinned `skills` cover the pair), so only net-new
+  recurring patterns surface,
+- flags enabled schedules missing `required-skills`.
+
+Memory is bounded: telemetry is streamed line-by-line
+(`tool_telemetry.iter_records`), session recency is sidecar mtimes (no
+archive reads), so it runs cleanly on a 3 GB VM.
+
+Output is reviewable artifacts, never installs: `--write` persists
+`report.md` (the condensed summary), `candidates.json` (machine payload),
+and `drafts/<name>.md` (provisional starter definitions with an
+evidence-backed tool allowlist and a model-tier recommendation comment)
+under `workspace/agent_candidates/<stamp>/`. `--notify` emits an inbox
+notification summary (fail-open).
+
+**LLM synthesis pass** (bundled `agents/agent-miner.md`). A stripped
+specialist that reviews ONLY the condensed aggregation summary — never
+raw mega-transcripts — confirms candidate names, recommends a `model`
+tier (`local-fast` vs `frontier`, driven by the observed error rate), and
+drafts starter `agents/<name>.md` definitions from the observed tool
+evidence. Pair candidates carry the same tool and error evidence as
+footprint candidates. The specialist calls `agent_miner_scan` from the
+pinned `agent-audit` skill; it has no shell.
+Run it on demand with `delegate_task(agent="agent-miner", task=...)`; the
+`<agent_catalog>` rides in the orchestrator's prompt, so no profile
+context is loaded until a child spawns.
+
+### Scheduling
+
+The miner is schedule-agnostic. Any low-frequency schedule works, e.g.
+an admin `data/{agent_id}/schedules/agent-miner.md`:
+
+```markdown
+---
+schedule: "0 4 1 * *"
+heavy: true
+---
+
+Run the periodic specialist miner: execute `uv run python -m
+decafclaw.agent_miner --write --notify`, then review the drafted
+candidates in the report and delegate synthesis to
+delegate_task(agent="agent-miner") if net-new candidates surfaced.
+```
+
+Note: this schedule declares no `required-skills`, so the miner's
+schedule-gap flag will list it — that flag is the advisory nudge to
+declare the skills a scheduled turn should run with, or to migrate the
+recurring work into a specialist profile.
+
+Or cron can run `uv run python -m decafclaw.agent_miner --write --notify`
+directly on the host — no LLM pass required for the deterministic
+drafts. The specialist itself never uses the CLI; it calls
+`agent_miner_scan`.
+
+### Safety barrier
+
+Drafts are proposals for operator review only. The miner never creates,
+edits, or installs `agents/<name>.md` profiles (bundled or admin), and
+the `agent-miner` profile itself is instructed to never do so either —
+a human copies an approved draft into a higher-trust tier.

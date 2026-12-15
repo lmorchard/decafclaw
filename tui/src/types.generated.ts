@@ -335,7 +335,6 @@ export interface CliConfirmResponse {
   confirmation_id: string;
   approved: boolean;
   always: boolean;
-  add_pattern: boolean;
   feedback?: string;
   data?: Record<string, unknown>;
 }

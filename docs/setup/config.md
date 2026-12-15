@@ -218,7 +218,6 @@ See [Shell Execution & Approval](../tools/shell.md) and [Deployment](deployment.
 | `scope_rule_max_denials` | int | `0` | `SHELL_SCOPE_RULE_MAX_DENIALS` |
 | `read_only_enabled` | bool | `true` | `SHELL_READ_ONLY_ENABLED` |
 | `activity_window` | int | `50` | `SHELL_ACTIVITY_WINDOW` |
-| `direction_shadow_mode` | bool | `false` | `SHELL_DIRECTION_SHADOW_MODE` |
 | `opaque_arg_commands` | list[str] | `[]` | `SHELL_OPAQUE_ARG_COMMANDS` |
 | `read_only_allowed_roots` | list[str] | `[]` | `SHELL_READ_ONLY_ALLOWED_ROOTS` |
 | `foreground_wait_budget_sec` | float \| null | `null` | `SHELL_FOREGROUND_WAIT_BUDGET_SEC` |

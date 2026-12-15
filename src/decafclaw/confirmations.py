@@ -82,7 +82,6 @@ class ConfirmationResponse:
     confirmation_id: str
     approved: bool
     always: bool = False
-    add_pattern: bool = False
     # Human or reviewer denial feedback (#1559). A denial carrying feedback is
     # surfaced to the agent in the tool result so it can self-correct.
     feedback: str = ""
@@ -102,8 +101,6 @@ class ConfirmationResponse:
         # from_archive tolerates their absence via the dataclass defaults.
         if not msg["always"]:
             msg.pop("always")
-        if not msg["add_pattern"]:
-            msg.pop("add_pattern")
         if not msg["feedback"]:
             msg.pop("feedback")
         if not msg["data"]:
