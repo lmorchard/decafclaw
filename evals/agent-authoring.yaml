@@ -18,5 +18,8 @@
     from the workspace and reports recurring errors. Set it up correctly.
   expect:
     max_tool_calls: 24
-    max_tool_errors: 6
+    max_tool_errors: 5
     expect_tool: activate_skill
+    # Activation now says the body is loaded; hunting for SKILL.md on disk
+    # burns calls and, live, escalated to a whole-filesystem find (#2566).
+    expect_no_tool: shell
