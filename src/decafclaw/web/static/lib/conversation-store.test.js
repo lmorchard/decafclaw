@@ -365,7 +365,7 @@ describe('conversation creation transport', () => {
     expect(log).not.toHaveBeenCalled();
   });
 
-  it('defaults to the current folder and active model (⌘K parity with + Chat)', async () => {
+  it('defaults to the current folder and active model (⌘K parity with the new-session menu)', async () => {
     fetchMock.mockResolvedValueOnce(new Response(JSON.stringify({ folder: 'Work', folders: [], conversations: [] })));
     await store.listConversations('Work');
     store.setModel('chosen');
@@ -447,9 +447,9 @@ describe('conversation creation transport', () => {
     else expect(log).toHaveBeenCalledWith('Failed to create conversation:', 'Invalid response from server');
   });
 
-  // #2339 — the specialist launcher passes `agent` through to
+  // #2339 — the new-session menu passes `agent` through to
   // createConversation alongside the current model and folder, while the
-  // + Chat / ⌘K default path stays a single-click ordinary chat with no
+  // Chat / ⌘K default path stays a single-click ordinary chat with no
   // agent key in the request body.
   it('sends agent only when a specialist was chosen', async () => {
     store.setModel('chosen');

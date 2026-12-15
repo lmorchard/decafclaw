@@ -14,7 +14,16 @@ The frontend is a zero-build-step ES module application (`src/decafclaw/web/stat
 - **Files Tab**: browse, preview, edit, upload, and download files in `workspace/`. See [Files Tab](files-tab.md).
 - **Canvas & Widgets**: interactive tool widgets (`<dc-widget-host>`), diff viewer, and `/terminal` PTY tabs. See [Widgets](widgets.md).
 - **Conversations & Folders**: sidebar with folder organization, search, archive/unarchive, and side-question asides. Folder rows expose Rename and Delete through their kebab (⋮) menu, like session rows — not through double-click, which can never fire because the first click navigates into the folder (#2469). Selecting a chat from anywhere — search results, notifications, deep links (`?conv=`), in-chat links, calendar events — navigates the sidebar to the chat's parent folder (#2358); the server names that home via `folder`/`section` on `conv_selected` (see [WebSocket messages](websocket-messages.md)).
-- **Specialist launcher**: a `<details>` menu beside `+ Chat` listing the standalone-capable specialist profiles (`GET /api/agents`, `mode: session|all` only; hidden when the list is empty). Picking one creates the session through `POST /api/conversations` with `agent=<name>` and keeps the `+ Chat` single-click default for ordinary sessions; specialist rows carry an `agent_profile` badge (#2339). See [Agent Profiles](../agents/profiles.md#standalone-sessions).
+- **New-session menu**: the Chats action row carries exactly two create
+  controls (#2519): the `+ New` menu — ordinary Chat first, then the
+  standalone-capable specialist profiles (`GET /api/agents`, `mode: session|all`
+  only) — and `+ Folder`. Picking an item creates the session through
+  `POST /api/conversations` in the folder being viewed on the current model,
+  with `agent=<name>` for specialist profiles; specialist rows carry an
+  `agent_profile` badge (#2339). Home is not a button: the first Chats render
+  of a page load ensures the store's listing includes the Home conversation
+  (`GET /api/conversations/home`), so it lists as an ordinary row. See
+  [Agent Profiles](../agents/profiles.md#standalone-sessions).
 - **Tags tab**: lists every tag in use with usage counts; clicking a tag shows the pages carrying it. Opening a page from a Tags row keeps the sidebar on the Tags tab (no forced switch to Vault) and highlights the open page in both the Tags and Vault lists. All openers send the extensionless page form, so `?vault=` URLs carry no `.md`; a bare-name `[[link]]` adopts the canonical path the server resolves (#949).
 - **Subagents & Context Inspector**: live subagent activity panel and `/api/conversations/{id}/context` token breakdown.
 - **Keyboard Shortcuts**: `Cmd+K` / `Ctrl+K` quick switcher, `Cmd+/` focus input, `Escape` cancel/close.
@@ -26,16 +35,17 @@ REST endpoints live under `src/decafclaw/web/<resource>_routes.py` and are mount
 ## Floating panels anchor to their trigger
 
 Conversation-scoped popovers (files-modified, subagent, MCP servers, context
-inspector) portal to body-level mounts so a transformed mobile sidebar cannot
+inspector) and the sidebar's new-session menu (#2519) portal to body-level
+mounts so a transformed mobile sidebar cannot
 clip them, and they anchor near the control-strip button that summons them:
 the component reads the trigger's viewport rect and publishes it as `--<prefix>-*`
-CSS variables (`--mfp-*`, `--sp-*`, `--mcp-*`) that the panel's fixed layout
+CSS variables (`--mfp-*`, `--sp-*`, `--mcp-*`, `--nsm-*`) that the panel's fixed layout
 consumes, flipping above the trigger when the space below is too small and
 re-anchoring on viewport changes. Never hardcode a detached corner position
 (e.g. `right: 1.5rem; bottom: 7.25rem`) on a summon-button popover — when no
 trigger is in view (the mobile conversation-actions menu hides the strip) the
-panel falls back to its default bottom-right placement, and mobile widths still
-present it as a bottom sheet.
+panel falls back to its default bottom-right placement, and the conversation-scoped
+panels still present as a bottom sheet at mobile widths.
 
 The MCP servers popover is conversation-scoped only: its "This chat" checkbox
 is an availability toggle (checked = the server's tools are usable in this

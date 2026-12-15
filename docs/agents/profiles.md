@@ -200,8 +200,10 @@ surviving daemon restarts:
   `POST /api/conversations` accepts an `agent` name — 404 for an unknown
   profile, 400 for a `subagent`-only one — then delegates to the same
   sidecar/skill-pinning persistence path as `session_create`. The sidebar's
-  specialist launcher menu appears beside `+ Chat` only when the agents list
-  is non-empty, and specialist session rows carry an `agent_profile` badge.
+  new-session menu (`+ New`) offers ordinary Chat first and the specialist
+  profiles after it, so the creator is available on every instance; picking a
+  profile creates its session from there, and specialist session rows carry
+  an `agent_profile` badge.
 - Before the kickoff turn queues, the spawn-time resolution is persisted as
   the same per-conversation binding sidecar `delegate.py` writes (#2300),
   with `is_child=False`: profile name, resolved tool allowlist, resolved

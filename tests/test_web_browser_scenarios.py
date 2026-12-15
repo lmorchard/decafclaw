@@ -732,14 +732,16 @@ def test_browser_conversation_listing_error_state(built_static, chromium, config
     """A 500 on the conversation listing shows an error node in the sidebar (#1415).
 
     Before the shared REST error policy, a failed listConversations left the
-    sidebar silently empty ("No conversations"). The scenario stubs a 500 on
-    GET /api/conversations and asserts the sidebar renders the failure instead.
+    sidebar silently empty ("No conversations"). The scenario stubs 500s on
+    both listings — the first Chats render ensures a Home conversation and
+    refreshes the session list (#2519), so only a total failure leaves
+    nothing to render — and asserts the sidebar renders the failure instead.
     """
     with browser_scenario(built_static, chromium, config, viewport={"width": 1280, "height": 800}) as scenario:
         page = scenario.page
 
         def stub_listing_500(route):
-            if route.request.url.split("?", 1)[0].endswith("/api/conversations"):
+            if route.request.url.split("?", 1)[0].endswith(("/api/conversations", "/api/sessions")):
                 route.fulfill(
                     status=500,
                     content_type="application/json",
@@ -749,6 +751,7 @@ def test_browser_conversation_listing_error_state(built_static, chromium, config
                 route.continue_()
 
         page.route("**/api/conversations*", stub_listing_500)
+        page.route("**/api/sessions*", stub_listing_500)
         page.goto(scenario.base + "/")
         page.wait_for_selector("conversation-sidebar", timeout=15000)
         # The error node replaces the "No conversations" placeholder; wait on
@@ -774,7 +777,9 @@ def test_browser_conversation_listing_error_state(built_static, chromium, config
                 .some(p => p.textContent.trim() === 'No conversations')"""
         )
         assert scenario.failed_requests, "the stubbed 500 was never requested"
-        assert all(url.split("?", 1)[0].endswith("/api/conversations") for url in scenario.failed_requests)
+        assert all(
+            url.split("?", 1)[0].endswith(("/api/conversations", "/api/sessions")) for url in scenario.failed_requests
+        )
         scenario.failed_requests.clear()  # the scenario teardown asserts none remain
 
 
