@@ -390,7 +390,7 @@ def test_bundled_profiles_all_validate(config):
     names = {p.name for p in profiles}
     # The bundled starter set plus the new reviewer (#2304).
     assert "agent-reviewer" in names
-    for expected in ("decafclaw-dev", "homelab-ops", "publishing", "research-ingest", "browser-qa", "cad-television"):
+    for expected in ("homelab-ops", "publishing", "research-ingest", "browser-qa", "cad-television"):
         assert expected in names
 
 

@@ -380,12 +380,9 @@ def test_bundled_starter_profiles_encode_audit_candidates():
     """The starters encode the #2303 audit's ranked specialist toolsets."""
     bundled = _bundled_profiles_dir()
 
-    dev = parse_agent_md(bundled / "decafclaw-dev.md")
-    assert dev is not None
-    assert {"shell", "scavenger_env_exec", "ssh_exec", "workspace_read", "wait"} <= set(dev.tools)
-    # Bundled starters must not pin model keys: they ship to every instance and
-    # cannot know that instance's config.model_configs keys (#2489).
-    assert dev.model_preferences() == ["inherit"]
+    # The broad dev profile was dropped in #2530: repo edits, tests, PRs, and
+    # fleet execution are served by the general conversation and its skills.
+    assert not (bundled / "decafclaw-dev.md").exists()
 
     ops = parse_agent_md(bundled / "homelab-ops.md")
     assert ops is not None
