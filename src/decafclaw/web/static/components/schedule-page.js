@@ -38,6 +38,16 @@ export class SchedulePage extends LitElement {
    */
   #fetchCount = 0;
 
+  /**
+   * Counts run-starting events — a "Run now" click or a selection change —
+   * the way #fetchCount counts detail fetches. A run result may only be
+   * shown while its run is still the latest event: a selection change
+   * supersedes an in-flight run, and a second click supersedes the first
+   * (#904). The timer that clears "Started ✓" checks the same counter, so
+   * an earlier run's timer cannot clear a newer status early.
+   */
+  #runCount = 0;
+
   constructor() {
     super();
     this.name = '';
@@ -62,6 +72,12 @@ export class SchedulePage extends LitElement {
       // recreating the element); a save error from the previous schedule
       // must not linger and get misattributed to the newly selected one.
       this._saveError = '';
+      // The run status belongs to the schedule it was started for (#904).
+      // Clear it on selection change, and supersede any in-flight run so
+      // its late result cannot land on the new schedule's panel.
+      this.#runCount += 1;
+      this._runStatus = '';
+      this._runError = '';
       this.#fetchSchedule();
       // Gate on "did a fetch succeed", not on "is the list non-empty" —
       // no model_configs is a legitimate 200 with an empty list, and
@@ -170,15 +186,31 @@ export class SchedulePage extends LitElement {
   }
 
   async #runNow() {
+    // The run belongs to this click (#904): a selection change or a second
+    // click supersedes it via #runCount, and a late result — success or
+    // error — must not land on the newly selected schedule. The POST
+    // itself always uses the name selected at click time.
+    const name = this.name;
+    const runId = ++this.#runCount;
     this._runStatus = 'running';
     this._runError = '';
     try {
-      await DefaultService.schedulesRunApiSchedulesNameRunPost(this.name, true);
+      await DefaultService.schedulesRunApiSchedulesNameRunPost(name, true);
+      if (runId !== this.#runCount) return;
       this._runStatus = 'started';
       setTimeout(() => {
-        if (this._runStatus === 'started') this._runStatus = '';
+        // Only this run's own timer clears its own status: a timer from an
+        // earlier run (same or another schedule) must not remove a newer
+        // "Started ✓" early.
+        if (runId === this.#runCount && this._runStatus === 'started') {
+          this._runStatus = '';
+        }
       }, 3000);
     } catch (e) {
+      if (runId !== this.#runCount) {
+        console.warn('schedule-page: run-now error for a superseded request:', name, e);
+        return;
+      }
       if (e instanceof ApiError) {
         this._runStatus = 'error';
         this._runError = `Failed (${e.status})`;
