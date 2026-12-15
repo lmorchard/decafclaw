@@ -130,6 +130,9 @@ Scoping rules enforced at spawn time:
 
 - `mode: session` profiles are rejected — delegation cannot run a session
   turn.
+- `agent=` naming an undiscovered profile is a hard error
+  (`[error: unknown agent profile ...]`), not a silent downgrade to a generic
+  child; a caller that must run without a profile drops the `agent=` argument.
 - The profile's `tools` list is the definitive allowlist. It names every
   tool the specialist may call: core tools, plus tools its pinned skills
   provide. A pinned skill supplies implementations for declared names; it
@@ -154,7 +157,8 @@ Scoping rules enforced at spawn time:
 - Pinned skills are pre-activated on the child context only, through
   `resolve_profile_skills`' `grants_capability` filter; the child's
   `skills.activated` is emptied afterward so pinned bodies are not injected
-  twice.
+  twice. A pinned skill supplies implementations for names the profile
+  declared in `tools`; it cannot add a name.
 - Ordered `model` preferences resolve to the first entry present in
   `config.model_configs` when the caller omits `model`; the sentinel
   `inherit` means the parent's active model. An explicit `model=` on
