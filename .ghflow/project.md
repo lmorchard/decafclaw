@@ -1,9 +1,9 @@
 ---
 ghflow_project_facts: 1
-written: 2026-12-14
+written: 2026-12-15
 sources:
-  - AGENTS.md 56fc215aed4ec7c26a4fd7864092b6378f0fbefe
-  - CLAUDE.md 56fc215aed4ec7c26a4fd7864092b6378f0fbefe
+  - AGENTS.md acc800b1eec51ba498886644b1d6976ad001e74c
+  - CLAUDE.md acc800b1eec51ba498886644b1d6976ad001e74c
   - Makefile bc2b29e208f51ca3a77022b505d390aa0e7e5635
   - .github/workflows/ci.yml ec6ef8f98a0a7ef7911df8ce3b302212255e31d0
   - conftest.py 86685d725bd1137ec51c197192957d9634d21611
@@ -11,7 +11,7 @@ sources:
   - tests/web/conftest.py 10cc18c08878e55b406bd3c1d6ed80e8baae60b8
   - pyproject.toml bb34f1af30b0d973cbb64653bc9b324b95dd8a47
   - scripts/gen_message_types.py 37603ac125aa2090923d2ae90555b519db070b7b
-  - docs/setup/config.md 6dcaeccfcd53be32fbd86aefa95ea2407e79710e
+  - docs/setup/config.md b149e700cf29e1044f05cf75401b559d403c344b
   - docs/testing/testing.md f2d79fbd7115349db00cf528b4fafbdff0dcb50b
 worktree:
   copy:

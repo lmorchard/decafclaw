@@ -155,6 +155,18 @@ document.addEventListener('send', (e) => {
   }
 });
 
+// "Talk to Moka" dispatch from the Mise en Place inspector (#2515): the
+// panel hands a section/fault payload to the agent — switch to the user's
+// Home/Lobby conversation and send it there, so the reading lands in the
+// conversation where it is durable.
+document.addEventListener('talk-to-moka', (e) => {
+  const text = /** @type {CustomEvent} */ (e).detail?.text;
+  if (!text?.trim()) return;
+  void store.sendToHome(text).then((convId) => {
+    if (!convId) showToast('Could not open the Home conversation to talk to Moka.');
+  });
+});
+
 // Handle stop events from chat-input
 document.addEventListener('stop', () => store.cancelTurn());
 // Handle model changes from chat-controls

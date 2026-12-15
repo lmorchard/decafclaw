@@ -439,9 +439,14 @@ archive reads), so it runs cleanly on a 3 GB VM.
 
 Output is reviewable artifacts, never installs: `--write` persists
 `report.md` (the condensed summary), `candidates.json` (machine payload),
-and `drafts/<name>.md` (provisional starter definitions with an
-evidence-backed tool allowlist and a model-tier recommendation comment)
-under `workspace/agent_candidates/<stamp>/`. `--notify` emits an inbox
+and one bundle per candidate under
+`workspace/agent_candidates/<stamp>/drafts/<name>/`. A bundle holds
+`agents/<name>.md` (an evidence-backed tool allowlist and a model-tier
+recommendation comment), a `README.md`, and, when the observed sessions
+used a command-family tool, `skills/<skill>/SKILL.md` plus a `tools.py`
+stub. The profile pins that skill and declares the stub tool; it never
+declares the command tool. A candidate with no command evidence gets no
+invented skill, and its README says why. `--notify` emits an inbox
 notification summary (fail-open).
 
 **LLM synthesis pass** (bundled `agents/agent-miner.md`). A stripped
@@ -449,9 +454,11 @@ specialist that reviews ONLY the condensed aggregation summary — never
 raw mega-transcripts — confirms candidate names, recommends a `model`
 tier (`local-fast` vs `frontier`, driven by the observed error rate), and
 drafts starter `agents/<name>.md` definitions from the observed tool
-evidence. Pair candidates carry the same tool and error evidence as
-footprint candidates. The specialist calls `agent_miner_scan` from the
-pinned `agent-audit` skill; it has no shell.
+evidence, plus the paired skill when a deterministic step needs one. Pair
+candidates carry the same tool and error evidence as footprint candidates.
+The specialist calls `agent_miner_scan` from the pinned `agent-audit`
+skill; it has no shell. It pins the `agent-creator` guide and validates
+each profile draft with `agent_profile_validate`.
 Run it on demand with `delegate_task(agent="agent-miner", task=...)`; the
 `<agent_catalog>` rides in the orchestrator's prompt, so no profile
 context is loaded until a child spawns.
