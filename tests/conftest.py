@@ -12,6 +12,28 @@ def no_tail_notes(config):
     config.agent.preemptive_search.enabled = False
 
 
+@pytest.fixture
+def agent_audit_tools():
+    """Load the bundled agent-audit skill's tools without activating it."""
+    from pathlib import Path
+
+    import decafclaw
+    from decafclaw.skills import SkillInfo
+    from decafclaw.tools.native_tools import _load_native_tools
+
+    root = Path(decafclaw.__file__).parent / "skills" / "agent-audit"
+    info = SkillInfo(
+        name="agent-audit",
+        description="specialist audits",
+        location=root,
+        has_native_tools=True,
+        tools_location=root,
+        trust_tier="bundled",
+    )
+    tools, _definitions, _module = _load_native_tools(info)
+    return tools
+
+
 class StubLlmCalls(list):
     """List of captured LLM calls with customizable canned response."""
 

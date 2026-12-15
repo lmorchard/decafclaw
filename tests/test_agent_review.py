@@ -11,6 +11,7 @@ mutate ``agents/<name>.md`` in place.
 from __future__ import annotations
 
 import json
+from pathlib import Path
 
 import pytest
 
@@ -412,3 +413,29 @@ def test_bundled_agent_reviewer_body_carries_safety_barrier(config):
     assert "agents/" in body
     # It references the supervised meditation pattern shared with #2170.
     assert "2170" in body
+
+
+def test_bundled_agent_reviewer_profile_is_shell_free(config):
+    from decafclaw import agents as agents_mod
+
+    profile = agents_mod.load_agent_profile(config, "agent-reviewer")
+    assert profile is not None
+    assert "shell" not in profile.tools
+    assert "shell" in profile.disallowed_tools
+    assert "agent_review_scan" in profile.tools
+    assert "agent-audit" in profile.skills
+
+
+@pytest.mark.asyncio
+async def test_agent_review_scan_tool_writes_artifacts(config, ctx, agent_audit_tools):
+    _bind(config, "conv-a", "alpha")
+    _telemetry(config, "conv-a", "shell", outcome="error", n=5)
+
+    result = await agent_audit_tools["agent_review_scan"](ctx, write=True)
+
+    assert not result.text.startswith("[error:")
+    assert "Profile: alpha" in result.text
+    artifact_dir = Path(result.data["artifact_dir"])
+    assert artifact_dir.is_dir()
+    assert (artifact_dir / "report.md").is_file()
+    assert result.data["profiles"] == 1

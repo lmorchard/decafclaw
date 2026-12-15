@@ -110,10 +110,13 @@ Scoping rules enforced at spawn time:
 
 - `mode: session` profiles are rejected — delegation cannot run a session
   turn.
-- The profile's `tools` entries narrow the child's core tool surface; MCP
-  access comes solely from the profile's `mcp-servers` / `mcp__…` entries
-  (`mcp__<server>__*` and `mcp__*` wildcards supported). A child without
-  declared MCP access gets no MCP tools, matching historical children.
+- The profile's `tools` list is the definitive allowlist. It names every
+  tool the specialist may call: core tools, plus tools its pinned skills
+  provide. A pinned skill supplies implementations for declared names; it
+  cannot add a name. MCP access comes solely from the profile's
+  `mcp-servers` / `mcp__…` entries (`mcp__<server>__*` and `mcp__*`
+  wildcards supported). A child without declared MCP access gets no MCP
+  tools, matching historical children.
 - The resolved set is intersected with the caller's
   `tools.allowed`, so a specialist cannot escalate past its caller's
   bounds. Workspace-tier profiles cannot pre-approve tools or MCP servers
@@ -168,14 +171,17 @@ surviving daemon restarts:
   `grants_capability` filter and recorded in the conversation's skills
   sidecar (`write_skills_state`); their bodies ride in the specialist prompt
   (`body_in_prompt`), so the composer never renders them twice. Each turn
-  pre-activates them for their tools, exactly like a delegated child.
+  pre-activates them for their tools, exactly like a delegated child. A
+  pinned skill supplies implementations for names the profile declared in
+  `tools`; it cannot add a name.
 - Unlike a delegated child (`is_child=True`), the workbench keeps the
   interactive user-facing tools its `allowed-tools` permit (`ask_user_*`,
   `canvas_*`, …) and streams normally to the web UI. A profile that declares
-  no tool policy leaves the session's surface unrestricted; declared
-  `tools`/`mcp-servers` narrow it as they do for children, and the
-  profile's `disallowed-tools` deny list still wins. Workspace-tier profiles
-  cannot pre-approve tools — discovery strips those fields.
+  no tool policy leaves the session's surface unrestricted; the declared
+  `tools` list is resolved against core and pinned skill tools, declared
+  `mcp-servers` add MCP names, and the profile's `disallowed-tools` deny
+  list still wins. Workspace-tier profiles cannot pre-approve tools —
+  discovery strips those fields.
 - The ordered `model` preferences resolve to the first entry present in
   `config.model_configs`; the sentinel `inherit` takes the launching
   conversation's active model. The resolved model is recorded on the binding,
@@ -317,8 +323,9 @@ reviewable proposals — never in-place edits.
 - `make agent-review` (or `uv run python -m decafclaw.agent_review --write`;
   add `--profile <name>` or `--json`).
 - On demand: `delegate_task(agent="agent-reviewer", task="...")` — the
-  bundled `agent-reviewer` profile runs the scan via shell and reports the
-  findings and proposed diffs for approval.
+  bundled `agent-reviewer` profile calls the pinned `agent-audit` skill's
+  `agent_review_scan` tool and reports the findings and proposed diffs for
+  approval. It has no shell.
 - Periodic: any schedule can delegate to the profile (e.g. an admin
   schedule at `data/{agent_id}/schedules/agent-review.md` whose body says
   "Delegate to the agent-reviewer specialist and present the proposals for
@@ -378,10 +385,11 @@ notification summary (fail-open).
 specialist that reviews ONLY the condensed aggregation summary — never
 raw mega-transcripts — confirms candidate names, recommends a `model`
 tier (`local-fast` vs `frontier`, driven by the observed error rate), and
-drafts starter `agents/<name>.md` definitions. Run it on demand with
-`delegate_task(agent="agent-miner", task=...)`; the `<agent_catalog>`
-rides in the orchestrator's prompt, so no profile context is loaded
-until a child spawns.
+drafts starter `agents/<name>.md` definitions. The specialist calls
+`agent_miner_scan` from the pinned `agent-audit` skill; it has no shell.
+Run it on demand with `delegate_task(agent="agent-miner", task=...)`; the
+`<agent_catalog>` rides in the orchestrator's prompt, so no profile
+context is loaded until a child spawns.
 
 ### Scheduling
 
@@ -407,7 +415,8 @@ recurring work into a specialist profile.
 
 Or cron can run `uv run python -m decafclaw.agent_miner --write --notify`
 directly on the host — no LLM pass required for the deterministic
-drafts.
+drafts. The specialist itself never uses the CLI; it calls
+`agent_miner_scan`.
 
 ### Safety barrier
 

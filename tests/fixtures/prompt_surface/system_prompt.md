@@ -292,6 +292,7 @@ The following skills are always active — their tools are available now.
 
 The following skills exist but are not yet loaded. Call activate_skill(name) to load a skill's body and tools — the tools are not visible until the skill is activated.
 
+- **agent-audit**: Deterministic specialist audits — run the conversation miner or the specialist run reviewer as native tools.
 - **deploy_watch**: Post-deploy health watch — inspect the runtime window after a forward deploy for subtle regressions and alert only when something
 - **dream**: Review recent journal entries and conversations, distill insights into vault pages
 - **garden**: Vault gardening sweep — merge, link, split, and tidy agent pages
