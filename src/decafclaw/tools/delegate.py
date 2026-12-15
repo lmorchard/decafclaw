@@ -466,6 +466,7 @@ async def run_child_turn(
         load_agent_profile,
         render_specialist_system_prompt,
         resolve_profile_skills,
+        resolve_profile_tool_names,
     )
     from ..conversation_manager import TurnKind  # deferred: circular dep
     from ..persistence import AgentProfileBinding, read_agent_profile_binding, write_agent_profile_binding
@@ -479,6 +480,7 @@ async def run_child_turn(
     # profiles cannot be delegated to.
     profile = None
     resolved_skills: list = []
+    declared_tools: set[str] | None = None
     if agent:
         profile = load_agent_profile(config, agent)
         if profile is None:
@@ -507,6 +509,7 @@ async def run_child_turn(
                 None,
             )
         resolved_skills = resolve_profile_skills(config, profile)
+        declared_tools = resolve_profile_tool_names(config, profile)
 
     # Build child system prompt. Generic children get the shared base
     # prompt plus the parent's activated skill bodies; specialist children
@@ -629,19 +632,19 @@ async def run_child_turn(
             excluded |= _VAULT_READ_TOOLS
         parent_allowed = parent_ctx.tools.allowed
         if profile is not None:
-            # Specialist scoping (#2302): the core tool surface only — the
-            # child does NOT inherit the parent's activated skill tools.
-            # A declared non-MCP `tools` list narrows the core surface;
-            # MCP names come solely from the profile's declared
-            # servers/wildcards (#2263 gating applied above). Pinned
-            # skill tools join afterwards, from activation.
-            all_tools = set(TOOLS)
-            core_entries = {t for t in profile.tools if not t.startswith("mcp__")}
-            if profile.tools and not core_entries:
-                # The profile declared only MCP access: no core tools.
-                all_tools = set()
-            elif core_entries:
-                all_tools &= core_entries
+            # Specialist scoping (#2302): the child does NOT inherit the
+            # parent's activated skill tools. The profile's declared
+            # `tools` list is the definitive allowlist: core names plus
+            # names a pinned skill supplies. MCP names come solely from
+            # the profile's declared servers/wildcards (#2263 gating
+            # applied above). A pinned skill supplies implementations for
+            # declared names; it cannot add names.
+            if declared_tools is None:
+                # No declared tool policy: keep the historical full core
+                # surface for compat.
+                all_tools = set(TOOLS)
+            else:
+                all_tools = set(declared_tools)
             if profile_mcp_names is not None:
                 all_tools |= profile_mcp_names
             if allowed_tools is not None:
@@ -669,9 +672,18 @@ async def run_child_turn(
                     )
                 contributions = child_ctx.tools.skill_contributions.get(skill.name)
                 if contributions and contributions[0]:
-                    # Pinning a skill brings its tools; the bodies already
-                    # ride in the child's system prompt.
-                    child_ctx.tools.allowed = (child_ctx.tools.allowed or set()) | set(contributions[0])
+                    # The declared allowlist already names every tool this
+                    # specialist may call. A skill supplies implementations
+                    # only; log any contribution outside that set instead of
+                    # widening the child's surface.
+                    blocked = set(contributions[0]) - set(declared_tools or ())
+                    if blocked:
+                        log.warning(
+                            "delegate_task(agent=%s): pinned skill '%s' provides undeclared tool(s): %s",
+                            agent,
+                            skill.name,
+                            ", ".join(sorted(blocked)),
+                        )
             # Categorical exclusions and the profile deny list still win
             # over pinned skill tools, and the child's `activated` stays
             # empty so the composer doesn't inject the pinned bodies a

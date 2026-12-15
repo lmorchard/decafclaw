@@ -14,6 +14,7 @@ import asyncio
 import json
 import os
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 
 import pytest
 
@@ -557,7 +558,27 @@ def test_bundled_agent_miner_profile_is_discovered(config):
     assert profile is not None
     assert profile.trust_tier == "bundled"
     assert profile.mode in ("subagent", "all")
-    assert "shell" in profile.tools
+    assert "shell" not in profile.tools
+    assert "shell" in profile.disallowed_tools
+    assert "agent_miner_scan" in profile.tools
+    assert "agent-audit" in profile.skills
+
+
+@pytest.mark.asyncio
+async def test_agent_miner_scan_tool_writes_artifacts(config, ctx, agent_audit_tools):
+    _session(config, "conv-a")
+    _session(config, "conv-b")
+    _telemetry(config, "conv-a", "gamma_tool", n=25)
+    _telemetry(config, "conv-b", "gamma_tool", n=25)
+
+    result = await agent_audit_tools["agent_miner_scan"](ctx, days=45, top=5, write=True)
+
+    assert not result.text.startswith("[error:")
+    assert "gamma-tool" in result.text
+    artifact_dir = Path(result.data["artifact_dir"])
+    assert artifact_dir.is_dir()
+    assert (artifact_dir / "drafts" / "gamma-tool.md").is_file()
+    assert result.data["candidates"] >= 1
 
 
 # -- End to end ---------------------------------------------------------------

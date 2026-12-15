@@ -552,6 +552,50 @@ def resolve_profile_skills(config, profile: AgentProfile) -> list["SkillInfo"]:
     return resolved
 
 
+def resolve_profile_tool_names(config, profile: AgentProfile) -> set[str] | None:
+    """Resolve a profile's declared non-MCP tools against core and pinned skills.
+
+    A specialist's declared ``tools`` list is the definitive allowlist. A
+    pinned skill supplies implementations for names the profile declared; it
+    cannot add a tool the profile did not name.
+
+    Returns ``None`` when the profile declares no tool policy at all (no
+    ``tools`` and no ``mcp_servers``). Declared names that resolve to no core
+    tool and no pinned-skill tool are logged and dropped. MCP names are
+    resolved separately by the callers from the profile's MCP declarations.
+    """
+    if not profile.tools and not profile.mcp_servers:
+        return None
+    declared = {str(t) for t in profile.tools if not str(t).startswith("mcp__")}
+    if not declared:
+        return set()
+
+    from decafclaw.tools import TOOLS  # deferred: tools imports agents
+    from decafclaw.tools.native_tools import skill_tool_names  # deferred
+
+    resolved = declared & set(TOOLS)
+    for skill in resolve_profile_skills(config, profile):
+        if not skill.has_native_tools:
+            continue
+        try:
+            resolved |= declared & skill_tool_names(skill)
+        except Exception as exc:  # noqa: BLE001 — one broken skill must not hide the rest
+            log.warning(
+                "Agent profile '%s': cannot load pinned skill '%s' tools: %s",
+                profile.name,
+                skill.name,
+                exc,
+            )
+    unknown = declared - resolved
+    if unknown:
+        log.warning(
+            "Agent profile '%s' declares unknown tool(s): %s",
+            profile.name,
+            ", ".join(sorted(unknown)),
+        )
+    return resolved
+
+
 def render_specialist_system_prompt(config, profile: AgentProfile) -> str:
     """Base system prompt for a specialist turn.
 

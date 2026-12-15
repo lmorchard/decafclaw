@@ -20,6 +20,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
+import decafclaw
 from decafclaw.agent import _setup_turn_state
 from decafclaw.archive import read_archive
 from decafclaw.config_types import ModelConfig
@@ -216,6 +217,34 @@ class TestBindingPersistence:
         assert "pinned" in state
         # Nothing activates in the caller's session.
         assert session_ctx.skills.activated == {}
+
+    @pytest.mark.asyncio
+    async def test_pinned_skill_tools_join_the_binding_allowlist(self, session_ctx, config):
+        """A declared skill tool resolves into the persisted session allowlist."""
+        root = Path(decafclaw.__file__).parent / "skills" / "agent-audit"
+        config.discovered_skills = [
+            SkillInfo(
+                name="agent-audit",
+                description="specialist audits",
+                location=root,
+                has_native_tools=True,
+                tools_location=root,
+                trust_tier="bundled",
+            )
+        ]
+        _write_profile(
+            _admin_dir(config),
+            "worker",
+            "name: worker\ndescription: worker\nskills: [agent-audit]\ntools: [agent_miner_scan, workspace_read]",
+        )
+
+        result = await tool_session_create(session_ctx, title="T", agent="worker")
+
+        assert not result.text.startswith("[error:"), result.text
+        binding = read_agent_profile_binding(config, result.data["target_conv_id"])
+        assert binding is not None
+        assert set(binding.allowed_tools) == {"agent_miner_scan", "workspace_read"}
+        assert "agent_review_scan" not in binding.allowed_tools
 
     @pytest.mark.asyncio
     async def test_sidecars_written_even_without_manager(self, session_ctx, config):
