@@ -148,10 +148,7 @@ def skill_tool_names(skill_info) -> set[str]:
 
 
 # Cache preloaded skill definitions by config id, avoiding Config mutation.
-# Cleared by `invalidate_skill_cache` after `refresh_skills`, and evicted
-# automatically when the Config is collected (`weakref.finalize` in
-# `_preloaded_skill_defs` — `id()` is a memory address, and freed addresses
-# get reused, so an entry must never outlive its Config). Lives here so
+# Cleared by `invalidate_skill_cache` after `refresh_skills`. Lives here so
 # `skill_tools` can invalidate it without importing `tool_definitions` (the
 # cycle-breaking boundary, #1339).
 _skill_def_cache: dict[int, list] = {}
