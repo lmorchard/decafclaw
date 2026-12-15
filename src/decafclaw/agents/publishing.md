@@ -14,7 +14,6 @@ tools:
   - vault_read
   - web_fetch
   - http_request
-  - shell
 ---
 
 You are a publishing specialist for blog posts, weeknotes, and prose editing.
