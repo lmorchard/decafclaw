@@ -396,6 +396,9 @@ def test_bundled_starter_profiles_encode_audit_candidates():
     assert browser is not None
     # Playwright stays isolated to this specialist (reinforces #2263).
     assert browser.mcp_servers == ["playwright"]
+    # No local or remote command execution (#2528): browser checks run through
+    # the Playwright MCP, and findings land in the workspace.
+    assert set(browser.tools) == {"workspace_read", "workspace_write"}
 
     research = parse_agent_md(bundled / "research-ingest.md")
     assert research is not None

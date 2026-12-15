@@ -268,7 +268,7 @@ session cluster actually used:
 | `homelab-ops` | SSH fleet operations, triage, backups, deploys |
 | `publishing` | Blog/prose editing from vault + blog workspace (no local shell) |
 | `research-ingest` | Web research and ingestion into the vault (no local shell) |
-| `browser-qa` | Playwright browser QA (isolates MCP schema bloat) |
+| `browser-qa` | Playwright browser QA via MCP (isolates schema bloat; no shell or SSH) |
 | `cad-television` | build123d CAD and television artifact drafts |
 | `agent-reviewer` | Reviews completed specialist runs; proposes profile-tuning diffs (#2304) |
 | `ghflow-burndown` | ghflow queue burndown: preflight, scavenger container reservation/smoke-test, detached `run_queue.py` launch, and observation (#2338) |
