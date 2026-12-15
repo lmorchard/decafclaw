@@ -2119,54 +2119,9 @@ def _check_shell_transport_rejection(command: str) -> str | None:
 # cannot be Python's own continuation of that name (call, assignment,
 # annotation, attribute access, operator, or keyword).
 _SHELL_COMMAND_WORDS = frozenset(
-    {
-        "apt",
-        "apt-get",
-        "brew",
-        "cat",
-        "cd",
-        "chmod",
-        "chown",
-        "cp",
-        "curl",
-        "df",
-        "docker",
-        "du",
-        "echo",
-        "find",
-        "gh",
-        "git",
-        "head",
-        "kill",
-        "kubectl",
-        "ls",
-        "make",
-        "mkdir",
-        "mv",
-        "node",
-        "nohup",
-        "npm",
-        "npx",
-        "pip",
-        "pip3",
-        "podman",
-        "ps",
-        "rm",
-        "rsync",
-        "scp",
-        "sleep",
-        "sort",
-        "ssh",
-        "tar",
-        "top",
-        "touch",
-        "uniq",
-        "uv",
-        "watch",
-        "wc",
-        "wget",
-        "xargs",
-    }
+    "apt apt-get brew cat cd chmod chown cp curl df docker du echo find gh git head kill kubectl ls "
+    "make mkdir mv node nohup npm npx pip pip3 podman ps rm rsync scp sleep sort ssh tar top touch "
+    "uniq uv watch wc wget xargs".split()
 )
 
 # Tokens that, directly following a command word on the same line, make the
