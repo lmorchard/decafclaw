@@ -32,6 +32,9 @@ precedence first:
 The first profile with a given `name` wins. Invalid files are reported as
 `AgentRejection` entries rather than silently dropped.
 
+Startup creates `workspace/agents/`, so an authoring turn can list the
+writable profile directory instead of searching the checkout.
+
 ## Frontmatter
 
 Required:

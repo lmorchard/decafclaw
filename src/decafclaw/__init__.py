@@ -24,6 +24,17 @@ def _setup_logging() -> None:
     )
 
 
+def ensure_workspace_dirs(config) -> None:
+    """Create writable workspace directories the agent expects to exist.
+
+    `workspace/agents/` is the agent-writable profile location. Without it,
+    a profile-authoring turn that lists `agents/` gets "path not found" and
+    starts searching the checkout instead.
+    """
+    config.workspace_path.mkdir(parents=True, exist_ok=True)
+    (config.workspace_path / "agents").mkdir(parents=True, exist_ok=True)
+
+
 def start_app(extra_provider_hook: Callable[[Any], None] | None = None) -> None:
     """Shared startup for `decafclaw` and the ephemeral test server (#957).
 
@@ -82,6 +93,9 @@ def start_app(extra_provider_hook: Callable[[Any], None] | None = None) -> None:
     config.vault_root.mkdir(parents=True, exist_ok=True)
     config.vault_agent_pages_dir.mkdir(parents=True, exist_ok=True)
     config.vault_agent_journal_dir.mkdir(parents=True, exist_ok=True)
+
+    # The agent-writable profile location must exist before a turn lists it.
+    ensure_workspace_dirs(config)
 
     # Seed the operator-editable shell activity vocabulary from bundled examples.
     from .activity import ensure_activity_domains_file
