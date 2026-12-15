@@ -600,9 +600,7 @@ def test_browser_mise_talk_to_moka_dispatch(built_static, chromium, config):
         page.wait_for_selector(".mise-panel", state="detached")
 
         # The switch resolves Home through the real endpoint …
-        page.wait_for_function(
-            "() => window.__fetchedUrls.some((u) => u.includes('/api/conversations/home'))"
-        )
+        page.wait_for_function("() => window.__fetchedUrls.some((u) => u.includes('/api/conversations/home'))")
 
         # Row-level dispatch: just that fault's row + pointer, and Home stays
         # cached — no second resolution.
@@ -614,9 +612,9 @@ def test_browser_mise_talk_to_moka_dispatch(built_static, chromium, config):
         assert "row: dream" in row_payload
         assert "pointer: conv://conv-42" in row_payload
         assert "rows:" not in row_payload
-        assert page.evaluate(
-            "() => window.__fetchedUrls.filter((u) => u.includes('/api/conversations/home')).length"
-        ) == 1
+        assert (
+            page.evaluate("() => window.__fetchedUrls.filter((u) => u.includes('/api/conversations/home')).length") == 1
+        )
 
 
 def test_browser_context_inspector(built_static, chromium, config):
