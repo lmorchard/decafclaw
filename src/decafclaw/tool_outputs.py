@@ -35,6 +35,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from . import output_redaction
 from .conversation_paths import conversation_dir
 
 if TYPE_CHECKING:
@@ -155,11 +156,16 @@ def capture(
     oversized body passes the configured cap; a caller that materializes every
     body omits it and gets ``complete``.
 
+    The body is scrubbed for high-confidence secrets (#2444) before it is
+    written, so a saved ``tool_outputs`` artifact never persists a leaked
+    connection string, authorization header, or configured secret value.
+
     Persistence failure is recorded, not raised: the handle stays valid, and a
     later read reports ``failed`` instead of a silently empty body.
     """
     filename = f"{tool_call_id}.txt"
     handle = format_handle(conv_id, filename)
+    content = output_redaction.scrub_bytes(content, output_redaction.runtime_secret_values(config))
     total_bytes = len(content)
     stored = content if max_bytes is None else content[:max_bytes]
     state = COMPLETE if len(stored) == total_bytes else CAPPED

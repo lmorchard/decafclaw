@@ -16,6 +16,7 @@ from enum import Enum
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from decafclaw.parser_budget import DEFAULT_MAX_COMMAND_CHARS, ParserBudget, ParserBudgetExceeded
 from decafclaw.shell_readonly import is_read_only_command
 from decafclaw.shell_readonly.containment import matching_read_only_root, resolve_read_only_roots
 
@@ -1381,6 +1382,7 @@ def evaluate_command(
     opaque_arg_commands: list[str] | None = None,
     read_only_allowed_roots: Sequence[str] | None = None,
     read_only_secret_patterns: Sequence[str] | None = None,
+    parser_max_chars: int | None = None,
 ) -> SecurityDecision:
     """Evaluate a shell command using Tier 1 pattern matching and return a SecurityDecision.
 
@@ -1395,9 +1397,52 @@ def evaluate_command(
     is exempt from the outside-workspace ASK only when the whole command is
     provably read-only; a mutating command still reaches the approval
     pipeline. Secret files inside an allowed root remain outside the exemption.
+
+    ``parser_max_chars`` overrides the parser budget ceiling (#2444). An
+    oversized command fails closed in bounded time: the scan is refused
+    before any regex or lexer pass runs, and the decision is an ASK whose
+    reason names the budget, rather than unbounded parser work.
     """
+    budget = ParserBudget(max_chars=DEFAULT_MAX_COMMAND_CHARS if parser_max_chars is None else parser_max_chars)
+    try:
+        return _evaluate_command_impl(
+            command,
+            workspace_path=workspace_path,
+            is_autonomous=is_autonomous,
+            is_child_agent=is_child_agent,
+            opaque_arg_commands=opaque_arg_commands,
+            read_only_allowed_roots=read_only_allowed_roots,
+            read_only_secret_patterns=read_only_secret_patterns,
+            budget=budget,
+        )
+    except ParserBudgetExceeded as exc:
+        log.warning(f"[security_monitor] ASK parser budget exceeded: {exc}")
+        return SecurityDecision(
+            SecurityStatus.ASK,
+            f"Command requires explicit confirmation: {exc}. "
+            "The security scan refused to parse a command of this size, so it was not "
+            "evaluated; shorten or split the command",
+        )
+
+
+def _evaluate_command_impl(
+    command: str,
+    *,
+    workspace_path: str | Path | None = None,
+    is_autonomous: bool = False,
+    is_child_agent: bool = False,
+    opaque_arg_commands: list[str] | None = None,
+    read_only_allowed_roots: Sequence[str] | None = None,
+    read_only_secret_patterns: Sequence[str] | None = None,
+    budget: ParserBudget,
+) -> SecurityDecision:
     if not command or not command.strip():
         return SecurityDecision(SecurityStatus.ALLOW, "Empty command")
+
+    # #2444: refuse oversized input before any scan. Every pass below (the
+    # regex groups, tokenization, the segment walks) is linear in the input
+    # length, so this one check bounds the total evaluation time.
+    budget.check_length(command)
 
     # Tier 1: Check known-dangerous command patterns
     for pattern, reason in DANGEROUS_PATTERNS:
