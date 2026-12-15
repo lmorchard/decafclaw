@@ -272,7 +272,6 @@ session cluster actually used:
 | `publishing` | Blog/prose editing from vault + blog workspace (no local shell) |
 | `research-ingest` | Web research and ingestion into the vault (no local shell) |
 | `browser-qa` | Playwright browser QA via MCP (isolates schema bloat; no shell or SSH) |
-| `cad-television` | build123d CAD and television artifact drafts |
 | `agent-reviewer` | Reviews completed specialist runs; proposes profile-tuning diffs (#2304) |
 | `ghflow-burndown` | ghflow queue burndown: preflight, scavenger container reservation/smoke-test, detached `run_queue.py` launch, and observation (#2338) |
 
@@ -280,6 +279,10 @@ The former `decafclaw-dev` starter was dropped (#2530): its work spans repo
 edits, tests, PRs, and fleet execution, which the general conversation serves
 with the `decafclaw`, `ghflow`, and `scavenger` skills and the project
 instructions.
+
+The former `cad-television` starter was dropped (#2529): its CAD/build123d
+skills live in an external repository, and the general conversation serves
+the work with those skills and shell.
 
 Pinned skills that are not installed on an instance are skipped with a
 warning (`resolve_profile_skills`), so starters degrade gracefully; add
@@ -306,7 +309,8 @@ on newer Claude models. Beyond the tail-append ordering rules in
 the strongest mitigation is quarantine: route heavy domain toolboxes into
 specialist profiles whose `tools` array is **fixed from turn zero**.
 
-- **CAD** (`build123d` tooling) — `cad-television` starter.
+- **CAD** (`build123d` tooling) — no bundled starter; the CAD skills live in
+  an external repository.
 - **Firefox BiDi / browser automation** — `browser-qa` starter (isolates MCP
   schema bloat); add a BiDi-specific profile the same way.
 - **Home Assistant** — declare a profile pinning exactly the HA MCP server(s)

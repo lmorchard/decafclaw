@@ -411,9 +411,9 @@ def test_bundled_starter_profiles_encode_audit_candidates():
     assert {"vault_search", "vault_read", "web_fetch", "http_request"} <= set(publishing.tools)
     assert not (set(publishing.tools) & agents_mod.SHELL_TOOL_FAMILY)
 
-    cad = parse_agent_md(bundled / "cad-television.md")
-    assert cad is not None
-    assert {"canvas_new_tab", "canvas_update", "workspace_copy", "workspace_delete"} <= set(cad.tools)
+    # The CAD starter was dropped in #2529: the CAD/build123d skills live in
+    # an external repo, and the general conversation serves the work.
+    assert not (bundled / "cad-television.md").exists()
 
     # source-ingest (#2490) is the first profile with live traffic: the
     # meta-ingest schedule's per-source children.
