@@ -725,7 +725,11 @@ CORE_TOOL_DEFINITIONS = [
                 'in on (e.g., "which of these three files should I edit?", '
                 '"publish or save as draft?"). '
                 "Only works in the web UI; Mattermost / terminal render "
-                "the prompt as text and the turn ends without the choice."
+                "the prompt as text and the turn ends without the choice. "
+                "From a delegated child conversation the question surfaces "
+                "in the PARENT conversation that delegated you — children "
+                "inherit the parent's confirmation channel, and the answer "
+                "resumes the child's turn."
             ),
             "parameters": {
                 "type": "object",
@@ -783,7 +787,11 @@ CORE_TOOL_DEFINITIONS = [
                 "your own. Calling this tool is costly — it interrupts "
                 "the user's flow. "
                 "Only works in the web UI; Mattermost / terminal render "
-                "the prompt as text and the turn ends without a response."
+                "the prompt as text and the turn ends without a response. "
+                "From a delegated child conversation the question surfaces "
+                "in the PARENT conversation that delegated you — children "
+                "inherit the parent's confirmation channel, and the answer "
+                "resumes the child's turn."
             ),
             "parameters": {
                 "type": "object",

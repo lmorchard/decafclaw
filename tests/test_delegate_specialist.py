@@ -21,6 +21,7 @@ from decafclaw.mcp_suppression import save_suppressed_servers
 from decafclaw.media import ToolResult
 from decafclaw.skills import SkillInfo
 from decafclaw.tools.delegate import (
+    _PARENT_CHANNEL_INSTRUCTION,
     DEFAULT_CHILD_SYSTEM_PROMPT,
     run_child_turn,
     tool_delegate_task,
@@ -105,6 +106,19 @@ class TestSpecialistProfileResolution:
         )
         child_ctx = await _capture_child(ctx, agent="worker")
         assert child_ctx.config.system_prompt != DEFAULT_CHILD_SYSTEM_PROMPT
+
+    @pytest.mark.asyncio
+    async def test_specialist_child_prompt_names_parent_channel(self, ctx):
+        """#2492: specialist children (profile prompt only — no generic base)
+        still learn the named parent channel, or the alias exists but is
+        never used by the children the epic targets."""
+        _write_profile(
+            _admin_dir(ctx.config),
+            "worker",
+            "name: worker\ndescription: generic worker",
+        )
+        child_ctx = await _capture_child(ctx, agent="worker")
+        assert _PARENT_CHANNEL_INSTRUCTION in child_ctx.config.system_prompt
 
     @pytest.mark.asyncio
     async def test_tool_delegate_task_threads_agent(self, ctx):
