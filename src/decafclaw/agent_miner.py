@@ -7,13 +7,16 @@ spec:
 - **Deterministic pre-pass (this module, zero LLM cost):** stream the
   rolling 30–60 day window (default 45) of ``workspace/tool_usage.jsonl``
   and the per-conversation sidecars (``sessions/*/skills.json``,
-  ``sessions/*/context.json``), compute skill co-occurrence pairs,
-  high-call "skill-less" interactive session footprint themes, the
-  empirical 90%-coverage minimal toolset, and the in-window fixed-prefix
-  rent context, then diff against the
-  already-defined ``agents/<name>.md`` profiles so known patterns are
-  suppressed and only net-new recurring patterns surface. Everything is
-  streaming/bounded-memory so it runs cleanly on a 3 GB VM.
+  ``sessions/*/context.json``), compute skill co-occurrence pairs
+  (guarded against baseline noise per #2525: always-loaded skills never
+  pair, recurring schedule wakeups collapse to one entity per schedule,
+  a pair must beat its independent expectation, and a pair draft without
+  observed tool evidence is withheld), high-call "skill-less"
+  interactive session footprint themes, the empirical 90%-coverage
+  minimal toolset, and the in-window fixed-prefix rent context, then diff
+  against the already-defined ``agents/<name>.md`` profiles so known
+  patterns are suppressed and only net-new recurring patterns surface.
+  Everything is streaming/bounded-memory so it runs cleanly on a 3 GB VM.
 - **LLM synthesis pass (bundled ``agents/agent-miner.md`` profile):** a
   stripped specialist reviews ONLY the condensed aggregation summary this
   module renders (never raw mega-transcripts), names candidate profiles,
@@ -46,6 +49,7 @@ from typing import TYPE_CHECKING, Any, Iterator
 
 from .agents import SHELL_TOOL_FAMILY, discover_agents
 from .conversation_paths import _is_child_conv_id, iter_conversation_dirs, sidecar_path
+from .scheduled_activity import CONV_ID_RE
 from .tool_telemetry import iter_records
 
 if TYPE_CHECKING:
@@ -66,6 +70,12 @@ MIN_CLUSTER_CONVERSATIONS = 2
 
 #: A skill pair needs at least this many sessions co-activating both.
 MIN_COOCCURRENCE_SESSIONS = 3
+
+#: A pair must co-occur at least this many times more often than its
+#: independent marginal frequencies predict (#2525). A pair at chance level
+#: (lift ≈ 1.0) — like the always-loaded baseline trio in the captured run —
+#: is explained by frequency, not task shape.
+MIN_PAIR_LIFT = 1.5
 
 #: A skill-less conversation counts toward themes at this call volume.
 SKILLESS_MIN_CALLS = 20
@@ -246,6 +256,10 @@ class SessionSlice:
     tool_error_counts: dict[str, int] = field(default_factory=dict)
     #: A scheduled turn's conversation (``schedule-`` prefix).
     scheduled: bool = False
+    #: The schedule's name when ``scheduled`` and the conv_id parses as
+    #: ``schedule-{name}-{timestamp}``; None otherwise. Recurring wakeups of
+    #: one schedule share a name (#2525).
+    schedule_name: str | None = None
     #: Fixed-prefix token estimate from ``context.json``; None without it.
     prefix_tokens: int | None = None
 
@@ -268,6 +282,12 @@ def scan_sessions(config, *, since: datetime, usage: dict[str, _ConvUsage]) -> l
         elif isinstance(skills_raw, list):
             activated = tuple(sorted(str(name) for name in skills_raw))
         conv_usage = usage.get(conv_id)
+        scheduled = conv_id.startswith("schedule-")
+        schedule_name = None
+        if scheduled:
+            match = CONV_ID_RE.match(conv_id)
+            if match:
+                schedule_name = match.group(1)
         slices.append(
             SessionSlice(
                 conv_id=conv_id,
@@ -277,7 +297,8 @@ def scan_sessions(config, *, since: datetime, usage: dict[str, _ConvUsage]) -> l
                 tools=tuple(sorted(conv_usage.tool_counts)) if conv_usage else (),
                 tool_counts=dict(conv_usage.tool_counts) if conv_usage else {},
                 tool_error_counts=dict(conv_usage.tool_errors) if conv_usage else {},
-                scheduled=conv_id.startswith("schedule-"),
+                scheduled=scheduled,
+                schedule_name=schedule_name,
                 prefix_tokens=_prefix_tokens(conv_dir),
             )
         )
@@ -310,6 +331,7 @@ def skillless_themes(
     *,
     min_calls: int = SKILLESS_MIN_CALLS,
     min_conversations: int = MIN_CLUSTER_CONVERSATIONS,
+    baseline: frozenset[str] = frozenset(),
 ) -> tuple[list[FootprintCluster], list[SessionSlice]]:
     """Footprint themes among high-call, skill-less INTERACTIVE sessions.
 
@@ -317,11 +339,18 @@ def skillless_themes(
     by at least ``min_conversations`` sessions (the repeatable task shapes
     a specialist could own); ``solos`` are single high-call skill-less
     conversations kept as observations for the synthesis pass.
+
+    ``baseline`` holds always-loaded skill names (#2525): a session whose
+    skills are all baseline counts as skill-less — those skills ride on
+    every ordinary turn and say nothing about the task.
     """
     eligible = [
         s
         for s in sessions
-        if not _is_child_conv_id(s.conv_id) and not s.activated_skills and s.tool_calls >= min_calls and s.tools
+        if not _is_child_conv_id(s.conv_id)
+        and all(skill in baseline for skill in s.activated_skills)
+        and s.tool_calls >= min_calls
+        and s.tools
     ]
     groups: dict[frozenset[str], list[SessionSlice]] = defaultdict(list)
     for session in eligible:
@@ -364,34 +393,99 @@ class CooccurrencePair:
     session_ids: list[str]
 
 
+def always_loaded_baseline(config) -> frozenset[str]:
+    """Names of the always-loaded skills — the per-turn baseline (#2525).
+
+    These activate on every ordinary turn and persist into each
+    conversation's ``skills.json``, so they are baseline noise, not task
+    signal: excluded from pair generation and from the skill-less test.
+    The set mirrors what ``skills.activate_always_loaded`` activates —
+    ``always_loaded`` skills outside the workspace tier (discovery strips
+    the flag there; the tier check is defense in depth). Reads
+    ``config.discovered_skills`` when populated (app runtime) and falls
+    back to a fresh discovery for the CLI path, where ``load_config``
+    leaves the list empty.
+    """
+    infos = config.discovered_skills
+    if not infos:
+        from .skills import discover_skills  # noqa: PLC0415 — same cycle-break pattern as schedule_gaps
+
+        infos = discover_skills(config)
+    return frozenset(info.name for info in infos if info.always_loaded and info.trust_tier != "workspace")
+
+
+def _entity_key(session: SessionSlice) -> str:
+    """The counting unit for a session: one schedule counts once, however many wakeups it fires (#2525)."""
+    if session.schedule_name:
+        return f"schedule:{session.schedule_name}"
+    return session.conv_id
+
+
 def cooccurrence_pairs(
-    sessions: list[SessionSlice], *, min_sessions: int = MIN_COOCCURRENCE_SESSIONS, top: int = 5
+    sessions: list[SessionSlice],
+    *,
+    min_sessions: int = MIN_COOCCURRENCE_SESSIONS,
+    min_lift: float = MIN_PAIR_LIFT,
+    baseline: frozenset[str] = frozenset(),
+    top: int = 5,
 ) -> list[CooccurrencePair]:
     """Skill pairs that recur together across sessions, strongest first.
 
     A pair is the deterministic signature of a repeatable task shape:
     when the same two skills carry N sessions, a specialist pinning both
     (scoped to their tools) is a candidate.
+
+    Three guards keep baseline noise from posing as signal (#2525):
+    always-loaded skills (``baseline``) never form pairs; recurring
+    schedule wakeups collapse to one entity per schedule name; and a pair
+    must beat its independent expectation (``min_lift`` over the marginal
+    frequencies) — a pair at chance level is explained by frequency, not
+    task shape.
     """
-    pair_sessions: dict[tuple[str, str], list[str]] = defaultdict(list)
+    # One entry per distinct counting entity: its key, its conv ids, and the
+    # on-demand skills it activates (union across a schedule's wakeups).
+    entity_skills: dict[str, set[str]] = {}
+    entity_conv_ids: dict[str, list[str]] = defaultdict(list)
     for session in sessions:
-        if len(session.activated_skills) < 2:
+        skills = tuple(s for s in session.activated_skills if s not in baseline)
+        if len(skills) < 2:
             continue
-        for a, b in combinations(session.activated_skills, 2):
+        key = _entity_key(session)
+        entity_skills.setdefault(key, set()).update(skills)
+        entity_conv_ids[key].append(session.conv_id)
+    total = len(entity_skills)
+    if total == 0:
+        return []
+
+    skill_entities: Counter[str] = Counter()
+    for skills in entity_skills.values():
+        skill_entities.update({skill: 1 for skill in skills})
+    pair_entities: dict[tuple[str, str], set[str]] = defaultdict(set)
+    for key, skills in entity_skills.items():
+        for a, b in combinations(sorted(skills), 2):
             # Sorted key: the pair is order-independent, so (a, b) and
             # (b, a) spellings of one pattern share one counter.
             pair = (a, b) if a <= b else (b, a)
-            pair_sessions[pair].append(session.conv_id)
-    pairs = [
-        CooccurrencePair(
-            skills=pair,
-            session_count=len(set(conv_ids)),
-            sample_sessions=sorted(set(conv_ids))[:3],
-            session_ids=sorted(set(conv_ids)),
+            pair_entities[pair].add(key)
+
+    pairs = []
+    for pair, entities in pair_entities.items():
+        observed = len(entities)
+        if observed < min_sessions:
+            continue
+        a, b = pair
+        expected = total * (skill_entities[a] / total) * (skill_entities[b] / total)
+        if expected <= 0 or observed < expected * min_lift:
+            continue
+        conv_ids = sorted({cid for key in entities for cid in entity_conv_ids[key]})
+        pairs.append(
+            CooccurrencePair(
+                skills=pair,
+                session_count=observed,
+                sample_sessions=conv_ids[:3],
+                session_ids=conv_ids,
+            )
         )
-        for pair, conv_ids in pair_sessions.items()
-        if len(set(conv_ids)) >= min_sessions
-    ]
     pairs.sort(key=lambda p: (-p.session_count, p.skills))
     return pairs[:top]
 
@@ -578,8 +672,11 @@ def _pair_candidate(
     tier, rationale = _tier_hint(error_rate)
     tool_evidence = _tool_evidence(tool_calls, tool_errors)
     tools = [entry["tool"] for entry in tool_evidence]
-    scheduled = sum(1 for session in group if session.scheduled)
-    share = _schedule_share(scheduled, len(group))
+    # Distinct entities, not wakeups: one schedule counts once however often
+    # it fired (#2525).
+    entities = {_entity_key(session) for session in group}
+    scheduled = sum(1 for key in entities if key.startswith("schedule:"))
+    share = _schedule_share(scheduled, len(entities))
     skill_draft = _skill_draft(name, tool_calls, sessions=pair.session_count, days=days)
     return Candidate(
         name=name,
@@ -654,6 +751,11 @@ class MiningResult:
     solo_skillless: list[dict[str, Any]]
     schedule_gaps: list[dict[str, str]]
     known_profiles: list[str]
+    #: Always-loaded skill names excluded from pair mining (#2525), so the
+    #: synthesis pass can judge the baseline without reading source.
+    baseline_skills: list[str]
+    #: Patterns that qualified but lacked the evidence to draft (#2525).
+    withheld: list[dict[str, Any]]
 
 
 def mine_candidates(
@@ -669,8 +771,9 @@ def mine_candidates(
 
     per_conv, tool_totals, records = _telemetry_index(config, since=since)
     sessions = scan_sessions(config, since=since, usage=per_conv)
-    clusters, solos = skillless_themes(sessions)
-    pairs = cooccurrence_pairs(sessions)
+    baseline = always_loaded_baseline(config)
+    clusters, solos = skillless_themes(sessions, baseline=baseline)
+    pairs = cooccurrence_pairs(sessions, baseline=baseline)
     sessions_by_id = {session.conv_id: session for session in sessions}
 
     profiles = discover_agents(config)
@@ -683,6 +786,7 @@ def mine_candidates(
     # occupy slots and hide net-new ones.
     candidates: list[Candidate] = []
     suppressed: list[dict[str, Any]] = []
+    withheld: list[dict[str, Any]] = []
 
     fresh_footprints = 0
     for cluster in clusters:
@@ -700,6 +804,18 @@ def mine_candidates(
         covered = _covering_skill_profiles(profiles, frozenset(pair.skills))
         if covered:
             suppressed.append({"kind": "skill-pair", "pattern": " + ".join(pair.skills), "covered_by": covered})
+            continue
+        group = [sessions_by_id[sid] for sid in pair.session_ids if sid in sessions_by_id]
+        if not any(session.tool_counts for session in group):
+            # A pair draft without a tool allowlist cannot be scoped (#2525
+            # cause 3): withhold it instead of emitting an unscoped draft.
+            withheld.append(
+                {
+                    "kind": "skill-pair",
+                    "pattern": " + ".join(pair.skills),
+                    "reason": "no observed tool calls in the pair's sessions — no tool allowlist to draft",
+                }
+            )
             continue
         if fresh_pairs >= top:
             continue
@@ -720,6 +836,8 @@ def mine_candidates(
         solo_skillless=[{"conv_id": s.conv_id, "calls": s.tool_calls, "tools": list(s.tools)} for s in solos],
         schedule_gaps=schedule_gaps(config),
         known_profiles=known,
+        baseline_skills=sorted(baseline),
+        withheld=withheld,
     )
 
 
@@ -922,6 +1040,8 @@ def result_to_json(result: MiningResult) -> dict[str, Any]:
         "solo_skillless_observations": result.solo_skillless,
         "schedule_gaps": result.schedule_gaps,
         "known_profiles": result.known_profiles,
+        "baseline_skills": result.baseline_skills,
+        "withheld": result.withheld,
     }
 
 
@@ -945,6 +1065,10 @@ def build_summary_markdown(result: MiningResult) -> str:
             + ", ".join(f"`{tool}`" for tool in toolset["tools"])
         )
     lines.append(f"- Known profiles suppression ran against: {', '.join(result.known_profiles) or '(none)'}")
+    lines.append(
+        "- Always-loaded baseline (excluded from pair mining): "
+        + (", ".join(f"`{name}`" for name in result.baseline_skills) if result.baseline_skills else "(none discovered)")
+    )
     rent = result.prefix_rent
     if rent["count"]:
         lines.append(
@@ -984,6 +1108,13 @@ def build_summary_markdown(result: MiningResult) -> str:
         lines.append("")
         for entry in result.suppressed:
             lines.append(f"- {entry['pattern']} ({entry['kind']}) → covered by {', '.join(entry['covered_by'])}")
+        lines.append("")
+
+    if result.withheld:
+        lines.append(f"## Withheld ({len(result.withheld)}) — qualified but lacked draft evidence")
+        lines.append("")
+        for entry in result.withheld:
+            lines.append(f"- {entry['pattern']} ({entry['kind']}): {entry['reason']}")
         lines.append("")
 
     if result.solo_skillless:

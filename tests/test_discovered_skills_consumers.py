@@ -171,6 +171,11 @@ REVIEWED_CONSUMERS: dict[tuple[str, str], str] = {
     ("tools/search_tools.py", "tool_search"): "NO GRANT: reads name + description to build search results. A "
     "workspace skill can be surfaced, but activating it still goes "
     "through tool_activate_skill's confirmation.",
+    ("agent_miner.py", "always_loaded_baseline"): "NO GRANT: reads always_loaded names to identify the per-turn "
+    "baseline (#2525) so pair mining can EXCLUDE it — it activates nothing, "
+    "imports no tools.py, and never mutates. Workspace-tier skills cannot "
+    "be always-loaded (stripped at discovery); the tier check mirrors "
+    "activate_always_loaded as defense in depth.",
     ("commands.py", "format_help"): "NO GRANT: renders names, descriptions and argument hints for !help.",
     ("commands.py", "list_invokable_commands"): "NO GRANT: renders names, descriptions and argument hints for the web "
     "UI's autocomplete menu — the same catalog-equivalent data format_help "
