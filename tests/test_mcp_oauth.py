@@ -578,3 +578,193 @@ async def test_mcp_status_shows_needs_auth_and_authorize_url(config, ctx, monkey
     assert isinstance(result, str)
     assert "needs_auth" in result
     assert "https://decaf.example/api/mcp/oauth/linear/authorize" in result
+
+
+@pytest.mark.asyncio
+async def test_mcp_status_shows_needs_auth_for_on_demand_server(config, ctx, monkeypatch):
+    """An on_demand OAuth server in needs_auth must not read as on-demand (#2575).
+
+    The connection state takes precedence over the on-demand display override:
+    otherwise the user sees 'on-demand (tools not loaded)' for a server that
+    actually needs a browser authorization, hiding the problem and the link.
+    """
+    from decafclaw.skills.mcp.tools import tool_mcp_status
+
+    _http_config(config)
+    registry = MCPRegistry(config=config)
+    registry.servers["linear"] = MCPServerState(config=_oauth_server(mode="on_demand"), status=ConnState.NEEDS_AUTH)
+    monkeypatch.setattr(mcp_client, "_registry", registry)
+
+    result = await tool_mcp_status(ctx)
+    assert isinstance(result, str)
+    assert "needs_auth" in result
+    assert "on-demand (tools not loaded" not in result
+    assert "https://decaf.example/api/mcp/oauth/linear/authorize" in result
+
+
+@pytest.mark.asyncio
+async def test_mcp_status_shows_failed_for_on_demand_server(config, ctx, monkeypatch):
+    """A failed on_demand server must surface 'failed', not the on-demand label."""
+    from decafclaw.skills.mcp.tools import tool_mcp_status
+
+    _http_config(config)
+    registry = MCPRegistry(config=config)
+    registry.servers["linear"] = MCPServerState(config=_oauth_server(mode="on_demand"), status=ConnState.FAILED)
+    monkeypatch.setattr(mcp_client, "_registry", registry)
+
+    result = await tool_mcp_status(ctx)
+    assert isinstance(result, str)
+    assert "failed" in result
+    assert "on-demand (tools not loaded" not in result
+
+
+@pytest.mark.asyncio
+async def test_mcp_status_keeps_on_demand_label_when_healthy(config, ctx, monkeypatch):
+    """A healthy on_demand server still shows the on-demand label (regression guard)."""
+    from decafclaw.skills.mcp.tools import tool_mcp_status
+
+    _http_config(config)
+    registry = MCPRegistry(config=config)
+    registry.servers["linear"] = MCPServerState(config=_oauth_server(mode="on_demand"))
+    monkeypatch.setattr(mcp_client, "_registry", registry)
+
+    result = await tool_mcp_status(ctx)
+    assert "on-demand (tools not loaded" in result
+
+
+# -- 10. RFC 6749 §2.3.1 Basic-auth fix (#2575) ---------------------------------
+
+
+def _seed_basic_auth_client(config, *, token_endpoint_auth_method: str = "client_secret_basic"):
+    """Seed a stored registration + tokens for the given auth method."""
+    storage = FileTokenStorage(config.agent_path, "linear")
+    storage.path.parent.mkdir(parents=True, exist_ok=True)
+    storage.path.write_text(
+        json.dumps(
+            {
+                "tokens": {
+                    "access_token": "expired-access",
+                    "token_type": "Bearer",
+                    "expires_in": 3600,
+                    "refresh_token": "refresh-me",
+                },
+                "token_expires_at": time.time() - 100,
+                "client_info": {
+                    "client_id": "client-1",
+                    "client_secret": "shh-secret",
+                    "token_endpoint_auth_method": token_endpoint_auth_method,
+                },
+            }
+        )
+    )
+    return storage
+
+
+@pytest.mark.asyncio
+async def test_oauth_auth_for_uses_basic_auth_fixed_provider(config):
+    """The registry builds the subclass provider whose context applies the fix."""
+    from decafclaw.mcp_oauth import DecafClawOAuthClientProvider, _BasicAuthFixedContext
+
+    _http_config(config)
+    registry = MCPRegistry(config=config)
+    provider = registry._oauth_auth_for(_oauth_server())
+    assert isinstance(provider, DecafClawOAuthClientProvider)
+    assert isinstance(provider.context, _BasicAuthFixedContext)
+
+
+@pytest.mark.asyncio
+async def test_refresh_with_basic_auth_omits_client_id_from_body(config):
+    """A client_secret_basic refresh sends Basic auth with no client_id in the body.
+
+    This is the exact shape Linear rejects ('Client must not use multiple
+    authentication methods'): Authorization: Basic AND client_id in the form.
+    """
+    import httpx2
+
+    _http_config(config)
+    storage = _seed_basic_auth_client(config)
+
+    registry = MCPRegistry(config=config)
+    provider = registry._oauth_auth_for(_oauth_server())
+    provider.context.token_expiry_time = storage.token_expiry_time()
+
+    request = httpx2.Request("GET", LINEAR_URL)
+    flow = provider.async_auth_flow(request)
+    first = await flow.__anext__()
+
+    # The token request authenticates with HTTP Basic ...
+    assert first.headers["Authorization"].startswith("Basic ")
+    # ... and carries neither client_id nor client_secret in the form body.
+    body = first.content.decode()
+    assert "grant_type=refresh_token" in body
+    assert "refresh_token=refresh-me" in body
+    assert "client_id" not in body
+    assert "client_secret" not in body
+    await flow.aclose()
+
+
+@pytest.mark.asyncio
+async def test_token_exchange_with_basic_auth_omits_client_id_from_body(config):
+    """The authorization-code exchange (not just refresh) omits client_id too."""
+    import httpx2
+
+    _http_config(config)
+    registry = MCPRegistry(config=config)
+    provider = registry._oauth_auth_for(_oauth_server())
+
+    from mcp.shared.auth import OAuthClientInformationFull
+
+    provider.context.client_info = OAuthClientInformationFull(
+        client_id="client-1",
+        client_secret="shh-secret",
+        token_endpoint_auth_method="client_secret_basic",
+    )
+    provider.context.oauth_metadata = None  # force the /token fallback URL
+
+    request = await provider._exchange_token_authorization_code("code-1", "verifier-1")
+    assert isinstance(request, httpx2.Request)
+    assert request.headers["Authorization"].startswith("Basic ")
+    body = request.content.decode()
+    assert "grant_type=authorization_code" in body
+    assert "code=code-1" in body
+    assert "client_id" not in body
+    assert "client_secret" not in body
+
+
+@pytest.mark.asyncio
+async def test_client_secret_post_keeps_client_id_in_body(config):
+    """The fix must not touch client_secret_post: client_id stays in the body there."""
+    _http_config(config)
+    registry = MCPRegistry(config=config)
+    provider = registry._oauth_auth_for(_oauth_server())
+
+    from mcp.shared.auth import OAuthClientInformationFull
+
+    provider.context.client_info = OAuthClientInformationFull(
+        client_id="client-1",
+        client_secret="shh-secret",
+        token_endpoint_auth_method="client_secret_post",
+    )
+
+    data, headers = provider.context.prepare_token_auth(
+        {"grant_type": "refresh_token", "refresh_token": "r", "client_id": "client-1"},
+        {"Content-Type": "application/x-www-form-urlencoded"},
+    )
+    assert "Authorization" not in headers
+    assert data["client_id"] == "client-1"
+    assert data["client_secret"] == "shh-secret"
+
+
+@pytest.mark.asyncio
+async def test_basic_auth_fix_skips_when_no_client_secret(config):
+    """A 'none'-method client (no secret, no Basic header) leaves client_id alone."""
+    _http_config(config)
+    registry = MCPRegistry(config=config)
+    provider = registry._oauth_auth_for(_oauth_server())
+
+    from mcp.shared.auth import OAuthClientInformationFull
+
+    provider.context.client_info = OAuthClientInformationFull(client_id="client-1", token_endpoint_auth_method="none")
+    data, headers = provider.context.prepare_token_auth({"grant_type": "refresh_token", "client_id": "client-1"}, {})
+    assert "Authorization" not in headers
+    assert data["client_id"] == "client-1"

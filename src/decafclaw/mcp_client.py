@@ -17,7 +17,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, unquote, urlparse
 
-from .mcp_oauth import OAUTH_CALLBACK_PATH, FileTokenStorage
+from .mcp_oauth import OAUTH_CALLBACK_PATH, DecafClawOAuthClientProvider, FileTokenStorage
 
 log = logging.getLogger(__name__)
 
@@ -108,10 +108,11 @@ class MCPServerConfig:
     cwd: str = ""
     url: str = ""
     headers: dict[str, str] = field(default_factory=dict)
-    # Auth mode for http servers (#36). "oauth" connects through the SDK's
-    # OAuthClientProvider: tokens persist under data/{agent_id}/mcp_oauth/ and
-    # the user authorizes in the web UI. Empty (default) means static headers
-    # only. OAuth requires type "http"; load_mcp_config skips other types.
+    # Auth mode for http servers (#36). "oauth" connects through
+    # DecafClawOAuthClientProvider (the SDK provider + the RFC 6749 §2.3.1
+    # Basic-auth fix, #2575): tokens persist under data/{agent_id}/mcp_oauth/
+    # and the user authorizes in the web UI. Empty means static headers only;
+    # OAuth requires type "http" (load_mcp_config skips other types).
     auth: str = ""
     timeout: int = 30000  # ms
     protocol: str = PROTOCOL_AUTO
@@ -938,9 +939,8 @@ async def _open_stdio_session(server_config: MCPServerConfig, message_handler, *
 async def _open_http_session(server_config: MCPServerConfig, message_handler, *, modern: bool, auth=None):
     """Open a Streamable HTTP ClientSession and complete the configured handshake.
 
-    ``auth`` is an ``httpx2.Auth`` (the SDK's OAuthClientProvider for
-    ``auth: "oauth"`` servers, #36); it rides on the same AsyncClient the
-    static ``headers`` use.
+    ``auth`` is an ``httpx2.Auth`` (DecafClawOAuthClientProvider for
+    ``auth: "oauth"`` servers, #36/#2575) on the same AsyncClient as ``headers``.
     """
     import httpx2
     from mcp import ClientSession
@@ -1260,14 +1260,14 @@ class MCPRegistry:
         return f"{self.config.http_callback_base}/api/mcp/oauth/{name}/authorize"
 
     def _oauth_auth_for(self, server_config: MCPServerConfig):
-        """Build the SDK's OAuthClientProvider for an ``auth: "oauth"`` server (#36).
+        """Build the OAuth client provider for an ``auth: "oauth"`` server (#36).
 
-        Raises:
-            MCPAuthorizationRequired: when OAuth cannot run here at all (no
-                config, or ``http.enabled`` is false), so connect_server parks
-                the server in needs_auth instead of failing it.
+        Uses ``DecafClawOAuthClientProvider`` (the SDK provider plus the
+        RFC 6749 §2.3.1 Basic-auth fix, #2575). Raises
+        ``MCPAuthorizationRequired`` when OAuth cannot run here at all (no
+        config, or ``http.enabled`` false), so connect_server parks the server
+        in needs_auth instead of failing it.
         """
-        from mcp.client.auth import OAuthClientProvider
         from mcp.shared.auth import OAuthClientMetadata
         from pydantic import AnyUrl
 
@@ -1283,7 +1283,7 @@ class MCPRegistry:
             client_name="DecafClaw",
             redirect_uris=[AnyUrl(f"{self.config.http_callback_base}{OAUTH_CALLBACK_PATH}")],
         )
-        provider = OAuthClientProvider(
+        provider = DecafClawOAuthClientProvider(
             server_url=server_config.url,
             client_metadata=client_metadata,
             storage=storage,
@@ -1770,7 +1770,7 @@ class MCPRegistry:
         positive evidence of a modern-only server, so the connection is retried
         with discovery.
 
-        ``auth: "oauth"`` servers (#36) get the SDK's OAuthClientProvider on
+        ``auth: "oauth"`` servers (#36) get DecafClawOAuthClientProvider on
         the same AsyncClient the static headers use.
         """
         auth = None
