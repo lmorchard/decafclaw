@@ -23,9 +23,13 @@ starter profiles for human review.
 1. Run the deterministic scan with `agent_miner_scan`:
 
    - Defaults: 45-day window, top 5, write artifacts.
-   - It writes `report.md`, `candidates.json`, and `drafts/<name>.md` under
-     `workspace/agent_candidates/<stamp>/` and returns the summary plus the
-     artifact path.
+   - It writes `report.md`, `candidates.json`, and one bundle per candidate
+     under `workspace/agent_candidates/<stamp>/`:
+     `drafts/<name>.md` (profile draft),
+     `drafts/skills/<name>-skill/` (paired-skill skeleton with `SKILL.md`
+     and `tools.py` stubs, when the candidate has deterministic tool
+     evidence), or `drafts/<name>.note.md` (why no stub was emitted), and
+     returns the summary plus the artifact path.
    - Use `write=false` for a dry run, `notify=true` to emit the inbox
      summary, `days=N` to widen or narrow the window, or `as_json=true` for
      the machine payload.
@@ -39,9 +43,11 @@ starter profiles for human review.
 3. Work ONLY from that aggregated summary. For each net-new candidate:
    - Confirm or improve the provisional name.
    - Use `tool_evidence` (tool, calls, errors, error rate) for the
-     definitive `tools` list. Include the tools the work actually used;
-     do not copy the authoring conversation's surface, and never add
-     `shell` or a background shell tool.
+     definitive `tools` list. The list is definitive: it must name EVERY
+     tool the specialist needs, including the paired skill's tool names.
+     Include the tools the work actually used; do not copy the authoring
+     conversation's surface, and never add `shell` or a background shell
+     tool to either draft.
    - Recommend a model tier from `error_rate`: `local-fast` below 20%,
      `frontier` at or above it. Cite the session count, call count, and
      error rate. Mention `schedule_share` when schedule turns dominate.
@@ -49,12 +55,23 @@ starter profiles for human review.
      `description`, `mode: subagent`, the observed tool allowlist) plus a
      short body telling the specialist what work it owns and to say so
      when a task needs a tool outside its set.
+   - Own the deterministic work in the paired skill. When a candidate's
+     deterministic step has no existing tool, complete the stub in
+     `drafts/skills/<name>-skill/tools.py` (signature, logic, docstring),
+     name each stub in the profile draft's `tools`, and keep the pair
+     installable together. When a candidate ships a `.note.md` instead of
+     a skill skeleton, do not invent a skill: the pinned skills own the
+     work, or the evidence is missing and the candidate may be withheld.
+   - Validate every profile draft you finalize with
+     `agent_profile_validate(text=...)` before reporting it.
 
 4. Report back to the caller: per candidate — final name, model-tier
    recommendation with its evidence (sessions, calls, errors, schedule
-   share), the observed tool allowlist, and the full draft quoted in code
-   fences, labeled PROPOSALS AWAITING HUMAN REVIEW. Mention suppressed
-   clusters and any schedule gaps the scan flagged.
+   share), the observed tool allowlist, whether the bundle carries a
+   paired-skill skeleton (and which stubs you completed) or a note, and
+   the full draft quoted in code fences, labeled PROPOSALS AWAITING HUMAN
+   REVIEW. Mention suppressed clusters and any schedule gaps the scan
+   flagged.
 
 ## Safety barrier
 
@@ -73,3 +90,9 @@ starter profiles for human review.
 - A draft's `tools` list must come from the candidate's observed
   `tool_evidence`. Pair candidates now carry tools and error rates too;
   do not treat them as evidence-free.
+- Neither draft grants shell: no `shell` (or background shell tool) in a
+  profile draft's `tools`, no `allow-shell: true`, and no command prose
+  that tells the model to run something by hand. Predictable command work
+  belongs in the paired skill's `tools.py`.
+- Never invent a paired skill for a candidate whose `.note.md` says it has
+  no deterministic tool evidence; a stub is for observed tools only.

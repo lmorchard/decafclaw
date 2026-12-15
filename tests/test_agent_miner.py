@@ -443,7 +443,10 @@ def test_draft_markdown_is_a_valid_agent_profile(tmp_path):
     profile = parse_agent_md(path)
     assert profile is not None
     assert profile.name == "shell-worker"
-    assert profile.tools == ["shell", "wait"]
+    # Shell never rides a draft's allowlist (#2523/#2527): the paired-skill
+    # principle moves command work into a skill tool instead.
+    assert profile.tools == ["wait"]
+    assert not profile.allow_shell
     assert profile.mode == "subagent"
 
 
@@ -518,6 +521,165 @@ def test_summary_markdown_is_bounded_and_complete(config):
     assert evidence["tool_evidence"][0]["tool"] == "gamma_tool"
     assert evidence["error_rate"] == 0.0
     assert "scheduled_sessions" in evidence
+
+
+# -- Paired-skill bundles (#2527) ----------------------------------------------
+
+
+def _footprint_fixture(config):
+    """Two sessions sharing one non-shell tool footprint, mined and written."""
+    _session(config, "conv-a")
+    _session(config, "conv-b")
+    _telemetry(config, "conv-a", "alpha_tool", n=15)
+    _telemetry(config, "conv-a", "beta_tool", n=10)
+    _telemetry(config, "conv-b", "alpha_tool", n=15)
+    _telemetry(config, "conv-b", "beta_tool", n=10)
+    result = mine_candidates(config, now=NOW)
+    out_dir = write_candidate_artifacts(config, result, now=NOW)
+    return result, out_dir
+
+
+def test_footprint_candidate_emits_profile_and_skill_skeleton(config):
+    from decafclaw.agents import parse_agent_md
+    from decafclaw.skills import validate_skill_md
+
+    result, out_dir = _footprint_fixture(config)
+    assert [c.name for c in result.candidates] == ["alpha-tool-beta-tool"]
+    drafts = out_dir / "drafts"
+
+    # The profile draft names exactly the paired-skill tools it needs.
+    profile_draft = drafts / "alpha-tool-beta-tool.md"
+    assert profile_draft.is_file()
+    profile = parse_agent_md(profile_draft)
+    assert profile is not None
+    assert profile.tools == ["alpha_tool", "beta_tool"]
+
+    # The paired-skill skeleton ships next to it: SKILL.md + tools.py stubs.
+    skill_dir = drafts / "skills" / "alpha-tool-beta-tool-skill"
+    skill_md = skill_dir / "SKILL.md"
+    tools_py = skill_dir / "tools.py"
+    assert skill_md.is_file(), "paired-skill SKILL.md stub missing"
+    assert tools_py.is_file(), "paired-skill tools.py stub missing"
+
+    # The skeleton passes the real discovery-level skill validation.
+    validation = validate_skill_md(skill_md)
+    assert validation.ok, validation.first_failure
+    assert (validation.meta or {}).get("name") == "alpha-tool-beta-tool-skill"
+
+    # tools.py is valid Python exporting one loud-failing stub per observed tool.
+    namespace: dict = {}
+    exec(compile(tools_py.read_text(encoding="utf-8"), str(tools_py), "exec"), namespace)
+    tools = namespace["TOOLS"]
+    assert set(tools) == {"alpha_tool", "beta_tool"}
+    for name, func in tools.items():
+        assert callable(func)
+        assert name in (func.__doc__ or ""), f"stub {name} has no docstring naming it"
+        with pytest.raises(NotImplementedError):
+            func(None)
+    assert namespace["TOOL_DEFINITIONS"], "stub bundle must keep the tools contract structurally complete"
+
+    # The summary tells the synthesis pass about the bundle.
+    summary = build_summary_markdown(result)
+    assert "alpha-tool-beta-tool-skill" in summary
+
+
+def test_bundled_drafts_never_grant_shell(config):
+    from decafclaw.agents import SHELL_TOOL_FAMILY, parse_agent_md
+
+    _session(config, "conv-a")
+    _session(config, "conv-b")
+    _telemetry(config, "conv-a", "shell", n=15)
+    _telemetry(config, "conv-a", "alpha_tool", n=10)
+    _telemetry(config, "conv-b", "shell", n=15)
+    _telemetry(config, "conv-b", "alpha_tool", n=10)
+    result = mine_candidates(config, now=NOW)
+    out_dir = write_candidate_artifacts(config, result, now=NOW)
+    drafts = out_dir / "drafts"
+
+    profile = parse_agent_md(drafts / "shell-alpha-tool.md")
+    assert profile is not None
+    assert profile.tools == ["alpha_tool"], "shell must be stripped from the draft allowlist"
+    assert not profile.allow_shell
+    assert not (set(profile.tools) & SHELL_TOOL_FAMILY)
+
+    # The paired-skill stubs skip the shell-family tool too.
+    tools_src = (drafts / "skills" / "shell-alpha-tool-skill" / "tools.py").read_text(encoding="utf-8")
+    namespace: dict = {}
+    exec(compile(tools_src, "tools.py", "exec"), namespace)
+    assert set(namespace["TOOLS"]) == {"alpha_tool"}
+    assert "def shell(" not in tools_src
+
+
+def test_shell_only_footprint_gets_note_instead_of_skill(config):
+    # `shell_background_stop` is shell-family but no bundled profile declares
+    # it, so the footprint surfaces as a candidate — and still gets no skill.
+    _session(config, "conv-a")
+    _session(config, "conv-b")
+    _telemetry(config, "conv-a", "shell_background_stop", n=25)
+    _telemetry(config, "conv-b", "shell_background_stop", n=25)
+    result = mine_candidates(config, now=NOW)
+    assert [c.name for c in result.candidates] == ["shell-background-stop"]
+    out_dir = write_candidate_artifacts(config, result, now=NOW)
+    drafts = out_dir / "drafts"
+
+    assert (drafts / "shell-background-stop.md").is_file()
+    assert (drafts / "shell-background-stop.note.md").is_file(), "shell-only footprint must not invent a skill"
+    assert not (drafts / "skills" / "shell-background-stop-skill").exists()
+    assert "shell" in (drafts / "shell-background-stop.note.md").read_text(encoding="utf-8")
+
+
+def test_candidate_without_tool_evidence_gets_note(config):
+    from decafclaw.agents import parse_agent_md
+
+    for conv_id in ("conv-a", "conv-b", "conv-c"):
+        _session(config, conv_id, skills=["skill-x", "skill-y"])
+    result = mine_candidates(config, now=NOW)
+    out_dir = write_candidate_artifacts(config, result, now=NOW)
+    drafts = out_dir / "drafts"
+
+    # No telemetry behind the pair: no invented skill, a note instead (#2525).
+    assert (drafts / "skill-x-skill-y.note.md").is_file()
+    assert not (drafts / "skills" / "skill-x-skill-y-skill").exists()
+    note = (drafts / "skill-x-skill-y.note.md").read_text(encoding="utf-8")
+    assert "pinned" in note.lower()
+
+    # The profile draft still pins the skills — they own the deterministic work.
+    profile = parse_agent_md(drafts / "skill-x-skill-y.md")
+    assert profile is not None
+    assert profile.skills == ["skill-x", "skill-y"]
+    assert profile.tools == []
+
+    summary = build_summary_markdown(result)
+    assert "skill-x-skill-y.note.md" in summary
+
+
+def _agent_creator_tools():
+    """Load the bundled agent-creator skill's tools without activating it."""
+    import decafclaw
+    from decafclaw.skills import SkillInfo
+    from decafclaw.tools.native_tools import _load_native_tools
+
+    root = Path(decafclaw.__file__).parent / "skills" / "agent-creator"
+    info = SkillInfo(
+        name="agent-creator",
+        description="authoring guide",
+        location=root,
+        has_native_tools=True,
+        tools_location=root,
+        trust_tier="bundled",
+    )
+    tools, _definitions, _module = _load_native_tools(info)
+    return tools
+
+
+def test_agent_profile_validate_accepts_generated_profile_draft(config, ctx):
+    _, out_dir = _footprint_fixture(config)
+    draft_text = (out_dir / "drafts" / "alpha-tool-beta-tool.md").read_text(encoding="utf-8")
+
+    report = _agent_creator_tools()["agent_profile_validate"](ctx, text=draft_text)
+
+    assert report.data["ok"] is True, report.text
+    assert report.data["profile"]["tools"] == ["alpha_tool", "beta_tool"]
 
 
 # -- Notification -------------------------------------------------------------

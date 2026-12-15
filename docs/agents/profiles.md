@@ -430,10 +430,25 @@ archive reads), so it runs cleanly on a 3 GB VM.
 
 Output is reviewable artifacts, never installs: `--write` persists
 `report.md` (the condensed summary), `candidates.json` (machine payload),
-and `drafts/<name>.md` (provisional starter definitions with an
-evidence-backed tool allowlist and a model-tier recommendation comment)
-under `workspace/agent_candidates/<stamp>/`. `--notify` emits an inbox
-notification summary (fail-open).
+and one installable bundle per candidate (#2527) under
+`workspace/agent_candidates/<stamp>/`:
+
+- `drafts/<name>.md` — the provisional starter profile: an evidence-backed
+  tool allowlist (never the shell family — #2523/#2527 keeps command work
+  out of drafts) and a model-tier recommendation comment;
+- `drafts/skills/<name>-skill/` — the paired-skill skeleton when the
+  candidate has deterministic tool evidence: `SKILL.md` plus a `tools.py`
+  holding one stub per observed tool (name, docstring, `NotImplementedError`
+  body). The LLM synthesis pass fills in the logic; the profile draft's
+  `tools` names exactly these tools, so the pair installs together. The
+  reference shape is #2522: the profile keeps the judgment, the paired
+  skill owns the scan.
+- `drafts/<name>.note.md` — otherwise, why no stub was emitted: a
+  skill-pair candidate reuses its pinned skills (they already provide the
+  tools), and a candidate without deterministic tool evidence gets no
+  invented skill (#2525). Read the note before drafting.
+
+`--notify` emits an inbox notification summary (fail-open).
 
 **LLM synthesis pass** (bundled `agents/agent-miner.md`). A stripped
 specialist that reviews ONLY the condensed aggregation summary — never
@@ -441,8 +456,13 @@ raw mega-transcripts — confirms candidate names, recommends a `model`
 tier (`local-fast` vs `frontier`, driven by the observed error rate), and
 drafts starter `agents/<name>.md` definitions from the observed tool
 evidence. Pair candidates carry the same tool and error evidence as
-footprint candidates. The specialist calls `agent_miner_scan` from the
-pinned `agent-audit` skill; it has no shell.
+footprint candidates. It finalizes each candidate's bundle: completes the
+paired-skill stubs where a deterministic step had no existing tool, keeps
+the profile draft's `tools` definitive (naming every skill tool it needs),
+forbids `shell` in both drafts, and validates the finalized profile with
+`agent_profile_validate` from the pinned `agent-creator` guide skill. The
+specialist calls `agent_miner_scan` from the pinned `agent-audit` skill;
+it has no shell.
 Run it on demand with `delegate_task(agent="agent-miner", task=...)`; the
 `<agent_catalog>` rides in the orchestrator's prompt, so no profile
 context is loaded until a child spawns.

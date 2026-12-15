@@ -22,9 +22,12 @@ spec:
 
 Safety: drafts are emitted as artifacts under
 ``workspace/agent_candidates/<stamp>/`` plus an optional inbox
-notification — never auto-installed into ``admin``/``bundled``. The
-bundled profile is runnable on demand via ``delegate_task(agent=
-"agent-miner")`` and on a low-frequency schedule (a scheduled turn can
+notification — never auto-installed into ``admin``/``bundled``. Each
+candidate ships an installable bundle (#2527): the profile draft, and —
+when the candidate has deterministic tool evidence — a paired-skill
+skeleton (``SKILL.md`` + ``tools.py`` stubs) for the synthesis pass to
+complete. The bundled profile is runnable on demand via ``delegate_task(
+agent= "agent-miner")`` and on a low-frequency schedule (a scheduled turn can
 delegate to it, or cron can run ``python -m decafclaw.agent_miner``
 directly — see docs/agents/profiles.md).
 """
@@ -44,7 +47,7 @@ from itertools import combinations
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Iterator
 
-from .agents import discover_agents
+from .agents import SHELL_TOOL_FAMILY, discover_agents
 from .conversation_paths import _is_child_conv_id, iter_conversation_dirs, sidecar_path
 from .tool_telemetry import iter_records
 
@@ -698,6 +701,8 @@ def draft_candidate_markdown(candidate: Candidate) -> str:
     The frontmatter is valid (discovery-clean) Markdown; the model tier
     recommendation rides as a YAML comment because tier names are not
     model names — the operator substitutes real ``model_configs`` keys.
+    The shell family never rides a draft's ``tools`` (#2523/#2527): the
+    paired-skill principle moves command work into a skill tool instead.
     Nothing here is ever installed: drafts live under
     ``workspace/agent_candidates/`` for human review.
     """
@@ -712,17 +717,183 @@ def draft_candidate_markdown(candidate: Candidate) -> str:
     if candidate.evidence.get("skills"):
         lines.append("skills:")
         lines.extend(f"  - {skill}" for skill in candidate.evidence["skills"])
-    if candidate.evidence.get("tools"):
+    tools = [tool for tool in candidate.evidence.get("tools", []) if tool not in SHELL_TOOL_FAMILY]
+    if tools:
         lines.append("tools:")
-        lines.extend(f"  - {tool}" for tool in candidate.evidence["tools"])
+        lines.extend(f"  - {tool}" for tool in tools)
     lines.append("---")
     lines.append("")
     lines.append(
         f"<!-- PROVISIONAL DRAFT — periodic conversation miner (#2305). {candidate.evidence['draft_note']} -->"
     )
+    if paired_skill_stubs(candidate):
+        lines.append("")
+        lines.append(
+            f"<!-- PAIRED-SKILL BUNDLE: drafts/skills/{paired_skill_name(candidate)}/ holds stub "
+            "tools for this draft's `tools` list. Complete the stubs during synthesis (#2527); "
+            "install the pair together. -->"
+        )
     lines.append("")
     lines.append(candidate.evidence["body_guidance"])
     return "\n".join(lines) + "\n"
+
+
+def paired_skill_name(candidate: Candidate) -> str:
+    """The draft name of the paired skill bundled with ``candidate``."""
+    return f"{candidate.name}-skill"
+
+
+def paired_skill_stubs(candidate: Candidate) -> list[str]:
+    """Stub tool names for the candidate's paired-skill skeleton.
+
+    A tool-footprint candidate owns its deterministic work in the paired
+    skill, so every observed tool that can become a Python tool gets a
+    stub: shell-family tools are skipped (specialists are denied shell by
+    default, #2523), MCP names come from ``mcp-servers`` rather than skill
+    tools, and non-identifier names cannot become functions. An empty list
+    means the candidate ships a note instead of a skill: skill-pair
+    candidates reuse their pinned skills (which already provide the tools),
+    and a candidate without evidence gets no invented skill (#2525).
+    """
+    if candidate.kind != "tool-footprint":
+        return []
+    tools = candidate.evidence.get("tools") or []
+    return [
+        tool for tool in tools if tool not in SHELL_TOOL_FAMILY and not tool.startswith("mcp__") and tool.isidentifier()
+    ]
+
+
+def _tool_stub_evidence(candidate: Candidate, tool: str) -> str:
+    """One-line usage evidence for a stub docstring."""
+    calls = (candidate.evidence.get("tool_calls") or {}).get(tool, 0)
+    errors = (candidate.evidence.get("tool_errors") or {}).get(tool, 0)
+    return f"Observed in the mining window: {calls} calls, {errors} errors."
+
+
+def skill_stub_tools_py(candidate: Candidate) -> str:
+    """Render the paired-skill ``tools.py`` skeleton for ``candidate``.
+
+    One stub per observed tool — name, docstring, ``NotImplementedError``
+    body — so the bundle is structurally complete for the LLM synthesis
+    pass (#2527) to fill in, and an uncompleted stub fails loudly instead
+    of faking success. Quoted annotations only (no postponed annotations):
+    the skill loader execs this module outside ``sys.modules``.
+    """
+    stubs = paired_skill_stubs(candidate)
+    lines = [
+        f'"""Paired-skill tools for the ``{candidate.name}`` specialist — miner-generated stubs (#2527).',
+        "",
+        "PROVISIONAL DRAFT: each stub is named for a tool its source sessions actually",
+        "called. The LLM synthesis pass fills in signatures and logic; a human reviews",
+        "and installs the pair. An uncompleted stub raises loudly instead of faking",
+        "success. Neither this skill nor its profile may grant the shell family (#2523).",
+        '"""',
+        "",
+        "from typing import TYPE_CHECKING",
+        "",
+        "# Quoted annotations, no `from __future__ import annotations`: the skill",
+        "# loader execs this module outside sys.modules and postponed dataclass",
+        "# annotations can crash loading.",
+        "if TYPE_CHECKING:",
+        "    from decafclaw.context import Context",
+        "    from decafclaw.media import ToolResult",
+    ]
+    for tool in stubs:
+        lines += [
+            "",
+            "",
+            f'def {tool}(ctx: "Context") -> "ToolResult":',
+            f'    """{tool} — {_tool_stub_evidence(candidate, tool)}',
+            "",
+            "    PROVISIONAL STUB — the synthesis pass (#2527) fills in the real",
+            "    signature and logic. The paired profile's ``tools`` names this tool.",
+            '    """',
+            "    raise NotImplementedError(",
+            f'        "{tool} is a miner-generated stub — complete it during the synthesis pass (#2527)"',
+            "    )",
+        ]
+    lines += ["", "", "TOOLS = {" + ", ".join(f'"{tool}": {tool}' for tool in stubs) + "}", "TOOL_DEFINITIONS = ["]
+    for tool in stubs:
+        lines += [
+            "    {",
+            '        "type": "function",',
+            '        "function": {',
+            f'            "name": "{tool}",',
+            f'            "description": "{tool} — provisional stub; the synthesis pass (#2527) completes it.",',
+            '            "parameters": {"type": "object", "properties": {}},',
+            "        },",
+            "    },",
+        ]
+    lines.append("]")
+    return "\n".join(lines) + "\n"
+
+
+def skill_stub_skill_md(candidate: Candidate) -> str:
+    """Render the paired-skill ``SKILL.md`` skeleton for ``candidate``."""
+    stubs = paired_skill_stubs(candidate)
+    description = (
+        f"Provisional paired-skill skeleton for the {candidate.name} specialist: "
+        f"stub tools ({', '.join(stubs)}) raise NotImplementedError until the "
+        "synthesis pass (#2527) completes them."
+    )
+    lines = [
+        "---",
+        f"name: {paired_skill_name(candidate)}",
+        f"description: {json.dumps(description)}",
+        "---",
+        "",
+        f"# {paired_skill_name(candidate)} (PROVISIONAL DRAFT)",
+        "",
+        f"Paired skill for the `{candidate.name}` specialist (#2527): the deterministic",
+        "operations its source sessions performed live here as stubs.",
+        "",
+        "- Stub tools: " + ", ".join(f"`{tool}`" for tool in stubs) + " — each raises",
+        "  `NotImplementedError` until the LLM synthesis pass fills in the logic.",
+        "  Never install an uncompleted stub.",
+        f"- The profile draft (`drafts/{candidate.name}.md`) names exactly these tools in",
+        "  its `tools` list; install the pair together, after synthesis.",
+        "- No shell: the specialist's shell family stays denied (#2523); predictable",
+        "  command work belongs in these tools, not in prose or `shell`.",
+        "- Review with `skill_validate` before installing.",
+    ]
+    return "\n".join(lines) + "\n"
+
+
+def candidate_note(candidate: Candidate) -> str:
+    """Why ``candidate`` ships no paired-skill stub — and what the reviewer must do.
+
+    Written instead of a skill skeleton when the candidate has no
+    stub-able deterministic tool evidence (#2525: a paired-skill draft must
+    not paper over false candidates) or when its pinned skills already own
+    the deterministic work.
+    """
+    if candidate.kind == "skill-pair":
+        skills = ", ".join(f"`{s}`" for s in candidate.evidence.get("skills") or ()) or "(none)"
+        body = (
+            f"This skill-pair candidate pins {skills}, which already own the deterministic "
+            "work: no skill stub is emitted. The synthesis pass must not invent one — if it "
+            "finds a deterministic step that no pinned tool covers, add a paired-skill stub "
+            "then, complete it, and re-review."
+        )
+    else:
+        tools = candidate.evidence.get("tools") or []
+        observed = ", ".join(f"`{t}`" for t in tools) or "(no tools observed)"
+        body = (
+            f"No stub-able deterministic tool evidence: the observed surface is {observed}. "
+            "Shell-family tools are denied to specialists by default (#2523) and MCP names "
+            "ride `mcp-servers`, so no skill stub was emitted. The synthesis pass must not "
+            "invent tools; consider withholding this candidate (#2525)."
+        )
+    return "\n".join(
+        [
+            f"# Note: {candidate.name} — no paired-skill stub",
+            "",
+            f"<!-- PROVISIONAL DRAFT — periodic conversation miner (#2305). {candidate.evidence['draft_note']} -->",
+            "",
+            body,
+            "",
+        ]
+    )
 
 
 def result_to_json(result: MiningResult) -> dict[str, Any]:
@@ -803,6 +974,18 @@ def build_summary_markdown(result: MiningResult) -> str:
                     f"({evidence['error_rate']:.0%}) — scheduled: "
                     f"{evidence.get('scheduled_sessions', 0)} ({evidence.get('schedule_share', 0.0):.0%})"
                 )
+            stubs = paired_skill_stubs(candidate)
+            if stubs:
+                lines.append(
+                    f"- Paired-skill skeleton: `drafts/skills/{paired_skill_name(candidate)}/` "
+                    f"(stub tools: {', '.join(f'`{t}`' for t in stubs)}) — complete the stubs "
+                    "during synthesis; the profile draft names them in `tools`."
+                )
+            else:
+                lines.append(
+                    f"- Note: `drafts/{candidate.name}.note.md` — no stub-able deterministic tool "
+                    "evidence; do not invent a skill (read the note)."
+                )
     else:
         lines.append("(none — every recurring pattern in this window is covered by an existing profile)")
     lines.append("")
@@ -834,9 +1017,16 @@ def write_candidate_artifacts(config, result: MiningResult, *, now: datetime | N
     """Persist mining artifacts under ``workspace/agent_candidates/<stamp>/``.
 
     Writes ``report.md`` (the condensed summary), ``candidates.json``
-    (machine payload), and ``drafts/<name>.md`` per candidate. This is the
-    only write this module performs, and it is always inside the
-    agent-writable workspace — never ``agents/<name>.md``.
+    (machine payload), and one installable bundle per candidate (#2527):
+
+    - ``drafts/<name>.md`` — the provisional profile draft;
+    - ``drafts/skills/<name>-skill/`` — the paired-skill skeleton
+      (``SKILL.md`` + ``tools.py`` stubs) when the candidate has
+      deterministic tool evidence to stub;
+    - ``drafts/<name>.note.md`` — otherwise, why no stub was emitted.
+
+    This is the only write this module performs, and it is always inside
+    the agent-writable workspace — never ``agents/<name>.md``.
     """
     now = now or datetime.now(timezone.utc)
     stamp = now.strftime("%Y%m%d-%H%M%S")
@@ -853,6 +1043,14 @@ def write_candidate_artifacts(config, result: MiningResult, *, now: datetime | N
     (out_dir / "candidates.json").write_text(json.dumps(result_to_json(result), indent=2) + "\n", encoding="utf-8")
     for candidate in result.candidates:
         (drafts / f"{candidate.name}.md").write_text(draft_candidate_markdown(candidate), encoding="utf-8")
+        stubs = paired_skill_stubs(candidate)
+        if stubs:
+            skill_dir = drafts / "skills" / paired_skill_name(candidate)
+            skill_dir.mkdir(parents=True)
+            (skill_dir / "SKILL.md").write_text(skill_stub_skill_md(candidate), encoding="utf-8")
+            (skill_dir / "tools.py").write_text(skill_stub_tools_py(candidate), encoding="utf-8")
+        else:
+            (drafts / f"{candidate.name}.note.md").write_text(candidate_note(candidate), encoding="utf-8")
     log.info("Wrote agent-miner artifacts for %d candidate(s) to %s", len(result.candidates), out_dir)
     return out_dir
 
