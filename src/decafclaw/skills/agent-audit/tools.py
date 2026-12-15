@@ -148,8 +148,9 @@ TOOL_DEFINITIONS = [
             "name": "agent_miner_scan",
             "description": (
                 "Run the deterministic conversation miner over the rolling window. Writes "
-                "report.md, candidates.json, and profile drafts under "
-                "workspace/agent_candidates/<stamp>/, then returns the Markdown summary and "
+                "report.md, candidates.json, and one installable bundle per candidate "
+                "(profile, README, and a paired skill stub when command evidence exists) under "
+                "workspace/agent_candidates/<stamp>/drafts/, then returns the Markdown summary and "
                 "artifact path. Use this instead of shell or `python -m "
                 "decafclaw.agent_miner`. Set write=false for a dry run, notify=true for the "
                 "inbox summary, days=N to change the window, or as_json=true for the "
