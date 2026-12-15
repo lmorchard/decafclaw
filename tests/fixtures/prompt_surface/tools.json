@@ -132,7 +132,7 @@
       "workspace_search"
     ],
     "guidance_text_tokens": 176,
-    "system_prompt_tokens": 8939,
+    "system_prompt_tokens": 8913,
     "tool_definitions_tokens": 11824,
     "tool_surface_tokens": 13450
   },
