@@ -146,6 +146,47 @@ function decodePointerPage(page) {
 }
 
 /**
+ * Build the structured payload a "Talk to Moka" dispatch hands the agent
+ * (#2515): the section's raw material — name, status, attention count,
+ * summary, error, every detail row with its conv pointer, and the section
+ * pointers — not a question. The agent opens with the facts in hand instead
+ * of re-deriving them from archive scrapes, and rows beyond the panel's
+ * visible cap travel too (no hidden-fault blindness).
+ * @param {MiseSection} section
+ * @returns {string}
+ */
+function sectionPayloadText(section) {
+  const rows = sectionDetailRows(section);
+  const lines = [
+    `mise-check: ${section.name}`,
+    `status: ${section.status}${section.attention_count ? ` (attention ${section.attention_count})` : ''}`,
+  ];
+  if (section.summary) lines.push(`summary: ${section.summary}`);
+  if (section.error) lines.push(`error: ${section.error}`);
+  if (rows.length) {
+    lines.push('rows:');
+    for (const row of rows) {
+      lines.push(row.convId ? `  - ${row.text}\n    pointer: conv://${row.convId}` : `  - ${row.text}`);
+    }
+  }
+  if (section.pointers?.length) lines.push(`pointers: ${section.pointers.join(', ')}`);
+  return lines.join('\n');
+}
+
+/**
+ * Row-level counterpart of {@link sectionPayloadText}: just that fault's
+ * row + pointer (#2515).
+ * @param {MiseSection} section
+ * @param {DetailRow} row
+ * @returns {string}
+ */
+function rowPayloadText(section, row) {
+  const lines = [`mise-check: ${section.name}`, `row: ${row.text}`];
+  if (row.convId) lines.push(`pointer: conv://${row.convId}`);
+  return lines.join('\n');
+}
+
+/**
  * Compact label for a vault page pointer: the last path segment, so
  * `agent/journal/2026/2026-12-12` renders as `2026-12-12` (#2448).
  * @param {string} page
@@ -280,6 +321,25 @@ export class MiseInspector extends LitElement {
     } else {
       this.#openPanel();
     }
+  }
+
+  /**
+   * "Talk to Moka" dispatch (#2515): hand a structured payload to the agent
+   * in the user's Home/Lobby conversation. The event bubbles composed to
+   * document, where app.js routes it through the store (switch + send); the
+   * sidebar also hears it on the element to close the mobile drawer. The
+   * panel is a shortcut, so it closes after the handoff — like the pointer
+   * links.
+   * @param {string} text Structured payload built by sectionPayloadText /
+   *   rowPayloadText.
+   */
+  #talk(text) {
+    this.dispatchEvent(new CustomEvent('talk-to-moka', {
+      detail: { text },
+      bubbles: true,
+      composed: true,
+    }));
+    this.#closePanel();
   }
 
   #openPanel() {
@@ -443,13 +503,15 @@ export class MiseInspector extends LitElement {
    * A detail row that names a conversation renders as a link: plain clicks
    * dispatch `navigate-conversation` (the sidebar selects that conversation,
    * mirroring notification-inbox.js) and close the panel; modified clicks
-   * fall through to the `?conv=` deep-link href.
+   * fall through to the `?conv=` deep-link href. Fault rows additionally
+   * carry a row-level "Talk to Moka" button (#2515) that dispatches just
+   * that row's payload.
+   * @param {MiseSection} section
    * @param {DetailRow} row
    */
-  #renderDetailRow(row) {
+  #renderDetailRow(section, row) {
     const cls = `mise-detail-row${row.tone === 'fault' ? ' mise-detail-fault' : ''}`;
-    if (!row.convId) return html`<div class=${cls}>${row.text}</div>`;
-    const onClick = (e) => {
+    const onConvClick = (e) => {
       if (isModifiedClick(e)) return;
       e.preventDefault();
       this.dispatchEvent(new CustomEvent('navigate-conversation', {
@@ -459,10 +521,27 @@ export class MiseInspector extends LitElement {
       }));
       this.#closePanel();
     };
+    if (row.tone === 'fault') {
+      // Flex layout keeps the dispatch button visible while the row text
+      // ellipsizes (see .mise-detail-actionable in mise-inspector.css).
+      return html`
+        <div class="${cls} mise-detail-actionable">
+          ${row.convId
+            ? html`<a class="mise-detail-link" href=${`?conv=${encodeURIComponent(row.convId)}`}
+                 title="Open conversation" @click=${onConvClick}>${row.text}</a>`
+            : html`<span>${row.text}</span>`}
+          <button class="mise-talk-btn" type="button"
+                  title="Talk to Moka about this fault"
+                  aria-label="Talk to Moka about this fault"
+                  @click=${() => this.#talk(rowPayloadText(section, row))}>Talk to Moka</button>
+        </div>
+      `;
+    }
+    if (!row.convId) return html`<div class=${cls}>${row.text}</div>`;
     return html`
       <div class=${cls}>
         <a class="mise-detail-link" href=${`?conv=${encodeURIComponent(row.convId)}`}
-           title="Open conversation" @click=${onClick}>${row.text}</a>
+           title="Open conversation" @click=${onConvClick}>${row.text}</a>
       </div>
     `;
   }
@@ -484,7 +563,7 @@ export class MiseInspector extends LitElement {
     }
     return html`
       <div class="mise-details">
-        ${shown.map((row) => this.#renderDetailRow(row))}
+        ${shown.map((row) => this.#renderDetailRow(section, row))}
         ${rows.length > shown.length
           ? html`<div class="mise-details-more">+${rows.length - shown.length} more</div>`
           : nothing}
@@ -507,6 +586,13 @@ export class MiseInspector extends LitElement {
           <span class="mise-status-chip" title=${STATUS_TOOLTIPS[section.status] || section.status}>${label}</span>
           <span class="mise-section-name" title=${section.name}>${title}</span>
           ${section.attention_count ? html`<span class="mise-attention" title="items needing attention">${section.attention_count} ⚠</span>` : nothing}
+          <button
+            class="mise-talk-btn"
+            type="button"
+            title="Talk to Moka about this section"
+            aria-label="Talk to Moka about this section"
+            @click=${() => this.#talk(sectionPayloadText(section))}
+          >Talk to Moka</button>
         </div>
         ${section.summary ? html`<div class="mise-section-summary">${section.summary}</div>` : nothing}
         ${section.error ? html`<div class="mise-section-error">${section.error}</div>` : nothing}

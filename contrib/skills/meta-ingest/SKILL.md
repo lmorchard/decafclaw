@@ -129,7 +129,8 @@ Output folder: {output_folder} (flat namespace — no subdirectories; use [[wiki
 
 Tools available to you:
 - workspace_read(path) — read your source file (above), and re-read ranges if it's large
-- shell(command) — grep/awk/python one-liners to narrow a large export before reading it (see the source-ingest profile)
+- workspace_search(pattern) — find a pattern in a large export before reading around it
+- workspace_list(path) — list the workspace when you need to locate a file
 - vault_search(query) — search the vault for related pages
 - vault_read(page) — read an existing vault page
 - vault_backlinks(page) — find pages linking to a page

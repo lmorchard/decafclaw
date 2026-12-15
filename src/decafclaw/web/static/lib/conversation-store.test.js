@@ -365,7 +365,7 @@ describe('conversation creation transport', () => {
     expect(log).not.toHaveBeenCalled();
   });
 
-  it('defaults to the current folder and active model (⌘K parity with + Chat)', async () => {
+  it('defaults to the current folder and active model (⌘K parity with the new-session menu)', async () => {
     fetchMock.mockResolvedValueOnce(new Response(JSON.stringify({ folder: 'Work', folders: [], conversations: [] })));
     await store.listConversations('Work');
     store.setModel('chosen');
@@ -447,9 +447,9 @@ describe('conversation creation transport', () => {
     else expect(log).toHaveBeenCalledWith('Failed to create conversation:', 'Invalid response from server');
   });
 
-  // #2339 — the specialist launcher passes `agent` through to
+  // #2339 — the new-session menu passes `agent` through to
   // createConversation alongside the current model and folder, while the
-  // + Chat / ⌘K default path stays a single-click ordinary chat with no
+  // Chat / ⌘K default path stays a single-click ordinary chat with no
   // agent key in the request body.
   it('sends agent only when a specialist was chosen', async () => {
     store.setModel('chosen');
@@ -2663,5 +2663,72 @@ describe('ConversationStore sidebar-home announcement (#2358)', () => {
     ws.fireMessage({ type: MESSAGE_TYPES.CONV_SELECTED, conv_id: 'c1', folder: 'Research', section: '' });
     expect(events).toHaveLength(2);
     expect(events[1]).toEqual({ convId: 'c1', folder: 'Research', section: '' });
+  });
+});
+
+describe('sendToHome — "Talk to Moka" dispatch (#2515)', () => {
+  /** @type {FakeWS} */
+  let ws;
+  /** @type {ConversationStore} */
+  let store;
+  /** @type {import('vitest').Mock} */
+  let fetchMock;
+
+  const jsonResponse = (data) => new Response(JSON.stringify(data), {
+    headers: { 'Content-Type': 'application/json' },
+  });
+
+  beforeEach(() => {
+    fetchMock = vi.fn(async (url) => (
+      String(url).includes('/api/conversations/home')
+        ? jsonResponse({ conv_id: 'web-lmorchard-home' })
+        : jsonResponse({ conversations: [], folders: [], folder: '', sessions: [] })
+    ));
+    vi.stubGlobal('fetch', fetchMock);
+    ws = new FakeWS();
+    store = makeStore(ws);
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  const sentOfType = (type) => ws.sent.filter((m) => m.type === type);
+
+  it('switches to the Home conversation and sends the payload there', async () => {
+    const convId = await store.sendToHome('mise-check: schedules\nstatus: fault');
+    expect(convId).toBe('web-lmorchard-home');
+    // The switch subscribes the socket to Home …
+    expect(sentOfType(MESSAGE_TYPES.SELECT_CONV).map((m) => m.conv_id)).toEqual(['web-lmorchard-home']);
+    // … and the payload lands as a user message in that conversation.
+    expect(sentOfType(MESSAGE_TYPES.SEND).map((m) => [m.conv_id, m.text]))
+      .toEqual([['web-lmorchard-home', 'mise-check: schedules\nstatus: fault']]);
+  });
+
+  it('resolves Home once and caches it across dispatches', async () => {
+    await store.sendToHome('first');
+    await store.sendToHome('second');
+    const homeCalls = fetchMock.mock.calls.filter(([url]) => String(url).includes('/api/conversations/home'));
+    expect(homeCalls).toHaveLength(1);
+    expect(sentOfType(MESSAGE_TYPES.SEND).map((m) => m.text)).toEqual(['first', 'second']);
+  });
+
+  it('returns null and lets the next dispatch retry when Home cannot be resolved', async () => {
+    fetchMock.mockImplementationOnce(async () => {
+      throw new Error('offline');
+    });
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    expect(await store.sendToHome('payload')).toBeNull();
+    // Nothing was sent while Home was unresolved.
+    expect(sentOfType(MESSAGE_TYPES.SEND)).toEqual([]);
+    // The failure was not cached: a later dispatch resolves and sends.
+    expect(await store.sendToHome('payload')).toBe('web-lmorchard-home');
+    expect(sentOfType(MESSAGE_TYPES.SEND).map((m) => m.conv_id)).toEqual(['web-lmorchard-home']);
+    warn.mockRestore();
+  });
+
+  it('sends nothing for blank text', async () => {
+    expect(await store.sendToHome('   ')).toBeNull();
+    expect(ws.sent).toEqual([]);
   });
 });

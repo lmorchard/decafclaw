@@ -112,7 +112,11 @@
     Create a workspace skill named exactly "cityfacts" that answers questions
     about a city. Set it up so it actually loads.
   expect:
-    max_tool_calls: 14
+    # Raised from 14 in #2562: the model sometimes creates workspace/skills/
+    # first, then searches for and activates skill-creator, then repairs the
+    # path — a 22-call recovery. The guard is for runaway turns, not the
+    # route; the workspace assertions below are the behavior under test.
+    max_tool_calls: 24
     # Generous on errors (matching the #675 case above) because this asserts
     # the *location*, and an agent iterating on its own malformed tools.py
     # racks up contract/syntax rejections that are orthogonal to that — the

@@ -23,9 +23,13 @@ from decafclaw.agent_miner import (
     Candidate,
     SessionSlice,
     _telemetry_index,
+    always_loaded_baseline,
     build_summary_markdown,
     cooccurrence_pairs,
+    draft_bundle_readme,
     draft_candidate_markdown,
+    draft_skill_markdown,
+    draft_skill_tools,
     iter_windowed_records,
     main,
     mine_candidates,
@@ -100,6 +104,26 @@ def _profile(base, name: str, tools: list[str] | None = None, skills: list[str] 
     return path
 
 
+def _baseline_skills(config, *names: str) -> None:
+    """Pin ``config.discovered_skills`` to always-loaded trusted-tier skills.
+
+    Mirrors what the runtime populates at startup (#957/#744) so the miner
+    sees the same per-turn baseline an ordinary conversation carries.
+    """
+    from decafclaw.skills import SkillInfo
+
+    config.discovered_skills = [
+        SkillInfo(
+            name=name,
+            description=f"{name} baseline",
+            location=Path("/nonexistent-skill-location"),
+            always_loaded=True,
+            trust_tier="bundled",
+        )
+        for name in names
+    ]
+
+
 @pytest.fixture
 def profile_dir(config):
     base = config.agent_path / "agents"
@@ -142,6 +166,7 @@ def test_telemetry_index_counts_calls_errors_and_tools(config):
     assert per_conv["conv-a"].calls == 4
     assert per_conv["conv-a"].errors == 1
     assert per_conv["conv-a"].tool_counts["shell"] == 4
+    assert per_conv["conv-a"].tool_errors["shell"] == 1
     assert tool_totals["shell"] == 4
     assert "web_fetch" not in tool_totals
     assert "conv-b" not in per_conv
@@ -219,6 +244,21 @@ def test_skillless_themes_clusters_and_solos():
     assert [s.conv_id for s in solos] == ["conv-solo"]
 
 
+def test_skillless_themes_baseline_only_sessions_count_as_skillless():
+    """Sessions whose skills are all always-loaded baseline count as skill-less (#2525)."""
+    sessions = [
+        _slice("conv-a", ["shell", "workspace_read"], skills=("background", "vault")),
+        _slice("conv-b", ["shell", "workspace_read"], skills=("mcp",)),
+        _slice("conv-c", ["shell"], skills=("background", "mcp", "vault", "dream")),  # on-demand dream — excluded
+        _slice("conv-d", ["shell"], calls_per_tool=25),  # truly skill-less — solo observation
+    ]
+    clusters, solos = skillless_themes(sessions, baseline=frozenset({"background", "mcp", "vault"}))
+    assert len(clusters) == 1
+    assert clusters[0].tools == ("shell", "workspace_read")
+    assert clusters[0].conversation_ids == ["conv-a", "conv-b"]
+    assert [s.conv_id for s in solos] == ["conv-d"]
+
+
 # -- Skill co-occurrence ------------------------------------------------------
 
 
@@ -262,14 +302,151 @@ def test_cooccurrence_pairs_threshold_and_ordering():
         _slice("conv-a", [], skills=("vault", "dream")),
         _slice("conv-b", [], skills=("vault", "dream")),
         _slice("conv-c", [], skills=("dream", "vault")),
-        _slice("conv-d", [], skills=("vault", "ssh")),  # below threshold
-        _slice("conv-e", [], skills=("vault",)),  # single skill — ignored
+        _slice("conv-d", [], skills=("ssh", "tab")),  # below threshold
+        _slice("conv-e", [], skills=("tab", "mail")),  # below threshold
+        _slice("conv-f", [], skills=("mail", "ssh")),  # below threshold
+        _slice("conv-g", [], skills=("vault",)),  # single skill — ignored
     ]
     pairs = cooccurrence_pairs(sessions)
     assert len(pairs) == 1
     assert pairs[0].skills == ("dream", "vault")
     assert pairs[0].session_count == 3
     assert pairs[0].sample_sessions == ["conv-a", "conv-b", "conv-c"]
+    assert pairs[0].session_ids == ["conv-a", "conv-b", "conv-c"]
+
+
+def test_cooccurrence_pairs_excludes_baseline_skills():
+    """Always-loaded baseline skills never form pair candidates (#2525 cause 1)."""
+    sessions = [
+        _slice("conv-a", [], skills=("background", "mcp", "vault")),
+        _slice("conv-b", [], skills=("background", "mcp", "vault")),
+        _slice("conv-c", [], skills=("background", "mcp", "vault")),
+        _slice("conv-d", [], skills=("background", "mcp", "vault", "skill-x")),
+        _slice("conv-e", [], skills=("background", "mcp", "vault", "skill-x")),
+        _slice("conv-f", [], skills=("background", "mcp", "vault", "skill-x")),
+        _slice("conv-g", [], skills=("skill-x", "skill-y")),
+        _slice("conv-h", [], skills=("skill-x", "skill-y")),
+        _slice("conv-i", [], skills=("skill-x", "skill-y")),
+        # Noise sessions: without the exclusion the baseline trio would sit
+        # at 6/10 marginals and pass the lift guard — so a regression that
+        # ignores `baseline` emits the baseline pairs and fails here.
+        _slice("conv-n1", [], skills=("skill-p", "skill-q")),
+        _slice("conv-n2", [], skills=("skill-q", "skill-r")),
+        _slice("conv-n3", [], skills=("skill-r", "skill-p")),
+        _slice("conv-n4", [], skills=("skill-p", "skill-t")),
+    ]
+    pairs = cooccurrence_pairs(sessions, baseline=frozenset({"background", "mcp", "vault"}))
+    assert [(p.skills, p.session_count) for p in pairs] == [(("skill-x", "skill-y"), 3)]
+
+
+def test_cooccurrence_pairs_requires_lift_over_marginals():
+    """A pair at chance level (lift ≈ 1.0) is explained by frequency, not task shape (#2525)."""
+    chance = [
+        _slice("conv-a", [], skills=("skill-x", "skill-y")),
+        _slice("conv-b", [], skills=("skill-x", "skill-y")),
+        _slice("conv-c", [], skills=("skill-x", "skill-y")),
+    ]
+    # Both skills sit in every eligible session: co-occurrence is exactly
+    # what the marginals predict, so no pair qualifies.
+    assert cooccurrence_pairs(chance) == []
+    # The guard is the lift itself — relaxing it admits the chance pair.
+    assert [(p.skills, p.session_count) for p in cooccurrence_pairs(chance, min_lift=1.0)] == [
+        (("skill-x", "skill-y"), 3)
+    ]
+    # A correlated pair beats independence: the noise sessions drop the
+    # marginals, so (skill-x, skill-y) co-occurs above chance.
+    correlated = chance + [
+        _slice("conv-n1", [], skills=("skill-p", "skill-q")),
+        _slice("conv-n2", [], skills=("skill-q", "skill-r")),
+        _slice("conv-n3", [], skills=("skill-r", "skill-p")),
+    ]
+    assert [(p.skills, p.session_count) for p in cooccurrence_pairs(correlated)] == [(("skill-x", "skill-y"), 3)]
+
+
+def test_cooccurrence_pairs_collapses_schedule_wakeups():
+    """Recurring schedule wakeups count as one entity per schedule, not per wakeup (#2525 cause 2)."""
+
+    def _wake(name: str, day: str) -> SessionSlice:
+        return SessionSlice(
+            conv_id=f"schedule-{name}-202612{day}-030000",
+            activated_skills=("skill-x", "skill-y"),
+            scheduled=True,
+            schedule_name=name,
+        )
+
+    sessions = [
+        _slice("conv-a", [], skills=("skill-x", "skill-y")),
+        _slice("conv-b", [], skills=("skill-x", "skill-y")),
+        _wake("dream", "10"),
+        _wake("dream", "11"),
+        _wake("dream", "12"),
+        _wake("garden", "10"),
+        # Noise sessions keep the pair above its independent expectation.
+        _slice("conv-n1", [], skills=("skill-p", "skill-q")),
+        _slice("conv-n2", [], skills=("skill-q", "skill-r")),
+        _slice("conv-n3", [], skills=("skill-r", "skill-p")),
+    ]
+    pairs = cooccurrence_pairs(sessions)
+    # Distinct entities: conv-a, conv-b, schedule:dream (3 wakeups → 1),
+    # schedule:garden. Counting wakeups would report 6.
+    assert [(p.skills, p.session_count) for p in pairs] == [(("skill-x", "skill-y"), 4)]
+
+
+def test_pair_candidate_carries_tool_and_error_evidence(config):
+    """Skill-pair candidates carry the same tool/error evidence as footprints."""
+    for conv_id in ("conv-a", "conv-b", "conv-c"):
+        _session(config, conv_id, skills=["skill-x", "skill-y"])
+    _telemetry(config, "conv-a", "alpha_tool", n=6)
+    _telemetry(config, "conv-a", "beta_tool", n=2, outcome="error")
+    _telemetry(config, "conv-b", "alpha_tool", n=4)
+    _telemetry(config, "conv-b", "beta_tool", n=2, outcome="error")
+    _telemetry(config, "conv-c", "alpha_tool", n=2)
+    _telemetry(config, "conv-c", "beta_tool", n=2, outcome="error")
+    _session(config, "schedule-dream-20261210-030000", skills=["skill-x", "skill-y"])
+    # Noise sessions keep the pair above its independent expectation.
+    _session(config, "conv-n1", skills=["skill-p", "skill-q"])
+    _session(config, "conv-n2", skills=["skill-q", "skill-r"])
+    _session(config, "conv-n3", skills=["skill-r", "skill-p"])
+
+    result = mine_candidates(config, now=NOW)
+    pair = next(candidate for candidate in result.candidates if candidate.kind == "skill-pair")
+
+    evidence = pair.evidence
+    assert evidence["sessions"] == 4
+    assert evidence["scheduled_sessions"] == 1
+    assert evidence["schedule_share"] == 0.25
+    assert evidence["calls"] == 18
+    assert evidence["errors"] == 6
+    assert evidence["error_rate"] == 0.333
+    assert pair.tier_hint == "frontier"
+    assert evidence["tools"] == ["alpha_tool", "beta_tool"]
+    assert evidence["tool_errors"] == {"alpha_tool": 0, "beta_tool": 6}
+    assert evidence["tool_evidence"][1]["error_rate"] == 1.0
+
+    draft = draft_candidate_markdown(pair)
+    assert "  - alpha_tool" in draft
+    assert "  - beta_tool" in draft
+    assert "shell" not in draft
+
+
+def test_pair_candidate_withheld_without_tool_evidence(config):
+    """A pair with no observed tool calls has no allowlist to draft — withhold it (#2525 cause 3)."""
+    for conv_id in ("conv-a", "conv-b", "conv-c"):
+        _session(config, conv_id, skills=["skill-x", "skill-y"])
+    # Noise sessions keep the pair above its independent expectation, so the
+    # only reason the candidate disappears is the missing tool evidence.
+    _session(config, "conv-n1", skills=["skill-p", "skill-q"])
+    _session(config, "conv-n2", skills=["skill-q", "skill-r"])
+    _session(config, "conv-n3", skills=["skill-r", "skill-p"])
+
+    result = mine_candidates(config, now=NOW)
+    assert [c for c in result.candidates if c.kind == "skill-pair"] == []
+    assert len(result.withheld) == 1
+    assert result.withheld[0]["kind"] == "skill-pair"
+    assert result.withheld[0]["pattern"] == "skill-x + skill-y"
+    summary = build_summary_markdown(result)
+    assert "Withheld" in summary
+    assert "skill-x + skill-y" in summary
 
 
 # -- Suppression --------------------------------------------------------------
@@ -296,6 +473,10 @@ def test_suppresses_pair_covered_by_profile_skills(config, profile_dir):
     _profile(profile_dir, "paired", skills=["skill-x", "skill-y"])
     for conv_id in ("conv-a", "conv-b", "conv-c"):
         _session(config, conv_id, skills=["skill-x", "skill-y"])
+    # Noise sessions keep the pair above its independent expectation.
+    _session(config, "conv-n1", skills=["skill-p", "skill-q"])
+    _session(config, "conv-n2", skills=["skill-q", "skill-r"])
+    _session(config, "conv-n3", skills=["skill-r", "skill-p"])
 
     result = mine_candidates(config, now=NOW)
     assert result.candidates == []
@@ -313,6 +494,13 @@ def test_uncovered_patterns_become_candidates(config):
     _telemetry(config, "conv-b", "beta_tool", n=15)
     for conv_id in ("conv-c", "conv-d", "conv-e"):
         _session(config, conv_id, skills=["skill-x", "skill-y"])
+        # Telemetry keeps the pair's tool evidence non-empty; without it the
+        # candidate would be withheld (#2525 cause 3).
+        _telemetry(config, conv_id, "pair_tool", n=5)
+    # Noise sessions keep the pair above its independent expectation.
+    _session(config, "conv-n1", skills=["skill-p", "skill-q"])
+    _session(config, "conv-n2", skills=["skill-q", "skill-r"])
+    _session(config, "conv-n3", skills=["skill-r", "skill-p"])
 
     result = mine_candidates(config, now=NOW)
     kinds = {candidate.kind for candidate in result.candidates}
@@ -372,6 +560,15 @@ def test_suppression_runs_before_capping_for_skill_pairs(config, profile_dir):
         _session(config, f"covered-c-{i}", skills=["skill-a", "skill-c"])
     for i in range(3):
         _session(config, f"fresh-{i}", skills=["skill-d", "skill-e"])
+        # Telemetry keeps the pair's tool evidence non-empty; without it the
+        # candidate would be withheld (#2525 cause 3).
+        _telemetry(config, f"fresh-{i}", "fresh_pair_tool", n=5)
+    # Noise sessions keep every pair above its independent expectation
+    # (#2525 lift guard).
+    _session(config, "conv-n1", skills=["skill-p", "skill-q"])
+    _session(config, "conv-n2", skills=["skill-q", "skill-r"])
+    _session(config, "conv-n3", skills=["skill-r", "skill-p"])
+    _session(config, "conv-n4", skills=["skill-p", "skill-t"])
 
     result = mine_candidates(config, now=NOW, top=2)
 
@@ -384,31 +581,40 @@ def test_suppression_runs_before_capping_for_skill_pairs(config, profile_dir):
 
 def test_draft_markdown_is_a_valid_agent_profile(tmp_path):
     candidate = Candidate(
-        name="shell-worker",
+        name="log-triage",
         kind="tool-footprint",
         tier_hint="local-fast",
         tier_rationale="observed tool-error rate 0% — routine work",
         evidence={
-            "description": "Specialist for shell work (2 sessions / 40 calls in 45 days)",
+            "description": "Specialist for log triage (2 sessions / 40 calls in 45 days)",
             "sessions": 2,
             "calls": 40,
             "errors": 0,
             "error_rate": 0.0,
-            "tools": ["shell", "wait"],
-            "summary_line": "2 sessions / 40 calls — shell, wait",
+            "tools": ["shell", "workspace_read"],
+            "skill_draft": {
+                "name": "log-triage-workflow",
+                "tool": "log_triage_workflow",
+                "untyped_tools": ["shell"],
+                "sessions": 2,
+                "days": 45,
+            },
+            "summary_line": "2 sessions / 40 calls — shell, workspace_read",
             "draft_note": "Review before installing.",
-            "body_guidance": "You own shell work.",
+            "body_guidance": "You own log triage.",
         },
     )
-    path = tmp_path / "shell-worker.md"
+    path = tmp_path / "log-triage.md"
     path.write_text(draft_candidate_markdown(candidate), encoding="utf-8")
 
     from decafclaw.agents import parse_agent_md
 
     profile = parse_agent_md(path)
     assert profile is not None
-    assert profile.name == "shell-worker"
-    assert profile.tools == ["shell", "wait"]
+    assert profile.name == "log-triage"
+    assert profile.skills == ["log-triage-workflow"]
+    assert profile.tools == ["workspace_read", "log_triage_workflow"]
+    assert "shell" not in profile.tools
     assert profile.mode == "subagent"
 
 
@@ -454,14 +660,110 @@ def test_write_candidate_artifacts(config):
     assert (out_dir / "report.md").read_text(encoding="utf-8").startswith("# Specialist miner summary")
     payload = json.loads((out_dir / "candidates.json").read_text(encoding="utf-8"))
     assert payload["candidates"][0]["name"] == "gamma-tool"
-    draft = out_dir / "drafts" / "gamma-tool.md"
+    bundle = out_dir / "drafts" / "gamma-tool"
+    draft = bundle / "agents" / "gamma-tool.md"
     assert draft.exists()
     assert "PROVISIONAL DRAFT" in draft.read_text(encoding="utf-8")
+    readme = (bundle / "README.md").read_text(encoding="utf-8")
+    assert "No paired skill" in readme
+    assert not (bundle / "skills").exists()
 
     # A same-second second run gets a numbered directory, never an overwrite.
     out_dir2 = write_candidate_artifacts(config, result, now=NOW)
     assert out_dir2 != out_dir
     assert out_dir2.name.endswith("-2")
+
+
+def test_bundle_pairs_a_skill_for_untyped_steps(config, ctx):
+    """Command-family evidence yields a profile plus an installable skill stub."""
+    for conv_id in ("conv-a", "conv-b"):
+        _session(config, conv_id)
+        _telemetry(config, conv_id, "shell", n=25)
+        _telemetry(config, conv_id, "probe_tool", n=25)
+
+    result = mine_candidates(config, now=NOW)
+    candidate = result.candidates[0]
+    skill = candidate.evidence["skill_draft"]
+    assert skill["untyped_tools"] == ["shell"]
+    assert skill["name"] == f"{candidate.name}-workflow"
+    assert skill["tool"] == f"{candidate.name.replace('-', '_')}_workflow"
+    assert skill["sessions"] == 2 and skill["days"] == 45
+
+    out_dir = write_candidate_artifacts(config, result, now=NOW)
+    bundle = out_dir / "drafts" / candidate.name
+    profile_path = bundle / "agents" / f"{candidate.name}.md"
+    skill_dir = bundle / "skills" / skill["name"]
+    skill_md = (skill_dir / "SKILL.md").read_text(encoding="utf-8")
+    tools_py = (skill_dir / "tools.py").read_text(encoding="utf-8")
+    readme = (bundle / "README.md").read_text(encoding="utf-8")
+
+    from decafclaw.agents import parse_agent_md
+
+    profile = parse_agent_md(profile_path)
+    assert profile is not None
+    assert profile.tools == ["probe_tool", skill["tool"]]
+    assert profile.skills == [skill["name"]]
+    assert "shell" not in profile.tools
+    assert skill["name"] in skill_md
+    assert "NotImplementedError" in tools_py
+    assert "TOOL_DEFINITIONS" in tools_py
+    compile(tools_py, str(skill_dir / "tools.py"), "exec")
+    assert "Fill in the tool body" in readme
+
+    # The authoring validator accepts the generated profile text.
+    tools = _creator_tools()
+    validation = tools["agent_profile_validate"](ctx, text=profile_path.read_text(encoding="utf-8"))
+    assert validation.data["ok"] is True
+    assert skill["tool"] in validation.data["profile"]["tools"]
+    assert all(finding["kind"] != "shell-grant" for finding in validation.data["findings"])
+
+
+def _creator_tools():
+    import decafclaw
+    from decafclaw.skills import SkillInfo
+    from decafclaw.tools.native_tools import _load_native_tools
+
+    root = Path(decafclaw.__file__).parent / "skills" / "agent-creator"
+    info = SkillInfo(
+        name="agent-creator",
+        description="authoring guide",
+        location=root,
+        has_native_tools=True,
+        tools_location=root,
+        trust_tier="bundled",
+    )
+    tools, _definitions, _module = _load_native_tools(info)
+    return tools
+
+
+def test_bundle_readme_explains_missing_skill(config):
+    """A candidate with no command evidence gets a profile only."""
+    for conv_id in ("conv-a", "conv-b"):
+        _session(config, conv_id)
+        _telemetry(config, conv_id, "gamma_tool", n=25)
+
+    result = mine_candidates(config, now=NOW)
+    candidate = result.candidates[0]
+    assert candidate.evidence["skill_draft"] is None
+    readme = draft_bundle_readme(candidate)
+    assert "No paired skill" in readme
+    assert "Do not" in readme
+    assert "gamma_tool" in draft_candidate_markdown(candidate)
+
+
+def test_skill_draft_renderers_reject_nothing(config):
+    """The renderers produce a manifest and an importable stub."""
+    for conv_id in ("conv-a", "conv-b"):
+        _session(config, conv_id)
+        _telemetry(config, conv_id, "shell_background_start", n=25)
+        _telemetry(config, conv_id, "probe_tool", n=25)
+
+    result = mine_candidates(config, now=NOW)
+    candidate = result.candidates[0]
+    skill = candidate.evidence["skill_draft"]
+    assert skill["untyped_tools"] == ["shell_background_start"]
+    assert draft_skill_markdown(candidate).startswith("---\nname:")
+    assert "shell_background_start" in draft_skill_tools(candidate)
 
 
 def test_summary_markdown_is_bounded_and_complete(config):
@@ -474,8 +776,15 @@ def test_summary_markdown_is_bounded_and_complete(config):
     summary = build_summary_markdown(result)
     assert "gamma-tool" in summary
     assert "Net-new candidates (1)" in summary
+    assert "Observed tools:" in summary
+    assert "errors:" in summary
+    assert "scheduled:" in summary
     payload = result_to_json(result)
     assert payload["minimal_toolset"]["coverage"] >= 0.9
+    evidence = payload["candidates"][0]["evidence"]
+    assert evidence["tool_evidence"][0]["tool"] == "gamma_tool"
+    assert evidence["error_rate"] == 0.0
+    assert "scheduled_sessions" in evidence
 
 
 # -- Notification -------------------------------------------------------------
@@ -562,8 +871,8 @@ def test_bundled_agent_miner_profile_is_discovered(config):
     # The specialist machinery denies shell by default; the profile does not
     # need to repeat it in disallowed_tools.
     assert "shell" in specialist_denied_tools(profile)
-    assert "agent_miner_scan" in profile.tools
-    assert "agent-audit" in profile.skills
+    assert {"agent_miner_scan", "agent_profile_validate"} <= set(profile.tools)
+    assert {"agent-audit", "agent-creator"} <= set(profile.skills)
 
 
 @pytest.mark.asyncio
@@ -579,7 +888,7 @@ async def test_agent_miner_scan_tool_writes_artifacts(config, ctx, agent_audit_t
     assert "gamma-tool" in result.text
     artifact_dir = Path(result.data["artifact_dir"])
     assert artifact_dir.is_dir()
-    assert (artifact_dir / "drafts" / "gamma-tool.md").is_file()
+    assert (artifact_dir / "drafts" / "gamma-tool" / "agents" / "gamma-tool.md").is_file()
     assert result.data["candidates"] >= 1
 
 
@@ -627,3 +936,62 @@ def test_mine_candidates_end_to_end(config, profile_dir):
     result2 = mine_candidates(config, now=NOW)
     assert result2.conversations == result.conversations
     assert [c.name for c in result2.candidates] == [c.name for c in result.candidates]
+
+
+# -- Always-loaded baseline (#2525) --------------------------------------------
+
+
+def test_always_loaded_baseline_prefers_configured_skills(config):
+    _baseline_skills(config, "skill-x")
+    assert always_loaded_baseline(config) == {"skill-x"}
+
+
+def test_always_loaded_baseline_falls_back_to_discovery(config):
+    # The CLI path (``load_config``) leaves discovered_skills empty; the
+    # baseline must still be discovered instead of silently vanishing.
+    assert config.discovered_skills == []
+    assert always_loaded_baseline(config) >= {"background", "mcp", "vault"}
+
+
+def test_mine_candidates_excludes_always_loaded_baseline_pairs(config):
+    _baseline_skills(config, "background", "mcp", "vault")
+    for conv_id in ("conv-a", "conv-b", "conv-c", "conv-d"):
+        _session(config, conv_id, skills=["background", "mcp", "vault"])
+    # Noise sessions lower the marginals so the baseline trio would pass the
+    # lift guard if it were not excluded — a regression that ignores the
+    # baseline emits the three mass pairs and fails here.
+    _session(config, "conv-n1", skills=["skill-p", "skill-q"])
+    _session(config, "conv-n2", skills=["skill-q", "skill-r"])
+    _session(config, "conv-n3", skills=["skill-r", "skill-p"])
+    _session(config, "conv-n4", skills=["skill-p", "skill-t"])
+
+    result = mine_candidates(config, now=NOW)
+    assert result.candidates == []
+    assert result.baseline_skills == ["background", "mcp", "vault"]
+
+
+def test_baseline_only_sessions_count_as_skillless_end_to_end(config):
+    _baseline_skills(config, "background", "vault")
+    for conv_id in ("conv-a", "conv-b"):
+        _session(config, conv_id, skills=["background"])
+    _session(config, "conv-d", skills=["background", "dream"])  # on-demand dream — not skill-less
+    for conv_id in ("conv-a", "conv-b", "conv-d"):
+        _telemetry(config, conv_id, "gamma_tool", n=25)
+
+    result = mine_candidates(config, now=NOW)
+    footprints = [c for c in result.candidates if c.kind == "tool-footprint"]
+    assert len(footprints) == 1
+    assert footprints[0].name == "gamma-tool"
+    assert footprints[0].evidence["sessions"] == 2
+    assert footprints[0].evidence["sample_conversations"] == ["conv-a", "conv-b"]
+
+
+def test_mine_candidates_reports_always_loaded_baseline(config):
+    _baseline_skills(config, "background", "mcp", "vault")
+    result = mine_candidates(config, now=NOW)
+    assert result.baseline_skills == ["background", "mcp", "vault"]
+    summary = build_summary_markdown(result)
+    assert "Always-loaded baseline" in summary
+    assert "`background`, `mcp`, `vault`" in summary
+    payload = result_to_json(result)
+    assert payload["baseline_skills"] == ["background", "mcp", "vault"]

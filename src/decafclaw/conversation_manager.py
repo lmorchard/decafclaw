@@ -2773,8 +2773,6 @@ class ConversationManager:
 
             ctx.on_stream_chunk = on_stream_chunk
 
-        # Set up manager-based confirmation on the context so tools
-        # route through the manager instead of the event bus
         async def ctx_request_confirmation(request: ConfirmationRequest) -> ConfirmationResponse:
             if getattr(ctx, "is_unattended", False):
                 action_name = (
@@ -2792,7 +2790,9 @@ class ConversationManager:
                 )
             return await self.request_confirmation(conv_id, request)
 
-        ctx.request_confirmation = ctx_request_confirmation
+        # Manager-bound confirmation default; an existing binding wins —
+        # delegate children inherit the parent's channel there (#2492).
+        ctx.request_confirmation = ctx.request_confirmation or ctx_request_confirmation
         ctx.manager = self
 
         # Create the agent-facing terminal handle

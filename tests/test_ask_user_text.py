@@ -201,3 +201,23 @@ async def test_tool_default_callback_wired():
     result = await tool_ask_user_text(ctx, prompt="?", fields=["color"])
     inject = result.widget.on_response({"color": "blue"})
     assert inject == "User responded: blue"
+
+
+@pytest.mark.asyncio
+async def test_child_conversation_still_gets_widget(config):
+    """#2492: ask_user_text carries no is_child guard — a delegated child
+    that calls it still gets the widget + end_turn. The child inherited the
+    parent's request_confirmation channel (pinned in test_delegate.py), so
+    the question surfaces in the PARENT conversation and the human's answer
+    resumes the child's turn. Pinned here so a future 'child guard' cannot
+    silently remove the child's question door."""
+    from decafclaw.context import Context
+    from decafclaw.events import EventBus
+
+    ctx = Context(config=config, event_bus=EventBus())
+    ctx.conv_id = "parent-conv--child-abc123"
+    ctx.is_child = True
+    result = await tool_ask_user_text(ctx, prompt="Which file should I edit?")
+    assert result.widget is not None
+    assert result.widget.widget_type == "text_input"
+    assert result.end_turn is True

@@ -530,3 +530,120 @@ it('leaves modified clicks on conv detail links to the browser', async () => {
   expect(el._open).toBe(true);
   expect(document.querySelector('.mise-panel')).toBeTruthy();
 });
+
+// -- "Talk to Moka" dispatch (#2515) -------------------------------------------
+
+// The dispatch hands a structured payload to the agent via a `talk-to-moka`
+// event; app.js routes it to the Home/Lobby conversation. Collect it at both
+// levels, like listenNavigation: app.js hears document-level events.
+function listenTalk(el) {
+  const seen = { element: [], document: [] };
+  const elTalk = (e) => seen.element.push(e.detail);
+  const docTalk = (e) => seen.document.push(e.detail);
+  el.addEventListener('talk-to-moka', elTalk);
+  document.addEventListener('talk-to-moka', docTalk);
+  return {
+    seen,
+    stop() {
+      el.removeEventListener('talk-to-moka', elTalk);
+      document.removeEventListener('talk-to-moka', docTalk);
+    },
+  };
+}
+
+it('renders a Talk to Moka button on each section header and dispatches the full section payload', async () => {
+  const el = await mountWithSections([section({
+    name: 'schedules',
+    status: 'fault',
+    attention_count: 5,
+    summary: '12 enabled · 0 due · 5 fault runs/24h',
+    data: {
+      recent_faults: [
+        { schedule: 'improvement-triage', conv_id: 'conv-42', errors: ['command denied'] },
+        { schedule: 'kindle', conv_id: 'conv-7', errors: ['Kindle session expired'] },
+      ],
+    },
+  })]);
+  await open(el);
+  const btn = document.querySelector('.mise-section-header .mise-talk-btn');
+  expect(btn).toBeTruthy();
+  expect(btn.textContent).toBe('Talk to Moka');
+  const talk = listenTalk(el);
+  btn.click();
+  talk.stop();
+  // Both the element and document hear it: app.js consumes the event from
+  // document, the sidebar listens on the element.
+  expect(talk.seen.element).toHaveLength(1);
+  expect(talk.seen.document).toHaveLength(1);
+  const text = talk.seen.element[0].text;
+  // Raw material, not a question: section, status, attention count, every
+  // row with its conv pointer.
+  expect(text).toContain('mise-check: schedules');
+  expect(text).toContain('status: fault');
+  expect(text).toContain('attention 5');
+  expect(text).toContain('improvement-triage');
+  expect(text).toContain('pointer: conv://conv-42');
+  expect(text).toContain('Kindle session expired');
+  expect(text).toContain('conv://conv-7');
+  // Handing off closes the panel, like the pointer links.
+  expect(el._open).toBe(false);
+  await el.updateComplete;
+  expect(document.querySelector('.mise-panel')).toBeNull();
+});
+
+it('section payload carries rows beyond the visible cap', async () => {
+  const items = Array.from({ length: 6 }, (_, i) => ({ section: 'S', item: `Item ${i + 1}` }));
+  const el = await mountWithSections([section({
+    name: 'newsletter', status: 'ripe', data: { tier1_items: items },
+  })]);
+  await open(el);
+  // The panel only shows four rows …
+  expect(document.querySelector('.mise-panel').textContent).toContain('+2 more');
+  const talk = listenTalk(el);
+  document.querySelector('.mise-section-header .mise-talk-btn').click();
+  talk.stop();
+  // … but the dispatch carries all of them — no hidden-fault blindness.
+  const text = talk.seen.element[0].text;
+  expect(text).toContain('Item 5');
+  expect(text).toContain('Item 6');
+});
+
+it('fault detail rows carry a row-level Talk to Moka button sending just that row', async () => {
+  const el = await mountWithSections([section({
+    name: 'schedules',
+    status: 'fault',
+    data: {
+      recent_faults: [
+        { schedule: 'dream', conv_id: 'conv-42', errors: ['TimeoutError: probe timed out after 5s'] },
+        { schedule: 'kindle', conv_id: 'conv-7', errors: ['session expired'] },
+      ],
+    },
+  })]);
+  await open(el);
+  const rowButtons = [...document.querySelectorAll('.mise-detail-actionable .mise-talk-btn')];
+  expect(rowButtons).toHaveLength(2);
+  const talk = listenTalk(el);
+  rowButtons[1].click();
+  talk.stop();
+  const text = talk.seen.element[0].text;
+  expect(text).toContain('mise-check: schedules');
+  expect(text).toContain('kindle');
+  expect(text).toContain('pointer: conv://conv-7');
+  // Row-level dispatch sends just that fault's row — the other fault stays out.
+  expect(text).not.toContain('dream');
+  expect(text).not.toContain('conv-42');
+  expect(el._open).toBe(false);
+});
+
+it('gives non-fault detail rows no row-level button', async () => {
+  const el = await mountWithSections([section({
+    name: 'schedules',
+    status: 'ripe',
+    attention_count: 2,
+    data: { due: ['dream', 'garden'] },
+  })]);
+  await open(el);
+  expect(document.querySelector('.mise-details .mise-talk-btn')).toBeNull();
+  // The section header still offers the section-level dispatch.
+  expect(document.querySelector('.mise-section-header .mise-talk-btn')).toBeTruthy();
+});

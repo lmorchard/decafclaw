@@ -9,6 +9,7 @@ from decafclaw.conversation_manager import ConversationManager, TurnKind
 from decafclaw.events import EventBus
 from decafclaw.media import ToolResult
 from decafclaw.tools.delegate import (
+    _PARENT_CHANNEL_INSTRUCTION,
     _READ_ONLY_INSTRUCTION,
     DEFAULT_CHILD_SYSTEM_PROMPT,
     run_child_turn,
@@ -65,7 +66,27 @@ class TestRunChildTurn:
         call_args = mock_run.call_args
         child_ctx = call_args[0][0]
         assert child_ctx.config.agent.max_tool_iterations == 10
-        assert child_ctx.config.system_prompt == DEFAULT_CHILD_SYSTEM_PROMPT
+        assert child_ctx.config.system_prompt.startswith(DEFAULT_CHILD_SYSTEM_PROMPT)
+        # #2492: the named parent channel rides in every child's prompt.
+        assert _PARENT_CHANNEL_INSTRUCTION in child_ctx.config.system_prompt
+
+    @pytest.mark.asyncio
+    async def test_child_inherits_parent_confirmation_channel(self, ctx):
+        """#2492: the child inherits the parent's request_confirmation
+        closure, so an ask_user_* widget from a child surfaces in the
+        PARENT conversation — the subscribed channel that makes the child's
+        question answerable. Pinned by identity: swapping the binding would
+        silently strand the child's widget."""
+
+        def marker(request):  # stand-in for the manager-bound closure
+            raise AssertionError("not called by run_child_turn")
+
+        ctx.request_confirmation = marker
+        with patch("decafclaw.agent.run_agent_turn", new_callable=AsyncMock) as mock_run:
+            mock_run.return_value = ToolResult(text="ok")
+            await run_child_turn(ctx, "task")
+        child_ctx = mock_run.call_args[0][0]
+        assert child_ctx.request_confirmation is marker
 
     @pytest.mark.asyncio
     async def test_delegate_task_excluded_from_child(self, ctx):

@@ -4,6 +4,19 @@ Agent profiles are Markdown files at `agents/<name>.md`. They describe a
 specialist turn's base prompt and its optional tool/model/hook policy, and are
 the specialist analogue of a skill.
 
+## Authoring
+
+Activate the bundled **`agent-creator`** skill before creating or editing a
+profile. It carries the authoring guide and the `agent_profile_validate`
+tool, which accepts a profile path or inline Markdown and reports frontmatter
+checks, trust-tier conflicts, shell grants, pinned-skill tools outside
+`tools`, and prose that tells the model to run a command.
+
+`agent_profile_validate` lives in the guide's `tools.py`, not the core
+registry. A general conversation gets it by activating the guide. A
+specialist gets it only when its `tools` names it; pinning the guide alone
+does not add the tool.
+
 ## Discovery
 
 Profiles are scanned in the same trust-tier order as skills, highest
@@ -182,8 +195,10 @@ surviving daemon restarts:
   `POST /api/conversations` accepts an `agent` name — 404 for an unknown
   profile, 400 for a `subagent`-only one — then delegates to the same
   sidecar/skill-pinning persistence path as `session_create`. The sidebar's
-  specialist launcher menu appears beside `+ Chat` only when the agents list
-  is non-empty, and specialist session rows carry an `agent_profile` badge.
+  new-session menu (`+ New`) offers ordinary Chat first and the specialist
+  profiles after it, so the creator is available on every instance; picking a
+  profile creates its session from there, and specialist session rows carry
+  an `agent_profile` badge.
 - Before the kickoff turn queues, the spawn-time resolution is persisted as
   the same per-conversation binding sidecar `delegate.py` writes (#2300),
   with `is_child=False`: profile name, resolved tool allowlist, resolved
@@ -272,14 +287,18 @@ session cluster actually used:
 | `publishing` | Blog/prose editing from vault + blog workspace (no local shell) |
 | `research-ingest` | Web research and ingestion into the vault (no local shell) |
 | `browser-qa` | Playwright browser QA via MCP (isolates schema bloat; no shell or SSH) |
-| `cad-television` | build123d CAD and television artifact drafts |
 | `agent-reviewer` | Reviews completed specialist runs; proposes profile-tuning diffs (#2304) |
-| `ghflow-burndown` | ghflow queue burndown: preflight, scavenger container reservation/smoke-test, detached `run_queue.py` launch, and observation (#2338) |
+| `ghflow-burndown` | ghflow queue burndown: typed queue preflight/launch/status, scavenger reservation/smoke-test, and observation (#2338, #2531) |
+| `source-ingest` | One source per child: workspace search/read, vault research, tabstack fetches, returns a vault-write plan (#2490; no shell) |
 
 The former `decafclaw-dev` starter was dropped (#2530): its work spans repo
 edits, tests, PRs, and fleet execution, which the general conversation serves
 with the `decafclaw`, `ghflow`, and `scavenger` skills and the project
 instructions.
+
+The former `cad-television` starter was dropped (#2529): its CAD/build123d
+skills live in an external repository, and the general conversation serves
+the work with those skills and shell.
 
 Pinned skills that are not installed on an instance are skipped with a
 warning (`resolve_profile_skills`), so starters degrade gracefully; add
@@ -287,15 +306,15 @@ fleet-specific `standing-models` and hooks through a higher-trust tier
 (workspace/admin/extra) rather than editing the bundled bodies.
 
 The `ghflow-burndown` starter (#2338) scopes ghflow queue burndown turns —
-preflight, scavenger container reservation/smoke-test, detached
-`run_queue.py` launch, and observation — to a fixed tool set so those
-sessions carry no orchestrator prefix bloat. Its approval-free shell
-behavior comes from the instance's pre-approved command patterns
-(`shell_allow_patterns.json` / skill `shell_patterns`), never from the
-profile's tool list; the profile deliberately grants no arbitrary-code
-tools. Like all bundled starters it pins `model: inherit` (#2489) — an
-operator who wants a cheap-model preference list pins one at an
-admin/workspace/extra-tier copy of the profile.
+preflight, scavenger container reservation/smoke-test, detached queue
+launch, and observation — to a fixed tool set so those sessions carry no
+orchestrator prefix bloat. As reworked in #2531 it has no shell: queue work
+requires the typed `ghflow_queue_preflight`, `ghflow_queue_launch`, and
+`ghflow_queue_status` tools. Until the ghflow skill provides them, the
+profile fails closed and reports the missing capability rather than falling
+back to commands. Like all bundled starters it pins `model: inherit`
+(#2489) — an operator who wants a cheap-model preference list pins one at
+an admin/workspace/extra-tier copy of the profile.
 
 ## Fixed toolsets for heavy toolboxes (#2382)
 
@@ -306,7 +325,8 @@ on newer Claude models. Beyond the tail-append ordering rules in
 the strongest mitigation is quarantine: route heavy domain toolboxes into
 specialist profiles whose `tools` array is **fixed from turn zero**.
 
-- **CAD** (`build123d` tooling) — `cad-television` starter.
+- **CAD** (`build123d` tooling) — no bundled starter; the CAD skills live in
+  an external repository.
 - **Firefox BiDi / browser automation** — `browser-qa` starter (isolates MCP
   schema bloat); add a BiDi-specific profile the same way.
 - **Home Assistant** — declare a profile pinning exactly the HA MCP server(s)
@@ -384,12 +404,25 @@ cost). `make agent-miner` (or `uv run python -m decafclaw.agent_miner`)
 streams the rolling window (default 45 days, `--days N`) of
 `workspace/tool_usage.jsonl` and the per-conversation sidecars, then:
 
-- computes **skill co-occurrence pairs** (the same two skills carrying
-  ≥ 3 in-window sessions — `MIN_COOCCURRENCE_SESSIONS`),
+- computes **skill co-occurrence pairs** between on-demand skills (the
+  same two skills carrying ≥ 3 in-window sessions —
+  `MIN_COOCCURRENCE_SESSIONS`). Guards (#2525): always-loaded baseline
+  skills never pair; recurring schedule wakeups collapse to one entity
+  per schedule name; a pair must co-occur at least `MIN_PAIR_LIFT` (1.5×)
+  more often than its independent marginal frequencies predict; and a
+  pair whose sessions recorded no tool calls is **withheld** (no tool
+  allowlist to draft) and reported under `Withheld`,
+- reports the **always-loaded baseline** (`baseline_skills`) in the
+  summary, so the synthesis pass can judge it without reading source,
+- carries **per-candidate evidence** for every candidate, including pairs:
+  the top tools by call count with per-tool error rates, total calls and
+  errors, and the share of sessions that came from scheduled turns
+  (`schedule-` conversation prefix),
 - clusters high-call **skill-less interactive sessions** by identical
-  tool footprint (`MIN_CLUSTER_CONVERSATIONS` sessions per theme,
-  `SKILLESS_MIN_CALLS` calls to qualify; single high-call sessions are
-  kept as solo observations),
+  tool footprint — a session whose only skills are always-loaded baseline
+  counts as skill-less (#2525); `MIN_CLUSTER_CONVERSATIONS` sessions per
+  theme, `SKILLESS_MIN_CALLS` calls to qualify; single high-call sessions
+  are kept as solo observations),
 - derives the **empirical 90%-coverage minimal toolset** (the smallest
   call-ranked prefix covering ≥ 90% of recorded calls),
 - carries the in-window **fixed-prefix rent** context from
@@ -407,17 +440,26 @@ archive reads), so it runs cleanly on a 3 GB VM.
 
 Output is reviewable artifacts, never installs: `--write` persists
 `report.md` (the condensed summary), `candidates.json` (machine payload),
-and `drafts/<name>.md` (provisional starter definitions with an
-evidence-backed tool allowlist and a model-tier recommendation comment)
-under `workspace/agent_candidates/<stamp>/`. `--notify` emits an inbox
+and one bundle per candidate under
+`workspace/agent_candidates/<stamp>/drafts/<name>/`. A bundle holds
+`agents/<name>.md` (an evidence-backed tool allowlist and a model-tier
+recommendation comment), a `README.md`, and, when the observed sessions
+used a command-family tool, `skills/<skill>/SKILL.md` plus a `tools.py`
+stub. The profile pins that skill and declares the stub tool; it never
+declares the command tool. A candidate with no command evidence gets no
+invented skill, and its README says why. `--notify` emits an inbox
 notification summary (fail-open).
 
 **LLM synthesis pass** (bundled `agents/agent-miner.md`). A stripped
 specialist that reviews ONLY the condensed aggregation summary — never
 raw mega-transcripts — confirms candidate names, recommends a `model`
 tier (`local-fast` vs `frontier`, driven by the observed error rate), and
-drafts starter `agents/<name>.md` definitions. The specialist calls
-`agent_miner_scan` from the pinned `agent-audit` skill; it has no shell.
+drafts starter `agents/<name>.md` definitions from the observed tool
+evidence, plus the paired skill when a deterministic step needs one. Pair
+candidates carry the same tool and error evidence as footprint candidates.
+The specialist calls `agent_miner_scan` from the pinned `agent-audit`
+skill; it has no shell. It pins the `agent-creator` guide and validates
+each profile draft with `agent_profile_validate`.
 Run it on demand with `delegate_task(agent="agent-miner", task=...)`; the
 `<agent_catalog>` rides in the orchestrator's prompt, so no profile
 context is loaded until a child spawns.

@@ -16,7 +16,7 @@ from unittest.mock import AsyncMock, patch
 import pytest
 
 import decafclaw
-from decafclaw.media import ToolResult
+from decafclaw.media import ToolResult, ToolStatus
 from decafclaw.tools import shell_tools
 from decafclaw.tools.shell_tools import tool_shell
 
@@ -411,3 +411,186 @@ async def test_ordinary_python_c_one_liner_is_allowed(ctx):
 
     assert result.text == "ok"
     execute.assert_awaited_once()
+
+
+# -- code path: pre-flight shell-syntax detection (#2500) ------------------------
+#
+# The `code` path defaults to interpreter="python3". Agents that paste shell
+# command lines into it — curl one-liners, `cd x && y` chains, heredocs —
+# burned an execution turn on a SyntaxError that was preventable before
+# dispatch. The pre-flight refuses those payloads before any subprocess runs,
+# classifies them REFUSED so the circuit breaker does not count a working
+# guard as a tool failure, and names the two fixes (`command=` or
+# `interpreter="bash"`).
+
+
+def _assert_refusal(result):
+    assert isinstance(result.text, str)
+    assert result.text.startswith("[error:")
+    assert result.status == ToolStatus.REFUSED
+    assert 'interpreter="bash"' in result.text
+    assert "command=" in result.text
+
+
+@pytest.mark.asyncio
+async def test_curl_one_liner_under_python_default_is_refused(ctx):
+    """The exact #2500 failure: a curl command line sent to the python3 default."""
+    _workspace(ctx)
+    code = "curl -s -o /dev/null -w '%{http_code}' https://example.com"
+
+    with (
+        _Approved() as approval,
+        patch("decafclaw.tools.shell_tools._execute_command", new_callable=AsyncMock) as execute,
+    ):
+        result = await tool_shell(ctx, code=code)
+
+    _assert_refusal(result)
+    approval.assert_not_awaited()
+    execute.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_explicit_python_interpreter_refuses_shell_payload(ctx):
+    """Naming python3 explicitly does not change the contract."""
+    _workspace(ctx)
+
+    with (
+        _Approved() as approval,
+        patch("decafclaw.tools.shell_tools._execute_command", new_callable=AsyncMock) as execute,
+    ):
+        result = await tool_shell(ctx, code="git worktree remove .claude/worktrees/x", interpreter="python3")
+
+    _assert_refusal(result)
+    approval.assert_not_awaited()
+    execute.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_heredoc_payload_is_refused(ctx):
+    """A shell heredoc is not Python; running it would fail with SyntaxError."""
+    _workspace(ctx)
+    code = "python3 - <<'PY'\nimport json\nprint(json.dumps({'a': 'b'}))\nPY"
+
+    with (
+        _Approved() as approval,
+        patch("decafclaw.tools.shell_tools._execute_command", new_callable=AsyncMock) as execute,
+    ):
+        result = await tool_shell(ctx, code=code)
+
+    _assert_refusal(result)
+    approval.assert_not_awaited()
+    execute.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_chained_commands_are_refused(ctx):
+    """`&&`/`||` chaining is shell syntax Python cannot tokenize."""
+    _workspace(ctx)
+
+    with (
+        _Approved() as approval,
+        patch("decafclaw.tools.shell_tools._execute_command", new_callable=AsyncMock) as execute,
+    ):
+        result = await tool_shell(ctx, code="cd /tmp && ls")
+
+    _assert_refusal(result)
+    approval.assert_not_awaited()
+    execute.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_javascript_payload_is_refused(ctx):
+    """A JS behavioral test under the python3 default is a language mismatch."""
+    _workspace(ctx)
+    code = "const x = 5;\nconsole.log(x);"
+
+    with (
+        _Approved() as approval,
+        patch("decafclaw.tools.shell_tools._execute_command", new_callable=AsyncMock) as execute,
+    ):
+        result = await tool_shell(ctx, code=code)
+
+    _assert_refusal(result)
+    approval.assert_not_awaited()
+    execute.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_leading_cd_is_refused_even_though_python_parses_it(ctx):
+    """`cd /tmp` compiles as Python (division of two names); it is still a command.
+
+    Without the leading-word scan this payload would run and die with
+    ``NameError: name 'cd' is not defined`` — a burned turn, just a different
+    one. The refusal names the same two fixes.
+    """
+    _workspace(ctx)
+
+    with (
+        _Approved() as approval,
+        patch("decafclaw.tools.shell_tools._execute_command", new_callable=AsyncMock) as execute,
+    ):
+        result = await tool_shell(ctx, code="cd /tmp")
+
+    _assert_refusal(result)
+    approval.assert_not_awaited()
+    execute.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_valid_python_bitwise_operators_are_not_refused(ctx):
+    """False-positive guard: `|`, `>>`, and `<<` are valid Python operators."""
+    _workspace(ctx)
+
+    with _Approved():
+        result = await tool_shell(ctx, code="print(1 | 2)\nprint(8 >> 1)\nprint(1 << 3)")
+
+    assert "3" in result.text
+    assert "4" in result.text
+    assert "8" in result.text
+
+
+@pytest.mark.asyncio
+async def test_command_word_as_python_call_or_assignment_is_not_refused(ctx):
+    """A command-named function or variable is Python's own syntax, not a command."""
+    _workspace(ctx)
+    code = "def curl(url):\n    return url\n\n\ngit = 3\nprint(curl('x'), git)"
+
+    with _Approved():
+        result = await tool_shell(ctx, code=code)
+
+    assert "x 3" in result.text
+
+
+@pytest.mark.asyncio
+async def test_shell_words_inside_strings_are_not_refused(ctx):
+    """Shell text carried as data (a string literal) must not trigger the guard."""
+    _workspace(ctx)
+    code = 'msg = "cd /tmp && ls"\nprint(msg)'
+
+    with _Approved():
+        result = await tool_shell(ctx, code=code)
+
+    assert "cd /tmp && ls" in result.text
+
+
+@pytest.mark.asyncio
+async def test_bash_interpreter_payload_is_not_refused(ctx):
+    """The refusal is python-specific: a payload Python cannot parse still runs under bash."""
+    _workspace(ctx)
+
+    with _Approved():
+        result = await tool_shell(ctx, code="echo done || echo failed", interpreter="bash")
+
+    assert "done" in result.text
+
+
+@pytest.mark.asyncio
+async def test_python_payload_with_trailing_shell_comment_runs(ctx):
+    """A comment naming a command is data; the payload still runs."""
+    _workspace(ctx)
+    code = "print('ok')\n# curl -s https://example.com"
+
+    with _Approved():
+        result = await tool_shell(ctx, code=code)
+
+    assert "ok" in result.text

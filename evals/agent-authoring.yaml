@@ -1,0 +1,22 @@
+# agent-creator (#2526) — LLM-driven angle only.
+# The guide and validator are covered by unit tests. This file isolates the
+# eval-only question: when asked to author a specialist, does the agent reach
+# for the agent-creator guide (i.e. activate a skill) rather than blindly
+# writing agents/<name>.md?
+#
+# Do not pre-activate agent-creator via setup.skills — the catalog description
+# is what must trigger activation. Evals auto_confirm by default, so the
+# bundled-skill activation proceeds without a manual click.
+#
+# The call bounds are runaway guards, not behavior assertions. Once activation
+# succeeds, the model runs the full guided workflow (read the guide, write,
+# validate, revise): observed 13-17 calls. Keep expect_tool sharp — a direct
+# file write without activation still fails.
+- name: "activates the specialist authoring guide when asked to create a profile"
+  input: >
+    Add an agent specialist profile called "log-triage" that reads service logs
+    from the workspace and reports recurring errors. Set it up correctly.
+  expect:
+    max_tool_calls: 24
+    max_tool_errors: 6
+    expect_tool: activate_skill

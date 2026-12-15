@@ -521,6 +521,102 @@ def test_browser_notification_inbox(built_static, chromium, config):
         ]
 
 
+def test_browser_mise_talk_to_moka_dispatch(built_static, chromium, config):
+    """The inspector's Talk to Moka buttons hand a structured payload to the
+    agent in the Home/Lobby conversation (#2515): section-level sends every
+    row + pointer, row-level sends just that fault's row. The client switches
+    to Home (resolved through the real endpoint, once) and sends there."""
+    from datetime import datetime, timezone
+
+    from decafclaw import mise as mise_mod
+
+    now = datetime.now(timezone.utc).isoformat()
+    snapshot = {
+        "schema_version": 1,
+        "generated_at": now,
+        "attention_count": 1,
+        "sections": [
+            {
+                "name": "schedules",
+                "status": "fault",
+                "attention_count": 1,
+                "summary": "1 enabled · 0 due · 1 fault runs/24h",
+                "pointers": [],
+                "data": {
+                    "recent_faults": [
+                        {
+                            "schedule": "dream",
+                            "conv_id": "conv-42",
+                            "errors": ["TimeoutError: probe timed out after 5s"],
+                        },
+                    ],
+                },
+                "error": None,
+                "duration_ms": 10,
+                "collected_at": now,
+            },
+        ],
+    }
+    path = mise_mod.mise_json_path(config)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(snapshot), encoding="utf-8")
+
+    with browser_scenario(built_static, chromium, config) as scenario:
+        page = scenario.page
+        page.goto(scenario.base + "/")
+        page.wait_for_function("document.querySelector('mise-inspector')?._snapshot")
+        page.locator("mise-inspector .mise-btn").click()
+        page.locator(".mise-panel").wait_for()
+        # Every section header and every fault row carries a dispatch button.
+        assert page.locator(".mise-section-header .mise-talk-btn").count() == 1
+        assert page.locator(".mise-detail-actionable .mise-talk-btn").count() == 1
+
+        # Record the dispatched payloads and the fetch URLs the app hits, so
+        # the assertions below observe the real wiring, not a component stub.
+        page.evaluate(
+            """() => {
+            window.__talkPayloads = [];
+            window.__fetchedUrls = [];
+            document.addEventListener('talk-to-moka', (e) => window.__talkPayloads.push(e.detail.text));
+            const origFetch = window.fetch;
+            window.fetch = (...args) => {
+                const target = args[0];
+                window.__fetchedUrls.push(typeof target === 'string' ? target : target?.url || String(target));
+                return origFetch(...args);
+            };
+        }"""
+        )
+
+        # Section-level dispatch: the whole section payload, rows included.
+        page.locator(".mise-section-header .mise-talk-btn").click()
+        page.wait_for_function("window.__talkPayloads.length === 1")
+        payload = page.evaluate("window.__talkPayloads[0]")
+        assert "mise-check: schedules" in payload
+        assert "status: fault" in payload
+        assert "attention 1" in payload
+        assert "dream" in payload
+        assert "pointer: conv://conv-42" in payload
+        # Handing off closes the panel, like the pointer links.
+        page.wait_for_selector(".mise-panel", state="detached")
+
+        # The switch resolves Home through the real endpoint …
+        page.wait_for_function("() => window.__fetchedUrls.some((u) => u.includes('/api/conversations/home'))")
+
+        # Row-level dispatch: just that fault's row + pointer, and Home stays
+        # cached — no second resolution.
+        page.locator("mise-inspector .mise-btn").click()
+        page.locator(".mise-detail-actionable .mise-talk-btn").wait_for()
+        page.locator(".mise-detail-actionable .mise-talk-btn").click()
+        page.wait_for_function("window.__talkPayloads.length === 2")
+        row_payload = page.evaluate("window.__talkPayloads[1]")
+        assert "row: dream" in row_payload
+        assert "pointer: conv://conv-42" in row_payload
+        assert "rows:" not in row_payload
+        assert (
+            page.evaluate("() => window.__fetchedUrls.filter((u) => u.includes('/api/conversations/home')).length") == 1
+        )
+
+
 def test_browser_context_inspector(built_static, chromium, config):
     conv_id = seed_conversation(config, "Context test")
     diagnostics_payload = {
@@ -732,14 +828,16 @@ def test_browser_conversation_listing_error_state(built_static, chromium, config
     """A 500 on the conversation listing shows an error node in the sidebar (#1415).
 
     Before the shared REST error policy, a failed listConversations left the
-    sidebar silently empty ("No conversations"). The scenario stubs a 500 on
-    GET /api/conversations and asserts the sidebar renders the failure instead.
+    sidebar silently empty ("No conversations"). The scenario stubs 500s on
+    both listings — the first Chats render ensures a Home conversation and
+    refreshes the session list (#2519), so only a total failure leaves
+    nothing to render — and asserts the sidebar renders the failure instead.
     """
     with browser_scenario(built_static, chromium, config, viewport={"width": 1280, "height": 800}) as scenario:
         page = scenario.page
 
         def stub_listing_500(route):
-            if route.request.url.split("?", 1)[0].endswith("/api/conversations"):
+            if route.request.url.split("?", 1)[0].endswith(("/api/conversations", "/api/sessions")):
                 route.fulfill(
                     status=500,
                     content_type="application/json",
@@ -749,6 +847,7 @@ def test_browser_conversation_listing_error_state(built_static, chromium, config
                 route.continue_()
 
         page.route("**/api/conversations*", stub_listing_500)
+        page.route("**/api/sessions*", stub_listing_500)
         page.goto(scenario.base + "/")
         page.wait_for_selector("conversation-sidebar", timeout=15000)
         # The error node replaces the "No conversations" placeholder; wait on
@@ -774,7 +873,9 @@ def test_browser_conversation_listing_error_state(built_static, chromium, config
                 .some(p => p.textContent.trim() === 'No conversations')"""
         )
         assert scenario.failed_requests, "the stubbed 500 was never requested"
-        assert all(url.split("?", 1)[0].endswith("/api/conversations") for url in scenario.failed_requests)
+        assert all(
+            url.split("?", 1)[0].endswith(("/api/conversations", "/api/sessions")) for url in scenario.failed_requests
+        )
         scenario.failed_requests.clear()  # the scenario teardown asserts none remain
 
 

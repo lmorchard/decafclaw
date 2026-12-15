@@ -411,9 +411,9 @@ def test_bundled_starter_profiles_encode_audit_candidates():
     assert {"vault_search", "vault_read", "web_fetch", "http_request"} <= set(publishing.tools)
     assert not (set(publishing.tools) & agents_mod.SHELL_TOOL_FAMILY)
 
-    cad = parse_agent_md(bundled / "cad-television.md")
-    assert cad is not None
-    assert {"canvas_new_tab", "canvas_update", "workspace_copy", "workspace_delete"} <= set(cad.tools)
+    # The CAD starter was dropped in #2529: the CAD/build123d skills live in
+    # an external repo, and the general conversation serves the work.
+    assert not (bundled / "cad-television.md").exists()
 
     # source-ingest (#2490) is the first profile with live traffic: the
     # meta-ingest schedule's per-source children.
@@ -423,11 +423,12 @@ def test_bundled_starter_profiles_encode_audit_candidates():
     assert set(source.skills) == {"vault", "tabstack", "meta-ingest"}
     # The declared tools list is the definitive allowlist (#2522): core tools
     # plus the pinned skills' tool names, each resolved against core and the
-    # pinned skills' implementations. The local shell family needs the
-    # explicit opt-in (#2523) the profile body documents.
+    # pinned skills' implementations. Narrowing a large export is predictable
+    # workspace search plus ranged reads, so the profile needs no shell (#2523).
     assert source.tools == [
         "workspace_read",
-        "shell",
+        "workspace_search",
+        "workspace_list",
         "current_time",
         "tool_output_read",
         "vault_search",
@@ -436,7 +437,8 @@ def test_bundled_starter_profiles_encode_audit_candidates():
         "vault_list",
         "tabstack_extract_markdown",
     ]
-    assert source.allow_shell is True
+    assert source.allow_shell is False
+    assert not (set(source.tools) & agents_mod.SHELL_TOOL_FAMILY)
     assert source.disallowed_tools == []
     # No model pin: the caller (the schedule) owns the model choice (#2489).
     assert source.model_preferences() == []
@@ -482,9 +484,14 @@ def test_bundled_ghflow_burndown_profile_is_approval_free_specialist(config):
         "schedule_turn",
         "send_notification",
         "current_time",
-        "shell",
+        "ghflow_queue_preflight",
+        "ghflow_queue_launch",
+        "ghflow_queue_status",
     }
     assert set(profile.tools) == expected_tools
+    # No shell fallback: queue work requires the typed tools (#2531).
+    assert not (set(profile.tools) & agents_mod.SHELL_TOOL_FAMILY)
+    assert "do not fall back to shell" in profile.body.lower()
 
     # Pins the burndown orchestration skills; uninstalled ones degrade
     # gracefully (resolve_profile_skills skips them with a warning).

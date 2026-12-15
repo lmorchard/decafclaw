@@ -156,7 +156,7 @@ test-tui: install-tui
 # `check` used to carry its own `ruff check src/ tests/` line, so widening the
 # `lint` target did not widen what CI actually gates — the same duplication
 # that let check-message-types and check-js run nowhere before #854.
-check: install-js check-npm-policy check-message-types check-skill-annotations check-async-blocking check-code-health fmt-check lint typecheck check-js check-browser-assets
+check: install-js check-npm-policy check-message-types check-skill-annotations check-async-blocking check-code-health check-doc-drift fmt-check lint typecheck check-js check-browser-assets
 
 # Regenerate every committed generated output. Run this before committing code
 # that changes wire types or the HTTP API; `make check` verifies the committed
@@ -204,6 +204,13 @@ check-async-blocking:
 # grow. Composed into `check` below so CI gates it.
 check-code-health:
 	uv run python scripts/check_code_health.py
+
+# Fail when documentation drifts from the surfaces it describes (#2346):
+# broken relative markdown links, doc paths cited in code comments that no
+# longer exist, or Config fields / bundled skills / make targets missing from
+# their reference pages. Composed into `check` below so CI gates it.
+check-doc-drift:
+	uv run pytest tests/test_doc_drift.py -q
 
 # Auto-fix lint issues
 lint-fix:

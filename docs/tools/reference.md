@@ -16,8 +16,8 @@ Tools may return a `WidgetRequest` on `ToolResult.widget` for rich Web UI render
 | `debug_context` | | Dump current context as JSON attachments |
 | `context_stats` | | Show token budget breakdown and diagnostics |
 | `prefix_rent_probe` | | Diagnostic probe: bare vs configured-harness "Reply with exactly: OK" prefix-rent measurement (`diag_probe.py`) |
-| `ask_user_multiple_choice` | | Pause turn for a radio/checkbox selection (`multiple_choice` widget, Web UI) |
-| `ask_user_text` | | Pause turn for a single- or multi-field text form (`text_input` widget, Web UI) |
+| `ask_user_multiple_choice` | | Pause turn for a radio/checkbox selection (`multiple_choice` widget, Web UI). From a delegated child, the question surfaces in the parent conversation that delegated it (#2492) |
+| `ask_user_text` | | Pause turn for a single- or multi-field text form (`text_input` widget, Web UI). From a delegated child, the question surfaces in the parent conversation that delegated it (#2492) |
 
 ## Ask (`tools/ask_tools.py`)
 
@@ -131,7 +131,7 @@ See [SSH Tools](ssh.md).
 |------|:------:|--------------|
 | `delegate_task` | ✓ | Fork one or more child agents (`model`, `max_iterations`, `agent`, `read_only`, `background`, `return_schema`, `allow_vault_*`) ([Delegation](../behavior/delegation.md)) |
 | `subagent_list` / `subagent_cancel` | | List or cancel background delegated child conversations |
-| `session_send` | | Send a message that wakes the target into a reacting turn (`mode="wake"`, the default) within the session or with `cross_session=true`; `mode="note"` is an explicit opt-in for FYI-only traffic (passive, no turn). `home`/`lobby` targets resolve to the user's Home conversation, `expects_decision=true` requests a human decision relayed back to `reply_to` |
+| `session_send` | | Send a message that wakes the target into a reacting turn (`mode="wake"`, the default) within the session or with `cross_session=true`; `mode="note"` is an explicit opt-in for FYI-only traffic (passive, no turn). `home`/`lobby` targets resolve to the user's Home conversation; `parent`/`root` targets give a delegated child a named route to the conversation that delegated it (#2492). `expects_decision=true` requests a human decision relayed back to `reply_to` |
 | `session_list` / `session_search` / `session_switch` / `session_home` / `session_create` | | List, search, create, or switch Web UI sessions |
 
 ## Wakes, Calendar, File Watches, Notifications, Email

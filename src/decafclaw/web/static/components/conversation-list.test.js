@@ -15,6 +15,17 @@ import { FakeWS, flush, makeStore } from '../lib/test-utils.js';
 vi.mock('../lib/toast.js', () => ({ showToast: vi.fn() }));
 vi.mock('../lib/confirm.js', () => ({ showPrompt: vi.fn(), showConfirm: vi.fn() }));
 
+// #2519 — the first Chats render of a page load ensures the Home
+// conversation exists (GET /api/conversations/home) so it lists as an
+// ordinary row. Stub the endpoint for every test here so mounts that don't
+// exercise Home make no network call; Home-specific tests re-mock it with
+// a real conv_id.
+beforeEach(() => {
+  const getHome = vi.spyOn(DefaultService, 'getHomeConversationApiConversationsHomeGet');
+  getHome.mockReset();
+  getHome.mockResolvedValue({ conv_id: '' });
+});
+
 // #1115 — the list renders the server-grouped session hierarchy
 // (`GET /api/sessions`). #2013 removed the sidebar's subagent rows and session
 // chevron: the kebab is a row's only control, and #2033 replaces subagent
@@ -376,7 +387,6 @@ describe('conversation-list kebab visibility (#2013)', () => {
   const HOVER = 'conversation-sidebar .conv-item:hover .conv-menu > summary';
   const FOCUS = 'conversation-sidebar .conv-item:focus-within .conv-menu > summary';
   const OPEN = 'conversation-sidebar .conv-menu[open] > summary';
-  const LAUNCHER = '.vault-action-btns .specialist-launcher > summary';
 
   /** @param {Array<{selectors: string[], style: CSSStyleDeclaration, media: string[]}>} rules */
   const revealRules = (rules) => rules.flatMap((r) => r.selectors.map((selector) => ({
@@ -436,27 +446,14 @@ describe('conversation-list kebab visibility (#2013)', () => {
     expect(rule.style.display).toBe('none');
   });
 
-  // The specialist launcher (#2339) is a <details> too; its label carries its
-  // own affordance, so the injected chevron gets the same suppression.
-  it('suppresses the injected summary chevron on the specialist launcher', async () => {
-    await mountStyled();
-    const rule = styleRules(styleEl.sheet)
-      .flatMap((r) => r.selectors.map((selector) => ({ selector, style: r.style })))
-      .find((r) => r.selector === `${LAUNCHER}::after`);
-    expect(rule).toBeTruthy();
-    expect(rule.style.display).toBe('none');
-  });
-
-  // Scoped narrowly to summaries that carry their own affordance: the thought
-  // block and model-catalog provider are summaries too, and there Pico's
-  // chevron is the only expand affordance.
+  // Scoped narrowly to the one labeled summary that carries its own
+  // affordance: the thought block and model-catalog provider are summaries
+  // too, and there Pico's chevron is the only expand affordance.
   it('limits the summary-chevron suppression to labeled summaries', async () => {
     await mountStyled();
     const offenders = styleRules(styleEl.sheet)
       .flatMap((r) => r.selectors)
-      .filter((selector) => selector.endsWith('::after')
-        && !selector.startsWith(REST)
-        && !selector.startsWith(LAUNCHER));
+      .filter((selector) => selector.endsWith('::after') && !selector.startsWith(REST));
     expect(offenders).toEqual([]);
   });
 });
@@ -872,8 +869,15 @@ describe('conversation-list row actions', () => {
       .find((el) => el.parentElement === list);
     expect(actions).toBeTruthy();
     expect(actions.previousElementSibling.classList.contains('conv-list')).toBe(true);
-    expect(actions.querySelector('.new-conv-btn')).toBeTruthy();
+    // Exactly two create controls (#2519): the new-session menu and + Folder.
+    expect(actions.children).toHaveLength(2);
+    expect(actions.querySelector('.new-session-menu-btn')?.textContent).toContain('+ New');
     expect(actions.querySelector('.wiki-new-folder-btn')).toBeTruthy();
+    // The standalone + Chat / + Specialist buttons and the Home button are gone.
+    expect(actions.querySelector('.new-conv-btn')).toBeFalsy();
+    expect(actions.querySelector('.specialist-launcher')).toBeFalsy();
+    expect(actions.querySelector('.home-lobby-btn')).toBeFalsy();
+    expect(actions.textContent).not.toContain('⌂ Home');
     expect(actions.previousElementSibling.querySelector('.vault-action-btns')).toBeNull();
   });
 });
@@ -1537,10 +1541,12 @@ describe('conversation-list sidebar navigation on selection (#2358)', () => {
   });
 });
 
-// #2339 — launch standalone specialist sessions from the sidebar: the
-// launcher appears only when GET /api/agents has standalone profiles, + Chat
-// stays a single-click ordinary chat, and specialist rows badge their profile.
-describe('specialist launcher and badge (#2339)', () => {
+// #2339/#2519 — the Chats action row's two create controls: the new-session
+// menu (ordinary Chat first, then the standalone specialist profiles from
+// GET /api/agents) and + Folder. The menu portals to a body-level mount and
+// anchors to its trigger with `--nsm-*` variables, flipping above it when the
+// space below is too small; specialist rows still badge their profile.
+describe('new-session menu (#2519)', () => {
   /** @type {any} */
   let list;
 
@@ -1550,23 +1556,64 @@ describe('specialist launcher and badge (#2339)', () => {
     vi.clearAllMocks();
   });
 
-  const agents = [{ name: 'worker', description: 'generic worker' }];
+  const agents = [
+    { name: 'worker', description: 'generic worker' },
+    { name: 'auditor', description: '' },
+  ];
 
-  it('hides the launcher when no standalone profiles exist', async () => {
+  /** Open the menu from its trigger and return the portaled menu element. */
+  async function openMenu() {
+    /** @type {HTMLElement} */ (list.querySelector('.new-session-menu-btn')).click();
+    await list.updateComplete;
+    return /** @type {HTMLElement} */ (document.querySelector('.new-session-menu-mount .new-session-menu'));
+  }
+
+  const menuItems = () => [...document.querySelectorAll('.new-session-menu-mount .new-session-menu-item')]
+    .map((b) => b.querySelector('.new-session-menu-item-name')?.textContent);
+
+  /**
+   * Stubs the trigger's viewport rect so anchoring tests control what the
+   * component measures (jsdom reports zero rects on its own).
+   * @param {Partial<DOMRect>} rect
+   */
+  function stubTriggerRect(rect) {
+    const trigger = /** @type {HTMLElement} */ (list.querySelector('.new-session-menu-btn'));
+    vi.spyOn(trigger, 'getBoundingClientRect').mockReturnValue(/** @type {DOMRect} */ ({
+      left: 0, top: 0, right: 0, bottom: 0, width: 0, height: 0, x: 0, y: 0,
+      toJSON: () => ({}),
+      ...rect,
+    }));
+    return trigger;
+  }
+
+  it('always renders the + New trigger, even with no specialist profiles', async () => {
     const mounted = await mountSessionList({ agents: [] });
     list = mounted.list;
+    const trigger = list.querySelector('.new-session-menu-btn');
+    expect(trigger?.textContent).toContain('+ New');
+    expect(trigger?.getAttribute('aria-haspopup')).toBe('menu');
+    // The standalone + Chat / + Specialist buttons are gone (#2519).
+    expect(list.querySelector('.new-conv-btn')).toBeFalsy();
     expect(list.querySelector('.specialist-launcher')).toBeFalsy();
-    // The ordinary + Chat button is untouched.
-    expect(list.querySelector('.new-conv-btn')?.textContent).toContain('+ Chat');
+    // With no agents the menu still opens — Chat is always offered.
+    const menu = await openMenu();
+    expect(menu).toBeTruthy();
+    expect(menuItems()).toEqual(['Chat']);
   });
 
-  it('hides the launcher when the store has not loaded agents', async () => {
-    const mounted = await mountSessionList();
+  it('lists Chat and every specialist profile in the menu', async () => {
+    const mounted = await mountSessionList({ agents });
     list = mounted.list;
-    expect(list.querySelector('.specialist-launcher')).toBeFalsy();
+    const menu = await openMenu();
+    expect(menu).toBeTruthy();
+    expect(menuItems()).toEqual(['Chat', 'worker', 'auditor']);
+    // Descriptions render when present and stay out of the way when empty.
+    expect(menu.querySelector('.new-session-menu-item')?.querySelector('.new-session-menu-item-desc')?.textContent)
+      .toBe('A new ordinary chat');
+    expect(document.querySelectorAll('.new-session-menu-mount .new-session-menu-item-desc')).toHaveLength(2);
   });
 
-  it('selecting a specialist creates the session in the active folder', async () => {
+  it('selecting a specialist creates the session in the current folder on the active model', async () => {
     const createConversation = vi.fn();
     const mounted = await mountSessionList({
       agents,
@@ -1575,23 +1622,96 @@ describe('specialist launcher and badge (#2339)', () => {
       defaultModel: 'm2',
     });
     list = mounted.list;
-    // The launcher lists the available specialists with descriptions…
-    const launcher = list.querySelector('.specialist-launcher');
-    expect(launcher).toBeTruthy();
-    expect(launcher.querySelector('.specialist-launcher-item')?.textContent).toContain('worker');
-
-    list.querySelector('.specialist-launcher-item').click();
+    const menu = await openMenu();
+    const item = [...menu.querySelectorAll('.new-session-menu-item')].find((b) => b.textContent.includes('worker'));
+    item.click();
+    await list.updateComplete;
     expect(createConversation).toHaveBeenCalledWith('', 'm1', '', 'worker');
+    // Choosing an item closes the menu.
+    expect(document.querySelector('.new-session-menu-mount .new-session-menu')).toBeNull();
   });
 
-  it('keeps + Chat a single click without an agent', async () => {
+  it('selecting Chat creates an ordinary session with no agent', async () => {
     const createConversation = vi.fn();
     const mounted = await mountSessionList({ agents, createConversation, activeModel: 'm1', defaultModel: '' });
     list = mounted.list;
-    list.querySelector('.new-conv-btn').click();
+    const menu = await openMenu();
+    menu.querySelector('.new-session-menu-item').click();
+    await list.updateComplete;
     // Exactly the ordinary-chat signature: no agent argument at all.
     expect(createConversation).toHaveBeenCalledWith('', 'm1', '');
     expect(createConversation.mock.calls[0]).toHaveLength(3);
+    expect(document.querySelector('.new-session-menu-mount .new-session-menu')).toBeNull();
+  });
+
+  it('anchors the menu above a trigger near the viewport bottom', async () => {
+    // The action row hugs the viewport bottom: a trigger at (700, 620) in
+    // jsdom's 1024x768 viewport leaves 96px below — too little for the menu —
+    // so it flips above the trigger like the MCP panel anchors its own (#2351).
+    const mounted = await mountSessionList({ agents });
+    list = mounted.list;
+    stubTriggerRect({ left: 700, top: 620, right: 744, bottom: 664, width: 44, height: 44 });
+    const menu = await openMenu();
+    const style = /** @type {HTMLElement} */ (menu)?.style;
+    expect(style?.getPropertyValue('--nsm-left')).toBe('700px');
+    expect(style?.getPropertyValue('--nsm-top')).toBe('auto');
+    expect(style?.getPropertyValue('--nsm-bottom')).toBe('152px');
+    expect(style?.getPropertyValue('--nsm-width')).toBe('240px');
+    expect(style?.getPropertyValue('--nsm-max')).toBe('320px');
+  });
+
+  it('anchors the menu below a trigger with room underneath', async () => {
+    const mounted = await mountSessionList({ agents });
+    list = mounted.list;
+    stubTriggerRect({ left: 100, top: 100, right: 144, bottom: 144, width: 44, height: 44 });
+    const menu = await openMenu();
+    const style = /** @type {HTMLElement} */ (menu)?.style;
+    expect(style?.getPropertyValue('--nsm-left')).toBe('100px');
+    expect(style?.getPropertyValue('--nsm-top')).toBe('148px');
+    expect(style?.getPropertyValue('--nsm-bottom')).toBe('auto');
+  });
+
+  it('keeps the default placement when no trigger is in view', async () => {
+    // jsdom reports zero rects: the component publishes no anchor variables
+    // and the menu keeps its CSS default bottom-right placement.
+    const mounted = await mountSessionList({ agents });
+    list = mounted.list;
+    const menu = await openMenu();
+    const style = /** @type {HTMLElement} */ (menu)?.style;
+    expect(style?.getPropertyValue('--nsm-left')).toBe('');
+    expect(style?.getPropertyValue('--nsm-top')).toBe('');
+  });
+
+  it('closes on an outside click', async () => {
+    const mounted = await mountSessionList({ agents });
+    list = mounted.list;
+    const menu = await openMenu();
+    expect(menu).toBeTruthy();
+    document.body.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    await list.updateComplete;
+    expect(document.querySelector('.new-session-menu-mount .new-session-menu')).toBeNull();
+  });
+
+  it('closes on Escape and returns focus to the trigger', async () => {
+    const mounted = await mountSessionList({ agents });
+    list = mounted.list;
+    const trigger = /** @type {HTMLElement} */ (list.querySelector('.new-session-menu-btn'));
+    trigger.focus();
+    await openMenu();
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    await list.updateComplete;
+    expect(document.querySelector('.new-session-menu-mount .new-session-menu')).toBeNull();
+    expect(document.activeElement).toBe(trigger);
+  });
+
+  it('closes when the sidebar leaves the Chats section', async () => {
+    const mounted = await mountSessionList({ agents });
+    list = mounted.list;
+    await openMenu();
+    expect(document.querySelector('.new-session-menu-mount .new-session-menu')).toBeTruthy();
+    list.active = false;
+    await list.updateComplete;
+    expect(document.querySelector('.new-session-menu-mount .new-session-menu')).toBeNull();
   });
 
   it('badges specialist session rows with their profile', async () => {
@@ -1619,5 +1739,111 @@ describe('specialist launcher and badge (#2339)', () => {
     list = mounted.list;
     const row = list.querySelector('.conv-session .conv-item');
     expect(row.querySelector('.conv-type-badge')).toBeFalsy();
+  });
+});
+
+// #2519 — Home is no longer a sidebar button. On the first Chats render of a
+// page load the list makes sure the store's listing includes the Home
+// conversation: when the store holds none, it fetches (or lazily creates) it
+// through GET /api/conversations/home and refreshes the session list so the
+// row appears like any other. Session tools and notification links keep
+// creating Home on their own.
+describe('conversation-list Home row (#2519)', () => {
+  /** @type {any} */
+  let list;
+
+  afterEach(() => {
+    list?.remove();
+    document.body.replaceChildren();
+    vi.clearAllMocks();
+  });
+
+  /** @param {object} [overrides] */
+  function makeStore(overrides = {}) {
+    return Object.assign(new EventTarget(), {
+      currentConvId: '',
+      conversations: [{ conv_id: 'web-alice-r1', title: 'Root chat' }],
+      sessions: [],
+      pinnedSessions: [],
+      folders: [],
+      activeModel: '',
+      defaultModel: '',
+      currentFolder: '',
+      selectConversation: vi.fn(),
+      listConversations: vi.fn(),
+      listSessions: vi.fn(),
+      ...overrides,
+    });
+  }
+
+  /** @param {object} store */
+  async function mountList(store) {
+    list = /** @type {any} */ (document.createElement('conversation-list'));
+    document.body.append(list);
+    list.store = store;
+    list.active = true;
+    await list.updateComplete;
+    return list;
+  }
+
+  /** Let the fire-and-forget home fetch chain settle. */
+  const settle = () => new Promise((r) => setTimeout(r, 0));
+
+  it('fetches Home and refreshes the session list when the store holds none', async () => {
+    const getHome = vi.spyOn(DefaultService, 'getHomeConversationApiConversationsHomeGet');
+    getHome.mockResolvedValue({ conv_id: 'web-testuser-home' });
+    const store = makeStore();
+    await mountList(store);
+    await vi.waitFor(() => expect(store.listSessions).toHaveBeenCalledWith(''));
+    expect(getHome).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not fetch when the flat listing already includes Home', async () => {
+    const getHome = vi.spyOn(DefaultService, 'getHomeConversationApiConversationsHomeGet');
+    const store = makeStore({
+      conversations: [
+        { conv_id: 'web-alice-r1', title: 'Root chat' },
+        { conv_id: 'web-testuser-home', title: 'Home' },
+      ],
+    });
+    await mountList(store);
+    await settle();
+    expect(getHome).not.toHaveBeenCalled();
+  });
+
+  it('recognizes Home inside the session hierarchy', async () => {
+    const getHome = vi.spyOn(DefaultService, 'getHomeConversationApiConversationsHomeGet');
+    const store = makeStore({
+      conversations: [],
+      sessions: [{
+        session_id: 'web-testuser-home',
+        title: 'Home',
+        conversations: [{ conv_id: 'web-testuser-home', title: 'Home', kind: 'parent' }],
+      }],
+    });
+    await mountList(store);
+    await settle();
+    expect(getHome).not.toHaveBeenCalled();
+  });
+
+  it('fetches only once per page load', async () => {
+    const getHome = vi.spyOn(DefaultService, 'getHomeConversationApiConversationsHomeGet');
+    getHome.mockResolvedValue({ conv_id: 'web-testuser-home' });
+    const store = makeStore();
+    await mountList(store);
+    await vi.waitFor(() => expect(getHome).toHaveBeenCalledTimes(1));
+    // Later renders (store changes, folder refreshes) never refetch Home.
+    store.dispatchEvent(new Event('change'));
+    store.dispatchEvent(new Event('change'));
+    await list.updateComplete;
+    await settle();
+    expect(getHome).toHaveBeenCalledTimes(1);
+  });
+
+  it('renders no Home button anywhere in the sidebar', async () => {
+    const store = makeStore();
+    await mountList(store);
+    expect(list.querySelector('.home-lobby-btn')).toBeFalsy();
+    expect(list.textContent).not.toContain('⌂ Home');
   });
 });

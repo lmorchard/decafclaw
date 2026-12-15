@@ -4,7 +4,9 @@ Pure functions — no LLM calls, no I/O. `runner.py` wires these into the eval
 result bundle. Per-turn diagnostics reuse the context sidecar written by
 `agent.py:_write_diagnostics` (see #531); axis aggregation powers the
 failure-mode scorecard (see #528); the wasted-turn audit (#2285) flags
-redundant/no-op/repeated tool turns across eval transcripts.
+redundant/no-op/repeated tool turns across eval transcripts; and
+``detect_json_dump`` (#2211) separates "model declined to act" from
+"model wrote the tool call as prose JSON" on failed cases.
 """
 
 from __future__ import annotations
@@ -33,6 +35,53 @@ READ_TOOL_ARGS: dict[str, str] = {
 }
 
 _WIKI_RE = re.compile(r"\[\[([^\]]+)\]\]")
+
+# Top-level JSON keys that mark an object as tool-call-shaped (#2211): the
+# model wrote a tool call as prose — a JSON blob like
+# ``{"tool": "bash", "command": "ls"}`` — instead of using the
+# function-calling interface. Kept to unambiguously call-shaped argument
+# names; generic prose keys (``name``, ``content``, ``text``) are excluded
+# so ordinary answers never trip the counter.
+TOOL_CALL_JSON_KEYS: frozenset[str] = frozenset(
+    {
+        "tool",
+        "command",
+        "cmd",
+        "args",
+        "arguments",
+        "path",
+        "file_path",
+        "url",
+        "query",
+        "pattern",
+    }
+)
+
+
+def detect_json_dump(text: str) -> bool:
+    """True when ``text`` contains a JSON object with tool-call-shaped keys (#2211).
+
+    The failure mode this separates: a model that tried to act and used the
+    wrong channel (prose JSON instead of a function call) reports the same
+    ``expect_tool`` failure as a model that declined to act. The detector
+    scans every ``{`` position in ``text`` (fences and prose included) and
+    parses forward with :meth:`json.JSONDecoder.raw_decode`; any object
+    whose top-level keys intersect :data:`TOOL_CALL_JSON_KEYS` is a dump.
+    Malformed JSON and brace-less text degrade to ``False`` — never raises.
+    """
+    if not text or "{" not in text:
+        return False
+    decoder = json.JSONDecoder()
+    idx = text.find("{")
+    while idx != -1:
+        try:
+            obj, _end = decoder.raw_decode(text, idx)
+        except ValueError:
+            obj = None
+        if isinstance(obj, dict) and TOOL_CALL_JSON_KEYS.intersection(obj):
+            return True
+        idx = text.find("{", idx + 1)
+    return False
 
 
 def parse_axes(case: dict) -> list[str]:

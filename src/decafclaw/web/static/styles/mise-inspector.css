@@ -261,3 +261,41 @@ button.mise-details-toggle {
 button.mise-details-toggle:hover {
   color: var(--pico-color);
 }
+
+/* "Talk to Moka" dispatch (#2515): hands a section/fault payload to the
+   agent in the Home/Lobby conversation. Tag-qualified (button.foo) so Pico's
+   `button:not(...)` specificity does not override it. */
+button.mise-talk-btn {
+  background: none;
+  border: 1px solid var(--pico-muted-border-color);
+  border-radius: 4px;
+  padding: 0.05rem 0.4rem;
+  margin: 0;
+  cursor: pointer;
+  font-size: 0.65rem;
+  line-height: 1.4;
+  color: var(--pico-primary, #4A90D9);
+  white-space: nowrap;
+}
+
+button.mise-talk-btn:hover {
+  background: var(--pico-secondary-hover-background);
+}
+
+/* Fault rows carry a row-level dispatch button: flex layout keeps the
+   button visible while the row text ellipsizes. */
+.mise-panel-mount .mise-detail-actionable {
+  display: flex;
+  align-items: baseline;
+  gap: 0.35rem;
+}
+
+.mise-panel-mount .mise-detail-actionable > a,
+.mise-panel-mount .mise-detail-actionable > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.mise-panel-mount .mise-detail-actionable > button {
+  flex-shrink: 0;
+}

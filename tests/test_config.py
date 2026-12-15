@@ -1375,7 +1375,7 @@ class TestToolOutputBounds:
 
         Unlike ``max_tool_output_bytes`` (null disables the cap), the line and
         disk bounds are safety limits — a null is not a usable value, so it falls
-        back to the default instead of flowing into the _StreamCollector, which
+        back to the default instead of flowing into the StreamCollector, which
         takes non-optional ints.
         """
         agent_dir = tmp_path / "decafclaw"

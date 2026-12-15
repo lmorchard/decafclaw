@@ -69,7 +69,12 @@ credentials (API keys, JWTs, private-key blocks, credential-named URL query
 parameters). Credentials are redacted to placeholders before the result enters
 context, a spill capture, or the archive. Flagged results get a
 `[security-warning: ...]` marker but are never suppressed, and a clean success
-keeps `is_error` false.
+keeps `is_error` false. On top of the guard's own regex tier, the shared #2444
+scrubber (`src/decafclaw/output_redaction.py`) redacts high-confidence secrets
+— URL userinfo credentials, HTTP Authorization headers, and
+runtime-configured secret values — to `<redacted>`; the same scrubber also
+protects saved `tool_outputs` capture artifacts and shell stdout/stderr spill
+artifacts.
 
 Options:
 

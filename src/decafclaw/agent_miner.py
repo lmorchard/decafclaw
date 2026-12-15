@@ -7,13 +7,16 @@ spec:
 - **Deterministic pre-pass (this module, zero LLM cost):** stream the
   rolling 30–60 day window (default 45) of ``workspace/tool_usage.jsonl``
   and the per-conversation sidecars (``sessions/*/skills.json``,
-  ``sessions/*/context.json``), compute skill co-occurrence pairs,
-  high-call "skill-less" interactive session footprint themes, the
-  empirical 90%-coverage minimal toolset, and the in-window fixed-prefix
-  rent context, then diff against the
-  already-defined ``agents/<name>.md`` profiles so known patterns are
-  suppressed and only net-new recurring patterns surface. Everything is
-  streaming/bounded-memory so it runs cleanly on a 3 GB VM.
+  ``sessions/*/context.json``), compute skill co-occurrence pairs
+  (guarded against baseline noise per #2525: always-loaded skills never
+  pair, recurring schedule wakeups collapse to one entity per schedule,
+  a pair must beat its independent expectation, and a pair draft without
+  observed tool evidence is withheld), high-call "skill-less"
+  interactive session footprint themes, the empirical 90%-coverage
+  minimal toolset, and the in-window fixed-prefix rent context, then diff
+  against the already-defined ``agents/<name>.md`` profiles so known
+  patterns are suppressed and only net-new recurring patterns surface.
+  Everything is streaming/bounded-memory so it runs cleanly on a 3 GB VM.
 - **LLM synthesis pass (bundled ``agents/agent-miner.md`` profile):** a
   stripped specialist reviews ONLY the condensed aggregation summary this
   module renders (never raw mega-transcripts), names candidate profiles,
@@ -44,8 +47,9 @@ from itertools import combinations
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Iterator
 
-from .agents import discover_agents
+from .agents import SHELL_TOOL_FAMILY, discover_agents
 from .conversation_paths import _is_child_conv_id, iter_conversation_dirs, sidecar_path
+from .scheduled_activity import CONV_ID_RE
 from .tool_telemetry import iter_records
 
 if TYPE_CHECKING:
@@ -57,11 +61,21 @@ log = logging.getLogger(__name__)
 #: issue specifies; operators widen/narrow it with ``--days``.
 DEFAULT_WINDOW_DAYS = 45
 
+#: Bundles whose observed sessions used a shell-family (untyped) tool get one
+#: deterministic workflow stub to capture the command step in code.
+_UNTYPED_TOOLS = frozenset(SHELL_TOOL_FAMILY)
+
 #: A footprint theme needs at least this many conversations behind it.
 MIN_CLUSTER_CONVERSATIONS = 2
 
 #: A skill pair needs at least this many sessions co-activating both.
 MIN_COOCCURRENCE_SESSIONS = 3
+
+#: A pair must co-occur at least this many times more often than its
+#: independent marginal frequencies predict (#2525). A pair at chance level
+#: (lift ≈ 1.0) — like the always-loaded baseline trio in the captured run —
+#: is explained by frequency, not task shape.
+MIN_PAIR_LIFT = 1.5
 
 #: A skill-less conversation counts toward themes at this call volume.
 SKILLESS_MIN_CALLS = 20
@@ -72,6 +86,9 @@ COVERAGE_TARGET = 0.9
 #: A pattern whose observed error rate reaches this gets a ``frontier``
 #: tier hint instead of ``local-fast``.
 FRONTIER_ERROR_RATE = 0.2
+
+#: Per-candidate evidence stays bounded: top tools by call count.
+EVIDENCE_TOP_TOOLS = 8
 
 #: Sidecar files whose mtimes make up a conversation's recency signal.
 _RECENCY_FILES = ("archive.jsonl", "skills.json", "context.json")
@@ -113,6 +130,7 @@ class _ConvUsage:
     calls: int = 0
     errors: int = 0
     tool_counts: Counter[str] = field(default_factory=Counter)
+    tool_errors: Counter[str] = field(default_factory=Counter)
 
     @property
     def tools(self) -> frozenset[str]:
@@ -140,6 +158,8 @@ def _telemetry_index(config, *, since: datetime) -> tuple[dict[str, _ConvUsage],
                 usage.tool_counts[tool] += 1
             if record.get("outcome") == "error":
                 usage.errors += 1
+                if tool:
+                    usage.tool_errors[tool] += 1
         if tool:
             tool_totals[tool] += 1
     return per_conv, tool_totals, records
@@ -232,6 +252,14 @@ class SessionSlice:
     tools: tuple[str, ...] = ()
     #: Exact per-tool call counts for this conversation.
     tool_counts: dict[str, int] = field(default_factory=dict)
+    #: Exact per-tool error counts for this conversation.
+    tool_error_counts: dict[str, int] = field(default_factory=dict)
+    #: A scheduled turn's conversation (``schedule-`` prefix).
+    scheduled: bool = False
+    #: The schedule's name when ``scheduled`` and the conv_id parses as
+    #: ``schedule-{name}-{timestamp}``; None otherwise. Recurring wakeups of
+    #: one schedule share a name (#2525).
+    schedule_name: str | None = None
     #: Fixed-prefix token estimate from ``context.json``; None without it.
     prefix_tokens: int | None = None
 
@@ -254,6 +282,12 @@ def scan_sessions(config, *, since: datetime, usage: dict[str, _ConvUsage]) -> l
         elif isinstance(skills_raw, list):
             activated = tuple(sorted(str(name) for name in skills_raw))
         conv_usage = usage.get(conv_id)
+        scheduled = conv_id.startswith("schedule-")
+        schedule_name = None
+        if scheduled:
+            match = CONV_ID_RE.match(conv_id)
+            if match:
+                schedule_name = match.group(1)
         slices.append(
             SessionSlice(
                 conv_id=conv_id,
@@ -262,6 +296,9 @@ def scan_sessions(config, *, since: datetime, usage: dict[str, _ConvUsage]) -> l
                 tool_errors=conv_usage.errors if conv_usage else 0,
                 tools=tuple(sorted(conv_usage.tool_counts)) if conv_usage else (),
                 tool_counts=dict(conv_usage.tool_counts) if conv_usage else {},
+                tool_error_counts=dict(conv_usage.tool_errors) if conv_usage else {},
+                scheduled=scheduled,
+                schedule_name=schedule_name,
                 prefix_tokens=_prefix_tokens(conv_dir),
             )
         )
@@ -274,9 +311,11 @@ class FootprintCluster:
 
     tools: tuple[str, ...]
     tool_calls: Counter[str]
+    tool_errors: Counter[str]
     conversation_ids: list[str]
     calls: int
     errors: int
+    scheduled_sessions: int = 0
 
     @property
     def sessions(self) -> int:
@@ -292,6 +331,7 @@ def skillless_themes(
     *,
     min_calls: int = SKILLESS_MIN_CALLS,
     min_conversations: int = MIN_CLUSTER_CONVERSATIONS,
+    baseline: frozenset[str] = frozenset(),
 ) -> tuple[list[FootprintCluster], list[SessionSlice]]:
     """Footprint themes among high-call, skill-less INTERACTIVE sessions.
 
@@ -299,11 +339,18 @@ def skillless_themes(
     by at least ``min_conversations`` sessions (the repeatable task shapes
     a specialist could own); ``solos`` are single high-call skill-less
     conversations kept as observations for the synthesis pass.
+
+    ``baseline`` holds always-loaded skill names (#2525): a session whose
+    skills are all baseline counts as skill-less — those skills ride on
+    every ordinary turn and say nothing about the task.
     """
     eligible = [
         s
         for s in sessions
-        if not _is_child_conv_id(s.conv_id) and not s.activated_skills and s.tool_calls >= min_calls and s.tools
+        if not _is_child_conv_id(s.conv_id)
+        and all(skill in baseline for skill in s.activated_skills)
+        and s.tool_calls >= min_calls
+        and s.tools
     ]
     groups: dict[frozenset[str], list[SessionSlice]] = defaultdict(list)
     for session in eligible:
@@ -314,15 +361,19 @@ def skillless_themes(
     for tools, group in groups.items():
         if len(group) >= min_conversations:
             tool_calls: Counter[str] = Counter()
+            tool_errors: Counter[str] = Counter()
             for session in group:
                 tool_calls.update(session.tool_counts)
+                tool_errors.update(session.tool_error_counts)
             clusters.append(
                 FootprintCluster(
                     tools=tuple(sorted(tools)),
                     tool_calls=tool_calls,
+                    tool_errors=tool_errors,
                     conversation_ids=sorted(s.conv_id for s in group),
                     calls=sum(s.tool_calls for s in group),
                     errors=sum(s.tool_errors for s in group),
+                    scheduled_sessions=sum(1 for s in group if s.scheduled),
                 )
             )
         else:
@@ -339,35 +390,102 @@ class CooccurrencePair:
     skills: tuple[str, str]
     session_count: int
     sample_sessions: list[str]
+    session_ids: list[str]
+
+
+def always_loaded_baseline(config) -> frozenset[str]:
+    """Names of the always-loaded skills — the per-turn baseline (#2525).
+
+    These activate on every ordinary turn and persist into each
+    conversation's ``skills.json``, so they are baseline noise, not task
+    signal: excluded from pair generation and from the skill-less test.
+    The set mirrors what ``skills.activate_always_loaded`` activates —
+    ``always_loaded`` skills outside the workspace tier (discovery strips
+    the flag there; the tier check is defense in depth). Reads
+    ``config.discovered_skills`` when populated (app runtime) and falls
+    back to a fresh discovery for the CLI path, where ``load_config``
+    leaves the list empty.
+    """
+    infos = config.discovered_skills
+    if not infos:
+        from .skills import discover_skills  # noqa: PLC0415 — same cycle-break pattern as schedule_gaps
+
+        infos = discover_skills(config)
+    return frozenset(info.name for info in infos if info.always_loaded and info.trust_tier != "workspace")
+
+
+def _entity_key(session: SessionSlice) -> str:
+    """The counting unit for a session: one schedule counts once, however many wakeups it fires (#2525)."""
+    if session.schedule_name:
+        return f"schedule:{session.schedule_name}"
+    return session.conv_id
 
 
 def cooccurrence_pairs(
-    sessions: list[SessionSlice], *, min_sessions: int = MIN_COOCCURRENCE_SESSIONS, top: int = 5
+    sessions: list[SessionSlice],
+    *,
+    min_sessions: int = MIN_COOCCURRENCE_SESSIONS,
+    min_lift: float = MIN_PAIR_LIFT,
+    baseline: frozenset[str] = frozenset(),
+    top: int = 5,
 ) -> list[CooccurrencePair]:
     """Skill pairs that recur together across sessions, strongest first.
 
     A pair is the deterministic signature of a repeatable task shape:
     when the same two skills carry N sessions, a specialist pinning both
     (scoped to their tools) is a candidate.
+
+    Three guards keep baseline noise from posing as signal (#2525):
+    always-loaded skills (``baseline``) never form pairs; recurring
+    schedule wakeups collapse to one entity per schedule name; and a pair
+    must beat its independent expectation (``min_lift`` over the marginal
+    frequencies) — a pair at chance level is explained by frequency, not
+    task shape.
     """
-    pair_sessions: dict[tuple[str, str], list[str]] = defaultdict(list)
+    # One entry per distinct counting entity: its key, its conv ids, and the
+    # on-demand skills it activates (union across a schedule's wakeups).
+    entity_skills: dict[str, set[str]] = {}
+    entity_conv_ids: dict[str, list[str]] = defaultdict(list)
     for session in sessions:
-        if len(session.activated_skills) < 2:
+        skills = tuple(s for s in session.activated_skills if s not in baseline)
+        if len(skills) < 2:
             continue
-        for a, b in combinations(session.activated_skills, 2):
+        key = _entity_key(session)
+        entity_skills.setdefault(key, set()).update(skills)
+        entity_conv_ids[key].append(session.conv_id)
+    total = len(entity_skills)
+    if total == 0:
+        return []
+
+    skill_entities: Counter[str] = Counter()
+    for skills in entity_skills.values():
+        skill_entities.update({skill: 1 for skill in skills})
+    pair_entities: dict[tuple[str, str], set[str]] = defaultdict(set)
+    for key, skills in entity_skills.items():
+        for a, b in combinations(sorted(skills), 2):
             # Sorted key: the pair is order-independent, so (a, b) and
             # (b, a) spellings of one pattern share one counter.
             pair = (a, b) if a <= b else (b, a)
-            pair_sessions[pair].append(session.conv_id)
-    pairs = [
-        CooccurrencePair(
-            skills=pair,
-            session_count=len(conv_ids),
-            sample_sessions=sorted(set(conv_ids))[:3],
+            pair_entities[pair].add(key)
+
+    pairs = []
+    for pair, entities in pair_entities.items():
+        observed = len(entities)
+        if observed < min_sessions:
+            continue
+        a, b = pair
+        expected = total * (skill_entities[a] / total) * (skill_entities[b] / total)
+        if expected <= 0 or observed < expected * min_lift:
+            continue
+        conv_ids = sorted({cid for key in entities for cid in entity_conv_ids[key]})
+        pairs.append(
+            CooccurrencePair(
+                skills=pair,
+                session_count=observed,
+                sample_sessions=conv_ids[:3],
+                session_ids=conv_ids,
+            )
         )
-        for pair, conv_ids in pair_sessions.items()
-        if len(conv_ids) >= min_sessions
-    ]
     pairs.sort(key=lambda p: (-p.session_count, p.skills))
     return pairs[:top]
 
@@ -415,6 +533,54 @@ def _tier_hint(error_rate: float) -> tuple[str, str]:
     return "local-fast", f"observed tool-error rate {error_rate:.0%} — routine work a fast local model handles"
 
 
+def _schedule_share(scheduled: int, sessions: int) -> float:
+    return round(scheduled / sessions, 3) if sessions else 0.0
+
+
+def _tool_evidence(tool_calls: Counter[str], tool_errors: Counter[str]) -> list[dict[str, Any]]:
+    """Top tools by call count with per-tool error rates (bounded)."""
+    ordered = sorted(tool_calls.items(), key=lambda kv: (-kv[1], kv[0]))[:EVIDENCE_TOP_TOOLS]
+    return [
+        {
+            "tool": tool,
+            "calls": calls,
+            "errors": tool_errors.get(tool, 0),
+            "error_rate": round(tool_errors.get(tool, 0) / calls, 3) if calls else 0.0,
+        }
+        for tool, calls in ordered
+    ]
+
+
+def _skill_draft(candidate_name: str, tool_calls: Counter[str], *, sessions: int, days: int) -> dict[str, Any] | None:
+    """Derive the paired-skill draft from the observed untyped steps.
+
+    Only a shell-family call is evidence that a deterministic step escaped
+    into a command. Without one, every observed step already has a tool, so
+    the bundle ships a profile only and the README says why.
+    """
+    untyped = sorted(tool for tool in tool_calls if tool in _UNTYPED_TOOLS)
+    if not untyped:
+        return None
+    return {
+        "name": f"{candidate_name}-workflow",
+        "tool": f"{candidate_name.replace('-', '_')}_workflow",
+        "untyped_tools": untyped,
+        "sessions": sessions,
+        "days": days,
+    }
+
+
+def _body_guidance(sessions: int, skill_draft: dict[str, Any] | None, *, pin_skills: bool) -> str:
+    """Draft body: judgment plus the deterministic step, never command prose."""
+    text = f"Your work mirrors {sessions} recent sessions."
+    if pin_skills:
+        text += " Pin the listed skills."
+    text += " Use only the declared tools; a task that needs another tool is a capability gap to report."
+    if skill_draft:
+        text += f" Run `{skill_draft['tool']}` for the repeated deterministic steps instead of composing commands."
+    return text
+
+
 def _slug(text: str) -> str:
     slug = re.sub(r"[^a-z0-9]+", "-", text.lower()).strip("-")
     return slug or "candidate"
@@ -446,6 +612,9 @@ def _footprint_candidate(cluster: FootprintCluster, *, taken: set[str], days: in
     ordered = sorted(cluster.tool_calls.items(), key=lambda kv: (-kv[1], kv[0]))
     name = _unique_name(_slug("-".join(tool for tool, _ in ordered[:2])), taken)
     tier, rationale = _tier_hint(cluster.error_rate)
+    tool_evidence = _tool_evidence(cluster.tool_calls, cluster.tool_errors)
+    share = _schedule_share(cluster.scheduled_sessions, cluster.sessions)
+    skill_draft = _skill_draft(name, cluster.tool_calls, sessions=cluster.sessions, days=days)
     return Candidate(
         name=name,
         kind="tool-footprint",
@@ -458,50 +627,91 @@ def _footprint_candidate(cluster: FootprintCluster, *, taken: set[str], days: in
                 f"{cluster.calls} tool calls in {days} days)"
             ),
             "sessions": cluster.sessions,
+            "scheduled_sessions": cluster.scheduled_sessions,
+            "schedule_share": share,
             "calls": cluster.calls,
             "errors": cluster.errors,
             "error_rate": round(cluster.error_rate, 3),
             "tools": list(cluster.tools),
             "tool_calls": dict(cluster.tool_calls),
+            "tool_errors": dict(cluster.tool_errors),
+            "tool_evidence": tool_evidence,
+            "skill_draft": skill_draft,
             "sample_conversations": cluster.conversation_ids[:5],
-            "summary_line": f"{cluster.sessions} sessions / {cluster.calls} calls — {', '.join(cluster.tools)}",
+            "summary_line": (
+                f"{cluster.sessions} sessions ({cluster.scheduled_sessions} scheduled, {share:.0%}) / "
+                f"{cluster.calls} calls / {cluster.errors} errors ({cluster.error_rate:.0%}) — "
+                f"{', '.join(cluster.tools)}" + (f"; paired skill: {skill_draft['name']}" if skill_draft else "")
+            ),
             "draft_note": (
                 f"Generated from {cluster.sessions} sessions / {cluster.calls} tool calls in the last "
                 f"{days} days. Review before installing."
             ),
-            "body_guidance": (
-                f"Your work mirrors {cluster.sessions} recent sessions that ran without skills using "
-                f"exactly these tools; stay inside this allowlist and say so when a task needs a tool "
-                f"outside it."
-            ),
+            "body_guidance": _body_guidance(cluster.sessions, skill_draft, pin_skills=False),
         },
     )
 
 
-def _pair_candidate(pair: CooccurrencePair, *, taken: set[str], days: int) -> Candidate:
+def _pair_candidate(
+    pair: CooccurrencePair,
+    *,
+    sessions_by_id: dict[str, SessionSlice],
+    taken: set[str],
+    days: int,
+) -> Candidate:
     name = _unique_name(_slug(f"{pair.skills[0]}-{pair.skills[1]}"), taken)
+    group = [sessions_by_id[sid] for sid in pair.session_ids if sid in sessions_by_id]
+    calls = sum(session.tool_calls for session in group)
+    errors = sum(session.tool_errors for session in group)
+    tool_calls: Counter[str] = Counter()
+    tool_errors: Counter[str] = Counter()
+    for session in group:
+        tool_calls.update(session.tool_counts)
+        tool_errors.update(session.tool_error_counts)
+    error_rate = errors / calls if calls else 0.0
+    tier, rationale = _tier_hint(error_rate)
+    tool_evidence = _tool_evidence(tool_calls, tool_errors)
+    tools = [entry["tool"] for entry in tool_evidence]
+    # Distinct entities, not wakeups: one schedule counts once however often
+    # it fired (#2525).
+    entities = {_entity_key(session) for session in group}
+    scheduled = sum(1 for key in entities if key.startswith("schedule:"))
+    share = _schedule_share(scheduled, len(entities))
+    skill_draft = _skill_draft(name, tool_calls, sessions=pair.session_count, days=days)
     return Candidate(
         name=name,
         kind="skill-pair",
-        tier_hint="local-fast",
-        tier_rationale="skill-pair candidates carry no tool-error signal; start local-fast and escalate on friction",
+        tier_hint=tier,
+        tier_rationale=rationale,
         evidence={
             "description": (
                 f"Specialist pairing the {pair.skills[0]} and {pair.skills[1]} skills "
                 f"({pair.session_count} sessions in {days} days)"
             ),
             "sessions": pair.session_count,
+            "scheduled_sessions": scheduled,
+            "schedule_share": share,
+            "calls": calls,
+            "errors": errors,
+            "error_rate": round(error_rate, 3),
             "skills": list(pair.skills),
+            "tools": tools,
+            "tool_calls": {entry["tool"]: entry["calls"] for entry in tool_evidence},
+            "tool_errors": {entry["tool"]: entry["errors"] for entry in tool_evidence},
+            "tool_evidence": tool_evidence,
+            "skill_draft": skill_draft,
             "sample_sessions": pair.sample_sessions,
-            "summary_line": f"{pair.session_count} sessions — {' + '.join(pair.skills)}",
+            "summary_line": (
+                f"{pair.session_count} sessions ({scheduled} scheduled, {share:.0%}) / "
+                f"{calls} calls / {errors} errors ({error_rate:.0%}) — "
+                f"{' + '.join(pair.skills)}; tools: {', '.join(tools) or '(none)'}"
+                + (f"; paired skill: {skill_draft['name']}" if skill_draft else "")
+            ),
             "draft_note": (
                 f"Generated from {pair.session_count} sessions co-activating these skills in the last "
                 f"{days} days. Review before installing."
             ),
-            "body_guidance": (
-                f"Your work mirrors {pair.session_count} recent sessions that paired these skills; pin "
-                f"them and stay inside the skills' tool surface."
-            ),
+            "body_guidance": _body_guidance(pair.session_count, skill_draft, pin_skills=True),
         },
     )
 
@@ -541,6 +751,11 @@ class MiningResult:
     solo_skillless: list[dict[str, Any]]
     schedule_gaps: list[dict[str, str]]
     known_profiles: list[str]
+    #: Always-loaded skill names excluded from pair mining (#2525), so the
+    #: synthesis pass can judge the baseline without reading source.
+    baseline_skills: list[str]
+    #: Patterns that qualified but lacked the evidence to draft (#2525).
+    withheld: list[dict[str, Any]]
 
 
 def mine_candidates(
@@ -556,8 +771,10 @@ def mine_candidates(
 
     per_conv, tool_totals, records = _telemetry_index(config, since=since)
     sessions = scan_sessions(config, since=since, usage=per_conv)
-    clusters, solos = skillless_themes(sessions)
-    pairs = cooccurrence_pairs(sessions)
+    baseline = always_loaded_baseline(config)
+    clusters, solos = skillless_themes(sessions, baseline=baseline)
+    pairs = cooccurrence_pairs(sessions, baseline=baseline)
+    sessions_by_id = {session.conv_id: session for session in sessions}
 
     profiles = discover_agents(config)
     known = sorted(profile.name for profile in profiles)
@@ -569,6 +786,7 @@ def mine_candidates(
     # occupy slots and hide net-new ones.
     candidates: list[Candidate] = []
     suppressed: list[dict[str, Any]] = []
+    withheld: list[dict[str, Any]] = []
 
     fresh_footprints = 0
     for cluster in clusters:
@@ -587,9 +805,21 @@ def mine_candidates(
         if covered:
             suppressed.append({"kind": "skill-pair", "pattern": " + ".join(pair.skills), "covered_by": covered})
             continue
+        group = [sessions_by_id[sid] for sid in pair.session_ids if sid in sessions_by_id]
+        if not any(session.tool_counts for session in group):
+            # A pair draft without a tool allowlist cannot be scoped (#2525
+            # cause 3): withhold it instead of emitting an unscoped draft.
+            withheld.append(
+                {
+                    "kind": "skill-pair",
+                    "pattern": " + ".join(pair.skills),
+                    "reason": "no observed tool calls in the pair's sessions — no tool allowlist to draft",
+                }
+            )
+            continue
         if fresh_pairs >= top:
             continue
-        candidates.append(_pair_candidate(pair, taken=taken, days=days))
+        candidates.append(_pair_candidate(pair, sessions_by_id=sessions_by_id, taken=taken, days=days))
         fresh_pairs += 1
 
     return MiningResult(
@@ -606,6 +836,8 @@ def mine_candidates(
         solo_skillless=[{"conv_id": s.conv_id, "calls": s.tool_calls, "tools": list(s.tools)} for s in solos],
         schedule_gaps=schedule_gaps(config),
         known_profiles=known,
+        baseline_skills=sorted(baseline),
+        withheld=withheld,
     )
 
 
@@ -617,7 +849,18 @@ def draft_candidate_markdown(candidate: Candidate) -> str:
     model names — the operator substitutes real ``model_configs`` keys.
     Nothing here is ever installed: drafts live under
     ``workspace/agent_candidates/`` for human review.
+
+    ``tools`` is definitive. Observed command-family tools are never
+    declared; their deterministic step becomes the paired skill's stub,
+    whose tool name is declared instead.
     """
+    skill_draft = candidate.evidence.get("skill_draft")
+    declared = [tool for tool in candidate.evidence.get("tools", []) if tool not in _UNTYPED_TOOLS]
+    skills = [skill for skill in candidate.evidence.get("skills", [])]
+    if skill_draft:
+        if skill_draft["name"] not in skills:
+            skills.append(skill_draft["name"])
+        declared.append(skill_draft["tool"])
     lines = [
         "---",
         f"name: {candidate.name}",
@@ -626,12 +869,12 @@ def draft_candidate_markdown(candidate: Candidate) -> str:
         f"# Model tier recommendation: {candidate.tier_hint} — {candidate.tier_rationale}",
         "# Set `model:` to real model_configs names for this tier, or omit it to inherit the caller's model.",
     ]
-    if candidate.evidence.get("skills"):
+    if skills:
         lines.append("skills:")
-        lines.extend(f"  - {skill}" for skill in candidate.evidence["skills"])
-    if candidate.evidence.get("tools"):
+        lines.extend(f"  - {skill}" for skill in skills)
+    if declared:
         lines.append("tools:")
-        lines.extend(f"  - {tool}" for tool in candidate.evidence["tools"])
+        lines.extend(f"  - {tool}" for tool in declared)
     lines.append("---")
     lines.append("")
     lines.append(
@@ -640,6 +883,136 @@ def draft_candidate_markdown(candidate: Candidate) -> str:
     lines.append("")
     lines.append(candidate.evidence["body_guidance"])
     return "\n".join(lines) + "\n"
+
+
+def draft_skill_markdown(candidate: Candidate) -> str:
+    """Render the paired skill's ``SKILL.md`` draft."""
+    skill = candidate.evidence["skill_draft"]
+    tools = ", ".join(f"`{tool}`" for tool in skill["untyped_tools"])
+    return "\n".join(
+        [
+            "---",
+            f"name: {skill['name']}",
+            (
+                "description: Deterministic steps for the "
+                f"{candidate.name} specialist candidate. "
+                f"Observed command tools ({tools}) across {skill['sessions']} sessions. "
+                "Replace the stub before installing."
+            ),
+            "---",
+            "",
+            f"# {skill['name']}",
+            "",
+            (
+                f"The {candidate.name} profile keeps the judgment. This skill owns the "
+                f"deterministic step observed across {skill['sessions']} sessions in the "
+                f"last {skill['days']} days."
+            ),
+            "",
+            f"## `{skill['tool']}`",
+            "",
+            "Implement the repeated step as one typed operation: validate inputs, run the",
+            "work, and return a structured `ToolResult`. The draft stub raises",
+            "`NotImplementedError` until the synthesis pass or a human fills it in.",
+            "",
+            "Do not re-add a command tool to the profile.",
+            "",
+        ]
+    )
+
+
+def draft_skill_tools(candidate: Candidate) -> str:
+    """Render the paired skill's ``tools.py`` stub (importable, no logic)."""
+    skill = candidate.evidence["skill_draft"]
+    tool = skill["tool"]
+    observed = ", ".join(skill["untyped_tools"])
+    description = (
+        f"Deterministic step for the {candidate.name} specialist. "
+        f"Captured from {skill['sessions']} sessions that used {observed}. "
+        "Implement the workflow; the draft raises NotImplementedError."
+    )
+    return "\n".join(
+        [
+            '"""Draft skill tools — signed stubs for human or LLM synthesis.',
+            "",
+            "No `from __future__ import annotations`: the skill loader execs this module",
+            "outside sys.modules, where postponed annotations can crash loading.",
+            '"""',
+            "",
+            "from typing import TYPE_CHECKING, Any",
+            "",
+            "if TYPE_CHECKING:",
+            "    from decafclaw.context import Context",
+            "    from decafclaw.media import ToolResult",
+            "",
+            "",
+            f'def {tool}(ctx: "Context", **kwargs: Any) -> "ToolResult":',
+            f'    """{description}"""',
+            f'    raise NotImplementedError("{tool} is a draft stub; implement the workflow.")',
+            "",
+            "",
+            "TOOL_DEFINITIONS = [",
+            "    {",
+            '        "type": "function",',
+            '        "function": {',
+            f'            "name": {tool!r},',
+            f'            "description": {description!r},',
+            '            "parameters": {"type": "object", "properties": {}, "required": []},',
+            "        },",
+            "        # Writes nothing until implemented.",
+            '        "writes": False,',
+            "    },",
+            "]",
+            "",
+        ]
+    )
+
+
+def draft_bundle_readme(candidate: Candidate) -> str:
+    """Explain the bundle layout and the paired-skill decision."""
+    skill = candidate.evidence.get("skill_draft")
+    lines = [
+        f"# {candidate.name} — candidate bundle",
+        "",
+        "Generated by the conversation miner. Nothing here is installed; review it first.",
+        "",
+        "## Layout",
+        "",
+        f"- `agents/{candidate.name}.md` — profile draft.",
+    ]
+    if skill:
+        lines.extend(
+            [
+                f"- `skills/{skill['name']}/SKILL.md` — paired skill draft.",
+                f"- `skills/{skill['name']}/tools.py` — `{skill['tool']}` stub.",
+                "",
+                f"The profile pins `{skill['name']}` and declares `{skill['tool']}`.",
+                f"The stub covers observed command tools: {', '.join(skill['untyped_tools'])}.",
+                "Fill in the tool body before installing.",
+            ]
+        )
+    else:
+        lines.extend(
+            [
+                "",
+                "## No paired skill",
+                "",
+                "The observed sessions used no command-family tool, so every repeated",
+                "step already has a tool. The profile declares them directly. Do not",
+                "invent a skill without evidence.",
+            ]
+        )
+    lines.extend(
+        [
+            "",
+            "## Install",
+            "",
+            "Copy the profile (and skill, when present) into a trusted profile directory",
+            "after `agent_profile_validate` accepts the draft.",
+            "",
+        ]
+    )
+    return "\n".join(lines)
 
 
 def result_to_json(result: MiningResult) -> dict[str, Any]:
@@ -667,6 +1040,8 @@ def result_to_json(result: MiningResult) -> dict[str, Any]:
         "solo_skillless_observations": result.solo_skillless,
         "schedule_gaps": result.schedule_gaps,
         "known_profiles": result.known_profiles,
+        "baseline_skills": result.baseline_skills,
+        "withheld": result.withheld,
     }
 
 
@@ -690,6 +1065,10 @@ def build_summary_markdown(result: MiningResult) -> str:
             + ", ".join(f"`{tool}`" for tool in toolset["tools"])
         )
     lines.append(f"- Known profiles suppression ran against: {', '.join(result.known_profiles) or '(none)'}")
+    lines.append(
+        "- Always-loaded baseline (excluded from pair mining): "
+        + (", ".join(f"`{name}`" for name in result.baseline_skills) if result.baseline_skills else "(none discovered)")
+    )
     rent = result.prefix_rent
     if rent["count"]:
         lines.append(
@@ -702,13 +1081,24 @@ def build_summary_markdown(result: MiningResult) -> str:
     lines.append("")
     if result.candidates:
         for candidate in result.candidates:
+            evidence = candidate.evidence
             lines.append(f"### {candidate.name} ({candidate.kind}, tier hint: {candidate.tier_hint})")
-            lines.append(f"- {candidate.evidence['summary_line']}")
+            lines.append(f"- {evidence['summary_line']}")
             lines.append(f"- Tier rationale: {candidate.tier_rationale}")
-            if candidate.evidence.get("tools"):
-                lines.append("- Observed tool allowlist: " + ", ".join(f"`{t}`" for t in candidate.evidence["tools"]))
-            if candidate.evidence.get("skills"):
-                lines.append("- Co-activated skills: " + ", ".join(f"`{s}`" for s in candidate.evidence["skills"]))
+            if evidence.get("tool_evidence"):
+                tools = ", ".join(
+                    f"`{entry['tool']}` ({entry['calls']} calls, {entry['error_rate']:.0%} errors)"
+                    for entry in evidence["tool_evidence"][:5]
+                )
+                lines.append(f"- Observed tools: {tools}")
+            if evidence.get("skills"):
+                lines.append("- Co-activated skills: " + ", ".join(f"`{s}`" for s in evidence["skills"]))
+            if evidence.get("calls"):
+                lines.append(
+                    f"- Calls: {evidence['calls']} — errors: {evidence['errors']} "
+                    f"({evidence['error_rate']:.0%}) — scheduled: "
+                    f"{evidence.get('scheduled_sessions', 0)} ({evidence.get('schedule_share', 0.0):.0%})"
+                )
     else:
         lines.append("(none — every recurring pattern in this window is covered by an existing profile)")
     lines.append("")
@@ -718,6 +1108,13 @@ def build_summary_markdown(result: MiningResult) -> str:
         lines.append("")
         for entry in result.suppressed:
             lines.append(f"- {entry['pattern']} ({entry['kind']}) → covered by {', '.join(entry['covered_by'])}")
+        lines.append("")
+
+    if result.withheld:
+        lines.append(f"## Withheld ({len(result.withheld)}) — qualified but lacked draft evidence")
+        lines.append("")
+        for entry in result.withheld:
+            lines.append(f"- {entry['pattern']} ({entry['kind']}): {entry['reason']}")
         lines.append("")
 
     if result.solo_skillless:
@@ -740,8 +1137,10 @@ def write_candidate_artifacts(config, result: MiningResult, *, now: datetime | N
     """Persist mining artifacts under ``workspace/agent_candidates/<stamp>/``.
 
     Writes ``report.md`` (the condensed summary), ``candidates.json``
-    (machine payload), and ``drafts/<name>.md`` per candidate. This is the
-    only write this module performs, and it is always inside the
+    (machine payload), and one installable bundle per candidate:
+    ``drafts/<name>/agents/<name>.md`` plus, when a deterministic step was
+    observed, ``drafts/<name>/skills/<skill>/SKILL.md`` and ``tools.py``.
+    This is the only write this module performs, and it is always inside the
     agent-writable workspace — never ``agents/<name>.md``.
     """
     now = now or datetime.now(timezone.utc)
@@ -758,7 +1157,16 @@ def write_candidate_artifacts(config, result: MiningResult, *, now: datetime | N
     (out_dir / "report.md").write_text(build_summary_markdown(result), encoding="utf-8")
     (out_dir / "candidates.json").write_text(json.dumps(result_to_json(result), indent=2) + "\n", encoding="utf-8")
     for candidate in result.candidates:
-        (drafts / f"{candidate.name}.md").write_text(draft_candidate_markdown(candidate), encoding="utf-8")
+        bundle = drafts / candidate.name
+        (bundle / "agents").mkdir(parents=True)
+        (bundle / "agents" / f"{candidate.name}.md").write_text(draft_candidate_markdown(candidate), encoding="utf-8")
+        skill = candidate.evidence.get("skill_draft")
+        if skill:
+            skill_dir = bundle / "skills" / skill["name"]
+            skill_dir.mkdir(parents=True)
+            (skill_dir / "SKILL.md").write_text(draft_skill_markdown(candidate), encoding="utf-8")
+            (skill_dir / "tools.py").write_text(draft_skill_tools(candidate), encoding="utf-8")
+        (bundle / "README.md").write_text(draft_bundle_readme(candidate), encoding="utf-8")
     log.info("Wrote agent-miner artifacts for %d candidate(s) to %s", len(result.candidates), out_dir)
     return out_dir
 

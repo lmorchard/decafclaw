@@ -240,6 +240,11 @@ export class ConversationStore extends EventTarget {
    * with the text of their optimistic echo (#1416). */
   /** @type {Array<{frame: object, text: string, wasBusy: boolean}>} */
   #pendingSends = [];
+  /** Cached Home/Lobby conversation resolution for `sendToHome()` (#2515):
+   * the in-flight (or settled) fetch promise, cleared on failure so the next
+   * dispatch retries instead of caching the error.
+   * @type {Promise<string|null>|null} */
+  #homeConvPromise = null;
 
   /** @param {WebSocketClient} wsClient */
   constructor(wsClient) {
@@ -784,9 +789,9 @@ export class ConversationStore extends EventTarget {
 
   /**
    * Create a conversation and select it. The model and folder default to the
-   * current ones, so ⌘K matches the + Chat button (#1443). `agent` names a
-   * specialist profile (``agents/<name>.md``) the new session boots pinned
-   * to (#2339); '' keeps the ordinary primary-agent conversation.
+   * current ones, so ⌘K matches the new-session menu's Chat item (#1443).
+   * `agent` names a specialist profile (``agents/<name>.md``) the new session
+   * boots pinned to (#2339); '' keeps the ordinary primary-agent conversation.
    * @param {string} [title]
    * @param {string} [model]
    * @param {string} [folder]
@@ -797,8 +802,8 @@ export class ConversationStore extends EventTarget {
       title, ...(model ? { model } : {}), ...(folder ? { folder } : {}), ...(agent ? { agent } : {}),
     }));
     if (!result.ok) {
-      // A failed create used to vanish silently: the + Chat button (or a send
-      // with no conversation selected) did nothing at all. Toast UX is out of
+      // A failed create used to vanish silently: the new-session menu's Chat
+      // item (or a send with no conversation selected) did nothing at all. Toast UX is out of
       // scope for #1415; the wrapper's wording is the record.
       console.error('Failed to create conversation:', apiErrorMessage(result.error));
       return;
@@ -1183,6 +1188,49 @@ export class ConversationStore extends EventTarget {
       this.#pendingSends.push({ frame: wsMsg, text, wasBusy });
     }
     this.#emitChange();
+  }
+
+  /**
+   * "Talk to Moka" dispatch (#2515): switch the client to the user's
+   * Home/Lobby conversation and send `text` there as a user message, so the
+   * agent opens the thread with the raw material in hand instead of
+   * re-deriving it. Home resolves lazily through
+   * `GET /api/conversations/home` (cached for the page load; a failed
+   * resolution is not cached, so the next dispatch retries).
+   * @param {string} text Structured payload to hand the agent.
+   * @returns {Promise<string|null>} The Home conv id, or null when Home
+   *   cannot be resolved or the text is blank (the caller toasts).
+   */
+  async sendToHome(text) {
+    if (!text?.trim()) return null;
+    let homeId;
+    try {
+      homeId = await this.#resolveHomeConvId();
+    } catch (e) {
+      console.warn('sendToHome: failed to resolve Home conversation', e);
+      return null;
+    }
+    if (!homeId) return null;
+    this.selectConversation(homeId);
+    this.sendMessage(text);
+    return homeId;
+  }
+
+  /**
+   * Resolve (once) the user's Home/Lobby conv id. The promise is cleared on
+   * failure so a later dispatch retries rather than replaying the error.
+   * @returns {Promise<string|null>}
+   */
+  #resolveHomeConvId() {
+    if (!this.#homeConvPromise) {
+      const pending = DefaultService.getHomeConversationApiConversationsHomeGet()
+        .then((data) => data?.conv_id || null);
+      this.#homeConvPromise = pending;
+      pending.catch(() => {
+        if (this.#homeConvPromise === pending) this.#homeConvPromise = null;
+      });
+    }
+    return this.#homeConvPromise;
   }
 
   /**
