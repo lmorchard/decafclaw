@@ -23,9 +23,11 @@ starter profiles for human review.
 1. Run the deterministic scan with `agent_miner_scan`:
 
    - Defaults: 45-day window, top 5, write artifacts.
-   - It writes `report.md`, `candidates.json`, and `drafts/<name>.md` under
-     `workspace/agent_candidates/<stamp>/` and returns the summary plus the
-     artifact path.
+   - It writes `report.md`, `candidates.json`, and one bundle per candidate
+     under `workspace/agent_candidates/<stamp>/drafts/<name>/` and returns
+     the summary plus the artifact path. A bundle holds
+     `agents/<name>.md`, a `README.md`, and — when the candidate had
+     command-family evidence — `skills/<skill>/SKILL.md` and `tools.py`.
    - Use `write=false` for a dry run, `notify=true` to emit the inbox
      summary, `days=N` to widen or narrow the window, or `as_json=true` for
      the machine payload.
@@ -46,9 +48,20 @@ starter profiles for human review.
      `frontier` at or above it. Cite the session count, call count, and
      error rate. Mention `schedule_share` when schedule turns dominate.
    - Draft the starter `agents/<name>.md`: frontmatter (`name`,
-     `description`, `mode: subagent`, the observed tool allowlist) plus a
+     `description`, `mode: subagent`, the definitive tool allowlist) plus a
      short body telling the specialist what work it owns and to say so
-     when a task needs a tool outside its set.
+     when a task needs a tool outside its set. The scan's bundle is the
+     starting point; improve it, do not paste command instructions.
+   - When `skill_draft` is present, keep the paired skill: its `tools.py`
+     stub becomes the deterministic step, the profile pins the skill, and
+     the profile's `tools` names the stub. Fill in the stub body only if
+     the evidence supports the step; otherwise leave it as a clearly
+     labeled stub.
+   - When `skill_draft` is absent, do not invent a skill: every observed
+     step already has a tool, and the profile declares them directly.
+   - Validate the profile text with `agent_profile_validate` (inline
+     `text=`). Address every advisory it reports before proposing the
+     draft.
 
 4. Report back to the caller: per candidate — final name, model-tier
    recommendation with its evidence (sessions, calls, errors, schedule
@@ -73,3 +86,8 @@ starter profiles for human review.
 - A draft's `tools` list must come from the candidate's observed
   `tool_evidence`. Pair candidates now carry tools and error rates too;
   do not treat them as evidence-free.
+- Never declare a command-family tool in a profile draft. A predictable
+  step belongs in the paired skill's `tools.py`; the profile names that
+  tool instead.
+- Quote both the profile draft and any paired skill draft in your report,
+  labeled PROPOSALS AWAITING HUMAN REVIEW. Do not install or edit them.
