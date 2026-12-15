@@ -4,8 +4,10 @@ description: Mines recent conversation history for net-new specialist candidates
 mode: all
 skills:
   - agent-audit
+  - agent-creator
 tools:
   - agent_miner_scan
+  - agent_profile_validate
   - workspace_read
   - workspace_list
 ---

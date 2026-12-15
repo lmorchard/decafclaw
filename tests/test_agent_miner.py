@@ -604,8 +604,8 @@ def test_bundled_agent_miner_profile_is_discovered(config):
     # The specialist machinery denies shell by default; the profile does not
     # need to repeat it in disallowed_tools.
     assert "shell" in specialist_denied_tools(profile)
-    assert "agent_miner_scan" in profile.tools
-    assert "agent-audit" in profile.skills
+    assert {"agent_miner_scan", "agent_profile_validate"} <= set(profile.tools)
+    assert {"agent-audit", "agent-creator"} <= set(profile.skills)
 
 
 @pytest.mark.asyncio

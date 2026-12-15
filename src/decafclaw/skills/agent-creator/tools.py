@@ -1,0 +1,264 @@
+"""Agent-creator tools: validate a specialist profile from a path or text.
+
+Lives in the guide skill, not the core registry, so a general conversation
+gets it by activating the guide and a specialist gets it only when its
+``tools`` names ``agent_profile_validate``.
+
+No `from __future__ import annotations`: the skill loader execs this module
+outside sys.modules, and postponed annotations can crash loading.
+"""
+
+import re
+import tempfile
+from pathlib import Path
+from typing import TYPE_CHECKING
+
+from decafclaw.agents import (
+    SHELL_TOOL_FAMILY,
+    agent_scan_entries,
+    build_agent_profile,
+    resolve_profile_skills,
+    validate_agent_md,
+)
+from decafclaw.media import ToolResult
+from decafclaw.tools.native_tools import skill_tool_names
+
+if TYPE_CHECKING:
+    from decafclaw.context import Context
+
+_COMMAND_PROSE = re.compile(r"\b(run|execute|invoke)\b[^.\n]*`", re.IGNORECASE)
+_SHELL_MENTION = re.compile(r"\bshell\b", re.IGNORECASE)
+_NO_SHELL = re.compile(r"\b(no|without|never)\b[^.\n]*\bshell\b", re.IGNORECASE)
+
+
+def _tier_for_path(config, path: Path) -> str:
+    """The discovery tier that would own ``path``; unknown paths are workspace."""
+    try:
+        resolved = path.resolve()
+    except OSError:
+        resolved = path
+    for tier, base in agent_scan_entries(config):
+        try:
+            base_resolved = base.resolve()
+        except OSError:
+            base_resolved = base
+        if base_resolved.is_file():
+            if resolved == base_resolved:
+                return tier
+            continue
+        try:
+            resolved.relative_to(base_resolved)
+        except ValueError:
+            continue
+        return tier
+    return "workspace"
+
+
+def _prose_findings(body: str) -> list[dict[str, str]]:
+    """Advisory: lines that tell the model to run a command by hand."""
+    findings: list[dict[str, str]] = []
+    for number, line in enumerate(body.splitlines(), start=1):
+        if _NO_SHELL.search(line):
+            continue
+        if _COMMAND_PROSE.search(line) or _SHELL_MENTION.search(line):
+            findings.append(
+                {
+                    "kind": "prose-command",
+                    "message": (
+                        f"line {number} reads like a command instruction: {line.strip()!r}. "
+                        "Move a predictable step into the paired skill's tools.py and name the "
+                        "tool in `tools`."
+                    ),
+                }
+            )
+    return findings
+
+
+def _report(result, profile, tier: str, findings: list[dict[str, str]]) -> str:
+    status = "PASS" if result.ok else "FAIL"
+    lines = [f"Agent profile validation: {status}", f"Location: {result.path}", f"Trust tier: {tier}"]
+    for check in result.checks:
+        mark = "PASS" if check.passed else "FAIL"
+        lines.append(f"- {check.name}: {mark} — {check.message}")
+    if not result.ok:
+        lines.append("")
+        lines.append(f"First failure: {result.first_failure}")
+        return "\n".join(lines)
+
+    assert profile is not None
+    lines.append("")
+    lines.append(f"Name: {profile.name}")
+    lines.append(f"Description: {profile.description}")
+    lines.append(f"Mode: {profile.mode}")
+    lines.append(f"Tools ({len(profile.tools)}): {', '.join(profile.tools) or '(none)'}")
+    lines.append(f"Pinned skills: {', '.join(profile.skills) or '(none)'}")
+    if profile.allow_shell:
+        lines.append("Shell: allowed by explicit opt-in")
+    if findings:
+        lines.append("")
+        lines.append("Advisories:")
+        for finding in findings:
+            lines.append(f"- {finding['message']}")
+    else:
+        lines.append("")
+        lines.append("No advisories.")
+    return "\n".join(lines)
+
+
+def _skill_findings(ctx: "Context", profile, declared: set[str]) -> list[dict[str, str]]:
+    """Pinned-skill tools outside the declared set, plus load failures."""
+    findings: list[dict[str, str]] = []
+    try:
+        pinned = resolve_profile_skills(ctx.config, profile)
+    except Exception as exc:  # noqa: BLE001 — validation must not fail on one skill
+        return [{"kind": "pinned-skills", "message": f"could not resolve pinned skills: {exc}"}]
+    for skill in pinned:
+        if not getattr(skill, "has_native_tools", False):
+            continue
+        try:
+            provided = skill_tool_names(skill)
+        except Exception as exc:  # noqa: BLE001
+            findings.append(
+                {"kind": "pinned-skills", "message": f"skill '{skill.name}' tools could not be loaded: {exc}"}
+            )
+            continue
+        outside = sorted(provided - declared)
+        if outside:
+            findings.append(
+                {
+                    "kind": "skill-tools-outside",
+                    "message": (
+                        f"pinned skill '{skill.name}' provides undeclared tool(s): "
+                        f"{', '.join(outside)}. They do not join the specialist's set; "
+                        "declare the ones it needs in `tools`."
+                    ),
+                }
+            )
+    return findings
+
+
+def _profile_findings(ctx: "Context", profile, tier: str) -> list[dict[str, str]]:
+    """All advisories for a validated profile."""
+    findings: list[dict[str, str]] = []
+    declared = set(profile.tools)
+    shell_tools = sorted(declared & SHELL_TOOL_FAMILY)
+    if shell_tools and not profile.allow_shell:
+        findings.append(
+            {
+                "kind": "shell-grant",
+                "message": (
+                    f"grants shell tools without allow-shell: {', '.join(shell_tools)}. "
+                    "Discovery strips them. Add `allow-shell: true` with a stated reason, "
+                    "or move the command into a paired-skill tool."
+                ),
+            }
+        )
+    if tier == "workspace" and (profile.tools or profile.mcp_servers or profile.allow_shell):
+        findings.append(
+            {
+                "kind": "trust-tier",
+                "message": (
+                    "workspace-tier profiles cannot pre-approve tools, MCP servers, or shell; "
+                    "discovery strips these fields. Promote the draft to admin or bundled."
+                ),
+            }
+        )
+    findings.extend(_skill_findings(ctx, profile, declared))
+    findings.extend(_prose_findings(profile.body))
+    return findings
+
+
+def _validation_target(ctx: "Context", path: str, text: str) -> tuple[Path | None, str, Path | None]:
+    """Resolve a path or write inline text to a temp file.
+
+    Returns ``(target, tier, temp_path)``. ``target`` is None when the path
+    does not exist; the caller reports the error.
+    """
+    if path:
+        target = Path(path)
+        if not target.is_absolute():
+            target = Path(ctx.config.workspace_path) / target
+        return (target if target.is_file() else None), _tier_for_path(ctx.config, target), None
+    handle = tempfile.NamedTemporaryFile("w", suffix=".md", delete=False, encoding="utf-8")
+    handle.write(text)
+    handle.close()
+    return Path(handle.name), "workspace", Path(handle.name)
+
+
+def agent_profile_validate(ctx: "Context", path: str = "", text: str = "") -> ToolResult:
+    """Validate a specialist profile from a path or inline Markdown."""
+    if not path and not text:
+        return ToolResult(text="[error: provide either path or text]")
+
+    temp_path: Path | None = None
+    try:
+        target, tier, temp_path = _validation_target(ctx, path, text)
+        if target is None:
+            return ToolResult(text=f"[error: profile path not found: {path}]")
+
+        result = validate_agent_md(target)
+        profile = build_agent_profile(result) if result.ok else None
+        findings = _profile_findings(ctx, profile, tier) if profile is not None else []
+
+        report = _report(result, profile, tier, findings)
+        return ToolResult(
+            text=report,
+            data={
+                "ok": result.ok,
+                "path": str(result.path),
+                "tier": tier,
+                "checks": [
+                    {"name": check.name, "passed": check.passed, "message": check.message} for check in result.checks
+                ],
+                "profile": (
+                    {
+                        "name": profile.name,
+                        "description": profile.description,
+                        "mode": profile.mode,
+                        "tools": list(profile.tools),
+                        "skills": list(profile.skills),
+                        "allow_shell": profile.allow_shell,
+                    }
+                    if profile is not None
+                    else None
+                ),
+                "findings": findings,
+            },
+        )
+    finally:
+        if temp_path is not None:
+            try:
+                temp_path.unlink()
+            except OSError:
+                pass
+
+
+TOOLS = {"agent_profile_validate": agent_profile_validate}
+
+TOOL_DEFINITIONS = [
+    {
+        "type": "function",
+        "function": {
+            "name": "agent_profile_validate",
+            "description": (
+                "Validate a decafclaw specialist profile (agents/<name>.md) from a workspace path "
+                "or inline Markdown. Reports frontmatter checks, trust-tier conflicts, shell "
+                "grants, pinned-skill tools outside the declared set, and prose that tells the "
+                "model to run a command."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "path": {
+                        "type": "string",
+                        "description": "Profile path, relative to the workspace or absolute.",
+                    },
+                    "text": {
+                        "type": "string",
+                        "description": "Inline profile Markdown (frontmatter + body) instead of a path.",
+                    },
+                },
+            },
+        },
+    }
+]
