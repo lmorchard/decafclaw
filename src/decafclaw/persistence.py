@@ -2,7 +2,7 @@
 
 import json
 import logging
-from dataclasses import asdict, dataclass, fields
+from dataclasses import asdict, dataclass, field, fields
 from pathlib import Path
 
 from .conversation_paths import sidecar_path
@@ -89,6 +89,10 @@ class AgentProfileBinding:
     #: records "no restriction"; a list — possibly empty — restricts the
     #: conversation to exactly those tools on every later turn.
     allowed_tools: list[str] | None = None
+    #: Tools denied at spawn time: the profile's own deny list plus the
+    #: default shell family unless it opted in. Applied on every restored
+    #: turn, so a later turn cannot re-grant them.
+    disallowed_tools: list[str] = field(default_factory=list)
     #: Pinned/resolved model name ("" = none).
     model: str = ""
 

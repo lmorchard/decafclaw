@@ -421,7 +421,7 @@ def test_bundled_agent_reviewer_profile_is_shell_free(config):
     profile = agents_mod.load_agent_profile(config, "agent-reviewer")
     assert profile is not None
     assert "shell" not in profile.tools
-    assert "shell" in profile.disallowed_tools
+    assert "shell" in agents_mod.specialist_denied_tools(profile)
     assert "agent_review_scan" in profile.tools
     assert "agent-audit" in profile.skills
 

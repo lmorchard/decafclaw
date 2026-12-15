@@ -742,18 +742,16 @@ def _preview_title(text: str, limit: int = 60) -> str:
     return cut + "..."
 
 
-def _resolve_specialist_toolset(config, profile) -> set[str] | None:
+def _resolve_specialist_toolset(config, profile) -> set[str]:
     """The tool allowlist for a standalone specialist session (#2301).
 
     Mirrors :func:`delegate`'s specialist scoping: the profile's declared
     non-MCP ``tools`` list is resolved against core tools and the tools its
     pinned skills provide. A pinned skill supplies implementations only; it
     cannot add a name. MCP access comes solely from the profile's declared
-    servers/wildcards, and ``disallowed-tools`` wins over everything.
-    ``None`` means "no restriction" — the profile declares no tool policy,
-    so the session keeps the full interactive surface (unlike a delegated
-    child, a standalone workbench is user-facing and keeps its interactive
-    tools).
+    servers/wildcards, and ``disallowed-tools`` plus the default shell deny
+    win over everything. A profile that declares no tools gets an empty set:
+    a specialist must explicitly enable every tool.
 
     The caller's own ``tools.allowed`` is deliberately NOT intersected: a
     new top-level session belongs to the user, not to the conversation
@@ -762,18 +760,16 @@ def _resolve_specialist_toolset(config, profile) -> set[str] | None:
     (``skills.grants_capability``), so a workspace profile can never
     pre-approve tools here.
     """
-    from ..agents import resolve_profile_tool_names  # deferred: circular dep
+    from ..agents import resolve_profile_tool_names, specialist_denied_tools  # deferred: circular dep
     from ..mcp_client import get_registry  # deferred: matches tools/ convention
     from .delegate import _resolve_profile_mcp_names  # deferred: circular dep
 
     declared = resolve_profile_tool_names(config, profile)
-    if declared is None:
-        return None
     all_tools = set(declared)
     mcp_names = _resolve_profile_mcp_names(profile, get_registry())
     if mcp_names is not None:
         all_tools |= mcp_names
-    return all_tools - set(profile.disallowed_tools)
+    return all_tools - specialist_denied_tools(profile)
 
 
 def _resolve_specialist_model(config, profile, caller_model: str) -> str:
@@ -803,12 +799,13 @@ def _persist_specialist_binding(config, conv_id: str, profile, *, active_model: 
     ``POST /api/conversations`` route (#2339) — can share the exact
     persistence path.
     """
-    from ..agents import resolve_profile_skills  # deferred: circular dep
+    from ..agents import resolve_profile_skills, specialist_denied_tools  # deferred: circular dep
     from ..archive import append_message  # deferred: circular dep
     from ..persistence import AgentProfileBinding, write_agent_profile_binding, write_skills_state
     from .skill_tools import _compute_skill_hash  # deferred: circular dep
 
     allowed = _resolve_specialist_toolset(config, profile)
+    denied = specialist_denied_tools(profile)
     model = _resolve_specialist_model(config, profile, active_model)
 
     write_agent_profile_binding(
@@ -818,7 +815,8 @@ def _persist_specialist_binding(config, conv_id: str, profile, *, active_model: 
             agent_profile=profile.name,
             is_child=False,
             parent_conv_id="",
-            allowed_tools=sorted(allowed) if allowed is not None else None,
+            allowed_tools=sorted(allowed),
+            disallowed_tools=sorted(denied),
             model=model,
         ),
     )

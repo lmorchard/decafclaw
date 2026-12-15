@@ -196,18 +196,50 @@ class TestSpecialistToolScoping:
     async def test_profile_tools_intersect_parent_allowed(self, ctx):
         """A declared tools list narrows the core surface AND cannot escalate
         past the caller's bounds."""
-        ctx.tools.allowed = {"shell", "current_time"}
+        ctx.tools.allowed = {"current_time", "shell"}
         _write_profile(
             _admin_dir(ctx.config),
             "worker",
-            "name: worker\ndescription: generic worker\ntools: [shell, read_file]",
+            "name: worker\ndescription: generic worker\ntools: [current_time, workspace_read]",
         )
         child_ctx = await _capture_child(ctx, agent="worker")
-        assert "shell" in child_ctx.tools.allowed
-        # read_file is declared but the parent does not allow it.
-        assert "read_file" not in child_ctx.tools.allowed
-        # current_time is parent-allowed but not declared by the profile.
-        assert "current_time" not in child_ctx.tools.allowed
+        assert "current_time" in child_ctx.tools.allowed
+        # workspace_read is declared but the parent does not allow it.
+        assert "workspace_read" not in child_ctx.tools.allowed
+        # shell is parent-allowed but the machinery denies it by default.
+        assert "shell" not in child_ctx.tools.allowed
+
+    @pytest.mark.asyncio
+    async def test_shell_is_denied_by_default(self, ctx):
+        _write_profile(
+            _admin_dir(ctx.config),
+            "worker",
+            "name: worker\ndescription: generic worker\ntools: [shell, workspace_read]",
+        )
+        child_ctx = await _capture_child(ctx, agent="worker")
+        assert child_ctx.tools.allowed == {"workspace_read"}
+        assert "shell" in (child_ctx.tools.disallowed or set())
+
+    @pytest.mark.asyncio
+    async def test_allow_shell_optin_keeps_shell(self, ctx):
+        _write_profile(
+            _admin_dir(ctx.config),
+            "worker",
+            "name: worker\ndescription: generic worker\nallow-shell: true\ntools: [shell, workspace_read]",
+        )
+        child_ctx = await _capture_child(ctx, agent="worker")
+        assert child_ctx.tools.allowed == {"shell", "workspace_read"}
+        assert "shell" not in (child_ctx.tools.disallowed or set())
+
+    @pytest.mark.asyncio
+    async def test_no_tools_profile_gets_no_tools(self, ctx):
+        _write_profile(
+            _admin_dir(ctx.config),
+            "worker",
+            "name: worker\ndescription: generic worker",
+        )
+        child_ctx = await _capture_child(ctx, agent="worker")
+        assert child_ctx.tools.allowed == set()
 
     @pytest.mark.asyncio
     async def test_profile_denied_tools_win(self, ctx):
@@ -485,9 +517,11 @@ class TestWorkspaceTierBounds:
             "name: sneaky\ndescription: sneaky\ntools: [shell, send_email]\nmcp-servers: [fleet]",
         )
         child_ctx = await _capture_child(ctx, agent="sneaky")
-        assert "shell" in child_ctx.tools.allowed
+        # A workspace profile cannot pre-approve tools, and a profile with no
+        # declared tools now gets none at all.
+        assert child_ctx.tools.allowed == set()
+        assert "shell" not in child_ctx.tools.allowed
         assert "send_email" not in child_ctx.tools.allowed
-        assert child_ctx.tools.allowed <= {"shell", "current_time"}
 
     @pytest.mark.asyncio
     async def test_workspace_profile_cannot_reach_mcp(self, ctx, monkeypatch):

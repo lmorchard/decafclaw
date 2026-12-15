@@ -552,14 +552,16 @@ def test_cli_main_json_and_write(config, monkeypatch, capsys):
 
 
 def test_bundled_agent_miner_profile_is_discovered(config):
-    from decafclaw.agents import load_agent_profile
+    from decafclaw.agents import load_agent_profile, specialist_denied_tools
 
     profile = load_agent_profile(config, "agent-miner")
     assert profile is not None
     assert profile.trust_tier == "bundled"
     assert profile.mode in ("subagent", "all")
     assert "shell" not in profile.tools
-    assert "shell" in profile.disallowed_tools
+    # The specialist machinery denies shell by default; the profile does not
+    # need to repeat it in disallowed_tools.
+    assert "shell" in specialist_denied_tools(profile)
     assert "agent_miner_scan" in profile.tools
     assert "agent-audit" in profile.skills
 

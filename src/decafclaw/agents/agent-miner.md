@@ -8,8 +8,6 @@ tools:
   - agent_miner_scan
   - workspace_read
   - workspace_list
-disallowed_tools:
-  - shell
 ---
 
 You are the periodic conversation miner (#2305). The one-off #2303 audit

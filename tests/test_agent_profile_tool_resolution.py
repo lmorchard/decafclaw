@@ -94,11 +94,11 @@ def test_disallowed_tool_wins_in_session_toolset(config, tmp_path):
     assert _resolve_specialist_toolset(config, profile) == {"workspace_read"}
 
 
-def test_profile_without_tool_policy_is_unrestricted(config, tmp_path):
+def test_profile_without_tool_policy_gets_no_tools(config, tmp_path):
     profile = _profile(tmp_path)
 
-    assert resolve_profile_tool_names(config, profile) is None
-    assert _resolve_specialist_toolset(config, profile) is None
+    assert resolve_profile_tool_names(config, profile) == set()
+    assert _resolve_specialist_toolset(config, profile) == set()
 
 
 def test_mcp_only_declaration_resolves_no_core_tools(config, tmp_path, monkeypatch):

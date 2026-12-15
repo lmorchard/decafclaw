@@ -115,7 +115,10 @@ class TestProfileValidation:
         binding = read_agent_profile_binding(config, result.data["target_conv_id"])
         assert binding is not None
         assert binding.agent_profile == "sneaky"
-        assert binding.allowed_tools is None
+        # The workspace profile has no declared tools, so the session gets
+        # none; the default shell deny is still recorded.
+        assert binding.allowed_tools == []
+        assert "shell" in binding.disallowed_tools
 
 
 class TestBindingPersistence:
@@ -144,10 +147,24 @@ class TestBindingPersistence:
         assert binding.agent_profile == "worker"
         assert binding.is_child is False
         assert binding.parent_conv_id == ""
-        assert binding.allowed_tools == ["current_time", "shell"]
+        assert binding.allowed_tools == ["current_time"]
+        assert "shell" in binding.disallowed_tools
 
     @pytest.mark.asyncio
-    async def test_unrestricted_profile_records_null_allowlist(self, session_ctx, config):
+    async def test_allow_shell_optin_keeps_shell(self, session_ctx, config):
+        _write_profile(
+            _admin_dir(config),
+            "worker",
+            "name: worker\ndescription: generic worker\nallow-shell: true\ntools: [shell]",
+        )
+        result = await tool_session_create(session_ctx, title="T", agent="worker")
+        binding = read_agent_profile_binding(config, result.data["target_conv_id"])
+        assert binding is not None
+        assert binding.allowed_tools == ["shell"]
+        assert "shell" not in binding.disallowed_tools
+
+    @pytest.mark.asyncio
+    async def test_no_tools_profile_records_empty_allowlist(self, session_ctx, config):
         _write_profile(
             _admin_dir(config),
             "worker",
@@ -156,7 +173,8 @@ class TestBindingPersistence:
         result = await tool_session_create(session_ctx, title="T", agent="worker")
         binding = read_agent_profile_binding(config, result.data["target_conv_id"])
         assert binding is not None
-        assert binding.allowed_tools is None
+        assert binding.allowed_tools == []
+        assert "shell" in binding.disallowed_tools
 
     @pytest.mark.asyncio
     async def test_disallowed_tools_narrow_the_allowlist(self, session_ctx, config):
@@ -169,6 +187,7 @@ class TestBindingPersistence:
         binding = read_agent_profile_binding(config, result.data["target_conv_id"])
         assert binding is not None
         assert binding.allowed_tools == ["current_time"]
+        assert "shell" in binding.disallowed_tools
 
     @pytest.mark.asyncio
     async def test_model_preference_resolves_to_first_configured(self, session_ctx, config):
@@ -309,7 +328,7 @@ class TestRestartPersistence:
         _write_profile(
             _admin_dir(config),
             "worker",
-            "name: worker\ndescription: generic worker\ntools: [shell]\nmodel: fast",
+            "name: worker\ndescription: generic worker\ntools: [current_time]\nmodel: fast",
             body="You are the worker specialist.",
         )
         config.model_configs = {"fast": ModelConfig(provider="p", model="m")}
@@ -328,14 +347,14 @@ class TestRestartPersistence:
         assert fresh.agent_profile is not None
         assert fresh.agent_profile.name == "worker"
         assert composer_mode_for(fresh) is ComposerMode.SPECIALIST
-        assert fresh.tools.allowed == {"shell"}
+        assert fresh.tools.allowed == {"current_time"}
         assert fresh.active_model == "fast"
         text, _entry = compose_system_prompt(config, fresh)
         assert "You are the worker specialist." in text
         assert "GLOBAL AGENT.md CONTENT MUST NOT LEAK" not in text
 
     @pytest.mark.asyncio
-    async def test_restart_keeps_interactive_surface_when_unrestricted(self, session_ctx, config):
+    async def test_restart_keeps_empty_surface_when_no_tools(self, session_ctx, config):
         _write_profile(
             _admin_dir(config),
             "worker",
@@ -349,10 +368,10 @@ class TestRestartPersistence:
         fresh.user_id = "lmorchard"
         await _setup_turn_state(fresh, config, [])
 
-        # A standalone workbench keeps interactive user-facing tools: no
-        # allowlist was recorded, so ctx stays unrestricted.
+        # A profile with no declared tools gets no tools, and the restart
+        # preserves that empty allowlist.
         assert fresh.agent_profile is not None
-        assert fresh.tools.allowed is None
+        assert fresh.tools.allowed == set()
         assert fresh.is_child is not True
 
     @pytest.mark.asyncio
