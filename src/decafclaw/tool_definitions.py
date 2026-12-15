@@ -14,6 +14,7 @@ pulling in execution internals.
 from __future__ import annotations
 
 import logging
+import weakref
 from typing import TYPE_CHECKING
 
 from .skills import grants_capability
@@ -173,6 +174,12 @@ def _preloaded_skill_defs(ctx: "Context") -> list:
                 except Exception as e:
                     log.warning(f"Failed to pre-load skill '{skill_info.name}' tools: {e}")
         _skill_def_cache[config_id] = _cached
+        # Evict with the Config: `id()` is a memory address, and CPython
+        # reuses freed addresses, so a later Config landing on this one's
+        # address would otherwise be served these defs (stale tool surface —
+        # the flaky prompt-surface snapshot failure). The finalize callback
+        # runs during collection, before the address can be reused.
+        weakref.finalize(ctx.config, _skill_def_cache.pop, config_id, None)
     return _cached
 
 
