@@ -9,6 +9,11 @@ from decafclaw.config_types import AgentConfig, ReflectionConfig
 from decafclaw.context import Context
 from decafclaw.events import EventBus
 
+# Shared Playwright browser machinery (shared Chromium process, request-recording
+# server fixture, seed helpers) so browser scenario modules need not redefine it
+# (#2514 extraction from the ratcheted tests/test_web_browser_scenarios.py).
+pytest_plugins = ["tests.browser_support"]
+
 
 @pytest.fixture(autouse=True)
 def _reset_tool_circuit_breakers():
