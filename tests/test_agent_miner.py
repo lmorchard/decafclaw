@@ -25,7 +25,10 @@ from decafclaw.agent_miner import (
     _telemetry_index,
     build_summary_markdown,
     cooccurrence_pairs,
+    draft_bundle_readme,
     draft_candidate_markdown,
+    draft_skill_markdown,
+    draft_skill_tools,
     iter_windowed_records,
     main,
     mine_candidates,
@@ -419,31 +422,40 @@ def test_suppression_runs_before_capping_for_skill_pairs(config, profile_dir):
 
 def test_draft_markdown_is_a_valid_agent_profile(tmp_path):
     candidate = Candidate(
-        name="shell-worker",
+        name="log-triage",
         kind="tool-footprint",
         tier_hint="local-fast",
         tier_rationale="observed tool-error rate 0% — routine work",
         evidence={
-            "description": "Specialist for shell work (2 sessions / 40 calls in 45 days)",
+            "description": "Specialist for log triage (2 sessions / 40 calls in 45 days)",
             "sessions": 2,
             "calls": 40,
             "errors": 0,
             "error_rate": 0.0,
-            "tools": ["shell", "wait"],
-            "summary_line": "2 sessions / 40 calls — shell, wait",
+            "tools": ["shell", "workspace_read"],
+            "skill_draft": {
+                "name": "log-triage-workflow",
+                "tool": "log_triage_workflow",
+                "untyped_tools": ["shell"],
+                "sessions": 2,
+                "days": 45,
+            },
+            "summary_line": "2 sessions / 40 calls — shell, workspace_read",
             "draft_note": "Review before installing.",
-            "body_guidance": "You own shell work.",
+            "body_guidance": "You own log triage.",
         },
     )
-    path = tmp_path / "shell-worker.md"
+    path = tmp_path / "log-triage.md"
     path.write_text(draft_candidate_markdown(candidate), encoding="utf-8")
 
     from decafclaw.agents import parse_agent_md
 
     profile = parse_agent_md(path)
     assert profile is not None
-    assert profile.name == "shell-worker"
-    assert profile.tools == ["shell", "wait"]
+    assert profile.name == "log-triage"
+    assert profile.skills == ["log-triage-workflow"]
+    assert profile.tools == ["workspace_read", "log_triage_workflow"]
+    assert "shell" not in profile.tools
     assert profile.mode == "subagent"
 
 
@@ -489,14 +501,110 @@ def test_write_candidate_artifacts(config):
     assert (out_dir / "report.md").read_text(encoding="utf-8").startswith("# Specialist miner summary")
     payload = json.loads((out_dir / "candidates.json").read_text(encoding="utf-8"))
     assert payload["candidates"][0]["name"] == "gamma-tool"
-    draft = out_dir / "drafts" / "gamma-tool.md"
+    bundle = out_dir / "drafts" / "gamma-tool"
+    draft = bundle / "agents" / "gamma-tool.md"
     assert draft.exists()
     assert "PROVISIONAL DRAFT" in draft.read_text(encoding="utf-8")
+    readme = (bundle / "README.md").read_text(encoding="utf-8")
+    assert "No paired skill" in readme
+    assert not (bundle / "skills").exists()
 
     # A same-second second run gets a numbered directory, never an overwrite.
     out_dir2 = write_candidate_artifacts(config, result, now=NOW)
     assert out_dir2 != out_dir
     assert out_dir2.name.endswith("-2")
+
+
+def test_bundle_pairs_a_skill_for_untyped_steps(config, ctx):
+    """Command-family evidence yields a profile plus an installable skill stub."""
+    for conv_id in ("conv-a", "conv-b"):
+        _session(config, conv_id)
+        _telemetry(config, conv_id, "shell", n=25)
+        _telemetry(config, conv_id, "probe_tool", n=25)
+
+    result = mine_candidates(config, now=NOW)
+    candidate = result.candidates[0]
+    skill = candidate.evidence["skill_draft"]
+    assert skill["untyped_tools"] == ["shell"]
+    assert skill["name"] == f"{candidate.name}-workflow"
+    assert skill["tool"] == f"{candidate.name.replace('-', '_')}_workflow"
+    assert skill["sessions"] == 2 and skill["days"] == 45
+
+    out_dir = write_candidate_artifacts(config, result, now=NOW)
+    bundle = out_dir / "drafts" / candidate.name
+    profile_path = bundle / "agents" / f"{candidate.name}.md"
+    skill_dir = bundle / "skills" / skill["name"]
+    skill_md = (skill_dir / "SKILL.md").read_text(encoding="utf-8")
+    tools_py = (skill_dir / "tools.py").read_text(encoding="utf-8")
+    readme = (bundle / "README.md").read_text(encoding="utf-8")
+
+    from decafclaw.agents import parse_agent_md
+
+    profile = parse_agent_md(profile_path)
+    assert profile is not None
+    assert profile.tools == ["probe_tool", skill["tool"]]
+    assert profile.skills == [skill["name"]]
+    assert "shell" not in profile.tools
+    assert skill["name"] in skill_md
+    assert "NotImplementedError" in tools_py
+    assert "TOOL_DEFINITIONS" in tools_py
+    compile(tools_py, str(skill_dir / "tools.py"), "exec")
+    assert "Fill in the tool body" in readme
+
+    # The authoring validator accepts the generated profile text.
+    tools = _creator_tools()
+    validation = tools["agent_profile_validate"](ctx, text=profile_path.read_text(encoding="utf-8"))
+    assert validation.data["ok"] is True
+    assert skill["tool"] in validation.data["profile"]["tools"]
+    assert all(finding["kind"] != "shell-grant" for finding in validation.data["findings"])
+
+
+def _creator_tools():
+    import decafclaw
+    from decafclaw.skills import SkillInfo
+    from decafclaw.tools.native_tools import _load_native_tools
+
+    root = Path(decafclaw.__file__).parent / "skills" / "agent-creator"
+    info = SkillInfo(
+        name="agent-creator",
+        description="authoring guide",
+        location=root,
+        has_native_tools=True,
+        tools_location=root,
+        trust_tier="bundled",
+    )
+    tools, _definitions, _module = _load_native_tools(info)
+    return tools
+
+
+def test_bundle_readme_explains_missing_skill(config):
+    """A candidate with no command evidence gets a profile only."""
+    for conv_id in ("conv-a", "conv-b"):
+        _session(config, conv_id)
+        _telemetry(config, conv_id, "gamma_tool", n=25)
+
+    result = mine_candidates(config, now=NOW)
+    candidate = result.candidates[0]
+    assert candidate.evidence["skill_draft"] is None
+    readme = draft_bundle_readme(candidate)
+    assert "No paired skill" in readme
+    assert "Do not" in readme
+    assert "gamma_tool" in draft_candidate_markdown(candidate)
+
+
+def test_skill_draft_renderers_reject_nothing(config):
+    """The renderers produce a manifest and an importable stub."""
+    for conv_id in ("conv-a", "conv-b"):
+        _session(config, conv_id)
+        _telemetry(config, conv_id, "shell_background_start", n=25)
+        _telemetry(config, conv_id, "probe_tool", n=25)
+
+    result = mine_candidates(config, now=NOW)
+    candidate = result.candidates[0]
+    skill = candidate.evidence["skill_draft"]
+    assert skill["untyped_tools"] == ["shell_background_start"]
+    assert draft_skill_markdown(candidate).startswith("---\nname:")
+    assert "shell_background_start" in draft_skill_tools(candidate)
 
 
 def test_summary_markdown_is_bounded_and_complete(config):
@@ -621,7 +729,7 @@ async def test_agent_miner_scan_tool_writes_artifacts(config, ctx, agent_audit_t
     assert "gamma-tool" in result.text
     artifact_dir = Path(result.data["artifact_dir"])
     assert artifact_dir.is_dir()
-    assert (artifact_dir / "drafts" / "gamma-tool.md").is_file()
+    assert (artifact_dir / "drafts" / "gamma-tool" / "agents" / "gamma-tool.md").is_file()
     assert result.data["candidates"] >= 1
 
 
