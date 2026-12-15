@@ -289,6 +289,7 @@ session cluster actually used:
 | `browser-qa` | Playwright browser QA via MCP (isolates schema bloat; no shell or SSH) |
 | `agent-reviewer` | Reviews completed specialist runs; proposes profile-tuning diffs (#2304) |
 | `ghflow-burndown` | ghflow queue burndown: typed queue preflight/launch/status, scavenger reservation/smoke-test, and observation (#2338, #2531) |
+| `source-ingest` | One source per child: workspace search/read, vault research, tabstack fetches, returns a vault-write plan (#2490; no shell) |
 
 The former `decafclaw-dev` starter was dropped (#2530): its work spans repo
 edits, tests, PRs, and fleet execution, which the general conversation serves
