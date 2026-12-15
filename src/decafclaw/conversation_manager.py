@@ -1292,7 +1292,6 @@ class ConversationManager:
         approved: bool,
         *,
         always: bool = False,
-        add_pattern: bool = False,
         feedback: str = "",
         data: dict | None = None,
     ) -> None:
@@ -1353,7 +1352,6 @@ class ConversationManager:
                 confirmation_id=confirmation_id,
                 approved=approved,
                 always=always,
-                add_pattern=add_pattern,
                 feedback=feedback,
                 data=data or {},
             )

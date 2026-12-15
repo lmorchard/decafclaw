@@ -465,7 +465,6 @@ class CliConfirmResponse(TypedDict):
     confirmation_id: str
     approved: bool
     always: bool
-    add_pattern: bool
     feedback: NotRequired[str]
     data: NotRequired[dict[str, object]]
 

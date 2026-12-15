@@ -469,7 +469,6 @@ User's decision on a pending confirm_request.
 - `confirmation_id` — string
 - `approved` — boolean
 - `always` — boolean
-- `add_pattern` — boolean
 - `feedback` — string?
 - `data` — object?
 

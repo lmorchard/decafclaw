@@ -284,11 +284,7 @@ export class ConfirmView extends LitElement {
             <button class="outline secondary" @click=${() => this.#denyConfirm(c, confirmId)}>
               ${c.deny_label || 'Deny'}
             </button>
-            ${c.approve_label ? '' : c.tool === 'shell' && c.suggested_pattern ? html`
-              <button class="outline" @click=${() => this.#handleConfirm(c.context_id, c.tool, c.tool_call_id, true, { add_pattern: true })}>
-                Allow: ${c.suggested_pattern}
-              </button>
-            ` : html`
+            ${c.approve_label ? '' : html`
               <button class="outline" @click=${() => this.#handleConfirm(c.context_id, c.tool, c.tool_call_id, true, { always: true })}>
                 Always
               </button>

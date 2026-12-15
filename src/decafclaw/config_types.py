@@ -336,12 +336,6 @@ class ShellConfig:
     # "unbounded" made the setting that looks like "off" the most dangerous
     # value in the file.
     activity_window: int = 50
-    # Shadow mode for direction inference (#1661). When True, every command
-    # still derives its activity and the pipeline still decides exactly as
-    # before; a `direction_shadow` audit event records what the direction tier
-    # *would* have done (prompt / defer / pass). This is the low-risk way to
-    # compare direction decisions with real outcomes before trusting the tier.
-    direction_shadow_mode: bool = False
     # Command prefixes whose BARE POSITIONAL arguments are opaque keys, not
     # filesystem paths (#2038). Some CLIs take POSIX-style key paths that look
     # exactly like absolute filesystem paths: `tv resource json get /measurements`

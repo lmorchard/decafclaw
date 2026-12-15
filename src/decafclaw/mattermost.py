@@ -1051,11 +1051,10 @@ class MattermostClient:
     ):
         """Poll a post for reactions to resolve a confirmation via the manager."""
 
-        async def _resolve(approved, always=False, add_pattern=False, label="", flag_missing_tool=False):
+        async def _resolve(approved, always=False, label="", flag_missing_tool=False):
             kwargs = {
                 "approved": approved,
                 "always": always,
-                "add_pattern": add_pattern,
             }
             if flag_missing_tool:
                 kwargs["data"] = {"flag_missing_tool": True}
@@ -1127,11 +1126,7 @@ class MattermostClient:
                     user_id = r.get("user_id", "")
                     if user_id == self.bot_user_id:
                         continue
-                    if emoji in ("notebook",) and action_type == "run_shell_command":
-                        log.info(f"Tool approved with pattern by {user_id}")
-                        await _resolve(True, add_pattern=True, label="\U0001f4d3 approved + pattern added")
-                        return
-                    elif (
+                    if (
                         emoji in ("white_check_mark", "heavy_check_mark")
                         and action_type != "run_shell_command"
                         and allow_always

@@ -1276,7 +1276,6 @@ async def _handle_confirm_response(ws_send: WSSendCallable, index, username, msg
             confirmation_id,
             approved=msg.get("approved", False),
             always=msg.get("always", False),
-            add_pattern=msg.get("add_pattern", False),
             feedback=feedback,
             data=data,
         )
@@ -1291,7 +1290,6 @@ async def _handle_confirm_response(ws_send: WSSendCallable, index, username, msg
                 "approved": msg.get("approved", False),
                 **({"tool_call_id": tool_call_id} if tool_call_id else {}),
                 **({"always": True} if msg.get("always") else {}),
-                **({"add_pattern": True} if msg.get("add_pattern") else {}),
                 **({"feedback": feedback} if feedback else {}),
             }
         )
