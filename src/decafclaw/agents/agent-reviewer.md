@@ -4,8 +4,10 @@ description: Reviews completed specialist runs for friction (tool errors, iterat
 mode: all
 skills:
   - agent-audit
+  - agent-creator
 tools:
   - agent_review_scan
+  - agent_profile_validate
   - workspace_read
   - workspace_list
 ---

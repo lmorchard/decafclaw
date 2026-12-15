@@ -4,6 +4,19 @@ Agent profiles are Markdown files at `agents/<name>.md`. They describe a
 specialist turn's base prompt and its optional tool/model/hook policy, and are
 the specialist analogue of a skill.
 
+## Authoring
+
+Activate the bundled **`agent-creator`** skill before creating or editing a
+profile. It carries the authoring guide and the `agent_profile_validate`
+tool, which accepts a profile path or inline Markdown and reports frontmatter
+checks, trust-tier conflicts, shell grants, pinned-skill tools outside
+`tools`, and prose that tells the model to run a command.
+
+`agent_profile_validate` lives in the guide's `tools.py`, not the core
+registry. A general conversation gets it by activating the guide. A
+specialist gets it only when its `tools` names it; pinning the guide alone
+does not add the tool.
+
 ## Discovery
 
 Profiles are scanned in the same trust-tier order as skills, highest
