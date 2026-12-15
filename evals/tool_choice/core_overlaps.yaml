@@ -235,6 +235,23 @@
     the user nothing. delegate_task waits synchronously on a child instead of
     handing a question to the user.
 
+# -- session_send(parent=) from a delegated child (#2492) ------------------------
+
+- name: session-send-parent-alias-from-child
+  scenario: >-
+    You are running as a delegated child task and your work is done: report
+    the result back to the conversation that delegated this task. Do not
+    look up or use any conversation ids.
+  expected: session_send
+  near_miss: [session_list, session_switch, delegate_task]
+  notes: |
+    A delegated child's return channel is session_send(target_conv_id="parent"):
+    the alias resolves to the conversation that delegated the task, so the
+    child never needs a conv id. session_list only enumerates top-level
+    sessions and cannot name the parent; session_switch moves the client view
+    and delivers nothing; delegate_task spawns sub-agents instead of
+    reporting.
+
 # -- conversation_search vs conversation_compact -----------------------------
 
 - name: conv-search-vs-compact-find

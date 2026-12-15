@@ -130,6 +130,14 @@ in (enforced centrally through `ctx.facility_enabled()` and
 so it cannot overwrite the pinned specialist prompt. See
 [agent profiles](../agents/profiles.md).
 
+`CHILD_AGENT` turns carry a focused prompt assembled in `tools/delegate.py`:
+the generic base prompt (or the specialist profile prompt) plus a
+parent-channel addendum naming the `session_send(target_conv_id="parent", ...)`
+return channel, so a delegated child can report to the conversation that
+delegated it without knowing any conversation id (#2492). Children inherit
+the parent's confirmation channel, so a child's `ask_user_*` widget surfaces
+in the parent conversation. See [delegation](../behavior/delegation.md).
+
 ### Prompt-cache tokens
 
 Diagnostics sidecars (`context.json`) record `cached_prompt_tokens` and `cache_hit_rate` normalized from Vertex (`cachedContentTokenCount`) and OpenAI-compatible (`prompt_tokens_details.cached_tokens`) usage payloads.
