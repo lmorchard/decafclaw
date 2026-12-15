@@ -18,6 +18,8 @@ Pass `code` and `interpreter` (`python3`/`python` using `sys.executable`, or `ba
 
 In `command` mode, `python -c` payloads containing mangled escapes (`\x27`/`\x22`/`\x5c` before identifiers) or calling `decafclaw` on a `PATH` python different from `sys.executable` are rejected before approval.
 
+Under the `python3`/`python` default, the payload is compiled as Python before any subprocess runs (#2500): shell command text that Python cannot parse (`curl` one-liners, `&&`/`||` chains, pipes, heredocs, JavaScript) or that merely parses but starts with a shell command word (`cd /tmp`, `curl -s`) is refused with `ToolStatus.REFUSED`, naming the two fixes — `command=...` for a command line, `interpreter="bash"` for a shell script. The refusal fires before the approval gate, so no human is asked to confirm a payload that would die with a `SyntaxError`, and the circuit breaker does not count it as a tool failure.
+
 ## Approval pipeline (`check_shell_approval()`)
 
 1. **Tier 1 catastrophic filter (`SecurityStatus.BLOCK`)**: destructive patterns (`rm -rf /`, `rm -rf ~`, `mkfs`, fork bombs) are always blocked.
