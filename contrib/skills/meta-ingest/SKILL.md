@@ -64,14 +64,16 @@ If the manifest is empty or every file is below the empty-header threshold, star
 
 One `delegate_task(task=[...])` call, one task per source file. The children run **in parallel** and each writes to a **different** vault folder, so there are no cross-source conflicts. Call `delegate_task` with:
 
+- `agent: "source-ingest"` — run each child as the `source-ingest` specialist profile.
 - `allow_vault_read: true` — children must browse the vault for context.
 - `return_schema`: the shape shown below.
 - `task`: a flat JSON **array of plain strings** — one string per delegated source, each being the fully-substituted per-source prompt from the template below. It is **NOT** a list of objects: pass `["<prompt for github>", "<prompt for linkding>", …]`, never `[{"prompt": "…"}]`. At most 6 sources — well under the 10-task cap — so a single call covers them all.
 
-The call looks like this (only the `task` array varies per source; the other two params are shared across the whole batch):
+The call looks like this (only the `task` array varies per source; the other params are shared across the whole batch):
 
 ```
 delegate_task(
+    agent="source-ingest",
     task=[
         "<github prompt, fully substituted>",
         "<linkding prompt, fully substituted>",
@@ -127,6 +129,7 @@ Output folder: {output_folder} (flat namespace — no subdirectories; use [[wiki
 
 Tools available to you:
 - workspace_read(path) — read your source file (above), and re-read ranges if it's large
+- shell(command) — grep/awk/python one-liners to narrow a large export before reading it (see the source-ingest profile)
 - vault_search(query) — search the vault for related pages
 - vault_read(page) — read an existing vault page
 - vault_backlinks(page) — find pages linking to a page
