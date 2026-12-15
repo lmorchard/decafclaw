@@ -264,7 +264,6 @@ session cluster actually used:
 
 | Profile | Specialist shape |
 |---|---|
-| `decafclaw-dev` | DecafClaw bugfix/PR burndown (repo + fleet execution) |
 | `homelab-ops` | SSH fleet operations, triage, backups, deploys |
 | `publishing` | Blog/prose editing from vault + blog workspace (no local shell) |
 | `research-ingest` | Web research and ingestion into the vault (no local shell) |
@@ -272,6 +271,11 @@ session cluster actually used:
 | `cad-television` | build123d CAD and television artifact drafts |
 | `agent-reviewer` | Reviews completed specialist runs; proposes profile-tuning diffs (#2304) |
 | `ghflow-burndown` | ghflow queue burndown: preflight, scavenger container reservation/smoke-test, detached `run_queue.py` launch, and observation (#2338) |
+
+The former `decafclaw-dev` starter was dropped (#2530): its work spans repo
+edits, tests, PRs, and fleet execution, which the general conversation serves
+with the `decafclaw`, `ghflow`, and `scavenger` skills and the project
+instructions.
 
 Pinned skills that are not installed on an instance are skipped with a
 warning (`resolve_profile_skills`), so starters degrade gracefully; add
