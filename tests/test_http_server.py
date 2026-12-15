@@ -245,7 +245,6 @@ async def test_confirm_empty_body_routes_through_manager(http_config, bus):
         "conf-9",
         approved=True,
         always=False,
-        add_pattern=False,
     )
 
 
@@ -380,23 +379,6 @@ async def test_confirm_always(client, bus):
 
 
 @pytest.mark.asyncio
-async def test_confirm_add_pattern(client, bus):
-    received = []
-    bus.subscribe(lambda e: received.append(e))
-
-    token = get_token_registry().create("ctx-1", "shell", "msg")
-    resp = await client.post(
-        f"/actions/confirm?token={token}",
-        json=_confirm_body(action="add_pattern"),
-    )
-    assert resp.status_code == 200
-    await asyncio.sleep(0)
-
-    assert received[0]["approved"] is True
-    assert received[0].get("add_pattern") is True
-
-
-@pytest.mark.asyncio
 async def test_confirm_response_includes_original_message(client):
     token = get_token_registry().create("ctx-1", "shell", "original text here")
     resp = await client.post(
@@ -428,11 +410,11 @@ def test_buttons_have_token_in_callback_url(http_config):
         assert "/actions/confirm" in url
 
 
-def test_shell_buttons_approve_deny_pattern(http_config):
+def test_shell_buttons_approve_deny(http_config):
     result = build_confirm_buttons(http_config, "shell", "ls -la", "ls *", "ctx-1", "msg")
     actions = result[0]["actions"]
     action_ids = [a["id"] for a in actions]
-    assert action_ids == ["approve", "deny", "allowpattern"]
+    assert action_ids == ["approve", "deny"]
     assert "always" not in action_ids
 
 
@@ -447,7 +429,7 @@ def test_shell_buttons_have_no_remember_rule_action(http_config):
     )
     actions = result[0]["actions"]
     action_ids = [a["id"] for a in actions]
-    assert action_ids == ["approve", "deny", "allowpattern"]
+    assert action_ids == ["approve", "deny"]
     assert not any(a["integration"]["context"].get("action") == "add_rule" for a in actions)
 
 
@@ -456,7 +438,6 @@ def test_other_tool_buttons_approve_deny_always(http_config):
     actions = result[0]["actions"]
     action_ids = [a["id"] for a in actions]
     assert action_ids == ["approve", "deny", "always"]
-    assert "add_pattern" not in action_ids
 
 
 def test_buttons_custom_labels_suppresses_always(http_config):
@@ -497,8 +478,8 @@ def test_buttons_create_tokens_in_registry(http_config):
     registry = get_token_registry()
     before = len(registry)
     build_confirm_buttons(http_config, "shell", "ls", "ls *", "ctx-1", "msg")
-    # One token per button (3 for shell: approve, deny, add_pattern)
-    assert len(registry) == before + 3
+    # One token per button (2 for shell: approve, deny)
+    assert len(registry) == before + 2
 
 
 @pytest.mark.asyncio
@@ -543,7 +524,6 @@ async def test_poll_confirmation_manager_ignores_always_when_disallowed():
         "conf-1",
         approved=True,
         always=False,
-        add_pattern=False,
     )
 
 
@@ -586,7 +566,6 @@ async def test_poll_confirmation_manager_indefinite_timeout_resolves():
         "conf-1",
         approved=True,
         always=False,
-        add_pattern=False,
     )
 
 
@@ -669,7 +648,6 @@ async def test_poll_confirmation_manager_wrench_flags_missing_tool():
         "conf-1",
         approved=False,
         always=False,
-        add_pattern=False,
         data={"flag_missing_tool": True},
     )
     # The post-id bookkeeping used for reply-feedback is cleared after polling.

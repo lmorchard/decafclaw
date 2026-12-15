@@ -115,7 +115,7 @@ describe('confirm-view dialog semantics', () => {
     expect(badge.textContent).toBe('⏱ No timeout');
   });
 
-  it('shows the decline reason and allowlist without a rule box (#1684)', async () => {
+  it('shows the decline reason without an allow-pattern action (#1684, #2352)', async () => {
     let responded = null;
     const fakeStore = {
       respondToConfirm: (contextId, tool, toolCallId, approved, extra) => {
@@ -147,16 +147,20 @@ describe('confirm-view dialog semantics', () => {
     const buttons = Array.from(el.querySelectorAll('.confirm-buttons button'));
     expect(buttons.some(b => b.textContent?.includes('Approve + remember why'))).toBe(false);
 
-    const allowBtn = buttons.find(b => b.textContent?.includes('Allow: gh pr create *'));
-    expect(allowBtn).toBeTruthy();
-    allowBtn.click();
+    // Human confirmations no longer offer an allow-pattern action (#2352):
+    // verdicts land in the scope ledger, and recurrence goes through scope-rule
+    // promotion or the shell_patterns tool.
+    expect(buttons.some(b => b.textContent?.includes('Allow: gh pr create *'))).toBe(false);
+    const alwaysBtn = buttons.find(b => b.textContent?.includes('Always'));
+    expect(alwaysBtn).toBeTruthy();
+    alwaysBtn.click();
 
     expect(responded).toEqual({
       contextId: 'ctx-1684',
       tool: 'shell',
       toolCallId: 'tc-1684',
       approved: true,
-      extra: { add_pattern: true },
+      extra: { always: true },
     });
   });
 });

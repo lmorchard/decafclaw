@@ -204,6 +204,33 @@ def test_save_pattern_no_duplicates(config):
     assert patterns.count("git status") == 1
 
 
+@pytest.mark.asyncio
+async def test_human_approval_records_ledger_and_leaves_allow_patterns_untouched(ctx):
+    """A human approval is evidence for the scope rulebook, not a write to the
+    operator allowlist (#2352): the ledger gains the verdict and
+    ``shell_allow_patterns.json`` is never created by a confirmation. Pattern
+    writes belong to the ``shell_patterns`` tool or a manual edit."""
+    from decafclaw.shell_scope_rules import scope_ledger_path
+
+    ctx.config.shell.aux_approval_enabled = True
+    cwd = ctx.config.workspace_path / "decafclaw"
+    cwd.mkdir(parents=True)
+
+    with patch(
+        "decafclaw.tools.shell_tools.request_confirmation",
+        new_callable=AsyncMock,
+        return_value={"approved": True},
+    ):
+        result = await check_shell_approval(ctx, "touch marker.txt", cwd=str(cwd))
+
+    assert result["approved"] is True
+    ledger = scope_ledger_path(ctx.config)
+    assert ledger.exists()
+    entries = [json.loads(line) for line in ledger.read_text().splitlines() if line.strip()]
+    assert any(entry["decision"] == "allow" and entry["approved"] is True for entry in entries)
+    assert not (ctx.config.agent_path / "shell_allow_patterns.json").exists()
+
+
 # -- aux LLM tests --
 
 

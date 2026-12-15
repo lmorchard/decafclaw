@@ -151,7 +151,6 @@ export function App({
         confirmation_id: state.confirm.confirmation_id,
         approved: decision.approved,
         always: decision.always,
-        add_pattern: false,
       });
       dispatchUi({ kind: "clear_confirm" });
     }

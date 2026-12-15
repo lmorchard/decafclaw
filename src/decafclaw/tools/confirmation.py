@@ -114,8 +114,6 @@ async def _request_via_manager(ctx: "Context", tool_name, command, message, time
     result: dict = {"approved": response.approved}
     if response.always:
         result["always"] = True
-    if response.add_pattern:
-        result["add_pattern"] = True
     if response.feedback:
         result["feedback"] = response.feedback
     if response.data:
@@ -212,7 +210,7 @@ async def request_confirmation(
     (e.g. modifying shell auto-approval guidance or allow patterns).
 
     Returns a dict with at least ``"approved"`` (bool). May also contain
-    ``"always"``, ``"add_pattern"``, etc.
+    ``"always"``, ``"feedback"``, etc.
     """
     if timeout is None and getattr(ctx, "config", None) and getattr(ctx.config, "agent", None):
         cfg_timeout = ctx.config.agent.confirmation_timeout_sec

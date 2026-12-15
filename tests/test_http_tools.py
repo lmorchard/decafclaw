@@ -6,10 +6,10 @@ import httpx
 import pytest
 
 from decafclaw.tools.http_tools import (
+    _allow_patterns_path,
     _is_bodyless_local_probe,
     _is_local_address,
     _load_allow_patterns,
-    _save_allow_pattern,
     _suggest_pattern,
     _url_matches_pattern,
     tool_http_request,
@@ -44,15 +44,18 @@ def test_load_allow_patterns_missing(tmp_path, config):
     assert patterns == []
 
 
-def test_save_and_load_patterns(tmp_path, config):
-    """Save and load round-trips correctly."""
-    _save_allow_pattern(config, "http://localhost:*")
-    _save_allow_pattern(config, "https://api.example.com/*")
-    # Duplicate should not be added
-    _save_allow_pattern(config, "http://localhost:*")
+def test_load_patterns_from_admin_written_file(config):
+    """The admin-managed JSON list format loads correctly (#2352).
 
-    patterns = _load_allow_patterns(config)
-    assert patterns == ["http://localhost:*", "https://api.example.com/*"]
+    http_allow_patterns.json is written by operators only — the agent no
+    longer gains a writer through confirmations — so load must accept the
+    documented list-of-strings shape.
+    """
+    path = _allow_patterns_path(config)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(["http://localhost:*", "https://api.example.com/*"]) + "\n")
+
+    assert _load_allow_patterns(config) == ["http://localhost:*", "https://api.example.com/*"]
 
 
 def test_load_allow_patterns_corrupt(config):
