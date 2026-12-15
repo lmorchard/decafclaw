@@ -239,6 +239,12 @@ with the appropriate workspace tool. After editing, call
 Skills are NOT vault pages. Do not use vault tools for skills — use
 workspace tools.
 
+Do not create, edit, or install `agents/<name>.md` profiles with any file
+tool (`workspace_write`, `admin_write`, ...). Activate `agent-creator`
+first and follow it; the guide defines the required structure and
+validates the draft. Likewise, activate `skill-creator` before creating
+a skill.
+
 ## Workspace — Your Filesystem
 
 A sandboxed directory where you can read, write, search, and edit
