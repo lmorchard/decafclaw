@@ -4,8 +4,8 @@
  * The right-hand column is one tabbed surface: canvas artifact tabs stay
  * server-driven (canvas-state.js, per conversation); the Vault and File tabs
  * owned here are client state, workspace-wide (not per conversation), and
- * survive conversation switches. The open tab list and the active tab persist
- * in localStorage and restore on reload.
+ * survive conversation switches. The store is in-memory only — restore and
+ * saved width are a separate child of #2514.
  *
  * `active` names the client tab currently shown in the column:
  *   null              → the canvas pane shows (its own active tab)
@@ -16,8 +16,6 @@
  * Re-opening an already-open tab bumps `rev` so the panel can refresh the
  * mounted view instead of creating a duplicate; plain activation does not.
  */
-
-const STORAGE_KEY = 'right-panel-tabs';
 
 /** @typedef {{kind: 'vault'|'file', id: string}} ActiveTab */
 
@@ -35,37 +33,6 @@ const _state = {
   /** @type {Set<Function>} */
   subscribers: new Set(),
 };
-
-function _save() {
-  try {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify({
-      vault: _state.vaultTabs,
-      file: _state.fileTabs,
-      active: _state.active,
-    }));
-  } catch { /* localStorage unavailable */ }
-}
-
-function _load() {
-  try {
-    const raw = localStorage.getItem(STORAGE_KEY);
-    if (!raw) return;
-    const data = JSON.parse(raw);
-    if (Array.isArray(data.vault)) _state.vaultTabs = data.vault.filter((p) => typeof p === 'string');
-    if (Array.isArray(data.file)) {
-      _state.fileTabs = data.file
-        .filter((t) => t && typeof t.path === 'string')
-        .map((t) => ({ path: t.path, kind: typeof t.kind === 'string' ? t.kind : 'text', readonly: !!t.readonly }));
-    }
-    const active = data.active;
-    if (active && (active.kind === 'vault' || active.kind === 'file') && typeof active.id === 'string') {
-      const exists = active.kind === 'vault'
-        ? _state.vaultTabs.includes(active.id)
-        : _state.fileTabs.some((t) => t.path === active.id);
-      _state.active = exists ? { kind: active.kind, id: active.id } : null;
-    }
-  } catch { /* corrupt or unavailable storage — start clean */ }
-}
 
 function _publish() {
   const snap = currentSnapshot();
@@ -107,7 +74,6 @@ export function openVaultTab(page) {
     _state.vaultTabs.push(page);
   }
   _state.active = { kind: 'vault', id: page };
-  _save();
   _publish();
 }
 
@@ -126,7 +92,6 @@ export function openFileTab({ path, kind, readonly }) {
     _state.fileTabs.push({ path, kind: kind || 'text', readonly: !!readonly });
   }
   _state.active = { kind: 'file', id: path };
-  _save();
   _publish();
 }
 
@@ -141,7 +106,6 @@ export function closeVaultTab(page) {
   if (_state.active?.kind === 'vault' && _state.active.id === page) {
     _state.active = _fallbackActive();
   }
-  _save();
   _publish();
 }
 
@@ -154,7 +118,6 @@ export function closeFileTab(path) {
   if (_state.active?.kind === 'file' && _state.active.id === path) {
     _state.active = _fallbackActive();
   }
-  _save();
   _publish();
 }
 
@@ -170,7 +133,6 @@ export function activateClientTab(kind, id) {
     : _state.fileTabs.some((t) => t.path === id);
   if (!exists) return;
   _state.active = { kind, id };
-  _save();
   _publish();
 }
 
@@ -180,7 +142,6 @@ export function activateClientTab(kind, id) {
 export function clearActive() {
   if (_state.active) {
     _state.active = null;
-    _save();
     _publish();
   }
 }
@@ -217,5 +178,3 @@ function _fallbackActive() {
   if (_state.fileTabs.length) return { kind: 'file', id: _state.fileTabs[_state.fileTabs.length - 1].path };
   return null;
 }
-
-_load();

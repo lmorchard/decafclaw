@@ -226,10 +226,11 @@ document.addEventListener('keydown', (e) => {
 //
 // Vault pages and workspace files are client-owned tabs in the shared right
 // column (#canvas-main — see components/canvas-panel.js and
-// lib/right-tabs.js): workspace-wide, kept mounted when inactive, persisted
-// across reloads, and never closed by a left-sidebar section switch (#2514).
-// #wiki-main remains the host for config, schedule, and calendar only;
-// those three stay mutually exclusive as before.
+// lib/right-tabs.js): workspace-wide, kept mounted when inactive, and never
+// closed by a left-sidebar section switch (#2514). The store is in-memory;
+// restore/saved width are a separate child. #wiki-main remains the host for
+// config, schedule, and calendar only; those three stay mutually exclusive
+// as before.
 
 const wikiMainEl = document.getElementById('wiki-main');
 const wikiResizeHandle = document.getElementById('wiki-resize-handle');
@@ -254,7 +255,7 @@ const sidePanels = {
  */
 function showWikiPage(page, { replace = false, switchSidebar = true } = {}) {
   openVaultTab(page);
-  // Opening a page expands the column when it was collapsed to the rail.
+  // Opening a page expands the column when it was collapsed.
   resummon();
   // Switch sidebar to wiki tab and navigate to page's folder — unless the
   // open came from the Tags tab, which keeps the sidebar where it is (#949).
@@ -325,7 +326,7 @@ function showFilePage(detail, { replace = false } = {}) {
     kind: detail.kind != null ? detail.kind : inferFileKindFromPath(detail.path),
     readonly: detail.readonly,
   });
-  // Opening a file expands the column when it was collapsed to the rail.
+  // Opening a file expands the column when it was collapsed.
   resummon();
   // Sync sidebar tab + file highlight
   if (sidebar) {
@@ -501,8 +502,8 @@ document.addEventListener('file-navigate-folder', (e) => {
 
 // Handle browser back/forward. The ?vault= / ?file= params name the active
 // right-column tab; going back to a state without them leaves the client tab
-// list as-is (it persists in client storage) and only dismisses the schedule
-// page, which has no tab state.
+// list as-is (the in-memory store keeps every open tab) and only dismisses
+// the schedule page, which has no tab state.
 window.addEventListener('popstate', () => {
   const open = getOpenPanel();
   if (open?.name === 'wiki') {

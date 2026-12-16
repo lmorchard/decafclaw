@@ -12,62 +12,13 @@
   overflow: hidden;
   transition: width 0.25s ease, min-width 0.25s ease;
 }
-/* Desktop: collapse the column to the ~2rem rail (#2514) — the rail shows
-   the active tab's label rotated vertically plus the unread status dot, and
-   is the tap/click target that expands the column back. Mobile @media below
-   keeps the slide-over presentation with the rail as its collapsed handle. */
+/* Desktop: collapse the column to zero width (chat reclaims the space).
+   Mobile @media below overrides with a translateX slide. The collapse rail
+   is a separate child of #2514. */
 #canvas-main.canvas-collapsed {
-  width: var(--canvas-rail-width, 2rem);
-  min-width: var(--canvas-rail-width, 2rem);
-  border-left: 1px solid var(--pico-muted-border-color);
-}
-
-/* Collapse rail: rendered always, shown only while collapsed. The strip,
-   header, and panes hide via CSS so their mounted hosts (widget connections,
-   editor state, scroll positions) survive the collapse. */
-.canvas-rail {
-  display: none;
-  flex-direction: column;
-  align-items: center;
-  gap: 0.6rem;
-  padding-top: 0.5rem;
-  height: 100%;
-  cursor: pointer;
-  overflow: hidden;
-}
-#canvas-main.canvas-collapsed .canvas-rail { display: flex; }
-#canvas-main.canvas-collapsed .canvas-tab-strip-desktop,
-#canvas-main.canvas-collapsed .canvas-header-mobile,
-#canvas-main.canvas-collapsed .canvas-mobile-list,
-#canvas-main.canvas-collapsed .canvas-body,
-#canvas-main.canvas-collapsed .canvas-client-body { display: none; }
-.canvas-rail-expand {
-  flex: 0 0 auto;
-  /* Match the sidebar's collapsed toggle: fill the rail's width rather than
-     shrink to the glyph's intrinsic box. */
-  width: 100%;
+  width: 0;
   min-width: 0;
-  min-height: 0;
-  padding: 0.25rem 0;
-}
-.canvas-rail-label {
-  flex: 0 1 auto;
-  /* Vertical label, like status info turned sideways in the left sidebar's
-     collapsed rail. */
-  writing-mode: vertical-rl;
-  text-orientation: mixed;
-  overflow: hidden;
-  white-space: nowrap;
-  font-size: 0.8rem;
-  color: var(--pico-muted-color);
-  max-height: 60%;
-}
-.canvas-rail-dot {
-  flex: 0 0 auto;
-  width: 0.5rem;
-  height: 0.5rem;
-  border-radius: 50%;
-  background: var(--pico-primary);
+  border-left: 0;
 }
 
 #canvas-resize-handle {
@@ -176,10 +127,26 @@ canvas-panel {
 }
 .canvas-orphaned code { word-break: break-all; }
 
-/* The canvas resummon pill (#1190) is gone: the collapse rail replaced it
-   (#2514). The unread indicator moved to the rail's status dot. */
+/* Resummon pill uses .dc-floating-btn for border/radius/shadow.
+   Local styles cover sizing + the unread dot. */
+.canvas-resummon-pill {
+  padding: 0 0.85rem;
+  font-size: 0.85rem;
+}
+.canvas-resummon-pill[data-unread="true"]::after {
+  content: "•";
+  font-weight: bold;
+}
+
+/* Positioning lives on the chat-controls action cluster (see chat-controls.css).
+   The pill only contributes its own sizing. */
 
 @media (max-width: 639px) {
+  /* Mobile: collapse the pill to icon-only and shrink padding to fit
+     the cluster comfortably alongside any other buttons. */
+  .canvas-resummon-pill { padding: 0.25rem 0.85rem; }
+  .canvas-resummon-pill .resummon-label { display: none; }
+
   #canvas-main {
     position: fixed;
     top: 0;
@@ -192,20 +159,20 @@ canvas-panel {
     z-index: 100;
     border-left: 0;
     transform: translateX(0);
-    transition: transform 0.25s ease, width 0.25s ease, min-width 0.25s ease;
+    transition: transform 0.25s ease;
     box-shadow: -2px 0 12px rgba(0, 0, 0, 0.2);
   }
-  /* Mobile: the collapsed column is the ~2rem rail itself — the handle that
-     slides the panel back in (#2514), not an off-screen translate. */
+  /* Mobile: slide off-screen to the right. Override the desktop
+     width-collapse so the slide animates instead. */
   #canvas-main.canvas-collapsed {
-    width: var(--canvas-rail-width, 2rem);
-    min-width: var(--canvas-rail-width, 2rem);
-    transform: translateX(0);
-    pointer-events: auto;
+    width: 90%;
+    transform: translateX(100%);
+    pointer-events: none;
   }
   #canvas-resize-handle { display: none !important; }
   .canvas-btn { min-width: 44px; min-height: 44px; }
 }
+
 body.canvas-standalone {
   margin: 0;
   display: flex;

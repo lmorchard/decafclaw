@@ -1,6 +1,6 @@
 import { LitElement, html, nothing } from 'lit';
 import {
-  subscribe, currentSnapshot, dismiss, resummon, getActiveConvId,
+  subscribe, currentSnapshot, dismiss, getActiveConvId,
   switchToTab, closeTabFromUi, deleteArtifact,
 } from '../lib/canvas-state.js';
 import {
@@ -28,11 +28,10 @@ function basename(path) {
  * tab switches, conversation switches, and sidebar section changes.
  *
  * Visibility: the column shows whenever any tab exists and the conversation's
- * dismiss flag is clear. Dismissing (the collapse button) shrinks the column
- * to a ~2rem rail showing the active tab's label rotated vertically plus the
- * unread-canvas status dot; tapping the rail (or its expand button) restores
- * the previous width. On mobile the column is a slide-over and the rail is
- * its collapsed handle.
+ * dismiss flag is clear. Dismissing (the close button) collapses the column
+ * to zero width; the resummon pill (chat-controls) or opening a page brings it
+ * back. The collapse rail is a separate child of #2514. On mobile the column
+ * is a slide-over that translates off-screen when collapsed.
  *
  * On mobile (≤639px), opening the column auto-closes #wiki-main — see
  * canvas.css and canvas-panel._reflectVisibility.
@@ -121,9 +120,10 @@ export class CanvasPanel extends LitElement {
     const hasClient = this._client.vaultTabs.length > 0 || this._client.fileTabs.length > 0;
     const hasAny = hasCanvas || hasClient;
     // Collapsed = content exists but the user dismissed the column: the
-    // rail replaces the old zero-width collapse (#2514).
+    // pre-existing zero-width collapse (#canvas-collapsed), unchanged by
+    // #2514 — the collapse rail is a separate child.
     const collapsed = hasAny && snap.dismissed;
-    // Use the canvas-collapsed rail (width transition) instead of the global
+    // Use the canvas-collapsed class (width transition) instead of the global
     // .hidden (display:none) so the panel can animate in.
     wrap.classList.toggle('hidden', !hasAny);
     wrap.classList.toggle('canvas-collapsed', collapsed);
@@ -161,13 +161,6 @@ export class CanvasPanel extends LitElement {
     return this._snapshot.activeTabId;
   }
 
-  /** Label shown on the collapsed rail: the active tab's, whatever its kind.
-   * @returns {string} */
-  _railLabel() {
-    const active = this._allTabs().find(t => t.key === this._activeKey());
-    return active ? active.label : '';
-  }
-
   /** @param {{key: string, kind: string, id: string}} tab */
   _onTabClick(tab) {
     if (tab.kind === 'canvas') {
@@ -194,8 +187,6 @@ export class CanvasPanel extends LitElement {
   }
 
   _onCollapse() { dismiss(); }
-
-  _onRailExpand() { resummon(); }
 
   /** @param {string} tabId */
   _openTabInWindow(tabId) {
@@ -343,16 +334,6 @@ export class CanvasPanel extends LitElement {
     if (orphaned) this._clearHosts();
     const activeKey = this._activeKey();
     return html`
-      <div class="canvas-rail" @click=${this._onRailExpand}>
-        <button class="canvas-rail-expand dc-icon-btn" type="button"
-                title="Expand panel" aria-label="Expand panel"
-                @click=${(e) => { e.stopPropagation(); this._onRailExpand(); }}>‹</button>
-        <span class="canvas-rail-label">${this._railLabel()}</span>
-        ${this._snapshot.unreadDot ? html`
-          <span class="canvas-rail-dot" role="status"
-                title="Unread panel update" aria-label="Unread panel update"></span>
-        ` : nothing}
-      </div>
       <div class="canvas-tab-strip-desktop">
         ${this._renderTabStrip()}
         ${pane === 'canvas' && active && active.artifact_id ? html`
@@ -361,9 +342,9 @@ export class CanvasPanel extends LitElement {
                   aria-label="Delete artifact ${active.artifact_id}"
                   @click=${() => this._deleteArtifact()}>🗑</button>
         ` : nothing}
-        <button class="canvas-btn canvas-collapse-btn" type="button"
-                title="Collapse panel" aria-label="Collapse panel"
-                @click=${this._onCollapse}>‹</button>
+        <button class="canvas-btn canvas-close-panel" type="button"
+                title="Close panel" aria-label="Close panel"
+                @click=${this._onCollapse}>×</button>
       </div>
       <header class="canvas-header canvas-header-mobile dc-overlay-header">
         <button class="canvas-btn canvas-mobile-disclosure dc-floating-btn" type="button"
@@ -373,7 +354,7 @@ export class CanvasPanel extends LitElement {
         </button>
         <span class="canvas-spacer"></span>
         <button class="canvas-close dc-overlay-close-x" type="button"
-                title="Collapse panel" aria-label="Collapse panel"
+                title="Close panel" aria-label="Close panel"
                 @click=${this._onCollapse}>×</button>
       </header>
       ${this._renderMobileList()}
