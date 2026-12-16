@@ -385,6 +385,11 @@ export class SideQuestionDrawer extends LitElement {
   }
 
   #handleKeydown(e) {
+    // A composing IME (Gboard Rambler dictation, CJK conversion) owns Enter:
+    // it accepts the composition, not the composer. keyCode 229 is the
+    // legacy Process-key signal for the same state (#2567).
+    if (e.isComposing || e.keyCode === 229) return;
+
     if (e.key === 'Enter' && !e.shiftKey) {
       e.preventDefault();
       const ta = this.querySelector('textarea');
