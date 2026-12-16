@@ -2,6 +2,7 @@
 
 import json
 import logging
+import os
 import re
 from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
@@ -293,7 +294,21 @@ class ConversationIndex:
 
     def _save(self, data: list[dict]) -> None:
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        self.path.write_text(json.dumps(data, indent=2) + "\n")
+        # Atomic write: stage to a unique temp sibling, then os.replace() into
+        # place. write_text() alone truncates the target first, and a reader on
+        # another thread — the browser tests seed conversations while the
+        # server thread serves — can observe the empty window and 404 the
+        # route (#958 CI flake). Same pattern as sticky.py/canvas.py.
+        tmp = self.path.with_name(f"{self.path.name}.tmp.{uuid4().hex}")
+        try:
+            tmp.write_text(json.dumps(data, indent=2) + "\n")
+            os.replace(tmp, self.path)
+        except OSError:
+            try:
+                tmp.unlink(missing_ok=True)
+            except OSError as cleanup_exc:
+                log.debug("conversation index tmp cleanup failed: %s", cleanup_exc)
+            raise
 
     def list_for_user(self, user_id: str, include_archived: bool = False) -> list[ConversationMeta]:
         """List conversations for a user, sorted by updated_at (newest first)."""
