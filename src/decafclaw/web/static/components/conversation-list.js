@@ -370,7 +370,8 @@ export class ConversationList extends LitElement {
     }
     const viewportWidth = window.innerWidth || 1024;
     const viewportHeight = window.innerHeight || 768;
-    const width = Math.min(240, viewportWidth - 16);
+    // #2557 — 384px (24rem), up from 240px: the sidebar popup was too narrow.
+    const width = Math.min(384, viewportWidth - 16);
     const left = Math.min(Math.max(8, rect.left), Math.max(8, viewportWidth - width - 8));
     const spaceBelow = viewportHeight - rect.bottom - 8;
     const spaceAbove = rect.top - 8;
