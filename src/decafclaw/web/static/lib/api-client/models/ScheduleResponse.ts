@@ -22,6 +22,8 @@ export type ScheduleResponse = {
     heavy?: boolean;
     requires_capacity?: string;
     trigger?: Record<string, string>;
+    deadman?: string;
+    quiet_streak?: number;
     unknown_keys: Array<string>;
     frontmatter_raw: string;
     body: string;

@@ -202,6 +202,32 @@ def _coerce_bool(value: object, default: bool) -> bool:
     return str(value).lower() not in ("false", "0", "no", "off")
 
 
+def _parse_silence_frontmatter(meta: dict, file_name: str) -> tuple[str, int]:
+    """Parse the `deadman:` / `quiet-streak:` silence-monitoring keys (#958).
+
+    Returns ``(deadman, quiet_streak)``. An unparseable value logs a warning
+    and disables that rule — a typo'd threshold must not silently monitor
+    nothing, and must not reject the whole schedule file.
+    """
+    deadman = str(meta.get("deadman") or "").strip()
+    if deadman and parse_duration(deadman) is None:
+        log.warning("deadman in %s is not a usable duration (%r); silence monitoring disabled", file_name, deadman)
+        deadman = ""
+
+    quiet_streak_raw = meta.get("quiet-streak", meta.get("quiet_streak", 0))
+    try:
+        quiet_streak = int(quiet_streak_raw)
+        if quiet_streak < 0:
+            log.warning("quiet-streak in %s is negative (%r); treating as disabled", file_name, quiet_streak_raw)
+            quiet_streak = 0
+    except (TypeError, ValueError):
+        log.warning(
+            "quiet-streak in %s is not an integer (%r); silence monitoring disabled", file_name, quiet_streak_raw
+        )
+        quiet_streak = 0
+    return deadman, quiet_streak
+
+
 def parse_schedule_file(path: Path) -> ScheduleTask | None:
     """Parse a schedule markdown file. Returns None if invalid."""
     try:
@@ -301,25 +327,7 @@ def parse_schedule_file(path: Path) -> ScheduleTask | None:
     if requires_capacity is None:
         requires_capacity = ""
 
-    # Silence monitoring (#958). An unparseable `deadman:` degrades to
-    # "off" with a warning — a typo'd threshold must not silently monitor
-    # nothing, and must not reject the whole schedule file.
-    deadman = str(meta.get("deadman") or "").strip()
-    if deadman and parse_duration(deadman) is None:
-        log.warning("deadman in %s is not a usable duration (%r); silence monitoring disabled", path.name, deadman)
-        deadman = ""
-
-    quiet_streak_raw = meta.get("quiet-streak", meta.get("quiet_streak", 0))
-    try:
-        quiet_streak = int(quiet_streak_raw)
-        if quiet_streak < 0:
-            log.warning("quiet-streak in %s is negative (%r); treating as disabled", path.name, quiet_streak_raw)
-            quiet_streak = 0
-    except (TypeError, ValueError):
-        log.warning(
-            "quiet-streak in %s is not an integer (%r); silence monitoring disabled", path.name, quiet_streak_raw
-        )
-        quiet_streak = 0
+    deadman, quiet_streak = _parse_silence_frontmatter(meta, path.name)
 
     return ScheduleTask(
         name=path.stem,
