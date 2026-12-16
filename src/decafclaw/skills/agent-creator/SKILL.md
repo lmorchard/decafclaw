@@ -6,7 +6,9 @@ user-invocable: true
 
 # Authoring a specialist profile
 
-Activate this guide before writing or editing a profile. Validate the draft
+Activate this guide before writing or editing a profile. Ask
+`agent_profile_install_path(name)` for the typed admin and draft paths —
+never reconstruct them with shell or string inference. Validate the draft
 with `agent_profile_validate` before installing it.
 
 A specialist is a stripped-context agent: a fixed narrow job, a fixed tool
@@ -56,15 +58,19 @@ Discovery scans only `workspace/agents/*.md`, not subdirectories. A draft
 under `workspace/agents/drafts/<name>.md` is therefore inert: it cannot be
 delegated to and cannot appear as a tool-less specialist.
 
-1. Write the draft to `workspace/agents/drafts/<name>.md`.
+1. Write the draft to the draft path reported by `agent_profile_install_path`
+   (`workspace/agents/drafts/<name>.md`).
 2. Validate it as the promoted form:
    `agent_profile_validate(path="agents/drafts/<name>.md", target_tier="admin")`.
    The target tier simulates the installed profile, so declared tools and a
    valid shell opt-in are checked as they will behave.
 3. Ask the human to approve installation. Only after approval, write the same
-   content to `data/{agent_id}/agents/<name>.md` with `admin_write`, which
-   requires confirmation.
-4. Validate the installed path. Never install into admin or bundled silently.
+   content to the install path reported by `agent_profile_install_path`
+   (`data/{agent_id}/agents/<name>.md`) with `admin_write`, which requires
+   confirmation.
+4. Validate the installed profile with
+   `agent_profile_validate(path=<install path>)`. Never install into admin or
+   bundled silently.
 
 ## Frontmatter contract
 
@@ -139,7 +145,8 @@ reach the checkout. Put the needed source in the workspace and use
 
 `agent_profile_validate(path="agents/<name>.md")` checks a path, or pass
 `text=` for inline Markdown. Pass `target_tier="admin"` on a workspace draft
-to check the form it will have after promotion. It reports:
+to check the form it will have after promotion; pass the install path from
+`agent_profile_install_path(name)` to validate the promoted profile. It reports:
 
 - frontmatter checks and required fields;
 - trust-tier conflicts (a workspace profile that grants tools, or a simulated

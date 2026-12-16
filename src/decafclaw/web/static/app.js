@@ -164,7 +164,7 @@ document.addEventListener('talk-to-moka', (e) => {
   const text = /** @type {CustomEvent} */ (e).detail?.text;
   if (!text?.trim()) return;
   void store.sendToHome(text).then((convId) => {
-    if (!convId) showToast('Could not open the Home conversation to talk to Moka.');
+    if (!convId) showToast('Could not open the Home conversation to ask the agent.');
   });
 });
 

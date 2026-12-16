@@ -14,7 +14,9 @@ from decafclaw import notifications as notifs
 from decafclaw.archive import append_message, archive_path
 from decafclaw.calendar_events import CalendarEvent, save_calendar_events
 from decafclaw.context_sidecars import write_context_sidecar
+from decafclaw.conversation_manager import ConversationManager
 from decafclaw.conversation_paths import conversation_dir
+from decafclaw.events import EventBus
 from decafclaw.sticky import write_sticky_state
 from decafclaw.web.conversations import ConversationIndex
 from tests.browser_support import (
@@ -2780,6 +2782,54 @@ def test_browser_ws_outbound_queue(built_static, chromium, config):
         # The server received the frame and answered it: a full round trip.
         assert result["response"] is not None, "the server never answered the flushed frame"
         assert result["response"]["message"] == "Conversation not found"
+
+
+def test_browser_specialist_session_kickoff(built_static, chromium, config, stub_llm):
+    """#2520: a specialist session created from the sidebar kicks itself off.
+
+    The new-session menu sends exactly one visible kickoff user turn to the
+    freshly created conversation, and the normal agent loop turns it into the
+    specialist's first reply — the session no longer opens idle. The kickoff
+    stays in the transcript, and the reply arrives through the live WebSocket
+    round trip (the LLM seam is stubbed; everything else is real).
+    """
+    stub_llm.response = {
+        "content": "Hello! I'm the worker specialist. Tell me what you need to get started.",
+        "tool_calls": None,
+        "role": "assistant",
+        "usage": {},
+    }
+    # A standalone-capable specialist profile for the launcher menu (#2339).
+    agents_dir = config.agent_path / "agents"
+    agents_dir.mkdir(parents=True, exist_ok=True)
+    (agents_dir / "worker.md").write_text(
+        "---\nname: worker\ndescription: generic worker\nmode: session\n---\n\nYou are the worker specialist.\n",
+        encoding="utf-8",
+    )
+    # The live turn machinery: without a manager the app answers SEND frames
+    # with "Chat service unavailable" and no reply can arrive.
+    manager = ConversationManager(config, EventBus())
+    kickoff = "Introduce yourself, explain what you can do, and tell me what information you need to get started."
+
+    with browser_scenario(built_static, chromium, config, manager=manager) as scenario:
+        page = scenario.page
+        page.goto(scenario.base + "/")
+        page.wait_for_function("document.querySelector('conversation-sidebar')")
+
+        # The specialist appears in the new-session menu; choosing it creates
+        # the session and immediately sends the one visible kickoff turn.
+        page.locator(".new-session-menu-btn").click()
+        page.locator(".new-session-menu-mount .new-session-menu-item", has_text="worker").click()
+
+        # The kickoff is a visible user turn in the new transcript.
+        page.wait_for_function(
+            """() => [...document.querySelectorAll('user-message')]
+                .some((el) => el.textContent.includes(%s))"""
+            % json.dumps(kickoff)
+        )
+        # The normal agent loop answers it: the specialist's first reply.
+        page.wait_for_selector("assistant-message")
+        assert "worker specialist" in page.locator("assistant-message").first.inner_text()
 
 
 def test_browser_subagent_tree_inline(built_static, chromium, config):

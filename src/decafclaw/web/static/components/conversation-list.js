@@ -15,6 +15,18 @@ const NEW_MENU_MAX_HEIGHT = 320;
 const NEW_MENU_MIN_SPACE = 120;
 
 /**
+ * The visible kickoff user turn a standalone specialist session receives
+ * right after the sidebar creates it (#2520): a freshly created session used
+ * to sit idle with nothing to start the agent loop. The kickoff asks the
+ * specialist to introduce itself and what it needs; the normal agent loop
+ * turns it into the first reply — no canned assistant message is generated
+ * client-side, and the turn stays in the transcript. Ordinary Chat creation
+ * never sends it; a specialist launched from a parent conversation supplies
+ * its own context instead (#2492).
+ */
+const SPECIALIST_KICKOFF = 'Introduce yourself, explain what you can do, and tell me what information you need to get started.';
+
+/**
  * Validate a folder display name (one segment, not a full path). Folder names
  * are flat labels: `/` is a hierarchy delimiter and must not appear in a name.
  * @param {string} name
@@ -258,13 +270,22 @@ export class ConversationList extends LitElement {
    * Launch a standalone specialist session (#2339). Mirrors #handleNew's
    * folder/model parity: create in the folder being viewed, on the current
    * model, pinned to the chosen profile (the server persists the binding
-   * before the first turn).
+   * before the first turn). Once the conversation exists and is selected,
+   * send the one visible kickoff user turn (#2520) so the agent loop opens
+   * the session with the specialist's introduction instead of leaving it
+   * idle. Ordinary Chat (#handleNew) sends no kickoff.
    * @param {string} agent specialist profile name
    */
-  #handleSpecialist(agent) {
+  async #handleSpecialist(agent) {
     const folder = this._chatSection === '' ? this._chatFolder : '';
     const model = this.store?.activeModel || this.store?.defaultModel || '';
-    void this.store?.createConversation('', model, folder, agent);
+    const conv = await this.store?.createConversation('', model, folder, agent);
+    // Kick off only when the create succeeded and its conversation is still
+    // the selected one: a failed create must not send into whatever
+    // conversation is open, and a fast reselection must not steal the turn.
+    if (conv && this.store?.currentConvId === conv.conv_id) {
+      this.store?.sendMessage(SPECIALIST_KICKOFF);
+    }
   }
 
   /**
@@ -370,7 +391,8 @@ export class ConversationList extends LitElement {
     }
     const viewportWidth = window.innerWidth || 1024;
     const viewportHeight = window.innerHeight || 768;
-    const width = Math.min(240, viewportWidth - 16);
+    // #2557 — 384px (24rem), up from 240px: the sidebar popup was too narrow.
+    const width = Math.min(384, viewportWidth - 16);
     const left = Math.min(Math.max(8, rect.left), Math.max(8, viewportWidth - width - 8));
     const spaceBelow = viewportHeight - rect.bottom - 8;
     const spaceAbove = rect.top - 8;
@@ -422,7 +444,7 @@ export class ConversationList extends LitElement {
             @click=${(/** @type {MouseEvent} */ e) => {
               e.stopPropagation();
               this._newSessionMenuOpen = false;
-              this.#handleSpecialist(a.name);
+              void this.#handleSpecialist(a.name);
             }}
           >
             <span class="new-session-menu-item-name">${a.name}</span>

@@ -792,10 +792,13 @@ export class ConversationStore extends EventTarget {
    * current ones, so ⌘K matches the new-session menu's Chat item (#1443).
    * `agent` names a specialist profile (``agents/<name>.md``) the new session
    * boots pinned to (#2339); '' keeps the ordinary primary-agent conversation.
+   * Resolves with the created conversation (null on failure) so a caller can
+   * act on the new conversation once it exists and is selected (#2520).
    * @param {string} [title]
    * @param {string} [model]
    * @param {string} [folder]
    * @param {string} [agent]
+   * @returns {Promise<ConversationMeta|null>}
    */
   async createConversation(title = '', model = this.#activeModel || this.#defaultModel, folder = this.#currentFolder, agent = '') {
     const result = await apiCall(() => DefaultService.createConversationApiConversationsPost({
@@ -806,14 +809,14 @@ export class ConversationStore extends EventTarget {
       // item (or a send with no conversation selected) did nothing at all. Toast UX is out of
       // scope for #1415; the wrapper's wording is the record.
       console.error('Failed to create conversation:', apiErrorMessage(result.error));
-      return;
+      return null;
     }
     const conv = result.data;
     if (!conv) {
       // The transport resolved without a decodable body; keep the previous
       // state rather than inserting an undefined row.
       console.error('Failed to create conversation:', new Error('response body missing'));
-      return;
+      return null;
     }
     // Insert into local list and select
     this.#conversations.unshift(conv);
@@ -838,6 +841,7 @@ export class ConversationStore extends EventTarget {
     // the first turn. A failed refresh surfaces through its own error state;
     // it no longer aborts the create.
     await this.listSessions(folder);
+    return conv;
   }
 
   /**

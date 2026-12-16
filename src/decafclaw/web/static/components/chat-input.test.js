@@ -1361,3 +1361,77 @@ describe('chat-input upload progress (issue #136)', () => {
     expect(sendButton(el).disabled).toBe(false);
   });
 });
+
+describe('chat-input IME composition (issue #2567)', () => {
+  it('does not send on Enter while a composition is active', async () => {
+    const el = await mount();
+    const onSend = vi.fn();
+    el.addEventListener('send', onSend);
+    await type(el, 'hello there');
+
+    const ev = await press(el, 'Enter', { isComposing: true });
+
+    expect(onSend).not.toHaveBeenCalled();
+    // The IME owns Enter here: it accepts the composition, so the composer
+    // must not cancel the event either.
+    expect(ev.defaultPrevented).toBe(false);
+    expect(textareaOf(el).value).toBe('hello there');
+  });
+
+  it('does not send on Enter with the legacy Process key (keyCode 229)', async () => {
+    const el = await mount();
+    const onSend = vi.fn();
+    el.addEventListener('send', onSend);
+    await type(el, 'hello there');
+
+    await press(el, 'Enter', { keyCode: 229 });
+
+    expect(onSend).not.toHaveBeenCalled();
+    expect(textareaOf(el).value).toBe('hello there');
+  });
+
+  it('still sends on Enter when no composition is active', async () => {
+    const el = await mount();
+    const onSend = vi.fn();
+    el.addEventListener('send', onSend);
+    await type(el, 'hello there');
+
+    await press(el, 'Enter', { isComposing: false });
+
+    expect(onSend).toHaveBeenCalledTimes(1);
+    expect(onSend.mock.calls[0][0].detail.text).toBe('hello there');
+  });
+
+  it('leaves arrow keys to the IME while a composition is open', async () => {
+    const el = await mount();
+    await type(el, '/');
+    expect(suggested(el)).toEqual(['help', 'mcp__demo__summarize']);
+
+    const ev = await press(el, 'ArrowDown', { isComposing: true });
+
+    // The guard sits at the top of #handleKeydown, so menu navigation is
+    // untouched while a composition owns the keyboard.
+    expect(ev.defaultPrevented).toBe(false);
+    expect(highlightedIndex(el)).toBe(0);
+  });
+
+  it('does not open the autocomplete menu on composing input', async () => {
+    const el = await mount();
+    const ta = textareaOf(el);
+    ta.value = '/mc';
+    ta.selectionStart = ta.selectionEnd = 3;
+    ta.dispatchEvent(new InputEvent('input', { bubbles: true, isComposing: true }));
+    await el.updateComplete;
+
+    // The box genuinely has text: autosize and _hasText still update…
+    expect(el._hasText).toBe(true);
+    expect(ta.style.height).toMatch(/px$/);
+    // …but interim composing text must not strand the menu open.
+    expect(el.querySelector(MENU)).toBeNull();
+
+    ta.dispatchEvent(new InputEvent('input', { bubbles: true, isComposing: false }));
+    await el.updateComplete;
+    expect(el.querySelector(MENU)).not.toBeNull();
+    expect(suggested(el)).toEqual(['mcp__demo__summarize']);
+  });
+});

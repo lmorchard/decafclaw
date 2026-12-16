@@ -9,6 +9,7 @@ cycle (#1339).
 
 import importlib.util
 import sys
+import weakref
 from pathlib import Path
 
 
@@ -151,7 +152,15 @@ def skill_tool_names(skill_info) -> set[str]:
 # Cleared by `invalidate_skill_cache` after `refresh_skills`. Lives here so
 # `skill_tools` can invalidate it without importing `tool_definitions` (the
 # cycle-breaking boundary, #1339).
-_skill_def_cache: dict[int, list] = {}
+#
+# ``id()`` is only unique among LIVE objects: CPython reuses the address of
+# a freed Config, so a later Config can land on an address whose entry was
+# computed for a different (dead) config — a stale tool-definition hit that
+# made two hermetic renders in one process diverge (#2567 CI). Each entry
+# therefore carries a weakref to its config and is honored only while that
+# config is still the same live object; consumers must drop and recompute
+# stale entries.
+_skill_def_cache: dict[int, tuple[weakref.ReferenceType, list]] = {}
 
 
 def invalidate_skill_cache(config) -> None:
