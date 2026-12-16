@@ -1653,11 +1653,38 @@ describe('new-session menu (#2519)', () => {
     stubTriggerRect({ left: 700, top: 620, right: 744, bottom: 664, width: 44, height: 44 });
     const menu = await openMenu();
     const style = /** @type {HTMLElement} */ (menu)?.style;
-    expect(style?.getPropertyValue('--nsm-left')).toBe('700px');
+    // The 384px menu no longer fits right of a trigger at x=700 in jsdom's
+    // 1024px viewport, so the anchor clamps left to 1024 - 384 - 8 = 632px
+    // (#2557, "still clamped to the viewport width").
+    expect(style?.getPropertyValue('--nsm-left')).toBe('632px');
     expect(style?.getPropertyValue('--nsm-top')).toBe('auto');
     expect(style?.getPropertyValue('--nsm-bottom')).toBe('152px');
-    expect(style?.getPropertyValue('--nsm-width')).toBe('240px');
+    // #2557 — the anchored menu is 384px (24rem) wide, up from 240px.
+    expect(style?.getPropertyValue('--nsm-width')).toBe('384px');
     expect(style?.getPropertyValue('--nsm-max')).toBe('320px');
+  });
+
+  it('gives rows compact padding so the wider menu stays dense (#2557)', async () => {
+    // The 24rem menu would grow tall with roomy rows, so item padding halves
+    // (#2557). Load the real stylesheet so the computed values come from
+    // sidebar.css, matching subagent-panel's #2292 padding test.
+    const stylesDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../styles');
+    const styleEl = document.createElement('style');
+    styleEl.textContent = fs.readFileSync(path.join(stylesDir, 'sidebar.css'), 'utf8');
+    document.head.append(styleEl);
+    try {
+      const mounted = await mountSessionList({ agents });
+      list = mounted.list;
+      const menu = await openMenu();
+      const itemStyle = getComputedStyle(menu?.querySelector('.new-session-menu-item'));
+      expect(itemStyle.paddingTop).toBe('0.25rem');
+      expect(itemStyle.paddingBottom).toBe('0.25rem');
+      // Horizontal padding and the name/description typography stay put.
+      expect(itemStyle.paddingLeft).toBe('0.5rem');
+      expect(itemStyle.fontSize).toBe('0.85rem');
+    } finally {
+      styleEl.remove();
+    }
   });
 
   it('anchors the menu below a trigger with room underneath', async () => {
