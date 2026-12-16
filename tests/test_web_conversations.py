@@ -1916,6 +1916,56 @@ async def test_sessions_routes_require_auth(unauthed_client):
 
 
 @pytest.mark.asyncio
+async def test_session_items_carry_last_tool(authed_client, http_config):
+    """#2574: session conversation items carry the child's latest tool call.
+
+    ``last_tool`` is derived from the child's archived transcript: the name
+    of its most recent tool call, '' when it has none. The parent row and
+    tool-less children stay ''.
+    """
+    from decafclaw.archive import append_message
+
+    resp = await authed_client.post("/api/conversations", json={"title": "Parent"})
+    assert resp.status_code == 201
+    parent_id = resp.json()["conv_id"]
+    child_id = f"{parent_id}--child-aabbccdd"
+    quiet_id = f"{parent_id}--child-11223344"
+    append_message(http_config, child_id, {"role": "user", "content": "do the work"})
+    append_message(
+        http_config,
+        child_id,
+        {
+            "role": "assistant",
+            "content": "",
+            "tool_calls": [{"id": "call_1", "function": {"name": "shell", "arguments": "{}"}}],
+        },
+    )
+    append_message(
+        http_config,
+        child_id,
+        {
+            "role": "assistant",
+            "content": "",
+            "tool_calls": [{"id": "call_2", "function": {"name": "notes_search", "arguments": "{}"}}],
+        },
+    )
+    append_message(http_config, quiet_id, {"role": "assistant", "content": "all done"})
+
+    data = (await authed_client.get("/api/sessions")).json()
+    items = {c["conv_id"]: c for s in data["sessions"] for c in s["conversations"]}
+    # The latest archived tool call wins.
+    assert items[child_id]["last_tool"] == "notes_search"
+    assert items[quiet_id]["last_tool"] == ""
+    assert items[parent_id]["last_tool"] == ""
+
+    # The per-session route carries the same field.
+    detail = (await authed_client.get(f"/api/sessions/{parent_id}/conversations")).json()
+    detail_items = {c["conv_id"]: c for c in detail["conversations"]}
+    assert detail_items[child_id]["last_tool"] == "notes_search"
+    assert detail_items[quiet_id]["last_tool"] == ""
+
+
+@pytest.mark.asyncio
 async def test_get_home_conversation_route(authed_client):
     resp = await authed_client.get("/api/conversations/home")
     assert resp.status_code == 200

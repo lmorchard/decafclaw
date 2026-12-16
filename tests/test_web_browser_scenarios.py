@@ -2780,3 +2780,85 @@ def test_browser_ws_outbound_queue(built_static, chromium, config):
         # The server received the frame and answered it: a full round trip.
         assert result["response"] is not None, "the server never answered the flushed frame"
         assert result["response"]["message"] == "Conversation not found"
+
+
+def test_browser_subagent_tree_inline(built_static, chromium, config):
+    """#2574: the collapsible subagent tree renders under the parent turn.
+
+    The tree shows one row per delegated child (status, title as the activity
+    summary, duration, latest tool), collapses and expands under its header,
+    and a row click opens the child conversation through the same
+    `open-subagent` flow the detail panel uses.
+    """
+    from decafclaw.archive import append_message
+
+    root_id = seed_conversation(config, "Tree parent")
+    append_message(config, root_id, {"role": "user", "content": "delegate the work"})
+    append_message(config, root_id, {"role": "assistant", "content": "Delegating now."})
+    child_id = f"{root_id}--child-aabbccdd"
+    append_message(
+        config,
+        child_id,
+        {
+            "role": "assistant",
+            "content": "",
+            "tool_calls": [{"id": "call_1", "function": {"name": "shell", "arguments": "{}"}}],
+        },
+    )
+    with browser_scenario(built_static, chromium, config) as scenario:
+        page = scenario.page
+        page.goto(scenario.base + f"/?conv={root_id}")
+        page.wait_for_function(
+            """() => {
+            const row = document.querySelector('subagent-tree .subagent-tree-row');
+            return Boolean(row && row.textContent.includes('Subtask aabbccdd'));
+        }""",
+            timeout=15000,
+        )
+
+        # One row per child: status, title (activity summary), duration, and
+        # the latest tool derived from the child's archived tool call.
+        rows = page.locator("subagent-tree .subagent-tree-row")
+        assert rows.count() == 1
+        row_text = rows.first.text_content() or ""
+        assert "Subtask aabbccdd" in row_text
+        assert "shell" in row_text
+
+        # The tree sits under the parent turn: its rows follow every
+        # transcript message row in the chat view.
+        assert page.evaluate(
+            """() => {
+            const view = document.querySelector('chat-view');
+            if (!view) return false;
+            const kids = [...view.children];
+            const tree = kids.indexOf(view.querySelector('subagent-tree'));
+            const msgs = [...view.querySelectorAll('chat-message')].map((m) => kids.indexOf(m));
+            return tree > -1 && msgs.length > 0 && msgs.every((i) => i < tree);
+        }"""
+        )
+
+        # Collapse, then expand again.
+        toggle = page.locator("subagent-tree .subagent-tree-toggle")
+        toggle.click()
+        page.wait_for_function(
+            """() => !document.querySelector('subagent-tree .subagent-tree-row')""",
+            timeout=5000,
+        )
+        toggle.click()
+        page.wait_for_function(
+            """() => Boolean(document.querySelector('subagent-tree .subagent-tree-row'))""",
+            timeout=5000,
+        )
+
+        # Clicking the row opens the child conversation and the tree steps
+        # aside: viewing a child keeps the panel's parent row as the return.
+        rows.first.click()
+        page.wait_for_function(
+            """(childId) => document.querySelector('chat-view')?._convId === childId""",
+            arg=child_id,
+            timeout=5000,
+        )
+        page.wait_for_function(
+            """() => !document.querySelector('subagent-tree .subagent-tree-row')""",
+            timeout=5000,
+        )

@@ -21,6 +21,7 @@
 @import './styles/sidebar.css';
 @import './styles/context-inspector.css';
 @import './styles/subagent-panel.css';
+@import './styles/subagent-tree.css';
 @import './styles/modified-files-panel.css';
 @import './styles/mcp-panel.css';
 @import './styles/mcp-settings.css';
