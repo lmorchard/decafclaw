@@ -443,3 +443,63 @@ describe('SideQuestionDrawer (#1141)', () => {
     }
   });
 });
+
+describe('side-question-drawer IME composition (issue #2567)', () => {
+  /** @type {any} */
+  let drawer;
+
+  beforeEach(() => {
+    drawer = document.createElement('side-question-drawer');
+    drawer.convId = 'conv-test-1';
+    document.body.appendChild(drawer);
+    drawer.openDrawer();
+  });
+
+  afterEach(() => {
+    drawer.remove();
+    vi.restoreAllMocks();
+  });
+
+  /**
+   * Open the drawer, spy on send, and press Enter with the given init.
+   * @param {KeyboardEventInit} [init]
+   * @returns {Promise<{sendSpy: any, ev: KeyboardEvent}>}
+   */
+  async function pressEnter(init = {}) {
+    await drawer.updateComplete;
+    const sendSpy = vi.fn();
+    drawer.sendQuestion = sendSpy;
+    const ta = /** @type {HTMLTextAreaElement} */ (drawer.querySelector('textarea'));
+    ta.value = 'hello there';
+    const ev = new KeyboardEvent('keydown', {
+      key: 'Enter', bubbles: true, cancelable: true, ...init,
+    });
+    ta.dispatchEvent(ev);
+    await drawer.updateComplete;
+    return { sendSpy, ev };
+  }
+
+  it('does not send on Enter while a composition is active', async () => {
+    const { sendSpy, ev } = await pressEnter({ isComposing: true });
+
+    expect(sendSpy).not.toHaveBeenCalled();
+    // The IME owns Enter here: it accepts the composition, so the drawer
+    // must not cancel the event either.
+    expect(ev.defaultPrevented).toBe(false);
+    const ta = /** @type {HTMLTextAreaElement} */ (drawer.querySelector('textarea'));
+    expect(ta.value).toBe('hello there');
+  });
+
+  it('does not send on Enter with the legacy Process key (keyCode 229)', async () => {
+    const { sendSpy } = await pressEnter({ keyCode: 229 });
+
+    expect(sendSpy).not.toHaveBeenCalled();
+  });
+
+  it('still sends on Enter when no composition is active', async () => {
+    const { sendSpy } = await pressEnter({ isComposing: false });
+
+    expect(sendSpy).toHaveBeenCalledTimes(1);
+    expect(sendSpy).toHaveBeenCalledWith('hello there');
+  });
+});
