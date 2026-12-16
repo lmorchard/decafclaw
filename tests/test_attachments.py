@@ -7,13 +7,22 @@ from decafclaw.attachments import (
     read_attachment_base64,
     read_attachment_bytes,
     save_attachment,
+    sniff_image_mime,
     uploads_dir,
 )
 from decafclaw.conversation_paths import sessions_root
 
+# Minimal magic-byte headers for the image formats `sniff_image_mime` knows.
+PNG_HEADER = b"\x89PNG\r\n\x1a\n"
+JPEG_HEADER = b"\xff\xd8\xff\xe0"
+GIF_HEADER = b"GIF89a"
+WEBP_HEADER = b"RIFF\x24\x00\x00\x00WEBPVP8 "
+HEIC_HEADER = b"\x00\x00\x00\x20ftypheic\x00\x00\x00\x00"
+HEIF_HEADER = b"\x00\x00\x00\x20ftypmif1\x00\x00\x00\x00"
+
 
 def test_save_attachment_writes_file(config):
-    data = b"fake png data"
+    data = PNG_HEADER + b"fake png data"
     result = save_attachment(config, "conv1", "photo.png", data, "image/png")
 
     # Always gets a timestamped name
@@ -27,7 +36,7 @@ def test_save_attachment_writes_file(config):
 
 
 def test_save_attachment_paste_renamed(config):
-    data = b"data"
+    data = PNG_HEADER + b"data"
     result = save_attachment(config, "conv1", "image.png", data, "image/png")
 
     # Generic "image" stem renamed to "paste"
@@ -74,7 +83,7 @@ def test_read_attachment_base64_missing_file(config):
 
 
 def test_list_attachments(config):
-    save_attachment(config, "conv1", "a.png", b"img", "image/png")
+    save_attachment(config, "conv1", "a.png", PNG_HEADER + b"img", "image/png")
     save_attachment(config, "conv1", "b.txt", b"txt", "text/plain")
 
     items = list_conversation_attachments(config, "conv1")
@@ -143,3 +152,54 @@ def test_read_attachment_base64_legacy_path_follows_session_layout(config):
 def test_read_attachment_bytes_missing_everywhere_returns_none(config):
     assert read_attachment_bytes(config, {"path": "conversations/ghost/uploads/x.pdf"}) is None
     assert read_attachment_bytes(config, {"path": "vault/pages/Nope.md"}) is None
+
+
+# -- Magic-byte image sniffing (#137) ------------------------------------------
+
+
+def test_sniff_image_mime_known_formats():
+    """Each recognized image format is identified from its magic bytes."""
+    assert sniff_image_mime(PNG_HEADER) == "image/png"
+    assert sniff_image_mime(JPEG_HEADER + b"JFIF\x00") == "image/jpeg"
+    assert sniff_image_mime(GIF_HEADER + b"\x01\x00") == "image/gif"
+    assert sniff_image_mime(b"GIF87a\x01\x00") == "image/gif"
+    assert sniff_image_mime(WEBP_HEADER) == "image/webp"
+    assert sniff_image_mime(HEIC_HEADER) == "image/heic"
+    assert sniff_image_mime(b"\x00\x00\x00\x20ftypheix\x00\x00\x00\x00") == "image/heic"
+    assert sniff_image_mime(HEIF_HEADER) == "image/heif"
+    assert sniff_image_mime(b"\x00\x00\x00\x20ftypmsf1\x00\x00\x00\x00") == "image/heif"
+
+
+def test_sniff_image_mime_rejects_non_images():
+    """Text, PDF, empty, and truncated headers are not identified as images."""
+    assert sniff_image_mime(b"hello world, not an image") is None
+    assert sniff_image_mime(b"%PDF-1.4\n1 0 obj") is None
+    assert sniff_image_mime(b"") is None
+    # Shorter than the longest signature: no complete signature can match.
+    assert sniff_image_mime(b"\x89PNG\r\n") is None
+    assert sniff_image_mime(b"RIFF\x24\x00") is None
+
+
+def test_save_attachment_sniffs_and_overrides_claim(config):
+    """A non-image labelled image/* is downgraded; a real image keeps its sniffed type."""
+    # Non-image bytes labelled image/png -> stored as application/octet-stream.
+    result = save_attachment(config, "conv1", "fake.png", b"plain text, not an image", "image/png")
+    assert result["mime_type"] == "application/octet-stream"
+
+    # Real PNG bytes labelled image/jpeg -> stored with the sniffed type.
+    result = save_attachment(config, "conv1", "mislabeled.jpg", PNG_HEADER + b"data", "image/jpeg")
+    assert result["mime_type"] == "image/png"
+
+    # Non-image claim is kept as-is (sniffing only overrides image claims
+    # and confirms real images).
+    result = save_attachment(config, "conv1", "notes.txt", b"hello world", "text/plain")
+    assert result["mime_type"] == "text/plain"
+
+
+def test_save_attachment_logs_downgrade_mismatch(config, caplog):
+    """The image-claim downgrade is recorded at info level."""
+    import logging
+
+    with caplog.at_level(logging.INFO, logger="decafclaw.attachments"):
+        save_attachment(config, "conv1", "fake.png", b"not an image", "image/png")
+    assert any("image/png" in record.message and "fake" in record.message for record in caplog.records)

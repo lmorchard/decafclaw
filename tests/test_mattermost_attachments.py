@@ -139,7 +139,7 @@ async def test_download_attachments_saves_files(tmp_path):
     """Files are downloaded from Mattermost API and saved to conversation uploads."""
     http = AsyncMock()
     resp = MagicMock()
-    resp.content = b"fake-image-data"
+    resp.content = b"\xff\xd8\xff\xe0fake-jpeg-data"
     resp.raise_for_status = MagicMock()
     http.get.return_value = resp
 
@@ -164,9 +164,38 @@ async def test_download_attachments_saves_files(tmp_path):
     # Verify file was saved
     saved = tmp_path / attachments[0]["path"]
     assert saved.exists()
-    assert saved.read_bytes() == b"fake-image-data"
+    assert saved.read_bytes() == b"\xff\xd8\xff\xe0fake-jpeg-data"
     # Verify API was called correctly
     http.get.assert_called_once_with("/files/fid1")
+
+
+@pytest.mark.asyncio
+async def test_download_attachments_records_sniffed_type_not_claim(tmp_path):
+    """The ingest path stores the server-sniffed type, not the file_metadata
+    claim (#137): real PNG bytes labelled image/jpeg are stored as image/png."""
+    http = AsyncMock()
+    resp = MagicMock()
+    resp.content = b"\x89PNG\r\n\x1a\nfake-png-data"
+    resp.raise_for_status = MagicMock()
+    http.get.return_value = resp
+
+    client = _make_client(http)
+    config = _FakeConfig(workspace_path=tmp_path)
+
+    msgs = [
+        {
+            "text": "check this",
+            "file_ids": ["fid1"],
+            "file_metadata": {
+                "fid1": {"name": "photo.jpg", "mime_type": "image/jpeg"},
+            },
+        }
+    ]
+
+    attachments = await client._download_attachments(msgs, "conv1", config)
+
+    assert len(attachments) == 1
+    assert attachments[0]["mime_type"] == "image/png"
 
 
 @pytest.mark.asyncio

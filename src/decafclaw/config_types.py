@@ -271,6 +271,11 @@ class HttpConfig:
     secret: str = field(default="", metadata={"secret": True})
     base_url: str = ""
     max_upload_bytes: int = 100 * 1024 * 1024  # 100 MB
+    # Embed cap for image attachments (#137): images larger than this are not
+    # base64-embedded into the LLM prompt; they become a text placeholder
+    # instead. Separate from the upload limit so a 100 MB upload can still be
+    # stored but never inlined. Env: ``HTTP_MAX_IMAGE_EMBED_BYTES``.
+    max_image_embed_bytes: int = 5 * 1024 * 1024  # 5 MiB
     # Origins allowed to call the ``/actions/*`` callback routes
     # cross-origin (#1795). The ntfy web client (e.g.
     # ``https://ntfy.lmorchard.com``) fetches Approve/Deny action URLs from a

@@ -1,8 +1,12 @@
 """Tests for resolve_attachments in attachments.py."""
 
+from unittest.mock import MagicMock
+
 import pytest
 
 from decafclaw.attachments import resolve_attachments, save_attachment
+
+PNG_HEADER = b"\x89PNG\r\n\x1a\n"
 
 
 def test_message_without_attachments_passes_through(config):
@@ -159,3 +163,74 @@ def test_inline_document_types_is_narrow():
     assert not any(m.startswith(("audio/", "video/")) for m in INLINE_DOCUMENT_MIME_TYPES)
     assert not any("openxmlformats" in m or m.endswith("+json") for m in INLINE_DOCUMENT_MIME_TYPES)
     assert "application/json" not in INLINE_DOCUMENT_MIME_TYPES
+
+
+# -- Magic-byte validation and lazy read (#137) --------------------------------
+
+
+def test_stored_image_claim_with_non_image_bytes_is_not_embedded(config):
+    """A legacy archive entry labelled image/png whose bytes are not an image
+    becomes a text placeholder, not an image_url (#137)."""
+    att = save_attachment(config, "test-conv", "fake.png", b"plain text, not an image", "application/octet-stream")
+    # Simulate a pre-fix archive that stored the client's image claim.
+    att["mime_type"] = "image/png"
+
+    msg = {"role": "user", "content": "look", "attachments": [att]}
+    result = resolve_attachments(config, msg)
+
+    part = result["content"][1]
+    assert part["type"] == "text"
+    assert "[file:" in part["text"]
+    assert att["filename"] in part["text"]
+    assert not any(p["type"] == "image_url" for p in result["content"])
+
+
+def test_non_image_attachment_is_never_read_or_encoded(config, monkeypatch):
+    """resolve_attachments must not call read_attachment_base64 for an
+    attachment it will only describe as text (#137)."""
+    mock_read = MagicMock(side_effect=AssertionError("read_attachment_base64 must not be called"))
+    monkeypatch.setattr("decafclaw.attachments.read_attachment_base64", mock_read)
+
+    att = save_attachment(config, "test-conv", "archive.zip", b"\x00\x01\x02", "application/zip")
+    msg = {"role": "user", "content": "see this", "attachments": [att]}
+    result = resolve_attachments(config, msg)
+
+    part = result["content"][1]
+    assert part["type"] == "text"
+    assert "[file:" in part["text"]
+    mock_read.assert_not_called()
+
+
+def test_image_over_embed_cap_gets_too_large_placeholder(config, monkeypatch):
+    """An image larger than http.max_image_embed_bytes is not read in full;
+    it becomes a placeholder naming the file and the cap (#137)."""
+    config.http.max_image_embed_bytes = 16
+    mock_read = MagicMock(side_effect=AssertionError("read_attachment_base64 must not be called"))
+    monkeypatch.setattr("decafclaw.attachments.read_attachment_base64", mock_read)
+
+    big_png = PNG_HEADER + b"x" * 64
+    att = save_attachment(config, "test-conv", "big.png", big_png, "image/png")
+    assert att["mime_type"] == "image/png"
+
+    msg = {"role": "user", "content": "look", "attachments": [att]}
+    result = resolve_attachments(config, msg)
+
+    part = result["content"][1]
+    assert part["type"] == "text"
+    assert att["filename"] in part["text"]
+    assert "too large" in part["text"]
+    mock_read.assert_not_called()
+
+
+def test_real_image_under_cap_is_embedded_with_sniffed_type(config):
+    """A real PNG is still embedded, and the data URL uses the server-sniffed
+    type rather than the client's claim (#137)."""
+    att = save_attachment(config, "test-conv", "mislabeled.jpg", PNG_HEADER + b"data", "image/jpeg")
+    assert att["mime_type"] == "image/png"
+
+    msg = {"role": "user", "content": "look", "attachments": [att]}
+    result = resolve_attachments(config, msg)
+
+    img_part = result["content"][1]
+    assert img_part["type"] == "image_url"
+    assert img_part["image_url"]["url"].startswith("data:image/png;base64,")
