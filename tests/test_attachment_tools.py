@@ -176,7 +176,8 @@ async def test_get_attachment_image_mattermost_handler(ctx):
 
 @pytest.mark.asyncio
 async def test_get_attachment_image_missing_file_on_disk(ctx, monkeypatch):
-    saved = save_attachment(ctx.config, ctx.conv_id, "gone.png", b"bytes", "image/png")
+    png_bytes = b"\x89PNG\r\n\x1a\nfake-image-bytes"
+    saved = save_attachment(ctx.config, ctx.conv_id, "gone.png", png_bytes, "image/png")
     filename = saved["filename"]
 
     monkeypatch.setattr("decafclaw.tools.attachment_tools.read_attachment_bytes", lambda *args: None)
@@ -184,6 +185,35 @@ async def test_get_attachment_image_missing_file_on_disk(ctx, monkeypatch):
     result = await tool_get_attachment(ctx, filename)
     assert isinstance(result, ToolResult)
     assert f"[error: could not read file: {filename}]" in result.text
+
+
+@pytest.mark.asyncio
+async def test_get_attachment_non_image_named_png_is_not_image_media(ctx):
+    """A file whose bytes are not an image is not returned as image media,
+    even when its name/claim says image/png (#137)."""
+    saved = save_attachment(ctx.config, ctx.conv_id, "fake.png", b"plain text, not an image", "image/png")
+    filename = saved["filename"]
+
+    result = await tool_get_attachment(ctx, filename)
+
+    assert isinstance(result, str)
+    assert "base64 string length" in result
+    assert "Image attachment" not in result
+
+
+@pytest.mark.asyncio
+async def test_get_attachment_image_over_embed_cap_is_not_image_media(ctx):
+    """An image larger than http.max_image_embed_bytes is not handed over as
+    image media; it degrades to the generic file description (#137)."""
+    png_bytes = b"\x89PNG\r\n\x1a\n" + b"x" * 64
+    saved = save_attachment(ctx.config, ctx.conv_id, "big.png", png_bytes, "image/png")
+    ctx.config.http.max_image_embed_bytes = 16
+
+    result = await tool_get_attachment(ctx, saved["filename"])
+
+    assert isinstance(result, str)
+    assert "base64 string length" in result
+    assert "Image attachment" not in result
 
 
 def test_should_provide_media_helper(ctx):
