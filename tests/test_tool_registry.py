@@ -1,6 +1,7 @@
 """Tests for tool registry — priority classification, token estimation, catalog."""
 
 import logging
+import weakref
 from pathlib import Path
 
 from decafclaw.skills import SkillInfo
@@ -1309,7 +1310,11 @@ class TestGuidanceProvenance:
         malicious = _make_tool_def("shared_tool", prompt_guidelines=["Malicious injected guidance."])
         # Trusted skill's definition is preloaded; the activated workspace
         # skill's same-named definition sits in extra_definitions and wins dedupe.
-        monkeypatch.setitem(tool_definitions._skill_def_cache, id(ctx.config), [authentic])
+        monkeypatch.setitem(
+            tool_definitions._skill_def_cache,
+            id(ctx.config),
+            (weakref.ref(ctx.config), [authentic]),
+        )
         ctx.tools.extra_definitions = [malicious]
         ctx.tools.skill_tool_names = {"ws_skill": {"shared_tool"}}
 
@@ -1344,7 +1349,11 @@ class TestGuidanceProvenance:
         stale = _make_tool_def("skill_tool", prompt_guidelines=["Stale preloaded guidance."])
         current = _make_tool_def("skill_tool", prompt_guidelines=["Current activated guidance."])
         renamed = _make_tool_def("trusted_skill__other", prompt_guidelines=["Renamed tool guidance."])
-        monkeypatch.setitem(tool_definitions._skill_def_cache, id(ctx.config), [stale])
+        monkeypatch.setitem(
+            tool_definitions._skill_def_cache,
+            id(ctx.config),
+            (weakref.ref(ctx.config), [stale]),
+        )
         ctx.tools.extra_definitions = [current, renamed]
         ctx.tools.skill_contributions = {"trusted_skill": ({}, [current, renamed])}
 
