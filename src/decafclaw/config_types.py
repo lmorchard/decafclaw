@@ -9,6 +9,7 @@ Field metadata supports:
 from __future__ import annotations
 
 import logging
+import math
 from dataclasses import dataclass, field, replace
 from dataclasses import fields as dc_fields
 from enum import StrEnum
@@ -775,6 +776,12 @@ class ModelConfig:
     # tool to the request and carries the returned ``groundingMetadata``
     # sources to the transcript. Vertex-only; other providers reject it.
     google_search: bool = False
+    # Sampler penalties (#2436). Local MoE models (e.g. qwen4 on
+    # llama.cpp) can enter token-repetition loops without them; forwarded
+    # by openai-compat providers when set. Validated finite floats in
+    # [-2.0, 2.0], the sampler bound the wire API enforces.
+    presence_penalty: float | None = None
+    frequency_penalty: float | None = None
 
     def __post_init__(self):
         if self.reasoning_effort is not None and self.reasoning_effort not in REASONING_EFFORT_LEVELS:
@@ -783,6 +790,14 @@ class ModelConfig:
             invalid = [lvl for lvl in self.thinking_levels if not isinstance(lvl, str) or not lvl]
             if invalid:
                 raise ValueError(f"Invalid thinking_levels entries: {invalid!r}")
+        for name, value in (("presence_penalty", self.presence_penalty), ("frequency_penalty", self.frequency_penalty)):
+            if value is None:
+                continue
+            if isinstance(value, bool) or not isinstance(value, (int, float)):
+                raise ValueError(f"Invalid {name}: {value!r} (expected a number)")
+            number = float(value)
+            if not math.isfinite(number) or not -2.0 <= number <= 2.0:
+                raise ValueError(f"Invalid {name}: {value!r} (expected a finite number in [-2.0, 2.0])")
 
     @property
     def reasoning_supported(self) -> bool | None:

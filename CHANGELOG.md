@@ -16,6 +16,8 @@ to the commit/PR. deploy_runner.py will refuse automated rollouts until acknowle
 -->
 
 ### Added
+- `presence_penalty` and `frequency_penalty` on `ModelConfig` (validated finite floats in `[-2.0, 2.0]`), forwarded by openai-compat providers into the request body when configured — the sampler-side mitigation for token-repetition loops on local MoE models like qwen4 on llama.cpp gateways (#2436).
+- Repetition guard for degenerate streaming/completed responses (`src/decafclaw/llm/repetition_guard.py`): conservative verbatim-repeat detection (60+ char window, ≥5 repeats covering ≥50% of the tail, distinct-line escape for tables/code) wired into the agent's LLM call. A tripped response aborts the stream early and is replaced with an explicit error notice, so looped text is never archived into history and re-seeds the loop on retry (#2436).
 - Pre-dispatch argument validation for MCP tools: the registered JSON Schema is captured per tool, so calls with missing `required` arguments or undeclared keys on closed (`additionalProperties: false`) schemas are rejected locally with an actionable `[error: ...]` instead of burning an RPC on a server that would silently strip the bad keys (#2439). Open schemas pass through untouched.
 - `shell.read_only_allowed_roots` scopes read-only shell inspection to operator-approved runtime/state directories outside the workspace, with built-in secret exclusions and symlink-resolved containment (#2290).
 - External deploy runner guard refusing auto-updates when commits carry `Deploy-Action: manual` (#1860 follow-up).
