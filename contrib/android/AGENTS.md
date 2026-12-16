@@ -41,6 +41,9 @@ This document guides autonomous coding agents (Claude Code, OpenCode, Aider, etc
 4. **Barge-In / Instant Mute**:
    * Whenever speech recognition begins or the user taps the speak button, immediately call `Speech.stop()` to silence ongoing assistant playback.
    * The footer exposes a `■` stop button while TTS utterances are queued; keep the utterance counter in sync via `onDone`/`onStopped`/`onError`.
+5. **Hands-Free Precondition (TTS Self-Hearing)**:
+   * The PTT paths are safe from echo only because the mic closes before each turn is sent. Never enable always-on listening, VAD endpointing, voice-triggered barge-in, or a foreground-service mic until the constraint in `docs/interfaces/voice-self-hearing.md` (#1709) is satisfied and recorded on the issue.
+   * `AcousticEchoCanceler` is not reachable from the JS stack: `expo-speech-recognition` owns the `AudioRecord` natively with a hardcoded `VOICE_RECOGNITION` source and exposes no session id or mic-source option. Do not attempt a JS-only AEC workaround; a native patch needs an explicit product decision first.
 
 ---
 

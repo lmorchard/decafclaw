@@ -165,5 +165,6 @@ adb logcat -d -t 100 | grep -iE 'ReactNativeJS|com.lmorchard.decafclawvoice|FATA
 - **Batched Streaming**: Assistant tokens are flushed into the transcript on a 50 ms timer, never per token. Transcript bubbles are memoized and scrolling is throttled.
 - **Conversation Switches**: Switching conversations or returning Home clears the local transcript, speech buffers, and in-flight turn state. The next turn starts fresh.
 - **Barge-In**: Starting to listen cancels the server turn (when enabled) and suppresses TTS until a new turn is sent.
+- **Hands-Free Precondition**: Do not enable always-on listening, VAD endpointing, or a foreground-service mic until the self-hearing constraint in [docs/interfaces/voice-self-hearing.md](../../docs/interfaces/voice-self-hearing.md) is satisfied (issue #1709). The PTT paths are safe today only because the mic is closed before each turn is sent.
 - **Session Identity**: The session title shown in the header is persisted and refreshed from `conv_selected`; a `switch_conversation` event updates both title and conversation and clears the transcript.
 - **Exact Pins**: All npm dependencies are exact-pinned. The monorepo's `make check-npm-policy` covers this `package.json` too.
