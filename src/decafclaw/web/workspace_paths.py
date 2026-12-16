@@ -29,6 +29,7 @@ READONLY_PATTERNS = (
     "*.db-shm",
     ".last_run",
     ".schedule_last_run/*",
+    ".schedule_silence/*",
 )
 
 TEXT_EXTENSIONS = frozenset(

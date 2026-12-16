@@ -96,6 +96,7 @@ def test_is_readonly_db_file():
 
 def test_is_readonly_schedule_state():
     assert is_readonly(".schedule_last_run/task.txt") is True
+    assert is_readonly(".schedule_silence/task.json") is True
 
 
 def test_is_readonly_regular_file():

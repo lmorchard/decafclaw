@@ -992,7 +992,7 @@ async def test_workspace_create_malformed_json_returns_400(client, http_config):
 
 @pytest.mark.asyncio
 async def test_workspace_recent_prunes_heavy_subtrees(client, http_config):
-    """conversations/, .schedule_last_run/, attachments/ are skipped entirely."""
+    """conversations/, .schedule_last_run/, .schedule_silence/, attachments/ are skipped entirely."""
     workspace: Path = http_config.workspace_path
     # Files inside pruned subtrees should NOT appear
     (workspace / "conversations").mkdir()
@@ -1001,6 +1001,8 @@ async def test_workspace_recent_prunes_heavy_subtrees(client, http_config):
     (workspace / "attachments" / "blob.bin").write_bytes(b"x")
     (workspace / ".schedule_last_run").mkdir()
     (workspace / ".schedule_last_run" / "task.txt").write_text("1")
+    (workspace / ".schedule_silence").mkdir()
+    (workspace / ".schedule_silence" / "task.json").write_text("{}")
     # Pruning should also apply to nested occurrences
     (workspace / "nested").mkdir()
     (workspace / "nested" / "attachments").mkdir()
@@ -1015,4 +1017,5 @@ async def test_workspace_recent_prunes_heavy_subtrees(client, http_config):
     assert "conversations/abc.jsonl" not in paths
     assert "attachments/blob.bin" not in paths
     assert ".schedule_last_run/task.txt" not in paths
+    assert ".schedule_silence/task.json" not in paths
     assert "nested/attachments/ignored.bin" not in paths

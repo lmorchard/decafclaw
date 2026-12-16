@@ -75,6 +75,7 @@ async def _scan_workspace_files(config: "Config") -> list[str]:
             {
                 "conversations",
                 ".schedule_last_run",
+                ".schedule_silence",
                 "attachments",
             }
         )
