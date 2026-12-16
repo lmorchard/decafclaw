@@ -25,6 +25,36 @@ Persisted per conversation at `workspace/sessions/{session_id}/{conv_id}/workflo
 3. **Resume:** user answer journals at the suspended slot and enqueues `TurnKind.WORKFLOW` (`resume=True`); prior primitives replay from cache until past the answered input. Survives server restarts.
 4. **Determinism guard:** replay compares `args_fingerprint` (16-char SHA-256); mismatches raise `WorkflowNonDeterministic` (status `"error"`).
 
+## Tool intent persistence & replay safety (#920)
+
+`wf.tool_call` persists **execution intent before the side effect begins**: a
+`pending` record (tool name, args fingerprint, stable `op_id`, policy, start
+time) is flushed to disk, then the tool runs, then the completed result is
+appended (which clears the pending record). A crash between the side effect
+and the result write therefore leaves recoverable evidence instead of causing
+a blind re-execution on restart.
+
+On replay, a pending record is decided by policy — never blindly retried:
+
+- **Resume** only when BOTH the policy stored with the intent AND the current
+  implementation declare the tool replay-safe. A tool opts in with
+  `decafclaw.workflow.replay.declare_replay_safe` (decorator or marker on the
+  tool callable). The resumed execution records exactly one completed result.
+- **Otherwise raise `WorkflowToolInterrupted`**: the workflow errors out with
+  a clear partial-execution message (tool name + op id) instead of inventing
+  success. The pending record stays in the journal for inspection.
+
+The default is conservative: missing metadata means **unsafe**. Skill and MCP
+tool semantics are unknown to the policy, so they are never replayed unless
+explicitly declared. Changing a tool from safe to unsafe (dropping the
+declaration) prevents replay of pending work, because recovery re-checks the
+current implementation, not just the stored policy.
+
+**Exactly-once caveat:** the journal cannot manufacture exactly-once delivery.
+It avoids blind retries; true exactly-once semantics for an external effect
+require an idempotency key or reconciliation at the external service (the
+persisted `op_id` is the stable handle for wiring one up).
+
 ## Journaled primitives (`WorkflowHandle`)
 
 | Primitive | Signature & Behavior | Fingerprint |
@@ -56,6 +86,6 @@ Place orchestrators in `src/decafclaw/workflow/workflows/` and import them in `w
 
 ## Module structure & testing
 
-`src/decafclaw/workflow/`: `__init__.py`, `registry.py`, `engine.py`, `journal.py`, `handle.py`, `llm.py`, `errors.py`, `paths.py` (delegates to `conversation_paths.py`), `resume.py`, `workflows/{interview,research}.py`.
+`src/decafclaw/workflow/`: `__init__.py`, `registry.py`, `engine.py`, `journal.py`, `handle.py`, `llm.py`, `errors.py`, `replay.py` (replay-safety policy), `paths.py` (delegates to `conversation_paths.py`), `resume.py`, `workflows/{interview,research}.py`.
 
-Unit tests: `tests/test_workflow_{journal,handle,engine,resume,turn_integration,interview,paths,registry,llm}.py`.
+Unit tests: `tests/test_workflow_{journal,handle,engine,resume,turn_integration,interview,paths,registry,llm,tool_intent}.py`.
