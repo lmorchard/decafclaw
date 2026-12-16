@@ -2,8 +2,8 @@
 ghflow_project_facts: 1
 written: 2026-12-15
 sources:
-  - AGENTS.md acc800b1eec51ba498886644b1d6976ad001e74c
-  - CLAUDE.md acc800b1eec51ba498886644b1d6976ad001e74c
+  - AGENTS.md 56361014967d903956f2c0941f2875b833bf85d9
+  - CLAUDE.md 56361014967d903956f2c0941f2875b833bf85d9
   - Makefile ca9297f7765e8a8ae109ef6ca7b57e29b4d5f203
   - .github/workflows/ci.yml ec6ef8f98a0a7ef7911df8ce3b302212255e31d0
   - conftest.py 86685d725bd1137ec51c197192957d9634d21611

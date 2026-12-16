@@ -30,6 +30,10 @@ if TYPE_CHECKING:
 _COMMAND_PROSE = re.compile(r"\b(run|execute|invoke)\b[^.\n]*`", re.IGNORECASE)
 _SHELL_MENTION = re.compile(r"\bshell\b", re.IGNORECASE)
 _NO_SHELL = re.compile(r"\b(no|without|never)\b[^.\n]*\bshell\b", re.IGNORECASE)
+# Profile-name rule for typed path resolution (#2586): a plain file stem — no
+# path separators, no '..' or hidden-dot names, no punctuation outside the
+# allowed set. Anything else is refused instead of being joined into a path.
+_PROFILE_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
 
 
 def _tier_for_path(config, path: Path) -> str:
@@ -261,7 +265,35 @@ def agent_profile_validate(ctx: "Context", path: str = "", text: str = "", targe
                 pass
 
 
-TOOLS = {"agent_profile_validate": agent_profile_validate}
+def agent_profile_install_path(ctx: "Context", name: str = "") -> ToolResult:
+    """Report the typed admin install path (and draft path) for a profile name (#2586).
+
+    Authoring needs the absolute admin-tier path in two places — the
+    ``admin_write`` destination and the ``agent_profile_validate`` argument.
+    This read-only tool hands back both ends from ``ctx.config`` so the model
+    never reconstructs the path with shell or string inference.
+    """
+    cleaned = name.strip()
+    if not cleaned or not _PROFILE_NAME_RE.match(cleaned):
+        return ToolResult(
+            text=(
+                "[error: invalid profile name — provide a plain name like 'log-triage' "
+                "(letters, digits, '.', '_', '-'; no path separators, '..', or spaces)]"
+            )
+        )
+    installed = ctx.config.agent_path / "agents" / f"{cleaned}.md"
+    draft = ctx.config.workspace_path / "agents" / "drafts" / f"{cleaned}.md"
+    text = (
+        f"Install path (admin_write destination, agent_profile_validate path):\n{installed}\n\n"
+        f"Draft path (workspace_write destination):\n{draft}"
+    )
+    return ToolResult(
+        text=text,
+        data={"name": cleaned, "installed": str(installed), "draft": str(draft)},
+    )
+
+
+TOOLS = {"agent_profile_validate": agent_profile_validate, "agent_profile_install_path": agent_profile_install_path}
 
 TOOL_DEFINITIONS = [
     {
@@ -297,5 +329,29 @@ TOOL_DEFINITIONS = [
                 },
             },
         },
-    }
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "agent_profile_install_path",
+            "description": (
+                "Report the typed absolute paths for a specialist profile name: the admin-tier "
+                "install path (data/{agent_id}/agents/<name>.md) and the workspace draft path "
+                "(workspace/agents/drafts/<name>.md). Use the install path as admin_write's "
+                "destination and as agent_profile_validate's path argument; never reconstruct "
+                "it with shell or string inference. Read-only; refuses names with path "
+                "separators, '..', or spaces."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "name": {
+                        "type": "string",
+                        "description": "Profile name (the 'name' frontmatter field / file stem), e.g. 'log-triage'.",
+                    },
+                },
+                "required": ["name"],
+            },
+        },
+    },
 ]

@@ -551,7 +551,7 @@ function listenTalk(el) {
   };
 }
 
-it('renders a Talk to Moka button on each section header and dispatches the full section payload', async () => {
+it('renders an Ask agent button on each section header and dispatches the full section payload', async () => {
   const el = await mountWithSections([section({
     name: 'schedules',
     status: 'fault',
@@ -567,7 +567,8 @@ it('renders a Talk to Moka button on each section header and dispatches the full
   await open(el);
   const btn = document.querySelector('.mise-section-header .mise-talk-btn');
   expect(btn).toBeTruthy();
-  expect(btn.textContent).toBe('Talk to Moka');
+  expect(btn.textContent).toBe('Ask agent');
+  expect(btn.getAttribute('aria-label')).toBe('Ask agent about this section');
   const talk = listenTalk(el);
   btn.click();
   talk.stop();
@@ -608,7 +609,7 @@ it('section payload carries rows beyond the visible cap', async () => {
   expect(text).toContain('Item 6');
 });
 
-it('fault detail rows carry a row-level Talk to Moka button sending just that row', async () => {
+it('fault detail rows carry a row-level Ask agent button sending just that row', async () => {
   const el = await mountWithSections([section({
     name: 'schedules',
     status: 'fault',
@@ -622,6 +623,8 @@ it('fault detail rows carry a row-level Talk to Moka button sending just that ro
   await open(el);
   const rowButtons = [...document.querySelectorAll('.mise-detail-actionable .mise-talk-btn')];
   expect(rowButtons).toHaveLength(2);
+  expect(rowButtons[0].textContent).toBe('Ask agent');
+  expect(rowButtons[0].getAttribute('aria-label')).toBe('Ask agent about this fault');
   const talk = listenTalk(el);
   rowButtons[1].click();
   talk.stop();
