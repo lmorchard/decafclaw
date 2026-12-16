@@ -25,6 +25,7 @@ lowered past the console's) so INFO records reach ``agent.log`` even when
 
 import logging
 import re
+from collections.abc import Sequence
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -78,7 +79,7 @@ class RedactingFormatter(logging.Formatter):
         self,
         fmt: str | None = None,
         datefmt: str | None = None,
-        extra_patterns: list[re.Pattern[str] | str] | None = None,
+        extra_patterns: Sequence[re.Pattern[str] | str] | None = None,
     ):
         super().__init__(fmt=fmt, datefmt=datefmt)
         self._patterns: list[tuple[re.Pattern[str], str]] = list(DEFAULT_REDACTION_PATTERNS)
