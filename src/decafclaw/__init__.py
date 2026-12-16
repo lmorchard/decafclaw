@@ -73,6 +73,13 @@ def start_app(extra_provider_hook: Callable[[Any], None] | None = None) -> None:
 
     config = load_config()
 
+    # Rotating file handlers with secret redaction (#451): agent.log,
+    # errors.log, and mattermost.log under the agent data directory.
+    from .logging_setup import setup_file_logging
+
+    setup_file_logging(config)
+    setup_file_logging(config)
+
     # Initialize OpenTelemetry native tracing
     from .telemetry import init_tracer
 

@@ -15,6 +15,7 @@ data/{agent_id}/                    # Admin-level (read-only to workspace tools)
   SHELL_APPROVAL.md                 # Shell auto-approval judge prompt override
   activity_domains.jsonl            # Shell activity domains (seeded from bundled defaults)
   config.json                       # Configuration overrides
+  logs/                             # Rotating file logs (#451): agent.log, errors.log, mattermost.log
   model_catalog.json                # Discovered models + enable flags + default/judge pointers
   vertex_models_cache.json          # Vertex capability cache scraped from official .md.txt docs (#2320)
   mcp_servers.json                  # MCP server definitions

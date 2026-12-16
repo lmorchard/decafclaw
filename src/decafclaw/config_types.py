@@ -1154,6 +1154,24 @@ class AuditLogConfig:
 
 
 @dataclass
+class LoggingConfig:
+    """Rotating file logging configuration (#451).
+
+    ``dir`` holds the three rotating files (``agent.log`` INFO+,
+    ``errors.log`` WARNING+, ``mattermost.log`` for ``decafclaw.mattermost*``
+    loggers). Relative paths resolve against the agent data directory;
+    absolute paths are used as-is. ``redact_extra_patterns`` adds regular
+    expressions (on top of the built-in Bearer/Slack/JWT/keyword shapes) to
+    the redacting formatter applied to every file record.
+    """
+
+    dir: str = "logs"
+    rotate_bytes: int = 10 * 1024 * 1024  # 10 MB default
+    backup_count: int = 5
+    redact_extra_patterns: list[str] = field(default_factory=list)
+
+
+@dataclass
 class TelemetryConfig:
     """Instrumentation sidecars (#310 tool usage, #409 reflection metrics,
     #197 retrieval telemetry, #10 Prometheus metrics).
