@@ -114,6 +114,8 @@ You can configure multiple providers at the same time and switch between models 
 | `reasoning_effort` | str \| null | `null` | `openai-responses` reasoning effort |
 | `supports_vision` | bool \| null | `null` | Tri-state vision capability (`false` replaces images with omission notices) |
 | `google_search` | bool | `false` | Vertex only: enable Google Search grounding and carry its citations to the transcript |
+| `presence_penalty` | float \| null | `null` | Sampler penalty forwarded by openai-compat providers; finite float in `[-2.0, 2.0]`. Mitigates token-repetition loops on local MoE models (#2436) |
+| `frequency_penalty` | float \| null | `null` | Sampler penalty forwarded by openai-compat providers; finite float in `[-2.0, 2.0]`. See `presence_penalty` (#2436) |
 
 ## Architecture
 

@@ -177,6 +177,10 @@ class ResolvedModel:
     # ("Default" — providers omit the field entirely) (#2319).
     reasoning_effort: str | None = None
     google_search: bool = False
+    # Sampler penalties from ModelConfig (#2436); None = not configured,
+    # providers omit the field entirely.
+    presence_penalty: float | None = None
+    frequency_penalty: float | None = None
 
     def completion_options(self) -> dict[str, Any]:
         options: dict[str, Any] = {}
@@ -184,6 +188,10 @@ class ResolvedModel:
             options["reasoning_effort"] = self.reasoning_effort
         if self.google_search:
             options["google_search"] = True
+        if self.presence_penalty is not None:
+            options["presence_penalty"] = self.presence_penalty
+        if self.frequency_penalty is not None:
+            options["frequency_penalty"] = self.frequency_penalty
         return options
 
 
@@ -227,7 +235,15 @@ def _resolve(
             provider = get_provider(mc.provider)
             _check_model_options(config, mc)
             effort = thinking_level or mc.reasoning_effort
-            return ResolvedModel(provider, mc.model, mc.timeout, effort, mc.google_search)
+            return ResolvedModel(
+                provider,
+                mc.model,
+                mc.timeout,
+                effort,
+                mc.google_search,
+                mc.presence_penalty,
+                mc.frequency_penalty,
+            )
         except KeyError as e:
             log.warning("Model resolution failed: %s; falling back to default", e)
 
@@ -251,7 +267,15 @@ def _resolve(
             provider = get_provider(mc.provider)
             _check_model_options(config, mc)
             effort = thinking_level or mc.reasoning_effort
-            return ResolvedModel(provider, mc.model, mc.timeout, effort, mc.google_search)
+            return ResolvedModel(
+                provider,
+                mc.model,
+                mc.timeout,
+                effort,
+                mc.google_search,
+                mc.presence_penalty,
+                mc.frequency_penalty,
+            )
         except KeyError as exc:
             log.debug("default model %r not in provider registry: %s; falling through", default_name, exc)
 

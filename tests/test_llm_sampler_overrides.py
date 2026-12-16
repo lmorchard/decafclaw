@@ -99,3 +99,102 @@ async def test_openai_responses_rejects_stop_sequences():
 
     with pytest.raises(ValueError, match="stop sequences"):
         await provider.complete("m", MESSAGES, stop=STOP)
+
+
+# ---------------------------------------------------------------------------
+# presence_penalty / frequency_penalty (#2436)
+#
+# Local MoE models can enter token-repetition loops; the penalties are the
+# sampler-side mitigation and must reach the wire request when configured.
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_openai_compat_nonstreaming_body_carries_penalties():
+    provider = OpenAICompatProvider(url="https://test")
+    client = _mock_client(CHAT_PAYLOAD)
+    with patch("httpx.AsyncClient", return_value=client):
+        await provider.complete("m", MESSAGES, presence_penalty=0.5, frequency_penalty=-0.25)
+
+    body = client.post.call_args.kwargs["json"]
+    assert body["presence_penalty"] == 0.5
+    assert body["frequency_penalty"] == -0.25
+
+
+@pytest.mark.asyncio
+async def test_openai_compat_streaming_body_carries_penalties():
+    provider = OpenAICompatProvider(url="https://test")
+    captured: list[dict] = []
+
+    async def fake_attempt(url, body, timeout, cancel_event, state):
+        captured.append(body)
+
+    provider._stream_one_attempt = fake_attempt  # type: ignore[method-assign]
+
+    await provider.complete("m", MESSAGES, streaming=True, presence_penalty=1.0)
+
+    assert captured[0]["presence_penalty"] == 1.0
+    # Unset penalties are omitted, never sent as null/0.
+    assert "frequency_penalty" not in captured[0]
+
+
+@pytest.mark.asyncio
+async def test_openai_compat_penalties_omitted_when_unset():
+    provider = OpenAICompatProvider(url="https://test")
+    client = _mock_client(CHAT_PAYLOAD)
+    with patch("httpx.AsyncClient", return_value=client):
+        await provider.complete("m", MESSAGES)
+
+    body = client.post.call_args.kwargs["json"]
+    assert "presence_penalty" not in body
+    assert "frequency_penalty" not in body
+
+
+def test_model_config_penalties_reach_completion_options(config):
+    """ModelConfig penalties flow through resolution into completion options
+    (#2436), mirroring the google_search plumbing."""
+    import dataclasses
+
+    from decafclaw.config_types import ModelConfig, ProviderConfig
+    from decafclaw.llm import _resolve
+    from decafclaw.llm.registry import register_provider
+
+    register_provider("pen-test", OpenAICompatProvider(url="https://test"))
+    cfg = dataclasses.replace(
+        config,
+        providers={"pen-test": ProviderConfig(type="openai-compat", url="https://test")},
+        model_configs={
+            "m": ModelConfig(
+                provider="pen-test",
+                model="x",
+                context_window_size=1000,
+                presence_penalty=0.3,
+                frequency_penalty=0.1,
+            )
+        },
+        default_model="m",
+    )
+    resolved = _resolve(cfg, model_name="m")
+    options = resolved.completion_options()
+    assert options["presence_penalty"] == 0.3
+    assert options["frequency_penalty"] == 0.1
+
+
+def test_model_config_penalties_absent_by_default(config):
+    import dataclasses
+
+    from decafclaw.config_types import ModelConfig, ProviderConfig
+    from decafclaw.llm import _resolve
+    from decafclaw.llm.registry import register_provider
+
+    register_provider("pen-off", OpenAICompatProvider(url="https://test"))
+    cfg = dataclasses.replace(
+        config,
+        providers={"pen-off": ProviderConfig(type="openai-compat", url="https://test")},
+        model_configs={"m": ModelConfig(provider="pen-off", model="x", context_window_size=1000)},
+        default_model="m",
+    )
+    resolved = _resolve(cfg, model_name="m")
+    options = resolved.completion_options()
+    assert "presence_penalty" not in options
+    assert "frequency_penalty" not in options

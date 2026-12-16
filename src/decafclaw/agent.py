@@ -35,6 +35,12 @@ from .context_types import UNWATCHED_TASK_MODES, ComposerMode, composer_mode_for
 from .iteration_budget import IterationBudget
 from .llm import call_llm
 from .llm.history import assistant_message
+from .llm.repetition_guard import (
+    REPETITION_NOTICE,
+    StreamRepetitionAbort,
+    StreamRepetitionGuard,
+    is_repetition_dominated,
+)
 from .llm.types import LLMRetryExhaustedError
 from .loop_breaker import (
     LoopBreaker,
@@ -432,6 +438,11 @@ async def _call_llm_with_events(
     # too; delivery behavior is unchanged — the base callback, if any, still
     # receives every chunk, awaitable or not.
     first_chunk_at: float | None = None
+    # Repetition guard (#2436): local MoE models can enter token-repetition
+    # loops. One guard per LLM call feeds every text chunk; a trip aborts
+    # the stream mid-flight and the looped text is replaced by an explicit
+    # notice below so it never reaches history and re-seeds the loop.
+    repetition_guard = StreamRepetitionGuard()
     if resolve_streaming(config, ctx.active_model):
         from .llm import call_llm_streaming
 
@@ -441,13 +452,29 @@ async def _call_llm_with_events(
             nonlocal first_chunk_at
             if first_chunk_at is None and chunk_type == "text":
                 first_chunk_at = time.monotonic()
+            if chunk_type == "text":
+                repetition_guard.feed(data)  # raises StreamRepetitionAbort on trip
             if base_on_chunk is not None:
                 return base_on_chunk(chunk_type, data)
 
         cancel_event = ctx.cancelled
-        response = await call_llm_streaming(
-            config, messages, tools=tools, on_chunk=on_chunk, cancel_event=cancel_event, **llm_kwargs
-        )
+        try:
+            response = await call_llm_streaming(
+                config, messages, tools=tools, on_chunk=on_chunk, cancel_event=cancel_event, **llm_kwargs
+            )
+        except StreamRepetitionAbort:
+            # The guard aborted the stream and the provider kept nothing
+            # (its partial-output path re-raises when no output was
+            # accumulated): serve the neutral notice instead of
+            # propagating — the looped text must never reach history.
+            response = {
+                "content": REPETITION_NOTICE,
+                "thinking": None,
+                "tool_calls": None,
+                "role": "assistant",
+                "usage": {},
+                "finish_reason": "interrupted",
+            }
     else:
         cancel_event = ctx.cancelled
         if cancel_event:
@@ -479,6 +506,16 @@ async def _call_llm_with_events(
                 response = llm_task.result()
         else:
             response = await call_llm(config, messages, tools=tools, **llm_kwargs)
+
+    # #2436 — a response that crossed the runaway repetition threshold
+    # (streaming guard tripped, or completed text dominated by repetition)
+    # is replaced with an explicit error notice. The looped text is
+    # dropped so it is never archived into history and re-seeds the loop
+    # on retry.
+    if repetition_guard.tripped or is_repetition_dominated(response.get("content") or ""):
+        log.warning("LLM response aborted: repetition loop detected (conv=%s)", conv_id)
+        response = {**response, "content": REPETITION_NOTICE, "tool_calls": None, "finish_reason": "interrupted"}
+
     duration_ms = (time.monotonic() - start_time) * 1000
     ttft_ms = (first_chunk_at - start_time) * 1000 if first_chunk_at is not None else None
     completion_tps = _completion_tokens_per_second(response, duration_ms, ttft_ms)

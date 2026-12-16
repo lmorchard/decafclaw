@@ -3,6 +3,7 @@
 - [Workflow Replay Engine](workflows.md): durable, human-in-the-loop Python orchestrators with deterministic replay (`wf.*` primitives).
 - [Self-Reflection](reflection.md): binary judge and critique retries, `verifier_model`, visibility modes, and reflection metrics.
 - [Loop Breaker](loop-breaker.md): watermarked 3-rung thrash detector (`NUDGE` -> `REDIRECT` -> `STOP`) and `AGENT.md` guardrails.
+- [Repetition Guard](repetition-guard.md): verbatim text-repetition detection inside one response, stream abort, and notice replacement for local MoE models (#2436).
 - [Scoped Reminders](reminders.md): admin-authored `reminders.json` argument rules (`reject` and `remind`).
 - [Sub-Agent Delegation](delegation.md): `delegate_task`, parallel dispatch, `read_only` mode, vault isolation, and session messaging (`session_send`).
 - [Mise en Place](mise.md): deterministic `decafclaw mise` state collector (`mise.json`), expandable probe registry, rolling out-of-band event buffer (`decafclaw event emit`), and transient `<mise_en_place>` injection into wake turns.
