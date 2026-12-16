@@ -4,6 +4,7 @@ import { fileURLToPath } from 'node:url';
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { DefaultService } from '../lib/api-client/index.js';
+import { MESSAGE_TYPES } from '../lib/message-types.js';
 import { showToast } from '../lib/toast.js';
 import { showPrompt, showConfirm } from '../lib/confirm.js';
 import { folderNameError } from './conversation-list.js';
@@ -1739,6 +1740,111 @@ describe('new-session menu (#2519)', () => {
     list = mounted.list;
     const row = list.querySelector('.conv-session .conv-item');
     expect(row.querySelector('.conv-type-badge')).toBeFalsy();
+  });
+});
+
+// #2520 — creating a specialist session from the new-session menu left the
+// new session idle: nothing ever kicked it off. The menu now sends one
+// visible kickoff user turn once the conversation is created and selected,
+// so the normal agent loop produces the specialist's introduction. Ordinary
+// Chat creation sends no kickoff. The real store on a fake socket observes
+// the SEND frame the kickoff rides.
+describe('specialist kickoff (#2520)', () => {
+  /** @type {any} */
+  let list;
+  /** @type {FakeWS} */
+  let ws;
+  /** @type {import('../lib/conversation-store.js').ConversationStore} */
+  let store;
+  /** @type {import('vitest').Mock} */
+  let fetchMock;
+  /** When true, POST /api/conversations fails like a server error. */
+  let failCreate = false;
+
+  /** The kickoff text the specialist menu sends, verbatim. */
+  const KICKOFF = 'Introduce yourself, explain what you can do, and tell me what information you need to get started.';
+
+  const jsonResponse = (body) => new Response(JSON.stringify(body), {
+    headers: { 'Content-Type': 'application/json' },
+  });
+
+  beforeEach(() => {
+    failCreate = false;
+    ws = new FakeWS();
+    store = makeStore(ws);
+    fetchMock = vi.fn((url, options) => {
+      const href = String(url);
+      if (href === '/api/agents') {
+        return Promise.resolve(jsonResponse({ agents: [{ name: 'worker', description: 'generic worker' }] }));
+      }
+      if (href === '/api/conversations' && options?.method === 'POST') {
+        if (failCreate) return Promise.resolve(new Response('boom', { status: 500 }));
+        const body = JSON.parse(options.body || '{}');
+        return Promise.resolve(jsonResponse({
+          conv_id: 'web-alice-r9', title: body.title || '', agent_profile: body.agent || '',
+        }));
+      }
+      if (href.startsWith('/api/sessions')) return Promise.resolve(jsonResponse({ folder: '', sessions: [] }));
+      return Promise.resolve(jsonResponse({ folder: '', folders: [], conversations: [] }));
+    });
+    vi.stubGlobal('fetch', fetchMock);
+  });
+
+  afterEach(() => {
+    list?.remove();
+    document.body.replaceChildren();
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+  });
+
+  async function mountList() {
+    await store.fetchAgents();
+    list = /** @type {any} */ (document.createElement('conversation-list'));
+    document.body.append(list);
+    list.store = store;
+    list.active = true;
+    await list.updateComplete;
+    await list.updateComplete;
+    return list;
+  }
+
+  /** Open the new-session menu and click the item whose label is included in `label`. */
+  async function pickMenuItem(label) {
+    /** @type {HTMLElement} */ (list.querySelector('.new-session-menu-btn')).click();
+    await list.updateComplete;
+    const menu = /** @type {HTMLElement} */ (document.querySelector('.new-session-menu-mount .new-session-menu'));
+    const item = [...menu.querySelectorAll('.new-session-menu-item')].find((b) => b.textContent.includes(label));
+    expect(item, `menu item ${label}`).toBeTruthy();
+    item.click();
+    await list.updateComplete;
+  }
+
+  const sendFrames = () => ws.sent.filter((m) => m.type === MESSAGE_TYPES.SEND);
+
+  it('creating from the specialist menu sends exactly one kickoff message', async () => {
+    await mountList();
+    await pickMenuItem('worker');
+    await vi.waitFor(() => expect(store.currentConvId).toBe('web-alice-r9'));
+    await flush();
+    expect(sendFrames()).toHaveLength(1);
+    expect(sendFrames()[0]).toMatchObject({ conv_id: 'web-alice-r9', text: KICKOFF });
+  });
+
+  it('creating an ordinary chat sends no kickoff', async () => {
+    await mountList();
+    await pickMenuItem('Chat');
+    await vi.waitFor(() => expect(store.currentConvId).toBe('web-alice-r9'));
+    await flush();
+    expect(sendFrames()).toHaveLength(0);
+  });
+
+  it('sends no kickoff when the create fails', async () => {
+    failCreate = true;
+    await mountList();
+    await pickMenuItem('worker');
+    await flush();
+    expect(sendFrames()).toHaveLength(0);
+    expect(store.currentConvId).not.toBe('web-alice-r9');
   });
 });
 

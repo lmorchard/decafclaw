@@ -106,8 +106,13 @@ class BrowserScenario:
 
 
 @contextlib.contextmanager
-def browser_scenario(static, browser: Browser, config, viewport: dict | None = None):
-    """Serve the real app from ``static`` and log a fresh browser context in."""
+def browser_scenario(static, browser: Browser, config, viewport: dict | None = None, manager=None):
+    """Serve the real app from ``static`` and log a fresh browser context in.
+
+    ``manager`` (a ``ConversationManager``) wires the live turn machinery into
+    the served app; without it the app answers SEND frames with "Chat service
+    unavailable" and scenarios can only exercise non-turn UI.
+    """
     test = os.environ["PYTEST_CURRENT_TEST"].rsplit(" (", 1)[0]
     _server_starts[test] += 1
     assert _server_starts[test] == 1, f"{test} started more than one application server"
@@ -115,7 +120,7 @@ def browser_scenario(static, browser: Browser, config, viewport: dict | None = N
     config.agent_path.mkdir(parents=True, exist_ok=True)
     token = create_token(config, "browser-user")
     init_widgets(config)
-    app = create_app(config, EventBus())
+    app = create_app(config, manager.event_bus if manager else EventBus(), manager=manager)
     for route in app.routes:
         if getattr(route, "path", None) == "/static":
             route.app = StaticFiles(directory=static)
