@@ -531,9 +531,9 @@ export class MiseInspector extends LitElement {
                  title="Open conversation" @click=${onConvClick}>${row.text}</a>`
             : html`<span>${row.text}</span>`}
           <button class="mise-talk-btn" type="button"
-                  title="Talk to Moka about this fault"
-                  aria-label="Talk to Moka about this fault"
-                  @click=${() => this.#talk(rowPayloadText(section, row))}>Talk to Moka</button>
+                  title="Ask agent about this fault"
+                  aria-label="Ask agent about this fault"
+                  @click=${() => this.#talk(rowPayloadText(section, row))}>Ask agent</button>
         </div>
       `;
     }
@@ -589,10 +589,10 @@ export class MiseInspector extends LitElement {
           <button
             class="mise-talk-btn"
             type="button"
-            title="Talk to Moka about this section"
-            aria-label="Talk to Moka about this section"
+            title="Ask agent about this section"
+            aria-label="Ask agent about this section"
             @click=${() => this.#talk(sectionPayloadText(section))}
-          >Talk to Moka</button>
+          >Ask agent</button>
         </div>
         ${section.summary ? html`<div class="mise-section-summary">${section.summary}</div>` : nothing}
         ${section.error ? html`<div class="mise-section-error">${section.error}</div>` : nothing}
