@@ -69,7 +69,7 @@ def _resolve_workspace(ctx: "Context", path: str | Path, *, label: str = "the wo
 MAX_SUGGESTION_CANDIDATES = 5000
 # Top-level directories that hold bookkeeping, not files the agent reads.
 # Mirrors the prune list in workspace_index._scan_workspace_files.
-_SUGGESTION_PRUNE_ROOT_DIRS = frozenset({"conversations", ".schedule_last_run", "attachments"})
+_SUGGESTION_PRUNE_ROOT_DIRS = frozenset({"conversations", ".schedule_last_run", ".schedule_silence", "attachments"})
 
 # Tooling caches, VCS metadata, and dependency trees. Search and glob skip
 # these so a query at the workspace root does not walk tens of thousands of

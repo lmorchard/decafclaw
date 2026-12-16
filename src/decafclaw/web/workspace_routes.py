@@ -57,6 +57,7 @@ _WORKSPACE_RECENT_PRUNE_DIRS = frozenset(
     {
         "conversations",
         ".schedule_last_run",
+        ".schedule_silence",
         "attachments",
     }
 )
