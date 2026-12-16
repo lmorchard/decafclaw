@@ -213,8 +213,13 @@ surviving daemon restarts:
   sidecar/skill-pinning persistence path as `session_create`. The sidebar's
   new-session menu (`+ New`) offers ordinary Chat first and the specialist
   profiles after it, so the creator is available on every instance; picking a
-  profile creates its session from there, and specialist session rows carry
-  an `agent_profile` badge.
+  profile creates its session from there and sends one visible kickoff user
+  turn ("Introduce yourself, explain what you can do, and tell me what
+  information you need to get started.") so the session opens with the
+  specialist's introduction instead of sitting idle (#2520) — ordinary Chat
+  creation sends no kickoff, and a specialist launched from a parent
+  conversation supplies its own context instead (#2492). Specialist session
+  rows carry an `agent_profile` badge.
 - Before the kickoff turn queues, the spawn-time resolution is persisted as
   the same per-conversation binding sidecar `delegate.py` writes (#2300),
   with `is_child=False`: profile name, resolved tool allowlist, resolved
