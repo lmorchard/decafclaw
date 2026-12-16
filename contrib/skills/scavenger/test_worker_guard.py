@@ -84,8 +84,14 @@ FAKE_OPENCODE = textwrap.dedent('''\
 
     pidfile = os.environ.get("FAKE_WORKER_PIDFILE")
     if pidfile:
-        with open(pidfile, "w", encoding="utf-8") as fh:
+        # Publish atomically: a reader that sees the pidfile must also see the
+        # full pid. A plain open()/write()/close() leaves the file visible but
+        # empty between creation and the buffered flush, and a loaded runner
+        # can read "" there and report a live worker as dead.
+        tmp = pidfile + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as fh:
             fh.write(str(os.getpid()))
+        os.replace(tmp, pidfile)
     events = os.environ.get("FAKE_WORKER_EVENTS")
     if events:
         with open(events, "a", encoding="utf-8") as fh:
