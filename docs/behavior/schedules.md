@@ -44,6 +44,8 @@ Summarize workspace changes from the last 24 hours.
 | `required-skills` | no | — | Skills pre-activated before turn |
 | `heavy` | no | `false` | Serialize this task against other heavy tasks; one heavy turn runs at a time ([Capacity-aware dispatch](#capacity-aware-dispatch)) |
 | `requires-capacity` | no | — | Name of a [Mise en Place](mise.md) section whose status gates this task; the task defers unless the section reports `ok`/`ripe` |
+| `deadman` | no | — | Silence-monitoring threshold: a duration (`48h`, `2d`, `1w`, or bare seconds) — the maximum allowed interval between productive (non-quiet) runs ([Silence monitoring](#silence-monitoring--958)) |
+| `quiet-streak` | no | — | Silence-monitoring threshold: alert on the Nth consecutive quiet (`HEARTBEAT_OK`) cycle ([Silence monitoring](#silence-monitoring--958)) |
 
 \* A file needs `schedule:`, `trigger:`, or both; a file with neither is skipped with a warning.
 
@@ -128,6 +130,52 @@ Every tier can **restrict** tools via `allowed-tools`, but **pre-approvals** (`s
 - **Pre-agent scripts (`pre_script`):** Runs via `sys.executable` (no shell, cwd `workspace/`, timeout `pre_script.timeout_sec` default 60s, uncharged against `max_tool_iterations`); stdout up to 8000 chars injects as `<pre_script_output>`. Disabled cleanly with `pre_script.enabled = false`.
 - **Sentinels:** Start-anchored `HEARTBEAT_OK` logs a compact line while keeping the archive narrative; start-anchored `[SILENT]` suppresses notification emission completely (failures are never suppressed).
 - **Structured status (#553):** Scheduled/heartbeat turns prefer the `heartbeat_status` tool (`status="quiet"` or `"action_needed"`) over the text sentinel. The verdict rides on the turn result's `data`, quiet cycles stay normal-priority, `action_needed` raises a high-priority alert, and the notification body uses the tool's `summary` so sentinel text never leaks. `is_heartbeat_ok()` still accepts a leading `HEARTBEAT_OK` as a backwards-compatible fallback.
+
+## Silence monitoring (#958)
+
+A scheduled task can fail *silently*: it keeps firing on schedule and keeps
+answering `HEARTBEAT_OK`, yet stops producing meaningful work — the upstream
+source went stale, the condition is always empty, the artifact never appears
+again. Nothing errors, so nothing alerts. Two optional per-task frontmatter
+thresholds (`src/decafclaw/schedule_silence.py`) turn that silence into a
+loud, high-priority notification:
+
+```markdown
+---
+schedule: "0 9 * * *"
+deadman: "48h"      # alert when no productive run for 48h
+quiet-streak: 14    # alert on the 14th consecutive quiet cycle (and every multiple)
+---
+```
+
+- **Quiet cycle** — `is_heartbeat_ok(result)` is true: the turn called
+  `heartbeat_status(status="quiet")` or answered with the legacy
+  `HEARTBEAT_OK` fallback. Quiet runs increment the task's streak; any
+  non-quiet run (including errors — a loud error is not silence) resets it
+  and moves the dead-man baseline.
+- **`deadman: <duration>`** — the maximum allowed interval between
+  productive runs. Exceeding it fires a `Scheduled task stalled: <name>`
+  alert (priority `high`, category `schedule`), which repeats every
+  `deadman` seconds while the task stays stalled. The baseline is the last
+  productive run, or — if the task has never been productive — its first
+  observed run.
+- **`quiet-streak: <N>`** — fires on the Nth consecutive quiet cycle and
+  again on every subsequent multiple (N, 2N, 3N, …), so a permanently
+  stalled task keeps a periodic reminder without alerting on every cycle.
+- An unparseable `deadman:` or non-integer `quiet-streak:` logs a warning
+  and disables that rule (it never rejects the whole schedule file).
+- State persists as human-readable JSON in
+  `workspace/.schedule_silence/<task>.json` (the same pattern as
+  `.schedule_last_run/`), so streaks survive restarts. Tracking is
+  fail-open: a tracking failure is logged and never breaks the scheduled
+  turn that triggered it.
+- `health_status` (and the HTTP `/health` endpoint) reports per-task
+  `consecutive_quiet`, productive-output recency, and a **STALLED** marker
+  for tasks past their threshold.
+
+Limit: in-process detection can only fire when a task actually runs. A
+scheduler that dies entirely produces no runs to evaluate — that failure
+mode needs external dead-man monitoring (systemd, healthchecks.io).
 
 ## Capacity-aware dispatch
 

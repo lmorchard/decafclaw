@@ -22,6 +22,7 @@ from .schedule_triggers import (
     cooldown_elapsed,
     evaluate_trigger,
     is_cron_expression,
+    parse_duration,
     parse_trigger,
     semantic_condition,
 )
@@ -124,6 +125,14 @@ class ScheduleTask:
     # that text is advisory prompt content, the deterministic gate is
     # `trigger`. See decafclaw/schedule_triggers.py.
     trigger: dict[str, str] = field(default_factory=dict)
+    # Silence monitoring (#958): `deadman` is a duration string (e.g.
+    # "48h") — the maximum allowed interval between productive (non-quiet)
+    # runs; exceeding it fires a high-priority stall alert. `quiet_streak`
+    # is a count — the Nth consecutive quiet cycle fires an alert (and
+    # again every multiple of N). Empty/0 = monitoring off for that rule.
+    # See decafclaw/schedule_silence.py.
+    deadman: str = ""
+    quiet_streak: int = 0
     # Frontmatter keys the parser does not recognize. Diagnostic only —
     # never serialized back, never patchable. Exists so a typo'd key is
     # visible in the UI instead of being silently dropped (#729).
@@ -153,6 +162,9 @@ _KNOWN_FRONTMATTER_KEYS = frozenset(
         "email-recipients",
         "heavy",
         "requires-capacity",
+        "deadman",
+        "quiet-streak",
+        "quiet_streak",
     }
 )
 
@@ -175,6 +187,8 @@ VALID_PATCH_KEYS = frozenset(
         "pre_script",
         "heavy",
         "requires_capacity",
+        "deadman",
+        "quiet_streak",
     }
 )
 
@@ -287,6 +301,26 @@ def parse_schedule_file(path: Path) -> ScheduleTask | None:
     if requires_capacity is None:
         requires_capacity = ""
 
+    # Silence monitoring (#958). An unparseable `deadman:` degrades to
+    # "off" with a warning — a typo'd threshold must not silently monitor
+    # nothing, and must not reject the whole schedule file.
+    deadman = str(meta.get("deadman") or "").strip()
+    if deadman and parse_duration(deadman) is None:
+        log.warning("deadman in %s is not a usable duration (%r); silence monitoring disabled", path.name, deadman)
+        deadman = ""
+
+    quiet_streak_raw = meta.get("quiet-streak", meta.get("quiet_streak", 0))
+    try:
+        quiet_streak = int(quiet_streak_raw)
+        if quiet_streak < 0:
+            log.warning("quiet-streak in %s is negative (%r); treating as disabled", path.name, quiet_streak_raw)
+            quiet_streak = 0
+    except (TypeError, ValueError):
+        log.warning(
+            "quiet-streak in %s is not an integer (%r); silence monitoring disabled", path.name, quiet_streak_raw
+        )
+        quiet_streak = 0
+
     return ScheduleTask(
         name=path.stem,
         schedule=schedule,
@@ -307,6 +341,8 @@ def parse_schedule_file(path: Path) -> ScheduleTask | None:
         heavy=_coerce_bool(meta.get("heavy", False), False),
         requires_capacity=str(requires_capacity).strip(),
         trigger=trigger,
+        deadman=deadman,
+        quiet_streak=quiet_streak,
         unknown_keys=unknown_keys,
     )
 
@@ -432,6 +468,10 @@ def serialize_to_markdown(task: ScheduleTask) -> str:
         fm["server-timeout"] = task.server_timeout
     if task.email_recipients:
         fm["email-recipients"] = list(task.email_recipients)
+    if task.deadman:
+        fm["deadman"] = task.deadman
+    if task.quiet_streak:
+        fm["quiet-streak"] = task.quiet_streak
     fm_text = yaml.safe_dump(fm, sort_keys=False).rstrip()
     return f"---\n{fm_text}\n---\n\n{task.body}\n"
 
@@ -451,7 +491,8 @@ def write_overlay(config, name: str, patch: dict) -> ScheduleTask:
     Patch keys (all optional): enabled (bool), schedule (str), trigger (dict),
     body (str), channel (str), allowed_tools (list[str]), required_skills
     (list[str]), shell_patterns (list[str]), email_recipients (list[str]),
-    model (str), pre_script (str), heavy (bool), requires_capacity (str).
+    model (str), pre_script (str), heavy (bool), requires_capacity (str),
+    deadman (str), quiet_streak (int).
 
     Write targets:
     - workspace source → workspace/schedules/{name}.md (in-place edit)
@@ -515,6 +556,19 @@ def write_overlay(config, name: str, patch: dict) -> ScheduleTask:
             patch["server_timeout"] = val
         except (TypeError, ValueError):
             raise ValueError("server_timeout must be a finite positive number")
+    if "deadman" in patch:
+        val = str(patch["deadman"] or "").strip()
+        if val and parse_duration(val) is None:
+            raise ValueError(f"deadman must be a usable duration like '48h' or '2d', got {patch['deadman']!r}")
+        patch["deadman"] = val
+    if "quiet_streak" in patch:
+        try:
+            val = int(patch["quiet_streak"])
+        except (TypeError, ValueError):
+            raise ValueError("quiet_streak must be a non-negative integer")
+        if val < 0:
+            raise ValueError("quiet_streak must be a non-negative integer")
+        patch["quiet_streak"] = val
     updated = replace(
         base,
         enabled=patch.get("enabled", base.enabled),
@@ -533,6 +587,8 @@ def write_overlay(config, name: str, patch: dict) -> ScheduleTask:
         pre_script=patch.get("pre_script", base.pre_script),
         heavy=patch.get("heavy", base.heavy),
         requires_capacity=str(patch.get("requires_capacity", base.requires_capacity)).strip(),
+        deadman=str(patch.get("deadman", base.deadman)).strip(),
+        quiet_streak=int(patch.get("quiet_streak", base.quiet_streak)),
     )
 
     if base.source == "workspace":
@@ -977,6 +1033,54 @@ def _render_required_skill_bodies(config, skill_names: list[str]) -> str:
     return "<loaded_skills>\n" + "\n".join(blocks) + "\n</loaded_skills>"
 
 
+async def _record_silence(config, event_bus, task: ScheduleTask, *, ok: bool, conv_id: str = "") -> None:
+    """Update silence state for one run and emit a stall alert when stalled (#958).
+
+    Fail-open: any tracking or notification failure is logged and swallowed —
+    silence monitoring must never break the scheduled turn that triggered it.
+    """
+    from .schedule_silence import record_run
+    from .schedule_triggers import parse_duration
+
+    deadman_sec = 0.0
+    if task.deadman:
+        parsed = parse_duration(task.deadman)
+        if parsed is None:
+            log.warning(
+                "Task %r declares deadman %r which could not be parsed; silence monitoring disabled",
+                task.name,
+                task.deadman,
+            )
+        else:
+            deadman_sec = parsed
+
+    try:
+        alert = record_run(config, task.name, ok=ok, deadman_sec=deadman_sec, quiet_streak=task.quiet_streak)
+    except Exception as e:
+        log.warning("Silence tracking failed for task %r: %s", task.name, e)
+        return
+
+    if alert is None:
+        return
+
+    body = "; ".join(alert.reasons)
+    log.warning("Schedule %r stalled: %s", task.name, body)
+    try:
+        from . import notifications
+
+        await notifications.notify(
+            config,
+            event_bus,
+            category="schedule",
+            title=f"Scheduled task stalled: {task.name}",
+            body=body,
+            priority="high",
+            conv_id=conv_id or None,
+        )
+    except Exception as e:
+        log.warning("Failed to emit stall alert for %r: %s", task.name, e)
+
+
 async def run_schedule_task(config, event_bus, manager, task: ScheduleTask, conv_id: str | None = None) -> dict:
     """Run a single scheduled task as an agent turn via ConversationManager.
 
@@ -1117,6 +1221,7 @@ async def run_schedule_task(config, event_bus, manager, task: ScheduleTask, conv
         from .sentinels import is_heartbeat_ok, response_starts_with_sentinel
 
         ok = is_heartbeat_ok(result)
+        await _record_silence(config, event_bus, task, ok=ok, conv_id=conv_id)
         result_text = result.text if result else "(no response)"
         # The heartbeat_status tool's structured summary (#553), when the turn
         # called it — preferred as the quiet-cycle notification body.
@@ -1147,6 +1252,10 @@ async def run_schedule_task(config, event_bus, manager, task: ScheduleTask, conv
         }
     except Exception as e:
         log.error(f"Scheduled task '{task.name}' failed: {e}", exc_info=True)
+        # A crashed run is not silence — it already alerts loudly via the
+        # error notification below. Record it as non-quiet so it resets any
+        # quiet streak / dead-man baseline (#958).
+        await _record_silence(config, event_bus, task, ok=False, conv_id=conv_id)
         await _notify_task_complete(
             config,
             event_bus,
