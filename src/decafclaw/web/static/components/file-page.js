@@ -206,7 +206,11 @@ export class FilePage extends LitElement {
   }
 
   _close() {
-    this.dispatchEvent(new CustomEvent('file-close', { bubbles: true, composed: true }));
+    this.dispatchEvent(new CustomEvent('file-close', {
+      detail: { path: this.path },
+      bubbles: true,
+      composed: true,
+    }));
   }
 
   /** @param {string} folderPath */
@@ -292,8 +296,10 @@ export class FilePage extends LitElement {
       );
       this._renaming = false;
       this._renameError = '';
+      // `renamedFrom` lets app.js close the tab on the old path instead of
+      // leaving a stale tab behind (#2514).
       this.dispatchEvent(new CustomEvent('file-open', {
-        detail: { path: newPath },
+        detail: { path: newPath, renamedFrom: this.path },
         bubbles: true,
         composed: true,
       }));

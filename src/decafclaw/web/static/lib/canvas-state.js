@@ -21,6 +21,9 @@ import { showConfirm } from './confirm.js';
 /** @typedef {{tabs: CanvasTab[], activeTabId: string|null, dismissed: boolean, unreadDot: boolean}} CanvasConversationState */
 
 const DISMISS_KEY_PREFIX = 'canvas-dismissed.';
+/** Storage sentinel for the dismiss flag when no conversation is selected
+ * (e.g. the right column shows only client tabs) — collapsing still works. */
+const NO_CONV_SENTINEL = '__none__';
 
 const _state = {
   /** @type {Map<string, CanvasConversationState>} */
@@ -64,7 +67,7 @@ function _publish() {
 
 export function currentSnapshot() {
   if (!_state.active) {
-    return { tabs: [], activeTabId: null, activeTab: null, visible: false, unreadDot: false };
+    return { tabs: [], activeTabId: null, activeTab: null, visible: false, unreadDot: false, dismissed: _loadDismissed(NO_CONV_SENTINEL) };
   }
   const s = _ensure(_state.active);
   const activeTab = s.tabs.find(t => t.id === s.activeTabId) || null;
@@ -74,6 +77,7 @@ export function currentSnapshot() {
     activeTab,
     visible: s.tabs.length > 0 && !s.dismissed,
     unreadDot: s.unreadDot,
+    dismissed: s.dismissed,
   };
 }
 
@@ -158,19 +162,22 @@ export function applyEvent(evt) {
 }
 
 export function dismiss() {
-  if (!_state.active) return;
-  const s = _ensure(_state.active);
-  s.dismissed = true;
-  _saveDismissed(_state.active, true);
+  // With no conversation selected (client tabs only), fall back to the
+  // sentinel key so the collapse still persists and reads back.
+  const convId = _state.active || NO_CONV_SENTINEL;
+  if (_state.active) _ensure(_state.active).dismissed = true;
+  _saveDismissed(convId, true);
   _publish();
 }
 
 export function resummon() {
-  if (!_state.active) return;
-  const s = _ensure(_state.active);
-  s.dismissed = false;
-  s.unreadDot = false;
-  _saveDismissed(_state.active, false);
+  const convId = _state.active || NO_CONV_SENTINEL;
+  if (_state.active) {
+    const s = _ensure(_state.active);
+    s.dismissed = false;
+    s.unreadDot = false;
+  }
+  _saveDismissed(convId, false);
   _publish();
 }
 

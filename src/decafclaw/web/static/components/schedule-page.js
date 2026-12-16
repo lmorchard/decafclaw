@@ -1,7 +1,8 @@
 /**
  * Schedule page — side-panel editor for a single scheduled task.
  *
- * Hosted inside #wiki-main alongside wiki-page, file-page, config-panel.
+ * Hosted inside #wiki-main alongside config-panel and calendar-page
+ * (vault pages and workspace files moved to the tabbed right column, #2514).
  * Dispatches 'close' CustomEvent when the user clicks the back button.
  * Dispatches 'schedule-saved' on window after any successful write.
  */
