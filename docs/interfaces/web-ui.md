@@ -25,7 +25,7 @@ The frontend is a zero-build-step ES module application (`src/decafclaw/web/stat
   (`GET /api/conversations/home`), so it lists as an ordinary row. See
   [Agent Profiles](../agents/profiles.md#standalone-sessions).
 - **Tags tab**: lists every tag in use with usage counts; clicking a tag shows the pages carrying it. Opening a page from a Tags row keeps the sidebar on the Tags tab (no forced switch to Vault) and highlights the open page in both the Tags and Vault lists. All openers send the extensionless page form, so `?vault=` URLs carry no `.md`; a bare-name `[[link]]` adopts the canonical path the server resolves (#949).
-- **Subagents & Context Inspector**: live subagent activity panel and `/api/conversations/{id}/context` token breakdown.
+- **Subagents & Context Inspector**: live subagent activity panel and `/api/conversations/{id}/context` token breakdown. Delegated children also appear as a collapsible inline tree under the parent turn in the transcript (#2574): one row per child with status, title (the activity summary), elapsed time, and the latest tool name (`last_tool` on the session payload, derived from the child's archived tool calls). Row clicks open the child conversation through the same `open-subagent` flow as the panel.
 - **Keyboard Shortcuts**: `Cmd+K` / `Ctrl+K` quick switcher, `Cmd+/` focus input, `Escape` cancel/close.
 
 ## Route modules

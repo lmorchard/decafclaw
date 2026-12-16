@@ -5130,6 +5130,10 @@ components:
           type: string
           title: Agent Profile
           default: ''
+        last_tool:
+          type: string
+          title: Last Tool
+          default: ''
       type: object
       required:
       - conv_id

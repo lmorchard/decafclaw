@@ -2830,3 +2830,99 @@ def test_browser_specialist_session_kickoff(built_static, chromium, config, stub
         # The normal agent loop answers it: the specialist's first reply.
         page.wait_for_selector("assistant-message")
         assert "worker specialist" in page.locator("assistant-message").first.inner_text()
+
+
+def test_browser_subagent_tree_inline(built_static, chromium, config):
+    """#2574: the collapsible subagent tree renders under the parent turn.
+
+    The tree shows one row per delegated child (status, title as the activity
+    summary, duration, latest tool), collapses and expands under its header,
+    and a row click opens the child conversation through the same
+    `open-subagent` flow the detail panel uses.
+    """
+    from decafclaw.archive import append_message
+
+    root_id = seed_conversation(config, "Tree parent")
+    append_message(config, root_id, {"role": "user", "content": "delegate the work"})
+    append_message(config, root_id, {"role": "assistant", "content": "Delegating now."})
+    child_id = f"{root_id}--child-aabbccdd"
+    append_message(
+        config,
+        child_id,
+        {
+            "role": "assistant",
+            "content": "",
+            "tool_calls": [{"id": "call_1", "function": {"name": "shell", "arguments": "{}"}}],
+        },
+    )
+    with browser_scenario(built_static, chromium, config) as scenario:
+        page = scenario.page
+        page.goto(scenario.base + f"/?conv={root_id}")
+        page.wait_for_function(
+            """() => {
+            const row = document.querySelector('subagent-tree .subagent-tree-row');
+            return Boolean(row && row.textContent.includes('Subtask aabbccdd'));
+        }""",
+            timeout=15000,
+        )
+
+        # One row per child: status, title (activity summary), duration, and
+        # the latest tool derived from the child's archived tool call.
+        rows = page.locator("subagent-tree .subagent-tree-row")
+        assert rows.count() == 1
+        row_text = rows.first.text_content() or ""
+        assert "Subtask aabbccdd" in row_text
+        assert "shell" in row_text
+
+        # The tree sits under the parent turn: its rows follow every
+        # transcript message row in the chat view.
+        assert page.evaluate(
+            """() => {
+            const view = document.querySelector('chat-view');
+            if (!view) return false;
+            const kids = [...view.children];
+            const tree = kids.indexOf(view.querySelector('subagent-tree'));
+            const msgs = [...view.querySelectorAll('chat-message')].map((m) => kids.indexOf(m));
+            return tree > -1 && msgs.length > 0 && msgs.every((i) => i < tree);
+        }"""
+        )
+
+        # Collapse, then expand again.
+        toggle = page.locator("subagent-tree .subagent-tree-toggle")
+        toggle.click()
+        page.wait_for_function(
+            """() => !document.querySelector('subagent-tree .subagent-tree-row')""",
+            timeout=5000,
+        )
+        toggle.click()
+        page.wait_for_function(
+            """() => Boolean(document.querySelector('subagent-tree .subagent-tree-row'))""",
+            timeout=5000,
+        )
+
+        # Clicking the row opens the child conversation and the tree steps
+        # aside: viewing a child keeps the panel's parent row as the return.
+        # Delegated children are archive-only (no index entry), so the canvas
+        # and sticky restore fetches 404 by design and the client tolerates
+        # it — the same happens when the panel's row opens a child. Await
+        # both responses and drop them so the teardown only flags unexpected
+        # failures (the await also keeps the check load-independent: the
+        # responses land milliseconds after the click).
+        with (
+            page.expect_response(f"**/api/canvas/{child_id}", timeout=5000) as canvas_response,
+            page.expect_response(f"**/api/sticky/{child_id}", timeout=5000) as sticky_response,
+        ):
+            rows.first.click()
+        page.wait_for_function(
+            """(childId) => document.querySelector('chat-view')?._convId === childId""",
+            arg=child_id,
+            timeout=5000,
+        )
+        page.wait_for_function(
+            """() => !document.querySelector('subagent-tree .subagent-tree-row')""",
+            timeout=5000,
+        )
+        assert canvas_response.value.status == 404
+        assert sticky_response.value.status == 404
+        expected_404s = {canvas_response.value.url, sticky_response.value.url}
+        scenario.failed_requests[:] = [url for url in scenario.failed_requests if url not in expected_404s]

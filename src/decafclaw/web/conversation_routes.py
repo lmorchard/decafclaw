@@ -114,6 +114,10 @@ class SessionConversationItem(BaseModel):
     #: Specialist profile name for a standalone workbench (#2301, #2339);
     #: "" for ordinary sessions.
     agent_profile: str = ""
+    #: Latest tool-call name from the conversation's archive (#2574); the
+    #: inline subagent tree shows it as the row's activity detail. "" for
+    #: parents and for children that have not called a tool yet.
+    last_tool: str = ""
 
 
 class SessionEntry(BaseModel):
@@ -338,6 +342,41 @@ async def search_conversations(
     )
 
 
+def _last_tool_name(config, conv_id: str) -> str:
+    """Name of the latest tool call in a conversation's archive ('' when none).
+
+    Scans the archive newest-first for the most recent assistant tool call
+    (#2574 — the inline subagent tree's "latest tool" column). Callers run
+    this off the event loop: it parses a JSONL file per child.
+    """
+    from ..archive import read_archive
+
+    for message in reversed(read_archive(config, conv_id)):
+        if not isinstance(message, dict) or message.get("role") != "assistant":
+            continue
+        for tool_call in reversed(message.get("tool_calls") or []):
+            if not isinstance(tool_call, dict):
+                continue
+            function = tool_call.get("function")
+            if isinstance(function, dict):
+                name = str(function.get("name") or "")
+                if name:
+                    return name
+    return ""
+
+
+def _annotate_last_tools(config, sessions: list[dict]) -> None:
+    """Add ``last_tool`` to each subagent session item in place (#2574).
+
+    Parents and non-child items keep the model's "" default. Synchronous
+    archive reads — call via ``asyncio.to_thread`` (#2251).
+    """
+    for session in sessions:
+        for item in session.get("conversations") or []:
+            if item.get("kind") == "subagent":
+                item["last_tool"] = _last_tool_name(config, item["conv_id"])
+
+
 @_authenticated
 async def list_sessions(request: Request, username: str, folder: str = "") -> SessionListingResponse | JSONResponse:
     """List sessions (root conversation + delegated subagents) for the sidebar hierarchy.
@@ -400,6 +439,10 @@ async def list_sessions(request: Request, username: str, folder: str = "") -> Se
     # folder-scoped list to avoid duplicate rows.
     convs = [c for c in convs if _in_folder(c) and (parent_conv_id_of(c.conv_id) or c.conv_id) not in pinned_roots]
     sessions = group_conversations_into_sessions(convs, manager)
+    # Off the loop (#2251): latest-tool derivation parses each child's
+    # archive JSONL (#2574). Pinned sessions share the dicts built above, so
+    # annotating the folder-scoped list plus the pinned list covers both.
+    await asyncio.to_thread(_annotate_last_tools, config, [*sessions, *pinned_sessions])
     return SessionListingResponse.model_validate(
         {
             "folder": folder_param,
@@ -442,6 +485,8 @@ async def list_session_conversations(
     members = [root] + [c for c in children if c.conv_id != root_id and parent_conv_id_of(c.conv_id) == root_id]
     sessions = group_conversations_into_sessions(members, manager)
     conversations = sessions[0]["conversations"] if sessions else []
+    # Off the loop (#2251): same latest-tool derivation as ``list_sessions``.
+    await asyncio.to_thread(_annotate_last_tools, config, sessions)
     return SessionConversationsResponse.model_validate({"session_id": root_id, "conversations": conversations})
 
 

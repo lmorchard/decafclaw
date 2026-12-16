@@ -1,0 +1,106 @@
+/* Inline collapsible subagent tree (#2574) — light DOM styles scoped to the
+   `<subagent-tree>` element, which `chat-view` renders under the parent turn.
+   Rows mirror the subagent panel's status/duration conventions (#2033) so a
+   child reads the same in the transcript as in the detail panel. Button rules
+   are tag-qualified (Pico v2's `button:not(...)` specificity would otherwise
+   win over a bare class). */
+
+subagent-tree .subagent-tree {
+  margin: 0.5rem 0;
+  border: 1px solid var(--pico-muted-border-color, #ddd);
+  border-radius: 8px;
+  background: var(--pico-card-background-color, #fff);
+  font-size: 0.8rem;
+  color: var(--pico-color, #333);
+  overflow: hidden;
+}
+
+subagent-tree button.subagent-tree-toggle {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  width: 100%;
+  margin: 0;
+  padding: 0.4rem 0.75rem;
+  background: none;
+  border: none;
+  border-radius: 0;
+  font: inherit;
+  font-weight: 600;
+  /* Pico re-scopes --pico-color inside buttons; inherit keeps the theme's
+     transcript text color. */
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+subagent-tree button.subagent-tree-toggle:hover {
+  background: var(--pico-code-background-color, rgba(127, 127, 127, 0.12));
+}
+
+subagent-tree .subagent-tree-caret {
+  display: inline-block;
+  width: 1em;
+  color: var(--pico-muted-color);
+}
+
+/* One row per delegated child. Grid columns: status, title (the activity
+   summary), duration, latest tool. The row is a button so keyboard and
+   screen-reader activation match the panel's rows. */
+subagent-tree button.subagent-tree-row {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto auto;
+  align-items: baseline;
+  gap: 0.75rem;
+  width: 100%;
+  margin: 0;
+  padding: 0.4rem 0.75rem;
+  background: none;
+  border: none;
+  border-top: 1px solid var(--pico-muted-border-color, #eee);
+  border-radius: 0;
+  font: inherit;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+subagent-tree button.subagent-tree-row:hover,
+subagent-tree button.subagent-tree-row:focus-visible {
+  background: var(--pico-code-background-color, rgba(127, 127, 127, 0.12));
+}
+
+/* Status colors match subagent-panel.css (#2033). */
+subagent-tree .subagent-status {
+  white-space: nowrap;
+  font-weight: 600;
+}
+
+subagent-tree .subagent-status.status-busy {
+  color: var(--pico-color-green-500, #27ae60);
+}
+
+subagent-tree .subagent-status.status-waiting {
+  color: var(--pico-color-orange-500, #f59e0b);
+}
+
+subagent-tree .subagent-status.status-finished {
+  color: var(--pico-muted-color);
+}
+
+subagent-tree .subagent-tree-title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+subagent-tree .subagent-tree-duration,
+subagent-tree .subagent-tree-tool {
+  color: var(--pico-muted-color);
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+subagent-tree .subagent-tree-tool:empty {
+  display: none;
+}

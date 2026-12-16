@@ -709,3 +709,112 @@ describe('chat-view context provenance preference (#1563)', () => {
     expect(streamingMsg.provenance).toEqual({});
   });
 });
+
+describe('chat-view inline subagent tree (#2574)', () => {
+  /** @type {any} */
+  let el;
+
+  afterEach(() => {
+    el?.remove();
+    el = null;
+  });
+
+  /**
+   * @param {Record<string, unknown>} [overrides]
+   */
+  function createFakeStore(overrides = {}) {
+    return Object.assign(new EventTarget(), {
+      currentConvId: 'conv-1',
+      currentMessages: [{ role: 'user', content: 'hello' }, { role: 'assistant', content: 'hi there' }],
+      streamingText: '',
+      streamingThinking: '',
+      streamingProvenance: {},
+      isBusy: false,
+      toolStatus: null,
+      pendingConfirms: [],
+      hasMore: false,
+      getSubagents: () => [],
+      getConversationStatus: (/** @type {string} */ id, /** @type {string} */ fallback) => fallback,
+      selectConversation: () => {},
+      ...overrides,
+    });
+  }
+
+  /** @param {Record<string, unknown>} [overrides] */
+  async function mountStore(overrides = {}) {
+    el = /** @type {any} */ (document.createElement('chat-view'));
+    el.store = createFakeStore(overrides);
+    document.body.appendChild(el);
+    await el.updateComplete;
+    return el;
+  }
+
+  it('renders the tree under the parent turn when the session has children', async () => {
+    const child = {
+      conv_id: 'conv-1--child-abcdef12',
+      title: 'Subtask abcdef12',
+      kind: 'subagent',
+      status: 'busy',
+      created_at: '2026-01-01T00:00:00Z',
+      updated_at: '2026-01-01T00:01:00Z',
+      last_tool: 'shell',
+    };
+    el = await mountStore({ getSubagents: () => [child] });
+
+    const tree = /** @type {any} */ (el.querySelector('subagent-tree'));
+    expect(tree).toBeTruthy();
+    // The tree renders in its own update cycle after the host's.
+    await tree.updateComplete;
+    // Under the transcript: the message rows precede the tree.
+    const messages = [...el.querySelectorAll('chat-message')];
+    const treeIndex = [...el.children].indexOf(/** @type {any} */ (tree));
+    const messageIndexes = messages.map((m) => [...el.children].indexOf(/** @type {any} */ (m)));
+    expect(Math.min(...messageIndexes)).toBeLessThan(treeIndex);
+
+    const row = tree.querySelector('.subagent-tree-row');
+    expect(row?.querySelector('.subagent-tree-title')?.textContent?.trim()).toBe('Subtask abcdef12');
+    expect(row?.querySelector('.subagent-tree-tool')?.textContent?.trim()).toBe('shell');
+  });
+
+  it('selects the child conversation when a tree row is clicked', async () => {
+    const selectConversation = vi.fn();
+    const child = {
+      conv_id: 'conv-1--child-abcdef12',
+      title: 'Subtask abcdef12',
+      kind: 'subagent',
+      status: 'busy',
+      created_at: '2026-01-01T00:00:00Z',
+      updated_at: '2026-01-01T00:01:00Z',
+      last_tool: 'shell',
+    };
+    el = await mountStore({ getSubagents: () => [child], selectConversation });
+    const tree = /** @type {any} */ (el.querySelector('subagent-tree'));
+    await tree.updateComplete;
+
+    /** @type {HTMLElement} */ (el.querySelector('subagent-tree .subagent-tree-row')).click();
+    expect(selectConversation).toHaveBeenCalledTimes(1);
+    expect(selectConversation).toHaveBeenCalledWith('conv-1--child-abcdef12');
+  });
+
+  it('hides the tree while viewing a child conversation', async () => {
+    const child = {
+      conv_id: 'conv-1--child-abcdef12',
+      title: 'Subtask abcdef12',
+      kind: 'subagent',
+      status: 'busy',
+      created_at: '2026-01-01T00:00:00Z',
+      updated_at: '2026-01-01T00:01:00Z',
+      last_tool: 'shell',
+    };
+    el = await mountStore({
+      currentConvId: 'conv-1--child-abcdef12',
+      getSubagents: () => [child],
+    });
+    expect(el.querySelector('subagent-tree')).toBeNull();
+  });
+
+  it('renders no tree when the session has no children', async () => {
+    el = await mountStore();
+    expect(el.querySelector('subagent-tree')).toBeNull();
+  });
+});

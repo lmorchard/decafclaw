@@ -13,5 +13,6 @@ export type SessionConversationItem = {
     updated_at?: string;
     status?: string;
     agent_profile?: string;
+    last_tool?: string;
 };
 
