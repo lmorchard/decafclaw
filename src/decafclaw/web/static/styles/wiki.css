@@ -1,4 +1,6 @@
 /* ── Wiki main view (sits between sidebar and chat) ─────────────────────── */
+/* Hosts config, schedule, and calendar panels only (#2514) — Vault pages
+   and workspace files moved to the tabbed right column (#canvas-main). */
 
 #wiki-main {
   width: var(--wiki-width, 45%);
@@ -11,10 +13,6 @@
 
 #wiki-main.hidden {
   display: none !important;
-}
-
-#wiki-main:has(file-page:not(.hidden) file-editor) {
-  overflow-y: hidden;
 }
 
 /* ── Wiki links ─────────────────────────────────────────────────────────── */

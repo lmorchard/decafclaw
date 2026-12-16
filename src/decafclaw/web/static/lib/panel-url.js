@@ -1,12 +1,15 @@
 /**
  * Side-panel URL state for the web gateway.
  *
- * The #wiki-main side panel hosts at most ONE of <wiki-page>, <file-page>,
- * or <schedule-page> (mutual exclusion). Each open panel is bookmarkable via
- * a query param — ?vault=, ?file=, or ?schedule= — and opening one drops the
- * other two. This module owns that URL dance (set / get / delete / hide
- * siblings) so the app's show/hide methods stay declarative. The config panel
- * has no URL state of its own; it is only a sibling to hide.
+ * ?vault= and ?file= name the active tab of the shared right-hand column
+ * (canvas-panel.js + right-tabs.js — Vault pages and workspace files are
+ * client-owned tabs there, #2514). ?schedule= opens the schedule page in
+ * #wiki-main, which hosts config, schedule, and calendar with mutual
+ * exclusion; opening the schedule drops ?vault= / ?file= and vice versa.
+ * Each open panel is bookmarkable via its query param. This module owns
+ * that URL dance (set / get / delete / hide siblings) so the app's
+ * show/hide methods stay declarative. The config panel has no URL state
+ * of its own; it is only a sibling to hide.
  */
 
 /** Panel name → query param, in popstate priority order (wiki > file > schedule). */

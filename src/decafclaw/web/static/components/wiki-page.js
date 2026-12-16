@@ -447,8 +447,16 @@ export class WikiPage extends LitElement {
     localStorage.setItem(EDIT_MODE_KEY, 'true');
   }
 
+  /** Public: re-fetch the current page from the server. Called when the
+   * page's right-column tab is re-focused while already open (#2514) —
+   * `page` did not change, so `willUpdate` would not fetch. */
+  reload() {
+    if (this.page) void this._fetchPage();
+  }
+
   _close() {
     this.dispatchEvent(new CustomEvent('wiki-close', {
+      detail: { page: this.page },
       bubbles: true,
       composed: true,
     }));
@@ -506,9 +514,10 @@ export class WikiPage extends LitElement {
       );
       this._renaming = false;
       this._renameError = '';
-      // Navigate to the new page
+      // Navigate to the new page. `renamedFrom` lets app.js close the tab
+      // on the old path instead of leaving a stale tab behind (#2514).
       this.dispatchEvent(new CustomEvent('wiki-open', {
-        detail: { page: newPath },
+        detail: { page: newPath, renamedFrom: this.page },
         bubbles: true,
         composed: true,
       }));
