@@ -28,9 +28,11 @@ from . import llm as wf_llm
 from .errors import (
     WorkflowNonDeterministic,
     WorkflowSuspended,
+    WorkflowToolInterrupted,
     WorkflowToolNotAllowed,
 )
 from .journal import fingerprint, save_journal
+from .replay import is_replay_safe, replay_policy
 
 if TYPE_CHECKING:
     from decafclaw.context import Context
@@ -132,6 +134,14 @@ class WorkflowHandle:
         journal slot. The gate also fires during replay — if the allowlist
         shrinks between turns, the caller hears about it.
 
+        Execution intent is persisted BEFORE the tool runs (#920): a crash
+        between the side effect and the completion write leaves a pending
+        record, so recovery never blind-retries an interrupted call. On
+        replay, a pending call resumes only when BOTH the stored policy and
+        the current implementation declare it replay-safe
+        (`replay.declare_replay_safe`); otherwise
+        `WorkflowToolInterrupted` surfaces the partial-execution uncertainty.
+
         The result is captured as `{"text": str, "data": Any|None}`. Media
         attachments on the underlying `ToolResult` are intentionally
         stripped: media bytes can be large and are rebuildable from
@@ -159,8 +169,27 @@ class WorkflowHandle:
             # live path journaled (see `serialized` below).
             assert isinstance(cached, dict)
             return cached
+        # A pending intent at this seq means a previous attempt started but
+        # never recorded a result (#920). Decide by policy instead of
+        # blindly re-running: resume only when the stored policy AND the
+        # current implementation both declare the tool replay-safe.
+        intent = self.journal.get_pending(seq)
+        if intent is not None:
+            if intent.kind != "tool_call" or intent.args_fingerprint != fp:
+                raise WorkflowNonDeterministic(seq, intent.kind, intent.args_fingerprint, "tool_call", fp)
+            if intent.policy == "safe" and is_replay_safe(self.ctx, name):
+                log.info("resuming replay-safe pending tool_call %r at seq=%s (op %s)", name, seq, intent.op_id)
+            else:
+                raise WorkflowToolInterrupted(seq, name, intent.op_id)
+        # Persist intent BEFORE the side effect begins, flushed to disk so a
+        # crash after the effect still leaves the record. Idempotent when a
+        # pending record for this exact call already exists (resume path).
+        self.journal.record_intent(seq, "tool_call", fp, name, replay_policy(self.ctx, name))
+        save_journal(self.ctx.config, self.ctx.conv_id, self.journal)
         result = await execute_tool(self.ctx, name, args)
         serialized = {"text": result.text, "data": result.data}
+        # The completion supersedes (and clears) the pending intent; one
+        # completed journal result per operation.
         self.journal.append(seq, "tool_call", fp, serialized)
         save_journal(self.ctx.config, self.ctx.conv_id, self.journal)
         return serialized

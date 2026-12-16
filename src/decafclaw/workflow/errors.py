@@ -44,6 +44,31 @@ class WorkflowSkillActivationFailed(WorkflowError):
     """
 
 
+class WorkflowToolInterrupted(WorkflowError):
+    """A tool_call's intent was persisted but its result never was (#920).
+
+    The process died (or was cancelled) between the tool's side effect and
+    the completion write. Recovery refuses to blindly re-execute: unless
+    BOTH the policy stored with the intent and the current implementation
+    declare the tool replay-safe, the interrupted call is surfaced as a
+    partial-execution uncertainty instead of retried. The message must not
+    invent a result — exactly-once delivery of the external effect still
+    requires an idempotency key or reconciliation at the service.
+    """
+
+    def __init__(self, seq: tuple[int, ...], tool: str, op_id: str):
+        super().__init__(
+            f"tool {tool!r} at step {seq} was interrupted before its result "
+            f"was recorded (op {op_id}); it may have executed partially or "
+            f"fully. Replay will not retry a tool that is not declared "
+            f"replay-safe — verify the external effect (idempotency key or "
+            f"service-side reconciliation) or re-run the operation manually."
+        )
+        self.seq: tuple[int, ...] = seq
+        self.tool = tool
+        self.op_id = op_id
+
+
 class WorkflowNonDeterministic(WorkflowError):
     """Replay reached a journaled call whose args don't match the record.
 
