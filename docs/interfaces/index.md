@@ -10,3 +10,4 @@
 - [HTTP Server](http-server.md): FastAPI lifecycle, auth tokens, and mounted routers.
 - [WebSocket Messages](websocket-messages.md): generated client/server `/ws/chat` wire protocol.
 - [Headless Client CLI](client.md): `decafclaw-client` for scripted single-turn and interactive WebSocket runs.
+- [Voice Self-Hearing (TTS Echo)](voice-self-hearing.md): Android voice client echo spike, options/trade-offs, and the hands-free precondition constraint.

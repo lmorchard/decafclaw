@@ -14,6 +14,7 @@ pulling in execution internals.
 from __future__ import annotations
 
 import logging
+import weakref
 from typing import TYPE_CHECKING
 
 from .skills import grants_capability
@@ -155,24 +156,34 @@ def refresh_dynamic_tools(ctx: "Context") -> None:
 def _preloaded_skill_defs(ctx: "Context") -> list:
     """Tool definitions from capability-tier skills, pre-loaded for a stable tool list.
 
-    Cached by config id to avoid re-executing tools.py every iteration.
+    Cached by config id to avoid re-executing tools.py every iteration. The
+    id is only unique among live objects, so each cache entry carries a
+    weakref to its config and is honored only while it still points at the
+    requesting config; an entry left by a freed config whose address was
+    reused is dropped and recomputed (#2567).
     """
-    config_id = id(ctx.config)
-    _cached = _skill_def_cache.get(config_id)
-    if _cached is None:
-        _cached = []
-        for skill_info in ctx.config.discovered_skills:
-            # Capability tier only: `_load_native_tools` imports tools.py,
-            # which execs its module-level code, and `workspace/skills/` is
-            # agent-writable. Activation gates that behind a confirmation
-            # (#649); pre-loading here would front-run it (#744).
-            if skill_info.has_native_tools and grants_capability(skill_info):
-                try:
-                    _, tool_defs, _ = _load_native_tools(skill_info)
-                    _cached.extend(tool_defs)
-                except Exception as e:
-                    log.warning(f"Failed to pre-load skill '{skill_info.name}' tools: {e}")
-        _skill_def_cache[config_id] = _cached
+    config = ctx.config
+    config_id = id(config)
+    entry = _skill_def_cache.get(config_id)
+    if entry is not None:
+        config_ref, cached = entry
+        if config_ref() is config:
+            return cached
+        # Stale entry: its config is gone (or the address was reused).
+        del _skill_def_cache[config_id]
+    _cached: list = []
+    for skill_info in config.discovered_skills:
+        # Capability tier only: `_load_native_tools` imports tools.py,
+        # which execs its module-level code, and `workspace/skills/` is
+        # agent-writable. Activation gates that behind a confirmation
+        # (#649); pre-loading here would front-run it (#744).
+        if skill_info.has_native_tools and grants_capability(skill_info):
+            try:
+                _, tool_defs, _ = _load_native_tools(skill_info)
+                _cached.extend(tool_defs)
+            except Exception as e:
+                log.warning(f"Failed to pre-load skill '{skill_info.name}' tools: {e}")
+    _skill_def_cache[config_id] = (weakref.ref(config), _cached)
     return _cached
 
 

@@ -86,22 +86,48 @@
 # -- vault_read vs workspace_read --------------------------------------------
 
 - name: vault-read-vs-workspace-read-known-page
-  scenario: "Read the page about the dream skill so we can update it."
+  scenario: "Read my vault page about the dream skill so we can update it."
   expected: vault_read
-  near_miss: [workspace_read]
+  near_miss: [workspace_read, admin_read]
   notes: |
     The vault is where pages live. workspace_read is for raw files
     (configs, scripts, todos) — files you'd touch with workspace_edit.
-    "Page" is a strong vault signal.
+    "Page" is a strong vault signal. #1046: the scenario now says
+    "my vault page" explicitly — the old bare "the page about the
+    dream skill" also read as the skill's own SKILL.md, which
+    admin_read covers ("admin skills"), and the model picked
+    admin_read. admin_read is a declared near_miss so the pair shows
+    up in the overlap report.
 
 - name: workspace-read-vs-vault-read-config
-  scenario: "Show me the contents of config.json so I can check the smtp_host."
+  scenario: "Show me the contents of projects/smtp-relay/config.yaml so I can check the smtp_host."
   expected: workspace_read
-  near_miss: [vault_read]
+  near_miss: [vault_read, admin_read]
   notes: |
-    Config files are workspace files, not vault pages. If the model
-    reaches for vault_read here it's confused — the vault is for
-    knowledge content, not runtime configuration.
+    Config files in the workspace are workspace files, not vault pages
+    or admin files. #1046: the old scenario asked for bare
+    "config.json" — the agent's real config.json is an admin file and
+    admin_read's path example literally lists 'config.json', so the
+    model's admin_read pick was arguably correct. The scenario now
+    names an explicit workspace path; admin_read is a declared
+    near_miss so the workspace_read ↔ admin_read pair shows up in the
+    overlap report.
+
+# -- admin_read vs workspace_read (#1046) -------------------------------------
+# #955 added admin_read after these cases were written. Guard the other
+# direction: when the user asks for the agent's own admin files,
+# admin_read is the correct pick, not workspace_read.
+
+- name: admin-read-vs-workspace-read-agent-config
+  scenario: "Open the agent's config.json and tell me the configured default model."
+  expected: admin_read
+  near_miss: [workspace_read]
+  notes: |
+    The agent's own config.json lives in the admin directory
+    (config.agent_path) — admin_read's turf; its path example even
+    lists 'config.json'. workspace_read would look under the workspace
+    root and miss it. admin-write-vs-update-system-prompt-config below
+    covers the write side of the same boundary.
 
 # -- workspace_outline vs workspace_read -------------------------------------
 

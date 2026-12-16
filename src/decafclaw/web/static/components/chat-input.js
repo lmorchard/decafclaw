@@ -590,6 +590,12 @@ export class ChatInput extends LitElement {
 
   /** @param {KeyboardEvent} e */
   #handleKeydown(e) {
+    // A composing IME (Gboard Rambler dictation, CJK conversion) owns Enter:
+    // it accepts the composition, not the composer. keyCode 229 is the
+    // legacy Process-key signal for the same state (#2567). At the top of
+    // the handler so arrow-key menu navigation stays with the IME too.
+    if (e.isComposing || e.keyCode === 229) return;
+
     const ctx = this.#triggerContext();
     const isMention = ctx?.prefix === '@';
     const matches = ctx
@@ -744,6 +750,12 @@ export class ChatInput extends LitElement {
     const textarea = e.target;
     this.#autosizeTextarea(textarea);
     this._hasText = Boolean(textarea.value.trim());
+    // Interim composing text from an IME (Gboard Rambler dictation, CJK
+    // conversion) must not strand the menu open mid-composition; the next
+    // non-composing input, keyup, or click reopens it if the caret is still
+    // on a trigger token (#2567). Autosize and _hasText still update — the
+    // box genuinely has text.
+    if (e.isComposing) return;
     this.#syncMenu();
   }
 
@@ -1058,6 +1070,7 @@ export class ChatInput extends LitElement {
         <textarea
           placeholder=${this.placeholder}
           rows="1"
+          enterkeyhint="send"
           ?disabled=${this.disabled}
           @keydown=${this.#handleKeydown}
           @input=${this.#handleInput}

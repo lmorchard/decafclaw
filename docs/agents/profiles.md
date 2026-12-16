@@ -7,10 +7,13 @@ the specialist analogue of a skill.
 ## Authoring
 
 Activate the bundled **`agent-creator`** skill before creating or editing a
-profile. It carries the authoring guide and the `agent_profile_validate`
-tool, which accepts a profile path or inline Markdown and reports frontmatter
-checks, trust-tier conflicts, shell grants, pinned-skill tools outside
-`tools`, and prose that tells the model to run a command.
+profile. It carries the authoring guide and two tools:
+`agent_profile_validate`, which accepts a profile path or inline Markdown and
+reports frontmatter checks, trust-tier conflicts, shell grants, pinned-skill
+tools outside `tools`, and prose that tells the model to run a command; and
+`agent_profile_install_path(name)`, which returns the typed absolute paths —
+the admin install destination and the workspace draft path — so the authoring
+loop never reconstructs them with shell or string inference.
 
 `agent_profile_validate` lives in the guide's `tools.py`, not the core
 registry. A general conversation gets it by activating the guide. A
@@ -39,9 +42,11 @@ A workspace-tier profile cannot grant tools, MCP servers, or a shell opt-in;
 discovery strips those fields. Drafts therefore belong in
 `workspace/agents/drafts/`, which discovery does not scan because it reads
 only `workspace/agents/*.md`. Validate a draft against its intended tier with
-`agent_profile_validate(..., target_tier="admin")`, then promote it to
-`data/{agent_id}/agents/` through confirmation-gated `admin_write` after a
-human approves. An unfinished draft never runs as a tool-less specialist.
+`agent_profile_validate(..., target_tier="admin")`. The `admin_write`
+destination and the promoted `agent_profile_validate` path come from
+`agent_profile_install_path(name)` — typed paths, never reconstructed with
+shell — and a human approves before promotion to `data/{agent_id}/agents/`.
+An unfinished draft never runs as a tool-less specialist.
 
 ## Frontmatter
 

@@ -12,6 +12,7 @@ import inspect
 import json
 import logging
 
+from .repetition_guard import StreamRepetitionAbort
 from .types import StreamCallback
 
 log = logging.getLogger(__name__)
@@ -45,13 +46,17 @@ class StreamState:
         """Invoke the on_chunk callback; its errors never break the stream.
 
         Handles both sync and async callbacks — a non-awaitable return is
-        simply not awaited.
+        simply not awaited. The one exception: ``StreamRepetitionAbort``
+        propagates (#2436), so a repetition guard's abort request stops
+        the stream instead of being swallowed as a callback error.
         """
         if self.on_chunk:
             try:
                 result = self.on_chunk(chunk_type, data)
                 if inspect.isawaitable(result):
                     await result
+            except StreamRepetitionAbort:
+                raise
             except Exception as e:
                 log.debug("Stream chunk callback error: %s", e)
 

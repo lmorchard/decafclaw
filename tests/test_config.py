@@ -1628,3 +1628,42 @@ class TestHeartbeatExcision:
         assert heartbeat_tools.HEARTBEAT_STATUSES == ("quiet", "action_needed")
         exposed = {td["function"]["name"] for td in heartbeat_tools.HEARTBEAT_TOOL_DEFINITIONS}
         assert exposed == {"heartbeat_status"}
+
+
+class TestModelSamplerPenaltyConfig:
+    """ModelConfig accepts optional presence/frequency penalties (#2436).
+
+    Local MoE models can enter token-repetition loops; the penalties are
+    validated finite floats in [-2.0, 2.0], mirroring the sampler bounds
+    the OpenAI-compatible wire API enforces.
+    """
+
+    def test_defaults_are_none(self):
+        mc = ModelConfig(provider="p", model="m")
+        assert mc.presence_penalty is None
+        assert mc.frequency_penalty is None
+
+    @pytest.mark.parametrize("value", [None, 0.0, 1.0, -2.0, 2.0, 0.5])
+    def test_valid_values_accepted(self, value):
+        mc = ModelConfig(provider="p", model="m", presence_penalty=value, frequency_penalty=value)
+        assert mc.presence_penalty == value
+        assert mc.frequency_penalty == value
+
+    @pytest.mark.parametrize("bad", [2.5, -2.5, 100.0, float("nan"), float("inf"), float("-inf")])
+    def test_out_of_range_or_nonfinite_rejected(self, bad):
+        with pytest.raises(ValueError, match="presence_penalty"):
+            ModelConfig(provider="p", model="m", presence_penalty=bad)
+        with pytest.raises(ValueError, match="frequency_penalty"):
+            ModelConfig(provider="p", model="m", frequency_penalty=bad)
+
+    @pytest.mark.parametrize("bad", [True, False, "0.5", [0.5], {"a": 1}])
+    def test_non_numeric_rejected(self, bad):
+        with pytest.raises(ValueError, match="presence_penalty"):
+            ModelConfig(provider="p", model="m", presence_penalty=bad)
+        with pytest.raises(ValueError, match="frequency_penalty"):
+            ModelConfig(provider="p", model="m", frequency_penalty=bad)
+
+    def test_json_round_trip(self):
+        mc = ModelConfig(provider="p", model="m", presence_penalty=0.7)
+        restored = ModelConfig(**dataclasses.asdict(mc))
+        assert restored.presence_penalty == 0.7

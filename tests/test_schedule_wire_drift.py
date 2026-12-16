@@ -90,7 +90,12 @@ def _sample_for(spec):
 
 
 # Values that must satisfy a validator rather than merely round-trip.
-SAMPLE_OVERRIDES = {"schedule": "*/5 * * * *", "server_timeout": 15.0}
+SAMPLE_OVERRIDES = {
+    "schedule": "*/5 * * * *",
+    "server_timeout": 15.0,
+    "deadman": "48h",
+    "quiet_streak": 7,
+}
 # One distinct value per patchable field, used by
 # test_wire_values_match_task_fields below. Distinct *per field* (not
 # just non-default) so a wire value that got misrouted onto the wrong
@@ -119,6 +124,8 @@ DISTINCT_VALUES = {
     "pre_script": "distinct-pre-script.py",
     "requires_capacity": "distinct-capacity",
     "trigger": {"distinct-predicate": ">1", "cooldown": "2h"},
+    "deadman": "72h",
+    "quiet_streak": 21,
 }
 
 

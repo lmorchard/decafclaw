@@ -6,7 +6,7 @@ This directory holds reference and architecture documentation for DecafClaw. Dec
 
 - [Setup and Operations](setup/index.md): installation, configuration reference, LLM providers, model selection, systemd deployment, data layout, and dependency policy.
 - [Architecture and Internals](architecture/index.md): process layout, `Context`, `EventBus`, Context Composer, extensions, OpenTelemetry tracing, and Prometheus metrics.
-- [Interfaces and Clients](interfaces/index.md): Web UI, design system, mobile conventions, Files tab, Web Terminal, widgets, streaming, HTTP server, WebSocket wire protocol, and headless client.
+- [Interfaces and Clients](interfaces/index.md): Web UI, design system, mobile conventions, Files tab, Web Terminal, widgets, streaming, HTTP server, WebSocket wire protocol, headless client, and the Android voice self-hearing precondition.
 - [Knowledge and Memory](memory/index.md): shared vault, semantic and hybrid search, dream consolidation, conversation archives, compaction, and scratchpad notes.
 - [Tools](tools/index.md): built-in tool reference, shell execution and approval, priority and deferred search, `tool_output://` handles, MCP servers, file attachments, SSH, and toil audit.
 - [Skills](skills/index.md): Agent Skills standard, trust tiers, user commands, and guides for bundled and contributed skills.
