@@ -32,6 +32,7 @@ from .config_types import (
     ImageBudgetConfig,
     ImportanceConfig,
     LifecycleConfig,
+    LoggingConfig,
     LlmConfig,
     LoopBreakerConfig,
     MapWidgetConfig,
@@ -566,6 +567,7 @@ class Config:
     standing_models_max_tokens: int = 400
     notifications: NotificationsConfig = field(default_factory=NotificationsConfig)
     audit_log: AuditLogConfig = field(default_factory=AuditLogConfig)
+    logging: LoggingConfig = field(default_factory=LoggingConfig)
     email: EmailConfig = field(default_factory=EmailConfig)
     background: BackgroundConfig = field(default_factory=BackgroundConfig)
     file_watch: FileWatchConfig = field(default_factory=FileWatchConfig)
@@ -916,6 +918,11 @@ def load_config() -> Config:
     notifications = load_sub_config(NotificationsConfig, file_data.get("notifications", {}), "NOTIFICATIONS")
 
     audit_log = load_sub_config(AuditLogConfig, file_data.get("audit_log", {}), "AUDIT_LOG")
+
+    # Local named after the Config field on purpose: load_config builds the
+    # Config via locals() introspection, so the resolver name must match.
+    # Nothing inside this function references the logging module.
+    logging = load_sub_config(LoggingConfig, file_data.get("logging", {}), "LOGGING")
 
     email = load_sub_config(EmailConfig, file_data.get("email", {}), "EMAIL")
 
