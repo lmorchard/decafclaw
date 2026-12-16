@@ -218,9 +218,10 @@ def _file_not_found_with_suggestions(config, path: str) -> ToolResult:
     workspace = config.workspace_path.resolve()
     target = PurePosixPath(path).as_posix()
     matches = find_fuzzy_matches(target, _workspace_file_candidates(workspace))
+    hint = _misplaced_workspace_prefix_hint(config, path)
     if not matches:
-        return ToolResult(text=f"[error: file not found: {path}]")
-    return ToolResult(text=f"[error: file not found: {path}. Did you mean: {', '.join(matches)}?]")
+        return ToolResult(text=f"[error: file not found: {path}{hint}]")
+    return ToolResult(text=f"[error: file not found: {path}. Did you mean: {', '.join(matches)}?{hint}]")
 
 
 # Code-block language by file extension (workspace_read code_block widget, #1172)
@@ -264,6 +265,31 @@ def _redundant_prefix_note(path: str) -> str:
         f"relative to the workspace root, so it was written one level deeper "
         f"than you may have intended. Did you mean '{suggested}'?"
     )
+
+
+def _misplaced_workspace_prefix_hint(config, path: str) -> str:
+    """Explain a leading 'workspace/' segment when the path is not found.
+
+    Workspace tools take paths relative to the workspace root, so
+    ``workspace/notes.md`` resolves to ``<root>/workspace/notes.md``. The
+    doubled segment is easy to miss when the error repeats only the path the
+    caller supplied, so name the resolved location. When the unprefixed path
+    exists, say so. Mirrors `_redundant_prefix_note` for writes without
+    redirecting the call: 'workspace' is a legal directory name inside a
+    workspace, so a silent rewrite could serve a different file.
+
+    Returns ``""`` for paths without a leading 'workspace/' segment.
+    """
+    parts = PurePosixPath(path).parts
+    if len(parts) < 2 or parts[0] != "workspace":
+        return ""
+    root = Path(config.workspace_path)
+    suggested = "/".join(parts[1:])
+    resolved = (root / path).resolve()
+    hint = f" Paths are relative to the workspace root; '{path}' resolved to {resolved}."
+    if (root / suggested).exists():
+        hint += f" Did you mean '{suggested}'?"
+    return hint
 
 
 def tool_workspace_read(
@@ -577,7 +603,7 @@ def tool_workspace_preview_markdown(ctx: "Context", path: str) -> ToolResult:
     except PathContainmentError as exc:
         return ToolResult(text=f"[error: {exc}]")
     if not safe.exists() or not safe.is_file():
-        return ToolResult(text=f"[error: file not found: '{path}']")
+        return ToolResult(text=f"[error: file not found: '{path}'{_misplaced_workspace_prefix_hint(ctx.config, path)}]")
     # Read line-by-line up to MAX_READ_LINES + 1 so memory/time scale with
     # the cap rather than file size. The +1 lets us detect overflow without
     # measuring the whole file.
@@ -641,7 +667,7 @@ def tool_workspace_list(ctx: "Context", path: str = ".") -> str | ToolResult:
     except PathContainmentError as exc:
         return ToolResult(text=f"[error: {exc}]")
     if not resolved.exists():
-        return ToolResult(text=f"[error: path not found: {path}]")
+        return ToolResult(text=f"[error: path not found: {path}{_misplaced_workspace_prefix_hint(ctx.config, path)}]")
     if not resolved.is_dir():
         return ToolResult(text=f"[error: '{path}' is not a directory]")
     try:
@@ -707,7 +733,7 @@ def tool_file_share(ctx: "Context", path: str, message: str = "") -> "ToolResult
     except PathContainmentError as exc:
         return ToolResult(text=f"[error: {exc}]")
     if not resolved.exists():
-        return ToolResult(text=f"[error: file not found: {path}]")
+        return ToolResult(text=f"[error: file not found: {path}{_misplaced_workspace_prefix_hint(ctx.config, path)}]")
     if resolved.is_dir():
         return ToolResult(text=f"[error: '{path}' is a directory, not a file]")
 
@@ -781,7 +807,9 @@ def tool_workspace_move(ctx: "Context", path: str, destination: str) -> str | To
         if _is_cancelled(ctx):
             return ToolResult(text="[tool interrupted: agent turn cancelled]")
         if not resolved_src.exists():
-            return ToolResult(text=f"[error: file not found: {path}]")
+            return ToolResult(
+                text=f"[error: file not found: {path}{_misplaced_workspace_prefix_hint(ctx.config, path)}]"
+            )
         if resolved_dst.exists():
             return ToolResult(text=f"[error: destination already exists: {destination}]")
         try:
@@ -827,7 +855,9 @@ def tool_workspace_copy(ctx: "Context", source: str, destination: str) -> str | 
         if _is_cancelled(ctx):
             return ToolResult(text="[tool interrupted: agent turn cancelled]")
         if not resolved_src.exists():
-            return ToolResult(text=f"[error: source file not found: {source}]")
+            return ToolResult(
+                text=f"[error: source file not found: {source}{_misplaced_workspace_prefix_hint(ctx.config, source)}]"
+            )
         if resolved_src.is_dir():
             return ToolResult(text=f"[error: source '{source}' is a directory, workspace_copy only copies files]")
         if resolved_dst.exists():
@@ -854,7 +884,9 @@ def tool_workspace_delete(ctx: "Context", path: str, recursive: bool = False) ->
         if _is_cancelled(ctx):
             return ToolResult(text="[tool interrupted: agent turn cancelled]")
         if not resolved.exists():
-            return ToolResult(text=f"[error: file not found: {path}]")
+            return ToolResult(
+                text=f"[error: file not found: {path}{_misplaced_workspace_prefix_hint(ctx.config, path)}]"
+            )
         try:
             if resolved.is_dir():
                 is_empty = not any(resolved.iterdir())
@@ -1134,7 +1166,7 @@ def tool_workspace_search(
     except PathContainmentError as exc:
         return ToolResult(text=f"[error: {exc}]")
     if not resolved.exists():
-        return ToolResult(text=f"[error: path not found: {path}]")
+        return ToolResult(text=f"[error: path not found: {path}{_misplaced_workspace_prefix_hint(ctx.config, path)}]")
 
     try:
         regex = re.compile(pattern)
@@ -1238,7 +1270,7 @@ def tool_workspace_glob(ctx: "Context", pattern: str, path: str = ".") -> str | 
     except PathContainmentError as exc:
         return ToolResult(text=f"[error: {exc}]")
     if not resolved.exists():
-        return ToolResult(text=f"[error: path not found: {path}]")
+        return ToolResult(text=f"[error: path not found: {path}{_misplaced_workspace_prefix_hint(ctx.config, path)}]")
     if not resolved.is_dir():
         return ToolResult(text=f"[error: '{path}' is not a directory]")
 

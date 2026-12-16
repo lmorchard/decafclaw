@@ -98,6 +98,36 @@ def test_read_suggestions_skip_hidden_files(ctx):
     assert "Did you mean" not in text
 
 
+def test_read_with_workspace_prefix_names_resolved_path_and_suggestion(ctx):
+    """A doubled 'workspace/' segment is explained instead of just repeating the path."""
+    tool_workspace_write(ctx, "notes/meeting.md", "x")
+    text = _text(tool_workspace_read(ctx, "workspace/notes/meeting.md"))
+    assert "file not found: workspace/notes/meeting.md" in text
+    assert "Paths are relative to the workspace root" in text
+    assert str(ctx.config.workspace_path / "workspace" / "notes" / "meeting.md") in text
+    assert "Did you mean 'notes/meeting.md'?" in text
+
+
+def test_read_with_workspace_prefix_and_no_match_still_names_resolved_path(ctx):
+    text = _text(tool_workspace_read(ctx, "workspace/nope.txt"))
+    assert "Paths are relative to the workspace root" in text
+    assert str(ctx.config.workspace_path / "workspace" / "nope.txt") in text
+    assert "Did you mean" not in text
+
+
+def test_list_with_workspace_prefix_reports_resolved_path(ctx):
+    (ctx.config.workspace_path / "logs").mkdir(parents=True)
+    text = _text(tool_workspace_list(ctx, "workspace/logs"))
+    assert "path not found: workspace/logs" in text
+    assert str(ctx.config.workspace_path / "workspace" / "logs") in text
+    assert "Did you mean 'logs'?" in text
+
+
+def test_list_missing_path_without_prefix_has_no_hint(ctx):
+    text = _text(tool_workspace_list(ctx, "missing"))
+    assert text == "[error: path not found: missing]"
+
+
 def test_write_does_not_redirect_to_fuzzy_match(ctx):
     tool_workspace_write(ctx, "notes.txt", "original")
     tool_workspace_write(ctx, "notez.txt", "new text")
