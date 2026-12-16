@@ -2852,7 +2852,17 @@ def test_browser_subagent_tree_inline(built_static, chromium, config):
 
         # Clicking the row opens the child conversation and the tree steps
         # aside: viewing a child keeps the panel's parent row as the return.
-        rows.first.click()
+        # Delegated children are archive-only (no index entry), so the canvas
+        # and sticky restore fetches 404 by design and the client tolerates
+        # it — the same happens when the panel's row opens a child. Await
+        # both responses and drop them so the teardown only flags unexpected
+        # failures (the await also keeps the check load-independent: the
+        # responses land milliseconds after the click).
+        with (
+            page.expect_response(f"**/api/canvas/{child_id}", timeout=5000) as canvas_response,
+            page.expect_response(f"**/api/sticky/{child_id}", timeout=5000) as sticky_response,
+        ):
+            rows.first.click()
         page.wait_for_function(
             """(childId) => document.querySelector('chat-view')?._convId === childId""",
             arg=child_id,
@@ -2862,3 +2872,7 @@ def test_browser_subagent_tree_inline(built_static, chromium, config):
             """() => !document.querySelector('subagent-tree .subagent-tree-row')""",
             timeout=5000,
         )
+        assert canvas_response.value.status == 404
+        assert sticky_response.value.status == 404
+        expected_404s = {canvas_response.value.url, sticky_response.value.url}
+        scenario.failed_requests[:] = [url for url in scenario.failed_requests if url not in expected_404s]
