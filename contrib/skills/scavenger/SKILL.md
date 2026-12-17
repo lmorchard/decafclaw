@@ -98,6 +98,19 @@ Tears down the container and volume (or removes the native workspace directory) 
 ### `scavenger_env_list()` / `scavenger_reap()`
 Lists active reservations with remaining TTL; `scavenger_reap()` cleans up any expired leases across the fleet. Expired environments are also reaped automatically by `scavenger_probe()` and `scavenger_env_create()`, so a manual reap is only needed to force an immediate sweep.
 
+### `scavenger_env_checkpoint(env_id, checkpoint_id)` / `scavenger_env_fork(checkpoint_id, new_env_id, ttl="2h", network="default", env_vars={}, providers=[], include_gh_token=False)`
+Checkpoint + fast-fork for warm container environments: snapshot a warmed environment once, then fork it into N independent environments in seconds — no re-cloning, no re-installing dependencies (#2612).
+
+- **`scavenger_env_checkpoint`** captures both layers of a container environment:
+  1. The container's writable rootfs layer, committed to the local image tag `scavenger-ckpt-<checkpoint_id>` on the environment's host.
+  2. The `/workspace` volume, streamed to a compressed archive at `~/.local/share/scavenger/checkpoints/<checkpoint_id>/workspace.tar.gz` on the controller.
+  Container environments only: `kind="native"` is refused (a native workspace has no rootfs layer to commit). Controller-side `env_vars` are never read during checkpointing, so no secret value is baked into the image or the snapshot — they stay in the 0600 env_vars store and are forwarded per-exec.
+- **`scavenger_env_fork`** materializes a fresh `scavenger-env-<new_env_id>` + `scavenger-vol-<new_env_id>` from the checkpoint on the checkpoint's host. Each fork gets its own volume, so `/workspace` edits stay isolated between forks and from the source environment. Accepts the same `env_vars` / `providers` / `include_gh_token` seeding as `scavenger_env_create`; partial failures roll back the container and volume they created, so no orphans are left behind.
+- **`scavenger_checkpoint_list()`** / **`scavenger_checkpoint_delete(checkpoint_id)`**: list saved checkpoints; delete removes both layers (image on the host, archive + record on the controller) so no orphaned image or archive remains. A delete that cannot remove the image (unreachable host) still removes the archive and record, and returns a warning naming the orphan.
+- Checkpoint metadata lives in `~/.config/scavenger/checkpoints.json` (mode 0600), like the env_vars store.
+
+Typical flow: warm an environment with `scavenger_env_create` + `scavenger_env_exec` (install deps, clone repos), `scavenger_env_checkpoint("warm-build", "warm-v1")`, then fork as many workers as needed: `scavenger_env_fork("warm-v1", "worker-1")`, `scavenger_env_fork("warm-v1", "worker-2")`. Checkpoints outlive the source environment; delete them with `scavenger_checkpoint_delete` when done.
+
 Each host is the record of its environments. Listing and reaping read the `decafclaw.*` labels on containers and volumes (and the native lease files) on every reachable host. `~/.config/scavenger/leases.json` is only a cache: it is rebuilt from the hosts, a corrupt copy is logged and moved aside as `leases.json.corrupt-<time>`, and writes take a file lock. A host that cannot be listed keeps its cached records and is skipped by reap; the listing caveat names only the hosts whose listing actually failed. A cached record whose host is absent from `fleet.json` is unreachable by construction, so it is dropped on the next sweep and the removal is reported (logged, and noted by `scavenger_env_list`/`env-list`) rather than silently retained.
 
 ### `scavenger_runner_path()`
@@ -276,6 +289,13 @@ python contrib/skills/scavenger/scavenger.py run --repo . 'pytest tests/'
 python contrib/skills/scavenger/scavenger.py env-create my-env --image node:22-alpine --sync-dir decafclaw/contrib/android
 python contrib/skills/scavenger/scavenger.py env-exec my-env 'npm test'
 python contrib/skills/scavenger/scavenger.py env-destroy my-env
+
+# Checkpoint + fast-fork (container environments only):
+python contrib/skills/scavenger/scavenger.py env-checkpoint my-env warm-v1
+python contrib/skills/scavenger/scavenger.py checkpoint-list
+python contrib/skills/scavenger/scavenger.py env-fork warm-v1 worker-1 --ttl 1h
+python contrib/skills/scavenger/scavenger.py env-fork warm-v1 worker-2 --ttl 1h
+python contrib/skills/scavenger/scavenger.py checkpoint-delete warm-v1
 
 # OpenCode Scavenger runner (external orchestrator bridge):
 python contrib/skills/scavenger/scavenger.py runner --env-id my-env -- run --dir /workspace --format json "make test"

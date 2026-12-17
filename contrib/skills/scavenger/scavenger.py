@@ -2912,6 +2912,14 @@ def build_parser() -> argparse.ArgumentParser:
         p.set_defaults(cmd_func=func, **defaults)
         return p
 
+    # Cycle breaker at call time: checkpoints imports this module's engine
+    # helpers, so its CLI commands register through `add` here (CLAUDE.md).
+    try:
+        from contrib.skills.scavenger.checkpoints import add_checkpoint_commands
+    except ImportError:
+        from checkpoints import add_checkpoint_commands  # type: ignore[no-redef]
+    add_checkpoint_commands(add)
+
     p_probe = add("probe", "Probe fleet reachability and eligibility", cmd_probe, wake=True)
     p_probe.add_argument("--host", help="Specific host to probe (default: all)")
     p_probe.add_argument("--no-wake", dest="wake", action="store_false", help="Do not fire Wake-on-LAN packets")

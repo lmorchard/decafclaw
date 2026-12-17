@@ -38,6 +38,10 @@ python3 path/to/scavenger.py [--config FLEET_JSON] <command> [--json] ...
 | `env-sync ID up\|down DIR` | Copy files into `/workspace` (`up`) or out of it (`down`). |
 | `env-list` | List active leases. |
 | `env-destroy ID` | Remove the environment and its lease. |
+| `env-checkpoint ID CKPT` | Snapshot a container environment: commits its rootfs layer to image `scavenger-ckpt-CKPT` on the host and archives `/workspace` to `~/.local/share/scavenger/checkpoints/CKPT/workspace.tar.gz` on the controller. Container environments only; `env_vars` are never baked in. |
+| `checkpoint-list` | List saved checkpoints. |
+| `env-fork CKPT NEW_ID [--ttl 2h] [--network none\|default] [--env K=V]...` | Materialize a fresh environment from a checkpoint on the checkpoint's host. Each fork gets its own container and volume, so `/workspace` edits stay isolated. |
+| `checkpoint-delete CKPT` | Delete a checkpoint's image, workspace archive, and record. |
 | `reap` | Destroy every expired lease. |
 | `runner [--env-id ID] [ARGS...]` | Transparent OpenCode CLI runner proxy inside a remote container (for `ghflow --worker-cmd`). |
 
@@ -62,6 +66,21 @@ python3 $S env-exec build1 'cd /workspace && npm ci && npm test' --json
 python3 $S env-sync build1 down ./artifacts
 python3 $S env-destroy build1
 ```
+
+## Checkpoint and fast-fork
+
+Warm an environment once, then fork it into independent environments in seconds — no re-cloning, no re-installing dependencies. Checkpoints capture both layers of a container environment: the rootfs (committed to image `scavenger-ckpt-<id>` on the host) and the `/workspace` volume (archived to `~/.local/share/scavenger/checkpoints/<id>/workspace.tar.gz` on the controller). `env_vars` live only in the controller's 0600 store and are never baked into an image or snapshot. Container environments only; `kind="native"` is refused.
+
+```sh
+python3 $S env-checkpoint build1 warm-v1        # snapshot the warmed environment
+python3 $S checkpoint-list                      # see what is saved
+python3 $S env-fork warm-v1 worker-1 --ttl 1h   # fork N independent environments
+python3 $S env-fork warm-v1 worker-2 --ttl 1h
+python3 $S env-exec worker-1 'cd /workspace && npm test'
+python3 $S checkpoint-delete warm-v1            # clean up image + archive + record
+```
+
+Checkpoint metadata lives in `~/.config/scavenger/checkpoints.json` (0600). Checkpoints outlive the source environment; delete them when done so no orphaned image or archive remains.
 
 ## Not in the CLI
 
