@@ -180,6 +180,32 @@ export class ScheduleMetadata extends LitElement {
     `;
   }
 
+  #renderRunMode() {
+    // Per-pipeline autonomy trust dial (#2167). Selection is expressed
+    // per-option, never via `.value` on the <select> — same pattern (and
+    // same hazard) as the model picker above. "" means "inherit the global
+    // run_mode"; the effective mode is shown as a hint so the operator can
+    // see what the dial resolves to right now.
+    const current = this.data?.run_mode ?? '';
+    const effective = this.data?.run_mode_effective ?? 'auto';
+    return html`
+      <label>
+        <span>Run mode</span>
+        <select
+          class="sched-md-run-mode"
+          ?disabled=${this.readonly}
+          @change=${(/** @type {Event} */ e) =>
+            this.#emit({ run_mode: /** @type {HTMLSelectElement} */ (e.target).value })}
+        >
+          <option value="" ?selected=${!current}>(inherit: ${effective})</option>
+          <option value="auto" ?selected=${current === 'auto'}>auto</option>
+          <option value="supervised" ?selected=${current === 'supervised'}>supervised</option>
+          <option value="manual" ?selected=${current === 'manual'}>manual</option>
+        </select>
+      </label>
+    `;
+  }
+
   #renderUnknown() {
     const keys = this.data?.unknown_keys ?? [];
     if (!keys.length) return nothing;
@@ -264,6 +290,7 @@ export class ScheduleMetadata extends LitElement {
             />
           </label>
           ${this.#renderModel()}
+          ${this.#renderRunMode()}
           <label class="sched-md-inline">
             <span>Enabled</span>
             <input

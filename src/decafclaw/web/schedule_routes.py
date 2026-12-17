@@ -37,6 +37,7 @@ from fastapi import APIRouter, Request
 from pydantic import BaseModel, ConfigDict, field_validator
 from starlette.responses import JSONResponse
 
+from ..run_mode import task_run_mode
 from ..schedules import (
     _discover_skill_schedule_files,
     _safe_task_name,
@@ -145,6 +146,10 @@ def _schedule_to_dict(config, task, skill_schedule_names: set | None = None) -> 
         "trigger": dict(task.trigger),
         "deadman": task.deadman,
         "quiet_streak": task.quiet_streak,
+        # Autonomy trust dial (#2167): the task's own override ("" = inherit)
+        # and the mode that actually governs it after resolution.
+        "run_mode": getattr(task, "run_mode", ""),
+        "run_mode_effective": task_run_mode(config, task).value,
         "unknown_keys": list(task.unknown_keys),
         "frontmatter_raw": _read_frontmatter_raw(task),
         "body": task.body,
@@ -179,6 +184,8 @@ class ScheduleResponse(BaseModel):
     trigger: dict[str, str] = {}
     deadman: str = ""
     quiet_streak: int = 0
+    run_mode: str = ""
+    run_mode_effective: str = "auto"
     unknown_keys: list[str]
     frontmatter_raw: str
     body: str
@@ -222,6 +229,7 @@ class ScheduleUpdateRequest(BaseModel):
     trigger: dict[str, str] | None = None
     deadman: str | None = None
     quiet_streak: int | None = None
+    run_mode: str | None = None
 
     @field_validator("server_timeout")
     @classmethod

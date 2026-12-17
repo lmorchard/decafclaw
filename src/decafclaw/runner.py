@@ -375,7 +375,9 @@ async def run_all(app_ctx, *, on_shutdown_complete: Callable[[], None] | None = 
         await manager.startup_scan_restart_wakes()
 
         log.info("Startup phase: transports ready in %.3fs", time.monotonic() - startup_started)
-        state.announce_ready()
+        # The ready claim carries the autonomy trust dial (#2167), so session
+        # telemetry records which mode this process came up under.
+        state.announce_ready(run_mode=config.run_mode)
 
         # Wait for shutdown
         await shutdown_event.wait()

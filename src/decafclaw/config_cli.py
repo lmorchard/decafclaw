@@ -13,6 +13,7 @@ from dataclasses import fields, replace
 from typing import get_origin
 
 from .config import Config, load_config
+from .run_mode import RunModeError, parse_run_mode
 
 
 def _print_group(prefix: str, dc_instance, reveal: bool) -> None:
@@ -212,6 +213,14 @@ def cmd_set(args) -> None:
             sys.exit(1)
         parent, field_info, _ = resolved
         value = _coerce_cli_value(field_info, args.value)
+        if args.path == "run_mode":
+            # The trust dial is an enum: reject typos here instead of letting
+            # a bad value fall back to the default at load time (#2167).
+            mode = parse_run_mode(value, context="run_mode")
+            if mode is None:
+                print(f"Invalid value for {args.path}: {RunModeError(str(value))}", file=sys.stderr)
+                sys.exit(1)
+            value = mode.value
         try:
             replace(parent, **{field_info.name: value})
         except (TypeError, ValueError) as exc:
@@ -363,6 +372,79 @@ def cmd_import_env(args) -> None:
     if env_imported:
         parts.append(f"{env_imported} env vars")
     print(f"{' + '.join(parts)} to {config_path}")
+
+
+def cmd_mode(args) -> None:
+    """Report or switch the autonomy run mode (#2167).
+
+    ``decafclaw mode`` prints the effective global mode; ``decafclaw mode set
+    <mode>`` validates the mode and writes it to config.json. The running
+    daemon picks the change up through the config watcher within a poll
+    interval and records the transition in telemetry.
+    """
+    from .run_mode import global_run_mode
+
+    config = load_config()
+    if args.action == "set":
+        mode = parse_run_mode(args.value, context="run_mode")
+        if mode is None:
+            print(f"Invalid run mode: {RunModeError(str(args.value))}", file=sys.stderr)
+            sys.exit(1)
+        _write_config_value(config, "run_mode", mode.value)
+        print(f"run_mode = {mode.value}")
+        return
+    print(global_run_mode(config).value)
+    # Per-pipeline overrides are visible in the schedules UI / API; point the
+    # operator at them instead of duplicating the listing here.
+    overridden = sorted(_tasks_with_override(config))
+    if overridden:
+        print(f"# per-schedule overrides: {', '.join(overridden)}", file=sys.stderr)
+
+
+def _tasks_with_override(config) -> dict:
+    """Schedule tasks that carry their own ``run-mode`` override."""
+    from .schedules import discover_schedules
+
+    return {t.name: t for t in discover_schedules(config) if getattr(t, "run_mode", "")}
+
+
+def _write_config_value(config: Config, path: str, value: object) -> None:
+    """Write one dotted path into ``config.json``, creating it if needed."""
+    config_path = config.agent_path / "config.json"
+    if config_path.exists():
+        file_data = json.loads(config_path.read_text())
+    else:
+        config_path.parent.mkdir(parents=True, exist_ok=True)
+        file_data = {}
+    parts = path.split(".")
+    d = file_data
+    for part in parts[:-1]:
+        if part not in d or not isinstance(d[part], dict):
+            d[part] = {}
+        d = d[part]
+    d[parts[-1]] = value
+    config_path.write_text(json.dumps(file_data, indent=2) + "\n")
+
+
+def mode_main(argv: list[str] | None = None) -> None:
+    """Entry point for ``decafclaw mode [set <mode>]``."""
+    parser = argparse.ArgumentParser(
+        prog="decafclaw mode",
+        description="Report or switch the autonomy run mode for unattended pipelines (#2167).",
+    )
+    parser.add_argument(
+        "action",
+        nargs="?",
+        default="show",
+        help="'set <mode>' switches the mode; omit to show the current mode",
+    )
+    parser.add_argument("value", nargs="?", default="", help="Mode to set: auto, supervised, or manual")
+    args = parser.parse_args(argv)
+    if args.action != "set" and args.action != "show":
+        parser.error(f"unknown mode action {args.action!r}; expected 'set' or no action")
+    if args.action == "set" and not args.value:
+        parser.error("mode set requires a mode value: auto, supervised, or manual")
+    cmd_mode(args)
 
 
 def main() -> None:

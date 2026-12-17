@@ -17,6 +17,7 @@ import yaml
 from croniter import croniter
 
 from .mise import STATUS_OK, STATUS_RIPE, MiseSnapshot, collect_mise
+from .run_mode import RunModeError, auto_dispatches, parse_run_mode, run_mode_prompt_block, task_run_mode
 from .schedule_triggers import (
     TriggerDecision,
     cooldown_elapsed,
@@ -125,6 +126,10 @@ class ScheduleTask:
     # that text is advisory prompt content, the deterministic gate is
     # `trigger`. See decafclaw/schedule_triggers.py.
     trigger: dict[str, str] = field(default_factory=dict)
+    # Per-pipeline autonomy trust dial (#2167): "auto" | "supervised" |
+    # "manual". Empty = inherit the global config.run_mode. See
+    # decafclaw/run_mode.py.
+    run_mode: str = ""
     # Silence monitoring (#958): `deadman` is a duration string (e.g.
     # "48h") — the maximum allowed interval between productive (non-quiet)
     # runs; exceeding it fires a high-priority stall alert. `quiet_streak`
@@ -165,6 +170,8 @@ _KNOWN_FRONTMATTER_KEYS = frozenset(
         "deadman",
         "quiet-streak",
         "quiet_streak",
+        "run-mode",
+        "run_mode",
     }
 )
 
@@ -189,6 +196,7 @@ VALID_PATCH_KEYS = frozenset(
         "requires_capacity",
         "deadman",
         "quiet_streak",
+        "run_mode",
     }
 )
 
@@ -329,6 +337,13 @@ def parse_schedule_file(path: Path) -> ScheduleTask | None:
 
     deadman, quiet_streak = _parse_silence_frontmatter(meta, path.name)
 
+    # Per-pipeline trust dial (#2167). An unrecognized value degrades to the
+    # inherited global mode (parse warns) rather than rejecting the file —
+    # a typo'd dial must not silently disable a pipeline's schedule.
+    run_mode_raw = meta.get("run-mode", meta.get("run_mode", ""))
+    run_mode_parsed = parse_run_mode(run_mode_raw, context=f"schedule {path.name!r}") if run_mode_raw else None
+    run_mode = run_mode_parsed.value if run_mode_parsed is not None else ""
+
     return ScheduleTask(
         name=path.stem,
         schedule=schedule,
@@ -349,6 +364,7 @@ def parse_schedule_file(path: Path) -> ScheduleTask | None:
         heavy=_coerce_bool(meta.get("heavy", False), False),
         requires_capacity=str(requires_capacity).strip(),
         trigger=trigger,
+        run_mode=run_mode,
         deadman=deadman,
         quiet_streak=quiet_streak,
         unknown_keys=unknown_keys,
@@ -480,6 +496,8 @@ def serialize_to_markdown(task: ScheduleTask) -> str:
         fm["deadman"] = task.deadman
     if task.quiet_streak:
         fm["quiet-streak"] = task.quiet_streak
+    if task.run_mode:
+        fm["run-mode"] = task.run_mode
     fm_text = yaml.safe_dump(fm, sort_keys=False).rstrip()
     return f"---\n{fm_text}\n---\n\n{task.body}\n"
 
@@ -500,7 +518,8 @@ def write_overlay(config, name: str, patch: dict) -> ScheduleTask:
     body (str), channel (str), allowed_tools (list[str]), required_skills
     (list[str]), shell_patterns (list[str]), email_recipients (list[str]),
     model (str), pre_script (str), heavy (bool), requires_capacity (str),
-    deadman (str), quiet_streak (int).
+    deadman (str), quiet_streak (int), run_mode (str, #2167 — "" clears the
+    per-pipeline override).
 
     Write targets:
     - workspace source → workspace/schedules/{name}.md (in-place edit)
@@ -577,6 +596,16 @@ def write_overlay(config, name: str, patch: dict) -> ScheduleTask:
         if val < 0:
             raise ValueError("quiet_streak must be a non-negative integer")
         patch["quiet_streak"] = val
+    if "run_mode" in patch:
+        raw = patch["run_mode"]
+        if raw in (None, ""):
+            # Empty string clears the override — back to the global mode.
+            patch["run_mode"] = ""
+        else:
+            mode = parse_run_mode(raw, context="run_mode patch")
+            if mode is None:
+                raise ValueError(str(RunModeError(str(raw))))
+            patch["run_mode"] = mode.value
     updated = replace(
         base,
         enabled=patch.get("enabled", base.enabled),
@@ -595,6 +624,7 @@ def write_overlay(config, name: str, patch: dict) -> ScheduleTask:
         pre_script=patch.get("pre_script", base.pre_script),
         heavy=patch.get("heavy", base.heavy),
         requires_capacity=str(patch.get("requires_capacity", base.requires_capacity)).strip(),
+        run_mode=str(patch.get("run_mode", base.run_mode)).strip(),
         deadman=str(patch.get("deadman", base.deadman)).strip(),
         quiet_streak=int(patch.get("quiet_streak", base.quiet_streak)),
     )
@@ -1209,12 +1239,23 @@ async def run_schedule_task(config, event_bus, manager, task: ScheduleTask, conv
         # without a semantic string add nothing here.
         condition = semantic_condition(task.schedule)
         condition_block = f"Activation condition: {condition}\n\n" if condition else ""
+        # The trust dial travels with the turn (#2167): supervised turns are
+        # told landing needs operator confirmation, manually-triggered runs
+        # are told they are attended. Auto mode injects nothing.
+        mode_block = run_mode_prompt_block(task_run_mode(config, task))
         # No user arguments on a scheduled turn; the shared helper expands them.
         body = substitute_skill_placeholders(task.body, skill_dir=skill_dir)
         loaded_skills = _render_required_skill_bodies(config, required_skills)
         pre_output = await _run_pre_script(config, task)
         pre_block = f"<pre_script_output>\n{pre_output.rstrip()}\n</pre_script_output>\n\n" if pre_output else ""
-        prompt = preamble + condition_block + (f"{loaded_skills}\n\n" if loaded_skills else "") + pre_block + body
+        prompt = (
+            preamble
+            + condition_block
+            + mode_block
+            + (f"{loaded_skills}\n\n" if loaded_skills else "")
+            + pre_block
+            + body
+        )
         future = await manager.enqueue_turn(
             conv_id=conv_id,
             kind=TurnKind.SCHEDULED_TASK,
@@ -1387,6 +1428,9 @@ async def run_schedule_timer(config, event_bus, manager, shutdown_event, on_resu
     in_flight: set[asyncio.Task] = set()
     heavy_lock = asyncio.Lock()
     mise_ctx = None
+    # Tasks skipped by the manual run-mode gate (#2167), so the "operator
+    # trigger required" note is logged once per task instead of every poll.
+    manual_logged: set[str] = set()
 
     def _mise_context():
         """Lazily build the throwaway context capacity-gate probes collect through."""
@@ -1452,6 +1496,23 @@ async def run_schedule_timer(config, event_bus, manager, shutdown_event, on_resu
             return capacity_state
 
         for task in pending:
+            # Manual run mode (#2167): nothing runs unattended. The task stays
+            # due (last_run is not written) until the operator triggers it via
+            # the Web UI or POST /api/schedules/{name}/run.
+            mode = task_run_mode(config, task)
+            if not auto_dispatches(mode):
+                if task.name not in manual_logged:
+                    manual_logged.add(task.name)
+                    log.info(
+                        "Schedule '%s' is due but run mode is '%s' — auto-dispatch disabled; "
+                        "trigger it manually (Web UI or POST /api/schedules/%s/run)",
+                        task.name,
+                        mode.value,
+                        task.name,
+                    )
+                continue
+            manual_logged.discard(task.name)
+
             if task.trigger:
                 # A trigger task may still carry a cron expression; when it
                 # does, both gates must pass (AND) — cron sets the earliest

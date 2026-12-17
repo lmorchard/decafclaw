@@ -154,6 +154,13 @@ def main():
         config_main()
         return
 
+    # CLI subcommand: decafclaw mode [set <mode>] — the autonomy trust dial (#2167)
+    if len(sys.argv) > 1 and sys.argv[1] == "mode":
+        from .config_cli import mode_main
+
+        mode_main(sys.argv[2:])
+        return
+
     # CLI subcommand: python -m decafclaw toil audit ...
     if len(sys.argv) > 1 and sys.argv[1] == "toil":
         from .toil import main as toil_main

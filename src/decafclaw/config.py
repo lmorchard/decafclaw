@@ -74,6 +74,7 @@ from .model_resolution import (
     effective_default_model,
     resolve_model,  # noqa: F401  (re-exported for `from decafclaw.config import resolve_model`)
 )
+from .run_mode import RunMode, parse_run_mode
 from .secrets import is_secret_ref, resolve_secret
 from .skills import SkillInfo
 from .skills.vault._grants import normalize_folder
@@ -523,6 +524,10 @@ class Config:
     model_configs: dict[str, ModelConfig] = field(default_factory=dict)
     default_model: str = ""
     auxiliary_model: str = ""
+    # Operational trust dial for unattended pipelines (#2167): "auto" |
+    # "supervised" | "manual". Global default; per-schedule `run-mode`
+    # frontmatter overrides it per pipeline. See decafclaw/run_mode.py.
+    run_mode: str = RunMode.AUTO.value
     extra_skill_paths: list[str] = field(default_factory=list)
     # External agent-profile directories (`agents/<name>.md`), lowest
     # discovery precedence. Resolved like extra_skill_paths.
@@ -1002,6 +1007,15 @@ def load_config() -> Config:
     )
     if trusted_workspace_skills is None:
         trusted_workspace_skills = []
+
+    # Operational trust dial for unattended pipelines (#2167). Env > config.json
+    # > default, via the shared top-level scalar resolver; an unrecognized
+    # value warns and falls back to the default rather than failing the load.
+    run_mode_raw = _resolve_top_level_scalar(
+        file_data, "run_mode", ("DECAFCLAW_RUN_MODE", "RUN_MODE"), RunMode.AUTO.value
+    )
+    run_mode_parsed = parse_run_mode(run_mode_raw, context="run_mode")
+    run_mode = run_mode_parsed.value if run_mode_parsed is not None else RunMode.AUTO.value
 
     # Tool-output bounds (#922). max_tool_output_bytes existed but was never
     # wired into load_config — it could not be overridden; wire all three now.

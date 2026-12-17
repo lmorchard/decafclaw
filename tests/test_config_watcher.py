@@ -740,3 +740,33 @@ async def test_unparseable_config_is_skipped_until_it_parses(ctx, monkeypatch, t
     finally:
         ctx.event_bus.unsubscribe(sub_id)
         await _cancel(task)
+
+
+async def test_run_mode_change_records_transition(ctx, monkeypatch, tmp_path):
+    """An in-place run_mode change is recorded in session telemetry (#2167)."""
+    from decafclaw.run_mode import transition_path
+
+    _align_config(ctx, monkeypatch, tmp_path)
+    assert ctx.config.run_mode == "auto"
+
+    task, shutdown_event = await _run_watcher(ctx)
+    events: list[dict] = []
+    sub_id = ctx.event_bus.subscribe(events.append)
+
+    try:
+        await _settle()
+        _write_config(tmp_path, {"run_mode": "supervised"})
+
+        await _wait_for(lambda: ctx.config.run_mode == "supervised")
+        assert not shutdown_event.is_set()
+        assert any("run_mode" in e.get("keys", []) for e in events)
+
+        sidecar = transition_path(ctx.config)
+        assert sidecar.exists()
+        record = json.loads(sidecar.read_text().strip())
+        assert record["previous"] == "auto"
+        assert record["current"] == "supervised"
+        assert record["trigger"] == "config-reload"
+    finally:
+        ctx.event_bus.unsubscribe(sub_id)
+        await _cancel(task)

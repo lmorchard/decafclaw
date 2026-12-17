@@ -17,6 +17,8 @@ decafclaw config show --reveal     # unmask secret values
 decafclaw config get <dotted.key>  # single value
 decafclaw config set <dotted.key> <value>
 decafclaw config import [.env]     # migrate .env entries into config.json
+decafclaw mode                     # print the autonomy run mode (#2167)
+decafclaw mode set <mode>          # switch the autonomy run mode: auto | supervised | manual
 ```
 
 ## Top-level fields
@@ -25,6 +27,7 @@ decafclaw config import [.env]     # migrate .env entries into config.json
 |-------|------|---------|---------|-------------|
 | `default_model` | str | `""` | `DECAFCLAW_DEFAULT_MODEL` / `DEFAULT_MODEL` | Default `model_configs` key |
 | `auxiliary_model` | str | `""` | `DECAFCLAW_AUXILIARY_MODEL` / `AUXILIARY_MODEL` | Background model for compaction, titling, judge fallback |
+| `run_mode` | str | `"auto"` | `DECAFCLAW_RUN_MODE` / `RUN_MODE` | Autonomy trust dial for unattended pipelines: `auto`, `supervised`, or `manual`. See [Scheduled Tasks — Run modes](../behavior/schedules.md#run-modes--2167) |
 | `extra_skill_paths` | list[str] | `[]` | `EXTRA_SKILL_PATHS` | Additional skill directories or direct skill paths |
 | `extra_agent_paths` | list[str] | `[]` | `EXTRA_AGENT_PATHS` | Additional agent-profile directories (`agents/<name>.md`); resolved like `extra_skill_paths`. See [Agent Profiles](../agents/profiles.md) |
 | `skills_always_loaded` | list[str] | `[]` | `SKILLS_ALWAYS_LOADED` | Trusted-tier skills to always load at startup |

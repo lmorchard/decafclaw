@@ -24,6 +24,8 @@ export type ScheduleResponse = {
     trigger?: Record<string, string>;
     deadman?: string;
     quiet_streak?: number;
+    run_mode?: string;
+    run_mode_effective?: string;
     unknown_keys: Array<string>;
     frontmatter_raw: string;
     body: string;

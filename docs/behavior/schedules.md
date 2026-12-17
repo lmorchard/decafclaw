@@ -46,6 +46,7 @@ Summarize workspace changes from the last 24 hours.
 | `requires-capacity` | no | — | Name of a [Mise en Place](mise.md) section whose status gates this task; the task defers unless the section reports `ok`/`ripe` |
 | `deadman` | no | — | Silence-monitoring threshold: a duration (`48h`, `2d`, `1w`, or bare seconds) — the maximum allowed interval between productive (non-quiet) runs ([Silence monitoring](#silence-monitoring--958)) |
 | `quiet-streak` | no | — | Silence-monitoring threshold: alert on the Nth consecutive quiet (`HEARTBEAT_OK`) cycle ([Silence monitoring](#silence-monitoring--958)) |
+| `run-mode` | no | — | Per-pipeline autonomy trust dial (`auto`, `supervised`, `manual`); empty/absent inherits the global `run_mode` ([Run modes](#run-modes--2167)) |
 
 \* A file needs `schedule:`, `trigger:`, or both; a file with neither is skipped with a warning.
 
@@ -122,6 +123,52 @@ Every tier can **restrict** tools via `allowed-tools`, but **pre-approvals** (`s
 
 - **`required-skills`:** Only capability-tier skills (`skills.grants_schedule_capability(info)` — trusted placement OR `config.trusted_workspace_skills` promotion) are pre-activated and injected into `<loaded_skills>`.
 - **`$SKILL_DIR`:** Resolved against `discovered_skills`; workspace-tier skills are refused so pre-approved `shell($SKILL_DIR/...)` patterns never point into agent-writable directories.
+
+## Run modes (#2167)
+
+The autonomy trust dial says how much autonomy unattended pipelines get. It
+lives in `src/decafclaw/run_mode.py` and has three positions:
+
+| Mode | Schedule | Dispatch | Landing / merging |
+|------|----------|----------|-------------------|
+| `auto` (default) | automatic | automatic | automatic when test gates pass |
+| `supervised` | automatic | automatic | pauses at an operator review barrier — never merges to main without explicit operator confirmation |
+| `manual` | operator-triggered only | operator-triggered only | nothing runs unattended |
+
+**Configuration.** The global default is the top-level `run_mode` field in
+`config.json` (env: `DECAFCLAW_RUN_MODE`, then `RUN_MODE`); an unrecognized
+value warns and falls back to `auto` rather than failing the load. A
+per-pipeline override is the `run-mode` frontmatter key on a schedule file —
+this is also the per-skill override, since skills schedule themselves through
+their `SCHEDULE.md` sidecar, and any skill schedule can be overridden through
+an admin overlay. Resolution: task override → global `run_mode` → `auto`.
+
+**Runtime switching.** `decafclaw mode` prints the effective mode;
+`decafclaw mode set supervised` validates and writes `config.json` — the
+running daemon picks the change up through the config watcher within a poll
+interval. The Web UI reports the effective mode per schedule (sidebar badge,
+run-mode select in the schedule editor) and accepts per-schedule overrides
+through `PUT /api/schedules/{name}` (`run_mode: ""` clears the override).
+
+**Enforcement.** In `manual` mode the schedule timer never auto-dispatches a
+task whose effective mode is manual: the task stays due (last-run is not
+written) until the operator triggers it — Web UI "Run now" or
+`POST /api/schedules/{name}/run`. In `supervised` mode every scheduled turn's
+prompt carries a `<run_mode>` block: the agent may plan, code, and test
+autonomously in an isolated branch or worktree, but must not merge, land, or
+push to main without explicit operator confirmation — it prepares the branch,
+passes the gates, and asks for review instead. `auto` mode injects nothing
+(it is the silent default, the pre-#2167 behavior).
+
+**Telemetry.** The `ready` lifecycle announcement in `state.jsonl` carries
+`run_mode`, and an in-place mode change applied by the config watcher appends
+a record (`previous`, `current`, `trigger`, `t`, `pid`) to the fail-open
+`workspace/telemetry/run_mode.jsonl` sidecar.
+
+**External pipelines.** Pipeline tooling outside the agent (e.g. `ghflow`'s
+merge queue) reads the same dial through `decafclaw mode` / `config.json`
+rather than reimplementing it; the contract predicates `auto_dispatches()`
+and `landing_requires_confirmation()` are the single source of truth.
 
 ## Execution features
 

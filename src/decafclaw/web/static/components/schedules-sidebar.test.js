@@ -88,3 +88,45 @@ describe('schedules-sidebar generated calls', () => {
     expect(sidebar._runStatus[SCHEDULE.name]).toBe('error');
   });
 });
+
+describe('schedules-sidebar run-mode badges (#2167)', () => {
+  afterEach(() => {
+    document.body.innerHTML = '';
+    vi.unstubAllGlobals();
+  });
+
+  const withMode = (overrides) => ({ ...SCHEDULE, ...overrides });
+
+  async function mountWith(schedule) {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValueOnce(jsonResponse({ schedules: [schedule] })));
+    const sidebar = document.createElement('schedules-sidebar');
+    document.body.append(sidebar);
+    await sidebar.updateComplete;
+    sidebar.active = true;
+    await sidebar.updateComplete;
+    await vi.waitFor(() => expect(sidebar.querySelector('.schedule-row')).toBeTruthy());
+    return sidebar;
+  }
+
+  it('shows no badge for the default auto mode', async () => {
+    const sidebar = await mountWith(withMode({ run_mode: '', run_mode_effective: 'auto' }));
+    expect(sidebar.querySelector('.schedule-mode-badge')).toBeNull();
+  });
+
+  it('badges a supervised schedule and names the override source', async () => {
+    const sidebar = await mountWith(withMode({ run_mode: 'supervised', run_mode_effective: 'supervised' }));
+    const badge = sidebar.querySelector('.schedule-mode-badge');
+    expect(badge).toBeTruthy();
+    expect(badge.classList.contains('mode-supervised')).toBe(true);
+    expect(badge.textContent.trim()).toBe('supervised');
+    expect(badge.getAttribute('title')).toContain('per-schedule override');
+  });
+
+  it('badges a manual schedule inheriting the global mode', async () => {
+    const sidebar = await mountWith(withMode({ run_mode: '', run_mode_effective: 'manual' }));
+    const badge = sidebar.querySelector('.schedule-mode-badge');
+    expect(badge).toBeTruthy();
+    expect(badge.classList.contains('mode-manual')).toBe(true);
+    expect(badge.getAttribute('title')).toContain('global default');
+  });
+});

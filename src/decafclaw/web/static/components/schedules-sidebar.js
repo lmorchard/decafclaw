@@ -150,6 +150,12 @@ export class SchedulesSidebar extends LitElement {
              @keydown=${activateOnEnterOrSpace(() => this.#openSchedule(s.name))}>
           <span class="schedule-name">${s.name}</span>
           <span class="schedule-tier-badge tier-${s.source_tier}">${s.source_tier}</span>
+          ${s.run_mode_effective && s.run_mode_effective !== 'auto' ? html`
+            <span
+              class="schedule-mode-badge mode-${s.run_mode_effective}"
+              title=${`Run mode: ${s.run_mode_effective}${s.run_mode ? ' (per-schedule override)' : ' (global default)'}`}
+            >${s.run_mode_effective}</span>
+          ` : nothing}
           ${s.has_overlay ? html`<span class="schedule-overlay-badge">overridden</span>` : nothing}
           <button class="dc-icon-btn schedule-row-run"
                   @click=${(/** @type {Event} */ e) => { e.stopPropagation(); this.#runNow(s.name); }}

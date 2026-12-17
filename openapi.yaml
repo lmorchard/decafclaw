@@ -2240,6 +2240,11 @@ paths:
                   - type: integer
                   - type: 'null'
                   title: Quiet Streak
+                run_mode:
+                  anyOf:
+                  - type: string
+                  - type: 'null'
+                  title: Run Mode
               title: ScheduleUpdateRequest
               type: object
   /api/vault:
@@ -5026,6 +5031,14 @@ components:
           type: integer
           title: Quiet Streak
           default: 0
+        run_mode:
+          type: string
+          title: Run Mode
+          default: ''
+        run_mode_effective:
+          type: string
+          title: Run Mode Effective
+          default: auto
         unknown_keys:
           items:
             type: string

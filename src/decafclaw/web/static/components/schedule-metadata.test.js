@@ -303,3 +303,48 @@ describe('schedule-metadata', () => {
     expect(el.querySelector('.sched-md-permissions-note')).toBeNull();
   });
 });
+
+describe('schedule-metadata run mode (#2167)', () => {
+  afterEach(() => { document.body.innerHTML = ''; });
+
+  it('renders the run-mode select with inherit/auto/supervised/manual options', async () => {
+    const el = mount({ run_mode: '', run_mode_effective: 'supervised' });
+    await el.updateComplete;
+    const select = /** @type {HTMLSelectElement} */ (el.querySelector('.sched-md-run-mode'));
+    expect(select).toBeTruthy();
+    const values = Array.from(select.options).map(o => o.value);
+    expect(values).toEqual(['', 'auto', 'supervised', 'manual']);
+    // The inherit option names the effective mode so the dial is legible.
+    expect(select.options[0].textContent).toContain('supervised');
+    // No override set: the inherit option is the selected one.
+    expect(select.value).toBe('');
+  });
+
+  it('selects the stored override', async () => {
+    const el = mount({ run_mode: 'manual', run_mode_effective: 'manual' });
+    await el.updateComplete;
+    const select = /** @type {HTMLSelectElement} */ (el.querySelector('.sched-md-run-mode'));
+    expect(select.value).toBe('manual');
+    expect(select.options[0].textContent).toContain('manual');
+  });
+
+  it('emits metadata-change when the run mode is picked', async () => {
+    const el = mount({ run_mode: '', run_mode_effective: 'auto' });
+    await el.updateComplete;
+    const seen = changes(el);
+    const select = /** @type {HTMLSelectElement} */ (el.querySelector('.sched-md-run-mode'));
+    select.value = 'supervised';
+    select.dispatchEvent(new Event('change', { bubbles: true }));
+    expect(seen).toEqual([{ run_mode: 'supervised' }]);
+  });
+
+  it('emits an empty string when the override is cleared', async () => {
+    const el = mount({ run_mode: 'supervised', run_mode_effective: 'supervised' });
+    await el.updateComplete;
+    const seen = changes(el);
+    const select = /** @type {HTMLSelectElement} */ (el.querySelector('.sched-md-run-mode'));
+    select.value = '';
+    select.dispatchEvent(new Event('change', { bubbles: true }));
+    expect(seen).toEqual([{ run_mode: '' }]);
+  });
+});

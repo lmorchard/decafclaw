@@ -27,6 +27,8 @@ def _isolate_env(monkeypatch):
                 "SKILLS_",
                 "MEMORY_SEARCH",
                 "SYSTEM_PROMPT",
+                "RUN_MODE",
+                "DECAFCLAW_",
             )
         ):
             monkeypatch.delenv(key, raising=False)
@@ -331,3 +333,146 @@ def test_import_env(capsys, monkeypatch, tmp_path):
     out = capsys.readouterr().out
     assert "3 settings" in out
     assert "1 env vars" in out
+
+
+# -- `decafclaw mode` (#2167) ------------------------------------------------------
+
+
+def _agent_dir(tmp_path):
+    agent_dir = tmp_path / "decafclaw"
+    agent_dir.mkdir()
+    return agent_dir
+
+
+def test_mode_show_default_is_auto(capsys, monkeypatch, tmp_path):
+    from decafclaw.config_cli import mode_main
+
+    monkeypatch.setenv("DATA_HOME", str(tmp_path))
+    _agent_dir(tmp_path)
+    mode_main([])
+    assert capsys.readouterr().out.strip() == "auto"
+
+
+def test_mode_show_reads_config_json(capsys, monkeypatch, tmp_path):
+    from decafclaw.config_cli import mode_main
+
+    monkeypatch.setenv("DATA_HOME", str(tmp_path))
+    agent_dir = _agent_dir(tmp_path)
+    (agent_dir / "config.json").write_text(json.dumps({"run_mode": "supervised"}))
+    mode_main([])
+    assert capsys.readouterr().out.strip() == "supervised"
+
+
+def test_mode_set_writes_config_json(capsys, monkeypatch, tmp_path):
+    from decafclaw.config_cli import mode_main
+
+    monkeypatch.setenv("DATA_HOME", str(tmp_path))
+    agent_dir = _agent_dir(tmp_path)
+    mode_main(["set", "manual"])
+    assert capsys.readouterr().out.strip() == "run_mode = manual"
+    data = json.loads((agent_dir / "config.json").read_text())
+    assert data["run_mode"] == "manual"
+
+
+def test_mode_set_updates_existing_config(capsys, monkeypatch, tmp_path):
+    from decafclaw.config_cli import mode_main
+
+    monkeypatch.setenv("DATA_HOME", str(tmp_path))
+    agent_dir = _agent_dir(tmp_path)
+    (agent_dir / "config.json").write_text(json.dumps({"default_model": "x"}))
+    mode_main(["set", "supervised"])
+    data = json.loads((agent_dir / "config.json").read_text())
+    assert data["run_mode"] == "supervised"
+    assert data["default_model"] == "x"  # untouched
+
+
+def test_mode_set_rejects_invalid_mode(monkeypatch, tmp_path):
+    from decafclaw.config_cli import mode_main
+
+    monkeypatch.setenv("DATA_HOME", str(tmp_path))
+    agent_dir = _agent_dir(tmp_path)
+    with pytest.raises(SystemExit) as exc_info:
+        mode_main(["set", "automatic"])
+    assert exc_info.value.code == 1
+    assert not (agent_dir / "config.json").exists()
+
+
+def test_mode_set_requires_a_value(monkeypatch):
+    from decafclaw.config_cli import mode_main
+
+    with pytest.raises(SystemExit):
+        mode_main(["set"])
+
+
+def test_mode_rejects_unknown_action(monkeypatch):
+    from decafclaw.config_cli import mode_main
+
+    with pytest.raises(SystemExit):
+        mode_main(["toggle"])
+
+
+def test_mode_show_notes_per_schedule_overrides(capsys, monkeypatch, tmp_path):
+    from decafclaw.config_cli import mode_main
+
+    monkeypatch.setenv("DATA_HOME", str(tmp_path))
+    agent_dir = _agent_dir(tmp_path)
+    schedules = agent_dir / "schedules"
+    schedules.mkdir()
+    (schedules / "nightly.md").write_text('---\nschedule: "0 3 * * *"\nrun-mode: manual\n---\n\nBody.\n')
+    (schedules / "plain.md").write_text('---\nschedule: "0 4 * * *"\n---\n\nBody.\n')
+    mode_main([])
+    err = capsys.readouterr().err
+    assert "nightly" in err
+    assert "plain" not in err
+
+
+def test_config_set_run_mode_validates(capsys, monkeypatch, tmp_path):
+    from decafclaw.config_cli import cmd_set
+
+    monkeypatch.setenv("DATA_HOME", str(tmp_path))
+    _agent_dir(tmp_path)
+    with pytest.raises(SystemExit) as exc_info:
+        cmd_set(_Args(path="run_mode", value="bogus"))
+    assert exc_info.value.code == 1
+    assert "invalid run mode" in capsys.readouterr().err
+
+
+def test_config_set_run_mode_accepts_valid(capsys, monkeypatch, tmp_path):
+    from decafclaw.config_cli import cmd_set
+
+    monkeypatch.setenv("DATA_HOME", str(tmp_path))
+    agent_dir = _agent_dir(tmp_path)
+    cmd_set(_Args(path="run_mode", value="supervised"))
+    data = json.loads((agent_dir / "config.json").read_text())
+    assert data["run_mode"] == "supervised"
+
+
+def test_config_show_reports_run_mode(capsys, monkeypatch, tmp_path):
+    from decafclaw.config_cli import cmd_show
+
+    monkeypatch.setenv("DATA_HOME", str(tmp_path))
+    _agent_dir(tmp_path)
+    cmd_show(_Args(group=None, reveal=False))
+    out = capsys.readouterr().out
+    assert "run_mode = auto" in out
+
+
+def test_run_mode_env_overrides_config_json(monkeypatch, tmp_path):
+    from decafclaw.config import load_config
+
+    monkeypatch.setenv("DATA_HOME", str(tmp_path))
+    agent_dir = _agent_dir(tmp_path)
+    (agent_dir / "config.json").write_text(json.dumps({"run_mode": "supervised"}))
+    monkeypatch.setenv("DECAFCLAW_RUN_MODE", "manual")
+    config = load_config()
+    assert config.run_mode == "manual"
+
+
+def test_invalid_run_mode_env_falls_back(capsys, monkeypatch, tmp_path):
+    from decafclaw.config import load_config
+
+    monkeypatch.setenv("DATA_HOME", str(tmp_path))
+    _agent_dir(tmp_path)
+    monkeypatch.setenv("RUN_MODE", "sort-of")
+    config = load_config()
+    assert config.run_mode == "auto"

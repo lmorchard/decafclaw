@@ -378,3 +378,50 @@ class TestModelsEndpoint:
         async with AsyncClient(transport=transport, base_url="http://test") as anon:
             res = await anon.get("/api/models")
         assert res.status_code == 401
+
+
+class TestScheduleRunModeAPI:
+    """The autonomy trust dial on the schedules API (#2167)."""
+
+    @pytest.mark.asyncio
+    async def test_list_reports_effective_run_mode(self, client, http_config):
+        http_config.run_mode = "supervised"
+        r = await client.get("/api/schedules")
+        assert r.status_code == 200
+        dream = next(s for s in r.json()["schedules"] if s["name"] == "dream")
+        assert dream["run_mode"] == ""  # no per-schedule override
+        assert dream["run_mode_effective"] == "supervised"  # inherits global
+
+    @pytest.mark.asyncio
+    async def test_put_run_mode_creates_overlay(self, client, http_config):
+        r = await client.put("/api/schedules/dream", json={"run_mode": "manual"})
+        assert r.status_code == 200
+        assert r.json()["schedule"]["run_mode"] == "manual"
+        assert r.json()["schedule"]["run_mode_effective"] == "manual"
+        # The override is visible even when the global mode says otherwise.
+        http_config.run_mode = "auto"
+        r = await client.get("/api/schedules/dream")
+        assert r.json()["schedule"]["run_mode_effective"] == "manual"
+
+    @pytest.mark.asyncio
+    async def test_put_empty_run_mode_clears_override(self, client, http_config):
+        await client.put("/api/schedules/dream", json={"run_mode": "manual"})
+        http_config.run_mode = "supervised"
+        r = await client.put("/api/schedules/dream", json={"run_mode": ""})
+        assert r.status_code == 200
+        assert r.json()["schedule"]["run_mode"] == ""
+        assert r.json()["schedule"]["run_mode_effective"] == "supervised"
+
+    @pytest.mark.asyncio
+    async def test_put_rejects_invalid_run_mode(self, client):
+        r = await client.put("/api/schedules/dream", json={"run_mode": "automatic"})
+        assert r.status_code == 400
+        assert "invalid run mode" in r.json()["error"]
+
+    @pytest.mark.asyncio
+    async def test_put_null_run_mode_is_no_op(self, client, http_config):
+        http_config.run_mode = "supervised"
+        r = await client.put("/api/schedules/dream", json={"run_mode": None})
+        assert r.status_code == 200
+        assert r.json()["schedule"]["run_mode"] == ""
+        assert r.json()["schedule"]["run_mode_effective"] == "supervised"

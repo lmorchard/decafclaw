@@ -922,6 +922,28 @@ button.vault-breadcrumb-segment {
   text-transform: uppercase;
 }
 
+/* Autonomy run-mode badges (#2167) — shown only when the effective dial
+ * differs from the default `auto`. supervised = amber (landing pauses at
+ * an operator review barrier), manual = neutral (operator triggers each
+ * run; nothing runs unattended). */
+.schedule-mode-badge {
+  flex-shrink: 0;
+  font-size: 0.65rem;
+  padding: 0.1rem 0.3rem;
+  border-radius: 3px;
+  text-transform: uppercase;
+}
+
+.schedule-mode-badge.mode-supervised {
+  background: var(--pico-color-amber-500, #f59e0b);
+  color: var(--pico-primary-inverse);
+}
+
+.schedule-mode-badge.mode-manual {
+  background: var(--pico-muted-border-color);
+  color: var(--pico-muted-color);
+}
+
 /* Run-now button in row — small icon, sits next to the enabled toggle */
 button.schedule-row-run {
   flex-shrink: 0;
