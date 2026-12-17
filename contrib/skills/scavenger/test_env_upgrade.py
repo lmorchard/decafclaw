@@ -157,9 +157,9 @@ def test_env_upgrade_ttl_resets_expiry_and_labels(mock_fleet):
     assert abs(res.expires_at - (time.time() + 3600)) < 5
     cmd = run_command(ssh)
     assert f"scavenger.expires_at={int(res.expires_at)}" in cmd
-    assert f"scavenger.ttl_seconds=3600" in cmd
+    assert "scavenger.ttl_seconds=3600" in cmd
     # Creation time and env-id label are preserved across the upgrade.
-    assert f"scavenger.created_at=1000" in cmd
+    assert "scavenger.created_at=1000" in cmd
     assert "scavenger.env_id=e1" in cmd
 
 
