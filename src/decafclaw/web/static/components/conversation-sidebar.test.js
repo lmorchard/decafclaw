@@ -125,6 +125,8 @@ describe('conversation-sidebar section selector', () => {
 
 // #1407 — the model picker, context usage meter and inspector live in
 // <conversation-controls>; its behavior is covered by conversation-controls.test.js.
+// #2608 moved the controls element out of the sidebar into #chat-layout so
+// the mobile sheet's transform can never clip its dialogs.
 
 describe('conversation-sidebar retired shell approval controls (#1684)', () => {
   let sidebar;
@@ -307,7 +309,7 @@ describe('conversation-sidebar store reads (#1408)', () => {
   // conversation-controls.test.js with the controls themselves.
 });
 
-describe('conversation-sidebar controls delegation (#1407)', () => {
+describe('conversation-sidebar controls delegation (#2608)', () => {
   let sidebar;
 
   afterEach(() => {
@@ -339,11 +341,14 @@ describe('conversation-sidebar controls delegation (#1407)', () => {
     return { sidebar, store };
   }
 
-  it('renders conversation-controls and forwards the store', async () => {
-    const { sidebar, store } = await mount();
-    const controls = /** @type {any} */ (sidebar.querySelector('conversation-controls'));
-    expect(controls).toBeTruthy();
-    expect(controls.store).toBe(store);
+  it('no longer renders conversation-controls — #chat-layout hosts them (#2608)', async () => {
+    const { sidebar } = await mount();
+    // The controls (context inspector, subagent / modified-files / MCP
+    // panels) moved out of the sidebar so the mobile sheet's transform
+    // can never clip them; app.js wires the store into the #chat-layout
+    // copy in index.html, which the browser suite exercises end to end.
+    expect(sidebar.querySelector('conversation-controls')).toBeNull();
+    expect(sidebar.querySelector('context-inspector')).toBeNull();
   });
 
   it('no longer renders a model picker or context meter', async () => {
@@ -353,7 +358,6 @@ describe('conversation-sidebar controls delegation (#1407)', () => {
     expect(sidebar.querySelector('model-picker')).toBeNull();
     expect(sidebar.querySelector('.model-picker')).toBeNull();
     expect(sidebar.querySelector('.context-usage')).toBeNull();
-    expect(sidebar.querySelector('context-inspector')).toBeTruthy();
   });
 });
 

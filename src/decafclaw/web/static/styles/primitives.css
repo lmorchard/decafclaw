@@ -24,8 +24,8 @@ button.dc-overlay-close-x:hover {
 
 /* Shared overlay-header — used at the top of both mobile overlays
    (left sidebar + canvas panel). Fixed min-height so the close-X
-   centers at the same Y on both, and matches the fixed hamburger's
-   tap-target span (44px content + 2 * 0.4rem padding ≈ 57px). */
+   centers at the same Y on both (44px tap-target + 2 * 0.4rem
+   padding ≈ 57px). */
 @media (max-width: 639px) {
   .dc-overlay-header {
     display: flex;
@@ -38,13 +38,14 @@ button.dc-overlay-close-x:hover {
   }
 }
 
-/* Shared floating-control look — hamburger, canvas resummon pill,
-   canvas mobile disclosure, "↓ New messages" scroll button.
+/* Shared floating-control look — composer conversation-actions trigger,
+   wiki-mobile-bar buttons, canvas resummon pill, canvas mobile
+   disclosure, "↓ New messages" scroll button.
    Provides border + radius + drop shadow + 44px tap-target floor.
    Bg / text color / horizontal padding are set by each consumer
-   (hamburger uses --pico-background-color; primary CTAs use Pico's
-   default filled-primary). Box-sizing forced to border-box so 44px
-   actually means 44px regardless of border/padding. */
+   (the mobile sheet triggers use --pico-background-color; primary CTAs
+   use Pico's default filled-primary). Box-sizing forced to border-box
+   so 44px actually means 44px regardless of border/padding. */
 .dc-floating-btn {
   display: inline-flex;
   align-items: center;

@@ -643,10 +643,11 @@ conversation-sidebar[collapsed] button.collapse-btn {
   height: 2rem;
 }
 
-/* Mobile-only close button — hamburger handles toggle, but a tap-target
-   inside the open sidebar gives users an explicit dismiss. Visual
-   styling comes from the shared `.dc-overlay-close-x` class
-   (primitives.css) so the canvas overlay's close-X stays in sync. */
+/* Mobile-only close button — the sheet is summoned from outside (the
+   wiki-mobile-bar's [ ≡ ] on mobile), but a tap-target inside the open
+   sidebar gives users an explicit dismiss. Visual styling comes from
+   the shared `.dc-overlay-close-x` class (primitives.css) so the canvas
+   overlay's close-X stays in sync. */
 conversation-sidebar .mobile-close-btn {
   display: none;
 }

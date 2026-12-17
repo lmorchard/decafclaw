@@ -19,34 +19,6 @@
     display: none;
   }
 
-  /* Hamburger floats above whichever content area is showing (chat or
-     wiki/vault) so the user can always summon the sidebar. z-index sits
-     below the sidebar overlay (200) so the sidebar covers it when open.
-     Padding-left on chat-view/wiki-main handled below so content doesn't
-     start under the button. */
-  /* Hamburger uses .dc-floating-btn for border/radius/shadow/tap-target.
-     Local styles cover only the floating position + bg/color (white-or-
-     dark, distinct from the primary-filled disclosure / canvas pill).
-     `display: inline-flex` overrides resize.css's default `display:none`. */
-  .hamburger-btn {
-    display: inline-flex;
-    position: fixed;
-    top: 0.4rem;
-    left: 0.4rem;
-    z-index: 150;
-    background: var(--pico-background-color);
-    color: var(--pico-color);
-    font-size: 1.3rem;
-    padding: 0.25rem 0.5rem;
-  }
-
-  /* Reserve top space so content doesn't start hidden under the
-     floating hamburger. */
-  chat-view,
-  #wiki-main {
-    padding-top: 3rem;
-  }
-
   /* Off-canvas sidebar overlay */
   conversation-sidebar {
     position: fixed;
@@ -101,7 +73,32 @@
 
   #wiki-main {
     border-right: none;
-    padding: 1rem;
+    /* Bottom padding reserves room for the fixed #wiki-mobile-bar below,
+       the mobile counterpart of the hamburger gutter this replaces (#2608). */
+    padding: 1rem 1rem 4.5rem;
+  }
+
+  /* #wiki-mobile-bar (#2608): side panels replace #chat-main on mobile, so
+     the bar keeps the sheet's lower-left thumb anchor reachable from them.
+     Fixed, like the hamburger it replaces, with z-index below the sidebar
+     overlay (200) and backdrop (199) so the open sheet covers it. Buttons
+     use the shared .dc-floating-btn look (primitives.css); local styles
+     only set the floating bg/color, as the hamburger did. */
+  #wiki-mobile-bar {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    position: fixed;
+    bottom: 0.5rem;
+    left: 0.5rem;
+    z-index: 150;
+  }
+
+  #wiki-mobile-bar button {
+    background: var(--pico-background-color);
+    color: var(--pico-color);
+    font-size: 1.1rem;
+    padding: 0.25rem 0.75rem;
   }
 
   /* Tap-target HEIGHT floor for interactive elements (WCAG 2.5.5 / Apple
@@ -109,7 +106,8 @@
      typical button styling actually compresses; horizontal width usually
      takes care of itself from text + padding. Icon-only buttons that
      need the full 44×44 floor enforce min-width explicitly (see e.g.
-     `.hamburger-btn` above). See docs/interfaces/web-ui-mobile.md. */
+     `.dc-floating-btn` in primitives.css). See
+     docs/interfaces/web-ui-mobile.md. */
   button,
   [role="button"] {
     min-height: 44px;

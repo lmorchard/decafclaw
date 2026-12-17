@@ -19,9 +19,10 @@ import './mcp-panel.js';
  * the files-modified panel (#2112), summoned by the control strip's pen
  * button and the mobile menu through `toggle-modified-files-panel`.
  *
- * The parent {@link ConversationSidebar} forwards the shared store; this
- * component reads straight from it on change events rather than mirroring
- * values into reactive state (#1408).
+ * app.js forwards the shared store (the element lives in #chat-layout,
+ * outside the sidebar, so the mobile sheet's transform can never clip the
+ * dialogs — #2608); this component reads straight from it on change events
+ * rather than mirroring values into reactive state (#1408).
  */
 export class ConversationControls extends LitElement {
   static properties = {
