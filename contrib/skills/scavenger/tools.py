@@ -140,6 +140,13 @@ def _env_id_error(env_id: str) -> Optional[str]:
     return None
 
 
+def _idle_timeout_error(idle_timeout: str) -> Optional[str]:
+    """Return a tool error string when idle_timeout is not a duration like '30m'."""
+    if idle_timeout and not re.match(r"^\d+[smhd]?$", idle_timeout.strip().lower()):
+        return f"Error: Invalid idle_timeout '{idle_timeout}'. Use a duration like '30m' or '2h'."
+    return None
+
+
 def _resolve_local_path(ctx: Any, path: str) -> Optional[str]:
     """Resolve a workspace-relative path safely against the active workspace root."""
     if not path:
@@ -433,6 +440,18 @@ def _resolve_seed_credentials(
     return creds, None
 
 
+def _env_create_success(res: EnvReservation, merged: Optional[Dict[str, str]]) -> str:
+    """Build the success report for a fresh reservation."""
+    env_note = f"\nEnv vars: {', '.join(sorted(merged))}" if merged else ""
+    idle_note = f"\nIdle timeout: {res.idle_timeout}s (renews reset it)" if res.idle_timeout else ""
+    return (
+        f"Environment '{res.env_id}' reserved on {res.host} ({res.kind}).\n"
+        f"TTL: {res.ttl_seconds}s (expires in {int(res.expires_at - time.time())}s)\n"
+        f"Target: {res.container_name if res.kind == 'container' else res.workspace_path}\n"
+        f"Image/Recipe: {res.image or 'N/A'}{env_note}{idle_note}"
+    )
+
+
 def scavenger_env_create(
     ctx: Any,
     env_id: str,
@@ -453,13 +472,11 @@ def scavenger_env_create(
     include_gh_token: bool = False,
 ) -> str:
     """Reserve a stateful environment (container or native workspace) on the fleet."""
-    invalid = _env_id_error(env_id)
+    invalid = _env_id_error(env_id) or _idle_timeout_error(idle_timeout)
     if invalid:
         return invalid
     if network not in NETWORK_MODES:
         return f"Error: Invalid network '{network}'. Use 'none' (no network) or 'default'."
-    if idle_timeout and not re.match(r"^\d+[smhd]?$", idle_timeout.strip().lower()):
-        return f"Error: Invalid idle_timeout '{idle_timeout}'. Use a duration like '30m' or '2h'."
 
     fleet = load_fleet_config()
     if not fleet:
@@ -505,19 +522,12 @@ def scavenger_env_create(
             cpus=cpus,
             network=network,
             ttl=ttl,
-            idle_timeout=idle_timeout or None,
+            idle_timeout=idle_timeout,
             arch=arch or None,
             recipes_dir=recipes_dir,
             env_vars=merged,
         )
-        env_note = f"\nEnv vars: {', '.join(sorted(merged))}" if merged else ""
-        idle_note = f"\nIdle timeout: {res.idle_timeout}s (renews reset it)" if res.idle_timeout else ""
-        return (
-            f"Environment '{res.env_id}' reserved on {res.host} ({res.kind}).\n"
-            f"TTL: {res.ttl_seconds}s (expires in {int(res.expires_at - time.time())}s)\n"
-            f"Target: {res.container_name if res.kind == 'container' else res.workspace_path}\n"
-            f"Image/Recipe: {res.image or 'N/A'}{env_note}{idle_note}"
-        )
+        return _env_create_success(res, merged)
     except Exception as e:
         return f"Failed to create environment: {e}"
 

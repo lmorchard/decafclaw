@@ -695,6 +695,25 @@ def _activity_touch(env_id: str) -> str:
     )
 
 
+def _write_host_record(host: HostConfig, rel_path: str, record: Dict[str, Any], prefix: str = "") -> None:
+    """Atomically write a small JSON record to a host-side path under ``$HOME``.
+
+    ``prefix`` is extra shell run first in the same SSH command (env_renew uses
+    it to stamp the activity file, fail-open). Raises ``RuntimeError`` when the
+    write does not complete, so no caller caches state the host did not accept.
+    """
+    b64 = base64.b64encode(json.dumps(record).encode("utf-8")).decode("ascii")
+    target = home_shell_path(rel_path)
+    proc = run_ssh(
+        host.ssh_alias,
+        f"{prefix}mkdir -p {home_shell_path(os.path.dirname(rel_path))} && "
+        f"echo {shlex.quote(b64)} | base64 -d > {target}.tmp && "
+        f"mv -f {target}.tmp {target}",
+    )
+    if proc.returncode != 0:
+        raise RuntimeError(f"Failed to write {rel_path} on {host.name}: {(proc.stderr or '').strip()}")
+
+
 @contextlib.contextmanager
 def _leases_lock() -> Iterator[None]:
     """Hold an exclusive advisory lock for read-modify-write cycles on the cache."""
@@ -2005,24 +2024,11 @@ def env_create(
         if idle_sec > 0:
             # Labels are immutable, so the idle window lives in a host-side
             # override file that reconcile_leases() reads alongside the labels.
-            override_json = json.dumps(
-                {
-                    "env_id": env_id,
-                    "expires_at": expires_at,
-                    "ttl_seconds": ttl_sec,
-                    "idle_timeout": idle_sec,
-                }
+            _write_host_record(
+                host,
+                _lease_override_rel(env_id),
+                {"env_id": env_id, "expires_at": expires_at, "ttl_seconds": ttl_sec, "idle_timeout": idle_sec},
             )
-            b64_override = base64.b64encode(override_json.encode("utf-8")).decode("ascii")
-            override_path = home_shell_path(_lease_override_rel(env_id))
-            o_res = run_ssh(
-                host.ssh_alias,
-                f"mkdir -p {home_shell_path(os.path.dirname(_lease_override_rel(env_id)))} && "
-                f"echo {shlex.quote(b64_override)} | base64 -d > {override_path}.tmp && "
-                f"mv -f {override_path}.tmp {override_path}",
-            )
-            if o_res.returncode != 0:
-                raise RuntimeError(f"Failed to record idle-timeout lease state on {host.name}: {o_res.stderr}")
 
         if sync_dir and os.path.isdir(sync_dir):
             env_sync(fleet, res, direction="up", local_path=sync_dir)
@@ -2085,31 +2091,19 @@ def env_renew(fleet: Dict[str, HostConfig], env_id: str, ttl: str = "2h") -> flo
 
     new_expires = now + parse_ttl(ttl)
     new_ttl = int(new_expires - res.created_at) if res.created_at > 0 else parse_ttl(ttl)
-    record = json.dumps(
-        {
-            "env_id": env_id,
-            "expires_at": new_expires,
-            "ttl_seconds": new_ttl,
-            "idle_timeout": res.idle_timeout,
-        }
-    )
-    b64_record = base64.b64encode(record.encode("utf-8")).decode("ascii")
     if res.kind == "native":
         ws = res.workspace_path or f"workspaces/{env_id}"
         rel = f"{ws}/{NATIVE_LEASE_FILE}"
     else:
         rel = _lease_override_rel(env_id)
-    target = home_shell_path(rel)
-    write_script = (
-        f"mkdir -p {home_shell_path(os.path.dirname(rel))} && "
-        f"echo {shlex.quote(b64_record)} | base64 -d > {target}.tmp && "
-        f"mv -f {target}.tmp {target}"
+    # The activity touch rides along in the same command (fail-open); the
+    # record write is the last command, so its exit status decides success.
+    _write_host_record(
+        host,
+        rel,
+        {"env_id": env_id, "expires_at": new_expires, "ttl_seconds": new_ttl, "idle_timeout": res.idle_timeout},
+        prefix=_activity_touch(env_id),
     )
-    # Touch first (fail-open), then write the record: the write chain is the
-    # last command, so its exit status is the one that decides success.
-    proc = run_ssh(host.ssh_alias, f"{_activity_touch(env_id)}{write_script}", timeout=15)
-    if proc.returncode != 0:
-        raise RuntimeError(f"Failed to renew lease for {env_id} on {host.name}: {(proc.stderr or '').strip()}")
 
     def update(leases: Dict[str, EnvReservation]) -> None:
         if env_id in leases:
