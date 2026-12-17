@@ -35,6 +35,7 @@ from .context_types import UNWATCHED_TASK_MODES, ComposerMode, composer_mode_for
 from .iteration_budget import IterationBudget
 from .llm import call_llm
 from .llm.history import assistant_message
+from .llm.stream_guard import call_llm_streaming_guarded, settle_guarded_response
 from .llm.types import LLMRetryExhaustedError
 from .loop_breaker import (
     LoopBreaker,
@@ -432,21 +433,26 @@ async def _call_llm_with_events(
     # too; delivery behavior is unchanged — the base callback, if any, still
     # receives every chunk, awaitable or not.
     first_chunk_at: float | None = None
+
+    # Repetition guard (#2436): local MoE models can enter token-repetition
+    # loops. The guarded wrappers in llm/stream_guard.py abort a looped
+    # stream mid-flight and replace looped text with an explicit notice
+    # before it reaches history.
+    def mark_first_chunk():
+        nonlocal first_chunk_at
+        if first_chunk_at is None:
+            first_chunk_at = time.monotonic()
+
     if resolve_streaming(config, ctx.active_model):
-        from .llm import call_llm_streaming
-
-        base_on_chunk = ctx.on_stream_chunk
-
-        def on_chunk(chunk_type, data):
-            nonlocal first_chunk_at
-            if first_chunk_at is None and chunk_type == "text":
-                first_chunk_at = time.monotonic()
-            if base_on_chunk is not None:
-                return base_on_chunk(chunk_type, data)
-
-        cancel_event = ctx.cancelled
-        response = await call_llm_streaming(
-            config, messages, tools=tools, on_chunk=on_chunk, cancel_event=cancel_event, **llm_kwargs
+        response = await call_llm_streaming_guarded(
+            config,
+            messages,
+            tools=tools,
+            base_on_chunk=ctx.on_stream_chunk,
+            cancel_event=ctx.cancelled,
+            llm_kwargs=llm_kwargs,
+            on_text=mark_first_chunk,
+            conv_id=conv_id,
         )
     else:
         cancel_event = ctx.cancelled
@@ -476,9 +482,14 @@ async def _call_llm_with_events(
                     "finish_reason": "cancelled",
                 }
             else:
-                response = llm_task.result()
+                # #2436 — a completed response dominated by repetition is
+                # replaced with the notice before history sees it.
+                response = settle_guarded_response(llm_task.result(), None, conv_id=conv_id)
         else:
-            response = await call_llm(config, messages, tools=tools, **llm_kwargs)
+            response = settle_guarded_response(
+                await call_llm(config, messages, tools=tools, **llm_kwargs), None, conv_id=conv_id
+            )
+
     duration_ms = (time.monotonic() - start_time) * 1000
     ttft_ms = (first_chunk_at - start_time) * 1000 if first_chunk_at is not None else None
     completion_tps = _completion_tokens_per_second(response, duration_ms, ttft_ms)

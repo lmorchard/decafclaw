@@ -59,6 +59,8 @@ def _sampler_body(
     top_p: float | None = None,
     max_tokens: int | None = None,
     stop: list[str] | None = None,
+    presence_penalty: float | None = None,
+    frequency_penalty: float | None = None,
 ) -> dict[str, Any]:
     """Map per-call sampler overrides to OpenAI chat-completions fields."""
     body: dict[str, Any] = {}
@@ -70,6 +72,12 @@ def _sampler_body(
         body["max_tokens"] = max_tokens
     if stop is not None:
         body["stop"] = list(stop)
+    # Penalties mitigate degenerate repetition loops on local MoE models
+    # (#2436); omitted entirely when unset so endpoints keep their defaults.
+    if presence_penalty is not None:
+        body["presence_penalty"] = presence_penalty
+    if frequency_penalty is not None:
+        body["frequency_penalty"] = frequency_penalty
     return body
 
 
@@ -384,10 +392,19 @@ class OpenAICompatProvider:
         top_p: float | None = None,
         max_tokens: int | None = None,
         stop: list[str] | None = None,
+        presence_penalty: float | None = None,
+        frequency_penalty: float | None = None,
         reasoning_effort: str | None = None,
         **kwargs,
     ) -> dict:
-        sampler = _sampler_body(temperature=temperature, top_p=top_p, max_tokens=max_tokens, stop=stop)
+        sampler = _sampler_body(
+            temperature=temperature,
+            top_p=top_p,
+            max_tokens=max_tokens,
+            stop=stop,
+            presence_penalty=presence_penalty,
+            frequency_penalty=frequency_penalty,
+        )
         if streaming:
             return await self._complete_streaming(
                 model,

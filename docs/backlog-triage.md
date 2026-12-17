@@ -101,6 +101,8 @@ All 17 open issues that carried no `triage:` label are now classified, so `gh is
 | 2469 | Can't rename folders in sidebar | Small UI fix | `triage:ready` |
 | 1833 | Compaction evals (wave 2) | In flight; label was missing | `triage:ready` |
 
+2026-12-15 follow-up: the device-dependent rows (1282, 1710, 2175) moved from `needs:host-access` to `needs:human-repro`. 2175 was unparked and is being worked in #2582.
+
 Two findings from the pass:
 
 - **#695 was both `triage:ready` and `triage:agent-error`.** The stale error label survived its promotion, and its green draft PR (#2482, `evals/skill-authoring.yaml +20/-3`) had never been submitted — no `Closes #695`, still draft, issue reset to Backlog. Merged as `30367961` after adding the linkage; the stale label is gone. This is the same ineffective-park shape as #516/#513: correct detection, no executable next action.

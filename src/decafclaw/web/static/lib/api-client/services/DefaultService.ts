@@ -1896,6 +1896,8 @@ export class DefaultService {
             heavy?: (boolean | null);
             requires_capacity?: (string | null);
             trigger?: (Record<string, string> | null);
+            deadman?: (string | null);
+            quiet_streak?: (number | null);
         },
     ): CancelablePromise<ScheduleUpdateResponse>;
     public static schedulesUpdateApiSchedulesNamePut(
@@ -1919,6 +1921,8 @@ export class DefaultService {
             heavy?: (boolean | null);
             requires_capacity?: (string | null);
             trigger?: (Record<string, string> | null);
+            deadman?: (string | null);
+            quiet_streak?: (number | null);
         },
         discardResponse: true,
     ): CancelablePromise<void>;
@@ -1943,6 +1947,8 @@ export class DefaultService {
             heavy?: (boolean | null);
             requires_capacity?: (string | null);
             trigger?: (Record<string, string> | null);
+            deadman?: (string | null);
+            quiet_streak?: (number | null);
         },
         discardResponse = false,
     ): CancelablePromise<ScheduleUpdateResponse | void> {

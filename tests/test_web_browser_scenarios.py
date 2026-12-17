@@ -4,257 +4,33 @@ Exercises live DOM interactions, authentication, forms, navigation,
 and API client integration in real headless Chromium instances.
 """
 
-import asyncio
-import collections
-import contextlib
-import dataclasses
 import json
 import os
-import pathlib
-import re
-import socket
-import threading
 from datetime import datetime, timedelta, timezone
 
 import pytest
-import uvicorn
-from playwright.sync_api import Browser, Page, sync_playwright
-from starlette.staticfiles import StaticFiles
 
 from decafclaw import notifications as notifs
 from decafclaw.archive import append_message, archive_path
 from decafclaw.calendar_events import CalendarEvent, save_calendar_events
-from decafclaw.config_types import ModelConfig
 from decafclaw.context_sidecars import write_context_sidecar
+from decafclaw.conversation_manager import ConversationManager
 from decafclaw.conversation_paths import conversation_dir
 from decafclaw.events import EventBus
-from decafclaw.http_server import create_app
 from decafclaw.sticky import write_sticky_state
-from decafclaw.web.auth import create_token
 from decafclaw.web.conversations import ConversationIndex
-from decafclaw.widgets import init_widgets
+from tests.browser_support import (
+    VAULT_PAGE_NAME,
+    VAULT_PAGE_URL_PATH,
+    browser_scenario,
+    expect_window_event,
+    open_vault_page,
+    seed_conversation,
+    seed_schedule_models,
+    seed_vault_page,
+)
 
 pytestmark = pytest.mark.browser
-
-REPO_ROOT = pathlib.Path(__file__).resolve().parent.parent
-STATIC_REL = pathlib.Path("src/decafclaw/web/static")
-
-_chromium_launches = 0
-_server_starts = collections.Counter()
-
-
-@pytest.fixture(scope="session")
-def built_static():
-    """Static assets served directly from the repository static directory."""
-    return REPO_ROOT / STATIC_REL
-
-
-@pytest.fixture(scope="session")
-def chromium_process():
-    """One Chromium process for every browser scenario in this worker.
-
-    Playwright's sync API marks its own event loop as running in this thread
-    after every call and does not clear the mark. While this session fixture
-    stays open, every later async test in the worker would then fail with
-    'Runner.run() cannot be called from a running event loop' (#941). So the
-    mark is cleared here, and the ``chromium`` fixture sets it only for the
-    duration of each browser test.
-    """
-    global _chromium_launches
-    _chromium_launches += 1
-    assert _chromium_launches == 1, "Chromium launched more than once in this worker"
-    with sync_playwright() as playwright:
-        browser = playwright.chromium.launch()
-        playwright_loop = asyncio._get_running_loop()
-        asyncio._set_running_loop(None)
-        try:
-            yield browser, playwright_loop
-        finally:
-            asyncio._set_running_loop(playwright_loop)
-            browser.close()
-
-
-@pytest.fixture
-def chromium(chromium_process):
-    """The worker's shared browser, with Playwright's loop marked running only during the test."""
-    browser, playwright_loop = chromium_process
-    asyncio._set_running_loop(playwright_loop)
-    try:
-        yield browser
-    finally:
-        asyncio._set_running_loop(None)
-
-
-@dataclasses.dataclass
-class RecordedRequest:
-    method: str
-    url_path: str
-    path: str
-    raw_path: str
-    query: list
-    body: bytes
-    content_type: str | None
-    authenticated: bool
-
-    def json(self):
-        return json.loads(self.body) if self.body else None
-
-
-@dataclasses.dataclass
-class BrowserScenario:
-    page: Page
-    base: str
-    static: pathlib.Path
-    requests: list[RecordedRequest]
-    errors: list[str]
-    failed_requests: list[str]
-
-
-@contextlib.contextmanager
-def browser_scenario(static, browser: Browser, config, viewport: dict | None = None):
-    """Serve the real app from ``static`` and log a fresh browser context in."""
-    test = os.environ["PYTEST_CURRENT_TEST"].rsplit(" (", 1)[0]
-    _server_starts[test] += 1
-    assert _server_starts[test] == 1, f"{test} started more than one application server"
-    config.http.secret = "isolated-browser-test-secret"
-    config.agent_path.mkdir(parents=True, exist_ok=True)
-    token = create_token(config, "browser-user")
-    init_widgets(config)
-    app = create_app(config, EventBus())
-    for route in app.routes:
-        if getattr(route, "path", None) == "/static":
-            route.app = StaticFiles(directory=static)
-    requests = []
-
-    @app.middleware("http")
-    async def record_request(request, call_next):
-        if request.url.path.startswith("/api/"):
-            requests.append(
-                RecordedRequest(
-                    method=request.method,
-                    url_path=request.url.path,
-                    path=request.scope["path"],
-                    raw_path=request.scope["raw_path"].decode(),
-                    query=list(request.query_params.multi_items()),
-                    body=await request.body(),
-                    content_type=request.headers.get("content-type"),
-                    authenticated=bool(request.cookies),
-                )
-            )
-        return await call_next(request)
-
-    sock = socket.socket()
-    sock.bind(("127.0.0.1", 0))
-    ready = threading.Event()
-
-    class Server(uvicorn.Server):
-        async def startup(self, sockets=None):
-            await super().startup(sockets=sockets)
-            ready.set()
-
-    # Default WebSocket support: the app treats a dead chat socket as a
-    # blocking state (full-screen reconnect overlay, #1683), so scenarios that
-    # drive the live UI need a socket that connects.
-    server = Server(uvicorn.Config(app, log_level="error"))
-    thread = threading.Thread(target=server.run, kwargs={"sockets": [sock]}, daemon=True)
-    thread.start()
-    try:
-        assert ready.wait(15), "test server failed to start"
-        base = f"http://127.0.0.1:{sock.getsockname()[1]}"
-        assert not browser.contexts, f"browser contexts left by an earlier scenario: {browser.contexts}"
-        context = browser.new_context(viewport=viewport)
-        try:
-            page = context.new_page()
-            errors = []
-            failed_requests = []
-            page.on("pageerror", lambda error: errors.append(str(error)))
-            page.on("requestfailed", lambda request: failed_requests.append(request.url))
-            page.on(
-                "response", lambda response: failed_requests.append(response.url) if response.status >= 400 else None
-            )
-            page.goto(base + "/static/lib/auth-client.js")
-            result = page.evaluate(
-                """async (token) => {
-                const { AuthClient } = await import('/static/lib/auth-client.js');
-                const client = new AuthClient();
-                await client.login(token);
-                return { username: await client.checkSession(), currentUser: client.currentUser };
-            }""",
-                token,
-            )
-            assert result == {"username": "browser-user", "currentUser": "browser-user"}
-            index = (static / "index.html").read_text()
-            import_map = re.search(r'<script type="importmap">(.*?)</script>', index, re.DOTALL)
-            assert import_map, "index.html has no import map"
-            page.add_script_tag(type="importmap", content=import_map.group(1))
-            requests.clear()
-            yield BrowserScenario(page, base, static, requests, errors, failed_requests)
-            assert not errors, errors
-            assert not failed_requests, failed_requests
-            assert browser.contexts == [context], browser.contexts
-            assert context.pages == [page], context.pages
-        finally:
-            context.close()
-    finally:
-        server.should_exit = True
-        thread.join(timeout=15)
-        sock.close()
-        assert not thread.is_alive(), "test server did not stop"
-
-
-VAULT_PAGE_NAME = "agent/pages/Browser & 日本語"
-VAULT_PAGE_URL_PATH = "/vault/agent/pages/Browser%20%26%20%E6%97%A5%E6%9C%AC%E8%AA%9E"
-
-
-def seed_conversation(config, title):
-    config.agent_path.mkdir(parents=True, exist_ok=True)
-    return ConversationIndex(config).create("browser-user", title=title).conv_id
-
-
-def seed_vault_page(config):
-    vault_page_path = config.vault_root / f"{VAULT_PAGE_NAME}.md"
-    vault_page_path.parent.mkdir(parents=True, exist_ok=True)
-    vault_page_path.write_text(
-        "---\nsummary: Browser summary\ntags: [BrowserTag]\n"
-        "nested:\n  rows: [1, true, null]\n---\n# Browser vault body\n",
-    )
-    return vault_page_path
-
-
-def open_vault_page(scenario):
-    """Load the real standalone vault page and wait for its guard and page load."""
-    page = scenario.page
-    page.evaluate("localStorage.setItem('wiki-edit-mode', 'false')")
-    with page.expect_response("**/api/auth/me") as guard_response:
-        page.goto(scenario.base + VAULT_PAGE_URL_PATH)
-    assert guard_response.value.status == 200
-    page.wait_for_function("document.querySelector('wiki-page')._loaded")
-
-
-def expect_window_event(page, name, flag):
-    """Arm a one-shot window listener; wait on ``window[flag] === true`` later."""
-    page.evaluate(
-        """([name, flag]) => {
-        window[flag] = false;
-        window.addEventListener(name, () => { window[flag] = true; }, { once: true });
-    }""",
-        [name, flag],
-    )
-
-
-def seed_schedule_models(config):
-    config.model_configs = {
-        "browser-model": ModelConfig(provider="browser", model="browser-model"),
-    }
-    config.default_model = "browser-model"
-
-
-@pytest.fixture
-def fake_schedule_runs(monkeypatch):
-    async def fake_run_schedule_task(*_args, **_kwargs):
-        return {"is_ok": True}
-
-    monkeypatch.setattr("decafclaw.web.schedule_routes.run_schedule_task", fake_run_schedule_task)
 
 
 def test_browser_workspace_reads(built_static, chromium, config):
@@ -3006,3 +2782,147 @@ def test_browser_ws_outbound_queue(built_static, chromium, config):
         # The server received the frame and answered it: a full round trip.
         assert result["response"] is not None, "the server never answered the flushed frame"
         assert result["response"]["message"] == "Conversation not found"
+
+
+def test_browser_specialist_session_kickoff(built_static, chromium, config, stub_llm):
+    """#2520: a specialist session created from the sidebar kicks itself off.
+
+    The new-session menu sends exactly one visible kickoff user turn to the
+    freshly created conversation, and the normal agent loop turns it into the
+    specialist's first reply — the session no longer opens idle. The kickoff
+    stays in the transcript, and the reply arrives through the live WebSocket
+    round trip (the LLM seam is stubbed; everything else is real).
+    """
+    stub_llm.response = {
+        "content": "Hello! I'm the worker specialist. Tell me what you need to get started.",
+        "tool_calls": None,
+        "role": "assistant",
+        "usage": {},
+    }
+    # A standalone-capable specialist profile for the launcher menu (#2339).
+    agents_dir = config.agent_path / "agents"
+    agents_dir.mkdir(parents=True, exist_ok=True)
+    (agents_dir / "worker.md").write_text(
+        "---\nname: worker\ndescription: generic worker\nmode: session\n---\n\nYou are the worker specialist.\n",
+        encoding="utf-8",
+    )
+    # The live turn machinery: without a manager the app answers SEND frames
+    # with "Chat service unavailable" and no reply can arrive.
+    manager = ConversationManager(config, EventBus())
+    kickoff = "Introduce yourself, explain what you can do, and tell me what information you need to get started."
+
+    with browser_scenario(built_static, chromium, config, manager=manager) as scenario:
+        page = scenario.page
+        page.goto(scenario.base + "/")
+        page.wait_for_function("document.querySelector('conversation-sidebar')")
+
+        # The specialist appears in the new-session menu; choosing it creates
+        # the session and immediately sends the one visible kickoff turn.
+        page.locator(".new-session-menu-btn").click()
+        page.locator(".new-session-menu-mount .new-session-menu-item", has_text="worker").click()
+
+        # The kickoff is a visible user turn in the new transcript.
+        page.wait_for_function(
+            """() => [...document.querySelectorAll('user-message')]
+                .some((el) => el.textContent.includes(%s))"""
+            % json.dumps(kickoff)
+        )
+        # The normal agent loop answers it: the specialist's first reply.
+        page.wait_for_selector("assistant-message")
+        assert "worker specialist" in page.locator("assistant-message").first.inner_text()
+
+
+def test_browser_subagent_tree_inline(built_static, chromium, config):
+    """#2574: the collapsible subagent tree renders under the parent turn.
+
+    The tree shows one row per delegated child (status, title as the activity
+    summary, duration, latest tool), collapses and expands under its header,
+    and a row click opens the child conversation through the same
+    `open-subagent` flow the detail panel uses.
+    """
+    from decafclaw.archive import append_message
+
+    root_id = seed_conversation(config, "Tree parent")
+    append_message(config, root_id, {"role": "user", "content": "delegate the work"})
+    append_message(config, root_id, {"role": "assistant", "content": "Delegating now."})
+    child_id = f"{root_id}--child-aabbccdd"
+    append_message(
+        config,
+        child_id,
+        {
+            "role": "assistant",
+            "content": "",
+            "tool_calls": [{"id": "call_1", "function": {"name": "shell", "arguments": "{}"}}],
+        },
+    )
+    with browser_scenario(built_static, chromium, config) as scenario:
+        page = scenario.page
+        page.goto(scenario.base + f"/?conv={root_id}")
+        page.wait_for_function(
+            """() => {
+            const row = document.querySelector('subagent-tree .subagent-tree-row');
+            return Boolean(row && row.textContent.includes('Subtask aabbccdd'));
+        }""",
+            timeout=15000,
+        )
+
+        # One row per child: status, title (activity summary), duration, and
+        # the latest tool derived from the child's archived tool call.
+        rows = page.locator("subagent-tree .subagent-tree-row")
+        assert rows.count() == 1
+        row_text = rows.first.text_content() or ""
+        assert "Subtask aabbccdd" in row_text
+        assert "shell" in row_text
+
+        # The tree sits under the parent turn: its rows follow every
+        # transcript message row in the chat view.
+        assert page.evaluate(
+            """() => {
+            const view = document.querySelector('chat-view');
+            if (!view) return false;
+            const kids = [...view.children];
+            const tree = kids.indexOf(view.querySelector('subagent-tree'));
+            const msgs = [...view.querySelectorAll('chat-message')].map((m) => kids.indexOf(m));
+            return tree > -1 && msgs.length > 0 && msgs.every((i) => i < tree);
+        }"""
+        )
+
+        # Collapse, then expand again.
+        toggle = page.locator("subagent-tree .subagent-tree-toggle")
+        toggle.click()
+        page.wait_for_function(
+            """() => !document.querySelector('subagent-tree .subagent-tree-row')""",
+            timeout=5000,
+        )
+        toggle.click()
+        page.wait_for_function(
+            """() => Boolean(document.querySelector('subagent-tree .subagent-tree-row'))""",
+            timeout=5000,
+        )
+
+        # Clicking the row opens the child conversation and the tree steps
+        # aside: viewing a child keeps the panel's parent row as the return.
+        # Delegated children are archive-only (no index entry), so the canvas
+        # and sticky restore fetches 404 by design and the client tolerates
+        # it — the same happens when the panel's row opens a child. Await
+        # both responses and drop them so the teardown only flags unexpected
+        # failures (the await also keeps the check load-independent: the
+        # responses land milliseconds after the click).
+        with (
+            page.expect_response(f"**/api/canvas/{child_id}", timeout=5000) as canvas_response,
+            page.expect_response(f"**/api/sticky/{child_id}", timeout=5000) as sticky_response,
+        ):
+            rows.first.click()
+        page.wait_for_function(
+            """(childId) => document.querySelector('chat-view')?._convId === childId""",
+            arg=child_id,
+            timeout=5000,
+        )
+        page.wait_for_function(
+            """() => !document.querySelector('subagent-tree .subagent-tree-row')""",
+            timeout=5000,
+        )
+        assert canvas_response.value.status == 404
+        assert sticky_response.value.status == 404
+        expected_404s = {canvas_response.value.url, sticky_response.value.url}
+        scenario.failed_requests[:] = [url for url in scenario.failed_requests if url not in expected_404s]

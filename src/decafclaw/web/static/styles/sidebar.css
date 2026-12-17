@@ -739,7 +739,7 @@ conversation-sidebar .conv-list + .vault-action-btns {
    edge — or at the mobile drawer's transform. Position and size come from
    `--nsm-*` variables published when the menu opens, mirroring #2351's MCP
    panel; the fallbacks below keep the default bottom-right placement when no
-   anchor is published. */
+   anchor is published. The default width is 24rem (#2557, up from 15rem). */
 .new-session-menu-mount .new-session-menu {
   position: fixed;
   z-index: 1000;
@@ -747,11 +747,12 @@ conversation-sidebar .conv-list + .vault-action-btns {
   right: var(--nsm-right, 1.5rem);
   top: var(--nsm-top, auto);
   bottom: var(--nsm-bottom, 1.5rem);
-  width: var(--nsm-width, min(15rem, calc(100vw - 3rem)));
+  width: var(--nsm-width, min(24rem, calc(100vw - 3rem)));
   max-height: var(--nsm-max, 20rem);
   overflow-y: auto;
   display: grid;
-  gap: 0.1rem;
+  /* Rows touch (#2557): the wider menu stays dense without inter-row gaps. */
+  gap: 0;
   padding: 0.25rem;
   background: var(--pico-card-background-color);
   border: 1px solid var(--pico-muted-border-color);
@@ -766,7 +767,9 @@ conversation-sidebar .conv-list + .vault-action-btns {
   background: none;
   border: none;
   border-radius: 0.25rem;
-  padding: 0.4rem 0.5rem;
+  /* Compact rows (#2557): half the old 0.4rem vertical padding; the name and
+     description typography below stay untouched. */
+  padding: 0.25rem 0.5rem;
   color: inherit; /* escape the button-scoped --pico-color alias */
   font-size: 0.85rem;
   cursor: pointer;

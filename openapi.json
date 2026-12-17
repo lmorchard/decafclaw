@@ -3431,6 +3431,28 @@
                       }
                     ],
                     "title": "Trigger"
+                  },
+                  "deadman": {
+                    "anyOf": [
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "title": "Deadman"
+                  },
+                  "quiet_streak": {
+                    "anyOf": [
+                      {
+                        "type": "integer"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "title": "Quiet Streak"
                   }
                 },
                 "title": "ScheduleUpdateRequest",
@@ -7608,6 +7630,16 @@
             "title": "Trigger",
             "default": {}
           },
+          "deadman": {
+            "type": "string",
+            "title": "Deadman",
+            "default": ""
+          },
+          "quiet_streak": {
+            "type": "integer",
+            "title": "Quiet Streak",
+            "default": 0
+          },
           "unknown_keys": {
             "items": {
               "type": "string"
@@ -7748,6 +7780,11 @@
           "agent_profile": {
             "type": "string",
             "title": "Agent Profile",
+            "default": ""
+          },
+          "last_tool": {
+            "type": "string",
+            "title": "Last Tool",
             "default": ""
           }
         },

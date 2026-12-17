@@ -1,10 +1,12 @@
 import { LitElement, html, nothing } from 'lit';
 import './chat-message.js';
 import './confirm-view.js';
+import './subagent-tree.js';
 import {
   PREFERENCE_EVENT,
   loadShowContextProvenance,
 } from '../lib/context-provenance-preference.js';
+import { parentConvIdOf } from '../lib/conversation-store.js';
 import { provenanceHasItems } from './turn-provenance-row.js';
 
 export class ChatView extends LitElement {
@@ -21,6 +23,9 @@ export class ChatView extends LitElement {
     _hasMore: { type: Boolean, state: true },
     _showContextProvenance: { type: Boolean, state: true },
     _streamingProvenance: { type: Object, state: true },
+    /** Session's delegated children for the inline tree (#2574); [] unless
+     * the viewed conversation is the session root with children. */
+    _subagents: { type: Array, state: true },
   };
 
   createRenderRoot() { return this; }
@@ -45,6 +50,7 @@ export class ChatView extends LitElement {
     this._resizeObserver = null;
     this._resumeFollowing = null;
     this._showContextProvenance = loadShowContextProvenance();
+    this._subagents = [];
   }
 
   connectedCallback() {
@@ -69,6 +75,7 @@ export class ChatView extends LitElement {
       this._pendingConfirms = [...(this.store?.pendingConfirms || [])];
       this._convId = this.store?.currentConvId;
       this._hasMore = this.store?.hasMore || false;
+      this._subagents = this.#sessionSubagents();
 
       if (prevConvId !== this._convId) {
         // Conversation switched — scroll to bottom once messages arrive
@@ -237,6 +244,38 @@ export class ChatView extends LitElement {
   }
 
   /**
+   * The session's delegated children for the inline tree (#2574), with live
+   * statuses resolved the way the subagent panel resolves them (#2033): the
+   * store's live map first, the listing's status as the fallback. The tree
+   * belongs under the parent turn, so it renders only while the viewed
+   * conversation is the session root — viewing a child keeps the panel's
+   * pinned parent row as the return path.
+   * @returns {import('../lib/api-client/index.js').SessionConversationItem[]}
+   */
+  #sessionSubagents() {
+    const convId = this._convId;
+    if (!convId || parentConvIdOf(convId)) return [];
+    const listed = this.store?.getSubagents?.(convId) || [];
+    return listed.map((sub) => ({
+      ...sub,
+      status: this.store?.getConversationStatus?.(sub.conv_id, /** @type {any} */ (sub.status))
+        ?? sub.status ?? 'idle',
+    }));
+  }
+
+  /**
+   * The tree row's `open-subagent` event: switch the view to the child
+   * conversation — the same behavior the panel's rows have (#2033). The
+   * panel's outside-click handler closes an open panel on this click.
+   * @param {CustomEvent} e
+   */
+  #handleOpenSubagent(e) {
+    const convId = e.detail?.convId;
+    if (!convId) return;
+    this.store?.selectConversation?.(convId);
+  }
+
+  /**
    * Provenance for one message, honoring the visibility preference.
    * Legacy rows archived before #1563 carry only `recalled_facts`; derive the
    * facts capsule from them so history reloads keep their disclosure.
@@ -353,6 +392,13 @@ export class ChatView extends LitElement {
         }
         return '';
       })()}
+
+      ${this._subagents.length > 0 ? html`
+        <subagent-tree
+          .subagents=${this._subagents}
+          @open-subagent=${this.#handleOpenSubagent}
+        ></subagent-tree>
+      ` : nothing}
 
       <confirm-view .store=${this.store} .confirms=${this._pendingConfirms}></confirm-view>
 

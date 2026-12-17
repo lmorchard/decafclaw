@@ -117,6 +117,7 @@ Set `MATTERMOST_ENABLED=false` to run the web gateway without connecting to Matt
 | `http.base_url` | str | `""` | `HTTP_BASE_URL` | |
 | `http.allowed_origins` | list[str] | `[]` | `HTTP_ALLOWED_ORIGINS` | |
 | `http.max_upload_bytes` | int | `104857600` | `HTTP_MAX_UPLOAD_BYTES` | |
+| `http.max_image_embed_bytes` | int | `5242880` | `HTTP_MAX_IMAGE_EMBED_BYTES` | |
 | `terminal.enabled` | bool | `true` | `TERMINAL_ENABLED` | |
 | `terminal.buffer_bytes` | int | `10485760` | `TERMINAL_BUFFER_BYTES` | |
 | `terminal.default_cwd` | str \| null | `null` | `TERMINAL_DEFAULT_CWD` | |
@@ -364,6 +365,28 @@ See [Observability](../architecture/observability.md), [Metrics](../architecture
 | `widgets.web_frame.allow_lan_and_tailnet` | bool | `true` | `WIDGETS_WEB_FRAME_ALLOW_LAN_AND_TAILNET` |
 | `secret_policy.refuse_paths` | list[str] | `[]` | `SECRET_POLICY_REFUSE_PATHS` |
 | `secret_policy.redact_paths` | list[str] | `[]` | `SECRET_POLICY_REDACT_PATHS` |
+
+### `logging`
+
+Rotating file logs written next to the console stream (#451). The console
+handler keeps the `LOG_LEVEL` behavior; the file handlers add triage files
+under the agent data directory, all passed through a redacting formatter
+that scrubs Bearer tokens, Slack tokens, JWT shapes, and long values assigned
+near `token`/`key`/`secret` keywords before they reach disk.
+
+| Group.Field | Type | Default | Env Var |
+|-------------|------|---------|---------|
+| `logging.dir` | str | `logs` | `LOGGING_DIR` |
+| `logging.rotate_bytes` | int | `10485760` | `LOGGING_ROTATE_BYTES` |
+| `logging.backup_count` | int | `5` | `LOGGING_BACKUP_COUNT` |
+| `logging.redact_extra_patterns` | list[str] | `[]` | `LOGGING_REDACT_EXTRA_PATTERNS` |
+
+- `logging.dir` resolves relative to the agent data directory
+  (`data/{agent_id}/`); absolute paths are used as-is.
+- Files: `agent.log` (INFO+, every logger), `errors.log` (WARNING+,
+  triage-only), `mattermost.log` (only `decafclaw.mattermost*` loggers).
+- `logging.redact_extra_patterns` adds regular expressions on top of the
+  built-in shapes; each match is replaced with `[REDACTED]`.
 
 ### `skills`, `extensions`, `env`
 

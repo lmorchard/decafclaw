@@ -9,6 +9,7 @@ Field metadata supports:
 from __future__ import annotations
 
 import logging
+import math
 from dataclasses import dataclass, field, replace
 from dataclasses import fields as dc_fields
 from enum import StrEnum
@@ -271,6 +272,11 @@ class HttpConfig:
     secret: str = field(default="", metadata={"secret": True})
     base_url: str = ""
     max_upload_bytes: int = 100 * 1024 * 1024  # 100 MB
+    # Embed cap for image attachments (#137): images larger than this are not
+    # base64-embedded into the LLM prompt; they become a text placeholder
+    # instead. Separate from the upload limit so a 100 MB upload can still be
+    # stored but never inlined. Env: ``HTTP_MAX_IMAGE_EMBED_BYTES``.
+    max_image_embed_bytes: int = 5 * 1024 * 1024  # 5 MiB
     # Origins allowed to call the ``/actions/*`` callback routes
     # cross-origin (#1795). The ntfy web client (e.g.
     # ``https://ntfy.lmorchard.com``) fetches Approve/Deny action URLs from a
@@ -770,6 +776,12 @@ class ModelConfig:
     # tool to the request and carries the returned ``groundingMetadata``
     # sources to the transcript. Vertex-only; other providers reject it.
     google_search: bool = False
+    # Sampler penalties (#2436). Local MoE models (e.g. qwen4 on
+    # llama.cpp) can enter token-repetition loops without them; forwarded
+    # by openai-compat providers when set. Validated finite floats in
+    # [-2.0, 2.0], the sampler bound the wire API enforces.
+    presence_penalty: float | None = None
+    frequency_penalty: float | None = None
 
     def __post_init__(self):
         if self.reasoning_effort is not None and self.reasoning_effort not in REASONING_EFFORT_LEVELS:
@@ -778,6 +790,14 @@ class ModelConfig:
             invalid = [lvl for lvl in self.thinking_levels if not isinstance(lvl, str) or not lvl]
             if invalid:
                 raise ValueError(f"Invalid thinking_levels entries: {invalid!r}")
+        for name, value in (("presence_penalty", self.presence_penalty), ("frequency_penalty", self.frequency_penalty)):
+            if value is None:
+                continue
+            if isinstance(value, bool) or not isinstance(value, (int, float)):
+                raise ValueError(f"Invalid {name}: {value!r} (expected a number)")
+            number = float(value)
+            if not math.isfinite(number) or not -2.0 <= number <= 2.0:
+                raise ValueError(f"Invalid {name}: {value!r} (expected a finite number in [-2.0, 2.0])")
 
     @property
     def reasoning_supported(self) -> bool | None:
@@ -1146,6 +1166,24 @@ class AuditLogConfig:
     path: str = "audit.jsonl"
     max_size_bytes: int = 10 * 1024 * 1024  # 10 MB default
     max_backups: int = 5
+
+
+@dataclass
+class LoggingConfig:
+    """Rotating file logging configuration (#451).
+
+    ``dir`` holds the three rotating files (``agent.log`` INFO+,
+    ``errors.log`` WARNING+, ``mattermost.log`` for ``decafclaw.mattermost*``
+    loggers). Relative paths resolve against the agent data directory;
+    absolute paths are used as-is. ``redact_extra_patterns`` adds regular
+    expressions (on top of the built-in Bearer/Slack/JWT/keyword shapes) to
+    the redacting formatter applied to every file record.
+    """
+
+    dir: str = "logs"
+    rotate_bytes: int = 10 * 1024 * 1024  # 10 MB default
+    backup_count: int = 5
+    redact_extra_patterns: list[str] = field(default_factory=list)
 
 
 @dataclass

@@ -21,9 +21,11 @@ MCP tool results containing image or audio payloads decode base64 into `ToolResu
 
 Drag-and-drop or file-picker uploads POST multipart files to `POST /api/upload/{conv_id}` and store them in `workspace/sessions/{session_id}/{conv_id}/uploads/`. The agent inspects conversation attachments with `list_attachments` and `get_attachment`.
 
+Uploads are validated server-side with magic bytes (#137): `save_attachment` — the shared chokepoint for web uploads, Mattermost ingest, and tool media — sniffs the file's first bytes (`sniff_image_mime` in `attachments.py`: PNG, JPEG, GIF, WebP, HEIC/HEIF). A real image is stored with the sniffed type whatever the client claimed; an `image/*` claim the magic bytes do not confirm is downgraded to `application/octet-stream` (uploads are never rejected on mismatch). `resolve_attachments` re-checks stored archives at read time, so pre-fix entries with bogus image claims degrade to text placeholders instead of being embedded.
+
 ## Inline documents and per-provider capabilities
 
-`resolve_attachments` inlines images (`image/*` -> `image_url`) and verified documents (`INLINE_DOCUMENT_MIME_TYPES` in `attachments.py`: `application/pdf`, `text/plain`, `text/markdown`, `text/csv`, `text/html` -> `file_data`) as base64 data parts. Unsupported formats degrade to `[file: name (mime)]` (`llm/inline_documents.py`) based on each provider's `Provider.inline_document_mime_types`:
+`resolve_attachments` inlines confirmed images (`image/*` -> `image_url`) and verified documents (`INLINE_DOCUMENT_MIME_TYPES` in `attachments.py`: `application/pdf`, `text/plain`, `text/markdown`, `text/csv`, `text/html` -> `file_data`) as base64 data parts. Image embedding is bounded by `http.max_image_embed_bytes` (5 MiB default): oversized images and every attachment that will only become a text placeholder are never read or base64-encoded (#137). Unsupported formats degrade to `[file: name (mime)]` (`llm/inline_documents.py`) based on each provider's `Provider.inline_document_mime_types`:
 
 | Provider | Supported inline document types | Wire format |
 |---|---|---|
@@ -37,6 +39,6 @@ Outbound multimodal requests are clamped by `apply_image_budget` (`image_budget.
 
 ## Limits and storage
 
-- `file_share` ceiling: `max_file_share_bytes` (25 MB default). HTTP uploads: `http.max_upload_bytes` (100 MB default).
+- `file_share` ceiling: `max_file_share_bytes` (25 MB default). HTTP uploads: `http.max_upload_bytes` (100 MB default). Image embedding into the LLM prompt: `http.max_image_embed_bytes` (5 MiB default, #137).
 - Mattermost post limits: 100 MB per file, 10 files per post (overflow splits), 7680x4320 max image dimensions.
 - Saved tool media files live under `{conv_dir}/uploads/` (or `workspace/media/` when saved explicitly by tools).

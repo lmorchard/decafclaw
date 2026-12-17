@@ -7,6 +7,8 @@ from ..attachments import (
     list_conversation_attachments,
     read_attachment_base64,
     read_attachment_bytes,
+    read_attachment_header,
+    sniff_image_mime,
 )
 from ..media import ToolResult, WidgetRequest, media_uploads_to_platform
 
@@ -68,26 +70,35 @@ async def tool_get_attachment(ctx: "Context", filename: str) -> str | ToolResult
     mime = match.get("mime_type", "application/octet-stream")
 
     if mime.startswith("image/"):
-        raw_data = read_attachment_bytes(ctx.config, match)
-        if raw_data is None:
-            return ToolResult(text=f"[error: could not read file: {filename}]")
-        # Include workspace path as markdown image so the assistant can
-        # embed it in responses (web UI rewrites to /api/workspace/ URLs)
-        path = match["path"]
-        media = []
-        if _should_provide_media(ctx.media_handler):
-            media = [
-                {
-                    "type": "file",
-                    "filename": filename,
-                    "data": raw_data,
-                    "content_type": mime,
-                }
-            ]
-        return ToolResult(
-            text=f"Image attachment: {filename} ({mime})\n\n![{filename}]({path})",
-            media=media,
-        )
+        # #137: the extension guess behind `mime` is not authoritative.
+        # Confirm a real image via magic bytes and apply the same embed cap
+        # as `resolve_attachments` before handing the file over as image
+        # media. Unconfirmed or oversized files fall through to the generic
+        # file description below.
+        header = read_attachment_header(ctx.config, match)
+        size = match.get("size_bytes", 0)
+        confirmed_image = header is not None and sniff_image_mime(header) is not None
+        if confirmed_image and size <= ctx.config.http.max_image_embed_bytes:
+            raw_data = read_attachment_bytes(ctx.config, match)
+            if raw_data is None:
+                return ToolResult(text=f"[error: could not read file: {filename}]")
+            # Include workspace path as markdown image so the assistant can
+            # embed it in responses (web UI rewrites to /api/workspace/ URLs)
+            path = match["path"]
+            media = []
+            if _should_provide_media(ctx.media_handler):
+                media = [
+                    {
+                        "type": "file",
+                        "filename": filename,
+                        "data": raw_data,
+                        "content_type": mime,
+                    }
+                ]
+            return ToolResult(
+                text=f"Image attachment: {filename} ({mime})\n\n![{filename}]({path})",
+                media=media,
+            )
 
     if mime.startswith("text/"):
         full_path = ctx.config.workspace_path / match["path"]

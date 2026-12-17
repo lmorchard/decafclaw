@@ -7,10 +7,13 @@ the specialist analogue of a skill.
 ## Authoring
 
 Activate the bundled **`agent-creator`** skill before creating or editing a
-profile. It carries the authoring guide and the `agent_profile_validate`
-tool, which accepts a profile path or inline Markdown and reports frontmatter
-checks, trust-tier conflicts, shell grants, pinned-skill tools outside
-`tools`, and prose that tells the model to run a command.
+profile. It carries the authoring guide and two tools:
+`agent_profile_validate`, which accepts a profile path or inline Markdown and
+reports frontmatter checks, trust-tier conflicts, shell grants, pinned-skill
+tools outside `tools`, and prose that tells the model to run a command; and
+`agent_profile_install_path(name)`, which returns the typed absolute paths —
+the admin install destination and the workspace draft path — so the authoring
+loop never reconstructs them with shell or string inference.
 
 `agent_profile_validate` lives in the guide's `tools.py`, not the core
 registry. A general conversation gets it by activating the guide. A
@@ -31,6 +34,19 @@ precedence first:
 
 The first profile with a given `name` wins. Invalid files are reported as
 `AgentRejection` entries rather than silently dropped.
+
+Startup creates `workspace/agents/`, so an authoring turn can list the
+writable profile directory instead of searching the checkout.
+
+A workspace-tier profile cannot grant tools, MCP servers, or a shell opt-in;
+discovery strips those fields. Drafts therefore belong in
+`workspace/agents/drafts/`, which discovery does not scan because it reads
+only `workspace/agents/*.md`. Validate a draft against its intended tier with
+`agent_profile_validate(..., target_tier="admin")`. The `admin_write`
+destination and the promoted `agent_profile_validate` path come from
+`agent_profile_install_path(name)` — typed paths, never reconstructed with
+shell — and a human approves before promotion to `data/{agent_id}/agents/`.
+An unfinished draft never runs as a tool-less specialist.
 
 ## Frontmatter
 
@@ -197,8 +213,13 @@ surviving daemon restarts:
   sidecar/skill-pinning persistence path as `session_create`. The sidebar's
   new-session menu (`+ New`) offers ordinary Chat first and the specialist
   profiles after it, so the creator is available on every instance; picking a
-  profile creates its session from there, and specialist session rows carry
-  an `agent_profile` badge.
+  profile creates its session from there and sends one visible kickoff user
+  turn ("Introduce yourself, explain what you can do, and tell me what
+  information you need to get started.") so the session opens with the
+  specialist's introduction instead of sitting idle (#2520) — ordinary Chat
+  creation sends no kickoff, and a specialist launched from a parent
+  conversation supplies its own context instead (#2492). Specialist session
+  rows carry an `agent_profile` badge.
 - Before the kickoff turn queues, the spawn-time resolution is persisted as
   the same per-conversation binding sidecar `delegate.py` writes (#2300),
   with `is_child=False`: profile name, resolved tool allowlist, resolved

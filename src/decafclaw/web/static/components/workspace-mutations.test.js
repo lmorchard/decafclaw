@@ -144,7 +144,9 @@ describe('workspace generated mutation callers', () => {
       + '?rename_to=archive%2Fnew%20%E6%97%A5%E6%9C%AC%E8%AA%9E%20%26%20%23%3F.md');
     expect(options).toEqual(expect.objectContaining({ method: 'PUT', credentials: 'same-origin' }));
     expect(options.body).toBeUndefined();
-    expect(opened.mock.calls[0][0].detail).toEqual({ path: newPath });
+    // The rename carries `renamedFrom` so app.js closes the tab on the old
+    // path instead of leaving a stale tab behind (#2514).
+    expect(opened.mock.calls[0][0].detail).toEqual({ path: newPath, renamedFrom: oldPath });
   });
 
   it.each([

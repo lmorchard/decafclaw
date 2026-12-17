@@ -401,6 +401,8 @@ def get_embeddings_data(config) -> dict:
 
 def get_schedule_data(config) -> dict:
     """Return scheduled task stats as a dict."""
+    from ..schedule_silence import evaluate_stall, read_silence_state
+    from ..schedule_triggers import parse_duration
     from ..schedules import discover_schedules, read_last_run
 
     tasks = discover_schedules(config)
@@ -412,7 +414,11 @@ def get_schedule_data(config) -> dict:
 
     from croniter import croniter
 
+    def _iso(ts: float) -> str | None:
+        return datetime.fromtimestamp(ts, tz=timezone.utc).isoformat() if ts > 0 else None
+
     task_list = []
+    stalled_count = 0
     for t in tasks:
         last_run = read_last_run(config, t.name)
         entry: dict = {
@@ -421,10 +427,7 @@ def get_schedule_data(config) -> dict:
             "source": t.source,
             "enabled": t.enabled,
         }
-        if last_run > 0:
-            entry["last_run"] = datetime.fromtimestamp(last_run, tz=timezone.utc).isoformat()
-        else:
-            entry["last_run"] = None
+        entry["last_run"] = _iso(last_run)
 
         # Next run: based on last_run or now if never run
         try:
@@ -435,6 +438,21 @@ def get_schedule_data(config) -> dict:
         except Exception:
             entry["next_run"] = None
 
+        # Silence monitoring (#958): quiet-cycle streak, dead-man status,
+        # and productive-output recency per task.
+        silence = read_silence_state(config, t.name)
+        deadman_sec = (parse_duration(t.deadman) if t.deadman else None) or 0.0
+        stalled = bool(evaluate_stall(silence, deadman_sec=deadman_sec, quiet_streak=t.quiet_streak))
+        entry["consecutive_quiet"] = silence.consecutive_quiet
+        entry["quiet_runs"] = silence.quiet_runs
+        entry["productive_runs"] = silence.productive_runs
+        entry["last_productive_run"] = _iso(silence.last_productive_at)
+        entry["deadman"] = t.deadman
+        entry["quiet_streak"] = t.quiet_streak
+        entry["stalled"] = stalled
+        if stalled:
+            stalled_count += 1
+
         task_list.append(entry)
 
     return {
@@ -442,6 +460,7 @@ def get_schedule_data(config) -> dict:
         "admin": admin,
         "workspace": workspace,
         "enabled": enabled,
+        "stalled": stalled_count,
         "tasks": task_list,
     }
 
@@ -587,11 +606,22 @@ def _schedule_section(config) -> list[str]:
         f"- **Total:** {data['total']} ({data['enabled']} enabled)",
         f"- **Admin:** {data['admin']} | **Workspace:** {data['workspace']}",
     ]
+    if data.get("stalled"):
+        lines.append(f"- **⚠ Stalled:** {data['stalled']} task(s) past their silence threshold")
     for t in data["tasks"]:
         status = "enabled" if t["enabled"] else "disabled"
         last = t["last_run"] or "never"
         next_run = t.get("next_run") or "unknown"
-        lines.append(f"- `{t['name']}` ({t['schedule']}) — {status}, last: {last}, next: {next_run}")
+        quiet_bits = []
+        if t.get("consecutive_quiet"):
+            quiet_bits.append(f"quiet streak: {t['consecutive_quiet']}")
+        if t.get("last_productive_run"):
+            quiet_bits.append(f"last productive: {t['last_productive_run']}")
+        elif t.get("quiet_runs"):
+            quiet_bits.append("last productive: never")
+        suffix = f" — {', '.join(quiet_bits)}" if quiet_bits else ""
+        stalled = " **STALLED**" if t.get("stalled") else ""
+        lines.append(f"- `{t['name']}` ({t['schedule']}) — {status}, last: {last}, next: {next_run}{suffix}{stalled}")
     return lines
 
 
