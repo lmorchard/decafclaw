@@ -18,12 +18,10 @@ from unittest.mock import patch
 
 import pytest
 
+from contrib.skills.scavenger import checkpoints as ckpt
 from contrib.skills.scavenger import scavenger as sc
-from contrib.skills.scavenger.scavenger import (
+from contrib.skills.scavenger.checkpoints import (
     CheckpointRecord,
-    EnvReservation,
-    HostConfig,
-    HostStatus,
     checkpoint_archive_path,
     checkpoint_delete,
     checkpoint_image_tag,
@@ -33,6 +31,11 @@ from contrib.skills.scavenger.scavenger import (
     load_checkpoints,
     save_checkpoint,
     workspace_restore_args,
+)
+from contrib.skills.scavenger.scavenger import (
+    EnvReservation,
+    HostConfig,
+    HostStatus,
 )
 from contrib.skills.scavenger.tools import (
     scavenger_checkpoint_delete,
@@ -52,7 +55,7 @@ def mock_fleet() -> Dict[str, HostConfig]:
 @pytest.fixture
 def checkpoints_dir(tmp_path, monkeypatch) -> str:
     d = str(tmp_path / "checkpoints")
-    monkeypatch.setattr(sc, "CHECKPOINTS_DIR", d)
+    monkeypatch.setattr(ckpt, "CHECKPOINTS_DIR", d)
     return d
 
 
@@ -95,7 +98,7 @@ def seed_lease(env_id: str = "src1", kind: str = "container", host: str = "box")
 
 
 def make_checkpoint(checkpoint_id: str = "warm1", host: str = "box", source_env: str = "src1") -> CheckpointRecord:
-    snapshot_dir = os.path.join(sc.CHECKPOINTS_DIR, checkpoint_id)
+    snapshot_dir = os.path.join(ckpt.CHECKPOINTS_DIR, checkpoint_id)
     os.makedirs(snapshot_dir, exist_ok=True)
     archive = checkpoint_archive_path(snapshot_dir)
     with open(archive, "wb") as f:
@@ -134,7 +137,7 @@ def write_archive(dest_path: str) -> None:
 
 
 def test_checkpoint_image_tag():
-    assert sc.checkpoint_image_tag("warm1") == "scavenger-ckpt-warm1"
+    assert ckpt.checkpoint_image_tag("warm1") == "scavenger-ckpt-warm1"
 
 
 def test_workspace_restore_args_pure():
@@ -157,13 +160,13 @@ def test_workspace_restore_args_pure():
 
 def test_container_commit_and_image_rm_argv():
     host = HostConfig(name="box", ssh_alias="scavenger-box", engine="docker")
-    assert sc.container_commit_args(host, "scavenger-env-src1", "scavenger-ckpt-warm1") == [
+    assert ckpt.container_commit_args(host, "scavenger-env-src1", "scavenger-ckpt-warm1") == [
         "docker",
         "commit",
         "scavenger-env-src1",
         "scavenger-ckpt-warm1",
     ]
-    assert sc.image_rm_args(host, "scavenger-ckpt-warm1") == ["docker", "rmi", "scavenger-ckpt-warm1"]
+    assert ckpt.image_rm_args(host, "scavenger-ckpt-warm1") == ["docker", "rmi", "scavenger-ckpt-warm1"]
 
 
 # ---------------------------------------------------------------------------
@@ -174,7 +177,7 @@ def test_container_commit_and_image_rm_argv():
 def test_env_checkpoint_commits_image_and_saves_record(mock_fleet, checkpoints_dir):
     seed_lease("src1")
     ssh = FakeSSH()
-    with patch.object(sc, "run_ssh", ssh), patch.object(sc, "_snapshot_workspace", fake_snapshot(write_archive)):
+    with patch.object(ckpt, "run_ssh", ssh), patch.object(ckpt, "_snapshot_workspace", fake_snapshot(write_archive)):
         rec = env_checkpoint(mock_fleet, "src1", "warm1")
 
     assert rec.checkpoint_id == "warm1"
@@ -189,7 +192,7 @@ def test_env_checkpoint_commits_image_and_saves_record(mock_fleet, checkpoints_d
 def test_env_checkpoint_rejects_native_kind(mock_fleet, checkpoints_dir):
     seed_lease("src1", kind="native")
     ssh = FakeSSH()
-    with patch.object(sc, "run_ssh", ssh):
+    with patch.object(ckpt, "run_ssh", ssh):
         with pytest.raises(ValueError, match="native"):
             env_checkpoint(mock_fleet, "src1", "warm1")
     assert not ssh.issued("commit"), ssh.commands
@@ -197,7 +200,7 @@ def test_env_checkpoint_rejects_native_kind(mock_fleet, checkpoints_dir):
 
 def test_env_checkpoint_requires_active_lease(mock_fleet, checkpoints_dir):
     ssh = FakeSSH()
-    with patch.object(sc, "run_ssh", ssh):
+    with patch.object(ckpt, "run_ssh", ssh):
         with pytest.raises(ValueError, match="No active lease"):
             env_checkpoint(mock_fleet, "ghost", "warm1")
     assert not ssh.issued("commit")
@@ -214,7 +217,7 @@ def test_env_checkpoint_rejects_unsafe_ids(mock_fleet, checkpoints_dir):
 def test_env_checkpoint_unknown_host_errors(mock_fleet, checkpoints_dir):
     seed_lease("src1", host="nowhere")
     ssh = FakeSSH()
-    with patch.object(sc, "run_ssh", ssh):
+    with patch.object(ckpt, "run_ssh", ssh):
         with pytest.raises(ValueError, match="Unknown host"):
             env_checkpoint(mock_fleet, "src1", "warm1")
 
@@ -226,7 +229,7 @@ def test_env_checkpoint_rolls_back_image_when_archive_fails(mock_fleet, checkpoi
     def broken_snapshot(host, container, dest_path):
         raise RuntimeError("ssh stream died")
 
-    with patch.object(sc, "run_ssh", ssh), patch.object(sc, "_snapshot_workspace", broken_snapshot):
+    with patch.object(ckpt, "run_ssh", ssh), patch.object(ckpt, "_snapshot_workspace", broken_snapshot):
         with pytest.raises(RuntimeError, match="ssh stream died"):
             env_checkpoint(mock_fleet, "src1", "warm1")
 
@@ -239,7 +242,7 @@ def test_env_checkpoint_does_not_persist_controller_env_vars(mock_fleet, checkpo
     sc.save_env_vars("src1", {"API_KEY": "super-secret-value"})
     seed_lease("src1")
     ssh = FakeSSH()
-    with patch.object(sc, "run_ssh", ssh), patch.object(sc, "_snapshot_workspace", fake_snapshot(write_archive)):
+    with patch.object(ckpt, "run_ssh", ssh), patch.object(ckpt, "_snapshot_workspace", fake_snapshot(write_archive)):
         env_checkpoint(mock_fleet, "src1", "warm1")
 
     # No secret value travels in any remote command...
@@ -254,7 +257,7 @@ def test_env_checkpoint_does_not_persist_controller_env_vars(mock_fleet, checkpo
 def test_env_checkpoint_commit_failure_raises(mock_fleet, checkpoints_dir):
     seed_lease("src1")
     ssh = FakeSSH({"commit": 1})
-    with patch.object(sc, "run_ssh", ssh):
+    with patch.object(ckpt, "run_ssh", ssh):
         with pytest.raises(RuntimeError, match="commit failed"):
             env_checkpoint(mock_fleet, "src1", "warm1")
     assert "warm1" not in load_checkpoints()
@@ -280,7 +283,7 @@ def test_checkpoint_delete_removes_both_layers(mock_fleet, checkpoints_dir):
     rec = make_checkpoint("warm1")
     archive = checkpoint_archive_path(rec.snapshot_path)
     ssh = FakeSSH()
-    with patch.object(sc, "run_ssh", ssh):
+    with patch.object(ckpt, "run_ssh", ssh):
         warning = checkpoint_delete(mock_fleet, "warm1")
     assert warning is None
     assert ssh.issued("rmi scavenger-ckpt-warm1"), ssh.commands
@@ -298,7 +301,7 @@ def test_checkpoint_delete_warns_when_image_survives(mock_fleet, checkpoints_dir
     # rmi fails and the image still exists: the archive and record go, but the
     # image is an orphan the operator must be told about.
     ssh = FakeSSH({"rmi": 1, "image exists": 0})
-    with patch.object(sc, "run_ssh", ssh):
+    with patch.object(ckpt, "run_ssh", ssh):
         warning = checkpoint_delete(mock_fleet, "warm1")
     assert warning is not None
     assert "warm1" not in load_checkpoints()
@@ -309,7 +312,7 @@ def test_checkpoint_delete_clean_when_image_already_absent(mock_fleet, checkpoin
     make_checkpoint("warm1")
     # rmi fails because the image is already gone; that is a clean delete.
     ssh = FakeSSH({"rmi": 1, "image exists": 1})
-    with patch.object(sc, "run_ssh", ssh):
+    with patch.object(ckpt, "run_ssh", ssh):
         warning = checkpoint_delete(mock_fleet, "warm1")
     assert warning is None
     assert "warm1" not in load_checkpoints()
@@ -341,10 +344,10 @@ def test_env_fork_materializes_environment(mock_fleet, checkpoints_dir):
         restore_calls.append((host.name, image, volume, archive_path))
 
     with (
-        patch.object(sc, "run_ssh", ssh),
-        patch.object(sc, "_restore_workspace", fake_restore),
+        patch.object(ckpt, "run_ssh", ssh),
+        patch.object(ckpt, "_restore_workspace", fake_restore),
         patch.object(
-            sc,
+            ckpt,
             "probe_host",
             lambda host, try_wake=True: HostStatus(name=host.name, online=True, eligible=True, reason="Ready"),
         ),
@@ -377,10 +380,10 @@ def test_env_fork_creates_fresh_volume_separate_from_source(mock_fleet, checkpoi
         volumes.append(volume)
 
     with (
-        patch.object(sc, "run_ssh", ssh),
-        patch.object(sc, "_restore_workspace", fake_restore),
+        patch.object(ckpt, "run_ssh", ssh),
+        patch.object(ckpt, "_restore_workspace", fake_restore),
         patch.object(
-            sc,
+            ckpt,
             "probe_host",
             lambda host, try_wake=True: HostStatus(name=host.name, online=True, eligible=True, reason="Ready"),
         ),
@@ -416,9 +419,9 @@ def test_env_fork_image_missing_on_host(mock_fleet, checkpoints_dir):
     make_checkpoint("warm1")
     ssh = FakeSSH({"image exists": 1})
     with (
-        patch.object(sc, "run_ssh", ssh),
+        patch.object(ckpt, "run_ssh", ssh),
         patch.object(
-            sc,
+            ckpt,
             "probe_host",
             lambda host, try_wake=True: HostStatus(name=host.name, online=True, eligible=True, reason="Ready"),
         ),
@@ -439,9 +442,9 @@ def test_env_fork_host_not_eligible(mock_fleet, checkpoints_dir):
     make_checkpoint("warm1")
     ssh = _fork_ok_ssh()
     with (
-        patch.object(sc, "run_ssh", ssh),
+        patch.object(ckpt, "run_ssh", ssh),
         patch.object(
-            sc,
+            ckpt,
             "probe_host",
             lambda host, try_wake=True: HostStatus(name=host.name, online=True, eligible=False, reason="on battery"),
         ),
@@ -458,10 +461,10 @@ def test_env_fork_restore_failure_rolls_back_volume(mock_fleet, checkpoints_dir)
         raise RuntimeError("restore stream died")
 
     with (
-        patch.object(sc, "run_ssh", ssh),
-        patch.object(sc, "_restore_workspace", broken_restore),
+        patch.object(ckpt, "run_ssh", ssh),
+        patch.object(ckpt, "_restore_workspace", broken_restore),
         patch.object(
-            sc,
+            ckpt,
             "probe_host",
             lambda host, try_wake=True: HostStatus(name=host.name, online=True, eligible=True, reason="Ready"),
         ),
@@ -477,10 +480,10 @@ def test_env_fork_container_launch_failure_rolls_back(mock_fleet, checkpoints_di
     make_checkpoint("warm1")
     ssh = FakeSSH({"--name scavenger-env-fork1": 1})
     with (
-        patch.object(sc, "run_ssh", ssh),
-        patch.object(sc, "_restore_workspace", lambda host, image, volume, archive_path: None),
+        patch.object(ckpt, "run_ssh", ssh),
+        patch.object(ckpt, "_restore_workspace", lambda host, image, volume, archive_path: None),
         patch.object(
-            sc,
+            ckpt,
             "probe_host",
             lambda host, try_wake=True: HostStatus(name=host.name, online=True, eligible=True, reason="Ready"),
         ),
@@ -509,8 +512,8 @@ def test_scavenger_env_checkpoint_tool_success(mock_fleet, checkpoints_dir):
     ssh = FakeSSH()
     with (
         patch("contrib.skills.scavenger.tools.load_fleet_config", return_value=mock_fleet),
-        patch.object(sc, "run_ssh", ssh),
-        patch.object(sc, "_snapshot_workspace", fake_snapshot(write_archive)),
+        patch.object(ckpt, "run_ssh", ssh),
+        patch.object(ckpt, "_snapshot_workspace", fake_snapshot(write_archive)),
     ):
         result = scavenger_env_checkpoint(None, env_id="src1", checkpoint_id="warm1")
     assert "warm1" in result
@@ -545,7 +548,7 @@ def test_scavenger_checkpoint_delete_tool(mock_fleet, checkpoints_dir):
     ssh = FakeSSH()
     with (
         patch("contrib.skills.scavenger.tools.load_fleet_config", return_value=mock_fleet),
-        patch.object(sc, "run_ssh", ssh),
+        patch.object(ckpt, "run_ssh", ssh),
     ):
         result = scavenger_checkpoint_delete(None, checkpoint_id="warm1")
     assert "deleted" in result.lower()
@@ -563,10 +566,10 @@ def test_scavenger_env_fork_tool_success(mock_fleet, checkpoints_dir):
     ssh = _fork_ok_ssh()
     with (
         patch("contrib.skills.scavenger.tools.load_fleet_config", return_value=mock_fleet),
-        patch.object(sc, "run_ssh", ssh),
-        patch.object(sc, "_restore_workspace", lambda host, image, volume, archive_path: None),
+        patch.object(ckpt, "run_ssh", ssh),
+        patch.object(ckpt, "_restore_workspace", lambda host, image, volume, archive_path: None),
         patch.object(
-            sc,
+            ckpt,
             "probe_host",
             lambda host, try_wake=True: HostStatus(name=host.name, online=True, eligible=True, reason="Ready"),
         ),
@@ -594,10 +597,10 @@ def test_scavenger_env_fork_tool_seeds_providers(mock_fleet, checkpoints_dir):
     ctx_env = {"config": None}
     with (
         patch("contrib.skills.scavenger.tools.load_fleet_config", return_value=mock_fleet),
-        patch.object(sc, "run_ssh", ssh),
-        patch.object(sc, "_restore_workspace", lambda host, image, volume, archive_path: None),
+        patch.object(ckpt, "run_ssh", ssh),
+        patch.object(ckpt, "_restore_workspace", lambda host, image, volume, archive_path: None),
         patch.object(
-            sc,
+            ckpt,
             "probe_host",
             lambda host, try_wake=True: HostStatus(name=host.name, online=True, eligible=True, reason="Ready"),
         ),
@@ -624,7 +627,7 @@ def test_cli_parser_has_checkpoint_commands():
     assert args.checkpoint_id == "warm1"
 
     args = parser.parse_args(["checkpoint-list"])
-    assert args.cmd_func is sc.cmd_checkpoint_list
+    assert args.cmd_func is ckpt.cmd_checkpoint_list
 
     args = parser.parse_args(["checkpoint-delete", "warm1"])
     assert args.checkpoint_id == "warm1"
@@ -640,7 +643,7 @@ def test_cli_parser_has_checkpoint_commands():
 def test_cmd_checkpoint_list_json(capsys):
     make_checkpoint("warm1")
     args = sc.build_parser().parse_args(["checkpoint-list", "--json"])
-    rc = sc.cmd_checkpoint_list(args)
+    rc = ckpt.cmd_checkpoint_list(args)
     assert rc == 0
     payload = json.loads(capsys.readouterr().out)
     assert isinstance(payload, list)
@@ -653,11 +656,11 @@ def test_cmd_env_checkpoint_json(mock_fleet, checkpoints_dir, capsys):
     ssh = FakeSSH()
     with (
         patch.object(sc, "load_fleet_config", return_value=mock_fleet),
-        patch.object(sc, "run_ssh", ssh),
-        patch.object(sc, "_snapshot_workspace", fake_snapshot(write_archive)),
+        patch.object(ckpt, "run_ssh", ssh),
+        patch.object(ckpt, "_snapshot_workspace", fake_snapshot(write_archive)),
     ):
         args = sc.build_parser().parse_args(["env-checkpoint", "src1", "warm1", "--json"])
-        rc = sc.cmd_env_checkpoint(args)
+        rc = ckpt.cmd_env_checkpoint(args)
     assert rc == 0
     payload = json.loads(capsys.readouterr().out)
     assert payload["checkpoint_id"] == "warm1"
@@ -669,16 +672,16 @@ def test_cmd_env_fork_json(mock_fleet, checkpoints_dir, capsys):
     ssh = _fork_ok_ssh()
     with (
         patch.object(sc, "load_fleet_config", return_value=mock_fleet),
-        patch.object(sc, "run_ssh", ssh),
-        patch.object(sc, "_restore_workspace", lambda host, image, volume, archive_path: None),
+        patch.object(ckpt, "run_ssh", ssh),
+        patch.object(ckpt, "_restore_workspace", lambda host, image, volume, archive_path: None),
         patch.object(
-            sc,
+            ckpt,
             "probe_host",
             lambda host, try_wake=True: HostStatus(name=host.name, online=True, eligible=True, reason="Ready"),
         ),
     ):
         args = sc.build_parser().parse_args(["env-fork", "warm1", "fork1", "--json"])
-        rc = sc.cmd_env_fork(args)
+        rc = ckpt.cmd_env_fork(args)
     assert rc == 0
     payload = json.loads(capsys.readouterr().out)
     assert payload["env_id"] == "fork1"

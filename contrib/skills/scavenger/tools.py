@@ -30,21 +30,15 @@ if _skill_dir not in sys.path:
 try:
     from contrib.skills.scavenger.scavenger import (
         DEFAULT_FLEET,
-        CheckpointRecord,
         EnvReservation,
         HostConfig,
         HostStatus,
-        checkpoint_archive_path,
-        checkpoint_delete,
-        checkpoint_list,
         container_limit_flags,
         env_arm_watch,
-        env_checkpoint,
         env_create,
         env_destroy,
         env_exec,
         env_exec_bg,
-        env_fork,
         env_reap,
         env_sync,
         execute_job,
@@ -73,24 +67,26 @@ try:
         validate_env_id,
         wake_host,
     )
-except ImportError:
-    from scavenger import (  # type: ignore[no-redef]
-        DEFAULT_FLEET,
+    from contrib.skills.scavenger.checkpoints import (
         CheckpointRecord,
-        EnvReservation,
-        HostConfig,
-        HostStatus,
         checkpoint_archive_path,
         checkpoint_delete,
         checkpoint_list,
+        env_checkpoint,
+        env_fork,
+    )
+except ImportError:
+    from scavenger import (  # type: ignore[no-redef]
+        DEFAULT_FLEET,
+        EnvReservation,
+        HostConfig,
+        HostStatus,
         container_limit_flags,
         env_arm_watch,
-        env_checkpoint,
         env_create,
         env_destroy,
         env_exec,
         env_exec_bg,
-        env_fork,
         env_reap,
         env_sync,
         execute_job,
@@ -118,6 +114,14 @@ except ImportError:
         select_best_host,
         validate_env_id,
         wake_host,
+    )
+    from checkpoints import (  # type: ignore[no-redef]
+        CheckpointRecord,
+        checkpoint_archive_path,
+        checkpoint_delete,
+        checkpoint_list,
+        env_checkpoint,
+        env_fork,
     )
 
 #: Network modes accepted by scavenger container tools.
