@@ -99,7 +99,13 @@ button.picker-popup-trigger:focus-visible {
     top: auto;
     bottom: 0.5rem;
     width: auto;
-    max-height: 70vh;
+    /* Full-height floating list above the mobile sheet (#2610): the panel
+       is a descendant of the sheet (z-index 200, mobile.css), so 201
+       keeps it above the deck's content inside the sheet's stacking
+       context. max-height fills the visual viewport minus the 0.5rem
+       margins top and bottom. */
+    z-index: 201;
+    max-height: calc(var(--vh, 100dvh) - 1rem);
     border-radius: 10px;
   }
 }

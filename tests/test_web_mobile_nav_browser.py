@@ -9,6 +9,7 @@ Chromium/server machinery lives in tests/browser_support.py.
 
 import pytest
 
+from decafclaw.config_types import ModelConfig
 from decafclaw.context_sidecars import write_context_sidecar
 from tests.browser_support import browser_scenario, seed_conversation, seed_schedule_models
 
@@ -16,6 +17,16 @@ pytestmark = pytest.mark.browser
 
 MOBILE_VIEWPORT = {"width": 390, "height": 844}
 SCHEDULE_NAME = "Mobile_Bar_Schedule"
+
+
+def _seed_many_models(config, count=30):
+    """Enough configured models that the picker's list overflows a phone
+    viewport, so the full-height + scrollable assertions of #2610 are
+    observable rather than vacuous."""
+    config.model_configs = {
+        f"browser-model-{i:02d}": ModelConfig(provider="browser", model=f"browser-model-{i:02d}") for i in range(count)
+    }
+    config.default_model = "browser-model-00"
 
 
 def seed_mobile_bar_schedule(config):
@@ -175,10 +186,74 @@ def test_browser_control_panels_escape_the_sheet(built_static, chromium, config)
         }""")
 
 
+def test_browser_mobile_full_height_model_picker(built_static, chromium, config):
+    """#2610: tapping the deck's Model pill opens a full-height searchable
+    list above the open sheet — not an inline dropdown clipped by the
+    sheet. Acceptance: at 390px the picker renders above the sheet, is
+    scrollable to its full height, and the sheet is not visible through
+    or clipped over it."""
+    conv_id = seed_conversation(config, "Full-height picker")
+    _seed_many_models(config)
+    with browser_scenario(built_static, chromium, config, viewport=MOBILE_VIEWPORT) as scenario:
+        page = scenario.page
+        _goto_chat(page, scenario, conv_id)
+
+        # Open the sheet through the composer trigger, then tap Model.
+        page.click("chat-input .conversation-actions-btn")
+        page.wait_for_function("() => document.querySelector('conversation-sidebar').hasAttribute('mobile-open')")
+        page.wait_for_selector("conversation-sidebar .dock-footer model-picker .picker-popup-trigger")
+        page.click("conversation-sidebar .dock-footer model-picker .picker-popup-trigger")
+        page.wait_for_selector(".picker-popup-panel")
+
+        # The sheet stays open underneath — the picker floats above it.
+        assert page.evaluate("() => document.querySelector('conversation-sidebar').hasAttribute('mobile-open')")
+
+        # Full height: the panel fills the visual viewport minus its 0.5rem
+        # margins, and the list scrolls inside it.
+        geom = page.evaluate(
+            """() => {
+            const panel = document.querySelector('.picker-popup-panel');
+            const r = panel.getBoundingClientRect();
+            const list = panel.querySelector('.picker-popup-list');
+            return {top: r.top, height: r.height, vh: innerHeight,
+                    listScroll: list.scrollHeight, listClient: list.clientHeight};
+        }"""
+        )
+        assert geom["height"] >= geom["vh"] - 24, (
+            f"panel height {geom['height']}px is not full-height (viewport {geom['vh']}px)"
+        )
+        assert geom["top"] <= 12, f"panel top {geom['top']}px leaves a gap above the sheet"
+        assert geom["listScroll"] > geom["listClient"], "the list must scroll at full height"
+
+        # Above the sheet, not clipped by it: a point inside the panel that
+        # sits above the sheet's top edge hit-tests to the panel. Pre-fix the
+        # sheet's transform+overflow clipped the panel there, so this point
+        # fell through to the chat underneath.
+        sheet_top = page.evaluate("() => document.querySelector('conversation-sidebar').getBoundingClientRect().top")
+        hit = page.evaluate(
+            """([x, y]) => document.elementFromPoint(x, y)?.closest('.picker-popup-panel') !== null""",
+            [195, sheet_top - 12],
+        )
+        assert hit, (
+            f"point above the sheet (y={sheet_top - 12:.0f}) does not hit the panel — "
+            "it is clipped by or hidden under the sheet"
+        )
+
+        # Searchable at full height: typing filters the list.
+        page.fill(".picker-popup-search", "model-07")
+        page.wait_for_function("() => document.querySelectorAll('.picker-popup-option').length === 1")
+
+        # Picking a row closes the panel.
+        page.click(".picker-popup-option[data-value='browser-model-07']")
+        page.wait_for_function("() => document.querySelector('.picker-popup-panel') === null")
+
+
 def test_browser_desktop_unchanged(built_static, chromium, config):
     """#2608: at >= 640px nothing changes — no hamburger, no mobile bar,
-    and the desktop control strip still renders."""
+    and the desktop control strip still renders. #2610 adds: the desktop
+    picker keeps its compact sizing (no full-height mobile sheet)."""
     conv_id = seed_conversation(config, "Desktop unchanged")
+    _seed_many_models(config)
     with browser_scenario(built_static, chromium, config, viewport={"width": 1280, "height": 800}) as scenario:
         page = scenario.page
         _goto_chat(page, scenario, conv_id)
@@ -200,6 +275,13 @@ def test_browser_desktop_unchanged(built_static, chromium, config):
         )
         # The sidebar is a normal flex child: not in its mobile overlay state.
         assert page.evaluate("() => !document.querySelector('conversation-sidebar').hasAttribute('mobile-open')")
+
+        # #2610 acceptance: the desktop picker keeps its compact budget —
+        # the mobile full-height treatment must not leak to >= 640px.
+        page.click("chat-controls .picker-popup-trigger")
+        page.wait_for_selector(".picker-popup-panel")
+        height = page.evaluate("() => document.querySelector('.picker-popup-panel').getBoundingClientRect().height")
+        assert height <= 330, f"desktop picker grew to {height}px — the 320px desktop budget is unchanged"
 
 
 def test_browser_mobile_two_detent_sheet(built_static, chromium, config):

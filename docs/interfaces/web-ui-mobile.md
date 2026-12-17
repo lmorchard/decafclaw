@@ -34,6 +34,21 @@ an `active` flag so only the visible strip polls `/api/host` — the desktop `ch
 goes inactive at phone widths while the deck footer's copy owns the request. At `>= 640px` the
 sidebar and its sections behave exactly as before; the deck markup never mounts.
 
+## Full-height model picker and 100%-width canvas (#2610)
+
+The sheet's `transform` makes it the containing block for its fixed descendants, so
+`styles/mobile.css` keeps the sheet at `overflow: visible`: deck content stays clipped by
+`.mobile-deck`'s own overflow, while a `<picker-popup>` panel opened from the deck's `Model`
+pill escapes the sheet's box instead of being cut at its top edge. At `<= 639px` the panel
+rises to `z-index: 201` (above the sheet's 200) with `max-height: calc(var(--vh, 100dvh) - 1rem)`
+— a full-height, searchable list floating above the open deck. Desktop (`>= 640px`) picker
+sizing is unchanged.
+
+With the hamburger retired there is no top-left button to avoid, so `#canvas-main` spans the
+full viewport width on mobile (`width: 100%; max-width: 100vw`, collapsed state included — the
+transform, not a narrower box, slides it off-screen). The `.canvas-header-mobile` row
+(`Tabs (N) ▼` + `×`) is the column's only chrome. Desktop canvas sizing is unchanged.
+
 ## Configuration
 
 No bespoke config; the mobile UI rides the `http` group — see [Configuration — http & terminal](../setup/config.md#http--terminal).
