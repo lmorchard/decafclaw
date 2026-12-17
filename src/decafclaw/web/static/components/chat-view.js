@@ -48,7 +48,7 @@ export class ChatView extends LitElement {
     this._savedScrollHeight = 0;
     this._loadMoreGen = null;
     this._resizeObserver = null;
-    this._hiddenScrollFollowing = null;
+    this._resumeFollowing = null;
     this._showContextProvenance = loadShowContextProvenance();
     this._subagents = [];
   }
@@ -134,7 +134,11 @@ export class ChatView extends LitElement {
     };
     // Track scroll position + auto-load older messages
     this.addEventListener('scroll', () => {
-      this._showScrollBtn = !this.#isNearBottom();
+      // A scroll event while suspended is the browser moving the offset, not
+      // the user: keep the captured follow intent from being overwritten.
+      if (this._resumeFollowing === null) {
+        this._showScrollBtn = !this.#isNearBottom();
+      }
       if (this._hasMore && !this._loadingMore && this.scrollTop < 100) {
         this.#handleLoadMore();
       }
@@ -147,26 +151,42 @@ export class ChatView extends LitElement {
       });
       this._resizeObserver.observe(this);
     }
-    // Mobile browsers move the scroll offset while the page is hidden —
-    // screen lock/unlock, tab restoration, and viewport recalculation on
-    // resume can leave a transcript that was following the bottom stranded
-    // above the newest messages (the mobile "scrolls backward when losing &
-    // regaining focus" report, #2175). Snapshot the follow intent while
-    // hidden and re-pin a follower to the bottom once visible, so the
-    // browser's own scroll restoration/anchoring cannot leave the view adrift.
-    // A user who deliberately scrolled up keeps their position.
-    this._onVisibilityChange = () => {
-      if (document.visibilityState === 'hidden') {
-        this._hiddenScrollFollowing = !this._showScrollBtn;
-        return;
+    // Mobile browsers move the scroll offset while the page is hidden or
+    // unfocused — screen lock/unlock, app switch, tab restoration, bfcache,
+    // and viewport recalculation on resume can leave a transcript that was
+    // following the bottom stranded above the newest messages (the mobile
+    // "scrolls backward when losing & regaining focus" report, #2175).
+    // Snapshot the follow intent on every suspension path and re-pin a
+    // follower when any resume path fires. A user who deliberately scrolled
+    // up keeps their position.
+    this._captureResumeIntent = () => {
+      if (this._resumeFollowing === null) {
+        this._resumeFollowing = !this._showScrollBtn;
       }
-      const following = this._hiddenScrollFollowing;
-      this._hiddenScrollFollowing = null;
+    };
+    this._resumeScroll = () => {
+      const following = this._resumeFollowing;
+      this._resumeFollowing = null;
       // The deferred rAF re-application in #scrollToBottom lands after the
       // browser's own resume-time scroll adjustments settle.
       if (following) this.#scrollToBottom();
     };
+    this._onVisibilityChange = () => {
+      if (document.visibilityState === 'hidden') {
+        this._captureResumeIntent();
+        return;
+      }
+      this._resumeScroll();
+    };
+    this._onPageHide = () => this._captureResumeIntent();
+    this._onWindowBlur = () => this._captureResumeIntent();
+    this._onWindowFocus = () => this._resumeScroll();
+    this._onPageShow = () => this._resumeScroll();
     document.addEventListener('visibilitychange', this._onVisibilityChange);
+    window.addEventListener('blur', this._onWindowBlur);
+    window.addEventListener('focus', this._onWindowFocus);
+    window.addEventListener('pagehide', this._onPageHide);
+    window.addEventListener('pageshow', this._onPageShow);
     this._onContextProvenancePreference = (e) => {
       this._showContextProvenance = Boolean(e.detail?.enabled);
     };
@@ -179,6 +199,10 @@ export class ChatView extends LitElement {
     this._resizeObserver?.disconnect();
     this._resizeObserver = null;
     document.removeEventListener('visibilitychange', this._onVisibilityChange);
+    window.removeEventListener('blur', this._onWindowBlur);
+    window.removeEventListener('focus', this._onWindowFocus);
+    window.removeEventListener('pagehide', this._onPageHide);
+    window.removeEventListener('pageshow', this._onPageShow);
     document.removeEventListener(PREFERENCE_EVENT, this._onContextProvenancePreference);
   }
 
