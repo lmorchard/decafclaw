@@ -101,7 +101,9 @@ Legacy migrations:
 
 - **Refuse** (before confirmation, reading, or mutation): `web_tokens.json`, `browser_tokens.json`, `mcp_oauth/**`, `*.pem`, `*.key`, `**/keys/*`, `service_account*.json` (checked after symlink/path resolution). `admin_list` shows filenames but refuses descending into refused dirs.
 - **Redact** (`admin_read` on `config.json` and `mcp_servers.json`): replaces `secret`-annotated fields (`metadata={"secret": True}` in `config_types.py`) and raw-dict paths (`env.*`, `skills.*.*`, `mcpServers.*.env.*`, `mcpServers.*.headers.*`) with `<redacted>`. Writes containing `<redacted>` are refused, including on recovery paths. Invalid JSON in redactable files fails closed.
-- **Extend**: operators add globs to `secret_policy.refuse_paths` or dotted paths to `secret_policy.redact_paths` in `config.json`. See [Admin Files](../tools/reference.md#admin-files-toolsadmin_toolspy).
+- **Extend**: operators add globs to `secret_policy.refuse_paths` or dotted paths to `secret_policy.redact_paths` in `config.json`, and correct tool-output env redaction with `secret_policy.env_secret_keys` / `env_non_secret_keys` (see below). See [Admin Files](../tools/reference.md#admin-files-toolsadmin_toolspy).
+
+Tool-output scrubbing (`src/decafclaw/output_redaction.py`) treats only credential-shaped `env` config keys as secrets (`*_KEY`, `*_TOKEN`, `*_SECRET`, `*_PASSWORD`, `AUTH*`, ...), so non-secret settings like `WORKDIR=/some/path` are not redacted from tool results or flagged (#2607). Operators correct a miss in either direction: `env_secret_keys` forces a key in, `env_non_secret_keys` exempts one (an exemption wins a conflict). Env values shorter than 8 characters are never scrubbed.
 
 This is best-effort harm reduction, not a watertight security boundary.
 

@@ -75,7 +75,9 @@ context, a spill capture, or the archive. Flagged results get a
 keeps `is_error` false. On top of the guard's own regex tier, the shared #2444
 scrubber (`src/decafclaw/output_redaction.py`) redacts high-confidence secrets
 — URL userinfo credentials, HTTP Authorization headers, and
-runtime-configured secret values — to `<redacted>`; the same scrubber also
+runtime-configured secret values (credential-shaped `env` keys plus operator
+corrections via `secret_policy.env_secret_keys` / `env_non_secret_keys`,
+#2607) — to `<redacted>`; the same scrubber also
 protects saved `tool_outputs` capture artifacts and shell stdout/stderr spill
 artifacts.
 

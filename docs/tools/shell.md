@@ -54,7 +54,7 @@ When the auxiliary judge declines with a concrete risk category and actionable `
 ## Parser budget and output secret scrubbing (#2444)
 
 - `security_monitor.evaluate_command` and the read-only classifier check a character budget (`parser_budget.DEFAULT_MAX_COMMAND_CHARS`, 64 KiB) *before* any regex or lexer pass. Oversized or deeply nested commands fail closed in bounded time: `evaluate_command` returns an ASK naming the budget, and the read-only classifier refuses to prove them read-only.
-- Tool results, saved `tool_outputs` artifacts, and shell stdout/stderr spill artifacts are scrubbed for high-confidence secrets by `output_redaction` (URL userinfo credentials, HTTP Authorization headers, runtime-configured secret values, partial-prefix-safe whole-token matching). Like `secret_policy`, this is harm reduction, not a watertight secret boundary.
+- Tool results, saved `tool_outputs` artifacts, and shell stdout/stderr spill artifacts are scrubbed for high-confidence secrets by `output_redaction` (URL userinfo credentials, HTTP Authorization headers, runtime-configured secret values — credential-shaped `env` keys plus operator corrections via `secret_policy.env_secret_keys`/`env_non_secret_keys` (#2607) — partial-prefix-safe whole-token matching). Like `secret_policy`, this is harm reduction, not a watertight secret boundary.
 
 ## Foreground time budget and auto-backgrounding
 

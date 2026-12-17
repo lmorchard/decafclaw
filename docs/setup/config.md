@@ -371,6 +371,10 @@ See [Observability](../architecture/observability.md), [Metrics](../architecture
 | `widgets.web_frame.allow_lan_and_tailnet` | bool | `true` | `WIDGETS_WEB_FRAME_ALLOW_LAN_AND_TAILNET` |
 | `secret_policy.refuse_paths` | list[str] | `[]` | `SECRET_POLICY_REFUSE_PATHS` |
 | `secret_policy.redact_paths` | list[str] | `[]` | `SECRET_POLICY_REDACT_PATHS` |
+| `secret_policy.env_secret_keys` | list[str] | `[]` | `SECRET_POLICY_ENV_SECRET_KEYS` |
+| `secret_policy.env_non_secret_keys` | list[str] | `[]` | `SECRET_POLICY_ENV_NON_SECRET_KEYS` |
+
+The two `env_*_keys` lists correct which `env` config values are treated as secrets for tool-output scrubbing (#2607): by default only credential-shaped keys (`*_KEY`, `*_TOKEN`, `*_SECRET`, `*_PASSWORD`, `AUTH*`, ...) are secrets. `env_secret_keys` forces additional keys in; `env_non_secret_keys` exempts keys whose names look credential-shaped but hold ordinary config (an exemption wins a conflict).
 
 ### `logging`
 
