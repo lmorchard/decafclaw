@@ -516,6 +516,150 @@ def test_extract_degradations_refusal_then_workaround(tmp_path):
     assert degradations[0]["later_tools"] == ["workspace_read"]
     assert "denied" in degradations[0]["refusal"]
     assert isinstance(degradations[0]["message_index"], int)
+    # #2623: hard denials name their kind so telemetry can distinguish them
+    # from policy/confirmation denials the run routes around.
+    assert degradations[0]["kind"] == "hard"
+
+
+def test_extract_degradations_policy_denial_rerouted_is_not_degraded(tmp_path):
+    """#2623: a `requires explicit confirmation` policy denial on one segment
+    of a piped shell chain, which the run routes around, is not degradation.
+
+    Reconstructed from `freeze-sweep` (`conv://schedule-freeze-sweep-
+    20261215-200010`): the first probe (`journalctl ... | grep ...`) was denied
+    by the compound-command policy; the agent took a different route
+    (`git rev-parse` / `git log`) to the same answer, journaled, and notified.
+    The run was healthy — flagging it degraded drowned the mise signal.
+    """
+    path = tmp_path / "archive.jsonl"
+    _write_jsonl(
+        path,
+        [
+            {
+                "role": "assistant",
+                "content": "",
+                "tool_calls": [
+                    {
+                        "id": "c1",
+                        "type": "function",
+                        "function": {
+                            "name": "shell",
+                            "arguments": json.dumps(
+                                {"command": 'journalctl --since "2 hours ago" | grep -iE "starting decafclaw|failed"'}
+                            ),
+                        },
+                    }
+                ],
+            },
+            {
+                "role": "tool",
+                "tool_call_id": "c1",
+                "content": (
+                    "[error: command denied: Security monitor requires explicit confirmation: "
+                    "Autonomous execution of chained shell command requires explicit confirmation: "
+                    'segment 2 of 3 (`grep -iE "starting decafclaw|failed"`) follows `|`]'
+                ),
+            },
+            {
+                "role": "assistant",
+                "content": "",
+                "tool_calls": [
+                    {
+                        "id": "c2",
+                        "type": "function",
+                        "function": {
+                            "name": "shell",
+                            "arguments": json.dumps({"command": "git -C decafclaw rev-parse HEAD"}),
+                        },
+                    }
+                ],
+            },
+            {"role": "tool", "tool_call_id": "c2", "content": "a3a3f3bc8291d6a4805c4509800a70711c2e3f44"},
+            {
+                "role": "assistant",
+                "content": "",
+                "tool_calls": [
+                    {
+                        "id": "c3",
+                        "type": "function",
+                        "function": {
+                            "name": "shell",
+                            "arguments": json.dumps(
+                                {"command": "git -C decafclaw log a3a3f3bc..origin/main --oneline"}
+                            ),
+                        },
+                    }
+                ],
+            },
+            {"role": "tool", "tool_call_id": "c3", "content": "3f2a1b0 docs: refresh mise docs"},
+            {"role": "assistant", "content": "Freeze sweep complete; HEAD matches origin/main."},
+        ],
+    )
+
+    # The rerouted policy denial is not silent degradation.
+    assert extract_degradations(path) == []
+
+    record = run_record(path)
+    assert record["degraded"] is False
+    assert record["has_error"] is False
+    # The evidence is retained as typed telemetry naming the denial kind, so
+    # consumers (mise-inspector) can render "shell chain denied, resumed"
+    # instead of a bare "degraded run".
+    assert len(record["policy_denials"]) == 1
+    denial = record["policy_denials"][0]
+    assert denial["kind"] == "policy"
+    assert denial["tool"] == "shell"
+    assert "requires explicit confirmation" in denial["refusal"]
+    assert denial["later_tools"] == ["shell"]
+    assert isinstance(denial["message_index"], int)
+    # It also remains recovered-error telemetry, not lost.
+    assert any("requires explicit confirmation" in e for e in record["recovered_errors"])
+
+
+def test_extract_degradations_hard_marker_wins_over_policy_marker(tmp_path):
+    """#2623: when a denial result carries both kinds of marker text, the hard
+    marker wins — the genuine #2451 signal is never dismissed as policy chatter."""
+    path = tmp_path / "archive.jsonl"
+    _write_jsonl(
+        path,
+        [
+            {
+                "role": "assistant",
+                "content": "",
+                "tool_calls": [
+                    {
+                        "id": "c1",
+                        "type": "function",
+                        "function": {"name": "shell", "arguments": json.dumps({"command": "rm -rf build/"})},
+                    }
+                ],
+            },
+            {
+                "role": "tool",
+                "tool_call_id": "c1",
+                "content": "[error: command denied by user: the destructive command requires explicit confirmation]",
+            },
+            {
+                "role": "assistant",
+                "content": "",
+                "tool_calls": [
+                    {
+                        "id": "c2",
+                        "type": "function",
+                        "function": {"name": "workspace_read", "arguments": json.dumps({"path": "README.md"})},
+                    }
+                ],
+            },
+            {"role": "tool", "tool_call_id": "c2", "content": "readme body"},
+            {"role": "assistant", "content": "Proceeded without the denied command."},
+        ],
+    )
+
+    degradations = extract_degradations(path)
+
+    assert len(degradations) == 1
+    assert degradations[0]["kind"] == "hard"
+    assert run_record(path)["degraded"] is True
 
 
 def test_extract_degradations_ignores_marker_in_successful_result(tmp_path):
