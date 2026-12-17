@@ -57,7 +57,6 @@ Register factories via `register_extension_type(name, factory, *, default_enable
 | `output_guard` | `TOOL_RESULT` | Scans/redacts tool results for injection and credentials before context and archive | [Output Guard](#output-guard) |
 | `preempt_hints` | `PRE_COMPOSE` (`EPILOGUE`) | Keyword-matched deferred tool & skill hints | [Pre-emptive Tool Search](../tools/preemptive-tool-search.md) |
 | `recent_journal` | `PRE_COMPOSE` (`WORKING_MEMORY`) | Unseen recent journal entries | [Context Composer](context-composer.md#vault-guide-standing-models-and-recent-journal) |
-| `reflection` | `CANDIDATE_RESPONSE` | Response judge + retry loop | [Self-Reflection](../behavior/reflection.md) |
 | `scratchpad_notes` | `PRE_COMPOSE` (`WORKING_MEMORY`) | Unseen per-conversation `notes.md` entries | [Notes](../memory/notes.md) |
 | `standing_models` | `PRE_COMPOSE` (`HEAD`) | L1 abstracts of `memory.standing_models` pages | [Context Composer](context-composer.md#vault-guide-standing-models-and-recent-journal) |
 | `vault_guide` | `PRE_COMPOSE` (`HEAD`) | Vault root `AGENTS.md` instructions | [Context Composer](context-composer.md#vault-guide-standing-models-and-recent-journal) |
@@ -107,6 +106,10 @@ Out-of-band `ON_TURN_SETTLE` observer for harness friction (tool `[error:` / non
 Options: `model` (default: `effective_default_model`), `dedup_ttl_seconds` (3600), `max_transcript_chars` (12000). **Privacy:** sends raw unredacted transcript tails to the configured model; use a local or trusted model.
 
 Triage uses `contrib/skills/improvement-inbox`; the companion batched scan for invisible repeated toil is [Procedural Toil Audit](../tools/toil-audit.md).
+
+### `reflection` (`src/decafclaw/extensions/reflection.py`)
+
+Response judge + retry loop on `CANDIDATE_RESPONSE` (#1508). Opt-in (#2580): not default-enabled, so `load_config` seeds no entry and a default agent makes no judge calls. An explicit `extensions.reflection` entry mounts the hook, and `reflection.enabled: true` (also default `false`) lets the judge run — keep both for narrow, evidence-bearing judges such as source grounding (#529) or pre-write safety (#530). See [Self-Reflection](../behavior/reflection.md).
 
 ## Configuration
 

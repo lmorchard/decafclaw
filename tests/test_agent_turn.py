@@ -1740,12 +1740,28 @@ async def test_run_agent_turn_archives_messages(ctx):
 # -- Reflection integration tests --------------------------------------------
 
 
+@pytest.fixture
+def refl_ctx(ctx):
+    """``ctx`` with the reflection extension explicitly mounted.
+
+    #2580 retired reflection from the default-enabled seed set, so the
+    shared ``ctx`` fixture no longer mounts it. These tests exercise the
+    judge path, which is now an explicit opt-in (an ``extensions.reflection``
+    entry plus ``reflection.enabled: true``).
+    """
+    from decafclaw.extensions.reflection import ReflectionExtension
+
+    ctx.extension_manager.register("reflection", ReflectionExtension({}, ctx.config))
+    ctx.extension_manager.enable("reflection")
+    return ctx
+
+
 @pytest.mark.asyncio
-async def test_reflection_pass_delivers_normally(ctx):
+async def test_reflection_pass_delivers_normally(refl_ctx):
     """When the judge passes, the response is delivered as-is."""
-    ctx.config.llm.streaming = False
-    ctx.config.system_prompt = "test"
-    ctx.config.reflection = ReflectionConfig(enabled=True)
+    refl_ctx.config.llm.streaming = False
+    refl_ctx.config.system_prompt = "test"
+    refl_ctx.config.reflection = ReflectionConfig(enabled=True)
 
     with (
         patch("decafclaw.agent.call_llm", new_callable=AsyncMock) as mock_llm,
@@ -1755,7 +1771,7 @@ async def test_reflection_pass_delivers_normally(ctx):
         mock_eval.return_value = ReflectionResult(passed=True)
 
         history = []
-        result = await run_agent_turn(ctx, "question", history)
+        result = await run_agent_turn(refl_ctx, "question", history)
 
     assert result.text == "Good answer"
     assert len(history) == 2  # user + assistant
@@ -1763,11 +1779,11 @@ async def test_reflection_pass_delivers_normally(ctx):
 
 
 @pytest.mark.asyncio
-async def test_reflection_fail_retries(ctx):
+async def test_reflection_fail_retries(refl_ctx):
     """When the judge fails, critique is injected and agent retries."""
-    ctx.config.llm.streaming = False
-    ctx.config.system_prompt = "test"
-    ctx.config.reflection = ReflectionConfig(enabled=True, max_retries=2)
+    refl_ctx.config.llm.streaming = False
+    refl_ctx.config.system_prompt = "test"
+    refl_ctx.config.reflection = ReflectionConfig(enabled=True, max_retries=2)
 
     call_count = 0
 
@@ -1792,7 +1808,7 @@ async def test_reflection_fail_retries(ctx):
         patch("decafclaw.reflection.evaluate_response", new_callable=AsyncMock, side_effect=mock_eval_side_effect),
     ):
         history = []
-        result = await run_agent_turn(ctx, "question", history)
+        result = await run_agent_turn(refl_ctx, "question", history)
 
     assert result.text == "Better answer"
     # History: user, failed assistant, critique (user), final assistant
@@ -1803,11 +1819,11 @@ async def test_reflection_fail_retries(ctx):
 
 
 @pytest.mark.asyncio
-async def test_reflection_max_retries_delivers_last(ctx):
+async def test_reflection_max_retries_delivers_last(refl_ctx):
     """After max retries, deliver the last response regardless."""
-    ctx.config.llm.streaming = False
-    ctx.config.system_prompt = "test"
-    ctx.config.reflection = ReflectionConfig(enabled=True, max_retries=1)
+    refl_ctx.config.llm.streaming = False
+    refl_ctx.config.system_prompt = "test"
+    refl_ctx.config.reflection = ReflectionConfig(enabled=True, max_retries=1)
 
     with (
         patch("decafclaw.agent.call_llm", new_callable=AsyncMock) as mock_llm,
@@ -1818,7 +1834,7 @@ async def test_reflection_max_retries_delivers_last(ctx):
         mock_eval.return_value = ReflectionResult(passed=False, critique="Still not great")
 
         history = []
-        result = await run_agent_turn(ctx, "question", history)
+        result = await run_agent_turn(refl_ctx, "question", history)
 
     # After 1 retry (max_retries=1), delivers whatever it has (plus escalation nudge)
     assert "Mediocre answer" in result.text
@@ -1828,11 +1844,11 @@ async def test_reflection_max_retries_delivers_last(ctx):
 
 
 @pytest.mark.asyncio
-async def test_reflection_disabled_skips(ctx):
+async def test_reflection_disabled_skips(refl_ctx):
     """Reflection disabled means no judge call."""
-    ctx.config.llm.streaming = False
-    ctx.config.system_prompt = "test"
-    ctx.config.reflection = ReflectionConfig(enabled=False)
+    refl_ctx.config.llm.streaming = False
+    refl_ctx.config.system_prompt = "test"
+    refl_ctx.config.reflection = ReflectionConfig(enabled=False)
 
     with (
         patch("decafclaw.agent.call_llm", new_callable=AsyncMock) as mock_llm,
@@ -1840,18 +1856,18 @@ async def test_reflection_disabled_skips(ctx):
     ):
         mock_llm.return_value = _mock_llm_response("response")
         history = []
-        await run_agent_turn(ctx, "hi", history)
+        await run_agent_turn(refl_ctx, "hi", history)
 
     mock_eval.assert_not_called()
 
 
 @pytest.mark.asyncio
-async def test_reflection_child_skips(ctx):
+async def test_reflection_child_skips(refl_ctx):
     """Child agents skip reflection (via skip_reflection flag)."""
-    ctx.config.llm.streaming = False
-    ctx.config.system_prompt = "test"
-    ctx.config.reflection = ReflectionConfig(enabled=True)
-    ctx.skip_reflection = True
+    refl_ctx.config.llm.streaming = False
+    refl_ctx.config.system_prompt = "test"
+    refl_ctx.config.reflection = ReflectionConfig(enabled=True)
+    refl_ctx.skip_reflection = True
 
     with (
         patch("decafclaw.agent.call_llm", new_callable=AsyncMock) as mock_llm,
@@ -1859,17 +1875,17 @@ async def test_reflection_child_skips(ctx):
     ):
         mock_llm.return_value = _mock_llm_response("child response")
         history = []
-        await run_agent_turn(ctx, "task", history)
+        await run_agent_turn(refl_ctx, "task", history)
 
     mock_eval.assert_not_called()
 
 
 @pytest.mark.asyncio
-async def test_reflection_error_delivers_response(ctx):
+async def test_reflection_error_delivers_response(refl_ctx):
     """If the judge errors, deliver the response as-is."""
-    ctx.config.llm.streaming = False
-    ctx.config.system_prompt = "test"
-    ctx.config.reflection = ReflectionConfig(enabled=True)
+    refl_ctx.config.llm.streaming = False
+    refl_ctx.config.system_prompt = "test"
+    refl_ctx.config.reflection = ReflectionConfig(enabled=True)
 
     with (
         patch("decafclaw.agent.call_llm", new_callable=AsyncMock) as mock_llm,
@@ -1879,14 +1895,14 @@ async def test_reflection_error_delivers_response(ctx):
         mock_eval.return_value = ReflectionResult(passed=True, error="connection timeout")
 
         history = []
-        result = await run_agent_turn(ctx, "hi", history)
+        result = await run_agent_turn(refl_ctx, "hi", history)
 
     assert result.text == "response"
     assert len(history) == 2  # no retry
 
 
 @pytest.mark.asyncio
-async def test_reflection_sees_text_emitted_alongside_tool_calls(ctx):
+async def test_reflection_sees_text_emitted_alongside_tool_calls(refl_ctx):
     """Regression: when the model emits user-visible text alongside tool calls
     (e.g. the postmortem skill's report + vault_write), reflection should
     evaluate the full visible response, not just the trailing no-tools message.
@@ -1895,9 +1911,9 @@ async def test_reflection_sees_text_emitted_alongside_tool_calls(ctx):
     ("I have delivered the report"), so the judge failed — it couldn't see the
     report itself — and burned through reflection retries in a loop.
     """
-    ctx.config.llm.streaming = False
-    ctx.config.system_prompt = "test"
-    ctx.config.reflection = ReflectionConfig(enabled=True)
+    refl_ctx.config.llm.streaming = False
+    refl_ctx.config.system_prompt = "test"
+    refl_ctx.config.reflection = ReflectionConfig(enabled=True)
 
     report_text = "Here is the full postmortem report. Anomaly: ..."
     trailer_text = "I have delivered the report and saved it to the vault."
@@ -1924,7 +1940,7 @@ async def test_reflection_sees_text_emitted_alongside_tool_calls(ctx):
         mock_eval.return_value = ReflectionResult(passed=True)
 
         history = []
-        await run_agent_turn(ctx, "/postmortem", history)
+        await run_agent_turn(refl_ctx, "/postmortem", history)
 
     mock_eval.assert_called_once()
     # agent_response is the 3rd positional arg to evaluate_response
@@ -1952,12 +1968,12 @@ def _collect_reflection_turns(ctx):
 
 
 @pytest.mark.asyncio
-async def test_reflection_turn_emitted_passed_first(ctx):
+async def test_reflection_turn_emitted_passed_first(refl_ctx):
     """A first-pass turn emits one passed_first row with judge token cost."""
-    ctx.config.llm.streaming = False
-    ctx.config.system_prompt = "test"
-    ctx.config.reflection = ReflectionConfig(enabled=True)
-    events = _collect_reflection_turns(ctx)
+    refl_ctx.config.llm.streaming = False
+    refl_ctx.config.system_prompt = "test"
+    refl_ctx.config.reflection = ReflectionConfig(enabled=True)
+    events = _collect_reflection_turns(refl_ctx)
 
     with (
         patch("decafclaw.agent.call_llm", new_callable=AsyncMock) as mock_llm,
@@ -1965,7 +1981,7 @@ async def test_reflection_turn_emitted_passed_first(ctx):
     ):
         mock_llm.return_value = _mock_llm_response("Good answer")
         mock_eval.return_value = ReflectionResult(passed=True, prompt_tokens=150, completion_tokens=8)
-        await run_agent_turn(ctx, "question", [])
+        await run_agent_turn(refl_ctx, "question", [])
 
     assert len(events) == 1
     assert events[0]["outcome"] == "passed_first"
@@ -1977,13 +1993,13 @@ async def test_reflection_turn_emitted_passed_first(ctx):
 
 
 @pytest.mark.asyncio
-async def test_reflection_turn_emitted_passed_after_retry(ctx):
+async def test_reflection_turn_emitted_passed_after_retry(refl_ctx):
     """A retried-then-passed turn emits passed_after_retry with a real delta
     between the first and final response, and summed judge tokens."""
-    ctx.config.llm.streaming = False
-    ctx.config.system_prompt = "test"
-    ctx.config.reflection = ReflectionConfig(enabled=True, max_retries=2)
-    events = _collect_reflection_turns(ctx)
+    refl_ctx.config.llm.streaming = False
+    refl_ctx.config.system_prompt = "test"
+    refl_ctx.config.reflection = ReflectionConfig(enabled=True, max_retries=2)
+    events = _collect_reflection_turns(refl_ctx)
 
     llm_calls = 0
 
@@ -2007,7 +2023,7 @@ async def test_reflection_turn_emitted_passed_after_retry(ctx):
         patch("decafclaw.agent.call_llm", new_callable=AsyncMock, side_effect=llm_side),
         patch("decafclaw.reflection.evaluate_response", new_callable=AsyncMock, side_effect=eval_side),
     ):
-        await run_agent_turn(ctx, "question", [])
+        await run_agent_turn(refl_ctx, "question", [])
 
     assert len(events) == 1
     e = events[0]
@@ -2020,13 +2036,13 @@ async def test_reflection_turn_emitted_passed_after_retry(ctx):
 
 
 @pytest.mark.asyncio
-async def test_reflection_turn_emitted_loop_exhausted(ctx):
+async def test_reflection_turn_emitted_loop_exhausted(refl_ctx):
     """An always-failing judge exhausts retries and emits loop_exhausted even
     though last_reflection is nulled on the skip path."""
-    ctx.config.llm.streaming = False
-    ctx.config.system_prompt = "test"
-    ctx.config.reflection = ReflectionConfig(enabled=True, max_retries=1)
-    events = _collect_reflection_turns(ctx)
+    refl_ctx.config.llm.streaming = False
+    refl_ctx.config.system_prompt = "test"
+    refl_ctx.config.reflection = ReflectionConfig(enabled=True, max_retries=1)
+    events = _collect_reflection_turns(refl_ctx)
 
     with (
         patch("decafclaw.agent.call_llm", new_callable=AsyncMock) as mock_llm,
@@ -2034,24 +2050,24 @@ async def test_reflection_turn_emitted_loop_exhausted(ctx):
     ):
         mock_llm.return_value = _mock_llm_response("Mediocre answer")
         mock_eval.return_value = ReflectionResult(passed=False, critique="Still not great", prompt_tokens=180)
-        await run_agent_turn(ctx, "question", [])
+        await run_agent_turn(refl_ctx, "question", [])
 
     assert len(events) == 1
     assert events[0]["outcome"] == "loop_exhausted"
 
 
 @pytest.mark.asyncio
-async def test_reflection_turn_not_emitted_for_child_agent(ctx):
+async def test_reflection_turn_not_emitted_for_child_agent(refl_ctx):
     """Child agents (skip_reflection) emit no reflection_turn row."""
-    ctx.config.llm.streaming = False
-    ctx.config.system_prompt = "test"
-    ctx.config.reflection = ReflectionConfig(enabled=True)
-    ctx.skip_reflection = True
-    events = _collect_reflection_turns(ctx)
+    refl_ctx.config.llm.streaming = False
+    refl_ctx.config.system_prompt = "test"
+    refl_ctx.config.reflection = ReflectionConfig(enabled=True)
+    refl_ctx.skip_reflection = True
+    events = _collect_reflection_turns(refl_ctx)
 
     with patch("decafclaw.agent.call_llm", new_callable=AsyncMock) as mock_llm:
         mock_llm.return_value = _mock_llm_response("child response")
-        await run_agent_turn(ctx, "question", [])
+        await run_agent_turn(refl_ctx, "question", [])
 
     assert events == []
 

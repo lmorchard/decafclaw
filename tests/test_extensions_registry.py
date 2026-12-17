@@ -268,7 +268,6 @@ def test_legacy_memory_without_mem0_provider_creates_no_extension(tmp_path, monk
         "output_guard",
         "preempt_hints",
         "recent_journal",
-        "reflection",
         "scratchpad_notes",
         "standing_models",
         "vault_guide",
@@ -336,7 +335,6 @@ def test_clean_config_seeds_default_enabled_type(tmp_path, monkeypatch):
         "output_guard",
         "preempt_hints",
         "recent_journal",
-        "reflection",
         "scratchpad_notes",
         "standing_models",
         "vault_guide",
@@ -347,6 +345,23 @@ def test_clean_config_seeds_default_enabled_type(tmp_path, monkeypatch):
     assert entry.enabled is True
     assert entry.type == "diagnostics_and_telemetry"
     assert entry.options == {}
+
+
+def test_reflection_registered_but_opt_in(tmp_path, monkeypatch):
+    """#2580: reflection stays registered for explicit opt-in, but is no
+    longer default-enabled: load_config SHALL NOT seed an entry for it.
+    """
+    agent_dir = tmp_path / "decafclaw"
+    agent_dir.mkdir()
+    (agent_dir / "config.json").write_text(json.dumps({}))
+    monkeypatch.setenv("DATA_HOME", str(tmp_path))
+
+    extensions = load_config().extensions
+
+    assert "reflection" not in extensions
+    meta = get_extension_type_meta("reflection")
+    assert meta is not None
+    assert meta.default_enabled is False
 
 
 def test_declarative_seeding_covers_newly_registered_type(tmp_path, monkeypatch):
@@ -392,7 +407,6 @@ def test_explicit_disabled_entry_yanks_default(tmp_path, monkeypatch):
         "output_guard",
         "preempt_hints",
         "recent_journal",
-        "reflection",
         "scratchpad_notes",
         "standing_models",
         "vault_guide",
@@ -425,7 +439,6 @@ def test_aliased_binding_suppresses_default_seed(tmp_path, monkeypatch):
         "my_diag",
         "preempt_hints",
         "recent_journal",
-        "reflection",
         "scratchpad_notes",
         "standing_models",
         "vault_guide",
