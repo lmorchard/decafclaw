@@ -47,6 +47,7 @@ try:
         container_rm_args,
         container_run_args,
         find_lease,
+        image_exists_args,
         load_env_file,
         merge_env_vars,
         parse_env_assignments,
@@ -59,7 +60,6 @@ try:
         validate_env_id,
         volume_create_args,
         volume_rm_args,
-        image_exists_args,
     )
 except ImportError:
     from scavenger import (  # type: ignore[no-redef]
@@ -76,6 +76,7 @@ except ImportError:
         container_rm_args,
         container_run_args,
         find_lease,
+        image_exists_args,
         load_env_file,
         merge_env_vars,
         parse_env_assignments,
@@ -88,7 +89,6 @@ except ImportError:
         validate_env_id,
         volume_create_args,
         volume_rm_args,
-        image_exists_args,
     )
 
 # Checkpoint metadata: one JSON record per saved checkpoint, mode 0600 like
