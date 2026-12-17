@@ -29,16 +29,22 @@ if _skill_dir not in sys.path:
 
 try:
     from contrib.skills.scavenger.scavenger import (
+        CheckpointRecord,
         DEFAULT_FLEET,
         EnvReservation,
         HostConfig,
         HostStatus,
+        checkpoint_archive_path,
+        checkpoint_delete,
+        checkpoint_list,
         container_limit_flags,
         env_arm_watch,
+        env_checkpoint,
         env_create,
         env_destroy,
         env_exec,
         env_exec_bg,
+        env_fork,
         env_reap,
         env_sync,
         execute_job,
@@ -69,16 +75,22 @@ try:
     )
 except ImportError:
     from scavenger import (  # type: ignore[no-redef]
+        CheckpointRecord,
         DEFAULT_FLEET,
         EnvReservation,
         HostConfig,
         HostStatus,
+        checkpoint_archive_path,
+        checkpoint_delete,
+        checkpoint_list,
         container_limit_flags,
         env_arm_watch,
+        env_checkpoint,
         env_create,
         env_destroy,
         env_exec,
         env_exec_bg,
+        env_fork,
         env_reap,
         env_sync,
         execute_job,
@@ -912,6 +924,119 @@ def scavenger_runner_path(ctx: Any) -> str:
     return runner_script
 
 
+def scavenger_env_checkpoint(ctx: Any, env_id: str, checkpoint_id: str) -> str:
+    """Snapshot a container environment (rootfs image + /workspace archive) for fast forking."""
+    invalid = _env_id_error(env_id) or _env_id_error(checkpoint_id)
+    if invalid:
+        return invalid
+    fleet = load_fleet_config()
+    if not fleet:
+        return "Error: No fleet configuration found."
+    try:
+        record = env_checkpoint(fleet, env_id, checkpoint_id)
+    except Exception as e:
+        return f"Failed to create checkpoint: {e}"
+    archive = checkpoint_archive_path(record.snapshot_path)
+    size = os.path.getsize(archive) if os.path.isfile(archive) else 0
+    return (
+        f"Checkpoint '{record.checkpoint_id}' captured from environment '{record.source_env}' on {record.host}.\n"
+        f"Image: {record.image}\n"
+        f"Workspace archive: {archive} ({size} bytes)\n"
+        f"Fork with scavenger_env_fork(checkpoint_id='{record.checkpoint_id}', new_env_id=...). "
+        "Controller-side env_vars are never baked into the image or snapshot."
+    )
+
+
+def scavenger_checkpoint_list(ctx: Any) -> str:
+    """List saved environment checkpoints."""
+    records = checkpoint_list()
+    if not records:
+        return "No checkpoints saved."
+    lines = []
+    for r in records:
+        archive = checkpoint_archive_path(r.snapshot_path)
+        size = os.path.getsize(archive) if os.path.isfile(archive) else 0
+        lines.append(
+            f"- {r.checkpoint_id}: host={r.host}, source_env={r.source_env}, "
+            f"image={r.image}, archive={archive} ({size} bytes), created={time.strftime('%Y-%m-%d %H:%M:%S', time.localtime(r.created_at))}"
+        )
+    return "Saved checkpoints:\n" + "\n".join(lines)
+
+
+def scavenger_checkpoint_delete(ctx: Any, checkpoint_id: str) -> str:
+    """Delete a checkpoint's image, workspace archive, and record."""
+    invalid = _env_id_error(checkpoint_id)
+    if invalid:
+        return invalid
+    fleet = load_fleet_config()
+    if not fleet:
+        return "Error: No fleet configuration found."
+    try:
+        warning = checkpoint_delete(fleet, checkpoint_id)
+    except Exception as e:
+        return f"Failed to delete checkpoint: {e}"
+    note = f"\nWarning: {warning}" if warning else ""
+    return f"Checkpoint '{checkpoint_id}' deleted (image, workspace archive, and record).{note}"
+
+
+def scavenger_env_fork(
+    ctx: Any,
+    checkpoint_id: str,
+    new_env_id: str,
+    ttl: str = "2h",
+    network: str = "default",
+    env_vars: Optional[Dict[str, str]] = None,
+    providers: Optional[List[str]] = None,
+    include_gh_token: bool = False,
+) -> str:
+    """Materialize a fresh environment from a checkpoint on the checkpoint's host."""
+    invalid = _env_id_error(checkpoint_id) or _env_id_error(new_env_id)
+    if invalid:
+        return invalid
+    if network not in NETWORK_MODES:
+        return f"Error: Invalid network '{network}'. Use 'none' (no network) or 'default'."
+    fleet = load_fleet_config()
+    if not fleet:
+        return "Error: No fleet configuration found."
+
+    clean_env: Optional[Dict[str, str]] = None
+    if env_vars:
+        if not isinstance(env_vars, dict):
+            return "Error: env_vars must be an object mapping names to values."
+        try:
+            clean_env = parse_env_assignments([f"{k}={v}" for k, v in env_vars.items()])
+        except ValueError as e:
+            return f"Error: {e}"
+
+    seeded, seed_error = _resolve_seed_credentials(ctx, providers, include_gh_token)
+    if seed_error:
+        return seed_error
+    merged: Optional[Dict[str, str]] = None
+    if seeded or clean_env:
+        # Explicit env_vars win over controller-side seeding for the same key.
+        merged = {**seeded, **(clean_env or {})}
+
+    try:
+        res = env_fork(
+            fleet,
+            checkpoint_id,
+            new_env_id,
+            ttl=ttl,
+            network=network,
+            env_vars=merged,
+        )
+    except Exception as e:
+        return f"Failed to fork environment: {e}"
+    env_note = f"\nEnv vars: {', '.join(sorted(merged))}" if merged else ""
+    return (
+        f"Environment '{res.env_id}' forked from checkpoint '{checkpoint_id}' on {res.host}.\n"
+        f"TTL: {res.ttl_seconds}s (expires in {int(res.expires_at - time.time())}s)\n"
+        f"Container: {res.container_name}\n"
+        f"Volume: {res.volume_name}\n"
+        f"Image: {res.image}{env_note}"
+    )
+
+
 TOOLS = {
     "scavenger_probe": scavenger_probe,
     "scavenger_wake": scavenger_wake,
@@ -929,6 +1054,10 @@ TOOLS = {
     "scavenger_env_destroy": scavenger_env_destroy,
     "scavenger_env_list": scavenger_env_list,
     "scavenger_reap": scavenger_reap,
+    "scavenger_env_checkpoint": scavenger_env_checkpoint,
+    "scavenger_env_fork": scavenger_env_fork,
+    "scavenger_checkpoint_list": scavenger_checkpoint_list,
+    "scavenger_checkpoint_delete": scavenger_checkpoint_delete,
     "scavenger_runner_path": scavenger_runner_path,
 }
 
@@ -1374,6 +1503,103 @@ TOOL_DEFINITIONS = [
                 "type": "object",
                 "properties": {},
                 "required": [],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "scavenger_env_checkpoint",
+            "description": "Snapshot a warmed container environment so it can be forked into new environments in seconds: commits the container's rootfs layer to a local checkpoint image and archives its /workspace volume. Controller-side env_vars are never baked into the image or snapshot. Container environments only.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "env_id": {
+                        "type": "string",
+                        "description": "Environment to checkpoint (must have an active lease).",
+                    },
+                    "checkpoint_id": {
+                        "type": "string",
+                        "description": "Name for this checkpoint; it becomes the image tag suffix (scavenger-ckpt-<id>) and the snapshot directory name.",
+                    },
+                },
+                "required": ["env_id", "checkpoint_id"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "scavenger_env_fork",
+            "description": "Materialize a fresh environment from a checkpoint on the checkpoint's host, without re-cloning or re-installing dependencies. Each fork gets its own container and volume, so /workspace edits stay isolated between forks and from the source environment.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "checkpoint_id": {
+                        "type": "string",
+                        "description": "Checkpoint to fork from (see scavenger_checkpoint_list).",
+                    },
+                    "new_env_id": {
+                        "type": "string",
+                        "description": "Identifier for the new environment.",
+                    },
+                    "ttl": {
+                        "type": "string",
+                        "description": "Time to live before auto-reap (e.g. '2h', '30m'). Default: '2h'.",
+                    },
+                    "network": {
+                        "type": "string",
+                        "enum": ["none", "default"],
+                        "description": "Container network mode (default: 'default'). Use 'none' for environments that need no downloads.",
+                    },
+                    "env_vars": {
+                        "type": "object",
+                        "description": "Environment variables passed to every later env-exec in this environment. Stored in a 0600 file on the controller, never inside the checkpoint image or snapshot.",
+                        "additionalProperties": {"type": "string"},
+                    },
+                    "providers": {
+                        "type": "array",
+                        "items": {
+                            "type": "string",
+                            "enum": ["otari-homelab", "openai", "portia-llamacpp", "anthropic"],
+                        },
+                        "description": "Controller-side provider names whose credentials should be seeded into the forked environment's 0600 env_vars store, without passing secret values through tool arguments.",
+                    },
+                    "include_gh_token": {
+                        "type": "boolean",
+                        "description": "When true, seed GH_TOKEN/GITHUB_TOKEN from the controller into the forked environment's 0600 env_vars store.",
+                    },
+                },
+                "required": ["checkpoint_id", "new_env_id"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "scavenger_checkpoint_list",
+            "description": "List saved environment checkpoints (id, host, source environment, image tag, workspace archive).",
+            "parameters": {
+                "type": "object",
+                "properties": {},
+                "required": [],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "scavenger_checkpoint_delete",
+            "description": "Delete a checkpoint: removes its committed image on the host, its workspace archive, and its record. Use when a checkpoint is no longer needed so no orphaned image or archive remains.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "checkpoint_id": {
+                        "type": "string",
+                        "description": "Checkpoint to delete.",
+                    },
+                },
+                "required": ["checkpoint_id"],
             },
         },
     },
