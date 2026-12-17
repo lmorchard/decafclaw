@@ -21,7 +21,7 @@ from typing import TYPE_CHECKING
 
 from decafclaw.media import ToolResult, WidgetRequest
 from decafclaw.skills.web_research.convert import html_to_markdown, is_pdf, pdf_to_text
-from decafclaw.skills.web_research.fetch import FetchConfig, FetchError, FetchedPage, fetch_page
+from decafclaw.skills.web_research.fetch import FetchConfig, FetchedPage, FetchError, fetch_page
 from decafclaw.skills.web_research.llm_extract import ExtractionError, llm_extract_json
 
 if TYPE_CHECKING:

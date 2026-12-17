@@ -131,6 +131,18 @@ def _extract_title(soup: BeautifulSoup) -> str:
     return ""
 
 
+def _attr_str(tag, name: str) -> str:
+    """String view of a tag attribute.
+
+    bs4 models some attributes as possibly list-valued; take the first entry
+    so callers always get a plain string.
+    """
+    value = tag.get(name, "")
+    if isinstance(value, list):
+        value = value[0] if value else ""
+    return str(value or "")
+
+
 def _link_context(anchor) -> str:
     """Surrounding context for a link: the nearest block ancestor's text."""
     node = anchor
@@ -170,7 +182,7 @@ def extract_links(soup: BeautifulSoup, base_url: str = "") -> list[dict]:
     links: list[dict] = []
     seen: set[str] = set()
     for anchor in soup.find_all("a", href=True):
-        href = (anchor.get("href") or "").strip()
+        href = _attr_str(anchor, "href").strip()
         if not href or href.startswith(("javascript:", "mailto:", "tel:", "data:", "#")):
             continue
         absolute = urljoin(base_url, href) if base_url else href
@@ -208,54 +220,85 @@ def _select_main_content(soup: BeautifulSoup):
     return body if body is not None else soup
 
 
+def _collapse_ws(text: str) -> str:
+    return re.sub(r"\s+", " ", text)
+
+
+def _inline_image(child, base_url: str) -> str:
+    alt = _attr_str(child, "alt").strip()
+    raw_src = _attr_str(child, "src")
+    src = urljoin(base_url, raw_src) if base_url else raw_src
+    return f"![{alt}]({src})" if src else ""
+
+
+def _inline_link(child, base_url: str) -> str:
+    href = _attr_str(child, "href").strip()
+    text = _inline_text(child, base_url).strip()
+    if href and not href.startswith(("javascript:", "#")):
+        absolute = urljoin(base_url, href) if base_url else href
+        return f"[{text or href}]({absolute})"
+    return text
+
+
+def _inline_strong(child, base_url: str) -> str:
+    inner = _inline_text(child, base_url).strip()
+    return f"**{inner}**" if inner else ""
+
+
+def _inline_em(child, base_url: str) -> str:
+    inner = _inline_text(child, base_url).strip()
+    return f"*{inner}*" if inner else ""
+
+
+def _inline_code(child, base_url: str) -> str:
+    inner = child.get_text(strip=True)
+    return f"`{inner}`" if inner else ""
+
+
+def _inline_skip(child, base_url: str) -> str:
+    return ""
+
+
+def _inline_br(child, base_url: str) -> str:
+    return "\n"
+
+
+# Per-tag inline renderers; tags absent from this map recurse (containers).
+_INLINE_HANDLERS = {
+    "img": _inline_image,
+    "a": _inline_link,
+    "strong": _inline_strong,
+    "b": _inline_strong,
+    "em": _inline_em,
+    "i": _inline_em,
+    "code": _inline_code,
+    "br": _inline_br,
+    "script": _inline_skip,
+    "style": _inline_skip,
+    "noscript": _inline_skip,
+}
+
+
+def _inline_chunk(child, base_url: str) -> str:
+    """Render one inline child node (text, tag, or container) as Markdown."""
+    name = getattr(child, "name", None)
+    if name is None:
+        return _collapse_ws(str(child))
+    handler = _INLINE_HANDLERS.get(name)
+    if handler is not None:
+        return handler(child, base_url)
+    # Any other container: recurse so nested inline formatting survives.
+    return _inline_text(child, base_url)
+
+
 def _inline_text(node, base_url: str = "") -> str:
     """Render inline children (text, links, emphasis, code, images) as Markdown."""
     parts: list[str] = []
     for child in node.children:
-        name = getattr(child, "name", None)
-        if name is None:
-            text = str(child)
-            text = re.sub(r"\s+", " ", text)
-            if text.strip() or parts:
-                parts.append(text)
-            continue
-        if name in ("script", "style", "noscript"):
-            continue
-        if name == "img":
-            alt = child.get("alt", "").strip()
-            src = urljoin(base_url, child.get("src", "")) if base_url else child.get("src", "")
-            if src:
-                parts.append(f"![{alt}]({src})")
-            continue
-        if name == "a":
-            href = (child.get("href") or "").strip()
-            text = _inline_text(child, base_url).strip()
-            if href and not href.startswith(("javascript:", "#")):
-                absolute = urljoin(base_url, href) if base_url else href
-                parts.append(f"[{text or href}]({absolute})")
-            else:
-                parts.append(text)
-            continue
-        if name in ("strong", "b"):
-            inner = _inline_text(child, base_url).strip()
-            if inner:
-                parts.append(f"**{inner}**")
-            continue
-        if name in ("em", "i"):
-            inner = _inline_text(child, base_url).strip()
-            if inner:
-                parts.append(f"*{inner}*")
-            continue
-        if name == "code":
-            inner = child.get_text(strip=True)
-            if inner:
-                parts.append(f"`{inner}`")
-            continue
-        if name == "br":
-            parts.append("\n")
-            continue
-        # Any other container: recurse so nested inline formatting survives.
-        parts.append(_inline_text(child, base_url))
+        frag = _inline_chunk(child, base_url)
+        # Drop leading whitespace before the first fragment, keep interior gaps.
+        if frag.strip() or parts:
+            parts.append(frag)
     return "".join(parts)
 
 
@@ -357,8 +400,9 @@ def _render_node(node, lines: list[str], base_url: str) -> None:
         lines.append("")
         return
     if name == "img":
-        alt = node.get("alt", "").strip()
-        src = urljoin(base_url, node.get("src", "")) if base_url else node.get("src", "")
+        alt = _attr_str(node, "alt").strip()
+        raw_src = _attr_str(node, "src")
+        src = urljoin(base_url, raw_src) if base_url else raw_src
         if src:
             lines.append(f"![{alt}]({src})")
             lines.append("")

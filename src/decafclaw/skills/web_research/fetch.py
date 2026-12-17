@@ -140,8 +140,7 @@ def _exa_link_entries(result: dict) -> list[dict] | None:
     return entries or None
 
 
-async def _fetch_exa(url: str, cfg: FetchConfig) -> FetchedPage | None:
-    """Tier 2: Exa /contents. Raises FetchError on per-URL crawl errors."""
+def _build_exa_payload(url: str, cfg: FetchConfig) -> dict:
     payload: dict = {
         "urls": [url],
         "maxAgeHours": cfg.exa_max_age_hours,
@@ -153,35 +152,55 @@ async def _fetch_exa(url: str, cfg: FetchConfig) -> FetchedPage | None:
         payload["subpages"] = cfg.exa_subpages
         if cfg.exa_subpage_target:
             payload["subpageTarget"] = cfg.exa_subpage_target
+    return payload
+
+
+def _exa_status_error(url: str, data: dict) -> str | None:
+    """Return the per-URL error text for ``url``, or None when it succeeded.
+
+    HTTP 200 can still carry per-URL crawl errors, so ``statuses[]`` entries
+    for the requested URL are inspected rather than trusting the status code.
+    """
+    for entry in data.get("statuses") or []:
+        if not isinstance(entry, dict):
+            continue
+        entry_url = str(entry.get("id") or "")
+        if entry_url and entry_url != url and not url.startswith(entry_url):
+            continue
+        if entry.get("status") != "success":
+            return str(entry.get("error") or entry.get("status") or "unknown error")
+    return None
+
+
+def _match_exa_result(results: list, url: str) -> dict | None:
+    """Prefer the result whose URL matches the request; else the first dict."""
+    for result in results:
+        if isinstance(result, dict) and str(result.get("url") or "") == url:
+            return result
+    first = results[0] if results else None
+    return first if isinstance(first, dict) else None
+
+
+async def _fetch_exa(url: str, cfg: FetchConfig) -> FetchedPage | None:
+    """Tier 2: Exa /contents. Raises FetchError on per-URL crawl errors."""
     timeout = max(cfg.timeout_sec, cfg.exa_livecrawl_timeout_sec + 10.0)
     async with _client(cfg, timeout=timeout) as client:
         resp = await client.post(
             f"{cfg.exa_api_url.rstrip('/')}/contents",
-            json=payload,
+            json=_build_exa_payload(url, cfg),
             headers={"x-api-key": cfg.exa_api_key, "Content-Type": "application/json"},
         )
     resp.raise_for_status()
     data = resp.json()
     if not isinstance(data, dict):
         raise FetchError("exa /contents returned a non-object JSON body")
-    # HTTP 200 can still carry per-URL crawl errors: inspect statuses[] and
-    # treat a non-success entry for the requested URL as a tier failure.
-    for status_entry in data.get("statuses") or []:
-        if not isinstance(status_entry, dict):
-            continue
-        entry_url = str(status_entry.get("id") or "")
-        if entry_url and entry_url != url and not url.startswith(entry_url):
-            continue
-        if status_entry.get("status") != "success":
-            detail = status_entry.get("error") or status_entry.get("status") or "unknown error"
-            raise FetchError(f"exa per-URL status for {url}: {detail}")
+    status_error = _exa_status_error(url, data)
+    if status_error is not None:
+        raise FetchError(f"exa per-URL status for {url}: {status_error}")
     results = data.get("results") or []
     if not isinstance(results, list) or not results:
         return None
-    result = next(
-        (r for r in results if isinstance(r, dict) and str(r.get("url") or "") == url),
-        results[0] if isinstance(results[0], dict) else None,
-    )
+    result = _match_exa_result(results, url)
     if result is None:
         return None
     text = result.get("text") or result.get("rawText") or ""
