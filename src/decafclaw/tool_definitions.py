@@ -190,8 +190,8 @@ def _preloaded_skill_defs(ctx: "Context") -> list:
 def collect_all_tool_defs(ctx: "Context") -> list:
     """Gather all available tool definitions (core + skill + MCP + extra).
 
-    Does NOT apply allowed_tools filter — returns the full unfiltered set
-    so classification can see everything before deciding what to defer.
+    Does NOT apply allowed_tools / disallowed_tools filters — returns the full
+    unfiltered set; callers (such as build_tool_list) apply those filters.
     """
     # Skill tools first — activated skill tools get priority positioning
     # so the model sees them before the long tail of core tools
@@ -322,6 +322,19 @@ def build_tool_list(ctx: "Context", *, all_defs: list | None = None) -> tuple[li
     """
     if all_defs is None:
         all_defs = collect_all_tool_defs(ctx)
+
+    # Apply allowed_tools / disallowed_tools filters BEFORE classify_tools so
+    # un-granted or disallowed tools cannot consume the active-tool token budget
+    # and push granted normal/low tools into deferred (#2624).
+    allowed = ctx.tools.allowed
+    disallowed = ctx.tools.disallowed or set()
+
+    if allowed is not None:
+        all_defs = [t for t in all_defs if t.get("function", {}).get("name") in allowed]
+
+    if disallowed:
+        all_defs = [t for t in all_defs if t.get("function", {}).get("name") not in disallowed]
+
     # Restoration walks activated skills from a set. Canonicalize candidates
     # before budget selection so identical capabilities yield identical schemas.
     all_defs = sorted(all_defs, key=lambda td: td.get("function", {}).get("name", ""))
@@ -344,18 +357,6 @@ def build_tool_list(ctx: "Context", *, all_defs: list | None = None) -> tuple[li
         suppressed_mcp_servers=suppressed,
         active_floor=get_active_floor(ctx),
     )
-
-    # Apply allowed_tools / disallowed_tools filters
-    allowed = ctx.tools.allowed
-    disallowed = ctx.tools.disallowed or set()
-
-    if allowed is not None:
-        active = [t for t in active if t.get("function", {}).get("name") in allowed]
-        deferred = [t for t in deferred if t.get("function", {}).get("name") in allowed]
-
-    if disallowed:
-        active = [t for t in active if t.get("function", {}).get("name") not in disallowed]
-        deferred = [t for t in deferred if t.get("function", {}).get("name") not in disallowed]
 
     # Monotonic membership (#2382): everything shown active in this or any
     # earlier build of this conversation joins the floor, so a later budget
