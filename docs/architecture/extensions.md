@@ -2,6 +2,10 @@
 
 Runtime middleware extensions subscribe lifecycle hooks on the `EventBus` without modifying core turn code. Configure under `config.extensions` (`ExtensionConfig`: `enabled`, `type`, `options` in [`config_types.py`](../../src/decafclaw/config_types.py)). See [Configuration — `extensions`](../setup/config.md#skills-extensions-env).
 
+## How it works
+
+Extensions subscribe to `TurnLifecycle` hooks on the `EventBus`; the manager invokes them in phase order around the LLM call, and hook results are folded into the context or ignored. Registration lives in the type registry (`extensions/`), default-on extensions are seeded per agent, and every failure path is fail-open so a broken extension can never stall a turn.
+
 ## Protocol
 
 ```python
@@ -103,3 +107,15 @@ Out-of-band `ON_TURN_SETTLE` observer for harness friction (tool `[error:` / non
 Options: `model` (default: `effective_default_model`), `dedup_ttl_seconds` (3600), `max_transcript_chars` (12000). **Privacy:** sends raw unredacted transcript tails to the configured model; use a local or trusted model.
 
 Triage uses `contrib/skills/improvement-inbox`; the companion batched scan for invisible repeated toil is [Procedural Toil Audit](../tools/toil-audit.md).
+
+## Configuration
+
+Configured per extension under `config.extensions` (`ExtensionConfig`: `enabled`, `type`, `options`). See [Configuration — skills, extensions, env](../setup/config.md#skills-extensions-env).
+
+## See also
+
+- [Context Composer](context-composer.md)
+- [Reflection](../behavior/reflection.md)
+- [Asides](../behavior/asides.md)
+- [Pre-emptive Tool Search](../tools/preemptive-tool-search.md)
+- Tests: [`tests/test_extensions_registry.py`](../../tests/test_extensions_registry.py), [`tests/test_reflection_extension.py`](../../tests/test_reflection_extension.py)

@@ -2,6 +2,10 @@
 
 This supply-chain policy applies to the three npm projects in this repository: `src/decafclaw/web/static/` (Web UI vendor bundle), `tui/` (terminal UI), and `contrib/android/` (Expo and React Native voice client). Python dependencies (`uv`) are outside this scope.
 
+## How it works
+
+npm installs in this repo always run with `--ignore-scripts`, so no dependency lifecycle script executes unless its package is allowlisted and rebuilt explicitly via `npm rebuild`. Direct dependencies are exact-pinned, and `make check-npm-policy` fails on drift from the policy.
+
 ## Pinning rule
 
 - Direct dependencies in every `package.json` must be exact-pinned (`^` and `~` ranges are forbidden; `file:`, `git+`, and `npm:` aliases are permitted).
@@ -22,3 +26,12 @@ If a package requires install or build scripts, list it in the adjacent `.npm-sc
 2. Regenerate the lockfile through the policy path: run `make vendor` for `web/static` (which rebuilds the committed bundle), or run `npm install --ignore-scripts` in `tui/` or `contrib/android/`.
 3. Commit `package.json`, `package-lock.json`, and any updated vendor bundle.
 4. Run `make check` and the JS and TUI test targets.
+
+## Configuration
+
+The policy is enforced by Makefile targets, not runtime configuration — see `make check-npm-policy` and the [Configuration Reference](config.md).
+
+## See also
+
+- [Installation](installation.md)
+- [Web UI](../interfaces/web-ui.md)

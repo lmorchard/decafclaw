@@ -2,6 +2,10 @@
 
 Deploy DecafClaw as a persistent systemd user service on a Debian 12+ VM.
 
+## How it works
+
+Deploy runs as a systemd user service: `scripts/deploy.sh` applies updates, the unit carries the stop budget and resource limits, and post-start hooks (like the deploy watch) extend the chain. Subagent memory limits and shell scope limits keep a runaway child from taking the host down.
+
 ## Quick Start
 
 1. Clone the repository and run the VM setup script:
@@ -123,3 +127,14 @@ this setup disables certificate validation. See
 - Service fails: run `journalctl --user -u decafclaw -n 50` or `uv run decafclaw`.
 - Bot silent in Mattermost: make sure that only one instance is running, and check `MATTERMOST_REQUIRE_MENTION`.
 - MCP failures: run `journalctl --user -u decafclaw | grep "MCP server"`, and make sure that `npx` and `uvx` are on `PATH`.
+
+## Configuration
+
+Runtime knobs live in the app config, not the unit — see the [Configuration Reference](config.md); systemd-level limits are documented above.
+
+## See also
+
+- [Installation](installation.md)
+- [Deploy Watch](../behavior/deploy-watch.md)
+- [Notifications](../behavior/notifications.md)
+- Tests: [`tests/test_stop_budget.py`](../../tests/test_stop_budget.py)

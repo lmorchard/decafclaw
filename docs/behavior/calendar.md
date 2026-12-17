@@ -2,6 +2,10 @@
 
 One-shot and recurring (RFC 5545 `RRULE`) reminders firing at absolute wall-clock times into a conversation or a dedicated session (`TurnKind.WAKE`). Separate from [Scheduled Tasks](schedules.md) (cron in fresh conversations) and [Background Wake](background-wake.md).
 
+## How it works
+
+Calendar events are stored per conversation as JSON; a poller compares due times against the wall clock and enqueues due events into the conversation as scheduled turns. Recurring events expand RFC 5545 `RRULE`s, and restart recovery re-fires events that came due while the server was down.
+
 ## Storage (`data/{agent_id}/calendar/{conv_id}.json`)
 
 Stored outside the workspace by origin conversation (`conv_id`). Deleting the origin conversation cancels pending events and removes the sidecar.
@@ -29,3 +33,14 @@ Web UI **Calendar** tab (`src/decafclaw/web/calendar_routes.py`, refreshes on `c
 - `POST /api/calendar/events/{event_id}/snooze`, `POST .../run` (rehearses immediately without advancing recurring state or touching `status`; no agent tool exists for `run`)
 
 Scope limits: no exception dates, all-day events, attendees, attachments, or external CalDAV/Google sync.
+
+## Configuration
+
+No bespoke config keys; firing behavior is documented above. See the [Configuration Reference](../setup/config.md).
+
+## See also
+
+- [Schedules](schedules.md)
+- [Reminders](reminders.md)
+- [Web UI](../interfaces/web-ui.md)
+- Tests: [`tests/test_calendar.py`](../../tests/test_calendar.py), [`tests/test_calendar_recurrence.py`](../../tests/test_calendar_recurrence.py), [`tests/test_calendar_routes.py`](../../tests/test_calendar_routes.py)

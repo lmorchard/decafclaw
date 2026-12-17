@@ -2,6 +2,10 @@
 
 The `shell` tool (`src/decafclaw/tools/shell_tools.py`) runs commands under `/bin/sh` (or verbatim scripts via `code` + `interpreter`), gated by a layered security and approval pipeline (`check_shell_approval()`).
 
+## How it works
+
+Commands run under `/bin/sh` (or verbatim scripts via `code` + `interpreter`) through a layered gate: a catastrophic-pattern blocklist, an auxiliary-LLM pre-approval for low-risk commands, and interactive user confirmation otherwise. The shared `check_shell_approval()` owns that logic; refusals are classified so the circuit breaker ignores them.
+
 ## Invocation contract
 
 ### `/bin/sh` command mode (`command`)
@@ -58,6 +62,13 @@ By default `shell` blocks up to `shell.max_runtime_sec` (30s). When `shell.foreg
 - If it finishes in time, it returns a normal foreground result (no wake or archive event).
 - If it exceeds the budget, it hands off to `BackgroundJobManager` (`background.default_max_lifetime_sec`, default 3600s, starting at handoff) and returns the job ID and PID. See [Background Job Agent Wake](../behavior/background-wake.md).
 
-## Resource limits and configuration
+## Configuration
 
 Commands run in transient systemd scopes (`MemoryMax=40%`, `MemorySwapMax=0`, `CPUWeight=50`, `TasksMax=512`). See [Deployment](../setup/deployment.md#shell-command-limits) and [Configuration](../setup/config.md#shell).
+
+## See also
+
+- [Deployment](../setup/deployment.md)
+- [Configuration Reference](../setup/config.md)
+- [Tool Reference](reference.md)
+- Tests: [`tests/test_shell_approval.py`](../../tests/test_shell_approval.py), [`tests/test_shell_dialect.py`](../../tests/test_shell_dialect.py)

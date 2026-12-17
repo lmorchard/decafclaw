@@ -2,6 +2,10 @@
 
 Contrib skill (`contrib/skills/kindle/`) that syncs Kindle highlights and notes from `read.amazon.com/notebook` into per-book vault pages.
 
+## How it works
+
+The skill syncs Kindle highlights and notes from `read.amazon.com` (via the `kindle` client library), normalizes them into vault pages under a configurable folder layout, and can schedule incremental syncs.
+
 ## Installation & Setup
 
 1. Expose `DECAFCLAW_REPO` in `.env` and add `$DECAFCLAW_REPO/contrib/skills/kindle` to `extra_skill_paths` in `config.json` (see [Contrib Skills README](../../contrib/skills/README.md)).
@@ -14,7 +18,7 @@ Contrib skill (`contrib/skills/kindle/`) that syncs Kindle highlights and notes 
 - **Scheduled:** Daily at 5am UTC via `SCHEDULE.md` (requires `skills.kindle.enabled: true` and admin schedule opt-in).
 - **Pages:** Written to `agent/pages/kindle/<asin>-<title-slug>.md` with `## Highlights` (tracked by `<!-- annotation-id: ... -->` comments) and `## Archived` (deleted highlights struck through). Pages are overwritten on sync — keep manual notes on separate pages. Each `kindle_sync_all` logs a `[ingested, kindle]` journal entry.
 
-## Configuration (`skills.kindle` / `KINDLE_*`)
+## Configuration
 
 | Key | Default | Description |
 |---|---|---|
@@ -30,3 +34,9 @@ Contrib skill (`contrib/skills/kindle/`) that syncs Kindle highlights and notes 
 ## Tools & Notes
 
 Tools: `kindle_list_books`, `kindle_fetch_highlights`, `kindle_sync_book`, `kindle_sync_all`. Uses `curl_cffi` with Chrome TLS impersonation (isolated in `_fetch_books_list_html` / `_fetch_book_highlights_html`).
+
+## See also
+
+- [Skills Overview](overview.md)
+- [Vault](../memory/vault.md)
+- [SKILL.md](../../contrib/skills/kindle/SKILL.md)

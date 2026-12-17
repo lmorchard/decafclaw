@@ -2,7 +2,7 @@
 
 This document is a narrative walkthrough of how the DecafClaw harness fits together. DecafClaw is the runtime around a model — tool loop, context composer, hooks, permissions, vault, MCP, and compaction — while the configured primary agent (and any specialists) supplies the identity and instructions that run inside it. For terminology, see the [Glossary](../glossary.md); for coding conventions, see [CLAUDE.md](../../CLAUDE.md).
 
-## The big picture
+## How it works
 
 ```
 ┌────────────────────────────────────────────────────────────────┐
@@ -123,3 +123,15 @@ Skills ([Skills Overview](../skills/overview.md)) provide instructions (`SKILL.m
 - [Conversations and Compaction](../memory/conversations.md)
 - [Sub-Agent Delegation](../behavior/delegation.md)
 - [Tools Reference](../tools/reference.md)
+
+## Configuration
+
+One central config surface backs every subsystem: see the [Configuration Reference](../setup/config.md).
+
+## See also
+
+- [Context Composer](context-composer.md)
+- [Extensions](extensions.md)
+- [Conversations](../memory/conversations.md)
+- [Tool Reference](../tools/reference.md)
+- Tests: [`tests/test_agent_turn.py`](../../tests/test_agent_turn.py), [`tests/test_conversation_manager.py`](../../tests/test_conversation_manager.py)

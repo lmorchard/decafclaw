@@ -2,6 +2,10 @@
 
 Skills with `user-invocable: true` can be triggered directly as `!command` in Mattermost or `/command` in the Web UI / TUI (alongside `!mcp__<server>__<prompt>` MCP prompts).
 
+## How it works
+
+Skills with `user-invocable: true` register `!name` (Mattermost) and `/name` (web) commands. Invocation substitutes `$ARGUMENTS`/`$0`/`$1` into the skill body, honors `context: fork` and `allowed-tools`, and applies tier trust checks — workspace-tier commands require confirmation.
+
 ## Quick Start
 
 ```yaml
@@ -27,3 +31,13 @@ Type `!help` or `/help` to list available commands. The Web UI autocompletes com
 ## Discovery & Trust
 
 Commands are discovered from all skill tiers (`workspace > admin > bundled > extra`). Workspace-tier `!commands` never grant tool/shell pre-approvals or activate `requires_skills` dependencies without confirmation ([Skills Overview](overview.md#trust-tiers)).
+
+## Configuration
+
+Skill-owned settings resolve through each skill's `SkillConfig` — see [Configuration — skills, extensions, env](../setup/config.md#skills-extensions-env) and [Skills Overview](overview.md).
+
+## See also
+
+- [Skills Overview](overview.md)
+- [Schedules](../behavior/schedules.md)
+- Tests: [`tests/test_commands.py`](../../tests/test_commands.py), [`tests/test_command_tier_trust.py`](../../tests/test_command_tier_trust.py)

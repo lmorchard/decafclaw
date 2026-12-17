@@ -21,3 +21,9 @@ Both `vertex.py` and `openai_compat.py` implement `complete_streaming()` with an
 | `mattermost.stream_throttle_ms` | `MATTERMOST_STREAM_THROTTLE_MS` | `1000` | Mattermost message-edit throttle (ms) |
 
 Per-conversation overrides are available in the Web UI and via WebSocket `set_model`.
+
+## See also
+
+- [Client](client.md)
+- [Web UI](web-ui.md)
+- Tests: [`tests/test_llm_streaming.py`](../../tests/test_llm_streaming.py)

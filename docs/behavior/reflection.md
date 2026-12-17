@@ -38,3 +38,10 @@ Fail-open: judge network/parse errors log and treat the candidate as passing.
 ## Metrics
 
 `reflection_metrics.py` (`telemetry.reflection_metrics_enabled: true`) appends metadata-only rows (`outcome` ∈ `passed_first | passed_after_retry | loop_exhausted | errored | skipped_empty`, `retry_count`, `judge_prompt_tokens`, `judge_completion_tokens`, `char_delta`, `overlap_ratio`, `critique_fingerprint`) to `{workspace}/reflection/metrics.jsonl`. Inspect with `make reflection-stats`.
+
+## See also
+
+- [Loop Breaker](loop-breaker.md)
+- [Extensions](../architecture/extensions.md)
+- [Metrics](../architecture/metrics.md)
+- Tests: [`tests/test_reflection.py`](../../tests/test_reflection.py), [`tests/test_reflection_extension.py`](../../tests/test_reflection_extension.py), [`tests/test_reflection_metrics.py`](../../tests/test_reflection_metrics.py)

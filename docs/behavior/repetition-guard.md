@@ -4,6 +4,10 @@ Pure detection of degenerate token-repetition loops in LLM responses (`src/decaf
 
 This is distinct from the [loop breaker](loop-breaker.md), which watches repeated *tool calls* across turns. The repetition guard watches verbatim text repetition *inside a single response*.
 
+## How it works
+
+The guard watches for verbatim repetition **inside a single LLM response**. During streaming, `StreamRepetitionGuard` accumulates text and aborts on a trip (a non-retryable stream error); after the call, repetition-dominated responses are replaced with `REPETITION_NOTICE` and their tool calls dropped, so looped text never enters history.
+
 ## Detection
 
 `is_repetition_dominated(text)` (completed responses) and `is_runaway_repetition(text)` (streaming fragments) share one conservative core:
@@ -25,3 +29,13 @@ After the call, the agent replaces a tripped (or repetition-dominated) response 
 ## Tests
 
 `tests/test_repetition_guard.py`: detection thresholds (positive on periodic/line loops, negative on legitimate tables/code), guard abort semantics, `emit` propagation, provider early-stop, and the agent-level notice replacement.
+
+## Configuration
+
+No dedicated config keys; tune mild repetition with `presence_penalty` / `frequency_penalty` on the model — see [Providers](../setup/providers.md) and the [Configuration Reference](../setup/config.md).
+
+## See also
+
+- [Loop Breaker](loop-breaker.md)
+- [Providers](../setup/providers.md)
+- Tests: [`tests/test_repetition_guard.py`](../../tests/test_repetition_guard.py)
