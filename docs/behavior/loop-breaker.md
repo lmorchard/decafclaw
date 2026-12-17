@@ -43,3 +43,10 @@ Top-level `loop_breaker` group in `config.json` ([Configuration](../setup/config
 `enabled` (`true`), `repeat_threshold` (`3`), `error_threshold` (`4`), `error_window` (`6`), `exempt_tools` (`("wait", "shell_background_status", "ssh_background_status")`).
 
 Telemetry: `telemetry.loop_breaker_enabled` (`true`) → `workspace/telemetry/loop_breaker.jsonl`.
+
+## See also
+
+- [Repetition Guard](repetition-guard.md)
+- [Reflection](reflection.md)
+- [Tool Reference](../tools/reference.md)
+- Tests: [`tests/test_loop_breaker.py`](../../tests/test_loop_breaker.py), [`tests/test_agent_loop_breaker.py`](../../tests/test_agent_loop_breaker.py)

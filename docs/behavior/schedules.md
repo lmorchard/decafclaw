@@ -2,6 +2,10 @@
 
 Cron-style tasks (`src/decafclaw/schedules.py`) that run as independent `TurnKind.SCHEDULED_TASK` (`TaskMode.SCHEDULED`) turns on a 60-second poll timer (`croniter`).
 
+## How it works
+
+A 60-second poller evaluates each schedule's cron expression (`croniter`) and enqueues due tasks as independent `TurnKind.SCHEDULED_TASK` turns. Each task resolves its prompt, channel, model, and tool allowlist from its Markdown file; permissions are tier-dependent, and dispatch is capacity-aware so overdue tasks queue instead of piling up.
+
 ## Discovery & Precedence
 
 When names collide, the highest-precedence source wins completely (no field merging):
@@ -197,3 +201,15 @@ All `/api/schedules` endpoints require session cookie auth (`src/decafclaw/web/s
 - `GET /api/models` — available model configs for dropdowns
 
 The Web UI **Schedules** sidebar tab provides toggles, metadata chip editors, Milkdown body editor, **Run now**, **Reset to default**, and `?schedule={name}` deep links ([Web UI](../interfaces/web-ui.md#files-schedules-calendar-tags-bookmarks)).
+
+## Configuration
+
+The global switch is `schedules.enabled` (`SCHEDULES_ENABLED=false`); see [Configuration — schedules, pre_script, restart, background, file_watch](../setup/config.md#schedules-pre_script-restart-background-file_watch).
+
+## See also
+
+- [Background Wake](background-wake.md)
+- [Deploy Watch](deploy-watch.md)
+- [Skills Overview](../skills/overview.md)
+- [Web UI](../interfaces/web-ui.md)
+- Tests: [`tests/test_schedules.py`](../../tests/test_schedules.py), [`tests/test_schedules_api.py`](../../tests/test_schedules_api.py), [`tests/test_workspace_schedule_preapproval.py`](../../tests/test_workspace_schedule_preapproval.py)

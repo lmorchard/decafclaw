@@ -6,6 +6,10 @@ Tools marked **✓** have `priority: "critical"` (always in the active tool set)
 
 Tools may return a `WidgetRequest` on `ToolResult.widget` for rich Web UI rendering; see [Widgets](../interfaces/widgets.md).
 
+## How it works
+
+Every tool receives `ctx: Context` first and is grouped by noun into modules under `src/decafclaw/tools/`. `execute_tool` detects sync vs async, runs calls concurrently under a semaphore with per-call timeouts, and returns `ToolResult` (text, or structured `data` rendered as fenced JSON). Errors come back as `ToolResult(text="[error: ...]")`, never bare strings.
+
 ## Core (`tools/core.py`)
 
 | Tool | Always | What it does |
@@ -199,3 +203,15 @@ Active core tools and **trusted** skills (`skills.grants_capability(info)`) can 
 ### Tool usage telemetry
 
 `tool_telemetry.py` (`telemetry.tool_usage_enabled: true`) appends metadata-only records (`timestamp`, `conv_id`, `tool`, `source`, `source_detail`, `outcome`, `duration_ms`, `input_bytes`, `output_bytes` — never args or bodies) to `workspace/tool_usage.jsonl` using `ToolResult.status` (`ToolStatus`). Inspect with `make tool-usage-report`.
+
+## Configuration
+
+Tool timeouts default to `TOOL_TIMEOUT_SEC` (180s) with per-definition overrides; budgets and priorities live under the `agent` group — see the [Configuration Reference](../setup/config.md).
+
+## See also
+
+- [Shell](shell.md)
+- [Tool Priority](tool-priority.md)
+- [Tool Search](tool-search.md)
+- [MCP Servers](mcp-servers.md)
+- Tests: [`tests/test_tools.py`](../../tests/test_tools.py), [`tests/test_tool_execution.py`](../../tests/test_tool_execution.py)

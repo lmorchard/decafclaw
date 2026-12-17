@@ -2,6 +2,10 @@
 
 Non-critical tools that exceed the active tool budget are deferred behind `tool_search`, while the LLM sees a compact `<deferred_tools>` list of names and one-line summaries.
 
+## How it works
+
+Tools over the active budget are deferred: their schemas leave the request and `tool_search` becomes the entry point. Keyword matches in the raw prompt can pre-fetch a tool's schema into the next request (auto-fetch), and the promotion ledger tracks which deferrals were correct so ordering improves over turns.
+
 ## Auto-fetch
 
 - Calling a deferred core or MCP tool directly auto-fetches its schema and runs it.
@@ -17,3 +21,14 @@ The `tools` array a provider sees must stay cache-stable: a mid-conversation mut
 - **Ledger.** Each disclosure records `{"name", "reason"}` entries in the conversation's promotion ledger (`ctx.skills.data["tool_promotions"]`, sidecar-persisted). First discovery wins; within one event names are sorted for determinism. Reasons: `tool_search`, `auto_fetch`, `activate_skill`, `mcp_unsuppress`.
 - **Monotonic membership.** A promotion never evicts an already-active tool: the active-membership floor (`ctx.skills.data["tools_active_floor"]`) keeps floor-named tools active even when a later budget would defer them. Safety exclusions (tripped breakers, hidden-skill tools, suppressed MCP servers) still win over the floor.
 - **Observability.** The diagnostics telemetry records the outgoing tools-array hash plus added/removed names and reasons per turn (`tools_churn` in `last_request.json`). See [context composer](../architecture/context-composer.md#tools-array-prefix-stability-2382).
+
+## Configuration
+
+No bespoke config; see the [Configuration Reference](../setup/config.md).
+
+## See also
+
+- [Tool Priority](tool-priority.md)
+- [Pre-emptive Tool Search](preemptive-tool-search.md)
+- [Context Composer](../architecture/context-composer.md)
+- Tests: [`tests/test_search_tools.py`](../../tests/test_search_tools.py), [`tests/test_preempt_search.py`](../../tests/test_preempt_search.py)

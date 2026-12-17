@@ -5,6 +5,10 @@ the current state of the house into one status board — no LLM calls, no raw
 payloads — so a scheduled turn can see whether there is work to do before
 spending model requests on exploratory tool calls.
 
+## How it works
+
+`decafclaw.mise` compiles deterministic state probes into `mise.json`: each section is a pure collector (calendar, backlog, files, …) with a status (`ripe`/`idle`/`fault`), and the compiled state feeds scheduled prompts and the Web UI inspector without the agent having to run anything.
+
 ## Web UI inspector
 
 The sidebar footer carries a Mise en Place button next to the Notifications
@@ -288,3 +292,10 @@ parsing/evaluation layer. See [Schedules → Declarative triggers](schedules.md#
 `cache_ttl_sec` bounds how old the persisted `workspace/mise.json` may be
 before `GET /api/mise` re-collects live (#2399). Values `<= 0` disable the
 cache: every read collects live.
+
+## See also
+
+- [Work Item Adapters](work-items.md)
+- [Background Wake](background-wake.md)
+- [Web UI](../interfaces/web-ui.md)
+- Tests: [`tests/test_mise.py`](../../tests/test_mise.py), [`tests/test_mise_routes.py`](../../tests/test_mise_routes.py)

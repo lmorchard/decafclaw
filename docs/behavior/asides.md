@@ -7,7 +7,7 @@ rhyme with a past project, or a small ambiguity worth clarifying later.
 Asides are strictly out-of-band: they never enter the active conversation's
 message history or JSONL archive.
 
-## Architecture
+## How it works
 
 ### Observer hook
 
@@ -90,3 +90,14 @@ the three actions above, all under `/api/asides` in `web/aside_routes.py`.
 - `src/decafclaw/web/static/components/aside-tray.js` — margin tray UI.
 - Tests: `tests/test_asides.py`, `tests/test_web_asides.py`,
   `src/decafclaw/web/static/components/aside-tray.test.js`.
+
+## Configuration
+
+Enabled per agent under `config.extensions.aside_observer` (options: `model`, `min_interval_seconds`, `max_per_day`, `max_tool_messages`); see [Configuration — skills, extensions, env](../setup/config.md#skills-extensions-env).
+
+## See also
+
+- [Extensions](../architecture/extensions.md)
+- [Web UI](../interfaces/web-ui.md)
+- [Vault](../memory/vault.md)
+- Tests: [`tests/test_asides.py`](../../tests/test_asides.py), [`tests/test_web_asides.py`](../../tests/test_web_asides.py)

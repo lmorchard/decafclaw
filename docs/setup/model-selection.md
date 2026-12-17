@@ -4,6 +4,10 @@ DecafClaw separates providers (connections and credentials) from model configura
 
 See [LLM Providers](providers.md) for provider setup and field definitions.
 
+## How it works
+
+Providers describe connections and credentials; `model_configs` name a model plus a provider reference. Users choose models per conversation (the agent cannot change its own model — cost control); resolution ladders pick a model from the conversation, agent, and global defaults.
+
 ## Configuration
 
 `model_configs` is a policy layer for pinning a provider, model ID, context window, timeout, streaming, reasoning effort, and vision support. Avoid duplicating gateway aliases by hand when discovery already surfaces them.
@@ -74,3 +78,9 @@ Selecting a reflection judge equal to the active conversation model is allowed w
 4. `effective_context_window` fallback (`llm.context_window_size`, else `compaction.max_tokens` proxy)
 
 Resolved values are cached on the in-memory `ModelConfig`. Failed lookups are negatively cached until the next configuration reload. `context_diagnostics.get_context_window_size` reads the same ladder synchronously.
+
+## See also
+
+- [Providers](providers.md)
+- [Architecture Overview](../architecture/overview.md)
+- Tests: [`tests/test_model.py`](../../tests/test_model.py), [`tests/test_model_catalog.py`](../../tests/test_model_catalog.py)

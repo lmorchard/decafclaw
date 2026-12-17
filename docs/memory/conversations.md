@@ -2,6 +2,10 @@
 
 Each conversation is stored as an append-only `archive.jsonl` file under `data/{agent_id}/workspace/sessions/{conv_id}/`.
 
+## How it works
+
+Every conversation is an append-only `archive.jsonl` under `data/{agent_id}/workspace/`, with per-conversation sidecar directories for state. `ConversationManager` owns the loops — transports subscribe — and compaction summarizes history while carrying a structured decision slice forward.
+
 ## Compaction
 
 When token usage approaches the conversation's compaction threshold, `CompactionExtension` summarizes older turns into a compact history prefix while preserving recent turns and a structured decision slice (`decisions.json`: `decisions`, `open_questions`, `artifacts`).
@@ -12,3 +16,14 @@ When token usage approaches the conversation's compaction threshold, `Compaction
 ## Folders
 
 Web UI conversation folders are metadata only; `archive.jsonl` files stay in place under `sessions/{conv_id}/`.
+
+## Configuration
+
+History and compaction behavior is configured under the `compaction`, `cleanup`, and `notes` groups — see [Configuration — compaction, cleanup, image_budget, notes](../setup/config.md#compaction-cleanup-image_budget-notes).
+
+## See also
+
+- [Architecture Overview](../architecture/overview.md)
+- [Notes](notes.md)
+- [Web UI](../interfaces/web-ui.md)
+- Tests: [`tests/test_archive.py`](../../tests/test_archive.py), [`tests/test_conversation_manager.py`](../../tests/test_conversation_manager.py)

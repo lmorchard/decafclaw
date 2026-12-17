@@ -4,6 +4,10 @@ Status: design spike for #1276 — no runtime code changes in this document's PR
 Confirmed decisions (2026-11-16): **Option B** (bidirectional thread binding) and
 **Option A** (spike first, then an epic of implementation issues).
 
+## How it works
+
+The design keeps transports thin: `ConversationManager` owns every agent loop and accepts turns via `enqueue_turn(kind=...)`, while transports subscribe through `manager.subscribe(conv_id, callback)`. Per-conversation state lives in sidecar directories, confirmations are persisted messages any transport can answer, and user commands route through the manager so every client sees the same state. This is a design spike for #1276 — no runtime code changes in this document's PR.
+
 ## Problem
 
 Conversation identity is transport-derived:
@@ -403,3 +407,14 @@ addresses.
 - [Streaming](../interfaces/streaming.md) and [WebSocket messages](../interfaces/websocket-messages.md) — transport rendering and wire protocol.
 - [Notifications](../behavior/notifications.md) and [background wakes](../behavior/background-wake.md) — fail-open delivery precedent.
 - [Glossary](../glossary.md) — "session" definition.
+
+## Configuration
+
+No bespoke configuration; the spike proposes no new config keys. See the [Configuration Reference](../setup/config.md).
+
+## See also
+
+- [Conversations](../memory/conversations.md)
+- [Web UI](../interfaces/web-ui.md)
+- [Architecture Overview](overview.md)
+- Tests: [`tests/test_conversation_manager.py`](../../tests/test_conversation_manager.py), [`tests/test_conversation_manager_enqueue.py`](../../tests/test_conversation_manager_enqueue.py)

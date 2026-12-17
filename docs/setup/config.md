@@ -8,6 +8,10 @@ DecafClaw resolves configuration in priority order (first non-empty wins):
 
 List fields accept comma-separated strings (`a,b`) or JSON arrays (`["a","b"]`) from env vars; dict fields accept JSON objects (`{"k": v}`).
 
+## How it works
+
+Resolution is per-field and happens at startup and hot-reload: dataclass defaults in `config.py`/`config_types.py`, overridden by `data/{agent_id}/config.json`, overridden by environment variables (highest). The config watcher reloads on change, and the `decafclaw config` CLI reads and writes the resolved view.
+
 ## CLI tool
 
 ```bash
@@ -413,3 +417,14 @@ Store literal secrets in the external `.env` and reference them as `${VAR_NAME}`
 - `data/{agent_id}/shell_scope_rules.jsonl` — global scope-keyed shell rules
 - `data/{agent_id}/ssh_rules.jsonl` — SSH host rules
 - `data/{agent_id}/reminders.json` — scoped tool reminders
+
+## Configuration
+
+Set values in any of the three layers: `decafclaw config set <dotted.key> <value>` (writes `config.json`), environment variables or `.env` (highest priority), or the dataclass defaults. The tables above list every field with its type, default, and env var.
+
+## See also
+
+- [Data Layout](data-layout.md)
+- [Providers](providers.md)
+- [Architecture Overview](../architecture/overview.md)
+- Tests: [`tests/test_config.py`](../../tests/test_config.py), [`tests/test_config_cli.py`](../../tests/test_config_cli.py), [`tests/test_config_watcher.py`](../../tests/test_config_watcher.py)

@@ -77,3 +77,9 @@ Behind the scenes this passes `force_delivery=True` to `newsletter_publish`, whi
   clean, `idle` when no archive exists yet. Core `mise.py` never imports or names
   the newsletter.
 
+## See also
+
+- [Dream Consolidation](../memory/dream-consolidation.md)
+- [Schedules](schedules.md)
+- [Vault](../memory/vault.md)
+- Tests: [`tests/test_newsletter_skill.py`](../../tests/test_newsletter_skill.py)

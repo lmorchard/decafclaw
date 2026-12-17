@@ -2,6 +2,10 @@
 
 DecafClaw stores all state as human-readable files on disk with a strict trust boundary between admin-managed and agent-writable directories.
 
+## How it works
+
+All state lives under `data/{agent_id}/` as human-readable files (Markdown, JSONL, SQLite) with a strict trust boundary: admin files at the agent root are read-only to file tools, while agent-writable state lives under `workspace/`. Secret files are protected by the shared `secret_policy`.
+
 ## Directory structure
 
 ```
@@ -112,3 +116,9 @@ This is best-effort harm reduction, not a watertight security boundary.
 |----------|---------|-------------|
 | `DATA_HOME` | `./data` | Root directory for agent data (`data_home`, env-only) |
 | `AGENT_ID` | `decafclaw` | Agent identifier (`id`, env-only) |
+
+## See also
+
+- [Configuration Reference](config.md)
+- [Conversations](../memory/conversations.md)
+- Tests: [`tests/test_conversation_paths.py`](../../tests/test_conversation_paths.py)

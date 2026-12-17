@@ -117,7 +117,7 @@ You can configure multiple providers at the same time and switch between models 
 | `presence_penalty` | float \| null | `null` | Sampler penalty forwarded by openai-compat providers; finite float in `[-2.0, 2.0]`. Mitigates token-repetition loops on local MoE models (#2436) |
 | `frequency_penalty` | float \| null | `null` | Sampler penalty forwarded by openai-compat providers; finite float in `[-2.0, 2.0]`. See `presence_penalty` (#2436) |
 
-## Architecture
+## How it works
 
 The provider layer lives in `src/decafclaw/llm/`:
 - `types.py`: `Provider` protocol (`complete()`, `embed()`, `inline_document_mime_types`).
@@ -144,3 +144,13 @@ make test                # Unit tests only (skips integration)
 make test-all            # All tests
 uv run pytest tests/test_responses_integration.py -m integration -n 0  # Responses API tests
 ```
+
+## Configuration
+
+Provider connections and model references are configured under the `providers` and `model_configs` groups — see [Configuration — providers & model_configs](../setup/config.md#providers--model_configs).
+
+## See also
+
+- [Model Selection](model-selection.md)
+- [Configuration Reference](config.md)
+- Tests: [`tests/test_provider_registry.py`](../../tests/test_provider_registry.py)

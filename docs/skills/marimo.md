@@ -2,12 +2,16 @@
 
 The bundled `marimo` skill drives a running [marimo](https://marimo.io) notebook over its HTTP API (using `httpx`; no `marimo` Python package required in DecafClaw).
 
+## How it works
+
+The skill drives a running [marimo](https://marimo.io) notebook over its HTTP API: it creates and runs cells, reads outputs back as structured results, and keeps notebook state on the server so analysis stays reproducible.
+
 ## Requirements & Security
 
 - A running marimo server with a notebook open in a browser tab. `--no-token` servers register in `~/.local/state/marimo/servers/*.json`; token-protected servers use `default_url` and `token`.
 - `marimo_eval` and cell tools execute arbitrary Python in the paired kernel. Keep `token` in an env var or `${VAR}` secret reference. `marimo_open_in_canvas` enforces the `web_frame` origin allowlist ([Widgets](../interfaces/widgets.md#security--widget-specifics)).
 
-## Configuration (`skills.marimo` / `MARIMO_*`)
+## Configuration
 
 | Field | Env | Default | Purpose |
 |---|---|---|---|
@@ -33,3 +37,10 @@ All tools take an optional `file` selector (session ID, path, `file://` URL, or 
 ## Tests
 
 - Unit tests (mocked transport & fake `marimo._code_mode`): `uv run pytest tests/test_marimo_skill.py -n 0`
+
+## See also
+
+- [Skills Overview](overview.md)
+- [Tool Reference](../tools/reference.md)
+- [SKILL.md](../../src/decafclaw/skills/marimo/SKILL.md)
+- Tests: [`tests/test_marimo_skill.py`](../../tests/test_marimo_skill.py)

@@ -2,6 +2,10 @@
 
 DecafClaw supports OpenTelemetry (`OTLP`) tracing for agent execution waterfalls.
 
+## How it works
+
+OpenTelemetry spans wrap the agent loop — context composition, LLM calls, tool execution — and export over OTLP when an exporter is configured. Without an exporter the tracing path is inert, so the feature is safe to leave off.
+
 ## Instrumented spans
 
 When OpenTelemetry is enabled, DecafClaw records spans for:
@@ -30,3 +34,9 @@ Environment variables: `TELEMETRY_OTLP_ENDPOINT` and `TELEMETRY_OTLP_SERVICE_NAM
 
 - JSONL sidecars (`tool_usage.jsonl`, `telemetry/retrieval.jsonl`, `reflection/metrics.jsonl`, `telemetry/loop_breaker.jsonl`) provide offline historical reports (`make tool-usage-report`, `make reflection-stats`, `make retrieval-report`).
 - Prometheus `/metrics` provides live aggregate counters and histograms. See [Metrics](metrics.md).
+
+## See also
+
+- [Metrics](metrics.md)
+- [Configuration Reference](../setup/config.md)
+- Tests: [`tests/test_telemetry_otlp.py`](../../tests/test_telemetry_otlp.py), [`tests/test_telemetry_rotation.py`](../../tests/test_telemetry_rotation.py)

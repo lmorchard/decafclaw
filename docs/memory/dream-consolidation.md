@@ -10,3 +10,14 @@
 4. Runs in an isolated scheduled turn (`TurnKind.SCHEDULED_TASK`).
 
 See [Schedules](../behavior/schedules.md) for how `SCHEDULE.md` works and how to override or disable it.
+
+## Configuration
+
+`dream` runs on the bundled `dream` schedule; manage it like any schedule — see [Schedules](../behavior/schedules.md) and [Configuration — schedules](../setup/config.md#schedules-pre_script-restart-background-file_watch).
+
+## See also
+
+- [Vault](vault.md)
+- [Notes](notes.md)
+- [Schedules](../behavior/schedules.md)
+- Tests: [`tests/test_dream_skill.py`](../../tests/test_dream_skill.py)

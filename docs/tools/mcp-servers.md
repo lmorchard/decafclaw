@@ -2,6 +2,10 @@
 
 DecafClaw connects to external [MCP (Model Context Protocol)](https://modelcontextprotocol.io/) servers as tool, resource, and prompt providers.
 
+## How it works
+
+MCP servers are configured globally in `data/{agent_id}/mcp_servers.json`; their tools are namespaced `mcp__<server>__<tool>` and merged into the tool list each iteration. Stdio servers restart with backoff on crash, and pre-dispatch argument validation catches malformed calls before they reach the server.
+
 ## Configuration
 
 Configure servers in `data/{agent_id}/mcp_servers.json` (Claude Code compatible format; supports `${VAR}` and `${VAR:-default}` env expansion):
@@ -116,3 +120,9 @@ MCP prompts also register as `!mcp__<server>__<prompt>` and `/mcp__<server>__<pr
 ## Auto-restart and `list_changed`
 
 Crashed `stdio` servers auto-reconnect on the next tool call with exponential backoff (1s, 2s, 4s, 8s; max 3 retries). Legacy `notifications/*/list_changed` pushes trigger automatic re-discovery for the next turn.
+
+## See also
+
+- [Tool Search](tool-search.md)
+- [Tool Reference](reference.md)
+- Tests: [`tests/test_mcp.py`](../../tests/test_mcp.py), [`tests/test_mcp_client.py`](../../tests/test_mcp_client.py)

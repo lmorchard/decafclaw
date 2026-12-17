@@ -97,7 +97,7 @@ On-demand skills in `ctx.skills.activated` render into one ephemeral `<activated
 
 `compose()` treats input `history` as read-only during token accounting, tracking each fresh injection via its own `SourceEntry`, then appends archived injections at the end. `ROLE_REMAP` (`context_types.py`) maps internal roles (`vault_retrieval`, `conversation_notes`, `recent_journal`, `skill_hint`, `recalled_facts`, `working_memory`, `context_status`, `cancel_marker`, `turn_aborted`) to `user` so every provider (including Vertex, which folds `system` into `systemInstruction`) sees them in position.
 
-## Compose pipeline & modes
+## How it works
 
 `ContextComposer.compose()`:
 
@@ -236,3 +236,15 @@ For an active measurement, the `prefix_rent_probe` tool (`src/decafclaw/diag_pro
 - `src/decafclaw/memory_context.py`, `image_budget.py`, `frontmatter.py` — retrieval, scoring, multimodal budget, frontmatter
 - `src/decafclaw/compaction/` (`__init__.py`, `cleanup.py`, `decisions.py`) — compaction, lightweight clearing, decision slice & ledger
 - `src/decafclaw/prompts/__init__.py` & `AGENT.md` — system prompt assembly
+
+## Configuration
+
+Bespoke keys live in the `compaction`, `cleanup`, `image_budget`, and `notes` groups and the vault/retrieval group — see [Configuration — compaction, cleanup, image_budget, notes](../setup/config.md#compaction-cleanup-image_budget-notes) and [vault & retrieval](../setup/config.md#vault-vault_guide-vault_retrieval-recent_journal-memory-relevance-importance-embedding).
+
+## See also
+
+- [Extensions](extensions.md)
+- [Notes](../memory/notes.md)
+- [Semantic Search](../memory/semantic-search.md)
+- [Loop Breaker](../behavior/loop-breaker.md)
+- Tests: [`tests/test_context_composer.py`](../../tests/test_context_composer.py), [`tests/test_context_composer_modes.py`](../../tests/test_context_composer_modes.py), [`tests/test_context_composer_token_budget.py`](../../tests/test_context_composer_token_budget.py)

@@ -2,6 +2,10 @@
 
 Append-only notification inbox (`{workspace}/notifications/`) with a push-driven Web UI bell, deferred escalation, and fan-out channel adapters (`mattermost_dm`, `email`, `ntfy`, `vault_page`).
 
+## How it works
+
+Producers append JSONL records to the conversation's inbox (`{workspace}/notifications/`); EventBus subscribers fan records out to delivery adapters (Web UI bell/WebSocket push, ntfy with Approve/Deny buttons, email, Mattermost). Deferred delivery queues records while a turn is active and escalates confirmations on a timer. Producers fail open — a broken channel never blocks the producing turn.
+
 ## Web UI bell & WebSocket push
 
 `<notification-inbox>` in the sidebar footer seeds unread counts on mount and reconnect via `GET /api/notifications/unread-count`, then updates live over `/ws/chat` (`notification_created` and `notification_read` frames bridged in `app.js`). Clicking a row marks it read (`POST /api/notifications/{id}/read`) and opens `conv://<id>`, `vault://<path>`, or HTTP(S) URLs.
@@ -80,3 +84,14 @@ A channel without a usable link (`http.enabled` off) degrades to text — no dea
 | **Vault page** | `vault_page.py` | `enabled` (default **`true`**) | Immediate daily audit log under `agent/pages/notifications/YYYY-MM-DD.md` (not embedded) |
 
 See [Configuration — `notifications`](../setup/config.md#notifications--email) for all fields and env vars. To add an adapter: add a config dataclass in `config_types.py`, create `src/decafclaw/notification_channels/<name>.py`, and wire it in `notification_channels/__init__.py`.
+
+## Configuration
+
+Delivery adapters and escalation timers are configured under the `notifications` group — see [Configuration — notifications & email](../setup/config.md#notifications--email).
+
+## See also
+
+- [Email](email.md)
+- [Background Wake](background-wake.md)
+- [Deployment](../setup/deployment.md)
+- Tests: [`tests/test_notifications.py`](../../tests/test_notifications.py), [`tests/test_notification_producers.py`](../../tests/test_notification_producers.py), [`tests/test_notification_escalation.py`](../../tests/test_notification_escalation.py)

@@ -8,6 +8,10 @@ DecafClaw supports durable, human-in-the-loop **workflows** (`TurnKind.WORKFLOW`
 | **Skill** | Capability package shaping what the LLM does | LLM |
 | **Workflow** | Registered async Python function (`@workflow`) | Code |
 
+## How it works
+
+Workflow turns run journaled Python: every step's inputs and outputs are recorded in a journal, and the replay engine (`workflow/engine.py`) re-executes steps deterministically from that journal on resume — including after restart. Tool intents are journaled too, so replayed turns issue the same tool calls instead of re-asking the model.
+
 ## The load-bearing rule
 
 The engine re-runs the orchestrator **from the top** on every resume:
@@ -89,3 +93,14 @@ Place orchestrators in `src/decafclaw/workflow/workflows/` and import them in `w
 `src/decafclaw/workflow/`: `__init__.py`, `registry.py`, `engine.py`, `journal.py`, `handle.py`, `llm.py`, `errors.py`, `replay.py` (replay-safety policy), `paths.py` (delegates to `conversation_paths.py`), `resume.py`, `workflows/{interview,research}.py`.
 
 Unit tests: `tests/test_workflow_{journal,handle,engine,resume,turn_integration,interview,paths,registry,llm,tool_intent}.py`.
+
+## Configuration
+
+Workflow behavior is configured under the `workflow` group — see [Configuration — reflection, loop_breaker, reminders, lifecycle, workflow](../setup/config.md#reflection-loop_breaker-reminders-lifecycle-workflow).
+
+## See also
+
+- [Project Skill](../skills/project.md)
+- [Background Wake](background-wake.md)
+- [Architecture Overview](../architecture/overview.md)
+- Tests: [`tests/test_workflow_engine.py`](../../tests/test_workflow_engine.py), [`tests/test_workflow_journal.py`](../../tests/test_workflow_journal.py), [`tests/test_workflow_resume.py`](../../tests/test_workflow_resume.py)
