@@ -1,14 +1,16 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
   activateClientTab, clearActive, closeFileTab, closeVaultTab, consumeEditRequest,
-  currentSnapshot, hasClientTabs, openFileTab, openVaultTab, requestEdit, subscribe,
+  currentSnapshot, hasClientTabs, openFileTab, openVaultTab, requestEdit, restoreClientTabs,
+  subscribe,
 } from './right-tabs.js';
 
 /**
  * The right-column client tab store (#2514): Vault pages and workspace files
- * open as tabs beside the canvas artifact tabs. The store is in-memory only —
- * restore and saved width are a separate child of #2514.
+ * open as tabs beside the canvas artifact tabs. The open list and the active
+ * tab persist in localStorage under `right-panel-tabs` (#2572); the saved
+ * column width is a separate child of #2514.
  */
 describe('right-tabs store', () => {
   beforeEach(() => {
@@ -152,20 +154,191 @@ describe('right-tabs store', () => {
     consumeEditRequest('notes/Alpha');
     expect(currentSnapshot().editRequest).toBeNull();
   });
+});
 
-  it('never touches localStorage — the store is in-memory only', () => {
-    const setItem = vi.fn();
-    const getItem = vi.fn();
-    vi.stubGlobal('localStorage', { getItem, setItem, removeItem: vi.fn(), clear: vi.fn() });
-    try {
+/**
+ * Persistence (#2572): the open client tab list and the active tab survive a
+ * reload via localStorage `right-panel-tabs`. Malformed or dangling entries
+ * are dropped; unavailable or corrupt storage starts clean.
+ */
+describe('right-tabs persistence', () => {
+  beforeEach(() => {
+    // Same hygiene as the in-memory describe above: the store is module-level
+    // and survives between cases, so close everything a previous case opened.
+    const snap = currentSnapshot();
+    for (const page of snap.vaultTabs) closeVaultTab(page);
+    for (const t of snap.fileTabs) closeFileTab(t.path);
+  });
+
+  /**
+   * Stub localStorage with a plain backing object.
+   * @param {Record<string, string>} [initial]
+   * @returns {Record<string, string>} the backing store
+   */
+  function stubStorage(initial = {}) {
+    const store = { ...initial };
+    vi.stubGlobal('localStorage', {
+      getItem: (key) => (key in store ? store[key] : null),
+      setItem: (key, value) => { store[key] = String(value); },
+      removeItem: (key) => { delete store[key]; },
+      clear: () => { for (const k of Object.keys(store)) delete store[k]; },
+    });
+    return store;
+  }
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it('openVaultTab and openFileTab persist the tab list and the active tab', () => {
+    const store = stubStorage();
+    openVaultTab('notes/Alpha');
+    openFileTab({ path: 'docs/a.md', kind: 'image', readonly: true });
+    expect(JSON.parse(store['right-panel-tabs'])).toEqual({
+      vaultTabs: ['notes/Alpha'],
+      fileTabs: [{ path: 'docs/a.md', kind: 'image', readonly: true }],
+      active: { kind: 'file', id: 'docs/a.md' },
+    });
+  });
+
+  it('focusing a tab updates the stored active tab', () => {
+    stubStorage();
+    openVaultTab('notes/Alpha');
+    openVaultTab('notes/Beta');
+    activateClientTab('vault', 'notes/Alpha');
+    expect(JSON.parse(localStorage.getItem('right-panel-tabs')).active).toEqual({
+      kind: 'vault',
+      id: 'notes/Alpha',
+    });
+  });
+
+  it('closing a tab updates the stored list and active tab', () => {
+    stubStorage();
+    openVaultTab('notes/Alpha');
+    openFileTab({ path: 'docs/a.md' });
+    closeFileTab('docs/a.md');
+    const data = JSON.parse(localStorage.getItem('right-panel-tabs'));
+    expect(data.fileTabs).toEqual([]);
+    // Closing the active file tab falls back to the remaining vault tab.
+    expect(data.active).toEqual({ kind: 'vault', id: 'notes/Alpha' });
+  });
+
+  it('clearActive stores a null active tab and keeps the list', () => {
+    stubStorage();
+    openVaultTab('notes/Alpha');
+    clearActive();
+    const data = JSON.parse(localStorage.getItem('right-panel-tabs'));
+    expect(data.vaultTabs).toEqual(['notes/Alpha']);
+    expect(data.active).toBeNull();
+  });
+
+  it('restoreClientTabs restores the stored tabs and active tab', () => {
+    stubStorage({
+      'right-panel-tabs': JSON.stringify({
+        vaultTabs: ['notes/Alpha'],
+        fileTabs: [{ path: 'docs/a.md', kind: 'image', readonly: true }],
+        active: { kind: 'file', id: 'docs/a.md' },
+      }),
+    });
+    restoreClientTabs();
+    const snap = currentSnapshot();
+    expect(snap.vaultTabs).toEqual(['notes/Alpha']);
+    expect(snap.fileTabs).toEqual([{ path: 'docs/a.md', kind: 'image', readonly: true }]);
+    expect(snap.active).toEqual({ kind: 'file', id: 'docs/a.md' });
+    expect(hasClientTabs()).toBe(true);
+  });
+
+  it('restoreClientTabs notifies subscribers of the restored state', () => {
+    stubStorage({
+      'right-panel-tabs': JSON.stringify({ vaultTabs: ['notes/Alpha'], fileTabs: [], active: null }),
+    });
+    const seen = [];
+    const unsubscribe = subscribe((snap) => seen.push(snap.vaultTabs));
+    restoreClientTabs();
+    unsubscribe();
+    expect(seen).toEqual([['notes/Alpha']]);
+  });
+
+  it('restoreClientTabs drops malformed entries', () => {
+    stubStorage({
+      'right-panel-tabs': JSON.stringify({
+        vaultTabs: ['notes/Alpha', '', 42, null, 'notes/Alpha'],
+        fileTabs: [
+          { path: 'docs/a.md', kind: 7, readonly: true },
+          'docs/b.md',
+          null,
+          { kind: 'text' },
+          { path: '' },
+        ],
+      }),
+    });
+    restoreClientTabs();
+    const snap = currentSnapshot();
+    // Non-string, empty, and duplicate vault entries are dropped.
+    expect(snap.vaultTabs).toEqual(['notes/Alpha']);
+    // Only objects with a non-empty string path survive; a non-string kind
+    // falls back to 'text'.
+    expect(snap.fileTabs).toEqual([{ path: 'docs/a.md', kind: 'text', readonly: true }]);
+    expect(snap.active).toBeNull();
+  });
+
+  it('restoreClientTabs drops an active tab that is not open', () => {
+    stubStorage({
+      'right-panel-tabs': JSON.stringify({
+        vaultTabs: ['notes/Alpha'],
+        fileTabs: [],
+        active: { kind: 'vault', id: 'notes/Ghost' },
+      }),
+    });
+    restoreClientTabs();
+    expect(currentSnapshot().active).toBeNull();
+    expect(currentSnapshot().vaultTabs).toEqual(['notes/Alpha']);
+  });
+
+  it('restoreClientTabs drops an active tab of an unknown kind', () => {
+    stubStorage({
+      'right-panel-tabs': JSON.stringify({
+        vaultTabs: ['notes/Alpha'],
+        fileTabs: [],
+        active: { kind: 'canvas', id: 'notes/Alpha' },
+      }),
+    });
+    restoreClientTabs();
+    expect(currentSnapshot().active).toBeNull();
+  });
+
+  it('corrupt storage starts clean', () => {
+    stubStorage({ 'right-panel-tabs': '{{{ not json' });
+    restoreClientTabs();
+    expect(currentSnapshot().vaultTabs).toEqual([]);
+    expect(currentSnapshot().fileTabs).toEqual([]);
+    expect(currentSnapshot().active).toBeNull();
+    // Valid JSON that is not an object record also starts clean.
+    stubStorage({ 'right-panel-tabs': '["not","an","object"]' });
+    restoreClientTabs();
+    expect(currentSnapshot().vaultTabs).toEqual([]);
+    expect(currentSnapshot().active).toBeNull();
+  });
+
+  it('unavailable storage starts clean and never throws', () => {
+    vi.stubGlobal('localStorage', {
+      getItem: () => { throw new Error('denied'); },
+      setItem: () => { throw new Error('denied'); },
+      removeItem: () => { throw new Error('denied'); },
+    });
+    expect(() => restoreClientTabs()).not.toThrow();
+    expect(currentSnapshot().active).toBeNull();
+    // Every mutator keeps working in memory despite the denied storage.
+    expect(() => {
       openVaultTab('notes/Alpha');
       openFileTab({ path: 'docs/a.md' });
+      activateClientTab('vault', 'notes/Alpha');
+      clearActive();
       closeVaultTab('notes/Alpha');
       closeFileTab('docs/a.md');
-      expect(setItem).not.toHaveBeenCalled();
-      expect(getItem).not.toHaveBeenCalled();
-    } finally {
-      vi.unstubAllGlobals();
-    }
+    }).not.toThrow();
+    expect(currentSnapshot().vaultTabs).toEqual([]);
+    expect(currentSnapshot().fileTabs).toEqual([]);
+    expect(currentSnapshot().active).toBeNull();
   });
 });

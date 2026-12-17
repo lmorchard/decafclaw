@@ -6,6 +6,7 @@ tests/test_web_browser_scenarios.py does not grow; the shared
 Chromium/server machinery lives in tests/browser_support.py.
 """
 
+import json
 from urllib.parse import quote
 
 import pytest
@@ -44,6 +45,28 @@ _SEED_CANVAS_TAB = """async (convId) => {
 def _tab_labels(page):
     return page.evaluate(
         "() => [...document.querySelectorAll('#canvas-main .canvas-tab-label')].map(label => label.textContent)"
+    )
+
+
+def _active_tab_key(page):
+    """``data-tab-key`` of the active tab in the canvas strip, or None when no
+    tab is active (the canvas pane shows with no artifact tab)."""
+    return page.evaluate("() => document.querySelector('#canvas-main .canvas-tab.active')?.dataset.tabKey ?? null")
+
+
+def _client_tab_keys(page):
+    """data-tab-keys of the client (Vault/File) tabs, in strip order."""
+    return page.evaluate(
+        """() => [...document.querySelectorAll('#canvas-main .canvas-tab')]
+            .map(tab => tab.dataset.tabKey)
+            .filter(key => key.startsWith('vault:') || key.startsWith('file:'))"""
+    )
+
+
+def _wait_active_tab(page, key):
+    page.wait_for_function(
+        "(key) => document.querySelector('#canvas-main .canvas-tab.active')?.dataset.tabKey === key",
+        arg=key,
     )
 
 
@@ -181,8 +204,12 @@ def test_browser_right_column_client_tabs(built_static, chromium, config):
 
         # 8. A ?file= deep link opens the matching file tab. Fresh
         #    conversations keep the server-side canvas state (which still
-        #    holds the step-3 tab) out of the deep-link assertions.
+        #    holds the step-3 tab) out of the deep-link assertions, and the
+        #    stored client-tab list is cleared so the navigation starts from
+        #    the clean state a first-ever visit would have (#2572 persists
+        #    the tabs; the restore interaction has its own test below).
         conv_file = seed_conversation(config, "Deep link file")
+        page.evaluate("() => localStorage.removeItem('right-panel-tabs')")
         page.goto(scenario.base + f"/?conv={conv_file}&file={quote(workspace_rel_path)}")
         page.wait_for_function(
             "() => document.querySelector('canvas-panel file-page')?._content === 'right column content'"
@@ -191,9 +218,130 @@ def test_browser_right_column_client_tabs(built_static, chromium, config):
 
         # 9. A ?vault= deep link opens the matching vault tab.
         conv_vault = seed_conversation(config, "Deep link vault")
+        page.evaluate("() => localStorage.removeItem('right-panel-tabs')")
         page.goto(scenario.base + f"/?conv={conv_vault}&vault={quote(VAULT_PAGE_NAME)}")
         page.wait_for_function("() => document.querySelector('canvas-panel wiki-page')?._loaded === true")
         assert page.evaluate("() => document.querySelectorAll('#canvas-main .canvas-tab').length") == 1
+
+
+def test_browser_right_column_persistence(built_static, chromium, config):
+    """Open Vault/File tabs and the active tab survive reload and history (#2572).
+
+    The client tab list persists in localStorage ``right-panel-tabs``: a
+    reload restores every open tab plus the active one; ``?vault=`` /
+    ``?file=`` deep links win over the stored active tab; back/forward focus
+    the tab named by the URL param; a history entry without either param
+    leaves the tab list mounted; corrupt storage starts clean; and the
+    workspace-wide tabs survive a conversation switch.
+    """
+    seed_vault_page(config)
+    conv_a = seed_conversation(config, "Persist A")
+    conv_b = seed_conversation(config, "Persist B")
+    workspace_rel_path = "Browser files/persist note.md"
+    workspace_file = config.workspace_path / workspace_rel_path
+    workspace_file.parent.mkdir(parents=True, exist_ok=True)
+    workspace_file.write_text("persist column content")
+
+    vault_key = f"vault:{VAULT_PAGE_NAME}"
+    file_key = f"file:{workspace_rel_path}"
+
+    with browser_scenario(built_static, chromium, config, viewport={"width": 1280, "height": 800}) as scenario:
+        page = scenario.page
+
+        # 1. A bare start (no stored tabs) opens clean: no client tabs.
+        page.goto(scenario.base + f"/?conv={conv_a}")
+        page.wait_for_selector("#chat-layout:not(.hidden)", timeout=15000)
+        assert _client_tab_keys(page) == []
+        assert _active_tab_key(page) is None
+
+        # 2. Opening a vault tab then a file tab makes the file tab active and
+        #    writes the list + active tab to localStorage.
+        page.evaluate(
+            """(pageName) => document.dispatchEvent(new CustomEvent('wiki-open', {detail: {page: pageName}}))""",
+            VAULT_PAGE_NAME,
+        )
+        page.wait_for_function("() => document.querySelector('canvas-panel wiki-page')?._loaded === true")
+        _wait_active_tab(page, vault_key)
+        page.evaluate(
+            """(path) => document.dispatchEvent(new CustomEvent('file-open', {detail: {path, kind: 'text'}}))""",
+            workspace_rel_path,
+        )
+        page.wait_for_function(
+            "() => document.querySelector('canvas-panel file-page')?._content === 'persist column content'"
+        )
+        _wait_active_tab(page, file_key)
+        stored = json.loads(page.evaluate("() => localStorage.getItem('right-panel-tabs')"))
+        assert stored["vaultTabs"] == [VAULT_PAGE_NAME]
+        assert stored["fileTabs"] == [{"path": workspace_rel_path, "kind": "text", "readonly": False}]
+        assert stored["active"] == {"kind": "file", "id": workspace_rel_path}
+
+        # 3. Back focuses the tab named by ?vault=, forward the one named by
+        #    ?file= — each history entry switches the active tab.
+        page.go_back()
+        _wait_active_tab(page, vault_key)
+        page.go_forward()
+        _wait_active_tab(page, file_key)
+
+        # 4. Going back again to the bare entry (no panel param) leaves the
+        #    client tab list intact and only dismisses the schedule page.
+        page.go_back()
+        _wait_active_tab(page, vault_key)
+        page.go_back()
+        page.wait_for_function("() => !new URLSearchParams(location.search).get('vault')")
+        assert _client_tab_keys(page) == [vault_key, file_key]
+        assert _active_tab_key(page) == vault_key
+
+        # 5. A reload restores both tabs and the stored active tab (the bare
+        #    URL carries no panel param to override it).
+        page.reload()
+        page.wait_for_selector("#chat-layout:not(.hidden)", timeout=15000)
+        page.wait_for_function(
+            """() => document.querySelector('canvas-panel wiki-page')?._loaded === true
+                && document.querySelector('canvas-panel file-page')?._content === 'persist column content'"""
+        )
+        assert _client_tab_keys(page) == [vault_key, file_key]
+        assert _active_tab_key(page) == vault_key
+
+        # 6. A ?vault= deep link wins over the stored active tab: first store
+        #    the file tab as active, then deep-link the vault tab.
+        page.get_by_role("tab", name="persist note.md").click()
+        _wait_active_tab(page, file_key)
+        page.goto(scenario.base + f"/?conv={conv_a}&vault={quote(VAULT_PAGE_NAME)}")
+        page.wait_for_function("() => document.querySelector('canvas-panel wiki-page')?._loaded === true")
+        _wait_active_tab(page, vault_key)
+        # Both tabs are still restored — the deep link only changes which is
+        # active, and the file tab stays mounted (hidden) beside it.
+        assert _client_tab_keys(page) == [vault_key, file_key]
+        assert page.evaluate("() => document.querySelector('canvas-panel file-page') === null") is False
+
+        # 7. Corrupt storage starts clean: navigating to a bare URL with the
+        #    corrupt value stored restores no tabs, the app still works, and
+        #    the next persist heals the stored value.
+        page.evaluate("() => localStorage.setItem('right-panel-tabs', '{{{ not json')")
+        page.goto(scenario.base + f"/?conv={conv_a}")
+        page.wait_for_selector("#chat-layout:not(.hidden)", timeout=15000)
+        page.wait_for_function(
+            """() => { try { JSON.parse(localStorage.getItem('right-panel-tabs')); return true; } catch { return false; } }"""
+        )
+        assert _client_tab_keys(page) == []
+        assert _active_tab_key(page) is None
+
+        # 8. Client tabs are workspace-wide: they survive a conversation
+        #    switch made through the real sidebar UI.
+        page.evaluate(
+            """(pageName) => document.dispatchEvent(new CustomEvent('wiki-open', {detail: {page: pageName}}))""",
+            VAULT_PAGE_NAME,
+        )
+        page.wait_for_function("() => document.querySelector('canvas-panel wiki-page')?._loaded === true")
+        # Opening the vault page switched the sidebar to the Vault section;
+        # switch it back to Chats through the real section dropdown, then pick
+        # the other conversation by its row.
+        page.locator("conversation-sidebar .sidebar-section-select").select_option("conversations")
+        page.locator("conversation-sidebar .conv-item", has_text="Persist B").first.click()
+        page.wait_for_function("() => document.title.includes('Persist B')", timeout=15000)
+        _wait_active_tab(page, vault_key)
+        assert _client_tab_keys(page) == [vault_key]
+        assert page.evaluate("() => document.querySelector('canvas-panel wiki-page').page") == VAULT_PAGE_NAME
 
 
 def test_browser_right_column_mobile(built_static, chromium, config):

@@ -27,6 +27,7 @@ import {
 } from './lib/canvas-state.js';
 import {
   openVaultTab, openFileTab, closeVaultTab, closeFileTab, requestEdit,
+  restoreClientTabs,
 } from './lib/right-tabs.js';
 import {
   setActiveConv as stickySetActiveConv,
@@ -227,10 +228,10 @@ document.addEventListener('keydown', (e) => {
 // Vault pages and workspace files are client-owned tabs in the shared right
 // column (#canvas-main — see components/canvas-panel.js and
 // lib/right-tabs.js): workspace-wide, kept mounted when inactive, and never
-// closed by a left-sidebar section switch (#2514). The store is in-memory;
-// restore/saved width are a separate child. #wiki-main remains the host for
-// config, schedule, and calendar only; those three stay mutually exclusive
-// as before.
+// closed by a left-sidebar section switch (#2514). The open list and active
+// tab persist in localStorage and are restored at init (#2572); saved width
+// is a separate child. #wiki-main remains the host for config, schedule, and
+// calendar only; those three stay mutually exclusive as before.
 
 const wikiMainEl = document.getElementById('wiki-main');
 const wikiResizeHandle = document.getElementById('wiki-resize-handle');
@@ -502,7 +503,7 @@ document.addEventListener('file-navigate-folder', (e) => {
 
 // Handle browser back/forward. The ?vault= / ?file= params name the active
 // right-column tab; going back to a state without them leaves the client tab
-// list as-is (the in-memory store keeps every open tab) and only dismisses
+// list as-is (the persisted store keeps every open tab) and only dismisses
 // the schedule page, which has no tab state.
 window.addEventListener('popstate', () => {
   const open = getOpenPanel();
@@ -711,9 +712,12 @@ async function init() {
   const username = await auth.checkSession();
   if (username) {
     showChat();
-    // Once WebSocket is connected and conversation list is loaded,
-    // select the bookmarked conversation if any. Panel params (?vault= /
-    // ?file= / ?schedule=) open their side panel on startup.
+    // Restore the open Vault/File tabs and the active tab from localStorage
+    // (#2572). The ?vault= / ?file= params read below win over the restored
+    // active tab: opening the named page/file re-activates it. Panel params
+    // open their side panel on startup as before, and the bookmarked
+    // conversation is selected once the WebSocket is connected.
+    restoreClientTabs();
     const savedWiki = getPanel('wiki');
     const savedFile = getPanel('file');
     const savedSchedule = getPanel('schedule');

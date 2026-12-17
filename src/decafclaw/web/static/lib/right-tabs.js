@@ -4,8 +4,9 @@
  * The right-hand column is one tabbed surface: canvas artifact tabs stay
  * server-driven (canvas-state.js, per conversation); the Vault and File tabs
  * owned here are client state, workspace-wide (not per conversation), and
- * survive conversation switches. The store is in-memory only — restore and
- * saved width are a separate child of #2514.
+ * survive conversation switches. The open list and the active tab persist in
+ * localStorage under `right-panel-tabs` (#2572) and are restored at app init;
+ * the saved column width is a separate child of #2514.
  *
  * `active` names the client tab currently shown in the column:
  *   null              → the canvas pane shows (its own active tab)
@@ -18,6 +19,9 @@
  */
 
 /** @typedef {{kind: 'vault'|'file', id: string}} ActiveTab */
+
+/** localStorage key holding the open client tab list and active tab (#2572). */
+export const STORAGE_KEY = 'right-panel-tabs';
 
 const _state = {
   /** @type {string[]} vault page paths, in open order */
@@ -35,10 +39,89 @@ const _state = {
 };
 
 function _publish() {
+  _persist();
   const snap = currentSnapshot();
   for (const cb of _state.subscribers) {
     try { cb(snap); } catch (err) { console.error('right-tabs subscriber failed', err); }
   }
+}
+
+/**
+ * Serialize the open tab list and the active tab to localStorage. Called on
+ * every state change (open / focus / close), so storage always mirrors the
+ * column. Fail-open: storage may be unavailable (private mode, quota) — the
+ * store keeps working in memory either way.
+ */
+function _persist() {
+  try {
+    localStorage.setItem(STORAGE_KEY, JSON.stringify({
+      vaultTabs: _state.vaultTabs,
+      fileTabs: _state.fileTabs,
+      active: _state.active,
+    }));
+  } catch { /* localStorage unavailable */ }
+}
+
+/**
+ * Restore the open client tab list and the active tab from localStorage
+ * (#2572). Called once at app init; a `?vault=` / `?file=` URL parameter then
+ * wins over the restored active tab because opening it updates `active`.
+ *
+ * Malformed entries are dropped: vault tabs must be non-empty strings, file
+ * tabs objects with a non-empty string `path` (a non-string `kind` falls back
+ * to 'text', `readonly` coerces to boolean), and an `active` tab that does
+ * not name an open tab is dropped too. Unavailable or corrupt storage starts
+ * clean.
+ */
+export function restoreClientTabs() {
+  let raw = null;
+  try { raw = localStorage.getItem(STORAGE_KEY); } catch { raw = null; }
+  let data = null;
+  if (raw) {
+    try {
+      const parsed = JSON.parse(raw);
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) data = parsed;
+    } catch { data = null; }
+  }
+  /** @type {string[]} */
+  const vaultTabs = [];
+  const seenVault = new Set();
+  if (Array.isArray(data?.vaultTabs)) {
+    for (const page of data.vaultTabs) {
+      if (typeof page === 'string' && page && !seenVault.has(page)) {
+        seenVault.add(page);
+        vaultTabs.push(page);
+      }
+    }
+  }
+  /** @type {{path: string, kind: string, readonly: boolean}[]} */
+  const fileTabs = [];
+  const seenFile = new Set();
+  if (Array.isArray(data?.fileTabs)) {
+    for (const t of data.fileTabs) {
+      if (!t || typeof t !== 'object' || typeof t.path !== 'string' || !t.path || seenFile.has(t.path)) continue;
+      seenFile.add(t.path);
+      fileTabs.push({
+        path: t.path,
+        kind: typeof t.kind === 'string' && t.kind ? t.kind : 'text',
+        readonly: !!t.readonly,
+      });
+    }
+  }
+  /** @type {ActiveTab | null} */
+  let active = null;
+  const a = data?.active;
+  if (a && typeof a === 'object') {
+    if (a.kind === 'vault' && typeof a.id === 'string' && seenVault.has(a.id)) {
+      active = { kind: 'vault', id: a.id };
+    } else if (a.kind === 'file' && typeof a.id === 'string' && seenFile.has(a.id)) {
+      active = { kind: 'file', id: a.id };
+    }
+  }
+  _state.vaultTabs = vaultTabs;
+  _state.fileTabs = fileTabs;
+  _state.active = active;
+  _publish();
 }
 
 /**
