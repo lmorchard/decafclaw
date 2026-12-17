@@ -616,6 +616,61 @@ def test_extract_degradations_policy_denial_rerouted_is_not_degraded(tmp_path):
     assert any("requires explicit confirmation" in e for e in record["recovered_errors"])
 
 
+def test_extract_degradations_policy_denial_matches_title_cased_marker(tmp_path):
+    """#2623: the shell tools emit `Blocked by security monitor` with a capital
+    B, so a case-sensitive marker scan misses the denial the marker exists for.
+
+    The tool output text is taken from `tests/test_shell_purpose.py`, which
+    asserts the title-cased form.
+    """
+    path = tmp_path / "archive.jsonl"
+    _write_jsonl(
+        path,
+        [
+            {
+                "role": "assistant",
+                "content": "",
+                "tool_calls": [
+                    {
+                        "id": "c1",
+                        "type": "function",
+                        "function": {"name": "shell", "arguments": json.dumps({"command": "ls | head"})},
+                    }
+                ],
+            },
+            {
+                "role": "tool",
+                "tool_call_id": "c1",
+                "content": (
+                    "[error: command denied: Blocked by security monitor: "
+                    "autonomous execution of chained shell command]"
+                ),
+            },
+            {
+                "role": "assistant",
+                "content": "",
+                "tool_calls": [
+                    {
+                        "id": "c2",
+                        "type": "function",
+                        "function": {"name": "shell", "arguments": json.dumps({"command": "ls"})},
+                    }
+                ],
+            },
+            {"role": "tool", "tool_call_id": "c2", "content": "README.md"},
+        ],
+    )
+
+    assert extract_degradations(path) == []
+
+    record = run_record(path)
+    assert len(record["policy_denials"]) == 1
+    denial = record["policy_denials"][0]
+    assert denial["kind"] == "policy"
+    assert "Blocked by security monitor" in denial["refusal"]
+    assert denial["later_tools"] == ["shell"]
+
+
 def test_extract_degradations_hard_marker_wins_over_policy_marker(tmp_path):
     """#2623: when a denial result carries both kinds of marker text, the hard
     marker wins — the genuine #2451 signal is never dismissed as policy chatter."""

@@ -290,7 +290,8 @@ def _denial_kind(content: str) -> Literal["hard", "policy"]:
     the genuine #2451 signal and stays a degradation rather than being
     dismissed as policy chatter.
     """
-    if any(marker in content for marker in HARD_DENIAL_MARKERS):
+    lowered = content.lower()
+    if any(marker in lowered for marker in HARD_DENIAL_MARKERS):
         return "hard"
     return "policy"
 
@@ -325,7 +326,8 @@ def _degradations_from_records(records: list[dict]) -> tuple[list[dict], list[di
     for pos, (index, call_id, content) in enumerate(tool_results):
         if not _is_error_result(content):
             continue
-        marker = next((candidate for candidate in REFUSAL_MARKERS if candidate in content), None)
+        lowered = content.lower()
+        marker = next((candidate for candidate in REFUSAL_MARKERS if candidate in lowered), None)
         if marker is None:
             continue
         later_tools = [
@@ -336,7 +338,7 @@ def _degradations_from_records(records: list[dict]) -> tuple[list[dict], list[di
         if not later_tools:
             continue
         refusal_line = next(
-            (line.strip() for line in content.splitlines() if marker in line),
+            (line.strip() for line in content.splitlines() if marker in line.lower()),
             marker,
         )
         entry = {
