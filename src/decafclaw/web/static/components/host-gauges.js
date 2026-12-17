@@ -34,6 +34,15 @@ function formatBytes(bytes) {
 
 export class HostGauges extends LitElement {
   static properties = {
+    /**
+     * Whether this instance polls `/api/host`. Two strips exist in the DOM
+     * (the desktop `chat-controls` one and the mobile deck footer's), and
+     * only the visible one may poll — a hidden instance left polling would
+     * double the request rate (#2609). Defaults to true so existing mounts
+     * keep polling; `chat-controls` binds `!compact` and the deck footer
+     * binds true while the sheet is open.
+     */
+    active: { type: Boolean },
     _data: { type: Object, state: true },
     _error: { type: String, state: true },
     _stale: { type: Boolean, state: true },
@@ -43,6 +52,7 @@ export class HostGauges extends LitElement {
 
   constructor() {
     super();
+    this.active = true;
     /** @type {HostGaugeData|null} */
     this._data = null;
     this._error = '';
@@ -53,12 +63,33 @@ export class HostGauges extends LitElement {
 
   connectedCallback() {
     super.connectedCallback();
-    this.#poll();
-    this._timer = setInterval(() => this.#poll(), POLL_MS);
+    if (this.active) {
+      this.#poll();
+      this._timer = setInterval(() => this.#poll(), POLL_MS);
+    }
   }
 
   disconnectedCallback() {
     super.disconnectedCallback();
+    this.#stopTimer();
+  }
+
+  /** @param {Map<string, unknown>} changed */
+  updated(changed) {
+    super.updated?.(changed);
+    if (changed.has('active')) {
+      if (this.active) {
+        if (!this._timer) {
+          this.#poll();
+          this._timer = setInterval(() => this.#poll(), POLL_MS);
+        }
+      } else {
+        this.#stopTimer();
+      }
+    }
+  }
+
+  #stopTimer() {
     if (this._timer) {
       clearInterval(this._timer);
       this._timer = null;

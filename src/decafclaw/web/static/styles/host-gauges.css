@@ -5,6 +5,20 @@ host-gauges {
   flex-shrink: 0;
 }
 
+/* Mobile deck footer (#2609): the strip rides the sheet's bottom edge as
+   the thumb-nearest glanceable row. Fill the footer's flexible slot and
+   tighten the grid so six readings fit the ~58%-height sheet unscrolled. */
+conversation-sidebar .dock-footer host-gauges {
+  flex: 1;
+  min-width: 0;
+}
+
+conversation-sidebar .dock-footer host-gauges .host-gauges {
+  width: 100%;
+  padding: 0.1rem 0.35rem;
+  gap: 0.1rem 0.4rem;
+}
+
 host-gauges .host-gauges {
   /* Compact column block (#1765, #1924): three label/value columns x two rows
      keep all six readings without excessive vertical height or strip widening. */

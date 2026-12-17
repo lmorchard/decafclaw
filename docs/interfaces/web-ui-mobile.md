@@ -12,6 +12,28 @@ Conventions for mobile-friendly Web UI components (`< 640px` and coarse-pointer 
 
 Mobile conventions target viewports `< 640px` and coarse pointers: touch-friendly targets, viewport-safe floating panels anchored to their triggers, and layouts that degrade to single-column stacks. The rules below apply to every component that ships in the Web UI.
 
+## Two-detent navigation sheet (#2609)
+
+On phone-width viewports the composer's lower-left trigger (`.conversation-actions-btn` in
+`chat-input.js`) is the single entry point to navigation. It dispatches a bubbling
+`open-mobile-menu` event that `app.js` resolves to `conversation-sidebar.openMobile()`, opening
+the sidebar as a bottom sheet with two detents:
+
+- **Detent 1 — thumb deck** (`_mobileDetent === 'deck'`, ~58% of the visual viewport): a header of
+  utility buttons, a 3×2 workspace grid (Chats, Vault, Files, Schedules, Calendar, Tags) replacing
+  the native section `<select>`, a 4×2 conversation tile grid, and a thumb-nearest `.dock-footer`
+  carrying the `<host-gauges>` strip plus `Model` and `Context %` pills. It fits without scrolling.
+- **Detent 2 — browser** (`_mobileDetent === 'section'`, ~92%): a `← Deck` header over the selected
+  section or the `System & MCP` pane. Selecting a conversation, opening a Vault or File tab, or
+  following a notification closes the sheet; every opening resets to the deck.
+
+The section components stay mounted in both detents (only their `display` toggles), so their
+listeners and deep-link hooks remain single-instance. The detent is reflected as a
+`mobile-detent` attribute for `styles/mobile.css` to pick the sheet height. `<host-gauges>` takes
+an `active` flag so only the visible strip polls `/api/host` — the desktop `chat-controls` copy
+goes inactive at phone widths while the deck footer's copy owns the request. At `>= 640px` the
+sidebar and its sections behave exactly as before; the deck markup never mounts.
+
 ## Configuration
 
 No bespoke config; the mobile UI rides the `http` group — see [Configuration — http & terminal](../setup/config.md#http--terminal).

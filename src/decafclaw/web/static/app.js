@@ -780,6 +780,10 @@ const sidebarBackdrop = document.getElementById('sidebar-backdrop');
 // ← Back to Chat dismisses whichever panel is active with the same hide
 // handlers its own close buttons use.
 document.getElementById('wiki-mobile-menu-btn')?.addEventListener('click', () => sidebar?.openMobile());
+// The composer's lower-left trigger (#2609) replaced its conversation-menu
+// popover with this event: tapping it opens the two-detent sheet, whose
+// tiles dispatch the same action events the popover used.
+document.addEventListener('open-mobile-menu', () => sidebar?.openMobile());
 document.getElementById('wiki-mobile-back-btn')?.addEventListener('click', () => {
   if (configPanelEl && !configPanelEl.classList.contains('hidden')) hideConfigPanel();
   else if (schedulePageEl && !schedulePageEl.classList.contains('hidden')) hideSchedulePage();

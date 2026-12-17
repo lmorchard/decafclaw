@@ -2,15 +2,15 @@
  * Cross-surface regression guard for issue #1414 ([12.9] dedupe model/mode
  * `<select>` rendering).
  *
- * The two conversation surfaces that host the model selector — `chat-input`
- * (conversation actions menu) and `chat-controls` — once each rendered their
- * own native `<select>` with diverging "not configured"/"Custom"/"(default)"
- * adornments, and one bound both `?selected` and `.selected`. #1441 replaced
- * them with the shared `<model-picker>` (the conversation consumer of
- * `<picker-popup>`, #2011), and #1684 retired session modes, so no mode select
- * remains. The sidebar's copy was deleted in #1407: it was gated on a
- * `_hasControlsStrip` flag that is always true in the app, so it never
- * rendered.
+ * The two conversation surfaces that host the model selector —
+ * `conversation-sidebar` (the mobile deck's dock footer, #2609) and
+ * `chat-controls` — once each rendered their own native `<select>` with
+ * diverging "not configured"/"Custom"/"(default)" adornments, and one bound
+ * both `?selected` and `.selected`. #1441 replaced them with the shared
+ * `<model-picker>` (the conversation consumer of `<picker-popup>`, #2011),
+ * and #1684 retired session modes, so no mode select remains. The sidebar's
+ * old copy was deleted in #1407; #2609 moved the picker into the deck's
+ * dock footer when the composer's menu popover was retired.
  *
  * These cases pin that dedup: every remaining surface must render the model
  * selector through the one shared element with identical adornment text, and
@@ -21,13 +21,13 @@
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import './chat-input.js';
 import './chat-controls.js';
+import './conversation-sidebar.js';
 
 vi.mock('../lib/toast.js', () => ({ showToast: vi.fn() }));
 
 /** The surfaces that host the conversation model selector. */
-const SURFACES = ['chat-input', 'chat-controls'];
+const SURFACES = ['conversation-sidebar', 'chat-controls'];
 
 /** An active model the catalog does not configure — exercises the warning. */
 const UNCONFIGURED_MODEL = 'legacy-model-v1';
@@ -90,9 +90,12 @@ async function mountSurface(/** @type {string} */ tag, /** @type {Record<string,
   // first updateComplete does not cover. Flush it so the DOM is stable.
   await el.updateComplete;
 
-  // chat-input hosts the picker inside its conversation actions menu (#1192).
-  if (tag === 'chat-input') {
-    el.querySelector('.conversation-actions-btn').click();
+  // conversation-sidebar hosts the picker in the mobile deck's dock footer
+  // (#2609), which mounts only while the sheet is open on a phone-width
+  // viewport — the flag the real browser sets from the 639px breakpoint.
+  if (tag === 'conversation-sidebar') {
+    el._isMobileViewport = true;
+    el.openMobile();
     await el.updateComplete;
   }
 
@@ -132,7 +135,7 @@ async function mountSurface(/** @type {string} */ tag, /** @type {Record<string,
 /**
  * The adornment text a surface actually renders for the shared store: what the
  * selected (unconfigured) row and the default model's row carry, plus the
- * trigger's warning when the surface has one (the inline menu picker does not).
+ * trigger's warning and badge when the surface has one.
  * @param {any} surfaceEl
  */
 async function adornmentSignature(surfaceEl) {
@@ -179,10 +182,9 @@ describe('model/mode select rendering across surfaces (#1414)', () => {
       expect(sig.defaultBadge, `${tag} default badge`).toBe('default');
     }
 
-    // The non-inline surface carries the warning on its trigger; the inline
-    // menu picker has no trigger (its rows are always visible). The
-    // unconfigured model earns a warning, never the default badge.
-    expect(signatures[0].triggerWarning, 'chat-input is inline').toBeNull();
+    // Both surfaces host the non-inline picker: the unconfigured model
+    // earns a warning on the trigger, never the default badge.
+    expect(signatures[0].triggerWarning, 'deck trigger').toBe('⚠ not configured');
     expect(signatures[1].triggerWarning, 'chat-controls trigger').toBe('⚠ not configured');
     for (let i = 0; i < SURFACES.length; i++) {
       expect(signatures[i].triggerBadge, `${SURFACES[i]} trigger badge`).toBeNull();
@@ -196,8 +198,8 @@ describe('model/mode select rendering across surfaces (#1414)', () => {
       signatures.push(await adornmentSignature(el));
     }
 
-    // Configured: no warning anywhere, and the default badge rides on both the
-    // selected row and the non-inline surface's trigger.
+    // Configured: no warning anywhere, and the default badge rides on both
+    // surfaces' triggers.
     for (let i = 0; i < SURFACES.length; i++) {
       const tag = SURFACES[i];
       const sig = signatures[i];
@@ -206,7 +208,7 @@ describe('model/mode select rendering across surfaces (#1414)', () => {
       expect(sig.defaultBadge, `${tag} default badge`).toBe('default');
     }
 
-    expect(signatures[0].triggerBadge, 'chat-input is inline').toBeNull();
+    expect(signatures[0].triggerBadge, 'deck trigger').toBe('default');
     expect(signatures[1].triggerBadge, 'chat-controls trigger').toBe('default');
   });
 });
