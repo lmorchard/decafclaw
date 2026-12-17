@@ -510,6 +510,10 @@ class EnvReservation:
     volume_name: Optional[str] = None
     workspace_path: Optional[str] = None
     image: Optional[str] = None
+    #: Idle window in seconds; 0 disables idle reaping (#2614).
+    idle_timeout: int = 0
+    #: Epoch seconds of the last env_exec / env_exec_bg / env_renew activity (#2614).
+    last_activity: float = 0.0
 
 
 # -----------------------------------------------------------------------------
@@ -662,6 +666,34 @@ def parse_mem_limit(mem: str) -> Optional[int]:
 
 NATIVE_LEASE_FILE = ".scavenger-lease.json"
 
+#: Host-side directory (under the scavenger user's home) holding mutable lease
+#: state that container labels cannot express: renewal overrides and
+#: last-activity stamps (#2614). Labels stay the creation fallback.
+HOST_STATE_REL = ".local/share/scavenger"
+
+
+def _lease_override_rel(env_id: str) -> str:
+    """Home-relative path of a container env's mutable expiry override file."""
+    return f"{HOST_STATE_REL}/overrides/{env_id}.json"
+
+
+def _activity_rel(env_id: str) -> str:
+    """Home-relative path of an env's last-activity stamp file."""
+    return f"{HOST_STATE_REL}/activity/{env_id}"
+
+
+def _activity_touch(env_id: str) -> str:
+    """Fail-open shell prefix that stamps this env's last-activity time on the host.
+
+    Prepended to every env_exec / env_exec_bg remote command (and run by
+    env_renew) so idle reaping measures real usage. A failure to write the
+    stamp never breaks the command itself; reap then falls back to created_at.
+    """
+    return (
+        f"mkdir -p {home_shell_path(os.path.dirname(_activity_rel(env_id)))} 2>/dev/null; "
+        f"date +%s > {home_shell_path(_activity_rel(env_id))} 2>/dev/null; "
+    )
+
 
 @contextlib.contextmanager
 def _leases_lock() -> Iterator[None]:
@@ -796,12 +828,14 @@ def native_lease_json(res: EnvReservation) -> str:
             "created_at": res.created_at,
             "expires_at": res.expires_at,
             "ttl_seconds": res.ttl_seconds,
+            "idle_timeout": res.idle_timeout,
         }
     )
 
 
 def list_host_script(host: HostConfig) -> str:
-    """Remote script that lists labelled containers, labelled volumes, and native lease files."""
+    """Remote script that lists labelled containers, labelled volumes, native lease files,
+    and the host-side renewal overrides and activity stamps (#2614)."""
     containers = remote_argv(list_containers_args(host))
     volumes = remote_argv(list_volumes_args(host))
     return f"""
@@ -813,14 +847,28 @@ echo ---NATIVE---
 for f in "$HOME"/workspaces/*/{NATIVE_LEASE_FILE}; do
     if [ -f "$f" ]; then cat "$f"; echo; fi
 done
+echo ---OVERRIDES---
+for f in "$HOME"/{HOST_STATE_REL}/overrides/*.json; do
+    if [ -f "$f" ]; then cat "$f"; echo; fi
+done
+echo ---ACTIVITY---
+for f in "$HOME"/{HOST_STATE_REL}/activity/*; do
+    if [ -f "$f" ]; then printf '%s %s\\n' "$(basename "$f")" "$(cat "$f")"; fi
+done
 echo ---END---
 """
 
 
 def parse_host_listing(host_name: str, output: str) -> Optional[List[EnvReservation]]:
     """Turn list_host_script output into reservations. None means the listing is not trustworthy."""
-    markers = {"---CONTAINERS---": "containers", "---VOLUMES---": "volumes", "---NATIVE---": "native"}
-    sections: Dict[str, List[str]] = {"containers": [], "volumes": [], "native": []}
+    markers = {
+        "---CONTAINERS---": "containers",
+        "---VOLUMES---": "volumes",
+        "---NATIVE---": "native",
+        "---OVERRIDES---": "overrides",
+        "---ACTIVITY---": "activity",
+    }
+    sections: Dict[str, List[str]] = {"containers": [], "volumes": [], "native": [], "overrides": [], "activity": []}
     current: Optional[str] = None
     complete = False
     for line in output.splitlines():
@@ -878,9 +926,55 @@ def parse_host_listing(host_name: str, output: str) -> Optional[List[EnvReservat
                 expires_at=float(data["expires_at"]),
                 ttl_seconds=int(data.get("ttl_seconds", 0)),
                 workspace_path=f"workspaces/{env_id}",
+                idle_timeout=int(data.get("idle_timeout", 0)),
             )
         except (ValueError, KeyError, TypeError) as e:
             log.warning("Ignoring unreadable native lease file on %s (%s): %r", host_name, e, line)
+
+    # Renewal overrides (#2614): container labels are immutable, so a renewed
+    # expiry lives in a host-side override file that wins over the labels.
+    for line in sections["overrides"]:
+        if not line:
+            continue
+        try:
+            data = json.loads(line)
+            env_id = str(data["env_id"])
+        except (ValueError, KeyError, TypeError) as e:
+            log.warning("Ignoring unreadable lease override on %s (%s): %r", host_name, e, line)
+            continue
+        res = found.get(env_id)
+        if res is None or res.kind != "container":
+            # Orphaned override (the container/volume is gone) or a native env
+            # (whose lease file is authoritative): nothing to update.
+            continue
+        try:
+            res.expires_at = float(data["expires_at"])
+        except (KeyError, TypeError, ValueError):
+            pass
+        raw_ttl = data.get("ttl_seconds")
+        if raw_ttl:
+            try:
+                res.ttl_seconds = int(raw_ttl)
+            except (TypeError, ValueError):
+                pass
+        try:
+            res.idle_timeout = int(data.get("idle_timeout", 0))
+        except (TypeError, ValueError):
+            pass
+
+    for line in sections["activity"]:
+        if not line:
+            continue
+        parts = line.split()
+        if len(parts) != 2 or parts[0] not in found:
+            # An activity stamp for an env that is not on this host is stale
+            # state from a teardown that did not finish; skip it silently.
+            continue
+        try:
+            found[parts[0]].last_activity = float(parts[1])
+        except ValueError:
+            log.warning("Ignoring unreadable activity stamp on %s: %r", host_name, line)
+
     return list(found.values())
 
 
@@ -1750,6 +1844,7 @@ def env_create(
     cpus: int = 8,
     network: str = "default",
     ttl: str = "2h",
+    idle_timeout: Optional[str] = None,
     arch: Optional[str] = None,
     recipes_dir: Optional[str] = None,
     env_vars: Optional[Dict[str, str]] = None,
@@ -1757,11 +1852,16 @@ def env_create(
 ) -> EnvReservation:
     """
     Reserve a stateful environment (container or native workspace) on the fleet.
-    Preserves state across turns until env_destroy or TTL expiry.
+    Preserves state across turns until env_destroy, TTL expiry, or idle timeout.
 
     ``env_vars`` are stored outside the lease cache (see ENV_VARS_FILE) and are
     passed to every later env_exec / env_exec_bg in this environment. They never
     reach container labels, which any local user on the target host can inspect.
+
+    ``idle_timeout`` (e.g. "30m") opts into idle reaping: the environment is
+    reaped when no env_exec / env_exec_bg / env_renew activity lands within the
+    window, even while its TTL is still active. ``env_renew`` refreshes the
+    activity stamp (keep-awake), deferring idle reaping.
 
     Reaps expired environments first so their containers, volumes, and native
     slots are freed before host selection. A reap failure on one host is
@@ -1773,6 +1873,7 @@ def env_create(
     now = time.time()
     ttl_sec = parse_ttl(ttl)
     expires_at = now + ttl_sec
+    idle_sec = parse_ttl(idle_timeout) if idle_timeout else 0
 
     # Check for existing active lease with same env_id (cache first, then the hosts)
     existing = find_lease(fleet, env_id)
@@ -1827,12 +1928,18 @@ def env_create(
             expires_at=expires_at,
             ttl_seconds=ttl_sec,
             workspace_path=ws_rel,
+            idle_timeout=idle_sec,
+            last_activity=now,
         )
         b64_lease = base64.b64encode(native_lease_json(res).encode("utf-8")).decode("ascii")
         lease_path = home_shell_path(f"{ws_rel}/{NATIVE_LEASE_FILE}")
+        # A previous life of this env_id may have left an activity stamp behind;
+        # the idle window starts at this creation, not at stale activity.
         mkdir_res = run_ssh(
             host.ssh_alias,
-            f"mkdir -p {home_shell_path(ws_rel)} && echo {shlex.quote(b64_lease)} | base64 -d > {lease_path}",
+            f"mkdir -p {home_shell_path(ws_rel)} && "
+            f"rm -f {home_shell_path(_activity_rel(env_id))} 2>/dev/null || true; "
+            f"echo {shlex.quote(b64_lease)} | base64 -d > {lease_path}",
         )
         if mkdir_res.returncode != 0:
             raise RuntimeError(f"Failed to create workspace on {host.name}: {mkdir_res.stderr}")
@@ -1854,6 +1961,9 @@ def env_create(
         create_script = "\n".join(
             [
                 "set -e",
+                # Drop any mutable lease state from a previous life of this env_id
+                # so a stale override cannot extend the new lease (#2614).
+                f"rm -f {home_shell_path(_lease_override_rel(env_id))} {home_shell_path(_activity_rel(env_id))} 2>/dev/null || true",
                 f"{remote_argv(container_rm_args(host, c_name))} 2>/dev/null || true",
                 f"{remote_argv(volume_create_args(host, v_name, labels))} >/dev/null 2>&1 || true",
                 remote_argv(
@@ -1888,7 +1998,31 @@ def env_create(
             container_name=c_name,
             volume_name=v_name,
             image=image,
+            idle_timeout=idle_sec,
+            last_activity=now,
         )
+
+        if idle_sec > 0:
+            # Labels are immutable, so the idle window lives in a host-side
+            # override file that reconcile_leases() reads alongside the labels.
+            override_json = json.dumps(
+                {
+                    "env_id": env_id,
+                    "expires_at": expires_at,
+                    "ttl_seconds": ttl_sec,
+                    "idle_timeout": idle_sec,
+                }
+            )
+            b64_override = base64.b64encode(override_json.encode("utf-8")).decode("ascii")
+            override_path = home_shell_path(_lease_override_rel(env_id))
+            o_res = run_ssh(
+                host.ssh_alias,
+                f"mkdir -p {home_shell_path(os.path.dirname(_lease_override_rel(env_id)))} && "
+                f"echo {shlex.quote(b64_override)} | base64 -d > {override_path}.tmp && "
+                f"mv -f {override_path}.tmp {override_path}",
+            )
+            if o_res.returncode != 0:
+                raise RuntimeError(f"Failed to record idle-timeout lease state on {host.name}: {o_res.stderr}")
 
         if sync_dir and os.path.isdir(sync_dir):
             env_sync(fleet, res, direction="up", local_path=sync_dir)
@@ -1921,6 +2055,74 @@ def env_create(
         else:
             save_env_vars(env_id, env_vars)
     return res
+
+
+def env_renew(fleet: Dict[str, HostConfig], env_id: str, ttl: str = "2h") -> float:
+    """Extend an active lease in place (keep-awake) without destroying or restarting it.
+
+    Container labels are immutable after ``run``, so the renewed expiry is
+    written to a host-side override file that ``reconcile_leases()`` reads
+    alongside the labels; native environments update their ``.scavenger-lease.json``
+    in place (atomically, via a temp file and ``mv``). The renewal also stamps
+    the host-side activity file, so an ``idle_timeout`` window is deferred.
+
+    Returns the new ``expires_at``. Raises ``ValueError`` for unknown or expired
+    leases and hosts that left the fleet, and ``RuntimeError`` when the host
+    cannot be written to (the local cache is left unchanged in that case).
+    """
+    res = find_lease(fleet, env_id)
+    if not res:
+        raise ValueError(f"No active lease found for environment '{env_id}'")
+    now = time.time()
+    if res.expires_at <= now:
+        raise ValueError(
+            f"Lease for environment '{env_id}' expired at {int(res.expires_at)}; "
+            f"renewal is only allowed while the lease is active"
+        )
+    host = fleet.get(res.host)
+    if not host:
+        raise ValueError(f"Unknown host {res.host} for environment {env_id}")
+
+    new_expires = now + parse_ttl(ttl)
+    new_ttl = int(new_expires - res.created_at) if res.created_at > 0 else parse_ttl(ttl)
+    record = json.dumps(
+        {
+            "env_id": env_id,
+            "expires_at": new_expires,
+            "ttl_seconds": new_ttl,
+            "idle_timeout": res.idle_timeout,
+        }
+    )
+    b64_record = base64.b64encode(record.encode("utf-8")).decode("ascii")
+    if res.kind == "native":
+        ws = res.workspace_path or f"workspaces/{env_id}"
+        rel = f"{ws}/{NATIVE_LEASE_FILE}"
+    else:
+        rel = _lease_override_rel(env_id)
+    target = home_shell_path(rel)
+    write_script = (
+        f"mkdir -p {home_shell_path(os.path.dirname(rel))} && "
+        f"echo {shlex.quote(b64_record)} | base64 -d > {target}.tmp && "
+        f"mv -f {target}.tmp {target}"
+    )
+    # Touch first (fail-open), then write the record: the write chain is the
+    # last command, so its exit status is the one that decides success.
+    proc = run_ssh(host.ssh_alias, f"{_activity_touch(env_id)}{write_script}", timeout=15)
+    if proc.returncode != 0:
+        raise RuntimeError(f"Failed to renew lease for {env_id} on {host.name}: {(proc.stderr or '').strip()}")
+
+    def update(leases: Dict[str, EnvReservation]) -> None:
+        if env_id in leases:
+            leases[env_id] = dataclasses.replace(
+                leases[env_id],
+                expires_at=new_expires,
+                ttl_seconds=new_ttl,
+                last_activity=now,
+            )
+
+    update_leases(update)
+    refresh_fleet_lease_metrics()
+    return new_expires
 
 
 def env_exec(
@@ -1956,7 +2158,8 @@ def env_exec(
         c_name = res.container_name or f"scavenger-env-{res.env_id}"
         remote_cmd = remote_argv(container_exec_args(host, c_name, command, env_vars=env_vars, interactive=True))
 
-    return run_ssh(host.ssh_alias, remote_cmd, timeout=timeout_seconds, capture=True)
+    # Stamp last activity on the host (fail-open) so idle reaping measures usage.
+    return run_ssh(host.ssh_alias, _activity_touch(res.env_id) + remote_cmd, timeout=timeout_seconds, capture=True)
 
 
 def env_exec_bg(
@@ -1996,7 +2199,8 @@ def env_exec_bg(
         c_name = res.container_name or f"scavenger-env-{res.env_id}"
         remote_cmd = remote_argv(container_exec_args(host, c_name, wrapped, detach=True))
 
-    proc = run_ssh(host.ssh_alias, remote_cmd, timeout=15)
+    # Stamp last activity on the host (fail-open) so idle reaping measures usage.
+    proc = run_ssh(host.ssh_alias, _activity_touch(res.env_id) + remote_cmd, timeout=15)
     pid = proc.stdout.strip().splitlines()[-1] if proc.stdout else "unknown"
     return {
         "env_id": res.env_id,
@@ -2246,14 +2450,22 @@ def env_destroy(fleet: Dict[str, HostConfig], env_id: str) -> bool:
     try:
         if res.kind == "native":
             ws = res.workspace_path or f"workspaces/{env_id}"
-            destroy_res = run_ssh(host.ssh_alias, f"rm -rf {home_shell_path(ws)}")
+            # The workspace rm removes the native lease file with it; the
+            # host-side activity stamp lives outside the workspace (#2614).
+            destroy_res = run_ssh(
+                host.ssh_alias,
+                f"rm -rf {home_shell_path(ws)}; rm -f {home_shell_path(_activity_rel(env_id))} 2>/dev/null || true",
+            )
         else:
             c_name = res.container_name or f"scavenger-env-{env_id}"
             v_name = res.volume_name or f"scavenger-vol-{env_id}"
             destroy_res = run_ssh(
                 host.ssh_alias,
                 f"{remote_argv(container_rm_args(host, c_name))} 2>/dev/null; "
-                f"{remote_argv(volume_rm_args(host, v_name))} 2>/dev/null || true",
+                f"{remote_argv(volume_rm_args(host, v_name))} 2>/dev/null || true; "
+                # Drop the mutable lease state so a later recreate of this env_id
+                # cannot inherit a stale expiry or activity stamp (#2614).
+                f"rm -f {home_shell_path(_lease_override_rel(env_id))} {home_shell_path(_activity_rel(env_id))} 2>/dev/null || true",
             )
     except Exception as e:
         teardown_error = str(e)
@@ -2305,7 +2517,14 @@ def env_reap(fleet: Dict[str, HostConfig]) -> List[str]:
     for env_id, res in list(leases.items()):
         if res.host in unlisted:
             continue
-        if res.expires_at < now:
+        expired = res.expires_at < now
+        idle_out = False
+        if not expired and res.idle_timeout > 0:
+            # Without a usable timestamp there is no evidence of idleness, so
+            # fail open rather than reap on a guess (#2614).
+            last = res.last_activity or res.created_at
+            idle_out = last > 0 and (now - last) > res.idle_timeout
+        if expired or idle_out:
             try:
                 ok = env_destroy(fleet, env_id)
             except Exception as e:
@@ -2714,12 +2933,25 @@ def cmd_env_create(args: argparse.Namespace) -> int:
         cpus=args.cpus,
         network=args.network,
         ttl=args.ttl,
+        idle_timeout=getattr(args, "idle_timeout", None),
         arch=args.arch,
         recipes_dir=resolve_recipes_dir(args.recipes_dir, args.config),
         env_vars=env_vars,
     )
     # env-create has always printed JSON; keep that regardless of --json.
     print(json.dumps(dataclasses.asdict(res), indent=2))
+    return 0
+
+
+def cmd_env_renew(args: argparse.Namespace) -> int:
+    fleet = _load_fleet(args)
+    new_expires = env_renew(fleet, args.env_id, ttl=args.ttl)
+    remaining = int(new_expires - time.time())
+    _emit(
+        args,
+        {"env_id": args.env_id, "expires_at": new_expires, "expires_in_seconds": remaining},
+        f"Lease for '{args.env_id}' renewed; expires in {remaining}s.",
+    )
     return 0
 
 
@@ -2979,6 +3211,10 @@ def build_parser() -> argparse.ArgumentParser:
         help="Container network: 'none' blocks all network access (use for environments that need no downloads)",
     )
     p_ec.add_argument("--ttl", default="2h", help="Time to live (e.g. '1h', '30m')")
+    p_ec.add_argument(
+        "--idle-timeout",
+        help="Reap when no env-exec/env-renew activity lands within this window (e.g. '30m'); omit to disable",
+    )
     p_ec.add_argument("--arch", choices=["arm64", "x86_64"], help="Architecture preference")
     p_ec.add_argument(
         "--env",
@@ -2987,6 +3223,10 @@ def build_parser() -> argparse.ArgumentParser:
         help="Environment variable passed to every env-exec in this environment; repeatable",
     )
     p_ec.add_argument("--env-file", help="Path to .env or .json file containing environment variables")
+
+    p_ern = add("env-renew", "Extend an active environment lease in place (keep-awake)", cmd_env_renew, ttl="2h")
+    p_ern.add_argument("env_id", help="Environment identifier")
+    p_ern.add_argument("--ttl", default="2h", help="New time to live from now (e.g. '1h', '30m')")
 
     p_ee = add("env-exec", "Run command inside a reserved environment", cmd_env_exec)
     p_ee.add_argument("env_id", help="Environment identifier")

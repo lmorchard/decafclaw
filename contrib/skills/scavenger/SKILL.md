@@ -59,7 +59,7 @@ Sends a Wake-on-LAN magic packet to a sleep-capable host (such as an S3 desktop 
 
 For multi-turn subagent sessions, full build pipelines, or dev environments where toolchains, `node_modules/`, Gradle caches, or virtualenvs must stay preserved across turns:
 
-### `scavenger_env_create(env_id, host="", kind="container", image="alpine:latest", recipe="", setup_script="", sync_dir="", mem="16g", cpus=8, network="default", ttl="2h", arch="", env_vars={}, providers=[], include_gh_token=False)`
+### `scavenger_env_create(env_id, host="", kind="container", image="alpine:latest", recipe="", setup_script="", sync_dir="", mem="16g", cpus=8, network="default", ttl="2h", idle_timeout="", arch="", env_vars={}, providers=[], include_gh_token=False)`
 Reserves a warm, isolated environment across turns:
 - **`env_id`**: Must match `^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,62}$`. It becomes part of the container name, volume name, and remote workspace path, so an invalid id is refused before any remote command runs.
 - **`recipe`**: Pre-configured build recipe from the recipe directory (`recipes_dir` in `fleet.json`, else the workspace `dockerfiles/`) or the skill's bundled `dockerfiles/` (e.g. `"android-builder"`, `"node-dev"`, `"rust-builder"`). Automatically builds and caches the remote container image on the target host.
@@ -69,11 +69,15 @@ Reserves a warm, isolated environment across turns:
 - **`sync_dir`**: Optional local directory path initial-synced into the workspace via compressed tar stream.
 - **`network`**: Container network mode, `"none"` or `"default"` (default: `"default"`). Use `"none"` when the environment needs no downloads — it blocks all container network access, including the LAN.
 - **`ttl`**: Automatic expiry time (e.g. `"2h"`, `"30m"`). Expired environments are reaped automatically before the new reservation is made, so stale containers and native slots do not linger.
+- **`idle_timeout`**: Optional idle window (e.g. `"30m"`). The environment is reaped when no `scavenger_env_exec` / background exec / `scavenger_env_renew` activity lands within the window, even while its TTL is still active — abandoned environments free their container, volume, or native slot early. Omit to disable idle reaping. Long-running background jobs should be kept alive with `scavenger_env_renew` (keep-awake), which also resets the idle window.
 - **`env_vars` / `providers` / `include_gh_token`**: Seed the environment's credential store (a 0600 file on the controller, forwarded to every later exec in memory — never container labels, never tool output values). Prefer `providers=["otari-homelab", ...]` and `include_gh_token=True` over hand-passing `env_vars` with secret values: the controller resolves the credentials itself, so keys never travel through tool arguments. Known provider names: `openai`/`otari-homelab` (seed `OPENAI_API_KEY`/`OPENAI_BASE_URL`), `portia-llamacpp` (`PORTIA_API_KEY`/`PORTIA_BASE_URL`), `anthropic` (`ANTHROPIC_API_KEY`/`ANTHROPIC_BASE_URL`). An unknown name or a provider without an `api_key` is a hard error. Explicit `env_vars` win over seeded values for the same key. `scavenger_env_set` accepts the same seeding parameters (merge by default, replace with `clear=True`).
 
 **Container security limits.** Every container is created with a real init as PID 1 (`--init`), a process-table cap (`--pids-limit`, default `16384`) and a bounded json-file log size (default `10m` × 3 files) so a fork bomb or runaway build cannot exhaust the host. Both limits are configurable per host in `fleet.json` under `limits` (`pids_limit`, `log_max_size`, `log_max_file`).
 
 `--init` is not optional decoration. Without it PID 1 is the entrypoint (usually a bare `sleep`), which never reaps orphans: a worker that spawns git subprocesses whose parent dies leaves them reparented to PID 1 as zombies, and they accumulate until `fork` fails. On 2026-12-08 a burndown container reached **16,321 zombies (16,170 of them `[git]`)**; once the table filled, Bun/opencode panicked, four sessions died without emitting an error event, and the runner recorded them as `session failed: .` with an empty reason. Raising `pids_limit` only postpones that; `--init` removes the cause.
+
+### `scavenger_env_renew(env_id, ttl="2h")`
+Extends an active lease in place — keep-awake for long or interactive jobs (#2614). The environment is neither destroyed nor restarted: container labels are immutable, so the renewed expiry is written to a host-side override file (`~/.local/share/scavenger/overrides/<env_id>.json` on the host) that listing/reconcile reads alongside the labels, and native environments update their `.scavenger-lease.json` atomically. Renewing also stamps the host-side activity file, so an `idle_timeout` window is deferred and `env_reap` never reaps before the renewed time. Renewal of an expired lease is refused (destroy and recreate instead); returns the new expiration timestamp.
 
 ### `scavenger_env_exec(env_id, command, timeout=1800, bg=False, wake_on="")`
 Executes a command inside the warm environment with sub-second launch latency.
@@ -84,7 +88,7 @@ Executes a command inside the warm environment with sub-second launch latency.
 Arms an independent event trigger on an environment (monitoring log patterns, exit codes, or generated artifacts) and wires it into DecafClaw's autonomous wake loop.
 
 ### `scavenger_env_info(env_id)`
-Inspects the status, host, target container/volume, and remaining TTL for a specific reservation.
+Inspects the status, host, target container/volume, remaining TTL, and idle-timeout window for a specific reservation.
 
 ### `scavenger_env_terminal(env_id, shell="sh")`
 Opens an interactive live xterm.js terminal tab in the Canvas connected directly into the remote container or workspace over SSH.
@@ -111,7 +115,7 @@ Checkpoint + fast-fork for warm container environments: snapshot a warmed enviro
 
 Typical flow: warm an environment with `scavenger_env_create` + `scavenger_env_exec` (install deps, clone repos), `scavenger_env_checkpoint("warm-build", "warm-v1")`, then fork as many workers as needed: `scavenger_env_fork("warm-v1", "worker-1")`, `scavenger_env_fork("warm-v1", "worker-2")`. Checkpoints outlive the source environment; delete them with `scavenger_checkpoint_delete` when done.
 
-Each host is the record of its environments. Listing and reaping read the `decafclaw.*` labels on containers and volumes (and the native lease files) on every reachable host. `~/.config/scavenger/leases.json` is only a cache: it is rebuilt from the hosts, a corrupt copy is logged and moved aside as `leases.json.corrupt-<time>`, and writes take a file lock. A host that cannot be listed keeps its cached records and is skipped by reap; the listing caveat names only the hosts whose listing actually failed. A cached record whose host is absent from `fleet.json` is unreachable by construction, so it is dropped on the next sweep and the removal is reported (logged, and noted by `scavenger_env_list`/`env-list`) rather than silently retained.
+Each host is the record of its environments. Listing and reaping read the `decafclaw.*` labels on containers and volumes (and the native lease files) on every reachable host. Mutable lease state that labels cannot express lives in host-side files under `~/.local/share/scavenger/` on the host: `overrides/<env_id>.json` carries a renewed expiry (container labels are immutable after `run`) and `activity/<env_id>` carries the last exec/renew timestamp that idle reaping measures (#2614). `~/.config/scavenger/leases.json` is only a cache: it is rebuilt from the hosts, a corrupt copy is logged and moved aside as `leases.json.corrupt-<time>`, and writes take a file lock. A host that cannot be listed keeps its cached records and is skipped by reap; the listing caveat names only the hosts whose listing actually failed. A cached record whose host is absent from `fleet.json` is unreachable by construction, so it is dropped on the next sweep and the removal is reported (logged, and noted by `scavenger_env_list`/`env-list`) rather than silently retained.
 
 ### `scavenger_runner_path()`
 Returns the absolute path to the bundled OpenCode scavenger runner adapter (`contrib/skills/scavenger/runners/opencode_scavenger_runner.py`). Use this to configure external workflow runners (such as `ghflow` with `--worker-cmd` or `GHFLOW_WORKER_CMD`) to execute tasks transparently inside a Scavenger container on the LAN compute fleet.
@@ -288,6 +292,7 @@ python contrib/skills/scavenger/scavenger.py run --repo . 'pytest tests/'
 # Stateful environments:
 python contrib/skills/scavenger/scavenger.py env-create my-env --image node:22-alpine --sync-dir decafclaw/contrib/android
 python contrib/skills/scavenger/scavenger.py env-exec my-env 'npm test'
+python contrib/skills/scavenger/scavenger.py env-renew my-env --ttl 2h
 python contrib/skills/scavenger/scavenger.py env-destroy my-env
 
 # Checkpoint + fast-fork (container environments only):
