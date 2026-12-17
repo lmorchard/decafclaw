@@ -143,6 +143,67 @@ def _render(results: list) -> str:
     return "\n".join(lines)
 
 
+def _normalize_queries(queries: list[str] | None) -> list[str]:
+    query_list = [q.strip() for q in (queries or []) if isinstance(q, str) and q.strip()]
+    if len(query_list) > MAX_QUERIES:
+        log.info("web_search: %d queries given; using the first %d", len(query_list), MAX_QUERIES)
+        query_list = query_list[:MAX_QUERIES]
+    return query_list
+
+
+def _clean_domain_list(domains: list[str] | None) -> list[str]:
+    return [str(d).strip() for d in (domains or []) if str(d).strip()]
+
+
+def _build_options(
+    cfg: SkillConfig,
+    include_domains: list[str] | None = None,
+    exclude_domains: list[str] | None = None,
+    time_range: str | None = None,
+    search_depth: str = "balanced",
+    search_type: str = "web",
+    max_results: int | None = None,
+) -> SearchOptions:
+    depth = search_depth if search_depth in ("lite", "balanced", "deep") else "balanced"
+    kind = search_type if search_type in ("web", "news") else "web"
+    limit = max_results if max_results and max_results > 0 else cfg.max_results
+    return SearchOptions(
+        include_domains=_clean_domain_list(include_domains),
+        exclude_domains=_clean_domain_list(exclude_domains),
+        time_range=time_range,
+        search_depth=depth,
+        search_type=kind,
+        max_results=limit,
+        max_per_domain=cfg.max_per_domain,
+        retries=cfg.max_retries,
+        retry_backoff_sec=cfg.retry_backoff_sec,
+        timeout_sec=cfg.request_timeout_sec,
+    )
+
+
+async def _search_via_providers(
+    ctx: "Context",
+    providers: list[SearchProvider],
+    query_list: list[str],
+    options: SearchOptions,
+) -> tuple[list, str, SearchProviderError | None]:
+    """Try providers in order; return ``(results, provider_name, last_error)``."""
+    last_error: SearchProviderError | None = None
+    for provider in providers:
+        try:
+            await ctx.publish(
+                "tool_status",
+                tool="web_search",
+                message=f"searching via {provider.name} ({len(query_list)} queries)",
+            )
+            results = await provider.search(query_list, options)
+            return results, provider.name, None
+        except SearchProviderError as exc:
+            last_error = exc
+            log.warning("web_search: %s", exc)
+    return [], "", last_error
+
+
 async def tool_web_search(
     ctx: "Context",
     queries: list[str],
@@ -155,12 +216,9 @@ async def tool_web_search(
 ) -> ToolResult:
     """Search the web across configured providers with RRF-merged fan-out."""
     cfg = _skill_config.get()
-    query_list = [q.strip() for q in (queries or []) if isinstance(q, str) and q.strip()]
+    query_list = _normalize_queries(queries)
     if not query_list:
         return ToolResult(text="[error: web_search requires at least one non-empty query]")
-    if len(query_list) > MAX_QUERIES:
-        log.info("web_search: %d queries given; using the first %d", len(query_list), MAX_QUERIES)
-        query_list = query_list[:MAX_QUERIES]
 
     providers = _build_providers(cfg)
     if not providers:
@@ -171,35 +229,16 @@ async def tool_web_search(
             )
         )
 
-    options = SearchOptions(
-        include_domains=[str(d).strip() for d in (include_domains or []) if str(d).strip()],
-        exclude_domains=[str(d).strip() for d in (exclude_domains or []) if str(d).strip()],
+    options = _build_options(
+        cfg,
+        include_domains=include_domains,
+        exclude_domains=exclude_domains,
         time_range=time_range,
-        search_depth=search_depth if search_depth in ("lite", "balanced", "deep") else "balanced",
-        search_type=search_type if search_type in ("web", "news") else "web",
-        max_results=max_results if max_results and max_results > 0 else cfg.max_results,
-        max_per_domain=cfg.max_per_domain,
-        retries=cfg.max_retries,
-        retry_backoff_sec=cfg.retry_backoff_sec,
-        timeout_sec=cfg.request_timeout_sec,
+        search_depth=search_depth,
+        search_type=search_type,
+        max_results=max_results,
     )
-
-    results = []
-    used = ""
-    last_error: SearchProviderError | None = None
-    for provider in providers:
-        try:
-            await ctx.publish(
-                "tool_status",
-                tool="web_search",
-                message=f"searching via {provider.name} ({len(query_list)} queries)",
-            )
-            results = await provider.search(query_list, options)
-            used = provider.name
-            break
-        except SearchProviderError as exc:
-            last_error = exc
-            log.warning("web_search: %s", exc)
+    results, used, last_error = await _search_via_providers(ctx, providers, query_list, options)
     if not used and last_error is not None:
         return ToolResult(text=f"[error: all search providers failed: {last_error}]")
 

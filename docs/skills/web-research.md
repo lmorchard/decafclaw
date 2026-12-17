@@ -67,3 +67,9 @@ Other knobs:
 
 For web reading and extraction (specific URLs), pair `web_search` with
 `web_fetch` or the `tabstack` skill tools.
+
+## See also
+
+- [Skills System Overview](overview.md): trust tiers, `SkillConfig` resolution, and the bundled-skill catalog.
+- [Configuration](../setup/config.md): env vars and `config.skills` overrides.
+- Tests: [`tests/test_web_research_skill.py`](../../tests/test_web_research_skill.py).
