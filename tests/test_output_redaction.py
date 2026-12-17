@@ -138,13 +138,127 @@ def test_runtime_secret_values_collects_env_and_annotated_fields(config):
 
 
 def test_runtime_secret_values_skips_short_values(config):
-    config.env["SHORT"] = "abc123"
-    config.env["LONG"] = "a-long-secret-value"
+    # Credential-shaped keys (so the key shape does not gate them out); the
+    # minimum length is what decides.
+    config.env["SHORT_TOKEN"] = "abc123"
+    config.env["LONG_TOKEN"] = "a-long-secret-value"
 
     values = runtime_secret_values(config)
 
     assert "abc123" not in values
     assert "a-long-secret-value" in values
+
+
+# ---------------------------------------------------------------------------
+# Env key-shape decision (#2607): only credential-shaped env keys are secrets,
+# and the operator can exempt or force specific keys via secret_policy.
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "key",
+    [
+        "OPENAI_API_KEY",  # *_KEY suffix
+        "GITHUB_TOKEN",  # *_TOKEN suffix
+        "CLIENT_SECRET",  # *_SECRET suffix
+        "DB_PASSWORD",  # *_PASSWORD suffix
+        "LEGACY_PASSWD",  # *_PASSWD suffix
+        "AUTH_SERVICE_HEADER",  # AUTH* prefix
+        "TOKEN",  # exact credential name
+        "APIKEY",  # exact credential name
+        "openai_api_key",  # key shape is case-insensitive
+    ],
+)
+def test_credential_shaped_env_keys_are_secrets(config, key):
+    config.env[key] = "a-real-credential-value"
+
+    assert "a-real-credential-value" in runtime_secret_values(config)
+
+
+@pytest.mark.parametrize(
+    "key",
+    [
+        "WORKDIR",  # the #2607 repro: a workspace-root path in env
+        "LOG_LEVEL",
+        "FEATURE_FLAGS",
+        "BASE_URL",
+        "HOME_DIR",
+    ],
+)
+def test_non_credential_env_keys_are_not_secrets(config, key):
+    config.env[key] = "/home/operator/.decafclaw/agent/workspace"
+
+    assert "/home/operator/.decafclaw/agent/workspace" not in runtime_secret_values(config)
+
+
+def test_operator_exempts_env_key(config):
+    # AUTH* would be credential-shaped by key, but the operator says this
+    # value is an ordinary URL, not a credential.
+    config.env["AUTH_SERVICE_URL"] = "https://auth.internal.example/service"
+    config.secret_policy.env_non_secret_keys = ["AUTH_SERVICE_URL"]
+
+    assert "https://auth.internal.example/service" not in runtime_secret_values(config)
+
+
+def test_operator_exemption_is_case_insensitive(config):
+    config.env["AUTH_SERVICE_URL"] = "https://auth.internal.example/service"
+    config.secret_policy.env_non_secret_keys = ["auth_service_url"]
+
+    assert "https://auth.internal.example/service" not in runtime_secret_values(config)
+
+
+def test_operator_forces_env_key(config):
+    # A non-credential-shaped key that actually holds a secret: the operator
+    # forces it into the secret set without editing code.
+    config.env["SESSION_BLOB"] = "a-long-opaque-session-value"
+    config.secret_policy.env_secret_keys = ["SESSION_BLOB"]
+
+    assert "a-long-opaque-session-value" in runtime_secret_values(config)
+
+
+def test_operator_exemption_wins_over_force(config):
+    # Conflicting operator lists: the explicit exemption wins, so an operator
+    # always has a reliable way to stop over-redaction.
+    config.env["MY_TOKEN"] = "a-contested-credential-value"
+    config.secret_policy.env_secret_keys = ["MY_TOKEN"]
+    config.secret_policy.env_non_secret_keys = ["MY_TOKEN"]
+
+    assert "a-contested-credential-value" not in runtime_secret_values(config)
+
+
+@pytest.mark.asyncio
+async def test_output_guard_does_not_flag_non_credential_env_value(ctx):
+    # The #2607 repro end-to-end: a workspace path in env must survive tool
+    # output unredacted and produce no security finding.
+    from decafclaw.extensions.output_guard import OutputGuardExtension
+    from decafclaw.media import ToolResult
+
+    extension = ctx.extension_manager.get("output_guard")
+    assert isinstance(extension, OutputGuardExtension)
+    ctx.config.env["CLAWHUB_WORKDIR"] = "/home/lmorchard/.decafclaw/decafclaw/workspace"
+
+    result = ToolResult(text="resolved to /home/lmorchard/.decafclaw/decafclaw/workspace/live-hint-check.txt")
+    await extension.guard(ctx, result)
+
+    assert result.text == "resolved to /home/lmorchard/.decafclaw/decafclaw/workspace/live-hint-check.txt"
+    assert "[security-warning:" not in result.text
+
+
+@pytest.mark.asyncio
+async def test_output_guard_still_flags_credential_env_value(ctx):
+    from decafclaw.extensions.output_guard import OutputGuardExtension
+    from decafclaw.media import ToolResult
+
+    extension = ctx.extension_manager.get("output_guard")
+    assert isinstance(extension, OutputGuardExtension)
+    ctx.config.env["PROVIDER_TOKEN"] = "a-real-credential-value"
+
+    result = ToolResult(text="using a-real-credential-value for the provider")
+    await extension.guard(ctx, result)
+
+    assert "a-real-credential-value" not in result.text
+    assert "[security-warning:" in result.text
+    assert "configured secret value redacted" in result.text
 
 
 # ---------------------------------------------------------------------------
