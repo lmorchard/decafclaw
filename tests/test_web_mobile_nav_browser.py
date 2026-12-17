@@ -200,3 +200,139 @@ def test_browser_desktop_unchanged(built_static, chromium, config):
         )
         # The sidebar is a normal flex child: not in its mobile overlay state.
         assert page.evaluate("() => !document.querySelector('conversation-sidebar').hasAttribute('mobile-open')")
+
+
+def test_browser_mobile_two_detent_sheet(built_static, chromium, config):
+    """#2609: the composer trigger opens a two-detent bottom sheet. Detent 1
+    (the thumb deck, ~58% height) fits the workspace grid, conversation
+    tiles, gauges strip, and Model/Context pills without scrolling; a
+    workspace pill expands to the ~92% browser behind a `← Deck` header, and
+    the back button returns to the deck without losing the sheet."""
+    conv_id = seed_conversation(config, "Two detent sheet")
+    # A configured model so the deck's Model pill has something to offer —
+    # the picker mounts only when the catalog is non-empty.
+    seed_schedule_models(config)
+    with browser_scenario(built_static, chromium, config, viewport=MOBILE_VIEWPORT) as scenario:
+        page = scenario.page
+        _goto_chat(page, scenario, conv_id)
+
+        # The single lower-left trigger opens the sheet — no popover exists.
+        page.click("chat-input .conversation-actions-btn")
+        page.wait_for_function("() => document.querySelector('conversation-sidebar').hasAttribute('mobile-open')")
+        assert page.evaluate("() => document.querySelector('.conversation-menu') === null")
+
+        # Detent 1: the deck is mounted, the desktop header/footer are not.
+        page.wait_for_selector("conversation-sidebar .mobile-deck")
+        assert page.evaluate(
+            """() => {
+            const s = document.querySelector('conversation-sidebar');
+            return s.querySelector('.sidebar-header') === null
+                && s.querySelector('.sidebar-footer') === null;
+        }"""
+        )
+
+        # Deck height is ~55-60% of the viewport (the thumb deck).
+        deck_ratio = page.evaluate(
+            """() => {
+            const s = document.querySelector('conversation-sidebar');
+            return s.getBoundingClientRect().height / innerHeight;
+        }"""
+        )
+        assert 0.5 <= deck_ratio <= 0.65, f"deck detent height ratio {deck_ratio:.3f} outside 55-65%"
+
+        # The six workspace pills, the tile grid, and the dock footer's three
+        # controls are all present.
+        assert page.evaluate(
+            """() => {
+            const s = document.querySelector('conversation-sidebar');
+            const pills = [...s.querySelectorAll('.deck-workspace .deck-pill')].map((b) => b.textContent.trim());
+            return pills.length === 6
+                && s.querySelector('.deck-tiles') !== null
+                && s.querySelector('.dock-footer host-gauges') !== null
+                && s.querySelector('.dock-footer model-picker') !== null
+                && s.querySelector('.dock-footer .deck-context-pill') !== null;
+        }"""
+        )
+
+        # The whole deck fits its detent without scrolling (no clipped
+        # content): scrollHeight stays within the deck's client box.
+        assert page.evaluate(
+            """() => {
+            const deck = document.querySelector('conversation-sidebar .mobile-deck');
+            return deck.scrollHeight <= deck.clientHeight + 2;
+        }"""
+        )
+
+        # A workspace pill expands to the full-height browser (detent 2).
+        page.evaluate(
+            """() => {
+            const pill = [...document.querySelectorAll('conversation-sidebar .deck-workspace .deck-pill')]
+                .find((b) => b.textContent.trim() === 'Vault');
+            pill.click();
+        }"""
+        )
+        page.wait_for_function(
+            "() => document.querySelector('conversation-sidebar').getAttribute('mobile-detent') === 'section'"
+        )
+        # The sheet's height animates between detents; wait for the browser
+        # detent to finish growing before measuring it.
+        page.wait_for_function(
+            "() => document.querySelector('conversation-sidebar').getBoundingClientRect().height / innerHeight > 0.85"
+        )
+        section_ratio = page.evaluate(
+            """() => {
+            const s = document.querySelector('conversation-sidebar');
+            return s.getBoundingClientRect().height / innerHeight;
+        }"""
+        )
+        assert 0.85 <= section_ratio <= 0.97, f"section detent height ratio {section_ratio:.3f} outside 85-97%"
+        assert page.evaluate("() => document.querySelector('conversation-sidebar .deck-back-btn') !== null")
+        assert page.evaluate("() => document.querySelector('conversation-sidebar .mobile-deck') === null")
+
+        # ← Deck returns to the thumb deck without closing the sheet.
+        page.click("conversation-sidebar .deck-back-btn")
+        page.wait_for_function(
+            "() => { const s = document.querySelector('conversation-sidebar');"
+            " return s.hasAttribute('mobile-open') && !s.hasAttribute('mobile-detent'); }"
+        )
+        assert page.evaluate("() => document.querySelector('conversation-sidebar .mobile-deck') !== null")
+
+        # Selecting a conversation closes the sheet.
+        page.evaluate(
+            """() => {
+            const pill = [...document.querySelectorAll('conversation-sidebar .deck-workspace .deck-pill')]
+                .find((b) => b.textContent.trim() === 'Chats');
+            pill.click();
+        }"""
+        )
+        page.wait_for_selector("conversation-sidebar conversation-list .conv-item")
+        page.evaluate(
+            """() => {
+            const row = [...document.querySelectorAll('conversation-sidebar conversation-list .conv-item')]
+                .find((el) => el.textContent.includes('Two detent sheet'));
+            row.click();
+        }"""
+        )
+        page.wait_for_function("() => !document.querySelector('conversation-sidebar').hasAttribute('mobile-open')")
+
+
+def test_browser_mobile_composer_trigger_status_dot(built_static, chromium, config):
+    """#2609: the trigger's status dot lights for the three unread sources
+    (notifications, canvas updates, context warn/full) and stays dark when
+    none is live."""
+    conv_id = seed_conversation(config, "Status dot")
+    with browser_scenario(built_static, chromium, config, viewport=MOBILE_VIEWPORT) as scenario:
+        page = scenario.page
+        _goto_chat(page, scenario, conv_id)
+
+        assert page.evaluate("() => document.querySelector('.conversation-actions-dot') === null")
+
+        # Unread notifications light the dot.
+        page.evaluate(
+            "() => window.dispatchEvent(new CustomEvent('notification-created', {detail: {unread_count: 1}}))"
+        )
+        page.wait_for_selector("chat-input .conversation-actions-dot")
+
+        # Reading them all clears it.
+        page.evaluate("() => window.dispatchEvent(new CustomEvent('notification-read', {detail: {unread_count: 0}}))")
+        page.wait_for_function("() => document.querySelector('.conversation-actions-dot') === null")

@@ -24,7 +24,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import './chat-input.js';
-import { STORAGE_KEY } from '../lib/context-provenance-preference.js';
 import { uploadFileWithProgress } from '../lib/upload-client.js';
 
 // Uploads are in-flight UI state in the composer; stub the transport so tests
@@ -447,37 +446,6 @@ describe('chat-input existing send/stop behaviour (menu closed)', () => {
     expect(onStop).toHaveBeenCalledTimes(1);
   });
 
-  it('offers a deliberate Stop in the conversation menu while busy with text', async () => {
-    const el = await mount({ busy: true });
-    const onSend = vi.fn();
-    const onStop = vi.fn();
-    el.addEventListener('send', onSend);
-    el.addEventListener('stop', onStop);
-    await type(el, 'one more thing');
-
-    el.querySelector('.conversation-actions-btn').click();
-    await el.updateComplete;
-
-    const item = [...el.querySelectorAll('.conversation-menu-item')]
-      .find((b) => b.querySelector('.conversation-menu-label')?.textContent.trim() === 'Stop');
-    expect(item).toBeTruthy();
-    item.click();
-    await el.updateComplete;
-
-    expect(onStop).toHaveBeenCalledTimes(1);
-    expect(onSend).not.toHaveBeenCalled();
-    expect(el.querySelector('.conversation-menu')).toBeNull();
-  });
-
-  it('omits the menu Stop when idle', async () => {
-    const el = await mount();
-    el.querySelector('.conversation-actions-btn').click();
-    await el.updateComplete;
-
-    const labels = [...el.querySelectorAll('.conversation-menu-label')]
-      .map((l) => l.textContent.trim());
-    expect(labels).not.toContain('Stop');
-  });
 });
 
 describe('chat-input message history navigation', () => {
@@ -831,7 +799,7 @@ describe('chat-input accessible button names (#166)', () => {
 
     expect(byLabel(el, 'Send message')?.querySelector('.composer-primary-label')?.textContent.trim()).toBe('Send');
     expect(byLabel(el, 'Attach file')?.classList.contains('attach-btn')).toBe(true);
-    expect(byLabel(el, 'Conversation actions')?.classList.contains('conversation-actions-btn')).toBe(true);
+    expect(byLabel(el, 'Open menu')?.classList.contains('conversation-actions-btn')).toBe(true);
   });
 
   it('merges stop into the single primary action while busy', async () => {
@@ -864,10 +832,11 @@ describe('chat-input accessible button names (#166)', () => {
     await el.updateComplete;
 
     const buttons = [...el.querySelectorAll('button')];
-    // conversation-actions + attach + merged send/stop + attachment-remove (the
-    // side-question entry moved to the chat-controls action cluster, issue
-    // #1190; the conversation menu itself is a single toggle, issue #1192;
-    // send and stop merged into one primary action, issue #1540).
+    // conversation-actions trigger + attach + merged send/stop +
+    // attachment-remove (the side-question entry moved to the chat-controls
+    // action cluster, issue #1190; the menu popover was replaced by the
+    // mobile sheet trigger, issue #2609; send and stop merged into one
+    // primary action, issue #1540).
     expect(buttons.length).toBe(4);
     for (const b of buttons) {
       expect(b.getAttribute('aria-label')?.trim()).toBeTruthy();
@@ -875,361 +844,128 @@ describe('chat-input accessible button names (#166)', () => {
   });
 });
 
-describe('chat-input conversation actions menu (issue #1192)', () => {
-  /** Open the menu via the conversation actions toggle. @param {any} el */
-  async function openMenu(el) {
-    el.querySelector('.conversation-actions-btn').click();
-    await el.updateComplete;
-    return el.querySelector('.conversation-menu');
-  }
-
-  it('renders a conversation actions button left of the attach button', async () => {
+// #2609 — the composer's lower-left trigger replaced the conversation-menu
+// popover: tapping it dispatches `open-mobile-menu` (app.js opens the
+// two-detent sheet), and the button carries a status dot for the three
+// unread sources. The menu's actions (Attach, Stop, model picker, context
+// provenance) live in the deck now; their behavior is pinned in
+// conversation-sidebar.test.js and the components that own them.
+describe('chat-input mobile menu trigger (#2609)', () => {
+  it('renders the trigger button left of the attach button', async () => {
     const el = await mount();
     const btn = el.querySelector('.conversation-actions-btn');
     expect(btn).toBeTruthy();
-    expect(btn.getAttribute('aria-label')).toBe('Conversation actions');
+    expect(btn.getAttribute('aria-label')).toBe('Open menu');
     const attach = el.querySelector('.attach-btn');
     expect(attach).toBeTruthy();
-    // Left of the paperclip: the actions button precedes the attach button in
-    // the input row's DOM order.
+    // Left of the paperclip: the trigger precedes the attach button in the
+    // input row's DOM order.
     expect(btn.compareDocumentPosition(attach) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });
 
-  it('renders the conversation actions toggle with the ⋮ glyph', async () => {
+  it('dispatches open-mobile-menu when tapped', async () => {
     const el = await mount();
-    const btn = el.querySelector('.conversation-actions-btn');
-    expect(btn).toBeTruthy();
-    expect(btn.textContent.trim()).toBe('⋮');
-  });
-
-  it('renders the menu closed until the conversation actions button is clicked', async () => {
-    const el = await mount();
-    expect(el.querySelector('.conversation-menu')).toBeNull();
-  });
-
-  it('opens a vertical menu when the conversation actions button is clicked', async () => {
-    const el = await mount();
-    const menu = await openMenu(el);
-    expect(menu).not.toBeNull();
-    expect(menu.classList.contains('conversation-menu')).toBe(true);
-    expect(menu.getAttribute('aria-label')).toBe('Conversation actions');
-    expect(el.querySelector('.conversation-actions-btn').getAttribute('aria-expanded')).toBe('true');
-  });
-
-  it.each([
-    ['Context', 'toggle-context-inspector'],
-    ['Canvas', 'conversation-action'],
-    ['Terminal', 'conversation-action'],
-    ['Side question', 'open-side-question'],
-  ])('dispatches a %s menu action when its item is picked', async (label, eventName) => {
-    const el = await mount();
-    el.convId = 'c1';
     const handler = vi.fn();
-    document.addEventListener(eventName, handler);
-    const menu = await openMenu(el);
-
-    const item = [...menu.querySelectorAll('.conversation-menu-item')]
-      .find((b) => b.querySelector('.conversation-menu-label')?.textContent.trim() === label);
-    expect(item).toBeTruthy();
-    item.click();
-    await el.updateComplete;
-
-    document.removeEventListener(eventName, handler);
-    expect(handler).toHaveBeenCalledTimes(1);
-    if (eventName === 'conversation-action') {
-      expect(handler.mock.calls[0][0].detail).toEqual({ action: label === 'Canvas' ? 'canvas' : 'terminal' });
-    }
-    if (eventName === 'toggle-context-inspector') {
-      expect(handler.mock.calls[0][0].detail).toEqual({ convId: 'c1' });
-    }
-    // Picking an item closes the menu.
-    expect(el.querySelector('.conversation-menu')).toBeNull();
-  });
-
-  // #2033 — the chat-controls strip (and its subagent indicator) is hidden on
-  // mobile, so the conversation actions menu carries the same entry. It stays
-  // out of the menu entirely when the session has no subagents.
-  it('adds a subagent menu item only when the session has subagents', async () => {
-    const el = await mount();
-    el.convId = 'c1';
-    el.store = Object.assign(new EventTarget(), { getSubagents: () => [] });
-    await el.updateComplete;
-
-    let menu = await openMenu(el);
-    let labels = [...menu.querySelectorAll('.conversation-menu-label')].map((n) => n.textContent.trim());
-    expect(labels).not.toContain('Subagents');
-
-    el.store.getSubagents = () => [
-      { conv_id: 'c1--child-abcdef12', status: 'busy' },
-      { conv_id: 'c1--child-99999999', status: 'finished' },
-    ];
-    el.store.getConversationStatus = () => 'busy';
-    el.store.dispatchEvent(new Event('change'));
-    await el.updateComplete;
-
-    // The menu stays open across the store push; read it in place rather than
-    // toggling the button closed and back open.
-    menu = el.querySelector('.conversation-menu');
-    expect(menu).toBeTruthy();
-    const item = [...menu.querySelectorAll('.conversation-menu-item')].find(
-      (b) => b.querySelector('.conversation-menu-label')?.textContent.trim() === 'Subagents (2)',
-    );
-    expect(item).toBeTruthy();
-
-    const handler = vi.fn();
-    document.addEventListener('toggle-subagent-panel', handler);
-    item.click();
-    await el.updateComplete;
-    document.removeEventListener('toggle-subagent-panel', handler);
-
-    expect(handler).toHaveBeenCalledTimes(1);
-    expect(handler.mock.calls[0][0].detail).toEqual({ convId: 'c1' });
-    expect(el.querySelector('.conversation-menu')).toBeNull();
-  });
-
-  it('recomputes the subagent menu item when the conversation changes', async () => {
-    const el = await mount();
-    el.store = Object.assign(new EventTarget(), {
-      getSubagents: (convId) => (convId === 'c1'
-        ? [{ conv_id: 'c1--child-abcdef12', status: 'busy' }]
-        : []),
-    });
-    el.convId = 'c1';
-    await el.updateComplete;
-
-    let menu = await openMenu(el);
-    let labels = [...menu.querySelectorAll('.conversation-menu-label')].map((n) => n.textContent.trim());
-    expect(labels).toContain('Subagents (1)');
-
-    // A convId change alone (no store push) must re-sync the count; otherwise
-    // the label describes the previous conversation. The count lands in
-    // `updated()`, so its re-render is a second cycle.
-    el.convId = 'c2';
-    await el.updateComplete;
-    await el.updateComplete;
-    menu = el.querySelector('.conversation-menu');
-    expect(menu).toBeTruthy();
-    labels = [...menu.querySelectorAll('.conversation-menu-label')].map((n) => n.textContent.trim());
-    expect(labels.some((label) => label.startsWith('Subagents'))).toBe(false);
-  });
-
-  // #2112 — the strip's files-modified button is hidden on mobile, so the
-  // conversation menu carries the same entry.
-  it('adds a files-modified menu item only when the session touched files', async () => {
-    const el = await mount();
-    el.convId = 'c1';
-    el.store = Object.assign(new EventTarget(), { currentMessages: [] });
-    await el.updateComplete;
-
-    let menu = await openMenu(el);
-    let labels = [...menu.querySelectorAll('.conversation-menu-label')].map((n) => n.textContent.trim());
-    expect(labels).not.toContain('Files modified');
-
-    el.store.currentMessages = [
-      {
-        role: 'tool',
-        tool: 'workspace_write',
-        timestamp: '2026-01-01T00:01:00Z',
-        links: [{ kind: 'workspace', path: 'notes/draft.md', label: 'notes/draft.md' }],
-      },
-    ];
-    el.store.dispatchEvent(new Event('change'));
-    await el.updateComplete;
-
-    // The menu stays open across the store push; read it in place rather than
-    // toggling the button closed and back open.
-    menu = el.querySelector('.conversation-menu');
-    expect(menu).toBeTruthy();
-    labels = [...menu.querySelectorAll('.conversation-menu-label')].map((n) => n.textContent.trim());
-    expect(labels).toContain('Files modified (1)');
-
-    const item = /** @type {HTMLElement} */ ([...menu.querySelectorAll('.conversation-menu-item')].find(
-      (b) => b.querySelector('.conversation-menu-label')?.textContent.trim() === 'Files modified (1)',
-    ));
-    const handler = vi.fn();
-    document.addEventListener('toggle-modified-files-panel', handler);
-    item.click();
-    await el.updateComplete;
-    document.removeEventListener('toggle-modified-files-panel', handler);
-
-    expect(handler).toHaveBeenCalledTimes(1);
-    expect(handler.mock.calls[0][0].detail).toEqual({ convId: 'c1' });
-    expect(el.querySelector('.conversation-menu')).toBeNull();
-  });
-
-  it('renders the model picker inside the menu when the store provides options', async () => {
-    const el = await mount();
-    const store = /** @type {any} */ (new EventTarget());
-    store.activeModel = 'm1';
-    store.availableModels = ['m1', 'm2'];
-    store.modelGroups = [{ name: 'Models', models: ['m1', 'm2'] }];
-    store.isBusy = false;
-    el.store = store;
-    await el.updateComplete;
-
+    document.addEventListener('open-mobile-menu', handler);
     el.querySelector('.conversation-actions-btn').click();
     await el.updateComplete;
-
-    const menu = el.querySelector('.conversation-menu');
-    expect(menu).not.toBeNull();
-
-    const picker = /** @type {any} */ (menu.querySelector('model-picker'));
-    expect(picker).toBeTruthy();
-    expect(picker.inline).toBe(true);
-    // #2011: rows live in the nested <picker-popup>, which updates separately.
-    await picker.updateComplete;
-    await picker.querySelector('picker-popup')?.updateComplete;
-    expect([...picker.querySelectorAll('.picker-popup-option')].map((row) => row.dataset.value))
-      .toEqual(['m1', 'm2']);
-    expect(picker.querySelector('.picker-popup-option.selected').dataset.value).toBe('m1');
-
-    // #1684: the mode control is retired.
-    expect(menu.querySelector('#conversation-menu-mode')).toBeNull();
-    expect([...menu.querySelectorAll('select')]).toHaveLength(0);
-
-    const modelHandler = vi.fn();
-    document.addEventListener('set-model', modelHandler);
-
-    const modelRow = [...picker.querySelectorAll('.picker-popup-option')]
-      .find((row) => row.dataset.value === 'm2');
-    modelRow.click();
-    await el.updateComplete;
-
-    document.removeEventListener('set-model', modelHandler);
-
-    expect(modelHandler).toHaveBeenCalledTimes(1);
-    expect(modelHandler.mock.calls[0][0].detail).toEqual({ model: 'm2' });
-
-    // Changing a control does not close the menu.
-    expect(el.querySelector('.conversation-menu')).not.toBeNull();
+    document.removeEventListener('open-mobile-menu', handler);
+    expect(handler).toHaveBeenCalledTimes(1);
+    // The event bubbles out of the composer so app.js (document level) can
+    // open the sheet without a direct reference to the sidebar.
+    expect(handler.mock.calls[0][0].composed).toBe(true);
   });
 
-  it('falls back to defaultModel and updates when store activeModel changes', async () => {
+  it('no longer renders a conversation-menu popover', async () => {
     const el = await mount();
-    const store = /** @type {any} */ (new EventTarget());
-    store.activeModel = '';
-    store.defaultModel = 'm2';
-    store.availableModels = ['m1', 'm2'];
-    store.modelGroups = [{ name: 'Models', models: ['m1', 'm2'] }];
-    store.isBusy = false;
-    el.store = store;
-    await el.updateComplete;
-
     el.querySelector('.conversation-actions-btn').click();
     await el.updateComplete;
-
-    const picker = /** @type {any} */ (el.querySelector('model-picker'));
-    await picker.updateComplete;
-    await picker.querySelector('picker-popup')?.updateComplete;
-    expect(picker.querySelector('.picker-popup-option.selected').dataset.value).toBe('m2');
-
-    // Switching conversation updates the picker
-    store.activeModel = 'm1';
-    store.dispatchEvent(new Event('change'));
-    await el.updateComplete;
-    await picker.updateComplete;
-    await picker.querySelector('picker-popup')?.updateComplete;
-    expect(picker.querySelector('.picker-popup-option.selected').dataset.value).toBe('m1');
+    // Tapping the trigger opens the sheet; there is no anchored popover to
+    // render, at any point after the tap.
+    expect(el.querySelector('.conversation-menu')).toBeNull();
+    expect(el.querySelector('.conversation-menu-item')).toBeNull();
   });
 
-  it('updates the menu disabled state when only busy changes', async () => {
-    const el = await mount();
-    const store = /** @type {any} */ (new EventTarget());
-    store.activeModel = 'm1';
-    store.availableModels = ['m1', 'm2'];
-    store.modelGroups = [{ name: 'Models', models: ['m1', 'm2'] }];
-    store.isBusy = false;
-    el.store = store;
-    await el.updateComplete;
-
-    const menu = await openMenu(el);
-    expect(menu).not.toBeNull();
-    const picker = /** @type {any} */ (menu.querySelector('model-picker'));
-
-    // Idle: the model control is enabled.
-    expect(picker.disabled).toBe(false);
-
-    // Only busy moves — no other store field changes, so the re-render must
-    // come from _isBusy itself being reactive.
-    store.isBusy = true;
-    store.dispatchEvent(new Event('change'));
-    await el.updateComplete;
-
-    expect(picker.disabled).toBe(true);
-
-    store.isBusy = false;
-    store.dispatchEvent(new Event('change'));
-    await el.updateComplete;
-
-    expect(picker.disabled).toBe(false);
-  });
-
-  it('moves attach into the menu and opens the file picker (#1540)', async () => {
+  it('opens the file picker on the document open-file-picker event', async () => {
     const el = await mount();
     const input = /** @type {HTMLInputElement} */ (el.querySelector('#file-input'));
     const clickSpy = vi.spyOn(input, 'click');
-    const menu = await openMenu(el);
-
-    const item = [...menu.querySelectorAll('.conversation-menu-item')]
-      .find((b) => b.querySelector('.conversation-menu-label')?.textContent.trim() === 'Attach file');
-    expect(item).toBeTruthy();
-    item.click();
-    await el.updateComplete;
-
+    // The deck's Attach tile dispatches this event; the composer owns the
+    // hidden input, so it must resolve here (#2609).
+    document.dispatchEvent(new CustomEvent('open-file-picker', { bubbles: true }));
     expect(clickSpy).toHaveBeenCalledTimes(1);
-    expect(el.querySelector('.conversation-menu')).toBeNull();
   });
 
-  it('closes the menu on Escape', async () => {
-    const el = await mount();
-    const menu = await openMenu(el);
-    expect(menu).not.toBeNull();
+  describe('status dot', () => {
+    /** @param {any} el */
+    const dot = (el) => el.querySelector('.conversation-actions-dot');
 
-    el.querySelector('.conversation-actions-btn').dispatchEvent(
-      new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }),
-    );
-    await el.updateComplete;
+    it('is hidden when nothing is unread', async () => {
+      const el = await mount();
+      expect(dot(el)).toBeNull();
+    });
 
-    expect(el.querySelector('.conversation-menu')).toBeNull();
-  });
+    it('lights on unread notifications', async () => {
+      const el = await mount();
+      // Both notification window events carry a post-change unread_count —
+      // the same feed the bell badge reads.
+      window.dispatchEvent(new CustomEvent('notification-created', { detail: { unread_count: 2 } }));
+      await el.updateComplete;
+      expect(dot(el)).toBeTruthy();
 
-  it('closes the menu on outside click', async () => {
-    const el = await mount();
-    await openMenu(el);
-    expect(el.querySelector('.conversation-menu')).not.toBeNull();
+      window.dispatchEvent(new CustomEvent('notification-read', { detail: { unread_count: 0 } }));
+      await el.updateComplete;
+      expect(dot(el)).toBeNull();
+    });
 
-    document.body.click();
-    await el.updateComplete;
+    it('lights on unread canvas updates', async () => {
+      const el = await mount();
+      // The subscription wiring is the same shared canvas feed chat-controls
+      // uses; the render contract is that a true snapshot lights the dot.
+      el._canvasUnread = true;
+      await el.updateComplete;
+      expect(dot(el)).toBeTruthy();
+      el._canvasUnread = false;
+      await el.updateComplete;
+      expect(dot(el)).toBeNull();
+    });
 
-    expect(el.querySelector('.conversation-menu')).toBeNull();
-  });
+    it('lights when context usage is warn or full, and stays dark below', async () => {
+      const el = await mount();
+      const store = /** @type {any} */ (new EventTarget());
+      store.contextUsage = 50000;
+      store.contextLimit = 100000;
+      el.store = store;
+      await el.updateComplete;
+      expect(dot(el)).toBeNull();
 
-  it('persists and broadcasts the context provenance preference (#1563)', async () => {
-    localStorage.removeItem(STORAGE_KEY);
-    const el = await mount();
-    const menu = await openMenu(el);
+      store.contextUsage = 85000; // warn band (>= 80%)
+      store.dispatchEvent(new Event('change'));
+      await el.updateComplete;
+      expect(dot(el)).toBeTruthy();
 
-    const toggle = /** @type {HTMLInputElement} */ (menu.querySelector('#conversation-menu-context-provenance'));
-    expect(toggle).toBeTruthy();
-    expect(menu.querySelector('.conversation-menu-toggle').textContent).toContain(
-      'Show context capsules',
-    );
-    expect(toggle.checked).toBe(true);
+      store.contextUsage = 100000; // full band (>= 100%)
+      store.dispatchEvent(new Event('change'));
+      await el.updateComplete;
+      expect(dot(el)).toBeTruthy();
 
-    const handler = vi.fn();
-    document.addEventListener('context-provenance-preference-changed', handler);
+      store.contextUsage = 10000;
+      store.dispatchEvent(new Event('change'));
+      await el.updateComplete;
+      expect(dot(el)).toBeNull();
+    });
 
-    toggle.checked = false;
-    toggle.dispatchEvent(new Event('change', { bubbles: true }));
-    await el.updateComplete;
-
-    document.removeEventListener('context-provenance-preference-changed', handler);
-    expect(localStorage.getItem(STORAGE_KEY)).toBe('false');
-    expect(handler).toHaveBeenCalledTimes(1);
-    expect(handler.mock.calls[0][0].detail).toEqual({ enabled: false });
+    it('stays dark when the context limit is unknown', async () => {
+      const el = await mount();
+      const store = /** @type {any} */ (new EventTarget());
+      store.contextUsage = 500000;
+      store.contextLimit = 0; // the store's "no limit known" sentinel
+      el.store = store;
+      await el.updateComplete;
+      expect(dot(el)).toBeNull();
+    });
   });
 });
-
 describe('chat-input upload progress (issue #136)', () => {
   /** @returns {{promise: Promise<any>, resolve: (v: any) => void, reject: (e: any) => void}} */
   function deferred() {
