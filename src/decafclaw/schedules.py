@@ -669,12 +669,16 @@ def write_last_run(config, task_name: str, timestamp: float | None = None) -> No
     path.write_text(str(time.time() if timestamp is None else timestamp))
 
 
-def is_due(config, task: ScheduleTask) -> bool:
+def is_due(config, task: ScheduleTask, *, now: float | None = None) -> bool:
     """Check if a clock-scheduled task is due to run.
 
     Only cron expressions schedule by clock. A semantic condition string or
     an empty schedule (condition-driven task) is never clock-due — the timer
     loop evaluates those through :func:`trigger_decision` instead.
+
+    ``now`` pins the clock reference for tests, following the
+    :func:`trigger_decision` convention; production callers omit it and read
+    ``time.time()`` (#2603).
     """
     if not is_cron_expression(task.schedule):
         return False
@@ -684,7 +688,7 @@ def is_due(config, task: ScheduleTask) -> bool:
 
     cron = croniter(task.schedule, datetime.fromtimestamp(last_run, tz=timezone.utc))
     next_fire = cron.get_next(float)
-    return time.time() >= next_fire
+    return (time.time() if now is None else now) >= next_fire
 
 
 # -- Declarative triggers ------------------------------------------------------
