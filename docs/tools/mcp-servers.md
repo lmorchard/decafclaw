@@ -69,6 +69,8 @@ An on-demand server is advertised compactly instead: suppressed servers appear i
 - **`mcp_status(action="unsuppress", server=...)`** — activates the whole server for the conversation (persisted as an `activated` entry in the per-conversation `mcp_suppression.json` sidecar, so later turns keep the tools).
 - **Specialist profiles** (`agents/<name>.md`, see [agent profiles](../agents/profiles.md)) declaring the server in `mcpServers` bypass default suppression at turn zero.
 
+A specialist turn's `<mcp_catalog>` follows its MCP grant (#2605): a profile that declares no `mcpServers` (and no `mcp__…` tool entries) gets no catalog block at all — the child has no `tool_search` or `mcp_status` in its allowed set, so the block would be irrelevant context inviting a call it cannot make. A profile that declares servers sees only those servers' entries. Delegated children carry the grant on `ctx.specialist_mcp_servers` (set by `delegate.py`), because a CHILD_AGENT turn never carries `ctx.agent_profile`; standalone specialist sessions use `ctx.agent_profile` as usual. General conversations are unaffected.
+
 Suppression is per conversation: activating a server in one conversation leaves every other conversation's payload untouched. A direct call to a non-activated server's tool is refused with guidance toward `tool_search`/`unsuppress`. Unknown `mode` values fall back to `"always"` with a warning; a non-boolean `default_suppressed` is read as `false`.
 
 ### Deploy gating
