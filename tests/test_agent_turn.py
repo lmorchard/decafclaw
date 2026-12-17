@@ -1740,22 +1740,6 @@ async def test_run_agent_turn_archives_messages(ctx):
 # -- Reflection integration tests --------------------------------------------
 
 
-@pytest.fixture
-def refl_ctx(ctx):
-    """``ctx`` with the reflection extension explicitly mounted.
-
-    #2580 retired reflection from the default-enabled seed set, so the
-    shared ``ctx`` fixture no longer mounts it. These tests exercise the
-    judge path, which is now an explicit opt-in (an ``extensions.reflection``
-    entry plus ``reflection.enabled: true``).
-    """
-    from decafclaw.extensions.reflection import ReflectionExtension
-
-    ctx.extension_manager.register("reflection", ReflectionExtension({}, ctx.config))
-    ctx.extension_manager.enable("reflection")
-    return ctx
-
-
 @pytest.mark.asyncio
 async def test_reflection_pass_delivers_normally(refl_ctx):
     """When the judge passes, the response is delivered as-is."""

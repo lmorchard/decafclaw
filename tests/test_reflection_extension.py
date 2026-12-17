@@ -60,22 +60,6 @@ def _llm_response(content: str) -> dict:
     return {"content": content, "tool_calls": None, "role": "assistant", "usage": {}}
 
 
-@pytest.fixture
-def refl_ctx(ctx):
-    """``ctx`` with the reflection extension explicitly mounted.
-
-    #2580 retired reflection from the default-enabled seed set, so the
-    shared ``ctx`` fixture no longer mounts it. Tests that exercise the
-    judge path opt in here, mirroring an ``extensions.reflection`` config
-    entry. Whether the judge runs per turn is still decided by
-    ``reflection.enabled`` (the ``config`` fixture leaves it disabled).
-    """
-    ext = ReflectionExtension({}, ctx.config)
-    ctx.extension_manager.register("reflection", ext)
-    ctx.extension_manager.enable("reflection")
-    return ctx
-
-
 class TestRegistration:
     def test_registered_opt_in_not_default_enabled(self):
         from decafclaw.extensions import ensure_builtin_extension_types, get_extension_type_meta
