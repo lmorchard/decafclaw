@@ -29,8 +29,8 @@ if _skill_dir not in sys.path:
 
 try:
     from contrib.skills.scavenger.scavenger import (
-        CheckpointRecord,
         DEFAULT_FLEET,
+        CheckpointRecord,
         EnvReservation,
         HostConfig,
         HostStatus,
@@ -75,8 +75,8 @@ try:
     )
 except ImportError:
     from scavenger import (  # type: ignore[no-redef]
-        CheckpointRecord,
         DEFAULT_FLEET,
+        CheckpointRecord,
         EnvReservation,
         HostConfig,
         HostStatus,

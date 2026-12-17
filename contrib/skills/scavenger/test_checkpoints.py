@@ -351,6 +351,8 @@ def test_env_fork_materializes_environment(mock_fleet, checkpoints_dir):
     ):
         res = env_fork(mock_fleet, "warm1", "fork1", ttl="1h", network="none", env_vars={"K": "V"})
 
+    assert res.env_id == "fork1"
+    assert res.image == "scavenger-ckpt-warm1"
     assert restore_calls == [
         ("box", "scavenger-ckpt-warm1", "scavenger-vol-fork1", checkpoint_archive_path(rec.snapshot_path))
     ]
