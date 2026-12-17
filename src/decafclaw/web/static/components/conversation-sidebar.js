@@ -8,7 +8,6 @@ import './schedules-sidebar.js';
 import './calendar-sidebar.js';
 import './tags-sidebar.js';
 import './conversation-list.js';
-import './conversation-controls.js';
 
 /** Per-conversation sidebar collapse state: `sidebar-collapsed:<conv_id>` */
 const COLLAPSE_STORAGE_PREFIX = 'sidebar-collapsed:';
@@ -29,8 +28,10 @@ const SIDEBAR_SECTIONS = [
  * conversation collapse width, and the config footer. The conversation
  * hierarchy itself — folders, session groups, status badges, search, and the
  * create actions — lives in {@link ConversationList}; the model
- * picker, context usage meter and inspector live in
- * {@link ConversationControls}.
+ * picker, context usage meter, and the context inspector / subagent /
+ * modified-files / MCP panels live in {@link ConversationControls}, which
+ * app.js hosts in #chat-layout outside this element so the mobile sheet's
+ * transform can never clip them (#2608).
  */
 export class ConversationSidebar extends LitElement {
   static properties = {
@@ -123,7 +124,7 @@ export class ConversationSidebar extends LitElement {
       }
     }
     // [collapsed] drives the desktop width-clamp CSS — suppress it when
-    // mobile-open so the hamburger flow shows the full sidebar even if
+    // mobile-open so the mobile sheet shows the full sidebar even if
     // the desktop session left _collapsed=true.
     this.toggleAttribute('collapsed', this._collapsed && !this._mobileOpen);
     this.toggleAttribute('mobile-open', this._mobileOpen);
@@ -324,7 +325,7 @@ export class ConversationSidebar extends LitElement {
 
   render() {
     // Collapsed-narrow view is desktop-only. When the user opens the
-    // sidebar via hamburger on mobile, render the full content even if
+    // sidebar as the mobile sheet, render the full content even if
     // `_collapsed` was set from a previous desktop session.
     if (this._collapsed && !this._mobileOpen) {
       return html`
@@ -378,7 +379,6 @@ export class ConversationSidebar extends LitElement {
         style="${this._sidebarSection !== 'conversations' ? 'display:none' : ''}"
         @conversation-select=${this.#handleConversationSelect}
       ></conversation-list>
-      <conversation-controls .store=${this.store}></conversation-controls>
       <div class="sidebar-footer">
         <div class="footer-icons">
           <theme-toggle></theme-toggle>

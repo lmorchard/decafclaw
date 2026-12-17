@@ -36,6 +36,7 @@ import {
 // Import components (registers custom elements)
 import './components/login-view.js';
 import './components/conversation-sidebar.js';
+import './components/conversation-controls.js';
 import './components/chat-view.js';
 import './components/chat-message.js';
 import './components/chat-input.js';
@@ -103,6 +104,11 @@ const visorTerminal = /** @type {any} */ (document.querySelector('visor-terminal
 
 if (loginView) loginView.authClient = auth;
 if (sidebar) { sidebar.store = store; sidebar.authClient = auth; }
+// <conversation-controls> lives in #chat-layout outside the sidebar so the
+// mobile sheet's transform can never trap its dialogs (#2608); it takes the
+// same store the sidebar forwards.
+const conversationControls = /** @type {any} */ (document.querySelector('conversation-controls'));
+if (conversationControls) conversationControls.store = store;
 if (chatView) chatView.store = store;
 const chatControls = /** @type {any} */ (document.querySelector('chat-controls'));
 if (chatControls) chatControls.store = store;
@@ -767,10 +773,18 @@ function setupVisualViewportTracking() {
 setupVisualViewportTracking();
 
 // Mobile sidebar open/close
-const hamburgerBtn = document.getElementById('hamburger-btn');
 const sidebarBackdrop = document.getElementById('sidebar-backdrop');
 
-hamburgerBtn?.addEventListener('click', () => sidebar?.openMobile());
+// #wiki-mobile-bar (#2608): a side panel replaces #chat-main on mobile, so
+// the bar carries the two escapes the sheet needs — [ ≡ ] opens the sidebar,
+// ← Back to Chat dismisses whichever panel is active with the same hide
+// handlers its own close buttons use.
+document.getElementById('wiki-mobile-menu-btn')?.addEventListener('click', () => sidebar?.openMobile());
+document.getElementById('wiki-mobile-back-btn')?.addEventListener('click', () => {
+  if (configPanelEl && !configPanelEl.classList.contains('hidden')) hideConfigPanel();
+  else if (schedulePageEl && !schedulePageEl.classList.contains('hidden')) hideSchedulePage();
+  else if (calendarPageEl && !calendarPageEl.classList.contains('hidden')) hideCalendarPage();
+});
 sidebarBackdrop?.addEventListener('click', () => {
   sidebar?.closeMobile();
   sidebarBackdrop.classList.remove('visible');

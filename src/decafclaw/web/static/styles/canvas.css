@@ -47,8 +47,6 @@ canvas-panel {
   display: flex;
   align-items: center;
   gap: 0.5rem;
-  /* Top padding 0.4rem matches the fixed hamburger's `top: 0.4rem`
-     so the disclosure trigger and the hamburger sit at the same Y. */
   padding: 0.4rem 0.75rem;
   border-bottom: 1px solid var(--pico-muted-border-color);
   font-weight: 600;
