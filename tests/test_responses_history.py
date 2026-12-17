@@ -97,9 +97,9 @@ async def test_confirmation_presentation_keeps_metadata(ctx, approve):
     assert history[-1]["provider_data"] == final["provider_data"]
 
 
-async def test_reflection_retry_keeps_state_but_escalation_drops_stale_text(ctx):
-    ctx.config.llm.streaming = False
-    ctx.config.reflection = ReflectionConfig(enabled=True, max_retries=1)
+async def test_reflection_retry_keeps_state_but_escalation_drops_stale_text(refl_ctx):
+    refl_ctx.config.llm.streaming = False
+    refl_ctx.config.reflection = ReflectionConfig(enabled=True, max_retries=1)
     first, second = await normalized("First"), await normalized("Second")
     with (
         patch("decafclaw.agent.call_llm", new_callable=AsyncMock, side_effect=[first, second]),
@@ -110,7 +110,7 @@ async def test_reflection_retry_keeps_state_but_escalation_drops_stale_text(ctx)
         ),
     ):
         history = []
-        await run_agent_turn(ctx, "Answer", history)
+        await run_agent_turn(refl_ctx, "Answer", history)
     assert history[1]["provider_data"] == first["provider_data"]
     assert "Second" in history[-1]["content"]
     assert "Try switching" in history[-1]["content"]

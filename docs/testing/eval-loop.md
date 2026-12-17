@@ -62,7 +62,7 @@ Unknown `setup.*` keys fail validation. `tests/test_eval_setup_overrides.py` che
 `setup.config_overrides` applies dotted paths via recursive `dataclasses.replace`. Typos and empty `config_overrides:` blocks raise errors. `agent.data_home` and `agent.id` are applied afterward so tests stay sandboxed.
 
 Common overrides:
-- `reflection.enabled: false`: required with `expect_no_tool` and tight `max_tool_calls` so reflection retries do not invoke tools.
+- `reflection.enabled`: reflection is opt-in (#2580) — the default config makes no judge calls, so `expect_no_tool` cases need no override. Set `reflection.enabled: true` only for cases that exercise the judge, and bound them with `max_tool_calls`/`max_tool_errors` because judge retries can invoke tools.
 - `agent.max_tool_iterations`: test budget exhaustion and grace turns.
 - `vault_retrieval.mode`: test `always`, `headlines`, `tapered`, or `on_demand`.
 

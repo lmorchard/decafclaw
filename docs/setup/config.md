@@ -247,9 +247,11 @@ reads inside an allowed root; mutating commands are not exempt from approval.
 
 See [Self-Reflection](../behavior/reflection.md), [Loop Breaker](../behavior/loop-breaker.md), [Scoped Reminders](../behavior/reminders.md), [Extensions](../architecture/extensions.md), and [Workflow Replay Engine](../behavior/workflows.md).
 
+Self-reflection is opt-in (#2580): `reflection.enabled` defaults to `false`, and the `reflection` extension is not seeded by default — add an `extensions.reflection` entry to mount the judge hook.
+
 | Group.Field | Type | Default | Env Var | Secret |
 |-------------|------|---------|---------|--------|
-| `reflection.enabled` | bool | `true` | `REFLECTION_ENABLED` | |
+| `reflection.enabled` | bool | `false` | `REFLECTION_ENABLED` | |
 | `reflection.url` / `model` | str | `""` | `REFLECTION_URL` / `REFLECTION_MODEL` | |
 | `reflection.verifier_model` | str | `""` | `REFLECTION_VERIFIER_MODEL` | |
 | `reflection.api_key` | str | `""` | `REFLECTION_API_KEY` | yes |

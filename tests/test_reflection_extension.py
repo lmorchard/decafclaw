@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from dataclasses import replace
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
@@ -10,7 +11,7 @@ import pytest
 
 from decafclaw.agent import run_agent_turn
 from decafclaw.candidate_response import CandidateResponse, CandidateVerdict
-from decafclaw.config import Config
+from decafclaw.config import Config, load_config
 from decafclaw.config_types import ExtensionConfig, ReflectionConfig
 from decafclaw.events import EventBus, TurnLifecycle
 from decafclaw.extensions import init_extensions
@@ -60,18 +61,18 @@ def _llm_response(content: str) -> dict:
 
 
 class TestRegistration:
-    def test_registered_default_enabled(self):
+    def test_registered_opt_in_not_default_enabled(self):
         from decafclaw.extensions import ensure_builtin_extension_types, get_extension_type_meta
 
         ensure_builtin_extension_types()
         meta = get_extension_type_meta("reflection")
         assert meta is not None
         assert meta.factory is ReflectionExtension
-        assert meta.default_enabled is True
+        assert meta.default_enabled is False
 
-    def test_enable_subscribes_candidate_response(self, ctx):
-        ext = _reflection_extension(ctx)
-        hooks = ctx.event_bus.get_lifecycle_hooks(TurnLifecycle.CANDIDATE_RESPONSE)
+    def test_enable_subscribes_candidate_response(self, refl_ctx):
+        ext = _reflection_extension(refl_ctx)
+        hooks = refl_ctx.event_bus.get_lifecycle_hooks(TurnLifecycle.CANDIDATE_RESPONSE)
         assert ext.on_candidate_response in hooks
 
     def test_disabled_config_mounts_no_hook(self, ctx):
@@ -85,16 +86,77 @@ class TestRegistration:
         assert bus.get_lifecycle_hooks(TurnLifecycle.CANDIDATE_RESPONSE) == []
 
 
+class TestDefaultOff:
+    """#2580: the generic judge is opt-in; the default path never judges."""
+
+    def test_reflection_config_defaults_disabled(self):
+        assert ReflectionConfig().enabled is False
+
+    def test_default_config_seeds_no_reflection_extension(self, tmp_path, monkeypatch):
+        agent_dir = tmp_path / "decafclaw"
+        agent_dir.mkdir()
+        (agent_dir / "config.json").write_text(json.dumps({}))
+        monkeypatch.setenv("DATA_HOME", str(tmp_path))
+
+        config = load_config()
+
+        assert "reflection" not in config.extensions
+        assert config.reflection.enabled is False
+
+    def test_default_config_mounts_no_candidate_hook(self):
+        bus = EventBus()
+        manager = init_extensions(Config(), bus)
+
+        assert manager.get("reflection") is None
+        assert bus.get_lifecycle_hooks(TurnLifecycle.CANDIDATE_RESPONSE) == []
+
+    @pytest.mark.asyncio
+    async def test_default_turn_makes_no_judge_call(self, ctx):
+        """A default-configured conversation — the ``ctx`` fixture mirrors
+        runtime seeding — delivers candidates with zero judge calls and no
+        ``reflection_result`` event."""
+        assert ctx.extension_manager.get("reflection") is None
+        ctx.config.llm.streaming = False
+        ctx.config.system_prompt = "test"
+        events = _collect(ctx, "reflection_result")
+
+        with (
+            patch(EVALUATE, new_callable=AsyncMock) as mock_eval,
+            patch("decafclaw.agent.call_llm", new_callable=AsyncMock) as mock_llm,
+        ):
+            mock_llm.return_value = _llm_response("plain answer")
+            result = await run_agent_turn(ctx, "question", [])
+
+        mock_eval.assert_not_called()
+        assert events == []
+        assert result.text == "plain answer"
+
+    @pytest.mark.asyncio
+    async def test_mounted_extension_with_default_config_delivers_unjudged(self, refl_ctx):
+        """Explicitly mounting the extension does not judge by itself: the
+        dataclass default ``reflection.enabled: false`` still delivers."""
+        refl_ctx.config.reflection = ReflectionConfig()
+        ext = _reflection_extension(refl_ctx)
+        events = _collect(refl_ctx, "reflection_result")
+
+        with patch(EVALUATE, new_callable=AsyncMock) as mock_eval:
+            verdict = await ext.on_candidate_response(refl_ctx, _candidate("plain answer"))
+
+        mock_eval.assert_not_called()
+        assert verdict == CandidateVerdict(reject=False, text="plain answer")
+        assert events == []
+
+
 class TestJudgeOutcomes:
     @pytest.mark.asyncio
-    async def test_pass_delivers_text_and_emits_metrics(self, ctx):
-        ctx.config.reflection = ReflectionConfig(enabled=True)
-        ext = _reflection_extension(ctx)
-        events = _collect(ctx, "reflection_turn")
+    async def test_pass_delivers_text_and_emits_metrics(self, refl_ctx):
+        refl_ctx.config.reflection = ReflectionConfig(enabled=True)
+        ext = _reflection_extension(refl_ctx)
+        events = _collect(refl_ctx, "reflection_turn")
 
         with patch(EVALUATE, new_callable=AsyncMock) as mock_eval:
             mock_eval.return_value = ReflectionResult(passed=True, prompt_tokens=150, completion_tokens=8)
-            verdict = await ext.on_candidate_response(ctx, _candidate("Good answer"))
+            verdict = await ext.on_candidate_response(refl_ctx, _candidate("Good answer"))
 
         assert verdict == CandidateVerdict(reject=False, text="Good answer")
         mock_eval.assert_called_once()
@@ -105,15 +167,15 @@ class TestJudgeOutcomes:
         assert events[0]["judge_completion_tokens"] == 8
 
     @pytest.mark.asyncio
-    async def test_retry_returns_failed_message_and_critique(self, ctx):
-        ctx.config.reflection = ReflectionConfig(enabled=True, max_retries=2)
-        ext = _reflection_extension(ctx)
-        events = _collect(ctx, "reflection_turn")
+    async def test_retry_returns_failed_message_and_critique(self, refl_ctx):
+        refl_ctx.config.reflection = ReflectionConfig(enabled=True, max_retries=2)
+        ext = _reflection_extension(refl_ctx)
+        events = _collect(refl_ctx, "reflection_turn")
         candidate = _candidate("Bad answer")
 
         with patch(EVALUATE, new_callable=AsyncMock) as mock_eval:
             mock_eval.return_value = ReflectionResult(passed=False, critique="You missed the point")
-            verdict = await ext.on_candidate_response(ctx, candidate)
+            verdict = await ext.on_candidate_response(refl_ctx, candidate)
 
         assert verdict is not None and verdict.reject is True
         assert verdict.text is None
@@ -128,14 +190,14 @@ class TestJudgeOutcomes:
         assert events == []
 
     @pytest.mark.asyncio
-    async def test_judge_error_fails_open(self, ctx):
-        ctx.config.reflection = ReflectionConfig(enabled=True)
-        ext = _reflection_extension(ctx)
-        events = _collect(ctx, "reflection_turn")
+    async def test_judge_error_fails_open(self, refl_ctx):
+        refl_ctx.config.reflection = ReflectionConfig(enabled=True)
+        ext = _reflection_extension(refl_ctx)
+        events = _collect(refl_ctx, "reflection_turn")
 
         with patch(EVALUATE, new_callable=AsyncMock) as mock_eval:
             mock_eval.return_value = ReflectionResult(passed=True, error="connection timeout")
-            verdict = await ext.on_candidate_response(ctx, _candidate("response"))
+            verdict = await ext.on_candidate_response(refl_ctx, _candidate("response"))
 
         assert verdict is not None and verdict.reject is False
         assert verdict.text == "response"
@@ -143,9 +205,9 @@ class TestJudgeOutcomes:
         assert events[0]["outcome"] == "errored"
 
     @pytest.mark.asyncio
-    async def test_judge_inputs_include_turn_text_and_attachments(self, ctx):
-        ctx.config.reflection = ReflectionConfig(enabled=True)
-        ext = _reflection_extension(ctx)
+    async def test_judge_inputs_include_turn_text_and_attachments(self, refl_ctx):
+        refl_ctx.config.reflection = ReflectionConfig(enabled=True)
+        ext = _reflection_extension(refl_ctx)
         candidate = _candidate(
             "trailer",
             accumulated_text_parts=["report body"],
@@ -155,7 +217,7 @@ class TestJudgeOutcomes:
 
         with patch(EVALUATE, new_callable=AsyncMock) as mock_eval:
             mock_eval.return_value = ReflectionResult(passed=True)
-            await ext.on_candidate_response(ctx, candidate)
+            await ext.on_candidate_response(refl_ctx, candidate)
 
         args = mock_eval.call_args
         assert args.args[1] == "question\n\n[User attached files: a.png (image/png)]"
@@ -165,37 +227,37 @@ class TestJudgeOutcomes:
 
 class TestSkipPaths:
     @pytest.mark.asyncio
-    async def test_disabled_reflection_yields_unjudged(self, ctx):
-        ctx.config.reflection = ReflectionConfig(enabled=False)
-        ext = _reflection_extension(ctx)
-        events = _collect(ctx, "reflection_turn")
+    async def test_disabled_reflection_yields_unjudged(self, refl_ctx):
+        refl_ctx.config.reflection = ReflectionConfig(enabled=False)
+        ext = _reflection_extension(refl_ctx)
+        events = _collect(refl_ctx, "reflection_turn")
 
         with patch(EVALUATE, new_callable=AsyncMock) as mock_eval:
-            verdict = await ext.on_candidate_response(ctx, _candidate("plain answer"))
+            verdict = await ext.on_candidate_response(refl_ctx, _candidate("plain answer"))
 
         mock_eval.assert_not_called()
         assert verdict == CandidateVerdict(reject=False, text="plain answer")
         assert events == []
 
     @pytest.mark.asyncio
-    async def test_child_agent_skips_judge_and_metrics(self, ctx):
-        ctx.config.reflection = ReflectionConfig(enabled=True)
-        ctx.skip_reflection = True
-        ext = _reflection_extension(ctx)
-        events = _collect(ctx, "reflection_turn")
+    async def test_child_agent_skips_judge_and_metrics(self, refl_ctx):
+        refl_ctx.config.reflection = ReflectionConfig(enabled=True)
+        refl_ctx.skip_reflection = True
+        ext = _reflection_extension(refl_ctx)
+        events = _collect(refl_ctx, "reflection_turn")
 
         with patch(EVALUATE, new_callable=AsyncMock) as mock_eval:
-            verdict = await ext.on_candidate_response(ctx, _candidate("child response"))
+            verdict = await ext.on_candidate_response(refl_ctx, _candidate("child response"))
 
         mock_eval.assert_not_called()
         assert verdict == CandidateVerdict(reject=False, text="child response")
         assert events == []
 
     @pytest.mark.asyncio
-    async def test_exhausted_budget_appends_model_picker_nudge(self, ctx):
-        ctx.config.reflection = ReflectionConfig(enabled=True, max_retries=1)
-        ext = _reflection_extension(ctx)
-        events = _collect(ctx, "reflection_turn")
+    async def test_exhausted_budget_appends_model_picker_nudge(self, refl_ctx):
+        refl_ctx.config.reflection = ReflectionConfig(enabled=True, max_retries=1)
+        ext = _reflection_extension(refl_ctx)
+        events = _collect(refl_ctx, "reflection_turn")
         candidate = _candidate("Mediocre answer")
         candidate.state["reflection"] = ReflectionState(
             retries=1,
@@ -204,7 +266,7 @@ class TestSkipPaths:
         )
 
         with patch(EVALUATE, new_callable=AsyncMock) as mock_eval:
-            verdict = await ext.on_candidate_response(ctx, candidate)
+            verdict = await ext.on_candidate_response(refl_ctx, candidate)
 
         mock_eval.assert_not_called()
         assert verdict is not None and verdict.reject is False
@@ -226,13 +288,13 @@ class TestSkipPaths:
 
 class TestVisibilityRecords:
     @pytest.mark.asyncio
-    async def test_debug_archives_passing_judgment(self, ctx):
-        ctx.config.reflection = ReflectionConfig(enabled=True, visibility="debug")
-        ext = _reflection_extension(ctx)
+    async def test_debug_archives_passing_judgment(self, refl_ctx):
+        refl_ctx.config.reflection = ReflectionConfig(enabled=True, visibility="debug")
+        ext = _reflection_extension(refl_ctx)
 
         with patch(EVALUATE, new_callable=AsyncMock) as mock_eval:
             mock_eval.return_value = ReflectionResult(passed=True, raw_response='{"pass": true}')
-            verdict = await ext.on_candidate_response(ctx, _candidate("Good answer"))
+            verdict = await ext.on_candidate_response(refl_ctx, _candidate("Good answer"))
 
         assert verdict is not None
         assert verdict.archive_messages == (
@@ -240,27 +302,27 @@ class TestVisibilityRecords:
         )
 
     @pytest.mark.asyncio
-    async def test_visible_archives_only_failed_judgment(self, ctx):
-        ctx.config.reflection = ReflectionConfig(enabled=True, visibility="visible")
-        ext = _reflection_extension(ctx)
+    async def test_visible_archives_only_failed_judgment(self, refl_ctx):
+        refl_ctx.config.reflection = ReflectionConfig(enabled=True, visibility="visible")
+        ext = _reflection_extension(refl_ctx)
         candidate = _candidate("Better answer")
         candidate.state["reflection"] = ReflectionState(retries=1, last_result=ReflectionResult(passed=True))
 
         with patch(EVALUATE, new_callable=AsyncMock) as mock_eval:
             mock_eval.return_value = ReflectionResult(passed=True)
-            verdict = await ext.on_candidate_response(ctx, candidate)
+            verdict = await ext.on_candidate_response(refl_ctx, candidate)
 
         assert verdict is not None
         assert verdict.archive_messages == ()
 
     @pytest.mark.asyncio
-    async def test_hidden_archives_nothing(self, ctx):
-        ctx.config.reflection = ReflectionConfig(enabled=True)
-        ext = _reflection_extension(ctx)
+    async def test_hidden_archives_nothing(self, refl_ctx):
+        refl_ctx.config.reflection = ReflectionConfig(enabled=True)
+        ext = _reflection_extension(refl_ctx)
 
         with patch(EVALUATE, new_callable=AsyncMock) as mock_eval:
             mock_eval.return_value = ReflectionResult(passed=True)
-            verdict = await ext.on_candidate_response(ctx, _candidate("Good answer"))
+            verdict = await ext.on_candidate_response(refl_ctx, _candidate("Good answer"))
 
         assert verdict is not None
         assert verdict.archive_messages == ()
@@ -356,10 +418,19 @@ class TestEvalRunnerMount:
 
     @pytest.mark.asyncio
     async def test_run_test_mounts_reflection_hook(self, tmp_path, monkeypatch):
-        ctx = await self._run(tmp_path, monkeypatch, Config())
+        cfg = Config(reflection=ReflectionConfig(enabled=True))
+        ctx = await self._run(tmp_path, monkeypatch, cfg)
 
         assert ctx.extension_manager.is_enabled("reflection") is True
         assert ctx.event_bus.get_lifecycle_hooks(TurnLifecycle.CANDIDATE_RESPONSE)
+
+    @pytest.mark.asyncio
+    async def test_run_test_default_config_mounts_no_reflection(self, tmp_path, monkeypatch):
+        """#2580: eval turns on a default config mount no reflection hook."""
+        ctx = await self._run(tmp_path, monkeypatch, Config())
+
+        assert ctx.extension_manager.is_enabled("reflection") is False
+        assert ctx.event_bus.get_lifecycle_hooks(TurnLifecycle.CANDIDATE_RESPONSE) == []
 
     @pytest.mark.asyncio
     async def test_run_test_honors_explicit_yank(self, tmp_path, monkeypatch):

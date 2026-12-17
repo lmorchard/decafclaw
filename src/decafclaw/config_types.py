@@ -536,7 +536,12 @@ class AgentConfig:
 
 @dataclass
 class ReflectionConfig:
-    enabled: bool = True
+    # Opt-in (#2580): the generic per-response judge is retired from the
+    # default path — it is a same-model, no-tool judge whose self-correction
+    # value is unevidenced. Enable it explicitly (``reflection.enabled: true``
+    # plus an ``extensions.reflection`` entry) for narrow, evidence-bearing
+    # judges such as source grounding or pre-write safety.
+    enabled: bool = False
     url: str = ""  # empty = resolve from llm
     model: str = ""  # empty = resolve from llm
     # A model_configs key. When set AND present in config.model_configs, every

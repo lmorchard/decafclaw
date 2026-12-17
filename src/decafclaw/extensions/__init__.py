@@ -192,10 +192,11 @@ def ensure_builtin_extension_types() -> None:
             default_enabled=True,
         )
     if get_extension_type("reflection") is None:
+        # Opt-in (#2580): registered but not default-enabled, so config.json
+        # needs an explicit ``extensions.reflection`` entry to mount the hook.
         register_extension_type(
             "reflection",
             _reflection.ReflectionExtension,
-            default_enabled=True,
         )
     if get_extension_type("output_guard") is None:
         register_extension_type(
