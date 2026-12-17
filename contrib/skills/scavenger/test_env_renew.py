@@ -109,8 +109,6 @@ class FakeSSH:
         return subprocess.CompletedProcess(["ssh"], 0, "", "")
 
 
-
-
 def test_env_renew_container_writes_override_and_touches_activity(mock_fleet, cache, monkeypatch):
     """A container renewal writes a host-side override (labels are immutable) and refreshes activity."""
     now = 10_000.0
