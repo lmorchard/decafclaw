@@ -49,7 +49,6 @@ try:
         env_exec_bg,
         env_reap,
         env_sync,
-        env_upgrade,
         execute_job,
         find_lease,
         hold_host,
@@ -76,6 +75,7 @@ try:
         validate_env_id,
         wake_host,
     )
+    from contrib.skills.scavenger.upgrades import env_upgrade
 except ImportError:
     from checkpoints import (  # type: ignore[no-redef]
         CheckpointRecord,
@@ -98,7 +98,6 @@ except ImportError:
         env_exec_bg,
         env_reap,
         env_sync,
-        env_upgrade,
         execute_job,
         find_lease,
         hold_host,
@@ -125,6 +124,7 @@ except ImportError:
         validate_env_id,
         wake_host,
     )
+    from upgrades import env_upgrade  # type: ignore[no-redef]
 
 #: Network modes accepted by scavenger container tools.
 NETWORK_MODES = ("none", "default")

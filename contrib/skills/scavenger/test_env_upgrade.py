@@ -9,6 +9,7 @@ re-seeding.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import subprocess
@@ -19,7 +20,9 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from contrib.skills.scavenger import scavenger as sc
-from contrib.skills.scavenger.scavenger import EnvReservation, HostConfig, env_upgrade, load_leases
+from contrib.skills.scavenger import upgrades as up
+from contrib.skills.scavenger.scavenger import EnvReservation, HostConfig, load_leases
+from contrib.skills.scavenger.upgrades import env_upgrade
 
 
 @pytest.fixture
@@ -49,6 +52,13 @@ class FakeSSH:
 
     def issued(self, needle: str) -> List[str]:
         return [c for c in self.commands if needle in c]
+
+
+@contextlib.contextmanager
+def patched_ssh(ssh: FakeSSH):
+    """Patch run_ssh in both engine modules: find_lease lives in scavenger, env_upgrade in upgrades."""
+    with patch.object(sc, "run_ssh", ssh), patch.object(up, "run_ssh", ssh):
+        yield
 
 
 def seed_lease(
@@ -92,17 +102,17 @@ def run_command(ssh: FakeSSH) -> str:
 
 def test_bg_job_names_flags_only_non_idle_processes():
     out = "  1 sleep\n 42 node\n  7 sh\n  9 ps\nPID CMD\n\n"
-    assert sc._bg_job_names(out) == ["node"]
+    assert up._bg_job_names(out) == ["node"]
 
 
 def test_bg_job_names_empty_output_is_not_busy():
-    assert sc._bg_job_names("") == []
-    assert sc._bg_job_names("  1 sleep\n  2 sleep\n") == []
+    assert up._bg_job_names("") == []
+    assert up._bg_job_names("  1 sleep\n  2 sleep\n") == []
 
 
 def test_container_image_args_argv():
     host = HostConfig(name="box", ssh_alias="scavenger-box", engine="docker")
-    assert sc.container_image_args(host, "scavenger-env-e1") == [
+    assert up.container_image_args(host, "scavenger-env-e1") == [
         "docker",
         "inspect",
         "-f",
@@ -119,7 +129,7 @@ def test_container_image_args_argv():
 def test_env_upgrade_swaps_image_in_place(mock_fleet):
     seed_lease(image="node:22")
     ssh = FakeSSH()
-    with patch.object(sc, "run_ssh", ssh):
+    with patched_ssh(ssh):
         res = env_upgrade(mock_fleet, "e1", image="opencode-dev:new1")
 
     # Only the container is removed; the volume is never touched.
@@ -142,7 +152,7 @@ def test_env_upgrade_swaps_image_in_place(mock_fleet):
 def test_env_upgrade_preserves_expiry_without_ttl(mock_fleet):
     seeded = seed_lease()
     ssh = FakeSSH()
-    with patch.object(sc, "run_ssh", ssh):
+    with patched_ssh(ssh):
         res = env_upgrade(mock_fleet, "e1", image="img:x")
     assert res.expires_at == seeded.expires_at
     assert f"scavenger.expires_at={int(seeded.expires_at)}" in run_command(ssh)
@@ -151,7 +161,7 @@ def test_env_upgrade_preserves_expiry_without_ttl(mock_fleet):
 def test_env_upgrade_ttl_resets_expiry_and_labels(mock_fleet):
     seed_lease()
     ssh = FakeSSH()
-    with patch.object(sc, "run_ssh", ssh):
+    with patched_ssh(ssh):
         res = env_upgrade(mock_fleet, "e1", image="img:x", ttl="1h")
     assert res.ttl_seconds == 3600
     assert abs(res.expires_at - (time.time() + 3600)) < 5
@@ -176,7 +186,7 @@ def test_env_upgrade_recipe_builds_then_swaps(mock_fleet, tmp_path):
         # Record the build in the shared command log so ordering is observable.
         ssh.commands.append(f"ensure-image {tag}")
 
-    with patch.object(sc, "run_ssh", ssh), patch.object(sc, "ensure_remote_image", fake_ensure):
+    with patched_ssh(ssh), patch.object(up, "ensure_remote_image", fake_ensure):
         res = env_upgrade(mock_fleet, "e1", recipe="myrecipe", recipes_dir=str(recipes))
 
     assert len(ensure_calls) == 1
@@ -196,7 +206,7 @@ def test_env_upgrade_script_recipe_is_rejected(mock_fleet, tmp_path):
     (setup_dir / "mysetup.sh").write_text("#!/bin/sh\n")
     seed_lease()
     ssh = FakeSSH()
-    with patch.object(sc, "run_ssh", ssh):
+    with patched_ssh(ssh):
         with pytest.raises(ValueError, match="script"):
             env_upgrade(mock_fleet, "e1", recipe="mysetup", recipes_dir=str(tmp_path))
     assert not ssh.issued("rm -f"), ssh.commands
@@ -205,7 +215,7 @@ def test_env_upgrade_script_recipe_is_rejected(mock_fleet, tmp_path):
 def test_env_upgrade_image_falls_back_to_running_container(mock_fleet):
     seed_lease(image=None)
     ssh = FakeSSH({"Config.Image": (0, "opencode-dev:old\n")})
-    with patch.object(sc, "run_ssh", ssh):
+    with patched_ssh(ssh):
         res = env_upgrade(mock_fleet, "e1")
     assert res.image == "opencode-dev:old"
     assert "opencode-dev:old" in run_command(ssh)
@@ -214,7 +224,7 @@ def test_env_upgrade_image_falls_back_to_running_container(mock_fleet):
 def test_env_upgrade_without_any_image_source_errors(mock_fleet):
     seed_lease(image=None)
     ssh = FakeSSH({"Config.Image": (1, "")})
-    with patch.object(sc, "run_ssh", ssh):
+    with patched_ssh(ssh):
         with pytest.raises(ValueError, match="image="):
             env_upgrade(mock_fleet, "e1")
     assert not ssh.issued("rm -f"), ssh.commands
@@ -224,7 +234,7 @@ def test_env_upgrade_selinux_volume_suffix(mock_fleet):
     fleet = {"box": HostConfig(name="box", ssh_alias="scavenger-box", engine="podman", needs_selinux_z=True)}
     seed_lease()
     ssh = FakeSSH()
-    with patch.object(sc, "run_ssh", ssh):
+    with patched_ssh(ssh):
         env_upgrade(fleet, "e1", image="img:x")
     assert "scavenger-vol-e1:/workspace:Z" in run_command(ssh)
 
@@ -232,7 +242,7 @@ def test_env_upgrade_selinux_volume_suffix(mock_fleet):
 def test_env_upgrade_mem_and_cpus_override_host_defaults(mock_fleet):
     seed_lease()
     ssh = FakeSSH()
-    with patch.object(sc, "run_ssh", ssh):
+    with patched_ssh(ssh):
         env_upgrade(mock_fleet, "e1", image="img:x", mem_limit="32g", cpus=4)
     cmd = run_command(ssh)
     assert "--memory=32g" in cmd
@@ -242,7 +252,7 @@ def test_env_upgrade_mem_and_cpus_override_host_defaults(mock_fleet):
 def test_env_upgrade_mem_and_cpus_fall_back_to_host_defaults(mock_fleet):
     seed_lease()
     ssh = FakeSSH()
-    with patch.object(sc, "run_ssh", ssh):
+    with patched_ssh(ssh):
         env_upgrade(mock_fleet, "e1", image="img:x")
     cmd = run_command(ssh)
     assert "--memory=16g" in cmd
@@ -257,7 +267,7 @@ def test_env_upgrade_mem_and_cpus_fall_back_to_host_defaults(mock_fleet):
 def test_env_upgrade_rejects_native_kind(mock_fleet):
     seed_lease(kind="native")
     ssh = FakeSSH()
-    with patch.object(sc, "run_ssh", ssh):
+    with patched_ssh(ssh):
         with pytest.raises(ValueError, match="native"):
             env_upgrade(mock_fleet, "e1", image="img:x")
     assert ssh.commands == []
@@ -265,7 +275,7 @@ def test_env_upgrade_rejects_native_kind(mock_fleet):
 
 def test_env_upgrade_missing_env_errors(mock_fleet):
     ssh = FakeSSH()
-    with patch.object(sc, "run_ssh", ssh):
+    with patched_ssh(ssh):
         with pytest.raises(ValueError, match="No active lease"):
             env_upgrade(mock_fleet, "e1", image="img:x")
     # A cache miss may list the hosts to rebuild the cache, but nothing is torn down.
@@ -275,7 +285,7 @@ def test_env_upgrade_missing_env_errors(mock_fleet):
 def test_env_upgrade_expired_lease_errors(mock_fleet):
     seed_lease(expires_at=time.time() - 10)
     ssh = FakeSSH()
-    with patch.object(sc, "run_ssh", ssh):
+    with patched_ssh(ssh):
         with pytest.raises(ValueError, match="No active lease"):
             env_upgrade(mock_fleet, "e1", image="img:x")
     assert not ssh.issued("rm -f"), ssh.commands
@@ -284,7 +294,7 @@ def test_env_upgrade_expired_lease_errors(mock_fleet):
 def test_env_upgrade_unknown_host_errors(mock_fleet):
     seed_lease(host="elsewhere")
     ssh = FakeSSH()
-    with patch.object(sc, "run_ssh", ssh):
+    with patched_ssh(ssh):
         with pytest.raises(ValueError, match="Unknown host"):
             env_upgrade(mock_fleet, "e1", image="img:x")
     assert ssh.commands == []
@@ -292,7 +302,7 @@ def test_env_upgrade_unknown_host_errors(mock_fleet):
 
 def test_env_upgrade_rejects_unsafe_env_id(mock_fleet):
     ssh = FakeSSH()
-    with patch.object(sc, "run_ssh", ssh):
+    with patched_ssh(ssh):
         with pytest.raises(ValueError):
             env_upgrade(mock_fleet, "../escape", image="img:x")
     assert ssh.commands == []
@@ -301,7 +311,7 @@ def test_env_upgrade_rejects_unsafe_env_id(mock_fleet):
 def test_env_upgrade_refuses_active_background_job(mock_fleet):
     seed_lease()
     ssh = FakeSSH({"ps -e": (0, "  1 sleep\n 42 node\n  7 sh\n")})
-    with patch.object(sc, "run_ssh", ssh):
+    with patched_ssh(ssh):
         with pytest.raises(RuntimeError, match="force=True"):
             env_upgrade(mock_fleet, "e1", image="img:x")
     # The refusal happens before any teardown.
@@ -312,7 +322,7 @@ def test_env_upgrade_refuses_active_background_job(mock_fleet):
 def test_env_upgrade_force_upgrades_over_active_job(mock_fleet):
     seed_lease()
     ssh = FakeSSH({"ps -e": (0, "  1 sleep\n 42 node\n")})
-    with patch.object(sc, "run_ssh", ssh):
+    with patched_ssh(ssh):
         res = env_upgrade(mock_fleet, "e1", image="img:x", force=True)
     assert res.image == "img:x"
     assert not ssh.issued("ps -e"), "force=True must skip the job check entirely"
@@ -323,7 +333,7 @@ def test_env_upgrade_ps_failure_is_fail_open(mock_fleet):
     seed_lease()
     # An image without `ps` makes the exec fail; the upgrade must proceed.
     ssh = FakeSSH({"ps -e": (1, "")})
-    with patch.object(sc, "run_ssh", ssh):
+    with patched_ssh(ssh):
         res = env_upgrade(mock_fleet, "e1", image="img:x")
     assert res.image == "img:x"
     assert "img:x" in run_command(ssh)
@@ -338,7 +348,7 @@ def test_env_upgrade_preserves_controller_env_vars(mock_fleet):
     seed_lease()
     sc.save_env_vars("e1", {"API_KEY": "secret", "ENDPOINT": "http://box:8080"})
     ssh = FakeSSH()
-    with patch.object(sc, "run_ssh", ssh):
+    with patched_ssh(ssh):
         env_upgrade(mock_fleet, "e1", image="img:x")
     # The 0600 store is keyed by env_id and untouched by the upgrade, so the
     # next env_exec still receives the same variables.
@@ -357,7 +367,7 @@ def test_tool_scavenger_env_upgrade_success(mock_fleet):
     ssh = FakeSSH()
     with (
         patch.object(tools, "load_fleet_config", return_value=mock_fleet),
-        patch.object(sc, "run_ssh", ssh),
+        patched_ssh(ssh),
     ):
         result = tools.scavenger_env_upgrade(MagicMock(), env_id="e1", image="opencode-dev:new1")
     assert "opencode-dev:new1" in result
@@ -371,7 +381,7 @@ def test_tool_scavenger_env_upgrade_reports_errors(mock_fleet):
     ssh = FakeSSH()
     with (
         patch.object(tools, "load_fleet_config", return_value=mock_fleet),
-        patch.object(sc, "run_ssh", ssh),
+        patched_ssh(ssh),
     ):
         result = tools.scavenger_env_upgrade(MagicMock(), env_id="e1", image="img:x")
     assert result.startswith("Failed to upgrade environment:")
@@ -384,7 +394,7 @@ def test_tool_scavenger_env_upgrade_rejects_unsafe_id(mock_fleet):
     ssh = FakeSSH()
     with (
         patch.object(tools, "load_fleet_config", return_value=mock_fleet),
-        patch.object(sc, "run_ssh", ssh),
+        patched_ssh(ssh),
     ):
         result = tools.scavenger_env_upgrade(MagicMock(), env_id="bad id!")
     assert ssh.commands == []
@@ -397,7 +407,7 @@ def test_tool_scavenger_env_upgrade_rejects_bad_network(mock_fleet):
     ssh = FakeSSH()
     with (
         patch.object(tools, "load_fleet_config", return_value=mock_fleet),
-        patch.object(sc, "run_ssh", ssh),
+        patched_ssh(ssh),
     ):
         result = tools.scavenger_env_upgrade(MagicMock(), env_id="e1", network="host")
     assert "Invalid network" in result
@@ -419,7 +429,7 @@ def test_cli_env_upgrade_prints_json(tmp_path, capsys):
     cfg = _write_fleet(tmp_path)
     seed_lease()
     ssh = FakeSSH()
-    with patch.object(sc, "run_ssh", ssh):
+    with patched_ssh(ssh):
         code = sc.main(["--config", cfg, "env-upgrade", "e1", "--image", "opencode-dev:new1"])
     out = capsys.readouterr().out
     assert code == 0
@@ -431,7 +441,7 @@ def test_cli_env_upgrade_prints_json(tmp_path, capsys):
 def test_cli_env_upgrade_missing_env_fails_nonzero(tmp_path, capsys):
     cfg = _write_fleet(tmp_path)
     ssh = FakeSSH()
-    with patch.object(sc, "run_ssh", ssh):
+    with patched_ssh(ssh):
         code = sc.main(["--config", cfg, "env-upgrade", "e1", "--image", "img:x"])
     err = capsys.readouterr().err
     assert code == 1
@@ -442,7 +452,7 @@ def test_cli_env_upgrade_force_flag_accepted(tmp_path, capsys):
     cfg = _write_fleet(tmp_path)
     seed_lease()
     ssh = FakeSSH({"ps -e": (0, " 42 node\n")})
-    with patch.object(sc, "run_ssh", ssh):
+    with patched_ssh(ssh):
         code = sc.main(["--config", cfg, "env-upgrade", "e1", "--image", "img:x", "--force"])
     assert code == 0
     assert not ssh.issued("ps -e")
