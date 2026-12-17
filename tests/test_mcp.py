@@ -906,9 +906,13 @@ async def test_conversation_suppression_filters_tools_per_conversation(ctx, monk
 # -- on-demand (opt-in) MCP servers (#2381) --
 
 
-def _on_demand_server(tool_name: str = "fat_tool", description: str = "Heavy lifting on request"):
+def _on_demand_server(
+    tool_name: str = "fat_tool",
+    description: str = "Heavy lifting on request",
+    server_name: str = "lazy-srv",
+):
     """Build a connected registry state whose server declares on_demand mode."""
-    state, namespaced = _server_with_tool("lazy-srv", tool_name)
+    state, namespaced = _server_with_tool(server_name, tool_name)
     state.config = dataclasses.replace(state.config, mode="on_demand", description=description)
     # A deterministic callable result, so success assertions do not depend on
     # MagicMock's repr.
@@ -1045,6 +1049,72 @@ async def test_specialist_profile_declared_servers_bypass_on_demand_suppression(
     assert namespaced in {td["function"]["name"] for td in active}
     # Nothing suppressed for this conversation → no catalog block.
     assert collect_mcp_catalog_text(ctx) is None
+
+
+@pytest.mark.asyncio
+async def test_specialist_without_mcp_grant_gets_no_catalog(ctx, monkeypatch):
+    """A specialist turn with no ``mcp-servers`` grant gets no <mcp_catalog>
+    (#2605): the block is irrelevant context for a narrow specialist and
+    invites a tool_search or a call it cannot make."""
+    from decafclaw import mcp_client
+    from decafclaw.agents import AgentProfile
+    from decafclaw.tool_definitions import collect_mcp_catalog_text
+
+    state, _ = _on_demand_server()
+    registry = MCPRegistry()
+    registry.servers["lazy-srv"] = state
+    monkeypatch.setattr(mcp_client, "_registry", registry)
+
+    ctx.conv_id = "conv-a"
+    # The standalone workbench path: the specialist identity rides on
+    # ctx.agent_profile. This profile declares no MCP access at all.
+    ctx.agent_profile = AgentProfile(
+        name="log-triage",
+        description="Log triage specialist",
+        location=Path("/agents/log-triage.md"),
+    )
+
+    # The server is suppressed for this conversation, but a specialist with
+    # no MCP grant gets no catalog block.
+    assert collect_mcp_catalog_text(ctx) is None
+
+
+@pytest.mark.asyncio
+async def test_specialist_catalog_is_limited_to_declared_servers(ctx, monkeypatch):
+    """A specialist with declared ``mcp-servers`` sees only those servers'
+    catalog entries (#2605): suppressed servers the profile did not declare
+    stay out of the block."""
+    from decafclaw import mcp_client
+    from decafclaw.agents import AgentProfile
+    from decafclaw.mcp_suppression import save_suppressed_servers
+    from decafclaw.tool_definitions import collect_mcp_catalog_text
+
+    lazy_state, _ = _on_demand_server()
+    other_state, _ = _on_demand_server(
+        tool_name="other_tool",
+        description="Another server",
+        server_name="other-srv",
+    )
+    registry = MCPRegistry()
+    registry.servers["lazy-srv"] = lazy_state
+    registry.servers["other-srv"] = other_state
+    monkeypatch.setattr(mcp_client, "_registry", registry)
+
+    ctx.conv_id = "conv-a"
+    # The conversation explicitly hid both servers; the specialist declares
+    # only lazy-srv.
+    save_suppressed_servers(ctx.config, "conv-a", {"lazy-srv", "other-srv"})
+    ctx.agent_profile = AgentProfile(
+        name="browser",
+        description="Web specialist",
+        location=Path("/agents/browser.md"),
+        mcp_servers=["lazy-srv"],
+    )
+
+    catalog = collect_mcp_catalog_text(ctx)
+    assert catalog is not None
+    assert "lazy-srv" in catalog
+    assert "other-srv" not in catalog
 
 
 @pytest.mark.asyncio

@@ -653,6 +653,13 @@ async def run_child_turn(
             excluded |= _VAULT_READ_TOOLS
         parent_allowed = parent_ctx.tools.allowed
         if profile is not None:
+            # The child's MCP grant for catalog purposes (#2605): a
+            # CHILD_AGENT turn never carries ctx.agent_profile (the child's
+            # prompt rides on config.system_prompt with per-task addenda),
+            # so the grant rides on its own declared field. An empty list
+            # means "specialist, no MCP grant" — no <mcp_catalog> block; a
+            # non-empty list limits the catalog to those servers.
+            child_ctx.specialist_mcp_servers = list(profile.mcp_servers or ())
             # Specialist scoping (#2302): the child does NOT inherit the
             # parent's activated skill tools. The profile's declared
             # `tools` list is the definitive allowlist: core names plus

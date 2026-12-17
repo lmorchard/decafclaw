@@ -170,6 +170,12 @@ Scoping rules enforced at spawn time:
   wildcards supported). A child without declared MCP access gets no MCP
   tools, matching historical children.
 - A profile that declares no `tools` and no `mcp-servers` gets no tools.
+- The `<mcp_catalog>` prompt block follows the profile's MCP grant (#2605):
+  a profile with no `mcp-servers` grant gets no catalog block (the child has
+  no `tool_search`/`mcp_status` to act on it), and a profile with declared
+  servers sees only those servers' entries. Delegated children carry the
+  grant on `ctx.specialist_mcp_servers`; see
+  [MCP servers](../tools/mcp-servers.md#on-demand-servers).
 - The local shell family is denied by default unless the profile sets
   `allow-shell: true` and names the shell tools in `tools`.
 - The resolved set is intersected with the caller's

@@ -37,7 +37,7 @@ Each section is wrapped in XML delimiters during assembly (`load_system_prompt` 
 | `<deferred_tools>` | `build_deferred_list_text` (marks tripped tools `[degraded: repeated errors]`) | At least one deferred tool |
 | `<tool_guidance>` | Active tools' `prompt_guidelines` | At least one active tool declares guidelines |
 | `<tool_degradation>` | Tripped tool circuit breakers (`ctx.tools.tripped_tools`) | At least one tripped tool |
-| `<mcp_catalog>` | `build_mcp_catalog_text` (one line per suppressed on-demand MCP server: name, description, tool count) | At least one suppressed `on_demand` MCP server has tools (#2381) |
+| `<mcp_catalog>` | `build_mcp_catalog_text` (one line per suppressed on-demand MCP server: name, description, tool count) | At least one suppressed `on_demand` MCP server has tools (#2381). A specialist turn's catalog follows its MCP grant: no declared servers means no block; declared servers limit the entries to themselves (#2605) |
 
 Auxiliary prompt surfaces (`REFLECTION.md`, memory sweep, compaction full/incremental inputs) use the same `wrap_xml(tag, body)` convention (`<retrieved_context>`, `<prior_turn_tools>`, `<user_request>`, `<tool_results>`, `<assistant_response>`, `<messages_to_compact>`, `<decision_slice>`, `<previous_summary>`, `<new_messages>`).
 

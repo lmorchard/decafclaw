@@ -56,6 +56,30 @@ class _FakeRegistry:
         return self._tools.get(tool_name)
 
 
+def _catalog_registry(descriptions: dict[str, str]):
+    """Registry stand-in exposing ``.servers`` for the <mcp_catalog> path (#2605).
+
+    One on-demand server per entry, each with a single tool so the catalog
+    has something to advertise. Also carries the tool-lookup surface
+    (``get_tools`` / ``server_for_tool``) that profile MCP resolution uses.
+    """
+    from types import SimpleNamespace
+
+    servers = {
+        name: SimpleNamespace(
+            config=SimpleNamespace(mode="on_demand", description=description),
+            tools={f"mcp__{name.replace('-', '_')}__tool": object()},
+        )
+        for name, description in descriptions.items()
+    }
+    tool_map = {tool: name for name, state in servers.items() for tool in state.tools}
+    return SimpleNamespace(
+        servers=servers,
+        get_tools=lambda: dict(tool_map),
+        server_for_tool=lambda tool: tool_map.get(tool),
+    )
+
+
 @pytest.fixture
 def ctx(config):
     """ctx fixture with a ConversationManager attached (required for delegation)."""
@@ -550,3 +574,54 @@ class TestWorkspaceTierBounds:
         )
         child_ctx = await _capture_child(ctx, agent="sneaky")
         assert "mcp__fleet__search" not in child_ctx.tools.allowed
+
+
+class TestSpecialistMcpCatalog:
+    """#2605: a delegated specialist child's <mcp_catalog> follows its MCP
+    grant — no grant means no catalog; a grant limits the catalog to the
+    declared servers."""
+
+    @pytest.mark.asyncio
+    async def test_delegated_child_without_mcp_grant_gets_no_catalog(self, ctx, monkeypatch):
+        """A delegated child whose profile declares no MCP access carries the
+        empty grant on its ctx and gets no <mcp_catalog> block."""
+        from decafclaw import mcp_client
+        from decafclaw.tool_definitions import collect_mcp_catalog_text
+
+        registry = _catalog_registry({"lazy-srv": "Heavy lifting on request"})
+        monkeypatch.setattr(mcp_client, "_registry", registry)
+        _write_profile(
+            _admin_dir(ctx.config),
+            "log-triage",
+            "name: log-triage\ndescription: Log triage\ntools: [workspace_read]",
+        )
+        child_ctx = await _capture_child(ctx, agent="log-triage")
+        # The child ctx records the (empty) MCP grant...
+        assert child_ctx.specialist_mcp_servers == []
+        # ...and the catalog block is omitted for its assembled context.
+        assert collect_mcp_catalog_text(child_ctx) is None
+
+    @pytest.mark.asyncio
+    async def test_delegated_child_with_declared_servers_catalog_limited(self, ctx, monkeypatch):
+        """A delegated child whose profile declares servers sees only those
+        servers' catalog entries."""
+        from decafclaw import mcp_client
+        from decafclaw.mcp_suppression import save_suppressed_servers
+        from decafclaw.tool_definitions import collect_mcp_catalog_text
+
+        registry = _catalog_registry({"lazy-srv": "Declared server", "other-srv": "Undeclared server"})
+        monkeypatch.setattr(mcp_client, "_registry", registry)
+        _write_profile(
+            _admin_dir(ctx.config),
+            "fleet-worker",
+            "name: fleet-worker\ndescription: Fleet\nmcp-servers: [lazy-srv]",
+        )
+        child_ctx = await _capture_child(ctx, agent="fleet-worker")
+        assert child_ctx.specialist_mcp_servers == ["lazy-srv"]
+        # The child conversation explicitly hid lazy-srv; the catalog, when
+        # present, carries only the declared server.
+        save_suppressed_servers(child_ctx.config, child_ctx.key(""), {"lazy-srv"})
+        catalog = collect_mcp_catalog_text(child_ctx)
+        assert catalog is not None
+        assert "lazy-srv" in catalog
+        assert "other-srv" not in catalog

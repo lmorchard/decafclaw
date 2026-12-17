@@ -57,6 +57,41 @@ def _effective_suppressed_servers(ctx: "Context") -> set[str]:
     )
 
 
+def _specialist_mcp_grant(ctx: "Context") -> list[str] | None:
+    """The MCP servers this turn's specialist profile declares (#2605).
+
+    ``None`` when the turn carries no specialist profile (a general
+    conversation): the MCP catalog then follows per-conversation suppression
+    as before. A list — possibly empty — when a specialist profile is
+    active: the catalog is limited to the declared servers, and an empty
+    grant gets no catalog at all.
+
+    Two producers feed the grant: ``ctx.agent_profile`` (standalone
+    specialist sessions, #2301) and ``ctx.specialist_mcp_servers``
+    (delegated children, #2302 — a CHILD_AGENT turn never carries
+    ``agent_profile`` because the child's prompt, including its per-task
+    addenda, rides on ``config.system_prompt``).
+    """
+    if ctx.specialist_mcp_servers is not None:
+        return ctx.specialist_mcp_servers
+    if ctx.agent_profile is not None:
+        return list(ctx.agent_profile.mcp_servers or ())
+    return None
+
+
+def _grant_covers_server(declared: list[str], server: str) -> bool:
+    """True when a declared grant entry covers registry server ``server``.
+
+    Matches the raw registry name or the hyphen/underscore-normalized
+    spelling — the same leniency delegate.py applies when a profile's
+    ``mcp-servers`` entries admit tools (:func:`_mcp_server_covers`).
+    """
+    if server in declared:
+        return True
+    normalized = server.replace("-", "_")
+    return any(str(entry).replace("-", "_") == normalized for entry in declared)
+
+
 def collect_mcp_catalog_text(ctx: "Context") -> str | None:
     """Render the <mcp_catalog> block for this conversation's suppressed servers (#2381).
 
@@ -65,6 +100,11 @@ def collect_mcp_catalog_text(ctx: "Context") -> str | None:
     the model knows the capability exists and how to pull it in without
     receiving dozens of tool schemas. None when nothing is suppressed or no
     on-demand server has tools to advertise.
+
+    A specialist turn's catalog follows its MCP grant (#2605): no declared
+    servers means no catalog at all (the block is irrelevant context the
+    child cannot act on — it has no ``tool_search`` or ``mcp_status`` in its
+    allowed set), and declared servers limit the entries to themselves.
     """
     from .mcp_client import get_registry
 
@@ -72,9 +112,16 @@ def collect_mcp_catalog_text(ctx: "Context") -> str | None:
     if registry is None:
         return None
     suppressed = _effective_suppressed_servers(ctx)
+    grant = _specialist_mcp_grant(ctx)
+    if grant is not None and not grant:
+        # A specialist with no MCP grant gets no catalog (#2605).
+        return None
     entries = []
     for name, state in registry.servers.items():
         if name not in suppressed or state.config.mode != "on_demand":
+            continue
+        if grant is not None and not _grant_covers_server(grant, name):
+            # A specialist sees only its declared servers' entries (#2605).
             continue
         if not state.tools:
             # Nothing to advertise yet (connecting, failed, or disabled).
