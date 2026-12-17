@@ -236,7 +236,10 @@ def test_browser_right_column_persistence(built_static, chromium, config):
     """
     seed_vault_page(config)
     conv_a = seed_conversation(config, "Persist A")
-    conv_b = seed_conversation(config, "Persist B")
+    # The second conversation is reached through the real sidebar UI in the
+    # last step; its title ("Persist B") is what the row and the page title
+    # show, so no id variable is needed here.
+    seed_conversation(config, "Persist B")
     workspace_rel_path = "Browser files/persist note.md"
     workspace_file = config.workspace_path / workspace_rel_path
     workspace_file.parent.mkdir(parents=True, exist_ok=True)
