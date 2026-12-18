@@ -9,11 +9,40 @@ end-to-end with the LLM-facing pieces stubbed, following the pattern in
 """
 
 import json
+import logging
 
 import pytest
 
 from decafclaw.eval import __main__ as eval_main
 from decafclaw.eval.repeat import analyze_repeats, render_noise_report
+
+# Loggers eval main() silences via setLevel(ERROR) at startup.
+_SILENCED_LOGGERS = (
+    "decafclaw.tools.tool_registry",
+    "decafclaw.tools.confirmation",
+    "decafclaw.tool_execution",
+)
+
+
+@pytest.fixture(autouse=True)
+def restore_logging_state():
+    """Undo the global logging mutations eval main() makes in-process.
+
+    ``main()`` calls ``logging.basicConfig`` and raises the level of three
+    loggers to ERROR so eval output stays quiet. Those mutations persist
+    for the life of the xdist worker, so without this restore every later
+    test in the worker that asserts on ``caplog`` for those loggers sees
+    an empty capture (CI failure on #650: test_process_tool_media.py).
+    """
+    loggers = [logging.getLogger(name) for name in _SILENCED_LOGGERS]
+    levels_before = [lg.level for lg in loggers]
+    root = logging.getLogger()
+    root_level_before = root.level
+    yield
+    for lg, level in zip(loggers, levels_before):
+        lg.setLevel(level)
+    root.setLevel(root_level_before)
+
 
 # One iteration's worth of results: (name, status) pairs in case order.
 _FLIP_STATUSES = [
