@@ -105,6 +105,7 @@ async def test_health_degraded_returns_503(client):
 async def test_health_reports_busy_conversations(http_config, bus):
     manager = MagicMock()
     manager.get_busy_conversations.return_value = ["conv-1", "conv-2"]
+    manager.conversation_counts.return_value = {"tracked": 9, "busy": 2}
     app = create_app(http_config, bus, manager=manager)
     transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://test") as c:
@@ -114,6 +115,7 @@ async def test_health_reports_busy_conversations(http_config, bus):
         "known": True,
         "active": True,
         "conversations": ["conv-1", "conv-2"],
+        "tracked": 9,
     }
 
 

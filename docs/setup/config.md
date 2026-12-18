@@ -259,6 +259,7 @@ Self-reflection is opt-in (#2580): `reflection.enabled` defaults to `false`, and
 | `reflection.max_retries` | int | `2` | `REFLECTION_MAX_RETRIES` | |
 | `reflection.visibility` | str | `hidden` | `REFLECTION_VISIBILITY` | |
 | `reflection.max_tool_result_len` | int | `2000` | `REFLECTION_MAX_TOOL_RESULT_LEN` | |
+| `reflection.pre_write_safety_judge` | bool | `false` | `REFLECTION_PRE_WRITE_SAFETY_JUDGE` | |
 | `loop_breaker.enabled` | bool | `true` | `LOOP_BREAKER_ENABLED` | |
 | `loop_breaker.repeat_threshold` | int | `3` | `LOOP_BREAKER_REPEAT_THRESHOLD` | |
 | `loop_breaker.error_threshold` | int | `4` | `LOOP_BREAKER_ERROR_THRESHOLD` | |
@@ -376,6 +377,8 @@ See [Observability](../architecture/observability.md), [Metrics](../architecture
 | `secret_policy.env_non_secret_keys` | list[str] | `[]` | `SECRET_POLICY_ENV_NON_SECRET_KEYS` |
 
 The two `env_*_keys` lists correct which `env` config values are treated as secrets for tool-output scrubbing (#2607): by default only credential-shaped keys (`*_KEY`, `*_TOKEN`, `*_SECRET`, `*_PASSWORD`, `AUTH*`, ...) are secrets. `env_secret_keys` forces additional keys in; `env_non_secret_keys` exempts keys whose names look credential-shaped but hold ordinary config (an exemption wins a conflict).
+
+The reflection-metrics subscriber is opt-in (#2581): it is wired only when `reflection.enabled` is true, so `reflection_metrics_enabled` alone mounts nothing and a default run writes zero rows. See [Self-Reflection — Metrics](../behavior/reflection.md#metrics).
 
 ### `logging`
 

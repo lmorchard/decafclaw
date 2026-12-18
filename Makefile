@@ -315,7 +315,9 @@ audit-conversation-history:
 agent-miner:
 	uv run python -m decafclaw.agent_miner --write
 
-# Reflection cost/effectiveness stats from workspace/reflection/metrics.jsonl (#409)
+# Reflection cost/effectiveness stats from workspace/reflection/metrics.jsonl (#409).
+# Opt-in inspection (#2581): the sidecar is only written when reflection.enabled
+# is true, so this reads the metrics of opt-in judge runs only.
 reflection-stats:
 	uv run python -m decafclaw.reflection_metrics
 
