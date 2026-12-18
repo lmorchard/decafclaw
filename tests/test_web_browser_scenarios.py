@@ -323,8 +323,11 @@ def test_browser_notification_sheet_mobile(built_static, chromium, config):
         }""")
         page.wait_for_function("document.querySelector('notification-inbox')._count === 1")
         page.locator(".notification-bell").click()
+        # Wait for the list fetch to resolve — the sheet renders its header
+        # before records arrive, so asserting on the panel text too early
+        # races the "Loading…" state under parallel-suite load.
+        page.locator(".notification-row").wait_for()
         panel = page.locator(".notification-panel")
-        panel.wait_for()
         assert "Mobile sheet notification" in panel.inner_text()
         # The sheet fills the viewport instead of floating beside the bell.
         box = panel.bounding_box()
