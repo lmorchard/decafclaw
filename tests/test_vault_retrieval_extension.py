@@ -551,7 +551,7 @@ class TestComposerIntegration:
         with (
             patch(RETRIEVE_PATCH, new_callable=AsyncMock, return_value=[_candidate()]),
             patch(FORMAT_PATCH, return_value="formatted memory"),
-            patch("decafclaw.context_composer.assemble_provider_history", side_effect=RuntimeError("assembly")),
+            patch("decafclaw.context_composer.assemble_provider_history_async", side_effect=RuntimeError("assembly")),
         ):
             with pytest.raises(RuntimeError):
                 await ContextComposer().compose(ctx, "hello", [], mode=ComposerMode.INTERACTIVE)
