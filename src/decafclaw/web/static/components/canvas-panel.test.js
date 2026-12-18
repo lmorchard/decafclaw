@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { applyEvent, currentSnapshot as canvasSnapshot, setActiveConv } from '../lib/canvas-state.js';
+import { applyEvent, currentSnapshot as canvasSnapshot, dismiss, resummon, setActiveConv } from '../lib/canvas-state.js';
 import { showConfirm } from '../lib/confirm.js';
 import {
   closeFileTab, closeVaultTab, currentSnapshot, openFileTab, openVaultTab, requestEdit,
@@ -230,5 +230,90 @@ describe('canvas-panel right column', () => {
     const host = /** @type {any} */ (el.querySelector('wiki-page'));
     expect(host.startEditingCalls).toBe(1);
     expect(currentSnapshot().editRequest).toBeNull();
+  });
+
+  // --- Collapse rail (#2571) -------------------------------------------------
+  // Dismissing the column collapses it to a ~2rem rail instead of zero width:
+  // the rail shows the active-tab label rotated vertically and carries the
+  // status dot that holds the unread indicator (moved from the retired
+  // chat-controls resummon pill).
+
+  /** The collapse rail button, if rendered. */
+  function rail() {
+    return /** @type {any} */ (el.querySelector('button.canvas-rail'));
+  }
+
+  it('collapsed column renders the rail with the active canvas tab label', async () => {
+    applyEvent({
+      conv_id: 'c1', kind: 'new_tab', active_tab: 't1',
+      tab: { id: 't1', label: 'Canvas One', widget_type: 'code_block', data: {} },
+    });
+    await mount();
+    expect(rail()).toBeNull();
+    dismiss();
+    await el.updateComplete;
+    expect(canvasSnapshot().visible).toBe(false);
+    const button = rail();
+    expect(button).not.toBeNull();
+    expect(button.querySelector('.canvas-rail-label').textContent).toBe('Canvas One');
+    // The rail carries the status dot (new home of the unread indicator).
+    expect(button.querySelector('.canvas-rail-dot')).not.toBeNull();
+    expect(button.dataset.unread).toBe('false');
+  });
+
+  it('the rail label works for client Vault and File tabs', async () => {
+    openVaultTab('notes/Alpha');
+    openFileTab({ path: 'docs/a.md' });
+    await mount();
+    dismiss();
+    await el.updateComplete;
+    // The File tab is the active one (opened last); its basename is the label.
+    expect(rail().querySelector('.canvas-rail-label').textContent).toBe('a.md');
+    // Switching to the Vault tab updates the rail label.
+    openVaultTab('notes/Alpha');
+    await el.updateComplete;
+    expect(rail().querySelector('.canvas-rail-label').textContent).toBe('Alpha');
+  });
+
+  it('the rail dot reflects pending canvas work while collapsed', async () => {
+    applyEvent({
+      conv_id: 'c1', kind: 'new_tab', active_tab: 't1',
+      tab: { id: 't1', label: 'Canvas One', widget_type: 'code_block', data: {} },
+    });
+    await mount();
+    dismiss();
+    await el.updateComplete;
+    expect(rail().dataset.unread).toBe('false');
+    // An update while dismissed lights the dot — the indicator the old
+    // resummon pill used to show.
+    applyEvent({ conv_id: 'c1', kind: 'update' });
+    await el.updateComplete;
+    expect(rail().dataset.unread).toBe('true');
+    expect(rail().getAttribute('aria-label')).toBe('Expand panel (unread update)');
+    // Expanding clears the unread flag and removes the rail.
+    resummon();
+    await el.updateComplete;
+    expect(rail()).toBeNull();
+    expect(canvasSnapshot().unreadDot).toBe(false);
+    expect(canvasSnapshot().visible).toBe(true);
+  });
+
+  it('clicking the rail expands the column', async () => {
+    applyEvent({
+      conv_id: 'c1', kind: 'new_tab', active_tab: 't1',
+      tab: { id: 't1', label: 'Canvas One', widget_type: 'code_block', data: {} },
+    });
+    openVaultTab('notes/Alpha');
+    await mount();
+    dismiss();
+    await el.updateComplete;
+    expect(rail()).not.toBeNull();
+    rail().click();
+    await el.updateComplete;
+    expect(canvasSnapshot().visible).toBe(true);
+    expect(canvasSnapshot().activeTabId).toBe('t1');
+    expect(currentSnapshot().vaultTabs).toEqual(['notes/Alpha']);
+    expect(rail()).toBeNull();
+    expect(localStorage.getItem('canvas-dismissed.c1')).toBeNull();
   });
 });

@@ -341,4 +341,31 @@ describe('chat-controls', () => {
     const { el } = await mount();
     expect(el.querySelector('button.shell-approval-open-btn')).toBeNull();
   });
+
+  // #2571: the chat-controls resummon pill is retired — the collapse rail of
+  // the right column owns expansion and the unread indicator now. Seed a
+  // dismissed canvas (the exact state the pill used to appear in) so this
+  // fails if the pill ever comes back.
+  it('has no canvas resummon pill even with dismissed canvas tabs', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => new Response('{}', {
+      status: 500, headers: { 'Content-Type': 'application/json' },
+    })));
+    const { applyEvent, setActiveConv, dismiss } = await import('../lib/canvas-state.js');
+    await setActiveConv('c1');
+    applyEvent({
+      conv_id: 'c1', kind: 'new_tab', active_tab: 't1',
+      tab: { id: 't1', label: 'Canvas One', widget_type: 'code_block', data: {} },
+    });
+    dismiss();
+    const { el } = await mount();
+    await el.updateComplete;
+    // The pill subscriber only learns of the dismissed state on the next
+    // publish (subscribe delivers no initial snapshot), so emit one after
+    // connect — the exact moment the old pill appeared.
+    applyEvent({ conv_id: 'c1', kind: 'update' });
+    await el.updateComplete;
+    expect(el.querySelector('.canvas-resummon-pill')).toBeNull();
+    // Leave the shared canvas store clean for the next test.
+    applyEvent({ conv_id: 'c1', kind: 'clear' });
+  });
 });

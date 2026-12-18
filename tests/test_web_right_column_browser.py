@@ -6,6 +6,7 @@ tests/test_web_browser_scenarios.py does not grow; the shared
 Chromium/server machinery lives in tests/browser_support.py.
 """
 
+import json
 from urllib.parse import quote
 
 import pytest
@@ -45,6 +46,52 @@ def _tab_labels(page):
     return page.evaluate(
         "() => [...document.querySelectorAll('#canvas-main .canvas-tab-label')].map(label => label.textContent)"
     )
+
+
+def _active_tab_key(page):
+    """``data-tab-key`` of the active tab in the canvas strip, or None when no
+    tab is active (the canvas pane shows with no artifact tab)."""
+    return page.evaluate("() => document.querySelector('#canvas-main .canvas-tab.active')?.dataset.tabKey ?? null")
+
+
+def _client_tab_keys(page):
+    """data-tab-keys of the client (Vault/File) tabs, in strip order."""
+    return page.evaluate(
+        """() => [...document.querySelectorAll('#canvas-main .canvas-tab')]
+            .map(tab => tab.dataset.tabKey)
+            .filter(key => key.startsWith('vault:') || key.startsWith('file:'))"""
+    )
+
+
+def _wait_active_tab(page, key):
+    page.wait_for_function(
+        "(key) => document.querySelector('#canvas-main .canvas-tab.active')?.dataset.tabKey === key",
+        arg=key,
+    )
+
+
+def _wait_column_width(page, expected, tol=2):
+    """Wait for #canvas-main's rendered width to settle at `expected` px.
+
+    The collapse/expand width transition is 0.25s, so assertions on width
+    must wait for the animation instead of racing it.
+    """
+    page.wait_for_function(
+        """([expected, tol]) => {
+            const w = document.getElementById('canvas-main').getBoundingClientRect().width;
+            return Math.abs(w - expected) <= tol;
+        }""",
+        arg=[expected, tol],
+    )
+
+
+def _rail_label(page):
+    return page.evaluate("() => document.querySelector('button.canvas-rail .canvas-rail-label')?.textContent")
+
+
+def _dismiss_column(page):
+    page.evaluate("async () => { (await import('/static/lib/canvas-state.js')).dismiss(); }")
+    page.wait_for_selector("button.canvas-rail", state="visible")
 
 
 def test_browser_right_column_client_tabs(built_static, chromium, config):
@@ -181,8 +228,12 @@ def test_browser_right_column_client_tabs(built_static, chromium, config):
 
         # 8. A ?file= deep link opens the matching file tab. Fresh
         #    conversations keep the server-side canvas state (which still
-        #    holds the step-3 tab) out of the deep-link assertions.
+        #    holds the step-3 tab) out of the deep-link assertions, and the
+        #    stored client-tab list is cleared so the navigation starts from
+        #    the clean state a first-ever visit would have (#2572 persists
+        #    the tabs; the restore interaction has its own test below).
         conv_file = seed_conversation(config, "Deep link file")
+        page.evaluate("() => localStorage.removeItem('right-panel-tabs')")
         page.goto(scenario.base + f"/?conv={conv_file}&file={quote(workspace_rel_path)}")
         page.wait_for_function(
             "() => document.querySelector('canvas-panel file-page')?._content === 'right column content'"
@@ -191,9 +242,133 @@ def test_browser_right_column_client_tabs(built_static, chromium, config):
 
         # 9. A ?vault= deep link opens the matching vault tab.
         conv_vault = seed_conversation(config, "Deep link vault")
+        page.evaluate("() => localStorage.removeItem('right-panel-tabs')")
         page.goto(scenario.base + f"/?conv={conv_vault}&vault={quote(VAULT_PAGE_NAME)}")
         page.wait_for_function("() => document.querySelector('canvas-panel wiki-page')?._loaded === true")
         assert page.evaluate("() => document.querySelectorAll('#canvas-main .canvas-tab').length") == 1
+
+
+def test_browser_right_column_persistence(built_static, chromium, config):
+    """Open Vault/File tabs and the active tab survive reload and history (#2572).
+
+    The client tab list persists in localStorage ``right-panel-tabs``: a
+    reload restores every open tab plus the active one; ``?vault=`` /
+    ``?file=`` deep links win over the stored active tab; back/forward focus
+    the tab named by the URL param; a history entry without either param
+    leaves the tab list mounted; corrupt storage starts clean; and the
+    workspace-wide tabs survive a conversation switch.
+    """
+    seed_vault_page(config)
+    conv_a = seed_conversation(config, "Persist A")
+    # The second conversation is reached through the real sidebar UI in the
+    # last step; its title ("Persist B") is what the row and the page title
+    # show, so no id variable is needed here.
+    seed_conversation(config, "Persist B")
+    workspace_rel_path = "Browser files/persist note.md"
+    workspace_file = config.workspace_path / workspace_rel_path
+    workspace_file.parent.mkdir(parents=True, exist_ok=True)
+    workspace_file.write_text("persist column content")
+
+    vault_key = f"vault:{VAULT_PAGE_NAME}"
+    file_key = f"file:{workspace_rel_path}"
+
+    with browser_scenario(built_static, chromium, config, viewport={"width": 1280, "height": 800}) as scenario:
+        page = scenario.page
+
+        # 1. A bare start (no stored tabs) opens clean: no client tabs.
+        page.goto(scenario.base + f"/?conv={conv_a}")
+        page.wait_for_selector("#chat-layout:not(.hidden)", timeout=15000)
+        assert _client_tab_keys(page) == []
+        assert _active_tab_key(page) is None
+
+        # 2. Opening a vault tab then a file tab makes the file tab active and
+        #    writes the list + active tab to localStorage.
+        page.evaluate(
+            """(pageName) => document.dispatchEvent(new CustomEvent('wiki-open', {detail: {page: pageName}}))""",
+            VAULT_PAGE_NAME,
+        )
+        page.wait_for_function("() => document.querySelector('canvas-panel wiki-page')?._loaded === true")
+        _wait_active_tab(page, vault_key)
+        page.evaluate(
+            """(path) => document.dispatchEvent(new CustomEvent('file-open', {detail: {path, kind: 'text'}}))""",
+            workspace_rel_path,
+        )
+        page.wait_for_function(
+            "() => document.querySelector('canvas-panel file-page')?._content === 'persist column content'"
+        )
+        _wait_active_tab(page, file_key)
+        stored = json.loads(page.evaluate("() => localStorage.getItem('right-panel-tabs')"))
+        assert stored["vaultTabs"] == [VAULT_PAGE_NAME]
+        assert stored["fileTabs"] == [{"path": workspace_rel_path, "kind": "text", "readonly": False}]
+        assert stored["active"] == {"kind": "file", "id": workspace_rel_path}
+
+        # 3. Back focuses the tab named by ?vault=, forward the one named by
+        #    ?file= — each history entry switches the active tab.
+        page.go_back()
+        _wait_active_tab(page, vault_key)
+        page.go_forward()
+        _wait_active_tab(page, file_key)
+
+        # 4. Going back again to the bare entry (no panel param) leaves the
+        #    client tab list intact and only dismisses the schedule page.
+        page.go_back()
+        _wait_active_tab(page, vault_key)
+        page.go_back()
+        page.wait_for_function("() => !new URLSearchParams(location.search).get('vault')")
+        assert _client_tab_keys(page) == [vault_key, file_key]
+        assert _active_tab_key(page) == vault_key
+
+        # 5. A reload restores both tabs and the stored active tab (the bare
+        #    URL carries no panel param to override it).
+        page.reload()
+        page.wait_for_selector("#chat-layout:not(.hidden)", timeout=15000)
+        page.wait_for_function(
+            """() => document.querySelector('canvas-panel wiki-page')?._loaded === true
+                && document.querySelector('canvas-panel file-page')?._content === 'persist column content'"""
+        )
+        assert _client_tab_keys(page) == [vault_key, file_key]
+        assert _active_tab_key(page) == vault_key
+
+        # 6. A ?vault= deep link wins over the stored active tab: first store
+        #    the file tab as active, then deep-link the vault tab.
+        page.get_by_role("tab", name="persist note.md").click()
+        _wait_active_tab(page, file_key)
+        page.goto(scenario.base + f"/?conv={conv_a}&vault={quote(VAULT_PAGE_NAME)}")
+        page.wait_for_function("() => document.querySelector('canvas-panel wiki-page')?._loaded === true")
+        _wait_active_tab(page, vault_key)
+        # Both tabs are still restored — the deep link only changes which is
+        # active, and the file tab stays mounted (hidden) beside it.
+        assert _client_tab_keys(page) == [vault_key, file_key]
+        assert page.evaluate("() => document.querySelector('canvas-panel file-page') === null") is False
+
+        # 7. Corrupt storage starts clean: navigating to a bare URL with the
+        #    corrupt value stored restores no tabs, the app still works, and
+        #    the next persist heals the stored value.
+        page.evaluate("() => localStorage.setItem('right-panel-tabs', '{{{ not json')")
+        page.goto(scenario.base + f"/?conv={conv_a}")
+        page.wait_for_selector("#chat-layout:not(.hidden)", timeout=15000)
+        page.wait_for_function(
+            """() => { try { JSON.parse(localStorage.getItem('right-panel-tabs')); return true; } catch { return false; } }"""
+        )
+        assert _client_tab_keys(page) == []
+        assert _active_tab_key(page) is None
+
+        # 8. Client tabs are workspace-wide: they survive a conversation
+        #    switch made through the real sidebar UI.
+        page.evaluate(
+            """(pageName) => document.dispatchEvent(new CustomEvent('wiki-open', {detail: {page: pageName}}))""",
+            VAULT_PAGE_NAME,
+        )
+        page.wait_for_function("() => document.querySelector('canvas-panel wiki-page')?._loaded === true")
+        # Opening the vault page switched the sidebar to the Vault section;
+        # switch it back to Chats through the real section dropdown, then pick
+        # the other conversation by its row.
+        page.locator("conversation-sidebar .sidebar-section-select").select_option("conversations")
+        page.locator("conversation-sidebar .conv-item", has_text="Persist B").first.click()
+        page.wait_for_function("() => document.title.includes('Persist B')", timeout=15000)
+        _wait_active_tab(page, vault_key)
+        assert _client_tab_keys(page) == [vault_key]
+        assert page.evaluate("() => document.querySelector('canvas-panel wiki-page').page") == VAULT_PAGE_NAME
 
 
 def test_browser_right_column_mobile(built_static, chromium, config):
@@ -259,11 +434,169 @@ def test_browser_right_column_mobile(built_static, chromium, config):
         assert page.evaluate("() => document.querySelectorAll('.canvas-mobile-tab').length") == 3
         assert page.evaluate("() => document.querySelector('canvas-panel wiki-page').page") == VAULT_PAGE_NAME
 
-        # #2610: the collapsed state keeps the full width too — on mobile it
-        # slides off-screen via transform instead of narrowing.
+        # #2571: collapsed keeps the column on-screen as the ~2rem rail —
+        # the slide-over's collapsed handle (the off-screen translate and
+        # the chat-controls resummon pill are retired). Tapping the rail
+        # expands the slide-over back (asserted in
+        # test_browser_right_column_mobile_rail_handle below).
         page.click("#canvas-main .canvas-close")
-        page.wait_for_function("() => document.getElementById('canvas-main').classList.contains('canvas-collapsed')")
+        page.wait_for_selector("button.canvas-rail", state="visible")
         collapsed_width = page.evaluate("() => document.getElementById('canvas-main').getBoundingClientRect().width")
-        assert abs(collapsed_width - viewport_width) <= 1, (
-            f"collapsed mobile canvas should stay 100% width, got {collapsed_width}"
+        assert 24 <= collapsed_width <= 40, f"collapsed mobile canvas should be the ~2rem rail, got {collapsed_width}"
+
+
+def test_browser_right_column_collapse_rail(built_static, chromium, config):
+    """Collapse shrinks the column to a ~2rem rail; the rail expands it back (#2571).
+
+    The zero-width collapse and its chat-controls resummon pill are retired:
+    the collapsed column shows the active tab's label rotated vertically plus
+    a status dot carrying the unread indicator. Expanding restores the width
+    persisted in client storage, and opening a Vault page or file expands a
+    collapsed column.
+    """
+    seed_vault_page(config)
+    conv_id = seed_conversation(config, "Collapse rail")
+    workspace_rel_path = "Browser files/rail note.md"
+    workspace_file = config.workspace_path / workspace_rel_path
+    workspace_file.parent.mkdir(parents=True, exist_ok=True)
+    workspace_file.write_text("rail content")
+
+    with browser_scenario(built_static, chromium, config, viewport={"width": 1280, "height": 800}) as scenario:
+        page = scenario.page
+        # A user-resized width persisted in client storage: expanding must
+        # restore it, not the 45% default.
+        page.evaluate("() => localStorage.setItem('canvas-width', '520')")
+        page.goto(scenario.base + f"/?conv={conv_id}")
+        page.wait_for_selector("#chat-layout:not(.hidden)", timeout=15000)
+
+        # 1. Opening a vault page shows the column at the persisted width.
+        page.evaluate(
+            """(pageName) => document.dispatchEvent(new CustomEvent('wiki-open', {detail: {page: pageName}}))""",
+            VAULT_PAGE_NAME,
         )
+        page.wait_for_function("() => document.querySelector('canvas-panel wiki-page')?._loaded === true")
+        _wait_column_width(page, 520)
+        assert page.evaluate("() => document.querySelector('.canvas-resummon-pill') === null")
+
+        # 2. The collapse button shrinks the column to a ~2rem rail showing
+        #    the active tab's label; the tab content stays mounted (hidden).
+        page.click(".canvas-close-panel")
+        page.wait_for_selector("button.canvas-rail", state="visible")
+        _wait_column_width(page, 32)
+        assert _rail_label(page) == VAULT_PAGE_NAME.split("/")[-1]
+        assert page.evaluate("() => document.querySelector('canvas-panel wiki-page') !== null"), (
+            "collapsing must keep the tab content mounted"
+        )
+        assert page.evaluate("() => document.querySelector('.canvas-resummon-pill') === null"), (
+            "the resummon pill must not remain"
+        )
+
+        # 3. The rail's status dot carries the unread indicator: a canvas
+        #    update while collapsed lights it.
+        assert page.evaluate("() => document.querySelector('button.canvas-rail').dataset.unread") == "false"
+        page.evaluate(
+            """async (convId) => {
+                const canvas = await import('/static/lib/canvas-state.js');
+                canvas.applyEvent({conv_id: convId, kind: 'update'});
+            }""",
+            conv_id,
+        )
+        page.wait_for_function("() => document.querySelector('button.canvas-rail').dataset.unread === 'true'")
+
+        # 4. Clicking the rail expands the column back to the persisted
+        #    width and clears the unread flag.
+        page.click("button.canvas-rail")
+        _wait_column_width(page, 520)
+        assert page.evaluate("() => document.querySelector('button.canvas-rail') === null")
+        assert (
+            page.evaluate(
+                """async (convId) => {
+                const canvas = await import('/static/lib/canvas-state.js');
+                return canvas.currentSnapshot().unreadDot;
+            }""",
+                conv_id,
+            )
+            is False
+        )
+
+        # 5. The rail label works for canvas artifact tabs too. Clicking the
+        #    canvas tab hands the column to the canvas pane (clearActive),
+        #    so it becomes the active tab the rail labels.
+        page.evaluate(_SEED_CANVAS_TAB, conv_id)
+        page.wait_for_function("() => document.querySelectorAll('#canvas-main .canvas-tab').length === 2")
+        page.get_by_role("tab", name="demo.py").click()
+        _dismiss_column(page)
+        assert _rail_label(page) == "demo.py"
+        page.click("button.canvas-rail")
+        _wait_column_width(page, 520)
+
+        # 6. Opening a Vault page expands a collapsed column.
+        _dismiss_column(page)
+        page.evaluate(
+            """(pageName) => document.dispatchEvent(new CustomEvent('wiki-open', {detail: {page: pageName}}))""",
+            VAULT_PAGE_NAME,
+        )
+        _wait_column_width(page, 520)
+        assert page.evaluate("() => document.querySelector('button.canvas-rail') === null")
+
+        # 7. Opening a workspace file expands a collapsed column as well.
+        _dismiss_column(page)
+        page.evaluate(
+            """(path) => document.dispatchEvent(new CustomEvent('file-open', {detail: {path, kind: 'text'}}))""",
+            workspace_rel_path,
+        )
+        _wait_column_width(page, 520)
+        assert page.evaluate("() => document.querySelector('button.canvas-rail') === null")
+
+
+def test_browser_right_column_mobile_rail_handle(built_static, chromium, config):
+    """Mobile keeps the slide-over presentation with the rail as its collapsed handle (#2571).
+
+    Collapsed, the mobile column stays on-screen as a ~2rem rail at the
+    right edge — tappable, with no resummon pill anywhere. Tapping the rail
+    expands the slide-over back.
+    """
+    seed_vault_page(config)
+    conv_id = seed_conversation(config, "Mobile rail handle")
+
+    with browser_scenario(built_static, chromium, config, viewport={"width": 390, "height": 844}) as scenario:
+        page = scenario.page
+        page.goto(scenario.base + f"/?conv={conv_id}")
+        page.wait_for_selector("#chat-layout:not(.hidden)", timeout=15000)
+
+        page.evaluate(
+            """(pageName) => document.dispatchEvent(new CustomEvent('wiki-open', {detail: {page: pageName}}))""",
+            VAULT_PAGE_NAME,
+        )
+        page.wait_for_function("() => document.querySelector('canvas-panel wiki-page')?._loaded === true")
+        # Expanded slide-over: the column covers most of the mobile viewport.
+        _wait_column_width(page, 390, tol=2)  # full viewport width (#2610)
+
+        # Collapse: the column stays on-screen as the rail handle.
+        _dismiss_column(page)
+        rect = page.evaluate(
+            """() => {
+                const r = document.getElementById('canvas-main').getBoundingClientRect();
+                return {left: r.left, right: r.right, width: r.width};
+            }"""
+        )
+        assert 24 <= rect["width"] <= 40, f"collapsed mobile column should be a ~2rem rail, got {rect}"
+        assert rect["right"] <= 391, f"the rail must stay on-screen at the right edge, got {rect}"
+        assert page.evaluate("() => document.querySelector('.canvas-resummon-pill') === null")
+
+        # The rail is the tap target: the topmost element at its center is
+        # the rail itself (or a descendant of it).
+        assert page.evaluate(
+            """() => {
+                const rail = document.querySelector('button.canvas-rail');
+                const r = rail.getBoundingClientRect();
+                const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+                return rail === hit || rail.contains(hit);
+            }"""
+        ), "the collapsed rail must be tappable"
+
+        # Tapping the rail expands the slide-over back.
+        page.click("button.canvas-rail")
+        _wait_column_width(page, 390, tol=2)
+        assert page.evaluate("() => document.querySelector('button.canvas-rail') === null")
+        assert page.evaluate("() => document.querySelector('canvas-panel wiki-page')?._loaded === true")
