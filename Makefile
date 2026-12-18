@@ -371,6 +371,12 @@ config:
 eval:
 	uv run python -m decafclaw.eval evals/
 
+# Repeat the suite N times under one fixed config and report per-case flip
+# rates — the noise floor a config sweep must exceed to count as signal (#650)
+REPEAT ?= 3
+eval-repeat:
+	uv run python -m decafclaw.eval --repeat $(REPEAT) evals/
+
 # Run the tool-choice disambiguation eval against the default model
 eval-tools:
 	uv run python -m decafclaw.eval.tool_choice evals/tool_choice/

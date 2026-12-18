@@ -6,6 +6,7 @@ DecafClaw includes an eval harness for testing prompts and tools with real LLM c
 
 ```bash
 make eval                                            # Run all YAML suites (default model)
+make eval-repeat                                     # Repeat the suite under one config (noise floor, #650)
 make eval-history                                    # Print pass-rate trend
 make eval-inventory                                  # Print suite inventory table
 make eval-inventory-json                             # Print suite inventory as JSON
@@ -143,6 +144,26 @@ Each run writes `evals/results/{timestamp}-{model}/results.json` and failure ref
 `decafclaw.eval.diagnostics.detect_json_dump` (#2211) separates two failure classes that `expect_tool` collapses: a model that declined to act, and a model that tried to act through the wrong channel — a JSON blob like `{"tool": "bash", "command": "ls"}` written as prose instead of a function call. When a case **fails** and its final response text contains a JSON object whose top-level keys intersect `TOOL_CALL_JSON_KEYS` (`tool`, `command`/`cmd`, `args`/`arguments`, `path`/`file_path`, `url`, `query`, `pattern`), that case result carries `json_dump: true`; `summary.json_dumps` counts flagged cases (printed at the end of the run, the way Turnstone's `json_dumps` counter is) and `evals/history.jsonl` records carry `json_dumps` for trend visibility. Report-only — pass/fail is unaffected. Passing runs are never flagged, even when their text mentions JSON.
 
 Cases tagged with `tests:` feed the axis scorecard (`retrieval`, `routing`, `answer_quality`, `workflow_discipline`, `compaction`, plus `untagged`). `make eval-history` prints pass-rate trends from `evals/history.jsonl`. `make eval-inventory` derives a read-only suite table across `evals/**/*.yaml`.
+
+## Repeat runs: the noise floor (#650)
+
+LLM nondeterminism means a case can flip pass/fail run-to-run under an *identical* config. Before any config sweep can claim a knob "broke 3 cases", that baseline flip rate has to be known — otherwise configuration decisions get made on coin flips with a number attached.
+
+`--repeat N` runs the suite N times against one fixed config and reports per-case flip rates:
+
+```bash
+make eval-repeat                                        # REPEAT=3 by default
+uv run python -m decafclaw.eval --repeat 5 evals/memory.yaml
+```
+
+Each iteration writes its own bundle (`evals/results/{timestamp}-{model}-iter{i}/`) and appends one line to `evals/history.jsonl` — the spread across those lines is the noise floor made visible in trends. The report classifies every case:
+
+- **stable-pass / stable-fail** — deterministic under the fixed config. A deterministic *failure* fails every iteration: a real failure, not noise.
+- **flaky** — outcomes disagree between iterations. Its pairwise **flip rate** is the fraction of iteration pairs that discord; the aggregate discordance rate (pooled across cases) is the floor any future config comparison must exceed to count as signal.
+
+The analysis is also written as JSON (`evals/results/noise-floor-{timestamp}-{model}-x{N}.json`) for tooling — that artifact is what a future `--sweep` mode reads to suppress or flag differences that fall within the floor. The pure analysis functions live in `decafclaw.eval.repeat` (`analyze_repeats`, `render_noise_report`); `tests/test_eval_repeat.py` covers the math and the CLI wiring without any LLM calls.
+
+Failure reflections are skipped in repeat mode: N iterations would multiply judge calls by N, and the deliverable is the flip report. The exit code mirrors single-run mode (1 when any iteration had case failures). Part 3 (sweep mode) is deliberately gated on this measurement existing first — see #650.
 
 ## Publishing results: committed history and the weekly scheduled run
 
