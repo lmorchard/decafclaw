@@ -102,6 +102,22 @@ def test_reflection_recorded():
     assert s.reflection == {"passed": False, "critique": "missed a step", "retry_number": 1}
 
 
+def test_reflection_absent_when_judge_disabled():
+    """#2581: a default (judge-disabled) run emits no ``reflection_result``
+    event, so the recorder keeps ``reflection`` unset — the replay surface
+    stays inert unless the judge actually ran."""
+    rec = _drive(
+        [
+            {"type": "turn_start", "conv_id": "web-test"},
+            {"type": "message_complete", "conv_id": "web-test", "role": "assistant", "text": "plain answer"},
+            {"type": "turn_complete", "conv_id": "web-test"},
+        ]
+    )
+    s = rec.finalize("turn_complete")
+    assert s.reflection is None
+    assert s.assistant_text == "plain answer"
+
+
 def test_model_changed_recorded():
     rec = _drive(
         [

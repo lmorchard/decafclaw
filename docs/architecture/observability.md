@@ -32,7 +32,7 @@ Environment variables: `TELEMETRY_OTLP_ENDPOINT` and `TELEMETRY_OTLP_SERVICE_NAM
 
 ## Related telemetry
 
-- JSONL sidecars (`tool_usage.jsonl`, `telemetry/retrieval.jsonl`, `reflection/metrics.jsonl`, `telemetry/loop_breaker.jsonl`) provide offline historical reports (`make tool-usage-report`, `make reflection-stats`, `make retrieval-report`).
+- JSONL sidecars (`tool_usage.jsonl`, `telemetry/retrieval.jsonl`, `reflection/metrics.jsonl`, `telemetry/loop_breaker.jsonl`) provide offline historical reports (`make tool-usage-report`, `make reflection-stats`, `make retrieval-report`). The reflection sidecar is opt-in (#2581): its subscriber is wired only when `reflection.enabled` is true, so a default run writes zero rows and `make reflection-stats` inspects opt-in judge runs only.
 - Prometheus `/metrics` provides live aggregate counters and histograms. See [Metrics](metrics.md).
 
 ## See also
