@@ -377,6 +377,8 @@ See [Observability](../architecture/observability.md), [Metrics](../architecture
 
 The two `env_*_keys` lists correct which `env` config values are treated as secrets for tool-output scrubbing (#2607): by default only credential-shaped keys (`*_KEY`, `*_TOKEN`, `*_SECRET`, `*_PASSWORD`, `AUTH*`, ...) are secrets. `env_secret_keys` forces additional keys in; `env_non_secret_keys` exempts keys whose names look credential-shaped but hold ordinary config (an exemption wins a conflict).
 
+The reflection-metrics subscriber is opt-in (#2581): it is wired only when `reflection.enabled` is true, so `reflection_metrics_enabled` alone mounts nothing and a default run writes zero rows. See [Self-Reflection — Metrics](../behavior/reflection.md#metrics).
+
 ### `logging`
 
 Rotating file logs written next to the console stream (#451). The console
