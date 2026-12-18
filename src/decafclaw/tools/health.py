@@ -9,9 +9,7 @@ import json
 import logging
 import os
 import re
-import resource
 import subprocess
-import sys
 import time
 from datetime import datetime, timezone
 from functools import lru_cache
@@ -128,15 +126,19 @@ def get_process_data() -> dict:
     """Return process health data as a dict."""
     uptime = time.monotonic() - _start_time
 
-    ru = resource.getrusage(resource.RUSAGE_SELF)
-    if sys.platform == "darwin":
-        rss_mb = ru.ru_maxrss / (1024 * 1024)
-    else:
-        rss_mb = ru.ru_maxrss / 1024
+    from ..host_metrics import read_process_rss_bytes, read_python_heap_bytes
+
+    rss_bytes = read_process_rss_bytes()
+    heap_bytes = read_python_heap_bytes()
 
     return {
         "uptime_seconds": round(uptime, 1),
-        "memory_rss_mb": round(rss_mb, 1),
+        "memory_rss_mb": round(rss_bytes / (1024 * 1024), 1) if rss_bytes is not None else None,
+        # The heap figure exists only while tracemalloc is enabled (the
+        # retention tests enable it, production usually does not); the bool
+        # tells a reader whether None means "off" or "broken".
+        "heap_tracked": heap_bytes is not None,
+        "python_heap_mb": round(heap_bytes / (1024 * 1024), 1) if heap_bytes is not None else None,
     }
 
 
@@ -357,12 +359,15 @@ def get_busy_data(manager) -> dict:
     The HTTP app supplies its ``ConversationManager`` through ``app.state``;
     no per-conversation ``Context`` is available on the health route. A
     missing manager reports ``known: false`` so a deploy gate does not read
-    "not busy" from an unreadable state.
+    "not busy" from an unreadable state. With a manager, ``tracked`` carries
+    the conversation-index size next to the busy list (#2447) — the count a
+    leak diagnosis needs to tell "few sessions, growing" from "many sessions".
     """
     if manager is None:
         return {"known": False, "active": False, "conversations": []}
     busy = list(manager.get_busy_conversations())
-    return {"known": True, "active": bool(busy), "conversations": busy}
+    counts = manager.conversation_counts()
+    return {"known": True, "active": bool(busy), "conversations": busy, "tracked": counts["tracked"]}
 
 
 def get_embeddings_data(config) -> dict:
