@@ -213,10 +213,13 @@ def test_env_exec_survives_embedded_single_quotes(monkeypatch, env_store):
     sc.env_exec(fleet, _lease(), command)
 
     # The remote shell must receive exactly one shell-quoted argument, so
-    # evaluating it reproduces the original command byte for byte.
+    # evaluating it reproduces the original command byte for byte. The
+    # activity stamp (#2614) is prepended, so find the exec prefix instead
+    # of assuming it starts the command.
     prefix = "docker exec -i scavenger-env-e1 sh -c "
-    assert seen["cmd"].startswith(prefix)
-    quoted = seen["cmd"][len(prefix) :]
+    idx = seen["cmd"].find(prefix)
+    assert idx != -1, f"exec prefix missing from: {seen['cmd']}"
+    quoted = seen["cmd"][idx + len(prefix) :]
     assert shlex.split(quoted) == [command]
 
 
@@ -233,7 +236,9 @@ def test_env_exec_cmd_is_not_double_wrapped(monkeypatch, env_store):
     sc.env_exec(fleet, _lease(), "true")
 
     prefix = "docker exec -i scavenger-env-e1 sh -c "
-    assert shlex.split(seen["cmd"][len(prefix) :]) == ["true"]
+    idx = seen["cmd"].find(prefix)
+    assert idx != -1, f"exec prefix missing from: {seen['cmd']}"
+    assert shlex.split(seen["cmd"][idx + len(prefix) :]) == ["true"]
 
 
 def test_env_exec_bg_carries_vars_for_native(monkeypatch, env_store):
