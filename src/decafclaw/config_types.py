@@ -1279,6 +1279,11 @@ class MiseConfig:
     probe_timeout_sec: float = 5.0
     max_concurrency: int = 8
     cache_ttl_sec: float = 60.0
+    #: GitHub ``owner/repo`` an ACT issue filing targets in
+    #: ``decafclaw mise review`` (#2652). Empty disables issue filing; the
+    #: ACT action then emits notifications only. Filed issues carry
+    #: ``ACT_ISSUE_MARKER`` so later runs do not duplicate them.
+    issue_repo: str = ""
 
 
 @dataclass

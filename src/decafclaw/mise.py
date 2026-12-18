@@ -1055,6 +1055,17 @@ def build_parser() -> argparse.ArgumentParser:
         prog="decafclaw mise",
         description="Collect a deterministic snapshot of DecafClaw's current state (no LLM calls).",
     )
+    parser.add_argument(
+        "command",
+        nargs="?",
+        default=None,
+        choices=["review"],
+        help=(
+            "Run 'review': deterministic morning triage (#2652) — bins every "
+            "attention item ACT/STAGE/ESCALATE/SUPPRESS, writes the review "
+            "digest under workspace/mise-review/, and exits non-zero on failure."
+        ),
+    )
     parser.add_argument("--json", action="store_true", help="Print the snapshot as JSON.")
     parser.add_argument(
         "--section",
@@ -1070,12 +1081,28 @@ def build_parser() -> argparse.ArgumentParser:
         help="Where to write mise.json (default: <workspace>/mise.json).",
     )
     parser.add_argument("--no-write", action="store_true", help="Do not persist mise.json.")
+    parser.add_argument(
+        "--unsuppress",
+        default=None,
+        metavar="SECTION:ITEM_KEY",
+        help="With 'review': clear one ledger suppression entry (the operator never hand-edits ledger.json).",
+    )
+    parser.add_argument(
+        "--no-act",
+        action="store_true",
+        help="With 'review': classify ACT items without executing them (dry run).",
+    )
     return parser
 
 
 def main(argv: Sequence[str] | None = None) -> int:
     """CLI entry point for ``decafclaw mise``."""
     args = build_parser().parse_args(list(argv) if argv is not None else None)
+
+    if args.command == "review":
+        from .mise_review import review_main
+
+        return review_main(args)
 
     from .config import load_config
     from .context import Context

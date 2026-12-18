@@ -17,6 +17,7 @@ from decafclaw.context import TaskMode
 from decafclaw.mail import send_mail
 from decafclaw.media import ToolResult
 from decafclaw.mise import STATUS_FAULT, STATUS_IDLE, STATUS_OK, STATUS_RIPE, MiseSection
+from decafclaw.mise_review import DIGEST_FRESHNESS_SEC, read_latest_digest
 from decafclaw.scheduled_activity import (
     collect_scheduled_activity,
     extract_activity,
@@ -584,6 +585,51 @@ async def newsletter_publish(
     )
 
 
+# ---------------------------------------------------------------------------
+# Mise review digest (#2652)
+# ---------------------------------------------------------------------------
+#
+# The morning `decafclaw mise review` pre_script writes the triage digest to
+# `workspace/mise-review/latest.json`. This tool is the newsletter's read-only
+# window onto it: Tier 1 renders the digest's `stage` + `escalate` bins
+# instead of re-deriving faults from raw probes. Missing, stale, or corrupt
+# digests fail open with the exact fallback line — never a count.
+
+
+async def newsletter_mise_digest(ctx: "Context") -> ToolResult:
+    """Read the morning mise review digest (Tier-1 triage contract, #2652).
+
+    Returns the digest's ``bins`` (``act``/``stage``/``escalate``/
+    ``suppress``) when ``latest.json`` exists and its ``generated_at`` is
+    within the freshness bound. When the digest is missing, stale, or
+    unreadable, the result carries the fallback line
+    ``mise review unavailable (<reason>); Tier 1 shown untriaged`` and no
+    bins — the edition then uses the probe-driven Tier-1 path.
+    """
+    read = read_latest_digest(ctx.config, max_age_sec=DIGEST_FRESHNESS_SEC)
+    if not read.available:
+        return ToolResult(
+            text=f"mise review unavailable ({read.reason}); Tier 1 shown untriaged",
+            data={"available": False, "reason": read.reason},
+        )
+    counts = {name: len(entries) for name, entries in read.bins.items()}
+    summary = (
+        f"mise review digest {read.generated_at}: act {counts['act']} · stage {counts['stage']} · "
+        f"escalate {counts['escalate']} · suppress {counts['suppress']}"
+    )
+    return ToolResult(
+        text=summary,
+        data={
+            "available": True,
+            "generated_at": read.generated_at,
+            "snapshot_generated_at": read.snapshot_generated_at,
+            "ledger_version": read.ledger_version,
+            "bins": read.bins,
+            "counts": counts,
+        },
+    )
+
+
 # -- Registration -------------------------------------------------------------
 
 TOOLS = {
@@ -591,6 +637,7 @@ TOOLS = {
     "newsletter_scheduled_faults": newsletter_scheduled_faults,
     "newsletter_list_vault_changes": newsletter_list_vault_changes,
     "newsletter_list_recent_memories": newsletter_list_recent_memories,
+    "newsletter_mise_digest": newsletter_mise_digest,
     "newsletter_publish": newsletter_publish,
 }
 
@@ -712,6 +759,24 @@ TOOL_DEFINITIONS = [
                     },
                 },
             },
+        },
+    },
+    {
+        "type": "function",
+        "writes": False,
+        "function": {
+            "name": "newsletter_mise_digest",
+            "description": (
+                "Read the morning mise review digest — the triage contract for "
+                "the newsletter's Tier-1 section. Returns bins of act/stage/"
+                "escalate/suppress entries when the digest is fresh. If the "
+                "digest is missing, stale, or unreadable, the result says "
+                "'mise review unavailable (<reason>); Tier 1 shown untriaged' "
+                "and you must fall back to the probe-driven Tier-1 path "
+                "(newsletter_scheduled_faults and the blocked/failed task "
+                "evidence). Never substitute an attention count for triage."
+            ),
+            "parameters": {"type": "object", "properties": {}},
         },
     },
     {
