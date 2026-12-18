@@ -564,6 +564,33 @@ describe('conversation-sidebar mobile deck (#2609)', () => {
     expect(sidebar.querySelector('.mobile-deck')).toBeTruthy();
   });
 
+  it('the detent 2 header carries the deck utility controls (#2650)', async () => {
+    const { sidebar } = await mount();
+    sidebar.openMobile();
+    await sidebar.updateComplete;
+
+    /** @type {any} */ (pill(sidebar, 'Vault')).click();
+    await sidebar.updateComplete;
+
+    const header = /** @type {any} */ (sidebar.querySelector('.deck-section-header'));
+    expect(header).toBeTruthy();
+    expect(header.querySelector('.deck-back-btn')).toBeTruthy();
+    expect(header.querySelector('.deck-section-title')?.textContent).toBe('Vault');
+
+    // The deck header's utility controls are shared with the secondary
+    // views: System & MCP, notifications, theme, Agent Config, close.
+    const utils = [...header.querySelectorAll('.deck-util-btn')];
+    expect(utils.some((b) => b.getAttribute('aria-label') === 'System and MCP')).toBe(true);
+    expect(header.querySelector('notification-inbox')).toBeTruthy();
+    expect(header.querySelector('theme-toggle')).toBeTruthy();
+    expect(utils.some((b) => b.getAttribute('aria-label') === 'Agent Config')).toBe(true);
+
+    // The shared close control dismisses the sheet from detent 2 too.
+    /** @type {any} */ (header.querySelector('.mobile-close-btn')).click();
+    await sidebar.updateComplete;
+    expect(sidebar.hasAttribute('mobile-open')).toBe(false);
+  });
+
   it('the gauges button opens the System & MCP pane', async () => {
     const { sidebar } = await mount();
     sidebar.openMobile();

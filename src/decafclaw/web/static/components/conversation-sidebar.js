@@ -499,14 +499,7 @@ export class ConversationSidebar extends LitElement {
       <div class="mobile-deck" role="region" aria-label="Mobile menu">
         <div class="deck-header dc-overlay-header">
           <span class="deck-title">${title}</span>
-          <button type="button" class="deck-util-btn" @click=${() => this.#deckOpenSystem()} title="System & MCP" aria-label="System and MCP">System</button>
-          <notification-inbox
-            @navigate-conversation=${(e) => this.#onNavigateConversation(e)}
-            @navigate-vault=${(e) => this.#onNotificationNavigateVault(e)}
-          ></notification-inbox>
-          <theme-toggle></theme-toggle>
-          <button type="button" class="deck-util-btn" @click=${() => { this.#openConfig(); this.closeMobile(); }} title="Agent Config" aria-label="Agent Config">&#9881;</button>
-          <button type="button" class="mobile-close-btn dc-overlay-close-x" @click=${() => this.closeMobile()} title="Close sidebar" aria-label="Close sidebar">&times;</button>
+          ${this.#renderDeckUtilities()}
         </div>
         <div class="deck-workspace" role="group" aria-label="Workspace">
           ${SIDEBAR_SECTIONS.map(({ value, label }) => html`
@@ -563,7 +556,27 @@ export class ConversationSidebar extends LitElement {
     `;
   }
 
-  /** Detent 2 header: back-to-deck button + the open pane's title. */
+  /**
+   * The utility controls shared by both detents' headers (#2650): System &
+   * MCP, notifications, theme, Agent Config, and close. The deck header
+   * carries them after the conversation title; the detent-2 header carries
+   * them after the `← Deck` button and section title, so the secondary
+   * views keep the same global header as the deck.
+   */
+  #renderDeckUtilities() {
+    return html`
+      <button type="button" class="deck-util-btn" @click=${() => this.#deckOpenSystem()} title="System & MCP" aria-label="System and MCP">System</button>
+      <notification-inbox
+        @navigate-conversation=${(e) => this.#onNavigateConversation(e)}
+        @navigate-vault=${(e) => this.#onNotificationNavigateVault(e)}
+      ></notification-inbox>
+      <theme-toggle></theme-toggle>
+      <button type="button" class="deck-util-btn" @click=${() => { this.#openConfig(); this.closeMobile(); }} title="Agent Config" aria-label="Agent Config">&#9881;</button>
+      <button type="button" class="mobile-close-btn dc-overlay-close-x" @click=${() => this.closeMobile()} title="Close sidebar" aria-label="Close sidebar">&times;</button>
+    `;
+  }
+
+  /** Detent 2 header: back-to-deck button, the open pane's title, and the shared utility controls. */
   #renderDeckSectionHeader() {
     const titles = /** @type {Record<string, string>} */ ({
       conversations: 'Chats',
@@ -578,6 +591,7 @@ export class ConversationSidebar extends LitElement {
       <div class="deck-section-header dc-overlay-header">
         <button type="button" class="deck-back-btn" @click=${() => this.#deckBack()} aria-label="Back to deck">&larr; Deck</button>
         <span class="deck-section-title">${titles[this._sidebarSection] || ''}</span>
+        ${this.#renderDeckUtilities()}
       </div>
     `;
   }
