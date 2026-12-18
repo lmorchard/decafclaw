@@ -227,7 +227,11 @@ async def run_all(app_ctx, *, on_shutdown_complete: Callable[[], None] | None = 
 
         app_ctx.event_bus.subscribe(make_tool_telemetry_subscriber(config))
         log.info("Telemetry: tool-usage subscriber active (%s)", config.telemetry.tool_usage_path)
-    if config.telemetry.reflection_metrics_enabled:
+    if config.telemetry.reflection_metrics_enabled and config.reflection.enabled:
+        # Opt-in (#2581): the generic judge was retired from the default path
+        # (#2580), so the metrics subscriber is wired only when the judge can
+        # actually run — a default run writes zero rows. The telemetry flag
+        # stays the operator's kill switch for the sidecar itself.
         from .reflection_metrics import make_reflection_metrics_subscriber
 
         app_ctx.event_bus.subscribe(make_reflection_metrics_subscriber(config))
