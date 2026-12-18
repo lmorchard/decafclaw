@@ -11,6 +11,15 @@ sources:
   - scripts/gen_message_types.py
   - docs/setup/config.md
   - docs/testing/testing.md
+worktree:
+  copy:
+    - .env
+  setup:
+    - uv sync
+  generated:
+    - openapi.json
+    - openapi.yaml
+    - src/decafclaw/web/static/lib/api-client/
 ---
 # decafclaw project facts
 
