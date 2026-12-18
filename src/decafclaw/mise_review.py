@@ -103,10 +103,6 @@ _BREADCRUMB_ENTRY_MAX_LEN = 200
 #: information — never triage material for the review.
 _SKIP_SECTIONS = frozenset({"backlog", "vault_cadence", "temporal"})
 
-#: Sections with structured item lists in ``data``; they contribute their
-#: lists and never a generic section-level fallback item.
-_KNOWN_LIST_SECTIONS = frozenset({"newsletter", "schedules", "resources", "events"})
-
 _TOKEN_RE = re.compile(r"[a-z0-9]+")
 _GRAM_STOPWORDS = frozenset(
     """
@@ -308,133 +304,149 @@ def extract_attention_items(snapshot: MiseSnapshot) -> list[ReviewItem]:
     """
     items: list[ReviewItem] = []
     for section in snapshot.sections:
-        produced = _extract_for_section(section)
-        items.extend(produced)
-        if produced:
-            continue
-        if section.name in _SKIP_SECTIONS or section.name in _KNOWN_LIST_SECTIONS:
-            continue
-        if section.status == STATUS_FAULT or section.attention_count > 0:
-            kind = "probe_fault" if section.status == STATUS_FAULT else "section_attention"
-            items.append(
-                ReviewItem(
-                    section=section.name,
-                    item_key=f"section:{section.name}",
-                    summary=(section.summary or f"{section.name} needs attention")[:_SUMMARY_MAX_LEN],
-                    evidence={"kind": kind, "error": section.error or ""},
-                )
-            )
+        items.extend(_extract_for_section(section))
     return items
 
 
+def _section_level_item(section: MiseSection) -> ReviewItem:
+    return ReviewItem(
+        section=section.name,
+        item_key=f"section:{section.name}",
+        summary=(section.summary or f"{section.name} needs attention")[:_SUMMARY_MAX_LEN],
+        evidence={
+            "kind": "probe_fault" if section.status == STATUS_FAULT else "section_attention",
+            "error": section.error or "",
+        },
+    )
+
+
 def _extract_for_section(section: MiseSection) -> list[ReviewItem]:
+    """Extract one section's triage items, capped per section.
+
+    Known-list sections dispatch to their shaped extractor only; every other
+    attention-bearing (or faulted) section contributes a single
+    section-level item, except the skipped telemetry sections.
+    """
     if section.attention_count <= 0 and section.status != STATUS_FAULT:
         return []
+    extractor = _SECTION_EXTRACTORS.get(section.name)
+    if extractor is not None:
+        return _cap(extractor(section), section.name)
+    if section.name in _SKIP_SECTIONS:
+        return []
+    return _cap([_section_level_item(section)], section.name)
+
+
+def _extract_newsletter_items(section: MiseSection) -> list[ReviewItem]:
     data = section.data or {}
     items: list[ReviewItem] = []
+    for entry in data.get("tier1_items") or []:
+        if not isinstance(entry, dict):
+            continue
+        text = str(entry.get("item") or "").strip()
+        if not text:
+            continue
+        items.append(
+            ReviewItem(
+                section="newsletter",
+                item_key=item_key_for_text(text),
+                summary=text[:_SUMMARY_MAX_LEN],
+                evidence={"kind": "tier1", "text": text},
+            )
+        )
+    for record in data.get("post_newsletter_faults") or []:
+        if not isinstance(record, dict):
+            continue
+        skill = record.get("skill_name") or record.get("conv_id") or "unknown"
+        conv_id = record.get("conv_id") or ""
+        items.append(
+            ReviewItem(
+                section="newsletter",
+                item_key=f"run-fault:{skill}:{conv_id}",
+                summary=f"post-newsletter run fault: {skill}",
+                evidence={
+                    "kind": "run_fault",
+                    "schedule": skill,
+                    "conv_id": conv_id,
+                    "has_error": bool(record.get("has_error")),
+                    "degraded": bool(record.get("degraded")),
+                },
+            )
+        )
+    return items
 
-    if section.name == "newsletter":
-        for entry in data.get("tier1_items") or []:
-            if not isinstance(entry, dict):
-                continue
-            text = str(entry.get("item") or "").strip()
-            if not text:
-                continue
-            items.append(
-                ReviewItem(
-                    section="newsletter",
-                    item_key=item_key_for_text(text),
-                    summary=text[:_SUMMARY_MAX_LEN],
-                    evidence={"kind": "tier1", "text": text},
-                )
-            )
-        for record in data.get("post_newsletter_faults") or []:
-            if not isinstance(record, dict):
-                continue
-            skill = record.get("skill_name") or record.get("conv_id") or "unknown"
-            conv_id = record.get("conv_id") or ""
-            items.append(
-                ReviewItem(
-                    section="newsletter",
-                    item_key=f"run-fault:{skill}:{conv_id}",
-                    summary=f"post-newsletter run fault: {skill}",
-                    evidence={
-                        "kind": "run_fault",
-                        "schedule": skill,
-                        "conv_id": conv_id,
-                        "has_error": bool(record.get("has_error")),
-                        "degraded": bool(record.get("degraded")),
-                    },
-                )
-            )
-    elif section.name == "schedules":
-        for record in data.get("recent_faults") or []:
-            if not isinstance(record, dict):
-                continue
-            skill = record.get("skill_name") or record.get("conv_id") or "unknown"
-            errors = record.get("errors") or []
-            error = str(errors[0])[:160] if errors else ""
-            summary = f"schedule fault: {skill}" + (f" — {error[:80]}" if error else "")
-            items.append(
-                ReviewItem(
-                    section="schedules",
-                    item_key=f"fault:{skill}",
-                    summary=summary[:_SUMMARY_MAX_LEN],
-                    evidence={"kind": "schedule_fault", "schedule": skill, "error": error},
-                )
-            )
-    elif section.name == "resources":
-        window_ms = FAILED_JOB_ATTENTION_WINDOW_SEC * 1000
-        for job in data.get("finished_jobs") or []:
-            if not isinstance(job, dict) or job.get("status") != "error":
-                continue
-            if (job.get("finished_ms_ago") or 0) > window_ms:
-                continue
-            job_id = str(job.get("job_id") or "unknown")
-            items.append(
-                ReviewItem(
-                    section="resources",
-                    item_key=f"job:{job_id}",
-                    summary=f"background job error: {job_id}",
-                    evidence={"kind": "job_error", "job_id": job_id, "command": str(job.get("command") or "")[:120]},
-                )
-            )
-    elif section.name == "events":
-        from .event_buffer import ATTENTION_EVENT_TYPES
 
-        for event in data.get("recent_events") or []:
-            if not isinstance(event, dict):
-                continue
-            event_type = str(event.get("event_type") or "")
-            if event_type not in ATTENTION_EVENT_TYPES:
-                continue
-            event_id = str(event.get("event_id") or event_type)
-            items.append(
-                ReviewItem(
-                    section="events",
-                    item_key=f"event:{event_id}",
-                    summary=f"event {event_type}",
-                    evidence={"kind": "attention_event", "event_type": event_type, "event_id": event_id},
-                )
+def _extract_schedule_fault_items(section: MiseSection) -> list[ReviewItem]:
+    items: list[ReviewItem] = []
+    for record in (section.data or {}).get("recent_faults") or []:
+        if not isinstance(record, dict):
+            continue
+        skill = record.get("skill_name") or record.get("conv_id") or "unknown"
+        errors = record.get("errors") or []
+        error = str(errors[0])[:160] if errors else ""
+        summary = f"schedule fault: {skill}" + (f" — {error[:80]}" if error else "")
+        items.append(
+            ReviewItem(
+                section="schedules",
+                item_key=f"fault:{skill}",
+                summary=summary[:_SUMMARY_MAX_LEN],
+                evidence={"kind": "schedule_fault", "schedule": skill, "error": error},
             )
-    elif section.name in _SKIP_SECTIONS:
-        return []
-    else:
-        # Unknown skill-contributed sections keep their raw attention: a
-        # fault or attention with no item list becomes one section-level item.
-        if section.status == STATUS_FAULT or section.attention_count > 0:
-            items.append(
-                ReviewItem(
-                    section=section.name,
-                    item_key=f"section:{section.name}",
-                    summary=(section.summary or f"{section.name} needs attention")[:_SUMMARY_MAX_LEN],
-                    evidence={
-                        "kind": "probe_fault" if section.status == STATUS_FAULT else "section_attention",
-                        "error": section.error or "",
-                    },
-                )
+        )
+    return items
+
+
+def _extract_job_error_items(section: MiseSection) -> list[ReviewItem]:
+    window_ms = FAILED_JOB_ATTENTION_WINDOW_SEC * 1000
+    items: list[ReviewItem] = []
+    for job in (section.data or {}).get("finished_jobs") or []:
+        if not isinstance(job, dict) or job.get("status") != "error":
+            continue
+        if (job.get("finished_ms_ago") or 0) > window_ms:
+            continue
+        job_id = str(job.get("job_id") or "unknown")
+        items.append(
+            ReviewItem(
+                section="resources",
+                item_key=f"job:{job_id}",
+                summary=f"background job error: {job_id}",
+                evidence={"kind": "job_error", "job_id": job_id, "command": str(job.get("command") or "")[:120]},
             )
-    return _cap(items, section.name)
+        )
+    return items
+
+
+def _extract_attention_event_items(section: MiseSection) -> list[ReviewItem]:
+    from .event_buffer import ATTENTION_EVENT_TYPES
+
+    items: list[ReviewItem] = []
+    for event in (section.data or {}).get("recent_events") or []:
+        if not isinstance(event, dict):
+            continue
+        event_type = str(event.get("event_type") or "")
+        if event_type not in ATTENTION_EVENT_TYPES:
+            continue
+        event_id = str(event.get("event_id") or event_type)
+        items.append(
+            ReviewItem(
+                section="events",
+                item_key=f"event:{event_id}",
+                summary=f"event {event_type}",
+                evidence={"kind": "attention_event", "event_type": event_type, "event_id": event_id},
+            )
+        )
+    return items
+
+
+#: Section name -> its shaped item extractor. Sections absent from this map
+#: never contribute list items; unknown attention-bearing sections fall back
+#: to one section-level item (see :func:`_extract_for_section`).
+_SECTION_EXTRACTORS: dict[str, Callable[[MiseSection], list[ReviewItem]]] = {
+    "newsletter": _extract_newsletter_items,
+    "schedules": _extract_schedule_fault_items,
+    "resources": _extract_job_error_items,
+    "events": _extract_attention_event_items,
+}
 
 
 # ---------------------------------------------------------------------------
@@ -718,7 +730,9 @@ async def run_review(
 
     ledger = load_ledger(ledger_path(config))
     entries: dict[str, Any] = ledger.setdefault("entries", {})
-    if actor is None and act_enabled:
+    if actor is None:
+        # Constructed once per run; the dry-run branch below never calls it,
+        # so building it unconditionally is side-effect free.
         actor = DefaultActActor(config)
 
     items = extract_attention_items(snapshot)
@@ -921,10 +935,10 @@ def read_latest_digest(
     age = (now - generated).total_seconds()
     if age > max_age_sec:
         return DigestRead(False, reason=f"digest stale ({_humanize_seconds(age)} old)")
-    normalized = {
-        name: bins.get(name) if isinstance(bins.get(name), list) else []
-        for name in ("act", "stage", "escalate", "suppress")
-    }
+    normalized: dict[str, list[dict[str, Any]]] = {}
+    for name in ("act", "stage", "escalate", "suppress"):
+        value = bins.get(name)
+        normalized[name] = value if isinstance(value, list) else []
     return DigestRead(
         True,
         generated_at=generated_at if isinstance(generated_at, str) else None,
