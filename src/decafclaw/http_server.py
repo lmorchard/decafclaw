@@ -186,8 +186,13 @@ async def ping(request: Request) -> JSONResponse:
 
 async def metrics_endpoint(request: Request) -> Response:
     """Prometheus text format metrics endpoint."""
-    from .metrics import format_prometheus_metrics
+    from .metrics import format_prometheus_metrics, record_conversation_gauges, record_process_gauges
 
+    # Fold live process/conversation facts in at scrape time so the gauges
+    # reflect this instant, not a background tick (#2447). Both are
+    # allocation-only and safe inline on the loop.
+    record_process_gauges()
+    record_conversation_gauges(getattr(request.app.state, "manager", None))
     content = format_prometheus_metrics()
     return Response(content, media_type="text/plain")
 

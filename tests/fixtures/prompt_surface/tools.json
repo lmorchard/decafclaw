@@ -121,6 +121,7 @@
       "web_extract_json",
       "web_extract_markdown",
       "web_generate",
+      "web_research",
       "web_search",
       "widget_pin_sticky",
       "widget_unpin_sticky",
@@ -139,7 +140,7 @@
       "workspace_search"
     ],
     "guidance_text_tokens": 176,
-    "system_prompt_tokens": 9113,
+    "system_prompt_tokens": 9118,
     "tool_definitions_tokens": 11824,
     "tool_surface_tokens": 13450
   },

@@ -39,10 +39,10 @@
     transition: transform 0.25s ease, height 0.25s ease;
     box-shadow: 0 -2px 12px rgba(0, 0, 0, 0.2);
     /* The sheet's transform makes it the containing block for fixed
-       descendants, so its own overflow would clip them (#2610: the
-       full-height Model picker panel floats above the deck from inside
-       the sheet). Visible keeps deck content clipped by .mobile-deck's
-       own overflow while letting the picker escape the sheet's box. */
+       descendants, so its own overflow would clip them. The Model picker
+       now portals to a body-level mount instead (#2649); visible is kept
+       so deck content stays clipped by .mobile-deck's own overflow while
+       any remaining in-sheet overlay can still escape the sheet's box. */
     overflow: visible;
   }
 
@@ -225,10 +225,32 @@
     padding: 0.3rem 0.4rem;
     font-size: 0.9rem;
     position: relative;
+    /* #2648 — the design's card tile surface instead of Pico's default
+       button chrome. `color: inherit` because Pico re-scopes --pico-color
+       inside buttons (see CLAUDE.md); the sheet's ancestors carry the
+       theme text colour. Hover/pressed feedback is ours, below: it must
+       not fall back to --pico-primary-background. */
+    background: var(--pico-card-background-color);
+    border: 1px solid var(--pico-muted-border-color);
+    border-radius: 4px;
+    color: inherit;
+  }
+
+  .deck-pill:hover,
+  .deck-pill:active,
+  .deck-tile:hover,
+  .deck-tile:active {
+    background: var(--pico-primary-focus);
   }
 
   .deck-tile-stop {
     color: var(--pico-del-color, #c0392b);
+  }
+
+  /* #2648 — the Sub tile is always present; at zero subagents it keeps its
+     grid slot but dims and disables (the `deck-tile-dim` modifier). */
+  .deck-tile-dim {
+    opacity: 0.5;
   }
 
   /* Unread dot on the Canvas tile (same color family as the bell badge). */
@@ -242,9 +264,12 @@
     background: var(--pico-del-color, #c0392b);
   }
 
-  /* Thumb-nearest footer: gauges strip + Model pill + Context % pill. */
+  /* Thumb-nearest footer (#2648): two rows — the three-bar gauges across
+     the full footer width, then the Model pill and Context % pill. The
+     gauges stay inside a button that opens the System & MCP pane. */
   .dock-footer {
     display: flex;
+    flex-wrap: wrap;
     align-items: stretch;
     gap: 0.4rem;
     margin-top: auto;
@@ -252,7 +277,8 @@
   }
 
   .deck-gauges-btn {
-    flex: 1;
+    /* 100% basis + wrap puts the gauges on their own full-width row. */
+    flex: 1 1 100%;
     min-width: 0;
     margin: 0;
     padding: 0;
@@ -283,11 +309,12 @@
   }
 
   /* Detent 2 — the browser: `← Deck` header over the selected section or
-     the System & MCP pane. */
+     the System & MCP pane. The header shares the deck's utility controls
+     (#2650), so the title flexes to push them to the right edge. */
   .deck-section-header {
     display: flex;
     align-items: center;
-    gap: 0.5rem;
+    gap: 0.25rem;
     flex-shrink: 0;
   }
 
@@ -297,7 +324,12 @@
   }
 
   .deck-section-title {
+    flex: 1;
+    min-width: 0;
     font-weight: 600;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
   }
 
   .deck-system-pane {

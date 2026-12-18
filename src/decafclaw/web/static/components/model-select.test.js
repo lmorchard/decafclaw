@@ -26,22 +26,33 @@ function popupOf(el) {
   return /** @type {any} */ (el.querySelector('picker-popup'));
 }
 
+/**
+ * Scope holding the open panel's chrome (#2649): the popup's body-level
+ * portal mount, which escapes transformed ancestors. Falls back to the
+ * element when no panel is portaled (closed or inline mode).
+ * @param {any} [el]
+ */
+function panelRoot(el) {
+  const popup = popupOf(el);
+  return popup?._panelMount?.querySelector('.picker-popup-panel') ? popup._panelMount : el;
+}
+
 /** @param {any} el */
 async function open(el) {
   el.querySelector('.picker-popup-trigger').click();
   await el.updateComplete;
   await popupOf(el).updateComplete;
-  return el.querySelector('.picker-popup-panel');
+  return panelRoot(el).querySelector('.picker-popup-panel');
 }
 
 /** @param {any} el */
 function values(el) {
-  return [...el.querySelectorAll('.picker-popup-option')].map((row) => row.dataset.value);
+  return [...panelRoot(el).querySelectorAll('.picker-popup-option')].map((row) => row.dataset.value);
 }
 
 /** @param {any} el @param {string} value */
 async function type(el, value) {
-  const input = /** @type {HTMLInputElement} */ (el.querySelector('.picker-popup-search'));
+  const input = /** @type {HTMLInputElement} */ (panelRoot(el).querySelector('.picker-popup-search'));
   input.value = value;
   input.dispatchEvent(new Event('input', { bubbles: true }));
   await el.updateComplete;
@@ -62,7 +73,7 @@ describe('model-select (settings consumer)', () => {
 
     await open(el);
     expect(values(el)).toEqual(['', 'hand-model', 'local/llama']);
-    const selected = el.querySelector('.picker-popup-option.selected');
+    const selected = panelRoot(el).querySelector('.picker-popup-option.selected');
     expect(selected.dataset.value).toBe('');
     expect(selected.textContent).toContain('(config.json default)');
   });
@@ -72,7 +83,7 @@ describe('model-select (settings consumer)', () => {
     expect(el.querySelector('.picker-popup-trigger').textContent).toContain('hand-model');
 
     await open(el);
-    const selected = el.querySelector('.picker-popup-option.selected');
+    const selected = panelRoot(el).querySelector('.picker-popup-option.selected');
     expect(selected.dataset.value).toBe('hand-model');
   });
 
@@ -100,7 +111,7 @@ describe('model-select (settings consumer)', () => {
     document.addEventListener('set-model', conversationHandler);
 
     await open(el);
-    el.querySelector('[data-value="local/llama"]').click();
+    panelRoot(el).querySelector('[data-value="local/llama"]').click();
     await el.updateComplete;
 
     document.removeEventListener('model-select', selectHandler);
@@ -108,7 +119,7 @@ describe('model-select (settings consumer)', () => {
     expect(selectHandler).toHaveBeenCalledTimes(1);
     expect(selectHandler.mock.calls[0][0].detail).toEqual({ value: 'local/llama' });
     expect(conversationHandler).not.toHaveBeenCalled();
-    expect(el.querySelector('.picker-popup-panel')).toBeNull();
+    expect(panelRoot(el).querySelector('.picker-popup-panel')).toBeNull();
   });
 
   it('emits an empty value when the inherit choice is picked', async () => {
@@ -117,7 +128,7 @@ describe('model-select (settings consumer)', () => {
     document.addEventListener('model-select', handler);
 
     await open(el);
-    el.querySelector('[data-value=""]').click();
+    panelRoot(el).querySelector('[data-value=""]').click();
     await el.updateComplete;
 
     document.removeEventListener('model-select', handler);
@@ -131,12 +142,12 @@ describe('model-select (settings consumer)', () => {
     document.addEventListener('model-select', handler);
 
     await open(el);
-    el.querySelector('[data-value="hand-model"]').click();
+    panelRoot(el).querySelector('[data-value="hand-model"]').click();
     await el.updateComplete;
 
     document.removeEventListener('model-select', handler);
     expect(handler).not.toHaveBeenCalled();
-    expect(el.querySelector('.picker-popup-panel')).toBeNull();
+    expect(panelRoot(el).querySelector('.picker-popup-panel')).toBeNull();
   });
 
   it('moves through the flat rows with Arrow keys and selects with Enter', async () => {
@@ -144,13 +155,13 @@ describe('model-select (settings consumer)', () => {
     const handler = vi.fn();
     document.addEventListener('model-select', handler);
     await open(el);
-    const search = /** @type {HTMLInputElement} */ (el.querySelector('.picker-popup-search'));
+    const search = /** @type {HTMLInputElement} */ (panelRoot(el).querySelector('.picker-popup-search'));
 
     // The inherit row is highlighted when the pointer is empty.
-    expect(el.querySelector('.picker-popup-option.highlighted').dataset.value).toBe('');
+    expect(panelRoot(el).querySelector('.picker-popup-option.highlighted').dataset.value).toBe('');
     search.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }));
     await el.updateComplete;
-    expect(el.querySelector('.picker-popup-option.highlighted').dataset.value).toBe('hand-model');
+    expect(panelRoot(el).querySelector('.picker-popup-option.highlighted').dataset.value).toBe('hand-model');
 
     search.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
     await el.updateComplete;
@@ -166,7 +177,7 @@ describe('model-select (settings consumer)', () => {
       .toContain('(use conversation model)');
 
     await open(el);
-    expect(el.querySelector('[data-value=""]').textContent)
+    expect(panelRoot(el).querySelector('[data-value=""]').textContent)
       .toContain('(use conversation model)');
   });
 
@@ -176,6 +187,6 @@ describe('model-select (settings consumer)', () => {
     expect(trigger.disabled).toBe(true);
     trigger.click();
     await el.updateComplete;
-    expect(el.querySelector('.picker-popup-panel')).toBeNull();
+    expect(panelRoot(el).querySelector('.picker-popup-panel')).toBeNull();
   });
 });

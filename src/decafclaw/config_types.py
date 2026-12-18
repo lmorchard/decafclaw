@@ -272,11 +272,18 @@ class HttpConfig:
     secret: str = field(default="", metadata={"secret": True})
     base_url: str = ""
     max_upload_bytes: int = 100 * 1024 * 1024  # 100 MB
-    # Embed cap for image attachments (#137): images larger than this are not
-    # base64-embedded into the LLM prompt; they become a text placeholder
-    # instead. Separate from the upload limit so a 100 MB upload can still be
-    # stored but never inlined. Env: ``HTTP_MAX_IMAGE_EMBED_BYTES``.
+    # Embed cap for image attachments (#137): an image larger than this is
+    # downscaled into a cached copy that fits (#1011); only when even that
+    # copy cannot fit does the image become a text placeholder. Separate
+    # from the upload limit so a 100 MB upload can still be stored but never
+    # inlined. Env: ``HTTP_MAX_IMAGE_EMBED_BYTES``.
     max_image_embed_bytes: int = 5 * 1024 * 1024  # 5 MiB
+    # Longest edge, in pixels, an over-cap image is downscaled to before
+    # embedding (#1011). The byte budget stays ``max_image_embed_bytes``; this
+    # only bounds pixel dimensions (the copy shrinks further, in 0.75x steps
+    # down to 512 px, when the encode still exceeds the byte cap).
+    # Env: ``HTTP_IMAGE_EMBED_MAX_DIMENSION``.
+    image_embed_max_dimension: int = 2048
     # Origins allowed to call the ``/actions/*`` callback routes
     # cross-origin (#1795). The ntfy web client (e.g.
     # ``https://ntfy.lmorchard.com``) fetches Approve/Deny action URLs from a
@@ -556,6 +563,14 @@ class ReflectionConfig:
     max_retries: int = 2
     visibility: str = "hidden"  # hidden | visible | debug
     max_tool_result_len: int = 2000  # max chars per tool result shown to judge
+    # Pre-write edit-safety judge (#530): opt-in. When true, calls to the
+    # mutating file tools (workspace_write, workspace_edit, vault_write,
+    # vault_edit) are evaluated by a judge model before execution, routed
+    # through the shared judge-model ladder (verifier_model, #591). An
+    # ``abort`` verdict returns a synthetic error result instead of mutating
+    # disk; judge errors fail open. Prompt template: prompts/PRE_WRITE_SAFETY.md
+    # (per-agent override: data/{agent_id}/PRE_WRITE_SAFETY.md).
+    pre_write_safety_judge: bool = False
 
     def resolved(self, config) -> ReflectionConfig:
         """Return copy with empty url/model/api_key filled from config.llm."""

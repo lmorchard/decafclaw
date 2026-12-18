@@ -26,27 +26,6 @@ button.mise-btn:hover {
   color: var(--pico-color);
 }
 
-button.mise-btn.has-attention {
-  color: var(--pico-color);
-}
-
-mise-inspector .mise-badge {
-  position: absolute;
-  top: -4px;
-  right: -4px;
-  min-width: 16px;
-  height: 16px;
-  padding: 0 4px;
-  border-radius: 8px;
-  background: var(--pico-del-color, #c0392b);
-  color: #fff;
-  font-size: 0.65rem;
-  font-weight: 600;
-  line-height: 16px;
-  text-align: center;
-  box-sizing: border-box;
-}
-
 .mise-panel-mount .mise-panel {
   position: fixed;
   max-height: 70vh;

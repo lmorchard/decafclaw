@@ -1,6 +1,6 @@
 ---
 ghflow_project_facts: 1
-written: 2026-12-17
+written: 2026-12-18
 sources:
   - AGENTS.md 4a27d53d693b5bf1e9a14c150c9fcfddfaa91c14
   - CLAUDE.md 4a27d53d693b5bf1e9a14c150c9fcfddfaa91c14
@@ -11,7 +11,7 @@ sources:
   - tests/web/conftest.py 10cc18c08878e55b406bd3c1d6ed80e8baae60b8
   - pyproject.toml 182ba1fa07e39eb489073484697369af6eb80fd8
   - scripts/gen_message_types.py 37603ac125aa2090923d2ae90555b519db070b7b
-  - docs/setup/config.md b72827639e09052851add61c8342ba3bdf083d5f
+  - docs/setup/config.md 0011c918550abbb60257affa1765959feba9e3f8
   - docs/testing/testing.md f2d79fbd7115349db00cf528b4fafbdff0dcb50b
 worktree:
   copy:

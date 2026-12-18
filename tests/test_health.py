@@ -226,11 +226,12 @@ def test_health_data_includes_commit_and_busy(config, monkeypatch):
     monkeypatch.setenv(COMMIT_SHA_ENV, "deadbeef")
     manager = MagicMock()
     manager.get_busy_conversations.return_value = ["conv-1"]
+    manager.conversation_counts.return_value = {"tracked": 5, "busy": 1}
 
     data = get_health_data(config, manager=manager)
 
     assert data["commit"] == "deadbeef"
-    assert data["busy"] == {"known": True, "active": True, "conversations": ["conv-1"]}
+    assert data["busy"] == {"known": True, "active": True, "conversations": ["conv-1"], "tracked": 5}
 
 
 def test_health_data_busy_unknown_without_manager(config):
@@ -238,6 +239,29 @@ def test_health_data_busy_unknown_without_manager(config):
 
     data = get_health_data(config)
     assert data["busy"] == {"known": False, "active": False, "conversations": []}
+
+
+def test_health_process_reports_rss_and_heap_tracking(config):
+    """Process section carries RSS plus whether a tracemalloc heap figure exists."""
+    import tracemalloc
+
+    from decafclaw.tools.health import get_process_data
+
+    data = get_process_data()
+    assert data["memory_rss_mb"] > 0
+    assert data["heap_tracked"] is False
+    assert data["python_heap_mb"] is None
+
+    tracemalloc.start()
+    try:
+        payload = bytearray(1024 * 1024)  # make the traced figure unambiguous
+        data = get_process_data()
+        assert data["heap_tracked"] is True
+        assert data["python_heap_mb"] is not None
+        assert data["python_heap_mb"] > 0
+        assert len(payload) == 1024 * 1024
+    finally:
+        tracemalloc.stop()
 
 
 # -- host_resources tool (#2126) ----------------------------------------------

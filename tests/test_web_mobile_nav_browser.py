@@ -11,7 +11,12 @@ import pytest
 
 from decafclaw.config_types import ModelConfig
 from decafclaw.context_sidecars import write_context_sidecar
-from tests.browser_support import browser_scenario, seed_conversation, seed_schedule_models
+from tests.browser_support import (
+    browser_scenario,
+    expect_window_event,
+    seed_conversation,
+    seed_schedule_models,
+)
 
 pytestmark = pytest.mark.browser
 
@@ -248,6 +253,47 @@ def test_browser_mobile_full_height_model_picker(built_static, chromium, config)
         page.wait_for_function("() => document.querySelector('.picker-popup-panel') === null")
 
 
+def test_browser_mobile_model_picker_sheet_fits_and_cancels(built_static, chromium, config):
+    """#2649: at phone width the picker opens as a full-screen sheet that
+    fits the viewport and carries a close control which dismisses it without
+    changing the selected model. Pre-fix the panel was a fixed descendant of
+    the transformed sheet, so its geometry resolved against the sheet's box
+    and edges fell outside the viewport with no way to cancel."""
+    conv_id = seed_conversation(config, "Picker sheet")
+    _seed_many_models(config)
+    with browser_scenario(built_static, chromium, config, viewport=MOBILE_VIEWPORT) as scenario:
+        page = scenario.page
+        _goto_chat(page, scenario, conv_id)
+
+        page.click("chat-input .conversation-actions-btn")
+        page.wait_for_function("() => document.querySelector('conversation-sidebar').hasAttribute('mobile-open')")
+        page.wait_for_selector("conversation-sidebar .dock-footer model-picker .picker-popup-trigger")
+        trigger = "conversation-sidebar .dock-footer model-picker .picker-popup-trigger"
+        before = page.evaluate("(sel) => document.querySelector(sel).textContent", trigger)
+        page.click(trigger)
+        page.wait_for_selector(".picker-popup-panel .picker-popup-close")
+
+        # The sheet fills the viewport: no edge clipped off-screen.
+        geom = page.evaluate(
+            """() => {
+            const r = document.querySelector('.picker-popup-panel').getBoundingClientRect();
+            return {top: r.top, bottom: r.bottom, left: r.left, right: r.right,
+                    vw: innerWidth, vh: innerHeight};
+        }"""
+        )
+        assert geom["top"] >= -1, f"sheet top {geom['top']}px is clipped above the viewport"
+        assert geom["bottom"] <= geom["vh"] + 1, f"sheet bottom {geom['bottom']}px is clipped below the viewport"
+        assert geom["left"] >= -1 and geom["right"] <= geom["vw"] + 1, "sheet is clipped horizontally"
+
+        # The close control is a visible tap target and dismisses without picking.
+        box = page.locator(".picker-popup-close").bounding_box()
+        assert box is not None and box["height"] >= 44, "close control is not a visible tap target"
+        page.click(".picker-popup-close")
+        page.wait_for_function("() => document.querySelector('.picker-popup-panel') === null")
+        after = page.evaluate("(sel) => document.querySelector(sel).textContent", trigger)
+        assert after == before, "closing the sheet changed the selected model"
+
+
 def test_browser_desktop_unchanged(built_static, chromium, config):
     """#2608: at >= 640px nothing changes — no hamburger, no mobile bar,
     and the desktop control strip still renders. #2610 adds: the desktop
@@ -284,17 +330,26 @@ def test_browser_desktop_unchanged(built_static, chromium, config):
         assert height <= 330, f"desktop picker grew to {height}px — the 320px desktop budget is unchanged"
 
 
-def test_browser_mobile_two_detent_sheet(built_static, chromium, config):
-    """#2609: the composer trigger opens a two-detent bottom sheet. Detent 1
-    (the thumb deck, ~58% height) fits the workspace grid, conversation
-    tiles, gauges strip, and Model/Context pills without scrolling; a
-    workspace pill expands to the ~92% browser behind a `← Deck` header, and
-    the back button returns to the deck without losing the sheet."""
+# #2648: the refined deck must hold up on both current phone viewports.
+DECK_VIEWPORTS = [
+    {"width": 390, "height": 844},
+    {"width": 393, "height": 877},
+]
+
+
+@pytest.mark.parametrize("viewport", DECK_VIEWPORTS, ids=["390x844", "393x877"])
+def test_browser_mobile_two_detent_sheet(built_static, chromium, config, viewport):
+    """#2609/#2648: the composer trigger opens a two-detent bottom sheet.
+    Detent 1 (the thumb deck, ~58% height) shows card-styled pills and tiles
+    over a three-bar gauge row, an always-present Sub tile, and the
+    Model/Context pills without scrolling; a workspace pill expands to the
+    ~92% browser behind a `← Deck` header, and the back button returns to
+    the deck without losing the sheet."""
     conv_id = seed_conversation(config, "Two detent sheet")
     # A configured model so the deck's Model pill has something to offer —
     # the picker mounts only when the catalog is non-empty.
     seed_schedule_models(config)
-    with browser_scenario(built_static, chromium, config, viewport=MOBILE_VIEWPORT) as scenario:
+    with browser_scenario(built_static, chromium, config, viewport=viewport) as scenario:
         page = scenario.page
         _goto_chat(page, scenario, conv_id)
 
@@ -323,7 +378,11 @@ def test_browser_mobile_two_detent_sheet(built_static, chromium, config):
         assert 0.5 <= deck_ratio <= 0.65, f"deck detent height ratio {deck_ratio:.3f} outside 55-65%"
 
         # The six workspace pills, the tile grid, and the dock footer's three
-        # controls are all present.
+        # controls are all present. The Model pill and Context % pill mount
+        # once the store's model catalog / context limit land, so wait for
+        # them rather than racing the fetches.
+        page.wait_for_selector("conversation-sidebar .dock-footer model-picker")
+        page.wait_for_selector("conversation-sidebar .dock-footer .deck-context-pill")
         assert page.evaluate(
             """() => {
             const s = document.querySelector('conversation-sidebar');
@@ -336,6 +395,112 @@ def test_browser_mobile_two_detent_sheet(built_static, chromium, config):
         }"""
         )
 
+        # #2648: pills and tiles render as the design's card tiles — card
+        # background, 1px muted border — not Pico's default button chrome.
+        card = page.evaluate(
+            """() => {
+            const probe = (decl) => {
+                const el = document.createElement('div');
+                el.style.cssText = decl + '; position: absolute; visibility: hidden';
+                document.body.append(el);
+                const style = getComputedStyle(el);
+                const value = decl.startsWith('color') ? style.color : style.backgroundColor;
+                el.remove();
+                return value;
+            };
+            const pill = document.querySelector('conversation-sidebar .deck-pill');
+            const tile = document.querySelector('conversation-sidebar .deck-tile');
+            const pillStyle = getComputedStyle(pill);
+            const tileStyle = getComputedStyle(tile);
+            return {
+                pillBg: pillStyle.backgroundColor,
+                tileBg: tileStyle.backgroundColor,
+                pillBorder: pillStyle.borderTopColor,
+                pillBorderWidth: pillStyle.borderTopWidth,
+                tileBorder: tileStyle.borderTopColor,
+                cardBg: probe('background: var(--pico-card-background-color)'),
+                primaryBg: probe('background: var(--pico-primary-background)'),
+                mutedBorder: probe('background: var(--pico-muted-border-color)'),
+            };
+        }"""
+        )
+        assert card["pillBg"] == card["cardBg"], card
+        assert card["tileBg"] == card["cardBg"], card
+        assert card["pillBg"] != card["primaryBg"], "deck controls fell back to --pico-primary-background"
+        assert card["pillBorder"] == card["mutedBorder"], card
+        assert card["tileBorder"] == card["mutedBorder"], card
+        assert card["pillBorderWidth"] == "1px", card
+
+        # #2648: the deck footer's gauge instance is the three-bar variant.
+        page.wait_for_function(
+            "() => document.querySelectorAll('conversation-sidebar .dock-footer host-gauges .gauge-bar').length === 3"
+        )
+        bars = page.evaluate(
+            """() => {
+            const g = document.querySelector('conversation-sidebar .dock-footer host-gauges');
+            return [...g.querySelectorAll('.gauge-bar')].map((n) => {
+                const fill = n.querySelector('.gauge-fill');
+                const track = fill ? fill.parentElement : null;
+                return {
+                    label: n.querySelector('.gauge-label')?.textContent.trim(),
+                    value: n.querySelector('.gauge-value')?.textContent.trim(),
+                    fillWidthPx: fill ? fill.getBoundingClientRect().width : null,
+                    trackWidthPx: track ? track.getBoundingClientRect().width : null,
+                };
+            });
+        }"""
+        )
+        assert [b["label"] for b in bars] == ["CPU", "RAM", "DISK"], bars
+        for bar in bars:
+            if bar["value"] == "—":
+                # An unavailable CPU sample reads as unknown, not as 0%.
+                assert bar["fillWidthPx"] == 0, bar
+            else:
+                pct = float(bar["value"].rstrip("%"))
+                expected = pct / 100 * bar["trackWidthPx"]
+                assert abs(bar["fillWidthPx"] - expected) <= 1, (
+                    f"{bar['label']} fill {bar['fillWidthPx']}px vs value {bar['value']} "
+                    f"on a {bar['trackWidthPx']}px track"
+                )
+        # The six-reading strip's extra labels never render in the deck footer.
+        assert page.evaluate(
+            "() => !['MEM', 'LOAD', 'TMP', 'PROC'].some((l) => [...document.querySelectorAll("
+            "'conversation-sidebar .dock-footer host-gauges .gauge-label')].some((n) => n.textContent.trim() === l))"
+        )
+
+        # #2648: only the compact control strip hides at phone widths; the
+        # deck footer's gauges stay visible (the blanket hide rule is gone).
+        assert page.evaluate(
+            """() => {
+            const strip = document.querySelector('chat-controls host-gauges');
+            const deck = document.querySelector('conversation-sidebar .dock-footer host-gauges');
+            return Boolean(strip) && strip.getClientRects().length === 0
+                && Boolean(deck) && deck.getClientRects().length > 0;
+        }"""
+        )
+
+        # #2648: the design's tile reading order; conditional tiles omit
+        # without reordering. Sub is always present — dimmed and disabled at
+        # zero.
+        order = page.evaluate(
+            """() => {
+            const tiles = [...document.querySelectorAll('conversation-sidebar .deck-tiles .deck-tile')];
+            const sub = tiles.find((b) => b.textContent.includes('Sub (0)'));
+            return {
+                labels: tiles.map((b) => b.textContent.trim()),
+                subFound: Boolean(sub),
+                subDisabled: sub ? sub.disabled : null,
+                subDim: sub ? sub.classList.contains('deck-tile-dim') : null,
+            };
+        }"""
+        )
+        positions = [
+            next((i for i, txt in enumerate(order["labels"]) if label in txt), -1)
+            for label in ["Canvas", "Terminal", "Visor", "Side ?", "Sub (0)", "Attach", "Inspect"]
+        ]
+        assert positions == list(range(7)), f"tile order {order['labels']}"
+        assert order["subFound"] and order["subDisabled"] is True and order["subDim"] is True, order
+
         # The whole deck fits its detent without scrolling (no clipped
         # content): scrollHeight stays within the deck's client box.
         assert page.evaluate(
@@ -344,6 +509,76 @@ def test_browser_mobile_two_detent_sheet(built_static, chromium, config):
             return deck.scrollHeight <= deck.clientHeight + 2;
         }"""
         )
+
+        # #2648: the Stop tile keeps its danger text colour while busy.
+        page.evaluate(
+            """() => {
+            const s = document.querySelector('conversation-sidebar');
+            Object.defineProperty(s.store, 'isBusy', { get: () => true, configurable: true });
+            s.store.dispatchEvent(new Event('change'));
+        }"""
+        )
+        page.wait_for_selector("conversation-sidebar .deck-tile-stop")
+        stop_color = page.evaluate(
+            """() => {
+            const stop = document.querySelector('conversation-sidebar .deck-tile-stop');
+            const probe = document.createElement('div');
+            probe.style.cssText = 'color: var(--pico-del-color, #c0392b); position: absolute; visibility: hidden';
+            document.body.append(probe);
+            const expected = getComputedStyle(probe).color;
+            probe.remove();
+            return { actual: getComputedStyle(stop).color, expected };
+        }"""
+        )
+        assert stop_color["actual"] == stop_color["expected"], stop_color
+        page.evaluate(
+            """() => {
+            const s = document.querySelector('conversation-sidebar');
+            delete s.store.isBusy;
+            s.store.dispatchEvent(new Event('change'));
+        }"""
+        )
+
+        # #2648: with one subagent the tile becomes a live `Sub (1)`; clicking
+        # it fires toggle-subagent-panel and dismisses the sheet.
+        expect_window_event(page, "toggle-subagent-panel", "__deckSubagentFired")
+        page.evaluate(
+            """() => {
+            const s = document.querySelector('conversation-sidebar');
+            s.store.getSubagents = () => [{ conv_id: 's1', kind: 'subagent' }];
+            s.store.dispatchEvent(new Event('change'));
+        }"""
+        )
+        page.wait_for_function(
+            "() => [...document.querySelectorAll('conversation-sidebar .deck-tiles .deck-tile')]"
+            ".some((b) => b.textContent.includes('Sub (1)') && !b.disabled)"
+        )
+        live = page.evaluate(
+            """() => {
+            const tile = [...document.querySelectorAll('conversation-sidebar .deck-tiles .deck-tile')]
+                .find((b) => b.textContent.includes('Sub (1)'));
+            return { dim: tile.classList.contains('deck-tile-dim'), disabled: tile.disabled };
+        }"""
+        )
+        assert live == {"dim": False, "disabled": False}, live
+        page.evaluate(
+            """() => {
+            const tile = [...document.querySelectorAll('conversation-sidebar .deck-tiles .deck-tile')]
+                .find((b) => b.textContent.includes('Sub (1)'));
+            tile.click();
+        }"""
+        )
+        page.wait_for_function("() => window.__deckSubagentFired === true")
+        page.wait_for_function("() => !document.querySelector('conversation-sidebar').hasAttribute('mobile-open')")
+
+        # The real panel opened behind the dismissed sheet; close it via its
+        # own button so it stops intercepting the composer trigger.
+        page.wait_for_selector(".subagent-panel-mount .subagent-panel-close")
+        page.click(".subagent-panel-mount .subagent-panel-close")
+
+        # Reopen for the detent-2 flow below.
+        page.click("chat-input .conversation-actions-btn")
+        page.wait_for_function("() => document.querySelector('conversation-sidebar').hasAttribute('mobile-open')")
 
         # A workspace pill expands to the full-height browser (detent 2).
         page.evaluate(

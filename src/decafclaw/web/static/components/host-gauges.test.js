@@ -250,3 +250,103 @@ describe('host-gauges', () => {
     expect(spy).toHaveBeenCalledTimes(2);
   });
 });
+
+// #2648 — the mobile deck footer picks the `bars` variant: three horizontal
+// percentage bars (CPU, RAM, DISK) over the `/api/host` snapshot, in place of
+// the six text readings the desktop control strip shows.
+describe('host-gauges bars variant (#2648)', () => {
+  /** @type {any} */
+  let el;
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+  });
+
+  afterEach(() => {
+    el?.remove();
+    el = null;
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+  });
+
+  async function mountBars(data = FULL_SAMPLE) {
+    const spy = vi.spyOn(DefaultService, 'hostMetricsApiHostGet').mockResolvedValue(/** @type {any} */ (data));
+    el = document.createElement('host-gauges');
+    el.bars = true;
+    document.body.append(el);
+    // Let the initial poll's promise settle under fake timers.
+    await vi.advanceTimersByTimeAsync(0);
+    await el.updateComplete;
+    return { el, spy };
+  }
+
+  /** @param {string} label */
+  const gaugeFor = (label) =>
+    [...el.querySelectorAll('.gauge')].find((n) => n.querySelector('.gauge-label')?.textContent.trim() === label);
+
+  it('renders exactly three bars labelled CPU, RAM, DISK', async () => {
+    await mountBars();
+    const labels = [...el.querySelectorAll('.gauge-label')].map((n) => n.textContent.trim());
+    expect(labels).toEqual(['CPU', 'RAM', 'DISK']);
+    expect(el.querySelectorAll('.gauge-bar')).toHaveLength(3);
+  });
+
+  it('shows whole-percent values for each bar', async () => {
+    await mountBars();
+    // 12.5 -> 13, 37.5 -> 38, 17 -> 17.
+    expect(gaugeFor('CPU')?.querySelector('.gauge-value')?.textContent.trim()).toBe('13%');
+    expect(gaugeFor('RAM')?.querySelector('.gauge-value')?.textContent.trim()).toBe('38%');
+    expect(gaugeFor('DISK')?.querySelector('.gauge-value')?.textContent.trim()).toBe('17%');
+  });
+
+  it('tracks each fill width to its percentage', async () => {
+    await mountBars();
+    expect(gaugeFor('CPU')?.querySelector('.gauge-fill')?.style.width).toBe('13%');
+    expect(gaugeFor('RAM')?.querySelector('.gauge-fill')?.style.width).toBe('38%');
+    expect(gaugeFor('DISK')?.querySelector('.gauge-fill')?.style.width).toBe('17%');
+  });
+
+  it('applies the warn and danger bands at the existing thresholds', async () => {
+    await mountBars({
+      ...FULL_SAMPLE,
+      cpu_percent: 80,
+      memory: { ...FULL_SAMPLE.memory, used_percent: 94 },
+      disk_root: { ...FULL_SAMPLE.disk_root, used_percent: 40 },
+    });
+    expect(gaugeFor('CPU')?.classList.contains('warn')).toBe(true);
+    expect(gaugeFor('RAM')?.classList.contains('danger')).toBe(true);
+    expect(gaugeFor('DISK')?.classList.contains('warn')).toBe(false);
+    expect(gaugeFor('DISK')?.classList.contains('danger')).toBe(false);
+  });
+
+  it('renders a dash with no fill when the CPU delta is not ready', async () => {
+    // Same honesty rule as the strip: a cold sampler has no delta yet, and
+    // claiming 0% would read as an idle host.
+    await mountBars({ ...FULL_SAMPLE, cpu_percent: null });
+    const cpu = gaugeFor('CPU');
+    expect(cpu?.querySelector('.gauge-value')?.textContent.trim()).toBe('—');
+    expect(cpu?.classList.contains('unknown')).toBe(true);
+    expect(cpu?.querySelector('.gauge-fill')?.style.width).toBe('0%');
+  });
+
+  it('keeps the detail text in each bar title', async () => {
+    await mountBars();
+    // The bars replace the readings, not the hover/aria detail.
+    expect(gaugeFor('CPU')?.getAttribute('title') ?? '').toContain('vCPU');
+    expect(gaugeFor('RAM')?.getAttribute('title') ?? '').toContain('Swap:');
+    expect(gaugeFor('DISK')?.getAttribute('title') ?? '').toContain('free');
+  });
+
+  it('leaves the six-reading strip as the default render', async () => {
+    // No `bars` flag: the desktop chat-controls mount keeps its strip.
+    const spy = vi.spyOn(DefaultService, 'hostMetricsApiHostGet').mockResolvedValue(/** @type {any} */ (FULL_SAMPLE));
+    el = document.createElement('host-gauges');
+    document.body.append(el);
+    await vi.advanceTimersByTimeAsync(0);
+    await el.updateComplete;
+    expect(spy).toHaveBeenCalled();
+    const labels = [...el.querySelectorAll('.gauge-label')].map((n) => n.textContent.trim());
+    expect(labels).toEqual(['MEM', 'CPU', 'LOAD', 'DISK', 'TMP', 'PROC']);
+    expect(el.querySelectorAll('.gauge-bar')).toHaveLength(0);
+  });
+});

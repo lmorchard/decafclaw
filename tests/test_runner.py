@@ -2,10 +2,13 @@
 
 import asyncio
 import contextlib
+import json
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
+from decafclaw import reflection_metrics
+from decafclaw.config_types import ReflectionConfig
 from decafclaw.context import Context
 from decafclaw.conversation_manager import ConversationManager
 from decafclaw.events import EventBus
@@ -338,3 +341,103 @@ async def test_runner_runs_shutdown_complete_hook(config):
         await asyncio.wait_for(runner_task, timeout=10.0)
 
     assert calls == ["hook"]
+
+
+# -- reflection metrics wiring (#2581) ----------------------------------------
+
+
+def _reflection_turn_event() -> dict:
+    return {
+        "type": "reflection_turn",
+        "conv_id": "test-conv",
+        "outcome": "passed_first",
+        "retry_count": 0,
+        "judge_prompt_tokens": 100,
+        "judge_completion_tokens": 10,
+        "char_delta": 0,
+        "overlap_ratio": 1.0,
+        "critique_fingerprint": "",
+    }
+
+
+def _wire_reflection_subscriber_spy(wired: list):
+    """Patch the subscriber factory so tests observe whether run_all wires it.
+
+    The real factory is kept behind the spy, so an enabled wiring behaves
+    exactly like production (event -> JSONL row).
+    """
+    real_factory = reflection_metrics.make_reflection_metrics_subscriber
+
+    def spy_factory(cfg):
+        handler = real_factory(cfg)
+        wired.append(handler)
+        return handler
+
+    return patch("decafclaw.reflection_metrics.make_reflection_metrics_subscriber", side_effect=spy_factory)
+
+
+async def _run_all_until_wired(ctx, spy):
+    """Start run_all with the standard mock set and wait until the telemetry
+    wiring section has executed (post_schedule is the next decision after it).
+    Returns the runner task; the caller cancels it."""
+    post_schedule, patches = _schedule_switch_mocks(AsyncMock())
+    with contextlib.ExitStack() as stack:
+        for p in (*patches, spy):
+            stack.enter_context(p)
+        runner_task = asyncio.create_task(run_all(ctx))
+        await asyncio.wait_for(post_schedule.wait(), timeout=10.0)
+    return runner_task
+
+
+@pytest.mark.asyncio
+async def test_runner_wires_no_reflection_metrics_subscriber_by_default(config):
+    """#2581: a default run (reflection disabled) wires no reflection-metrics
+    subscriber — the telemetry flag alone no longer mounts it, and a
+    ``reflection_turn`` event reaches no metrics file (zero rows)."""
+    config.http.enabled = True
+    bus = EventBus()
+    ctx = Context(config=config, event_bus=bus)
+
+    wired: list = []
+    spy = _wire_reflection_subscriber_spy(wired)
+    runner_task = await _run_all_until_wired(ctx, spy)
+    try:
+        assert wired == [], "reflection-metrics subscriber wired while reflection is disabled"
+        await bus.publish(_reflection_turn_event())
+        metrics_path = config.workspace_path / config.telemetry.reflection_metrics_path
+        assert not metrics_path.exists(), f"disabled run wrote {metrics_path}"
+    finally:
+        runner_task.cancel()
+        try:
+            await asyncio.wait_for(runner_task, timeout=5.0)
+        except (asyncio.CancelledError, Exception):
+            pass
+
+
+@pytest.mark.asyncio
+async def test_runner_wires_reflection_metrics_subscriber_when_enabled(config):
+    """Control (#2581): with ``reflection.enabled: true`` the subscriber is
+    wired and a ``reflection_turn`` event writes exactly one row — the
+    opt-in path keeps its metrics behavior."""
+    config.http.enabled = True
+    config.reflection = ReflectionConfig(enabled=True)
+    bus = EventBus()
+    ctx = Context(config=config, event_bus=bus)
+
+    wired: list = []
+    spy = _wire_reflection_subscriber_spy(wired)
+    runner_task = await _run_all_until_wired(ctx, spy)
+    try:
+        assert len(wired) == 1, "reflection-metrics subscriber not wired while reflection is enabled"
+        await bus.publish(_reflection_turn_event())
+        metrics_path = config.workspace_path / config.telemetry.reflection_metrics_path
+        assert metrics_path.exists()
+        records = [json.loads(line) for line in metrics_path.read_text().splitlines() if line.strip()]
+        assert len(records) == 1
+        assert records[0]["outcome"] == "passed_first"
+    finally:
+        runner_task.cancel()
+        try:
+            await asyncio.wait_for(runner_task, timeout=5.0)
+        except (asyncio.CancelledError, Exception):
+            pass

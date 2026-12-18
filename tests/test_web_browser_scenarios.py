@@ -297,6 +297,49 @@ def test_browser_notification_inbox(built_static, chromium, config):
         ]
 
 
+def test_browser_notification_sheet_mobile(built_static, chromium, config):
+    """#2645: on phone widths the inbox is a full-screen sheet, not a popup."""
+    conv_id = seed_conversation(config, "Mobile notification sheet")
+    notification = notifs.NotificationRecord(
+        id="mobile-sheet-record",
+        timestamp="2026-10-01T00:00:00Z",
+        category="background",
+        title="Mobile sheet notification",
+        body="Fills the screen",
+        conv_id=conv_id,
+    )
+    inbox = config.workspace_path / "notifications" / "inbox.jsonl"
+    inbox.parent.mkdir(parents=True, exist_ok=True)
+    inbox.write_text(json.dumps(notification.to_dict()) + "\n")
+    with browser_scenario(built_static, chromium, config, viewport={"width": 390, "height": 844}) as scenario:
+        page = scenario.page
+        # The fixture lands on a bare page; load the real app CSS so the
+        # mobile sheet rules apply (same pattern as the diff-view spacing test).
+        page.add_style_tag(url=scenario.base + "/static/vendor/bundle/pico.min.css")
+        page.add_style_tag(url=scenario.base + "/static/style.css")
+        page.evaluate("""async () => {
+            await import('/static/components/notification-inbox.js');
+            document.body.append(document.createElement('notification-inbox'));
+        }""")
+        page.wait_for_function("document.querySelector('notification-inbox')._count === 1")
+        page.locator(".notification-bell").click()
+        # Wait for the list fetch to resolve — the sheet renders its header
+        # before records arrive, so asserting on the panel text too early
+        # races the "Loading…" state under parallel-suite load.
+        page.locator(".notification-row").wait_for()
+        panel = page.locator(".notification-panel")
+        assert "Mobile sheet notification" in panel.inner_text()
+        # The sheet fills the viewport instead of floating beside the bell.
+        box = panel.bounding_box()
+        assert box is not None
+        assert abs(box["width"] - 390) <= 1
+        assert abs(box["height"] - 844) <= 1
+        # The mobile close control dismisses it — a full-screen sheet has
+        # nowhere "outside" for the outside-click close to land on.
+        page.locator(".notification-close").click()
+        page.wait_for_function("!document.querySelector('.notification-panel')")
+
+
 def test_browser_mise_talk_to_moka_dispatch(built_static, chromium, config):
     """The inspector's Talk to Moka buttons hand a structured payload to the
     agent in the Home/Lobby conversation (#2515): section-level sends every

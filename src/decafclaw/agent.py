@@ -942,14 +942,14 @@ class TurnRunner:
 
         self.turn_start_index = len(self.history)
 
-    def _recompose_after_compaction(self) -> list[dict]:
+    async def _recompose_after_compaction(self) -> list[dict]:
         """Re-assemble LLM messages and tool list after mid-turn compaction.
 
         Does not re-archive the user message or epilogue messages, preventing
         duplicate message delivery and duplicate archive rows (#2206).
         """
         from .compaction import estimate_history_tokens
-        from .context_pipeline import assemble_provider_history
+        from .context_pipeline import assemble_provider_history_async
         from .tools.tool_registry import estimate_tool_tokens
 
         if self.composer is not None:
@@ -959,7 +959,7 @@ class TurnRunner:
             all_tools, _, _ = build_tool_list(self.ctx)
 
         system_msgs = [m for m in self.messages if m.get("role") == "system"]
-        llm_history, _ = assemble_provider_history(self.history, self.config, self.ctx, all_tools)
+        llm_history, _ = await assemble_provider_history_async(self.history, self.config, self.ctx, all_tools)
         self.messages = [*system_msgs, *llm_history]
         self.ctx.messages = self.messages
         # Note: Setting turn_start_index to len(self.history) aligns with the
@@ -1035,7 +1035,7 @@ class TurnRunner:
             estimated_tokens,
             lowered=self.lowered_compaction_threshold,
         ):
-            all_tools = self._recompose_after_compaction()
+            all_tools = await self._recompose_after_compaction()
 
         self._dispatch_before_llm_call(self.messages, all_tools)
 
@@ -1076,7 +1076,7 @@ class TurnRunner:
                     self.lowered_compaction_threshold = lower_threshold
 
                     await policy.compact(self.ctx, self.history)
-                    self._recompose_after_compaction()
+                    await self._recompose_after_compaction()
                     return _Continue()
             # Bounded recovery policy (#1144): after a non-context-length LLM
             # failure, choose retry / continue / stop from the turn's recovery
