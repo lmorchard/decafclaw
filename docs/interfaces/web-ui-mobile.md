@@ -24,8 +24,9 @@ the sidebar as a bottom sheet with two detents:
   the native section `<select>`, a 4×2 conversation tile grid, and a thumb-nearest `.dock-footer`
   carrying the `<host-gauges>` strip plus `Model` and `Context %` pills. It fits without scrolling.
 - **Detent 2 — browser** (`_mobileDetent === 'section'`, ~92%): a `← Deck` header over the selected
-  section or the `System & MCP` pane. Selecting a conversation, opening a Vault or File tab, or
-  following a notification closes the sheet; every opening resets to the deck.
+  section or the `System & MCP` pane, carrying the same shared utility controls as the deck header
+  (System, notifications, theme, Agent Config, close, #2650). Selecting a conversation, opening a
+  Vault or File tab, or following a notification closes the sheet; every opening resets to the deck.
 
 The section components stay mounted in both detents (only their `display` toggles), so their
 listeners and deep-link hooks remain single-instance. The detent is reflected as a

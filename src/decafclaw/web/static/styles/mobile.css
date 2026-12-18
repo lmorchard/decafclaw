@@ -283,11 +283,12 @@
   }
 
   /* Detent 2 — the browser: `← Deck` header over the selected section or
-     the System & MCP pane. */
+     the System & MCP pane. The header shares the deck's utility controls
+     (#2650), so the title flexes to push them to the right edge. */
   .deck-section-header {
     display: flex;
     align-items: center;
-    gap: 0.5rem;
+    gap: 0.25rem;
     flex-shrink: 0;
   }
 
@@ -297,7 +298,12 @@
   }
 
   .deck-section-title {
+    flex: 1;
+    min-width: 0;
     font-weight: 600;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
   }
 
   .deck-system-pane {
