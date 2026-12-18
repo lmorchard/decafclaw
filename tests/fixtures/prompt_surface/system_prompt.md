@@ -319,7 +319,7 @@ The following skills exist but are not yet loaded. Call activate_skill(name) to 
 - **skill-creator**: How to author a decafclaw skill — where the files go, SKILL.md frontmatter, the tools.py contract, the get_tools(ctx) signature, and
 - **ssh**: Run commands and copy files on SSH host aliases, and manage the host approval rulebook.
 - **toolsmith**: Catalog, author, and reuse standalone CLI helper scripts — the 'third time automate' pattern.
-- **web_research**: Pluggable web search (SearXNG, Brave, Exa) with RRF merging
+- **web_research**: Pluggable web search (SearXNG, Brave, Exa) plus local-first page/PDF reading and JSON extraction
 </skill_catalog>
 
 <agent_catalog>

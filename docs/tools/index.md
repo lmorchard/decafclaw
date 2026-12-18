@@ -9,4 +9,5 @@
 - [MCP Servers](mcp-servers.md): stdio and HTTP Model Context Protocol integration (`mcp__<server>__<tool>`).
 - [File Attachments](file-attachments.md): image, PDF, and document attachments with per-provider capability negotiation.
 - [SSH Tools](ssh.md): remote command execution and file transfer over SSH.
+- [Web Research Guardrails](web-research-guardrails.md): SSRF protection, robots.txt/politeness, and TTL caching for the native `web_research` skill.
 - [Toil Audit](toil-audit.md): `decafclaw toil audit` scanner for recurring manual patterns.

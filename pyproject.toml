@@ -37,6 +37,7 @@ dependencies = [
     "fastembed>=0.9.1",
     "youtube-transcript-api>=1.2.0",
     "google-api-python-client>=2.202.0",
+    "pypdf>=5.0",
 ]
 
 [project.optional-dependencies]
