@@ -197,6 +197,8 @@ All clearing is in-memory only; `archive.jsonl` retains full outputs.
 
 Evicted images become `[image omitted: provider image limit (filename)]`; `supports_vision: false` omits all images. Defaults: `openai`/`openai-compat`: 1,500 images / 512 MB; `vertex`: 3,000 images / 256 MB; `openai-responses`/`litellm`/`scripted`: unenforced unless overridden in `image_budget.providers`.
 
+Before the budget runs, `resolve_attachments` confirms images with magic bytes (#137) and bounds them by `http.max_image_embed_bytes`. Since #1011 an over-cap image is downscaled with Pillow (`src/decafclaw/image_downscale.py`) into a cached copy under `<conversation_dir>/embed_cache/` and embedded as that copy; the #137 "too large" placeholder remains the fail-open fallback. Because the first resize of a large photo takes hundreds of milliseconds, `compose()` runs `assemble_provider_history` (attachment resolution included) in a worker thread via `asyncio.to_thread`, so the resize never blocks the event loop; the same offload covers the post-compaction recompose (`agent.py`) and the side-question snapshot (`conversation_manager.py`).
+
 ## Decision slice & file-op ledger through compaction
 
 `src/decafclaw/compaction/decisions.py` maintains a structured slice in `decisions.json` alongside prose compaction summaries:

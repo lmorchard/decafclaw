@@ -5,12 +5,16 @@ Deletion is not this module's job: removing a conversation `rmtree`s its whole
 """
 
 import base64
+import hashlib
 import logging
 import mimetypes
+import os
+import re
 from datetime import datetime
 from pathlib import Path
 
 from decafclaw.conversation_paths import conversation_dir, remap_legacy_rel_path
+from decafclaw.image_downscale import downscale_for_embed, image_size
 
 log = logging.getLogger(__name__)
 
@@ -221,6 +225,114 @@ def list_conversation_attachments(config, conv_id: str) -> list[dict]:
     return results
 
 
+def _embed_cache_path(src: Path, max_dimension: int, max_bytes: int) -> Path | None:
+    """Path of the cached downscaled copy for ``src``, or None if unstattable.
+
+    The cache lives at ``<conversation_dir>/embed_cache/`` — a sibling of
+    ``uploads/`` inside the conversation dir, so `list_conversation_attachments`
+    never lists it and `delete_conversation_files` removes it with the
+    conversation (#1011). The file name encodes source name, size, mtime, and
+    both embed settings, so a changed source or setting produces a new key.
+    """
+    try:
+        st = src.stat()
+    except OSError:
+        return None
+    key = f"{src.name}|{st.st_size}|{st.st_mtime_ns}|{max_dimension}|{max_bytes}"
+    digest = hashlib.sha1(key.encode("utf-8")).hexdigest()[:16]
+    stem = re.sub(r"[^A-Za-z0-9._-]", "_", Path(src.name).stem)[:48] or "image"
+    suffix = Path(src.name).suffix[:10]
+    # src is <conversation_dir>/uploads/<name>; the cache is a sibling of
+    # uploads/ inside the conversation dir.
+    return src.parent.parent / "embed_cache" / f"{stem}-{digest}{suffix}"
+
+
+def _read_embed_cache(cache_path: Path) -> tuple[bytes, str] | None:
+    """Read a cached downscaled copy, or None when unreadable/corrupt.
+
+    A cache file that cannot be read is not an error (#1011): the caller
+    builds the copy in memory instead. Corrupt bytes (magic check fails)
+    are treated the same way, so the next write replaces them.
+    """
+    try:
+        data = cache_path.read_bytes()
+    except OSError:
+        return None
+    mime = sniff_image_mime(data[:32])
+    if mime is None:
+        return None
+    return data, mime
+
+
+def _write_embed_cache(cache_path: Path, data: bytes) -> None:
+    """Atomically store a downscaled copy; failures are not errors (#1011).
+
+    Writes a temp file then renames, so an interrupted write never leaves a
+    partial image. An unwritable cache just means the next turn resizes
+    again in memory.
+    """
+    tmp = cache_path.with_name(f"{cache_path.name}.{os.getpid()}.tmp")
+    try:
+        cache_path.parent.mkdir(parents=True, exist_ok=True)
+        tmp.write_bytes(data)
+        os.replace(tmp, cache_path)
+    except OSError as e:
+        log.debug("embed cache write failed for %s: %s", cache_path, e)
+        try:
+            tmp.unlink(missing_ok=True)
+        except OSError:
+            pass
+
+
+def _downscaled_embed(config, src: Path, embed_cap: int) -> tuple[bytes, str] | None:
+    """Cached downscaled copy of an over-cap image, or None on failure.
+
+    Resize happens once per source/settings key: the copy is stored under
+    ``<conversation_dir>/embed_cache/`` and reused on later turns (#1011).
+    """
+    max_dimension = config.http.image_embed_max_dimension
+    cache_path = _embed_cache_path(src, max_dimension, embed_cap)
+    if cache_path is not None:
+        cached = _read_embed_cache(cache_path)
+        if cached is not None:
+            return cached
+    result = downscale_for_embed(src, embed_cap, max_dimension)
+    if result is None:
+        return None
+    data, mime = result
+    if cache_path is not None:
+        _write_embed_cache(cache_path, data)
+    return data, mime
+
+
+def _downscale_note(filename: str, src: Path, data: bytes, size: int, embed_cap: int) -> str:
+    """Short text part telling the model its image was downscaled (#1011).
+
+    Names the original and new pixel dimensions when both can be probed, so
+    the agent knows fine detail may be missing.
+    """
+    orig = image_size(src)
+    new = image_size(data)
+    dims = ""
+    if orig is not None and new is not None:
+        dims = f" ({orig[0]}x{orig[1]} -> {new[0]}x{new[1]} px)"
+    return (
+        f"[image: {filename} was downscaled for the model{dims} "
+        f"({size} bytes > {embed_cap} byte embed cap); fine detail may be missing]"
+    )
+
+
+def resolve_attachments_all(config, messages: list[dict]) -> list[dict]:
+    """``resolve_attachments`` over a whole message list.
+
+    Small helper so async callers can offload the list to a worker thread
+    (:func:`asyncio.to_thread`) instead of running it on the event loop:
+    resolving an over-cap image can downscale it with Pillow (#1011), which
+    takes hundreds of milliseconds.
+    """
+    return [resolve_attachments(config, m) for m in messages]
+
+
 def resolve_attachments(config, message: dict) -> dict:
     """Transform a message with attachments into multimodal content for the LLM.
 
@@ -233,6 +345,12 @@ def resolve_attachments(config, message: dict) -> dict:
     every attachment that will only become a text placeholder — are never
     read or base64-encoded, which keeps large non-image uploads out of the
     prompt-assembly path entirely.
+
+    #1011: an image over the cap is downscaled with Pillow into a cached
+    copy that fits (``<conversation_dir>/embed_cache/``) and embedded as
+    that copy, with a text notice naming the dimensions. The stored original
+    is never modified; when no copy fits, the #137 "too large" placeholder
+    is emitted unchanged (fail-open).
     """
     atts = message.get("attachments")
     if not atts:
@@ -274,10 +392,29 @@ def resolve_attachments(config, message: dict) -> dict:
                 )
                 continue
             if size > embed_cap:
+                # Over the embed cap: build a downscaled copy instead of
+                # placeholdering the image (#1011). Fail-open: when no copy
+                # fits, fall back to the #137 placeholder unchanged.
+                downscaled = _downscaled_embed(config, full_path, embed_cap)
+                if downscaled is None:
+                    content_parts.append(
+                        {
+                            "type": "text",
+                            "text": f"[file: {filename} is too large to embed ({size} bytes > {embed_cap} bytes)]",
+                        }
+                    )
+                    continue
+                data, data_mime = downscaled
                 content_parts.append(
                     {
                         "type": "text",
-                        "text": f"[file: {filename} is too large to embed ({size} bytes > {embed_cap} bytes)]",
+                        "text": _downscale_note(filename, full_path, data, size, embed_cap),
+                    }
+                )
+                content_parts.append(
+                    {
+                        "type": "image_url",
+                        "image_url": {"url": f"data:{data_mime};base64,{base64.b64encode(data).decode('ascii')}"},
                     }
                 )
                 continue

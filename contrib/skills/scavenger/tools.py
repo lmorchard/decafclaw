@@ -156,10 +156,18 @@ def _resolve_local_path(ctx: Any, path: str) -> Optional[str]:
     if os.path.isabs(path) and os.path.exists(path):
         return path
     cfg = getattr(ctx, "config", None)
-    if cfg and hasattr(cfg, "workspace_path") and cfg.workspace_path:
-        c = os.path.join(str(cfg.workspace_path), path)
-        if os.path.exists(c):
-            return os.path.abspath(c)
+    ws = getattr(cfg, "workspace_path", None) if cfg is not None else None
+    if ws:
+        # Resolve against the workspace root even when the target does not exist
+        # yet (#2646): callers like env_sync create the directory themselves, and
+        # an existence check here made them fall through to the daemon cwd.
+        root = os.path.realpath(str(ws))
+        candidate = os.path.realpath(os.path.join(root, path))
+        # Containment: the joined path must stay inside the workspace root;
+        # refuse ".." escapes instead of resolving them elsewhere.
+        if candidate == root or candidate.startswith(root + os.sep):
+            return candidate
+        return None
     return os.path.abspath(path)
 
 
@@ -931,7 +939,13 @@ def scavenger_env_sync(ctx: Any, env_id: str, direction: str, local_path: str) -
     if not res:
         return f"Error: No active lease found for environment '{env_id}'"
 
-    real_path = _resolve_local_path(ctx, local_path) or os.path.abspath(local_path)
+    # None means the path was empty or escaped the workspace (#2646); fall back
+    # to the daemon cwd would bypass containment, so surface an error instead.
+    real_path = _resolve_local_path(ctx, local_path)
+    if real_path is None:
+        return (
+            f"Error: local_path '{local_path}' must resolve inside the workspace (empty or escaping paths are refused)."
+        )
     try:
         count = env_sync(fleet, res, direction=direction, local_path=real_path)
         if count is not None:

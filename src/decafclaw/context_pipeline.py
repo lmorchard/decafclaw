@@ -530,3 +530,13 @@ def assemble_provider_history(combined: list, config: Any, ctx: "Context", activ
         tools=active_tools,
     )
     return llm_history, image_report
+
+
+async def assemble_provider_history_async(combined: list, config: Any, ctx: "Context", active_tools: list[dict]):
+    """``assemble_provider_history`` in a worker thread, for async callers.
+
+    Resolving an over-cap image attachment downscales it with Pillow (#1011)
+    — hundreds of milliseconds of file work — so the synchronous assembly
+    must never run on the event loop.
+    """
+    return await asyncio.to_thread(assemble_provider_history, combined, config, ctx, active_tools)
