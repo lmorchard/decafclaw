@@ -22,7 +22,8 @@ the sidebar as a bottom sheet with two detents:
 - **Detent 1 — thumb deck** (`_mobileDetent === 'deck'`, ~58% of the visual viewport): a header of
   utility buttons, a 3×2 workspace grid (Chats, Vault, Files, Schedules, Calendar, Tags) replacing
   the native section `<select>`, a 4×2 conversation tile grid, and a thumb-nearest `.dock-footer`
-  carrying the `<host-gauges>` strip plus `Model` and `Context %` pills. It fits without scrolling.
+  carrying the `<host-gauges>` bars row plus `Model` and `Context %` pills. It fits without
+  scrolling.
 - **Detent 2 — browser** (`_mobileDetent === 'section'`, ~92%): a `← Deck` header over the selected
   section or the `System & MCP` pane. Selecting a conversation, opening a Vault or File tab, or
   following a notification closes the sheet; every opening resets to the deck.
@@ -46,6 +47,24 @@ as the sidebar's `_isMobileViewport`), clears the inline anchor styles, and
 everything, the header grows a close (×) button (shared `.dc-overlay-close-x`
 primitive) — the outside-click-to-close rule has nowhere outside to land.
 Desktop (`>= 640px`) keeps the bell-anchored popup unchanged.
+
+## Refined deck surfaces (#2648)
+
+The first detent's controls render as the design's flat cards, not Pico's default buttons:
+`.deck-pill`/`.deck-tile` in `styles/mobile.css` take `--pico-card-background-color` with a `1px`
+`--pico-muted-border-color` border and `4px` radius, with `color: inherit` text (Pico re-scopes
+`--pico-color` inside buttons) and a `--pico-primary-focus` hover/pressed tint. The Stop tile keeps
+its `--pico-del-color` text; the Sub tile is always present — `Sub (0)` carries a `deck-tile-dim`
+modifier and `disabled`, `Sub (n)` above zero fires `toggle-subagent-panel` as before.
+
+The deck footer's `<host-gauges>` mounts the `bars` variant (`.bars=${true}`): three horizontal
+percentage bars — CPU, RAM, DISK — with whole-percent values whose fill width tracks the value,
+over `cpu_percent`, `memory.used_percent`, and `disk_root.used_percent`. The band thresholds
+(warn ≥75, danger ≥90) and the hover/aria detail text are unchanged, and a missing CPU delta
+renders `—` with an empty fill. The default six-reading render stays the desktop `chat-controls`
+form; `styles/host-gauges.css` hides only that strip (`chat-controls host-gauges`) below `639px`,
+so the deck footer's bars remain visible. `.dock-footer` lays out in two rows: the gauges bar
+across the full width, then the Model and Context % pills.
 
 ## Full-height model picker and 100%-width canvas (#2610)
 
