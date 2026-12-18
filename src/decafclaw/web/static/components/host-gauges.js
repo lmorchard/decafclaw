@@ -10,7 +10,10 @@ import { DefaultService, ApiError } from '../lib/api-client/index.js';
  * snapshot, which is fed by a server-side sampler — never `/proc` directly —
  * because CPU needs a delta between two samples and a browser cannot take one.
  *
- * Deliberately a strip, not a dashboard: four readings, a hover for detail.
+ * Deliberately a strip, not a dashboard: a handful of readings, a hover for
+ * detail. Two forms share this component: the default six-reading text strip
+ * (desktop `chat-controls`) and the #2648 `bars` variant — three horizontal
+ * percentage bars (CPU, RAM, DISK) in the mobile deck footer.
  *
  * @typedef {import('../lib/api-client/index.js').HostMetricsResponse} HostGaugeData
  */
@@ -43,6 +46,12 @@ export class HostGauges extends LitElement {
      * binds true while the sheet is open.
      */
     active: { type: Boolean },
+    /**
+     * The #2648 bars variant: three horizontal percentage bars (CPU, RAM,
+     * DISK) instead of the six text readings. The mobile deck footer binds
+     * true; the desktop `chat-controls` mount keeps the default strip.
+     */
+    bars: { type: Boolean },
     _data: { type: Object, state: true },
     _error: { type: String, state: true },
     _stale: { type: Boolean, state: true },
@@ -53,6 +62,7 @@ export class HostGauges extends LitElement {
   constructor() {
     super();
     this.active = true;
+    this.bars = false;
     /** @type {HostGaugeData|null} */
     this._data = null;
     this._error = '';
@@ -141,19 +151,38 @@ export class HostGauges extends LitElement {
     return '';
   }
 
-  #renderMemory() {
-    const mem = this._data?.memory;
-    if (!mem) return this.#renderUnknown('MEM', 'Memory unavailable');
-    const band = this.#band(mem.used_percent);
-    const title = [
+  /** Detail text shared by the strip and bars renders (#2648). @param {any} mem */
+  #memoryTitle(mem) {
+    return [
       `Memory: ${formatBytes(mem.used_bytes)} used of ${formatBytes(mem.total_bytes)}`,
       `${mem.used_percent}% used, ${formatBytes(mem.available_bytes)} available`,
       mem.swap_total_bytes > 0
         ? `Swap: ${formatBytes(mem.swap_used_bytes)} of ${formatBytes(mem.swap_total_bytes)} (${mem.swap_used_percent}%)`
         : 'Swap: none configured',
     ].join('\n');
+  }
+
+  /** @param {number} pct @param {number|undefined|null} count */
+  #cpuTitle(pct, count) {
+    return `CPU: ${pct}% busy across ${count ?? '?'} vCPU`;
+  }
+
+  /** @param {any} disk */
+  #diskTitle(disk) {
+    // Surface free space, not used: the number that predicts a failed build
+    // is what is left, not what is spent.
+    return [
+      `Disk ${disk.path}: ${formatBytes(disk.available_bytes)} free of ${formatBytes(disk.total_bytes)}`,
+      `${disk.used_percent}% used`,
+    ].join('\n');
+  }
+
+  #renderMemory() {
+    const mem = this._data?.memory;
+    if (!mem) return this.#renderUnknown('MEM', 'Memory unavailable');
+    const band = this.#band(mem.used_percent);
     return html`
-      <span class="gauge ${band}" title="${title}" aria-label="${title}">
+      <span class="gauge ${band}" title="${this.#memoryTitle(mem)}" aria-label="${this.#memoryTitle(mem)}">
         <span class="gauge-label">MEM</span>
         <span class="gauge-value">${formatBytes(mem.available_bytes)}</span>
       </span>
@@ -167,9 +196,8 @@ export class HostGauges extends LitElement {
       // Honest cold start: the first sampling window has no delta yet.
       return this.#renderUnknown('CPU', 'CPU: waiting for second sample');
     }
-    const title = `CPU: ${pct}% busy across ${count ?? '?'} vCPU`;
     return html`
-      <span class="gauge ${this.#band(pct)}" title="${title}" aria-label="${title}">
+      <span class="gauge ${this.#band(pct)}" title="${this.#cpuTitle(pct, count)}" aria-label="${this.#cpuTitle(pct, count)}">
         <span class="gauge-label">CPU</span>
         <span class="gauge-value">${Math.round(pct)}%</span>
       </span>
@@ -199,14 +227,8 @@ export class HostGauges extends LitElement {
     const disk = this._data?.disk_root;
     if (!disk) return this.#renderUnknown('DISK', 'Disk unavailable');
     const band = this.#band(disk.used_percent);
-    // Surface free space, not used: the number that predicts a failed build
-    // is what is left, not what is spent.
-    const title = [
-      `Disk ${disk.path}: ${formatBytes(disk.available_bytes)} free of ${formatBytes(disk.total_bytes)}`,
-      `${disk.used_percent}% used`,
-    ].join('\n');
     return html`
-      <span class="gauge ${band}" title="${title}" aria-label="${title}">
+      <span class="gauge ${band}" title="${this.#diskTitle(disk)}" aria-label="${this.#diskTitle(disk)}">
         <span class="gauge-label">DISK</span>
         <span class="gauge-value">${formatBytes(disk.available_bytes)}</span>
       </span>
@@ -253,6 +275,46 @@ export class HostGauges extends LitElement {
     `;
   }
 
+  /**
+   * One bar of the #2648 deck-footer variant: label, percentage fill, and a
+   * whole-percent value. An unavailable reading renders `—` with an empty
+   * fill — the same honesty rule as the strip, never a fake 0%.
+   * @param {string} label @param {number|null|undefined} pct
+   * @param {string} title @param {string} unknownTitle
+   */
+  #renderBar(label, pct, title, unknownTitle) {
+    if (typeof pct !== 'number') {
+      return html`
+        <span class="gauge gauge-bar unknown" title="${unknownTitle}" aria-label="${unknownTitle}">
+          <span class="gauge-label">${label}</span>
+          <span class="gauge-track"><span class="gauge-fill" style="width: 0%"></span></span>
+          <span class="gauge-value">—</span>
+        </span>
+      `;
+    }
+    // The fill tracks the same whole-percent value the reader sees, so the
+    // bar width and the number agree exactly at any track width.
+    const value = Math.min(100, Math.max(0, Math.round(pct)));
+    return html`
+      <span class="gauge gauge-bar ${this.#band(pct)}" title="${title}" aria-label="${title}">
+        <span class="gauge-label">${label}</span>
+        <span class="gauge-track"><span class="gauge-fill" style="width: ${value}%"></span></span>
+        <span class="gauge-value">${value}%</span>
+      </span>
+    `;
+  }
+
+  /** The three-bar deck-footer variant (#2648): CPU, RAM, DISK. */
+  #renderBars() {
+    const mem = this._data?.memory;
+    const disk = this._data?.disk_root;
+    return html`
+      ${this.#renderBar('CPU', this._data?.cpu_percent, this.#cpuTitle(this._data?.cpu_percent, this._data?.cpu_count), 'CPU: waiting for second sample')}
+      ${this.#renderBar('RAM', mem?.used_percent, mem ? this.#memoryTitle(mem) : '', 'Memory unavailable')}
+      ${this.#renderBar('DISK', disk?.used_percent, disk ? this.#diskTitle(disk) : '', 'Disk unavailable')}
+    `;
+  }
+
   render() {
     if (this._error && !this._data) {
       return html`
@@ -264,6 +326,13 @@ export class HostGauges extends LitElement {
     }
     if (!this._data) {
       return html`<div class="host-gauges loading" aria-hidden="true"></div>`;
+    }
+    if (this.bars) {
+      return html`
+        <div class="host-gauges bars ${this._stale ? 'stale' : ''}" role="group" aria-label="Host capacity">
+          ${this.#renderBars()}
+        </div>
+      `;
     }
     return html`
       <div class="host-gauges ${this._stale ? 'stale' : ''}" role="group" aria-label="Host capacity">

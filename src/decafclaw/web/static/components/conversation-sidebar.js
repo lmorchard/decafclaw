@@ -518,11 +518,14 @@ export class ConversationSidebar extends LitElement {
               Files (${modified})
             </button>
           ` : nothing}
-          ${subagents > 0 ? html`
-            <button type="button" class="deck-tile" @click=${() => this.#deckAction('toggle-subagent-panel', { convId: this.#activeId })}>
-              Sub (${subagents})
-            </button>
-          ` : nothing}
+          <button
+            type="button"
+            class="deck-tile ${subagents > 0 ? '' : 'deck-tile-dim'}"
+            ?disabled=${subagents === 0}
+            @click=${() => this.#deckAction('toggle-subagent-panel', { convId: this.#activeId })}
+          >
+            Sub (${subagents})
+          </button>
           ${!readOnly ? html`
             <button type="button" class="deck-tile" @click=${() => this.#deckAttach()}>&#128206; Attach</button>
           ` : nothing}
@@ -533,7 +536,7 @@ export class ConversationSidebar extends LitElement {
         </div>
         <div class="dock-footer">
           <button type="button" class="deck-gauges-btn" @click=${() => this.#deckOpenSystem()} title="System & MCP" aria-label="System and MCP">
-            <host-gauges .active=${true}></host-gauges>
+            <host-gauges .active=${true} .bars=${true}></host-gauges>
           </button>
           ${this.store?.modelGroups?.length ? html`
             <model-picker

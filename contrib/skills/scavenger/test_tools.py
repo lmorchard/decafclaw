@@ -117,6 +117,107 @@ def test_scavenger_env_sync_surfaces_empty_sync_failure():
     assert "0 entries" in result
 
 
+def test_scavenger_env_sync_resolves_missing_target_under_workspace(tmp_path, monkeypatch):
+    """#2646: a relative local_path that does not exist yet must resolve under
+    cfg.workspace_path, not the daemon's cwd.
+
+    The vault-inc-reindex schedule created ``workspace/tmp/inc-reindex-out`` and
+    synced into it in the same turn; the resolver only consulted the workspace
+    when the joined path already existed, so ``env_sync`` created and populated
+    ``<daemon_cwd>/tmp/inc-reindex-out`` while the workspace directory stayed
+    empty.
+    """
+    from contrib.skills.scavenger import tools
+
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    daemon_cwd = tmp_path / "daemon-cwd"
+    daemon_cwd.mkdir()
+    monkeypatch.chdir(daemon_cwd)
+
+    ctx = MagicMock()
+    ctx.config.workspace_path = str(workspace)
+
+    res = EnvReservation(env_id="e1", host="box", kind="container", created_at=0.0, expires_at=10**11, ttl_seconds=60)
+    host = HostConfig(name="box", ssh_alias="scavenger-box", engine="docker")
+
+    def fake_env_sync(fleet, res_, direction, local_path):
+        """Mimic the real env_sync down: create the target and land files in it."""
+        os.makedirs(local_path, exist_ok=True)
+        (Path(local_path) / "embeddings.db").write_bytes(b"placeholder")
+        return 1
+
+    with (
+        patch.object(tools, "load_fleet_config", return_value={"box": host}),
+        patch.object(tools, "find_lease", return_value=res),
+        patch.object(tools, "env_sync", side_effect=fake_env_sync),
+    ):
+        result = scavenger_env_sync(ctx, env_id="e1", direction="down", local_path="tmp/new-subdir")
+
+    assert not result.startswith(("Error", "Sync failed")), f"unexpected sync result: {result}"
+    landed = workspace / "tmp" / "new-subdir" / "embeddings.db"
+    assert landed.is_file(), f"sync-down did not land under the workspace: {result}"
+    assert not (daemon_cwd / "tmp").exists(), "target was created under the daemon cwd instead"
+
+
+def test_resolve_local_path_joins_workspace_and_refuses_escapes(tmp_path):
+    """#2646: relative paths resolve against the workspace even when absent,
+    but must never escape it; without a workspace the cwd fallback remains."""
+    from contrib.skills.scavenger.tools import _resolve_local_path
+
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    ctx = MagicMock()
+    ctx.config.workspace_path = str(workspace)
+
+    # A path that does not exist yet still resolves inside the workspace.
+    assert _resolve_local_path(ctx, "tmp/new-subdir") == os.path.realpath(str(workspace / "tmp" / "new-subdir"))
+
+    # Existing relative paths keep resolving under the workspace (unchanged).
+    (workspace / "out").mkdir()
+    assert _resolve_local_path(ctx, "out") == os.path.realpath(str(workspace / "out"))
+
+    # ".." escapes are refused instead of resolving elsewhere.
+    assert _resolve_local_path(ctx, "../evil") is None
+    assert _resolve_local_path(ctx, "tmp/../../evil") is None
+
+    # Absolute paths keep passing through (unchanged behavior).
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    assert _resolve_local_path(ctx, str(elsewhere)) == str(elsewhere)
+
+    # Without a configured workspace, cwd-relative resolution remains.
+    ctx_no_ws = MagicMock()
+    ctx_no_ws.config.workspace_path = None
+    assert _resolve_local_path(ctx_no_ws, "out") == os.path.abspath("out")
+
+
+def test_scavenger_env_sync_errors_on_workspace_escape(tmp_path, monkeypatch):
+    """#2646: an escaping local_path must surface as an error, not fall back to
+    the daemon cwd (which would bypass the workspace containment)."""
+    from contrib.skills.scavenger import tools
+
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    monkeypatch.chdir(tmp_path)
+
+    ctx = MagicMock()
+    ctx.config.workspace_path = str(workspace)
+
+    res = EnvReservation(env_id="e1", host="box", kind="container", created_at=0.0, expires_at=10**11, ttl_seconds=60)
+    host = HostConfig(name="box", ssh_alias="scavenger-box", engine="docker")
+
+    with (
+        patch.object(tools, "load_fleet_config", return_value={"box": host}),
+        patch.object(tools, "find_lease", return_value=res),
+        patch.object(tools, "env_sync") as sync,
+    ):
+        result = scavenger_env_sync(ctx, env_id="e1", direction="down", local_path="../evil")
+
+    assert result.startswith("Error"), f"escape was not refused: {result}"
+    sync.assert_not_called()
+
+
 def test_scavenger_probe(mock_fleet):
     ctx = MagicMock()
     with patch("contrib.skills.scavenger.tools.load_fleet_config", return_value=mock_fleet):

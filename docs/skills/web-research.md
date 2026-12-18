@@ -1,9 +1,49 @@
-# Web Research — Pluggable Search
+# Web Research — Pluggable Search and Deep Research
 
 The bundled `web_research` skill exposes a `web_search` tool backed by
 pluggable search providers: self-hosted [SearXNG](https://docs.searxng.org/),
 [Brave Search](https://brave.com/search/api/), and/or
-[Exa](https://docs.exa.ai/). Part of the native web research epic (#2616).
+[Exa](https://docs.exa.ai/), plus a `web_research` deep-research pipeline
+that turns one question into a cited Markdown report. Part of the native web
+research epic (#2616).
+
+## Deep research
+
+`web_research(query, mode="balanced")` runs an iterative multi-phase
+pipeline (see [`research.py`](../../src/decafclaw/skills/web_research/research.py)):
+
+- **URL prefetch** — http(s) URLs in the question are fetched and analyzed
+  up front, stripped from the search queries, and their extracted links seed
+  the first iteration.
+- **Planning** — an LLM pass formulates the objective, dependency-ordered
+  sub-questions, a `complexity` rating (`simple`/`moderate`/`complex` that
+  bounds report length and target citations independently of `mode`), and
+  search queries.
+- **Search -> fetch -> analyze loop** — providers (#2617) answer the queries;
+  the top unseen URLs are fetched through the tiered pipeline (#2618), or
+  skipped when a provider's inline passages suffice. A per-page content
+  analyst extracts claims, a 2–3 sentence summary, relevance/reliability
+  scores, and follow-up links validated against a per-page candidate
+  allowlist (invented URLs are dropped). From `balanced` up, links are
+  aggregated across pages (frequency x parent-page quality) for a bounded
+  second-hop pass. A gap evaluator refines queries between iterations
+  (skipped on the final one). Iteration-1 search/fetch failure rates above
+  `research_failfast_search_rate`/`research_failfast_analyze_rate` abort with
+  an insufficient-data error.
+- **Cited writing** — low-quality sources are filtered, summaries are fitted
+  to `research_outline_budget_chars`, and an outliner assigns sections. Each
+  source carries a short opaque ID (`[a1b2c3]`); only outline-cited sources
+  get full text in the Writer prompt, which cites with `[id]` tokens.
+  Post-processing rewrites tokens into numbered `[1]`/`[2]` citations plus a
+  `## Sources` section; the verified mapping is also in the structured data.
+- **Verification judge (`deep` only)** — scores the draft against the sources
+  and triggers up to 2 revision passes.
+
+`mode` sets the work budget: `fast` (1 iteration, no link following),
+`balanced` (up to 3 iterations, aggregated second hops), `deep` (up to 5
+iterations, judge review). Per-role models: `analyst_model_name` (fast/local
+per-page extraction) and `synth_model_name` (planning/synthesis/judging),
+resolved through `config.model_configs`.
 
 ## How it works
 
@@ -64,6 +104,13 @@ Other knobs:
 | `request_timeout_sec` | `SKILLS_WEB_RESEARCH_REQUEST_TIMEOUT_SEC` | `30` | Per-request HTTP timeout |
 | `max_retries` | `SKILLS_WEB_RESEARCH_MAX_RETRIES` | `2` | Per-query retries on transient errors |
 | `retry_backoff_sec` | `SKILLS_WEB_RESEARCH_RETRY_BACKOFF_SEC` | `0.5` | Exponential backoff base |
+| `analyst_model_name` | `WEB_RESEARCH_ANALYST_MODEL` | `""` | Per-role model for per-page claim extraction (deep research) |
+| `synth_model_name` | `WEB_RESEARCH_SYNTH_MODEL` | `""` | Per-role model for planning, synthesis, and judging (deep research) |
+| `research_prefetch_max_urls` | — | `3` | Cap on question URLs prefetched before planning |
+| `research_inline_min_chars` | — | `400` | Inline passage length that skips a fetch |
+| `research_failfast_search_rate` | — | `0.5` | Iteration-1 search failure rate that aborts |
+| `research_failfast_analyze_rate` | — | `0.5` | Iteration-1 fetch/analysis failure rate that aborts |
+| `research_outline_budget_chars` | — | `20000` | Summary budget fitted into the outline prompt |
 
 For web reading and extraction (specific URLs), pair `web_search` with
 `web_fetch` or the `tabstack` skill tools.
@@ -72,4 +119,7 @@ For web reading and extraction (specific URLs), pair `web_search` with
 
 - [Skills System Overview](overview.md): trust tiers, `SkillConfig` resolution, and the bundled-skill catalog.
 - [Configuration](../setup/config.md): env vars and `config.skills` overrides.
-- Tests: [`tests/test_web_research_skill.py`](../../tests/test_web_research_skill.py).
+- Tests: [`tests/test_web_research_skill.py`](../../tests/test_web_research_skill.py),
+  [`tests/test_web_research_pipeline.py`](../../tests/test_web_research_pipeline.py)
+  (deep-research pipeline), [`tests/test_json_repair.py`](../../tests/test_json_repair.py)
+  (LLM JSON parsing used by the pipeline).
