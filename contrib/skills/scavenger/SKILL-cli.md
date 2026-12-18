@@ -20,7 +20,7 @@ python3 path/to/scavenger.py [--config FLEET_JSON] <command> [--json] ...
 - `env-create` always prints JSON.
 - Environment ids must match `^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,62}$`; they become container/volume names and remote workspace paths.
 - Always `probe` first. Do not assume which hosts exist.
-- Always `env-destroy` an environment when you finish. Leases also expire (`--ttl`, default 2h), and `reap` removes expired ones.
+- Always `env-destroy` an environment when you finish. Leases also expire (`--ttl`, default 2h), and `reap` removes expired ones. For long or interactive jobs, `env-renew ID` extends the lease in place instead of over-allocating a big initial TTL; with `--idle-timeout`, renewing is also what keeps an idle-reaped environment alive.
 
 ## Commands
 
@@ -32,8 +32,9 @@ python3 path/to/scavenger.py [--config FLEET_JSON] <command> [--json] ...
 | `release HOST` | Remove the hold flag from a host so it becomes eligible again. |
 | `run CMD [--repo DIR] [--host H] [--arch A] [--image I] [--mem M] [--cpus N] [--timeout S] [--force]` | One-shot job in a throwaway container. `--repo` sends the git HEAD of DIR into `/workspace`. With `--json`, stdout and stderr come back in the JSON. |
 | `exec-native HOST CMD [--timeout S]` | Run a command directly on the host OS as the scavenger user. |
-| `env-create ID [--host H] [--kind container\|native] [--image I] [--recipe R] [--recipes-dir DIR] [--setup-script F] [--sync-dir DIR] [--ttl 2h] [--arch A] [--env K=V]...` | Reserve a stateful environment. `--env` variables are stored on the controller (0600) and passed to every later `env-exec`; they never reach container labels. |
+| `env-create ID [--host H] [--kind container\|native] [--image I] [--recipe R] [--recipes-dir DIR] [--setup-script F] [--sync-dir DIR] [--ttl 2h] [--idle-timeout DUR] [--arch A] [--env K=V]...` | Reserve a stateful environment. `--env` variables are stored on the controller (0600) and passed to every later `env-exec`; they never reach container labels. `--idle-timeout DUR` (e.g. `30m`) reaps the environment when no exec/renew activity lands within the window. |
 | `env-exec ID CMD [--timeout S]` | Run a command in the environment. |
+| `env-renew ID [--ttl 2h]` | Extend an active lease in place (keep-awake) without destroying or restarting the environment; also resets an idle-timeout window. Refuses expired leases. |
 | `env-info ID` | Show host, target, and remaining TTL. |
 | `env-sync ID up\|down DIR` | Copy files into `/workspace` (`up`) or out of it (`down`). |
 | `env-list` | List active leases. |
@@ -63,6 +64,7 @@ S=path/to/scavenger.py
 python3 $S probe --json
 python3 $S env-create build1 --recipe node-dev --sync-dir . --ttl 1h
 python3 $S env-exec build1 'cd /workspace && npm ci && npm test' --json
+python3 $S env-renew build1 --ttl 2h        # keep-awake: extend the lease in place
 python3 $S env-sync build1 down ./artifacts
 python3 $S env-destroy build1
 ```
