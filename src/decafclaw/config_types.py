@@ -556,6 +556,14 @@ class ReflectionConfig:
     max_retries: int = 2
     visibility: str = "hidden"  # hidden | visible | debug
     max_tool_result_len: int = 2000  # max chars per tool result shown to judge
+    # Pre-write edit-safety judge (#530): opt-in. When true, calls to the
+    # mutating file tools (workspace_write, workspace_edit, vault_write,
+    # vault_edit) are evaluated by a judge model before execution, routed
+    # through the shared judge-model ladder (verifier_model, #591). An
+    # ``abort`` verdict returns a synthetic error result instead of mutating
+    # disk; judge errors fail open. Prompt template: prompts/PRE_WRITE_SAFETY.md
+    # (per-agent override: data/{agent_id}/PRE_WRITE_SAFETY.md).
+    pre_write_safety_judge: bool = False
 
     def resolved(self, config) -> ReflectionConfig:
         """Return copy with empty url/model/api_key filled from config.llm."""

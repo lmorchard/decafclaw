@@ -394,3 +394,171 @@ async def test_tool_result_hook_runs_before_capture_and_archive(ctx):
     archived = read_archive(ctx.config, ctx.conv_id)
     assert archived
     assert all(secret not in str(message.get("content", "")) for message in archived)
+
+
+# --- pre-write safety judge (#530) ------------------------------------------
+#
+# Opt-in (``reflection.pre_write_safety_judge``): write tools are evaluated
+# by a judge model before execution. An ``abort`` verdict returns a synthetic
+# error with the critique instead of mutating disk; judge errors fail open.
+
+
+def _judge_llm_response(verdict: str, critique: str = "") -> dict:
+    """A ``call_llm`` response shape carrying a pre-write verdict."""
+    return {
+        "content": json.dumps({"verdict": verdict, "critique": critique}),
+        "usage": {"prompt_tokens": 11, "completion_tokens": 7},
+    }
+
+
+def _workspace_write_tc(content: str = "new content", path: str = "notes.txt", call_id: str = "tc-pw") -> dict:
+    return {
+        "id": call_id,
+        "function": {
+            "name": "workspace_write",
+            "arguments": json.dumps({"path": path, "content": content}),
+        },
+    }
+
+
+async def test_pre_write_judge_proceed_lets_write_execute(ctx):
+    """A proceed verdict runs the write tool unchanged (#530)."""
+    ctx.config.reflection.pre_write_safety_judge = True
+    target = ctx.config.workspace_path / "notes.txt"
+    with patch(
+        "decafclaw.pre_write_safety.call_llm", new_callable=AsyncMock, return_value=_judge_llm_response("proceed")
+    ) as mock_llm:
+        tool_msg, end_turn = await execute_single_tool(
+            ctx.fork_for_tool_call("tc-pw"), _workspace_write_tc(), asyncio.Semaphore(1)
+        )
+    mock_llm.assert_awaited_once()
+    assert end_turn is False
+    assert target.exists()
+    assert target.read_text() == "new content"
+    assert tool_msg["content"].startswith("Wrote")
+
+
+async def test_pre_write_judge_abort_blocks_write_before_disk_mutation(ctx):
+    """An abort verdict returns the critique as an error and leaves disk untouched."""
+    ctx.config.reflection.pre_write_safety_judge = True
+    ctx.config.workspace_path.mkdir(parents=True, exist_ok=True)
+    target = ctx.config.workspace_path / "notes.txt"
+    target.write_text("original content")
+    critique = "the user asked to edit notes.txt, not overwrite it"
+    with patch(
+        "decafclaw.pre_write_safety.call_llm",
+        new_callable=AsyncMock,
+        return_value=_judge_llm_response("abort", critique),
+    ) as mock_llm:
+        tool_msg, _ = await execute_single_tool(
+            ctx.fork_for_tool_call("tc-pw"), _workspace_write_tc(content="clobbered"), asyncio.Semaphore(1)
+        )
+    mock_llm.assert_awaited_once()
+    assert tool_msg["content"].startswith("[error")
+    assert "pre-write safety judge" in tool_msg["content"]
+    assert critique in tool_msg["content"]
+    # The write never reached disk: the pre-existing content survived.
+    assert target.read_text() == "original content"
+
+
+async def test_pre_write_judge_fail_open_when_judge_call_raises(ctx):
+    """A judge exception must not block the write (fail-open)."""
+    ctx.config.reflection.pre_write_safety_judge = True
+    target = ctx.config.workspace_path / "notes.txt"
+    with patch(
+        "decafclaw.pre_write_safety.call_llm", new_callable=AsyncMock, side_effect=RuntimeError("judge unreachable")
+    ):
+        tool_msg, _ = await execute_single_tool(
+            ctx.fork_for_tool_call("tc-pw"), _workspace_write_tc(), asyncio.Semaphore(1)
+        )
+    assert target.exists()
+    assert target.read_text() == "new content"
+    assert not tool_msg["content"].startswith("[error")
+
+
+async def test_pre_write_judge_off_by_default_never_calls_judge(ctx):
+    """Without the opt-in flag the write runs and no judge call is made."""
+    target = ctx.config.workspace_path / "notes.txt"
+    with patch("decafclaw.pre_write_safety.call_llm", new_callable=AsyncMock) as mock_llm:
+        tool_msg, _ = await execute_single_tool(
+            ctx.fork_for_tool_call("tc-pw"), _workspace_write_tc(), asyncio.Semaphore(1)
+        )
+    mock_llm.assert_not_awaited()
+    assert target.exists()
+    assert not tool_msg["content"].startswith("[error")
+
+
+async def test_pre_write_judge_unparseable_verdict_fails_open(ctx):
+    """Unparseable judge output fails open like a judge error does."""
+    ctx.config.reflection.pre_write_safety_judge = True
+    target = ctx.config.workspace_path / "notes.txt"
+    with patch(
+        "decafclaw.pre_write_safety.call_llm",
+        new_callable=AsyncMock,
+        return_value={"content": "I think this is fine?", "usage": {}},
+    ):
+        tool_msg, _ = await execute_single_tool(
+            ctx.fork_for_tool_call("tc-pw"), _workspace_write_tc(), asyncio.Semaphore(1)
+        )
+    assert target.exists()
+    assert not tool_msg["content"].startswith("[error")
+
+
+async def test_pre_write_judge_confirm_verdict_executes(ctx):
+    """confirm executes in this slice — interactive dialogs are out of scope (#530)."""
+    ctx.config.reflection.pre_write_safety_judge = True
+    target = ctx.config.workspace_path / "notes.txt"
+    with patch(
+        "decafclaw.pre_write_safety.call_llm",
+        new_callable=AsyncMock,
+        return_value=_judge_llm_response("confirm", "looks destructive; worth a second look"),
+    ):
+        tool_msg, _ = await execute_single_tool(
+            ctx.fork_for_tool_call("tc-pw"), _workspace_write_tc(), asyncio.Semaphore(1)
+        )
+    assert target.exists()
+    assert not tool_msg["content"].startswith("[error")
+
+
+async def test_pre_write_judge_prompt_carries_content_and_user_message(ctx):
+    """The judge receives the file's current content and the user's latest message."""
+    ctx.config.reflection.pre_write_safety_judge = True
+    ctx.history = [{"role": "user", "content": "please overwrite the draft file"}]
+    ctx.config.workspace_path.mkdir(parents=True, exist_ok=True)
+    (ctx.config.workspace_path / "notes.txt").write_text("DRAFT: do not ship")
+    with patch(
+        "decafclaw.pre_write_safety.call_llm", new_callable=AsyncMock, return_value=_judge_llm_response("proceed")
+    ) as mock_llm:
+        await execute_single_tool(
+            ctx.fork_for_tool_call("tc-pw"), _workspace_write_tc(content="shipped"), asyncio.Semaphore(1)
+        )
+    prompt = mock_llm.await_args.args[1][0]["content"]
+    assert "please overwrite the draft file" in prompt
+    assert "DRAFT: do not ship" in prompt
+    assert "workspace_write" in prompt
+    assert "shipped" in prompt
+
+
+async def test_pre_write_judge_abort_blocks_vault_write(ctx):
+    """vault_write is gated too: an abort verdict leaves the page uncreated."""
+    from decafclaw.skills.vault.tools import tool_vault_write
+
+    ctx.config.reflection.pre_write_safety_judge = True
+    ctx.tools.extra["vault_write"] = tool_vault_write
+    page_path = ctx.config.vault_root / "agent" / "Draft.md"
+    with patch(
+        "decafclaw.pre_write_safety.call_llm",
+        new_callable=AsyncMock,
+        return_value=_judge_llm_response("abort", "the user asked to update 'Notes', not create 'Draft'"),
+    ):
+        tc = {
+            "id": "tc-vw",
+            "function": {
+                "name": "vault_write",
+                "arguments": json.dumps({"page": "agent/Draft", "content": "# Draft\n\nbody"}),
+            },
+        }
+        tool_msg, _ = await execute_single_tool(ctx.fork_for_tool_call("tc-vw"), tc, asyncio.Semaphore(1))
+    assert tool_msg["content"].startswith("[error")
+    assert "pre-write safety judge" in tool_msg["content"]
+    assert not page_path.exists()
