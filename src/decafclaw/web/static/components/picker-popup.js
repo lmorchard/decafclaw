@@ -1,4 +1,4 @@
-import { LitElement, html, nothing } from 'lit';
+import { LitElement, html, nothing, render } from 'lit';
 
 /**
  * @typedef {{ value: string, label: string, selected?: boolean,
@@ -66,6 +66,8 @@ export class PickerPopup extends LitElement {
     this._query = '';
     this._highlight = 0;
     this._panelStyle = '';
+    /** @type {HTMLElement|null} */
+    this._panelMount = null;
   }
 
   connectedCallback() {
@@ -73,6 +75,15 @@ export class PickerPopup extends LitElement {
     document.addEventListener('click', this.#onDocClick);
     window.addEventListener('resize', this.#onViewportChange);
     window.addEventListener('scroll', this.#onViewportChange, true);
+    // Body-level mount so the panel escapes transformed ancestors (#2649):
+    // the mobile sheet's translateX/translateY would otherwise become the
+    // containing block for the panel's `position: fixed` and clip or push it
+    // off-screen. Mirrors context-inspector.js / subagent-panel.js.
+    if (!this._panelMount) {
+      this._panelMount = document.createElement('div');
+      this._panelMount.className = 'picker-popup-mount';
+      document.body.appendChild(this._panelMount);
+    }
   }
 
   disconnectedCallback() {
@@ -80,6 +91,11 @@ export class PickerPopup extends LitElement {
     document.removeEventListener('click', this.#onDocClick);
     window.removeEventListener('resize', this.#onViewportChange);
     window.removeEventListener('scroll', this.#onViewportChange, true);
+    if (this._panelMount) {
+      render(nothing, this._panelMount);
+      this._panelMount.remove();
+      this._panelMount = null;
+    }
   }
 
   /** Close the panel without picking. Callers use this when their own state
@@ -90,7 +106,7 @@ export class PickerPopup extends LitElement {
 
   #onDocClick = (/** @type {MouseEvent} */ e) => {
     if (!this._open) return;
-    if (e.target instanceof Node && this.contains(e.target)) return;
+    if (e.target instanceof Node && (this.contains(e.target) || this._panelMount?.contains(e.target))) return;
     this.#close(false);
   };
 
@@ -100,13 +116,18 @@ export class PickerPopup extends LitElement {
 
   /** @param {Map<string, unknown>} changed */
   updated(changed) {
+    // The panel lives outside the component's render root, so every update
+    // re-renders it into the body-level mount explicitly (#2649).
+    if (this._panelMount) {
+      render(this._open && !this.inline ? this.#panelTemplate() : nothing, this._panelMount, { host: this });
+    }
     if (changed.has('_open') && this._open && !changed.get('_open')) {
       if (!this.inline) this.#positionPanel();
-      const search = /** @type {HTMLInputElement | null} */ (this.querySelector('.picker-popup-search'));
+      const search = /** @type {HTMLInputElement | null} */ (this._panelMount?.querySelector('.picker-popup-search'));
       search?.focus();
     }
     if (changed.has('_highlight')) {
-      const row = /** @type {HTMLElement | null} */ (this.querySelector('.picker-popup-option.highlighted'));
+      const row = /** @type {HTMLElement | null} */ (this._panelMount?.querySelector('.picker-popup-option.highlighted'));
       row?.scrollIntoView?.({ block: 'nearest' });
     }
   }
@@ -327,6 +348,38 @@ export class PickerPopup extends LitElement {
     `;
   }
 
+  /**
+   * The portal content: sheet header (mobile cancel affordance, #2649) plus
+   * search and list. Rendered into the body-level mount on every update;
+   * `nothing` while closed or inline, which empties the mount.
+   */
+  #panelTemplate() {
+    return html`
+      <div
+        class="picker-popup-panel"
+        style=${this._panelStyle}
+        @keydown=${(/** @type {KeyboardEvent} */ e) => {
+          if (e.key === 'Escape') {
+            e.preventDefault();
+            this.#close(true);
+          }
+        }}
+      >
+        <div class="picker-popup-sheet-header">
+          <span class="picker-popup-sheet-title">${this.label || this.placeholder || 'Select…'}</span>
+          <button
+            type="button"
+            class="picker-popup-close dc-overlay-close-x"
+            aria-label="Close"
+            @click=${() => this.#close(true)}
+          >×</button>
+        </div>
+        ${this.#renderSearch()}
+        ${this.#renderList()}
+      </div>
+    `;
+  }
+
   render() {
     const selected = this.#selectedItem();
 
@@ -339,6 +392,9 @@ export class PickerPopup extends LitElement {
       `;
     }
 
+    // The panel is not part of this template: it portals to the body-level
+    // mount (see `updated` / `#panelTemplate`) so no transformed ancestor can
+    // become its containing block (#2649).
     return html`
       <div class="picker-popup-root">
         <button
@@ -359,21 +415,6 @@ export class PickerPopup extends LitElement {
           ${selected?.warn ? html`<span class="picker-popup-warning" title=${selected.warn}>${selected.warn}</span>` : nothing}
           <span class="picker-popup-caret" aria-hidden="true">▾</span>
         </button>
-        ${this._open ? html`
-          <div
-            class="picker-popup-panel"
-            style=${this._panelStyle}
-            @keydown=${(/** @type {KeyboardEvent} */ e) => {
-              if (e.key === 'Escape') {
-                e.preventDefault();
-                this.#close(true);
-              }
-            }}
-          >
-            ${this.#renderSearch()}
-            ${this.#renderList()}
-          </div>
-        ` : nothing}
       </div>
     `;
   }

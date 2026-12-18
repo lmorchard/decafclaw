@@ -133,6 +133,16 @@ async function mountSurface(/** @type {string} */ tag, /** @type {Record<string,
 }
 
 /**
+ * Scope holding the open panel's chrome (#2649): the popup's body-level
+ * portal mount, which escapes transformed ancestors. Falls back to the popup
+ * itself when no panel is portaled.
+ * @param {any} popup
+ */
+function panelRoot(popup) {
+  return popup?._panelMount?.querySelector('.picker-popup-panel') ? popup._panelMount : popup;
+}
+
+/**
  * The adornment text a surface actually renders for the shared store: what the
  * selected (unconfigured) row and the default model's row carry, plus the
  * trigger's warning and badge when the surface has one.
@@ -145,10 +155,10 @@ async function adornmentSignature(surfaceEl) {
   await popup?.updateComplete;
 
   const trigger = /** @type {HTMLElement|null} */ (popup?.querySelector('.picker-popup-trigger'));
-  const selected = /** @type {HTMLElement|null} */ (popup?.querySelector('.picker-popup-option.selected'));
+  const selected = /** @type {HTMLElement|null} */ (panelRoot(popup).querySelector('.picker-popup-option.selected'));
   expect(selected).toBeTruthy(); // the active model stays visible and selected
 
-  const defaultRow = [...popup.querySelectorAll('.picker-popup-option')]
+  const defaultRow = [...panelRoot(popup).querySelectorAll('.picker-popup-option')]
     .find((row) => row.dataset.value === DEFAULT_MODEL);
 
   return {

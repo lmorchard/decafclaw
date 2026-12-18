@@ -248,6 +248,47 @@ def test_browser_mobile_full_height_model_picker(built_static, chromium, config)
         page.wait_for_function("() => document.querySelector('.picker-popup-panel') === null")
 
 
+def test_browser_mobile_model_picker_sheet_fits_and_cancels(built_static, chromium, config):
+    """#2649: at phone width the picker opens as a full-screen sheet that
+    fits the viewport and carries a close control which dismisses it without
+    changing the selected model. Pre-fix the panel was a fixed descendant of
+    the transformed sheet, so its geometry resolved against the sheet's box
+    and edges fell outside the viewport with no way to cancel."""
+    conv_id = seed_conversation(config, "Picker sheet")
+    _seed_many_models(config)
+    with browser_scenario(built_static, chromium, config, viewport=MOBILE_VIEWPORT) as scenario:
+        page = scenario.page
+        _goto_chat(page, scenario, conv_id)
+
+        page.click("chat-input .conversation-actions-btn")
+        page.wait_for_function("() => document.querySelector('conversation-sidebar').hasAttribute('mobile-open')")
+        page.wait_for_selector("conversation-sidebar .dock-footer model-picker .picker-popup-trigger")
+        trigger = "conversation-sidebar .dock-footer model-picker .picker-popup-trigger"
+        before = page.evaluate("(sel) => document.querySelector(sel).textContent", trigger)
+        page.click(trigger)
+        page.wait_for_selector(".picker-popup-panel .picker-popup-close")
+
+        # The sheet fills the viewport: no edge clipped off-screen.
+        geom = page.evaluate(
+            """() => {
+            const r = document.querySelector('.picker-popup-panel').getBoundingClientRect();
+            return {top: r.top, bottom: r.bottom, left: r.left, right: r.right,
+                    vw: innerWidth, vh: innerHeight};
+        }"""
+        )
+        assert geom["top"] >= -1, f"sheet top {geom['top']}px is clipped above the viewport"
+        assert geom["bottom"] <= geom["vh"] + 1, f"sheet bottom {geom['bottom']}px is clipped below the viewport"
+        assert geom["left"] >= -1 and geom["right"] <= geom["vw"] + 1, "sheet is clipped horizontally"
+
+        # The close control is a visible tap target and dismisses without picking.
+        box = page.locator(".picker-popup-close").bounding_box()
+        assert box is not None and box["height"] >= 44, "close control is not a visible tap target"
+        page.click(".picker-popup-close")
+        page.wait_for_function("() => document.querySelector('.picker-popup-panel') === null")
+        after = page.evaluate("(sel) => document.querySelector(sel).textContent", trigger)
+        assert after == before, "closing the sheet changed the selected model"
+
+
 def test_browser_desktop_unchanged(built_static, chromium, config):
     """#2608: at >= 640px nothing changes — no hamburger, no mobile bar,
     and the desktop control strip still renders. #2610 adds: the desktop

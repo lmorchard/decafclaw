@@ -87,6 +87,17 @@ function pickerFor(el, id) {
   return /** @type {any} */ (el.querySelector(`#${id}`));
 }
 
+/**
+ * Scope holding the open panel's chrome (#2649): the nested popup's
+ * body-level portal mount, which escapes transformed ancestors. Falls back
+ * to the host when no panel is portaled (closed).
+ * @param {any} host
+ */
+function panelRoot(host) {
+  const popup = host?._panelMount ? host : host?.querySelector('picker-popup');
+  return popup?._panelMount?.querySelector('.picker-popup-panel') ? popup._panelMount : host;
+}
+
 /** @param {any} picker */
 async function openPicker(picker) {
   picker.querySelector('.picker-popup-trigger').click();
@@ -98,7 +109,7 @@ async function openPicker(picker) {
 /** @param {any} picker @param {string} model */
 async function chooseModel(picker, model) {
   await openPicker(picker);
-  const row = [...picker.querySelectorAll('.picker-popup-option')]
+  const row = [...panelRoot(picker).querySelectorAll('.picker-popup-option')]
     .find((option) => option.dataset.value === model);
   expect(row).toBeTruthy();
   row.click();
@@ -234,11 +245,11 @@ describe('model-catalog component', () => {
     expect(select.querySelector('.picker-popup-trigger').textContent).toContain('local/llama3.2');
 
     await openPicker(select);
-    expect(select.querySelector('[data-value=""]').textContent).toContain('(config.json default)');
-    const selected = select.querySelector('.picker-popup-option.selected');
+    expect(panelRoot(select).querySelector('[data-value=""]').textContent).toContain('(config.json default)');
+    const selected = panelRoot(select).querySelector('.picker-popup-option.selected');
     expect(selected.dataset.value).toBe('local/llama3.2');
 
-    const row = [...select.querySelectorAll('.picker-popup-option')]
+    const row = [...panelRoot(select).querySelectorAll('.picker-popup-option')]
       .find((option) => option.dataset.value === 'hand-model');
     row.click();
     await select.updateComplete;
@@ -261,11 +272,11 @@ describe('model-catalog component', () => {
     expect(select.querySelector('.picker-popup-trigger').textContent).toContain('(use conversation model)');
 
     await openPicker(select);
-    expect(select.querySelector('.picker-popup-option.selected').dataset.value).toBe('');
-    expect([...select.querySelectorAll('.picker-popup-option')].map(o => o.dataset.value))
+    expect(panelRoot(select).querySelector('.picker-popup-option.selected').dataset.value).toBe('');
+    expect([...panelRoot(select).querySelectorAll('.picker-popup-option')].map(o => o.dataset.value))
       .toEqual(['', 'hand-model', 'local/llama3.2']);
 
-    const row = [...select.querySelectorAll('.picker-popup-option')]
+    const row = [...panelRoot(select).querySelectorAll('.picker-popup-option')]
       .find((option) => option.dataset.value === 'hand-model');
     row.click();
     await select.updateComplete;
@@ -325,17 +336,17 @@ describe('model-catalog component', () => {
       .toContain('(config.json reflection / inherit)');
 
     await openPicker(select);
-    expect([...select.querySelectorAll('.picker-popup-option')].map(o => o.dataset.value))
+    expect([...panelRoot(select).querySelectorAll('.picker-popup-option')].map(o => o.dataset.value))
       .toEqual(['', 'hand-model', 'local/llama3.2']);
     // Inherit (empty pointer) is the default when nothing is selected.
-    expect(select.querySelector('.picker-popup-option.selected').dataset.value).toBe('');
+    expect(panelRoot(select).querySelector('.picker-popup-option.selected').dataset.value).toBe('');
 
     const verifier = pickerFor(el, 'catalog-verifier-picker');
     expect(verifier).toBeTruthy();
     expect(verifier.querySelector('.picker-popup-trigger').textContent)
       .toContain('(config.json verifier / inherit)');
     await openPicker(verifier);
-    expect([...verifier.querySelectorAll('.picker-popup-option')].map(o => o.dataset.value))
+    expect([...panelRoot(verifier).querySelectorAll('.picker-popup-option')].map(o => o.dataset.value))
       .toEqual(['', 'hand-model', 'local/llama3.2']);
   });
 
