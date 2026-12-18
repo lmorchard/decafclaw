@@ -402,13 +402,6 @@ export class MiseInspector extends LitElement {
     }
   }
 
-  #renderBadge() {
-    const count = this._snapshot?.attention_count || 0;
-    if (!count) return nothing;
-    const label = count > 99 ? '99+' : String(count);
-    return html`<span class="mise-badge">${label}</span>`;
-  }
-
   /** @param {string} pointer */
   #renderPointer(pointer) {
     if (/^https?:\/\//i.test(pointer)) {
@@ -644,20 +637,18 @@ export class MiseInspector extends LitElement {
   }
 
   render() {
-    const count = this._snapshot?.attention_count || 0;
     // The panel itself is rendered into a body-level mount in updated();
     // only the button lives in the component's normal render tree.
     return html`
       <button
-        class="mise-btn ${count ? 'has-attention' : ''}"
+        class="mise-btn"
         type="button"
-        aria-label=${count ? `Mise en Place (${count} needing attention)` : 'Mise en Place'}
+        aria-label="Mise en Place"
         aria-expanded=${this._open}
         title="Mise en Place — current state board"
         @click=${() => this.#togglePanel()}
       >
         <span class="mise-icon" aria-hidden="true">🧺</span>
-        ${this.#renderBadge()}
       </button>
     `;
   }
