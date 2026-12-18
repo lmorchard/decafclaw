@@ -5,6 +5,12 @@ tool fans queries out concurrently, merges per-query results with Reciprocal
 Rank Fusion, caps results per domain for source diversity, and falls through a
 configurable provider order when a backend fails.
 
+Deep research (#2619): ``web_research(query, mode)`` runs the iterative
+multi-phase pipeline in ``research.py`` — URL prefetch, LLM planning, a
+search/fetch/analyze loop with allowlisted link following and gap refinement,
+and a citation-grounded report (short-ID citations rewritten to numbered
+``[1]``/``[2]`` + ``## Sources``), with a verification judge in ``deep`` mode.
+
 Reading and extraction (#2618):
 
 - ``web_extract_markdown(url, use_browser=False)`` — clean Markdown + title +
@@ -27,6 +33,7 @@ from typing import TYPE_CHECKING, Any
 
 from decafclaw.media import ToolResult, WidgetRequest
 from decafclaw.skill_state import skill_state
+from decafclaw.skills.web_research import research
 from decafclaw.skills.web_research.convert import html_to_markdown, is_pdf, pdf_to_text
 from decafclaw.skills.web_research.fetch import FetchConfig, FetchedPage, FetchError, fetch_page
 from decafclaw.skills.web_research.llm_extract import ExtractionError, llm_extract_json
@@ -98,6 +105,16 @@ class SkillConfig:
     model_name: str = field(default="", metadata={"env_alias": "WEB_RESEARCH_MODEL"})
     fetch_timeout_sec: float = field(default=30.0, metadata={"env_alias": "WEB_RESEARCH_FETCH_TIMEOUT_SEC"})
     max_bytes: int = field(default=5_000_000, metadata={"env_alias": "WEB_RESEARCH_MAX_BYTES"})
+    # Deep research pipeline (#2619): per-role model overrides resolve through
+    # config.model_configs — a fast/local model for per-page claim extraction,
+    # a default/stronger model for planning, synthesis, and judging.
+    analyst_model_name: str = field(default="", metadata={"env_alias": "WEB_RESEARCH_ANALYST_MODEL"})
+    synth_model_name: str = field(default="", metadata={"env_alias": "WEB_RESEARCH_SYNTH_MODEL"})
+    research_prefetch_max_urls: int = 3
+    research_inline_min_chars: int = 400
+    research_failfast_search_rate: float = 0.5
+    research_failfast_analyze_rate: float = 0.5
+    research_outline_budget_chars: int = 20_000
 
 
 _skill_config = skill_state(SkillConfig())
@@ -429,10 +446,26 @@ async def tool_web_generate(ctx: "Context", url: str, json_schema: dict, instruc
     return await _llm_tool(ctx, url, json_schema, instructions=instructions)
 
 
+async def tool_web_research(ctx: "Context", query: str, mode: str = "balanced") -> ToolResult:
+    """Iterative multi-phase deep research producing a cited Markdown report (#2619)."""
+    log.info("[tool:web_research] mode=%s query=%.120s", mode, query or "")
+    cfg = _skill_config.get()
+    providers = _build_providers(cfg)
+    return await research.run_research(
+        ctx,
+        query or "",
+        mode=mode,
+        cfg=cfg,
+        providers=providers,
+        fetch_config=_fetch_config(),
+    )
+
+
 # -- Registration --------------------------------------------------------------
 
 TOOLS = {
     "web_search": tool_web_search,
+    "web_research": tool_web_research,
     "web_extract_markdown": tool_web_extract_markdown,
     "web_extract_json": tool_web_extract_json,
     "web_generate": tool_web_generate,
@@ -500,6 +533,54 @@ TOOL_DEFINITIONS = [
                     },
                 },
                 "required": ["queries"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "writes": False,
+        # Multi-phase pipeline: planning + up to 5 iterations of
+        # search/fetch/analyze + outline/writing (+ judge revisions in deep
+        # mode). Several LLM round-trips — no wall-clock cap.
+        "timeout": None,
+        "function": {
+            "name": "web_research",
+            "description": (
+                "Run an iterative multi-phase deep-research pipeline and return a cited "
+                "Markdown report: it plans sub-questions, searches across the configured "
+                "providers, fetches and analyzes pages, follows high-value links, checks "
+                "coverage gaps, and writes a report whose claims cite numbered sources "
+                "(deep mode adds a verification-judge pass). Prefer this for thorough "
+                "multi-source investigations ('deep dive on X', 'research X with a cited "
+                "report'); use web_search for a quick single-shot lookup and "
+                "web_extract_markdown to read one known URL. URLs included in the query "
+                "are prefetched and analyzed up front. mode: fast (1 iteration), balanced "
+                "(up to 3), deep (up to 5 + judge review)."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "query": {
+                        "type": "string",
+                        "description": (
+                            "The research question in natural language. Any http(s) URLs in "
+                            "it are fetched and analyzed first and removed from the search "
+                            "queries."
+                        ),
+                    },
+                    "mode": {
+                        "type": "string",
+                        "enum": ["fast", "balanced", "deep"],
+                        "description": (
+                            "Work budget: fast = 1 iteration, no link following; balanced = "
+                            "up to 3 iterations with aggregated second-hop links (default); "
+                            "deep = up to 5 iterations plus a verification-judge revision "
+                            "pass. Report length is bounded by the planner's inferred query "
+                            "complexity, not the mode."
+                        ),
+                    },
+                },
+                "required": ["query"],
             },
         },
     },
