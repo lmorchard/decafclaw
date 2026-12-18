@@ -493,13 +493,21 @@ describe('conversation-sidebar mobile deck (#2609)', () => {
     );
     expect(sidebar.querySelector('.deck-tiles')).toBeTruthy();
 
-    // Dock footer: gauges strip (active — this is the visible instance),
-    // Model pill, and Context % pill.
+    // Dock footer: gauges strip (active — this is the visible instance, and
+    // the #2648 bars variant), Model pill, and Context % pill.
     const gauges = /** @type {any} */ (sidebar.querySelector('.dock-footer host-gauges'));
     expect(gauges).toBeTruthy();
     expect(gauges.active).toBe(true);
+    expect(gauges.bars).toBe(true);
     expect(sidebar.querySelector('.dock-footer model-picker')).toBeTruthy();
     expect(sidebar.querySelector('.deck-context-pill')?.textContent.trim()).toBe('45%');
+
+    // #2648: pills and tiles carry their card-surface classes — the CSS in
+    // mobile.css paints them as flat cards instead of Pico's default buttons.
+    expect(pills.every((b) => b.classList.contains('deck-pill'))).toBe(true);
+    const tiles = [...sidebar.querySelectorAll('.deck-tiles .deck-tile')];
+    expect(tiles.length).toBeGreaterThan(0);
+    expect(tiles.every((b) => b.classList.contains('deck-tile'))).toBe(true);
 
     // The deck replaces the desktop header/footer rather than duplicating
     // the theme, notification, and config controls.
@@ -667,6 +675,8 @@ describe('conversation-sidebar mobile deck (#2609)', () => {
     await sidebar.updateComplete;
     const stop = /** @type {any} */ (tile(sidebar, 'Stop'));
     expect(stop).toBeTruthy();
+    // The danger modifier survives the #2648 card-surface restyle.
+    expect(stop.classList.contains('deck-tile-stop')).toBe(true);
 
     const handler = vi.fn();
     document.addEventListener('stop', handler);
@@ -686,17 +696,58 @@ describe('conversation-sidebar mobile deck (#2609)', () => {
     expect(sidebar.querySelector('.mobile-deck')).toBeTruthy();
   });
 
-  it('shows Files and Sub tiles only with a non-zero count', async () => {
-    const { sidebar } = await mount({ getSubagents: () => [{ conv_id: 's1' }] });
+  it('shows Files and Sub tiles with the design reading order; Sub is always present (#2648)', async () => {
+    // Zero subagents: the tile stays in the grid, dimmed and disabled.
+    const { sidebar } = await mount();
     sidebar.openMobile();
     await sidebar.updateComplete;
-    expect(tile(sidebar, 'Sub (1)')).toBeTruthy();
+    const zero = /** @type {any} */ (tile(sidebar, 'Sub (0)'));
+    expect(zero).toBeTruthy();
+    expect(zero.disabled).toBe(true);
+    expect(zero.classList.contains('deck-tile-dim')).toBe(true);
+    // A disabled tile fires nothing, so the sheet stays open.
+    zero.click();
+    await sidebar.updateComplete;
+    expect(sidebar.hasAttribute('mobile-open')).toBe(true);
+    // Files still omits at zero modified files.
     expect(tile(sidebar, 'Files')).toBeUndefined();
 
-    /** @type {any} */ (tile(sidebar, 'Sub (1)')).click();
+    // One subagent: the same tile becomes live.
+    sidebar.closeMobile();
+    sidebar.store.getSubagents = () => [{ conv_id: 's1' }];
+    sidebar.store.dispatchEvent(new Event('change'));
+    sidebar.openMobile();
     await sidebar.updateComplete;
+    expect(tile(sidebar, 'Sub (0)')).toBeUndefined();
+    const live = /** @type {any} */ (tile(sidebar, 'Sub (1)'));
+    expect(live).toBeTruthy();
+    expect(live.disabled).toBe(false);
+    expect(live.classList.contains('deck-tile-dim')).toBe(false);
+
+    const handler = vi.fn();
+    document.addEventListener('toggle-subagent-panel', handler);
+    live.click();
+    await sidebar.updateComplete;
+    document.removeEventListener('toggle-subagent-panel', handler);
     // The tile fires its panel event and dismisses the sheet.
+    expect(handler).toHaveBeenCalledTimes(1);
+    expect(handler.mock.calls[0][0].detail).toEqual({ convId: 'c1' });
     expect(sidebar.hasAttribute('mobile-open')).toBe(false);
+  });
+
+  it('keeps the design tile order, omitting conditional tiles without reordering', async () => {
+    const { sidebar } = await mount();
+    sidebar.openMobile();
+    await sidebar.updateComplete;
+    const labels = [...sidebar.querySelectorAll('.deck-tiles .deck-tile')].map((b) => b.textContent.trim());
+    // No modified files, not busy, not read-only: Files and Stop omit; the
+    // seven remaining tiles keep the design's reading order.
+    expect(labels).toHaveLength(7);
+    expect(labels.some((l) => l.includes('Files'))).toBe(false);
+    expect(labels.some((l) => l.includes('Stop'))).toBe(false);
+    const wanted = ['Canvas', 'Terminal', 'Visor', 'Side ?', 'Sub (0)', 'Attach', 'Inspect'];
+    const positions = wanted.map((label) => labels.findIndex((l) => l.includes(label)));
+    expect(positions).toEqual([0, 1, 2, 3, 4, 5, 6]);
   });
 
   it('a selected conversation closes the sheet and resets the detent', async () => {
