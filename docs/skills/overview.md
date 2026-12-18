@@ -2,7 +2,7 @@
 
 DecafClaw implements the [Agent Skills](https://agentskills.io) standard for modular capability packages, extended with optional native Python tools (`tools.py`).
 
-## How skills work
+## How it works
 
 1. **Discovery**: startup scans skill directories for `SKILL.md` files and assigns a `trust_tier` based on location.
 2. **Catalog**: `<skill_catalog>` in the system prompt exposes only names and short summaries.
@@ -102,8 +102,19 @@ def init(config, skill_config: SkillConfig):
 ## Bundled skills
 
 - **Always-loaded**: `vault` ([Vault](../memory/vault.md)), `background` ([Background Wake](../behavior/background-wake.md)), `mcp` ([MCP Servers](../tools/mcp-servers.md))
-- **On-demand / user-invocable**: `agent-audit` ([Agent Profiles](../agents/profiles.md)), `agent-creator` ([Agent Profiles](../agents/profiles.md)), `claude_code`, `deploy_watch` ([Post-Deploy Health Watch](../behavior/deploy-watch.md)), `dream` ([Dream](../memory/dream-consolidation.md)), `garden` ([Dream & Garden](../memory/dream-consolidation.md)), `health`, `ingest` ([Ingest](ingest.md)), `marimo` ([Marimo](marimo.md)), `meditate` ([Meditate](meditate.md)), `newsletter` ([Newsletter](../behavior/newsletter.md)), `postmortem` ([Postmortem](postmortem.md)), `project` ([Project](project.md)), `skill-creator`, `ssh` ([SSH](../tools/ssh.md)), `tabstack`, `toolsmith` ([Toolsmith](toolsmith.md))
+- **On-demand / user-invocable**: `agent-audit` ([Agent Profiles](../agents/profiles.md)), `agent-creator` ([Agent Profiles](../agents/profiles.md)), `claude_code`, `deploy_watch` ([Post-Deploy Health Watch](../behavior/deploy-watch.md)), `dream` ([Dream](../memory/dream-consolidation.md)), `garden` ([Dream & Garden](../memory/dream-consolidation.md)), `health`, `ingest` ([Ingest](ingest.md)), `marimo` ([Marimo](marimo.md)), `meditate` ([Meditate](meditate.md)), `newsletter` ([Newsletter](../behavior/newsletter.md)), `postmortem` ([Postmortem](postmortem.md)), `project` ([Project](project.md)), `skill-creator`, `ssh` ([SSH](../tools/ssh.md)), `tabstack`, `toolsmith` ([Toolsmith](toolsmith.md)), `web_research` ([Web Research](web-research.md)) — pluggable search (SearXNG/Brave/Exa) plus local-first page/PDF extraction and LLM-backed JSON tools
 
 ## Community and contrib skills
 
 Install third-party Agent Skills via `npx skills add <repo> -a claude-code -g` (or `-a universal -g`) and add `~/.claude/skills` or `~/.agents/skills` to `extra_skill_paths`. External `SCHEDULE.md` sidecars default to `enabled: false` until opted in via an admin overlay ([Schedules](../behavior/schedules.md)). See [Contrib Skills README](../../contrib/skills/README.md) for included opt-in skills.
+
+## Configuration
+
+Skill settings resolve per skill through `SkillConfig` (`SKILLS_{NAME}_{FIELD}` env vars, `config.skills` overrides); discovery adds `extra_skill_paths`. See [Configuration — skills, extensions, env](../setup/config.md#skills-extensions-env).
+
+## See also
+
+- [Commands](commands.md)
+- [Schedules](../behavior/schedules.md)
+- [Tool Search](../tools/tool-search.md)
+- Tests: [`tests/test_skills_discovery.py`](../../tests/test_skills_discovery.py), [`tests/test_skills_activation.py`](../../tests/test_skills_activation.py), [`tests/test_skills_validation.py`](../../tests/test_skills_validation.py)

@@ -223,4 +223,30 @@ describe('host-gauges', () => {
     await vi.advanceTimersByTimeAsync(5000);
     expect(spy).toHaveBeenCalledTimes(2);
   });
+
+  // #2609 — two strips exist in the DOM (desktop chat-controls + the mobile
+  // deck footer); only the visible one may poll, or /api/host is fetched
+  // twice as often as it should be.
+  it('does not poll while inactive and resumes when re-activated', async () => {
+    const spy = vi.spyOn(DefaultService, 'hostMetricsApiHostGet').mockResolvedValue(/** @type {any} */ (FULL_SAMPLE));
+
+    el = /** @type {any} */ (document.createElement('host-gauges'));
+    el.active = false;
+    document.body.append(el);
+    await vi.advanceTimersByTimeAsync(0);
+    await vi.advanceTimersByTimeAsync(15000);
+    expect(spy).not.toHaveBeenCalled();
+
+    el.active = true;
+    await el.updateComplete;
+    await vi.advanceTimersByTimeAsync(0);
+    expect(spy).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(spy).toHaveBeenCalledTimes(2);
+
+    el.active = false;
+    await el.updateComplete;
+    await vi.advanceTimersByTimeAsync(15000);
+    expect(spy).toHaveBeenCalledTimes(2);
+  });
 });

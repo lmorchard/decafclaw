@@ -10,7 +10,7 @@ The watch **observes and alerts only**. Rollback and fix decisions stay
 with the human and follow-up triage — the runner's own rollback logic is
 untouched by this feature.
 
-## The chain
+## How it works
 
 ```
 deploy_runner (post-start hook)
@@ -87,7 +87,7 @@ falls back to `git rev-parse HEAD` of `--repo` (default `.`).
   commit range, concrete log/metric evidence, and a `conv://<id>` link
   back to the watch session.
 
-## Configuration knobs
+## Configuration
 
 - Wake delay: the hook's `--delay` (default 240s; the endpoint accepts
   1s–30 days and defaults to 240s).
@@ -98,3 +98,10 @@ falls back to `git rev-parse HEAD` of `--repo` (default `.`).
 - Watchdog state: pass `watchdog_state` (e.g.
   `~/.local/state/decafclaw/state.jsonl`) to include the watchdog's
   latest claim in the scan result.
+
+## See also
+
+- [Background Wake](background-wake.md)
+- [Deployment](../setup/deployment.md)
+- [Notifications](notifications.md)
+- Tests: [`tests/test_deploy_watch_skill.py`](../../tests/test_deploy_watch_skill.py), [`tests/test_deploy_watch_trigger.py`](../../tests/test_deploy_watch_trigger.py), [`tests/test_deploy_watch_script.py`](../../tests/test_deploy_watch_script.py)

@@ -32,8 +32,8 @@
   display: none;
 }
 
-/* Hamburger button — hidden on desktop */
-.hamburger-btn {
+/* Mobile-only bar — hidden on desktop (mobile.css shows it) */
+#wiki-mobile-bar {
   display: none;
 }
 

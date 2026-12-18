@@ -8,6 +8,10 @@ friction back into skill definitions. Native tools: `meditation_scan`,
 `src/decafclaw/skill_meditation.py`). Inspired by the `meditate` skill in
 Lauren Tan's Noodle ecosystem; related to epic #2160.
 
+## How it works
+
+The skill harvests friction from recent sessions — repeated corrections, failed tools, awkward workflows — and turns them into proposals. In supervised mode a proposal barrier gates anything that would change behavior; the output feeds the improvement inbox and work-item adapters.
+
 ## Triggers
 
 - Mattermost: `!meditate [focus]`
@@ -52,3 +56,14 @@ pattern shared with the [specialist run reviewer](../agents/profiles.md)
 `python -m decafclaw.skill_meditation --write` persists the harvest digest
 (`friction-digest.md` + `friction.json`) for scheduled/unattended runs; the
 proposals themselves are drafted interactively.
+
+## Configuration
+
+No bespoke config; see the [Configuration Reference](../setup/config.md).
+
+## See also
+
+- [Skills Overview](overview.md)
+- [Work Item Adapters](../behavior/work-items.md)
+- [Reflection](../behavior/reflection.md)
+- Tests: [`tests/test_skill_meditation.py`](../../tests/test_skill_meditation.py)

@@ -377,9 +377,22 @@ def test_browser_right_column_mobile(built_static, chromium, config):
         page.evaluate(_SEED_CANVAS_TAB, conv_id)
         page.wait_for_function("() => document.querySelectorAll('#canvas-main .canvas-tab').length === 3")
 
-        # Slide-over: the column covers most of the mobile viewport.
+        # #2610: with no top-left button to avoid, the open column spans
+        # the full mobile viewport width (was a 90% slide-over).
         width = page.evaluate("() => document.getElementById('canvas-main').getBoundingClientRect().width")
-        assert width > 300, f"mobile slide-over should be near-full-width, got {width}"
+        viewport_width = page.evaluate("() => innerWidth")
+        assert abs(width - viewport_width) <= 1, f"mobile canvas should be 100% width, got {width} of {viewport_width}"
+
+        # The mobile header exposes the tab count and a close control.
+        assert page.evaluate(
+            """() => {
+            const btn = document.querySelector('#canvas-main .canvas-mobile-disclosure');
+            const close = document.querySelector('#canvas-main .canvas-close');
+            return btn !== null && getComputedStyle(btn).display !== 'none'
+                && btn.textContent.includes('Tabs (3)')
+                && close !== null && getComputedStyle(close).display !== 'none';
+        }"""
+        )
 
         # Switching the sidebar keeps all three tabs: the column is still
         # open, every host still mounted, and the mobile tab list shows all
@@ -396,3 +409,12 @@ def test_browser_right_column_mobile(built_static, chromium, config):
         page.wait_for_selector(".canvas-mobile-list")
         assert page.evaluate("() => document.querySelectorAll('.canvas-mobile-tab').length") == 3
         assert page.evaluate("() => document.querySelector('canvas-panel wiki-page').page") == VAULT_PAGE_NAME
+
+        # #2610: the collapsed state keeps the full width too — on mobile it
+        # slides off-screen via transform instead of narrowing.
+        page.click("#canvas-main .canvas-close")
+        page.wait_for_function("() => document.getElementById('canvas-main').classList.contains('canvas-collapsed')")
+        collapsed_width = page.evaluate("() => document.getElementById('canvas-main').getBoundingClientRect().width")
+        assert abs(collapsed_width - viewport_width) <= 1, (
+            f"collapsed mobile canvas should stay 100% width, got {collapsed_width}"
+        )

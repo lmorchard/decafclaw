@@ -2,6 +2,10 @@
 
 `delegate_task` (`src/decafclaw/tools/delegate.py`) forks child agents for focused subtasks, or runs parallel batches (`delegate_task(task=[...])` / `delegate_tasks`).
 
+## How it works
+
+`delegate_task` forks a child agent with a fresh `Context`: the child runs an isolated loop, reports a structured result back to the parent, and its transcript stays out of the parent's history. `delegate_tasks` runs a batch of children concurrently with a staggered start; specialist profiles (`agents/`) supply identity and tool restrictions.
+
 ## Usage & Parameters
 
 Each child starts with an empty history (a `conv_id` follow-up continues with
@@ -69,7 +73,7 @@ See [Agent Profiles](../agents/profiles.md) for the full scoping rules.
 - **`expects_decision=true`** marks a wake as an attention/decision request (#2341): the target presents the question to the user and relays the human's answer back to `reply_to` (default: the sending conversation) via `session_send`. When no client is subscribed to the target, a high-priority `decision` notification deep-links it (`conv://<id>`). See [Mise en Place](mise.md) for the Home attention desk's state context.
 - **`ask_user_text` / `ask_user_multiple_choice` from a child**: children inherit the parent's confirmation channel (the manager's `_build_context` respects a binding `context_setup` installed, instead of re-binding to the child conv id, which has no live subscribers), so a child's widget surfaces in the PARENT conversation and the human's answer resumes the child's turn (#2492).
 
-## Configuration & Limitations
+## Configuration
 
 | Env var | Default | Description |
 |---|---|---|
@@ -81,3 +85,10 @@ See [Agent Profiles](../agents/profiles.md) for the full scoping rules.
 | `MAX_CONCURRENT_TOOLS` | `5` | Global outer tool semaphore |
 
 Limitations: no nested delegation, no live text streaming to parent UI, and `delegate_tasks` shares one parameter set across the batch.
+
+## See also
+
+- [Specialist Profiles](../agents/profiles.md)
+- [Tool Reference](../tools/reference.md)
+- [Architecture Overview](../architecture/overview.md)
+- Tests: [`tests/test_delegate.py`](../../tests/test_delegate.py), [`tests/test_delegate_specialist.py`](../../tests/test_delegate_specialist.py), [`tests/test_delegate_prefix_stagger.py`](../../tests/test_delegate_prefix_stagger.py)

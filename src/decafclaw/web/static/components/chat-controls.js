@@ -16,6 +16,10 @@ export class ChatControls extends LitElement {
     _contextLimit: { type: Number, state: true },
     _isBusy: { type: Boolean, state: true },
     _isReadOnly: { type: Boolean, state: true },
+    // True while the viewport is phone-width: the whole strip is display:none
+    // there, so its gauges instance must stop polling and let the mobile
+    // deck footer's copy own the request rate (#2609).
+    _compact: { type: Boolean, state: true },
   };
 
   createRenderRoot() { return this; }
@@ -30,6 +34,7 @@ export class ChatControls extends LitElement {
     this._contextLimit = 100000;
     this._isBusy = false;
     this._isReadOnly = false;
+    this._compact = false;
   }
 
   disconnectedCallback() {
@@ -37,6 +42,8 @@ export class ChatControls extends LitElement {
     this.store?.removeEventListener('change', this.#onStoreChange);
     this.#canvasUnsub?.();
     this.#canvasUnsub = null;
+    this._mq?.removeEventListener('change', this._onMqChange);
+    this._mq = null;
   }
 
   connectedCallback() {
@@ -47,6 +54,12 @@ export class ChatControls extends LitElement {
       this._canvasSnapshot = snap;
       this.requestUpdate();
     });
+    // The mobile sheet replaces this strip on phone-width viewports; track
+    // the breakpoint so the hidden gauges instance stops polling (#2609).
+    this._mq = window.matchMedia?.('(max-width: 639px)');
+    this._onMqChange = () => { this._compact = Boolean(this._mq?.matches); };
+    this._compact = Boolean(this._mq?.matches);
+    this._mq?.addEventListener('change', this._onMqChange);
   }
 
   #onStoreChange = () => {
@@ -59,6 +72,10 @@ export class ChatControls extends LitElement {
   /** Latest canvas snapshot for the active conversation (pill visibility). */
   _canvasSnapshot = null;
   #canvasUnsub = null;
+  /** @type {MediaQueryList|null} */
+  _mq = null;
+  /** @type {(() => void)|null} */
+  _onMqChange = null;
 
   #syncFromStore() {
     if (!this.store) return;
@@ -278,7 +295,7 @@ export class ChatControls extends LitElement {
       <!-- Host capacity gauges (VM 302). Reads the server-side sampler, not
            /proc: CPU needs a delta between two samples. Sits ahead of the
            context meter, which keeps the strip's right end via margin-left:auto. -->
-      <host-gauges></host-gauges>
+      <host-gauges .active=${!this._compact}></host-gauges>
 
       <!-- Subagent indicator (#2033): the context meter's sibling. Light
            detail only — total plus an active/idle/done breakdown. Hidden

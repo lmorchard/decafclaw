@@ -47,8 +47,6 @@ canvas-panel {
   display: flex;
   align-items: center;
   gap: 0.5rem;
-  /* Top padding 0.4rem matches the fixed hamburger's `top: 0.4rem`
-     so the disclosure trigger and the hamburger sit at the same Y. */
   padding: 0.4rem 0.75rem;
   border-bottom: 1px solid var(--pico-muted-border-color);
   font-weight: 600;
@@ -153,9 +151,12 @@ canvas-panel {
     bottom: 0;
     right: 0;
     left: auto;
-    width: 90%;
+    /* Full viewport width (#2610): with the hamburger gone there is no
+       top-left button to avoid, so the open column no longer leaves a
+       10% gutter. */
+    width: 100%;
     min-width: 0;
-    max-width: 90vw;
+    max-width: 100vw;
     z-index: 100;
     border-left: 0;
     transform: translateX(0);
@@ -163,9 +164,11 @@ canvas-panel {
     box-shadow: -2px 0 12px rgba(0, 0, 0, 0.2);
   }
   /* Mobile: slide off-screen to the right. Override the desktop
-     width-collapse so the slide animates instead. */
+     width-collapse so the slide animates instead. The collapsed state
+     keeps the full width (#2610) — the transform, not a narrower box,
+     is what hides it. */
   #canvas-main.canvas-collapsed {
-    width: 90%;
+    width: 100%;
     transform: translateX(100%);
     pointer-events: none;
   }

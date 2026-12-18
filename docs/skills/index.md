@@ -9,5 +9,6 @@
 - [Ingest Skill](ingest.md): `!ingest` and `/ingest` one-shot URL, file, and attachment synthesis into vault pages.
 - [Kindle Skill](kindle.md): contrib skill for syncing Kindle highlights into per-book vault pages.
 - [Toolsmith](toolsmith.md): reusable CLI helper catalog (`workspace/tools/CATALOG.md`) and `toolsmith_scan`.
+- [Web Research](web-research.md): `web_search` with pluggable backends (SearXNG, Brave, Exa), RRF merging, and per-domain diversity caps.
 
 See also [Contrib Skills README](../../contrib/skills/README.md) for all opt-in skills under `contrib/skills/`.

@@ -6,6 +6,10 @@ NDJSON stream of work items for the [Mise en Place](mise.md) `backlog`
 section (#2168). Scheduling and triage skills evaluate work items
 generically, without source-specific branching.
 
+## How it works
+
+Each work source registers an adapter made of two executable commands — `sync` (prints normalized NDJSON work items) and `done <id>` (marks one item complete). The core `backlog` mise probe runs every adapter concurrently and unifies the items into one list, so scheduling and triage skills never branch on source.
+
 ## The contract
 
 Each source registers an **adapter** made of two executable commands:
@@ -128,3 +132,14 @@ Write or pick the command, register it under `work_items.adapters`, and
 the backlog section picks it up on the next collection. Keep each `sync`
 fast (sub-second local reads, bounded API pages): the collector runs
 adapters concurrently but inside one probe timeout.
+
+## Configuration
+
+Adapters and `sync_timeout_sec` live under the `work_items` group — see [Configuration — mise & work_items](../setup/config.md#mise--work_items).
+
+## See also
+
+- [Mise en Place](mise.md)
+- [Background Wake](background-wake.md)
+- [Tool Reference](../tools/reference.md)
+- Tests: [`tests/test_work_items.py`](../../tests/test_work_items.py), [`tests/test_work_item_adapters.py`](../../tests/test_work_item_adapters.py)

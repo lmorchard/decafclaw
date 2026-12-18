@@ -426,3 +426,73 @@ def test_every_subcommand_accepts_json():
     sub = next(a for a in parser._actions if isinstance(a, argparse._SubParsersAction))
     for name, p in sub.choices.items():
         assert any("--json" in a.option_strings for a in p._actions), name
+
+
+# --- lease renewal (keep-awake) and idle auto-reap (#2614) ---------------------
+
+
+def test_cli_env_renew_json(tmp_path, leases_file, capsys, monkeypatch):
+    monkeypatch.setattr(sc.time, "time", lambda: 10_000.0)
+    cfg = _write_fleet(tmp_path / "fleet.json")
+    sc.save_leases({"e1": _lease("e1", expires_at=10_500.0)})
+    success = subprocess.CompletedProcess(args=[], returncode=0, stdout="", stderr="")
+    with patch.object(sc, "run_ssh", return_value=success):
+        code, out, _ = run_cli(capsys, "--config", cfg, "env-renew", "e1", "--ttl", "1h", "--json")
+    assert code == 0
+    payload = json.loads(out)
+    assert payload["env_id"] == "e1"
+    assert payload["expires_at"] == 13_600.0
+    assert payload["expires_in_seconds"] == 3600
+
+
+def test_cli_env_renew_expired_fails(tmp_path, leases_file, capsys, monkeypatch):
+    monkeypatch.setattr(sc.time, "time", lambda: 10_000.0)
+    cfg = _write_fleet(tmp_path / "fleet.json")
+    sc.save_leases({"e1": _lease("e1", expires_at=9000.0)})
+    code, out, _ = run_cli(capsys, "--config", cfg, "env-renew", "e1", "--json")
+    assert code == 1
+    assert "error" in json.loads(out)
+
+
+def test_cli_env_renew_text_output(tmp_path, leases_file, capsys, monkeypatch):
+    monkeypatch.setattr(sc.time, "time", lambda: 10_000.0)
+    cfg = _write_fleet(tmp_path / "fleet.json")
+    sc.save_leases({"e1": _lease("e1", expires_at=10_500.0)})
+    success = subprocess.CompletedProcess(args=[], returncode=0, stdout="", stderr="")
+    with patch.object(sc, "run_ssh", return_value=success):
+        code, out, _ = run_cli(capsys, "--config", cfg, "env-renew", "e1")
+    assert code == 0
+    assert "e1" in out
+
+
+def test_cli_env_create_accepts_idle_timeout(tmp_path, leases_file, capsys, monkeypatch):
+    captured: dict = {}
+
+    def fake_create(**kwargs):
+        captured.update(kwargs)
+        return EnvReservation(
+            env_id="e1",
+            host="box",
+            kind="container",
+            created_at=10_000.0,
+            expires_at=13_600.0,
+            ttl_seconds=3600,
+            idle_timeout=1800,
+        )
+
+    monkeypatch.setattr(sc.time, "time", lambda: 10_000.0)
+    monkeypatch.setattr(sc, "env_create", fake_create)
+    cfg = _write_fleet(tmp_path / "fleet.json")
+    code, out, _ = run_cli(capsys, "--config", cfg, "env-create", "e1", "--idle-timeout", "30m")
+    assert code == 0
+    assert captured.get("idle_timeout") == "30m"
+    assert json.loads(out)["idle_timeout"] == 1800
+
+
+def test_cli_env_info_reports_idle_timeout(tmp_path, leases_file, capsys):
+    lease = _lease("e1")
+    lease.idle_timeout = 1800
+    sc.save_leases({"e1": lease})
+    code, out, _ = run_cli(capsys, "env-info", "e1", "--json")
+    assert code == 0
+    assert json.loads(out)["idle_timeout"] == 1800

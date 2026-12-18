@@ -6,6 +6,10 @@ If the microphone is open while TTS is playing, the recognizer can hear the phon
 
 Reference: [*Rebuilding my voice assistant pipeline*](https://blog.platypush.tech/article/Rebuilding-my-voice-assistant-pipeline) names the same failure and solves it by pausing wake-word detection during playback — correct for a wake-word assistant, wrong for barge-in, because pausing removes the ability to interrupt. Any solution here must keep detection live while suppressing self-hearing.
 
+## How it works
+
+The spike verified in code that the platform's acoustic echo cancellation is not reachable from this deployment, so self-hearing is not a live defect. A documented constraint governs when hands-free mode may be enabled, and the measurement protocol defines how to re-verify on new hardware.
+
 ## Current state: not a live defect, verified in code
 
 The push-to-talk paths cannot self-hear today:
@@ -76,3 +80,12 @@ adb shell am start -n com.lmorchard.decafclawvoice/.MainActivity
 - #1676 — foreground service mic (same precondition)
 - #1677 — Bluetooth/headset audio routing (overlapping hardware surface; coordinate, do not merge)
 - [contrib/android README](../../contrib/android/README.md) — voice client architecture and runbook
+
+## Configuration
+
+No runtime configuration; the hands-free constraint is a deployment decision documented above. See the [Configuration Reference](../setup/config.md).
+
+## See also
+
+- [Web UI](web-ui.md)
+- [Configuration Reference](../setup/config.md)

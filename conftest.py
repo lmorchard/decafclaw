@@ -84,6 +84,24 @@ def ctx(config):
     return context
 
 
+@pytest.fixture
+def refl_ctx(ctx):
+    """``ctx`` with the reflection extension explicitly mounted.
+
+    #2580 retired reflection from the default-enabled seed set, so ``ctx``
+    no longer mounts it. Tests that exercise the judge path opt in here,
+    mirroring an ``extensions.reflection`` config entry; whether the judge
+    runs per turn is still decided by ``reflection.enabled`` (the ``config``
+    fixture leaves it disabled).
+    """
+    from decafclaw.extensions.reflection import ReflectionExtension
+
+    ext = ReflectionExtension({}, ctx.config)
+    ctx.extension_manager.register("reflection", ext)
+    ctx.extension_manager.enable("reflection")
+    return ctx
+
+
 @pytest.fixture(autouse=True)
 def mock_embed_text(monkeypatch, config):
     """Globally mock embed_text to prevent real network calls and return a dummy vector."""

@@ -1,5 +1,15 @@
-import { LitElement, html } from 'lit';
+import { LitElement, html, nothing } from 'lit';
 import { getConvFromUrl } from '../lib/conversation-url.js';
+import { deriveModifiedFiles } from '../lib/modified-files.js';
+import { subscribe as subscribeCanvas } from '../lib/canvas-state.js';
+import {
+  PREFERENCE_EVENT,
+  broadcastShowContextProvenance,
+  loadShowContextProvenance,
+  storeShowContextProvenance,
+} from '../lib/context-provenance-preference.js';
+import './host-gauges.js';
+import './model-picker.js';
 import './notification-inbox.js';
 import './mise-inspector.js';
 import './vault-sidebar.js';
@@ -8,7 +18,6 @@ import './schedules-sidebar.js';
 import './calendar-sidebar.js';
 import './tags-sidebar.js';
 import './conversation-list.js';
-import './conversation-controls.js';
 
 /** Per-conversation sidebar collapse state: `sidebar-collapsed:<conv_id>` */
 const COLLAPSE_STORAGE_PREFIX = 'sidebar-collapsed:';
@@ -29,8 +38,10 @@ const SIDEBAR_SECTIONS = [
  * conversation collapse width, and the config footer. The conversation
  * hierarchy itself — folders, session groups, status badges, search, and the
  * create actions — lives in {@link ConversationList}; the model
- * picker, context usage meter and inspector live in
- * {@link ConversationControls}.
+ * picker, context usage meter, and the context inspector / subagent /
+ * modified-files / MCP panels live in {@link ConversationControls}, which
+ * app.js hosts in #chat-layout outside this element so the mobile sheet's
+ * transform can never clip them (#2608).
  */
 export class ConversationSidebar extends LitElement {
   static properties = {
@@ -38,6 +49,15 @@ export class ConversationSidebar extends LitElement {
     authClient: { type: Object, attribute: false },
     _collapsed: { type: Boolean, state: true },
     _mobileOpen: { type: Boolean, state: true },
+    // Mobile sheet detent (#2609): 'deck' is the ~58%-height thumb deck,
+    // 'section' the ~92%-height browser. Reset to 'deck' on every
+    // open/close so a reopened sheet never lands mid-browser.
+    _mobileDetent: { type: String, state: true },
+    // Tracks @media (max-width: 639px) so the deck markup only mounts on
+    // phone-width viewports; desktop DOM stays exactly as it was.
+    _isMobileViewport: { type: Boolean, state: true },
+    _canvasUnread: { type: Boolean, state: true },
+    _showContextProvenance: { type: Boolean, state: true },
     _sidebarSection: { type: String, state: true },
     _openSchedule: { type: String, state: true },
   };
@@ -50,6 +70,14 @@ export class ConversationSidebar extends LitElement {
   // conversation collapse width; it is bookkeeping, not rendered state.
   /** @type {string|null} */
   #lastConvId = null;
+  /** @type {MediaQueryList|null} */
+  _mq = null;
+  /** @type {(() => void)|null} */
+  _onMqChange = null;
+  /** @type {(() => void)|null} */
+  _onProvenancePreference = null;
+  /** @type {(() => void)|null} */
+  _canvasUnsub = null;
 
   constructor() {
     super();
@@ -63,16 +91,24 @@ export class ConversationSidebar extends LitElement {
     const urlConvId = getConvFromUrl();
     if (urlConvId) this.#applyCollapsed(urlConvId);
     this._mobileOpen = false;
+    this._mobileDetent = 'deck';
+    this._isMobileViewport = false;
+    this._canvasUnread = false;
+    this._showContextProvenance = loadShowContextProvenance();
     this._sidebarSection = 'conversations';
     this._openSchedule = '';
   }
 
   openMobile() {
     this._mobileOpen = true;
+    // Every opening starts at the thumb deck (#2609) — a sheet reopened
+    // after browsing a section must not land back inside it.
+    this._mobileDetent = 'deck';
   }
 
   closeMobile() {
     this._mobileOpen = false;
+    this._mobileDetent = 'deck';
   }
 
   connectedCallback() {
@@ -92,11 +128,33 @@ export class ConversationSidebar extends LitElement {
       this.#lastConvId = newId;
       this.requestUpdate();
     };
+    // Phone-width tracking drives whether the deck markup mounts at all
+    // (#2609). jsdom and older browsers may lack matchMedia; the optional
+    // calls leave the desktop path untouched there.
+    this._mq = window.matchMedia?.('(max-width: 639px)') ?? null;
+    this._onMqChange = () => { this._isMobileViewport = Boolean(this._mq?.matches); };
+    this._isMobileViewport = Boolean(this._mq?.matches);
+    this._mq?.addEventListener('change', this._onMqChange);
+    this._onProvenancePreference = (e) => {
+      this._showContextProvenance = Boolean(e.detail?.enabled);
+    };
+    document.addEventListener(PREFERENCE_EVENT, this._onProvenancePreference);
+    // Canvas unread dot on the deck's Canvas tile (#2609): the shared
+    // snapshot feed, same one chat-controls uses for its resummon pill.
+    this._canvasUnsub = subscribeCanvas((snap) => {
+      this._canvasUnread = Boolean(snap?.unreadDot);
+    });
   }
 
   disconnectedCallback() {
     super.disconnectedCallback();
     this.store?.removeEventListener('change', this._onStoreChange);
+    this._mq?.removeEventListener('change', this._onMqChange);
+    this._mq = null;
+    document.removeEventListener(PREFERENCE_EVENT, this._onProvenancePreference);
+    this._onProvenancePreference = null;
+    this._canvasUnsub?.();
+    this._canvasUnsub = null;
   }
 
   /** Selected conversation id, read straight from the store ('' when none). */
@@ -123,10 +181,18 @@ export class ConversationSidebar extends LitElement {
       }
     }
     // [collapsed] drives the desktop width-clamp CSS — suppress it when
-    // mobile-open so the hamburger flow shows the full sidebar even if
+    // mobile-open so the mobile sheet shows the full sidebar even if
     // the desktop session left _collapsed=true.
     this.toggleAttribute('collapsed', this._collapsed && !this._mobileOpen);
     this.toggleAttribute('mobile-open', this._mobileOpen);
+    // The detent attribute lets mobile.css pick the sheet height without
+    // reading component state: absent (or 'deck') is the thumb deck,
+    // 'section' is the full-height browser (#2609).
+    if (this._mobileOpen && this._mobileDetent === 'section') {
+      this.setAttribute('mobile-detent', 'section');
+    } else {
+      this.removeAttribute('mobile-detent');
+    }
     this.#syncSectionSelectValue();
   }
 
@@ -322,9 +388,220 @@ export class ConversationSidebar extends LitElement {
     this.closeMobile();
   }
 
+  // -- Mobile two-detent thumb deck (#2609) ---------------------------------
+  //
+  // On phone-width viewports the open sheet becomes a bottom sheet with two
+  // detents: 'deck' (~58% height) shows the workspace pills, conversation
+  // tiles, and the dock footer (gauges + Model + Context %); 'section'
+  // (~92%) shows the selected section behind a `← Deck` header. The section
+  // components themselves stay mounted in both detents — only their
+  // display toggles — so listeners and deep-link hooks stay single-instance.
+
+  /** Unique files modified in the active session, from its transcript (#2112). */
+  get #modifiedFileCount() {
+    return deriveModifiedFiles(this.store?.currentMessages || []).length;
+  }
+
+  /** Light subagent count for the active session (#2033). */
+  get #subagentCount() {
+    return (this.store?.getSubagents?.(this.#activeId) || []).length;
+  }
+
+  /**
+   * Context usage for the deck's % pill, mirroring the control strip's
+   * meter: warn at >=80%, full at >=100%. The 0 limit is the store's
+   * "no limit known" sentinel, which hides the pill.
+   * @returns {{formatted: string, cls: string}|null}
+   */
+  get #contextStatus() {
+    const limit = this.store?.contextLimit ?? 0;
+    if (!limit || limit <= 0) return null;
+    const pct = Math.round(((this.store?.contextUsage ?? 0) / limit) * 100);
+    const danger = pct >= 100;
+    const warn = pct >= 80 && !danger;
+    return {
+      formatted: `${Math.min(100, pct)}%`,
+      cls: danger ? 'full' : warn ? 'warn' : '',
+    };
+  }
+
+  /** Expand to detent 2 showing the given workspace section. @param {string} section */
+  #deckOpenSection(section) {
+    this.#switchSection(section, { notify: true });
+    this._mobileDetent = 'section';
+  }
+
+  /** Expand to detent 2 showing the System & MCP pane (#2609). */
+  #deckOpenSystem() {
+    this._sidebarSection = 'system';
+    this._mobileDetent = 'section';
+  }
+
+  /** Detent 2 → detent 1; the sheet itself stays open. */
+  #deckBack() {
+    this._mobileDetent = 'deck';
+  }
+
+  /**
+   * Fire a document-level action event from a deck tile, then dismiss the
+   * sheet so the surface the action summons (panel, drawer, terminal) is
+   * visible. The events are the same ones the control strip and the old
+   * composer menu used, so every receiver is already wired.
+   * @param {string} name @param {object} [detail]
+   */
+  #deckAction(name, detail) {
+    this.dispatchEvent(new CustomEvent(name, {
+      detail,
+      bubbles: true,
+      composed: true,
+    }));
+    this.closeMobile();
+  }
+
+  /** Attach tile: ask the composer (which owns the file input) to open it. */
+  #deckAttach() {
+    this.#deckAction('open-file-picker');
+  }
+
+  /** Inspect tile / Context % pill: summon the context inspector. */
+  #deckInspect() {
+    this.#deckAction('toggle-context-inspector', { convId: this.#activeId });
+  }
+
+  /** Persist and broadcast the context provenance visibility preference (#1563). */
+  #handleCapsuleToggle(/** @type {Event} */ e) {
+    const enabled = Boolean(/** @type {HTMLInputElement} */ (e.target)?.checked);
+    storeShowContextProvenance(enabled);
+    broadcastShowContextProvenance(enabled);
+  }
+
+  /**
+   * Per-section visibility. On the open mobile sheet, sections show only in
+   * detent 2 and only the selected one; otherwise the desktop rule applies.
+   * @param {string} section
+   */
+  #sectionStyle(section) {
+    const mobileSheet = this._mobileOpen && this._isMobileViewport;
+    const active = mobileSheet
+      ? (this._mobileDetent === 'section' && this._sidebarSection === section)
+      : this._sidebarSection === section;
+    return active ? '' : 'display:none';
+  }
+
+  #renderDeck() {
+    const title = this.store?.currentConversationTitle || 'Menu';
+    const busy = Boolean(this.store?.isBusy);
+    const readOnly = Boolean(this.store?.isReadOnly);
+    const modified = this.#modifiedFileCount;
+    const subagents = this.#subagentCount;
+    const ctx = this.#contextStatus;
+    return html`
+      <div class="mobile-deck" role="region" aria-label="Mobile menu">
+        <div class="deck-header dc-overlay-header">
+          <span class="deck-title">${title}</span>
+          <button type="button" class="deck-util-btn" @click=${() => this.#deckOpenSystem()} title="System & MCP" aria-label="System and MCP">System</button>
+          <notification-inbox
+            @navigate-conversation=${(e) => this.#onNavigateConversation(e)}
+            @navigate-vault=${(e) => this.#onNotificationNavigateVault(e)}
+          ></notification-inbox>
+          <theme-toggle></theme-toggle>
+          <button type="button" class="deck-util-btn" @click=${() => { this.#openConfig(); this.closeMobile(); }} title="Agent Config" aria-label="Agent Config">&#9881;</button>
+          <button type="button" class="mobile-close-btn dc-overlay-close-x" @click=${() => this.closeMobile()} title="Close sidebar" aria-label="Close sidebar">&times;</button>
+        </div>
+        <div class="deck-workspace" role="group" aria-label="Workspace">
+          ${SIDEBAR_SECTIONS.map(({ value, label }) => html`
+            <button type="button" class="deck-pill" @click=${() => this.#deckOpenSection(value)}>${label}</button>
+          `)}
+        </div>
+        <div class="deck-tiles" role="group" aria-label="This conversation">
+          <button type="button" class="deck-tile" @click=${() => this.#deckAction('conversation-action', { action: 'canvas' })}>
+            Canvas${this._canvasUnread ? html`<span class="deck-dot" aria-hidden="true"></span>` : nothing}
+          </button>
+          <button type="button" class="deck-tile" @click=${() => this.#deckAction('conversation-action', { action: 'terminal' })}>Terminal</button>
+          <button type="button" class="deck-tile" @click=${() => this.#deckAction('toggle-visor')}>&#9662; Visor</button>
+          <button type="button" class="deck-tile" @click=${() => this.#deckAction('open-side-question')}>&#10067; Side ?</button>
+          ${modified > 0 ? html`
+            <button type="button" class="deck-tile" @click=${() => this.#deckAction('toggle-modified-files-panel', { convId: this.#activeId })}>
+              Files (${modified})
+            </button>
+          ` : nothing}
+          ${subagents > 0 ? html`
+            <button type="button" class="deck-tile" @click=${() => this.#deckAction('toggle-subagent-panel', { convId: this.#activeId })}>
+              Sub (${subagents})
+            </button>
+          ` : nothing}
+          ${!readOnly ? html`
+            <button type="button" class="deck-tile" @click=${() => this.#deckAttach()}>&#128206; Attach</button>
+          ` : nothing}
+          <button type="button" class="deck-tile" @click=${() => this.#deckInspect()}>&#128269; Inspect</button>
+          ${busy ? html`
+            <button type="button" class="deck-tile deck-tile-stop" @click=${() => this.#deckAction('stop')}>&#9632; Stop</button>
+          ` : nothing}
+        </div>
+        <div class="dock-footer">
+          <button type="button" class="deck-gauges-btn" @click=${() => this.#deckOpenSystem()} title="System & MCP" aria-label="System and MCP">
+            <host-gauges .active=${true}></host-gauges>
+          </button>
+          ${this.store?.modelGroups?.length ? html`
+            <model-picker
+              .groups=${this.store.modelGroups}
+              .activeModel=${this.store.activeModel || ''}
+              .defaultModel=${this.store.defaultModel || ''}
+              ?disabled=${busy || readOnly}
+              .convId=${this.#activeId}
+            ></model-picker>
+          ` : nothing}
+          ${ctx ? html`
+            <button type="button" class="deck-context-pill ${ctx.cls}" @click=${() => this.#deckInspect()}
+              aria-label=${`Context usage ${ctx.formatted}`}>${ctx.formatted}</button>
+          ` : nothing}
+        </div>
+      </div>
+    `;
+  }
+
+  /** Detent 2 header: back-to-deck button + the open pane's title. */
+  #renderDeckSectionHeader() {
+    const titles = /** @type {Record<string, string>} */ ({
+      conversations: 'Chats',
+      wiki: 'Vault',
+      files: 'Files',
+      schedules: 'Schedules',
+      calendar: 'Calendar',
+      tags: 'Tags',
+      system: 'System & MCP',
+    });
+    return html`
+      <div class="deck-section-header dc-overlay-header">
+        <button type="button" class="deck-back-btn" @click=${() => this.#deckBack()} aria-label="Back to deck">&larr; Deck</button>
+        <span class="deck-section-title">${titles[this._sidebarSection] || ''}</span>
+      </div>
+    `;
+  }
+
+  /** The System & MCP pane shown in detent 2 when the gauges or System button is tapped. */
+  #renderSystemPane() {
+    return html`
+      <div class="deck-system-pane">
+        <button type="button" class="deck-system-item" @click=${() => this.#deckAction('toggle-mcp-panel', { convId: this.#activeId })}>MCP servers</button>
+        <mise-inspector
+          @wiki-open=${(e) => this.#handleWikiOpen(e)}
+          @file-open=${(e) => this.#handleFileOpen(e)}
+          @navigate-conversation=${(e) => this.#onNavigateConversation(e)}
+          @talk-to-moka=${() => this.closeMobile()}
+        ></mise-inspector>
+        <label class="deck-capsule-toggle">
+          <input type="checkbox" .checked=${this._showContextProvenance} @change=${this.#handleCapsuleToggle}>
+          <span>Show context capsules</span>
+        </label>
+        <button type="button" class="deck-system-item" @click=${() => this.authClient?.logout()} title="Sign out">Sign out</button>
+      </div>
+    `;
+  }
+
   render() {
     // Collapsed-narrow view is desktop-only. When the user opens the
-    // sidebar via hamburger on mobile, render the full content even if
+    // sidebar as the mobile sheet, render the full content even if
     // `_collapsed` was set from a previous desktop session.
     if (this._collapsed && !this._mobileOpen) {
       return html`
@@ -334,68 +611,81 @@ export class ConversationSidebar extends LitElement {
       `;
     }
 
+    // On the open mobile sheet the deck (or the `← Deck` browser header)
+    // replaces the desktop header/footer, which would otherwise duplicate
+    // the theme, notification, and config controls (#2609).
+    const mobileSheet = this._mobileOpen && this._isMobileViewport;
+    const deckShown = mobileSheet && this._mobileDetent === 'deck';
+    const sectionShown = mobileSheet && !deckShown;
+
     return html`
-      <div class="sidebar-header dc-overlay-header">
-        <select
-          class="sidebar-section-select"
-          aria-label="Sidebar section"
-          @change=${this.#onSectionSelectChange}
-        >
-          ${SIDEBAR_SECTIONS.map(({ value, label }) => html`
-            <option value=${value} ?selected=${this._sidebarSection === value}>${label}</option>
-          `)}
-        </select>
-        <button class="mobile-close-btn dc-overlay-close-x" @click=${() => this.closeMobile()} title="Close sidebar" aria-label="Close sidebar">×</button>
-        <button class="collapse-btn dc-icon-btn" @click=${this.#toggleCollapse} title="Collapse sidebar" aria-label="Collapse sidebar">‹</button>
-      </div>
+      ${deckShown ? this.#renderDeck() : nothing}
+      ${sectionShown ? this.#renderDeckSectionHeader() : nothing}
+      ${sectionShown && this._sidebarSection === 'system' ? this.#renderSystemPane() : nothing}
+      ${mobileSheet ? nothing : html`
+        <div class="sidebar-header dc-overlay-header">
+          <select
+            class="sidebar-section-select"
+            aria-label="Sidebar section"
+            @change=${this.#onSectionSelectChange}
+          >
+            ${SIDEBAR_SECTIONS.map(({ value, label }) => html`
+              <option value=${value} ?selected=${this._sidebarSection === value}>${label}</option>
+            `)}
+          </select>
+          <button class="mobile-close-btn dc-overlay-close-x" @click=${() => this.closeMobile()} title="Close sidebar" aria-label="Close sidebar">×</button>
+          <button class="collapse-btn dc-icon-btn" @click=${this.#toggleCollapse} title="Collapse sidebar" aria-label="Collapse sidebar">‹</button>
+        </div>
+      `}
       <vault-sidebar
         .active=${this._sidebarSection === 'wiki'}
-        style="${this._sidebarSection !== 'wiki' ? 'display:none' : ''}"
+        style="${this.#sectionStyle('wiki')}"
         @wiki-open=${(e) => this.#handleWikiOpen(e)}
       ></vault-sidebar>
       <files-sidebar
         .active=${this._sidebarSection === 'files'}
-        style="${this._sidebarSection !== 'files' ? 'display:none' : ''}"
+        style="${this.#sectionStyle('files')}"
         @file-open=${(e) => this.#handleFileOpen(e)}
       ></files-sidebar>
       <schedules-sidebar
         .active=${this._sidebarSection === 'schedules'}
         .openName=${this._openSchedule}
-        style="${this._sidebarSection !== 'schedules' ? 'display:none' : ''}"
+        style="${this.#sectionStyle('schedules')}"
       ></schedules-sidebar>
       <calendar-sidebar
         .active=${this._sidebarSection === 'calendar'}
-        style="${this._sidebarSection !== 'calendar' ? 'display:none' : ''}"
+        style="${this.#sectionStyle('calendar')}"
       ></calendar-sidebar>
       <tags-sidebar
         .active=${this._sidebarSection === 'tags'}
-        style="${this._sidebarSection !== 'tags' ? 'display:none' : ''}"
+        style="${this.#sectionStyle('tags')}"
         @wiki-open=${(e) => this.#handleWikiOpen(e)}
       ></tags-sidebar>
       <conversation-list
         .store=${this.store}
         .active=${this._sidebarSection === 'conversations'}
-        style="${this._sidebarSection !== 'conversations' ? 'display:none' : ''}"
+        style="${this.#sectionStyle('conversations')}"
         @conversation-select=${this.#handleConversationSelect}
       ></conversation-list>
-      <conversation-controls .store=${this.store}></conversation-controls>
-      <div class="sidebar-footer">
-        <div class="footer-icons">
-          <theme-toggle></theme-toggle>
-          <notification-inbox
-            @navigate-conversation=${(e) => this.#onNavigateConversation(e)}
-            @navigate-vault=${(e) => this.#onNotificationNavigateVault(e)}
-          ></notification-inbox>
-          <mise-inspector
-            @wiki-open=${(e) => this.#handleWikiOpen(e)}
-            @file-open=${(e) => this.#handleFileOpen(e)}
-            @navigate-conversation=${(e) => this.#onNavigateConversation(e)}
-            @talk-to-moka=${() => this.closeMobile()}
-          ></mise-inspector>
-          <button class="config-btn" title="Agent Config" aria-label="Agent Config" @click=${() => this.#openConfig()}>&#9881;</button>
+      ${mobileSheet ? nothing : html`
+        <div class="sidebar-footer">
+          <div class="footer-icons">
+            <theme-toggle></theme-toggle>
+            <notification-inbox
+              @navigate-conversation=${(e) => this.#onNavigateConversation(e)}
+              @navigate-vault=${(e) => this.#onNotificationNavigateVault(e)}
+            ></notification-inbox>
+            <mise-inspector
+              @wiki-open=${(e) => this.#handleWikiOpen(e)}
+              @file-open=${(e) => this.#handleFileOpen(e)}
+              @navigate-conversation=${(e) => this.#onNavigateConversation(e)}
+              @talk-to-moka=${() => this.closeMobile()}
+            ></mise-inspector>
+            <button class="config-btn" title="Agent Config" aria-label="Agent Config" @click=${() => this.#openConfig()}>&#9881;</button>
+          </div>
+          <button class="logout-btn" @click=${() => this.authClient?.logout()} title="Sign out">Sign out</button>
         </div>
-        <button class="logout-btn" @click=${() => this.authClient?.logout()} title="Sign out">Sign out</button>
-      </div>
+      `}
     `;
   }
 }

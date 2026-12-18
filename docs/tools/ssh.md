@@ -2,6 +2,10 @@
 
 The bundled `ssh` skill (`src/decafclaw/skills/ssh/SKILL.md`) pairs with native SSH tools (`src/decafclaw/tools/ssh_tools.py`) for non-interactive remote commands and file transfers.
 
+## How it works
+
+The bundled `ssh` skill pairs with native SSH tools: host aliases resolve from a rulebook (`data/{agent_id}/ssh_rules.jsonl`) that constrains which hosts and commands are reachable, keeping remote execution inside operator-defined boundaries.
+
 ## Host resolution
 
 Hosts must be concrete aliases in `~/.ssh/config`. Wildcards, negations, patterns, and raw IPs are not auto-trusted. Unknown aliases or raw IPs prompt for confirmation. After approval, retry with `allow_unlisted_host=True`.
@@ -17,3 +21,13 @@ Hosts must be concrete aliases in `~/.ssh/config`. Wildcards, negations, pattern
 Admin-tier JSONL rules (`tool` in `ssh_exec | ssh_copy | ssh_background_start | *`, `host` fnmatch glob, `action` in `allow | ask | deny`), evaluated with `deny > allow > ask` precedence. Malformed lines are skipped.
 
 Manage rules via `ssh_rule_list()`, `ssh_rule_add(tool, host, action)`, and `ssh_rule_remove(tool, host, action)`. Writes go through `admin_write` confirmation.
+
+## Configuration
+
+No runtime config group; the rulebook file and skill settings live per agent — see the [Configuration Reference](../setup/config.md).
+
+## See also
+
+- [Skills Overview](../skills/overview.md)
+- [Tool Reference](../tools/reference.md)
+- Tests: [`tests/test_ssh_tools.py`](../../tests/test_ssh_tools.py)

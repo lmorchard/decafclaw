@@ -2,6 +2,10 @@
 
 DecafClaw is a Python 3.13+ project managed with [uv](https://docs.astral.sh/uv/). It requires Python 3.13+ and an LLM provider (Vertex AI, OpenAI, or any OpenAI-compatible endpoint).
 
+## How it works
+
+DecafClaw is a uv-managed Python package: `make install` syncs the venv and vendor assets, `make run` starts the runner against `data/{agent_id}/`, and the worktree flow (`make run-dev`) isolates development instances. The steps below cover prerequisites, install, configuration, and first run.
+
 ## Prerequisites
 
 - Python 3.13+
@@ -26,7 +30,7 @@ uv sync
 
 This command installs all Python dependencies into a local `.venv`.
 
-## Configure
+## Configuration
 
 Configuration lives in `data/{agent_id}/config.json`. Environment variables (including `.env`) override config file values. See [Configuration Reference](config.md) for all fields.
 
@@ -100,3 +104,9 @@ make check    # Format check, lint, and type check (Python and JS)
 - [Semantic Search](../memory/semantic-search.md): run `make reindex` after initial setup to build the embedding index.
 - Prompt overrides: place custom `AGENT.md` or `USER.md` in `data/{agent_id}/`.
 - [Deployment](deployment.md): systemd service for a persistent server install.
+
+## See also
+
+- [Deployment](deployment.md)
+- [Configuration Reference](config.md)
+- [Web UI](../interfaces/web-ui.md)

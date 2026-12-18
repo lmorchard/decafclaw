@@ -2,6 +2,10 @@
 
 Structured multi-step workflow (`brainstorming → spec_review → planning → plan_review → executing → done`) with persistent markdown artifacts. Backward transitions are supported (`spec_review → brainstorming`, `plan_review → planning`, `executing → planning|brainstorming`).
 
+## How it works
+
+The project skill drives a phase-gated workflow — brainstorm → spec review → plan → plan review → execute → PR → retro — on the durable replay engine. Each phase's state lives in a session directory (`spec.md`, `plan.md`, `notes.md`), tools are exposed only during their phase, and a sticky progress tracker shows EXECUTING state.
+
 ## Directory & Plan Format
 
 Artifacts live in `workspace/projects/{YYYY-MM-DD-HHMM}-{slug}/`: `project.json`, `spec.md`, `plan.md`, `notes.md`.
@@ -22,3 +26,13 @@ Tool return hints are checked against `_PHASE_TOOLS` by `TestPhaseInstructionCon
 Commands: `!project` / `/project`, `!project create <desc>`, `!project status <slug>`, `!project list`.
 
 Loop: `project_next_task` → execute step (`project_update_step`) → `project_task_done` → repeat (use `delegate_task` for independent parallel steps).
+
+## Configuration
+
+No bespoke config; see the [Configuration Reference](../setup/config.md).
+
+## See also
+
+- [Workflows](../behavior/workflows.md)
+- [Skills Overview](overview.md)
+- Tests: [`tests/test_project_tools.py`](../../tests/test_project_tools.py), [`tests/test_project_state.py`](../../tests/test_project_state.py)

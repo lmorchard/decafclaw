@@ -12,6 +12,8 @@ text, or reject it with the messages that make the runner iterate again.
 
 Gates:
 
+- Opt-in (#2580): reflection is not default-enabled; an explicit
+  ``extensions.reflection`` entry mounts the hook.
 - ``extensions.reflection.enabled: false`` yanks the hook entirely — candidate
   responses return with no reflection work at all.
 - ``reflection.enabled`` keeps the hook registered but delivers every candidate
@@ -283,4 +285,4 @@ class ReflectionExtension(BaseExtension):
             log.debug("reflection metrics emit failed: %s", exc)
 
 
-register_extension_type("reflection", ReflectionExtension, default_enabled=True)
+register_extension_type("reflection", ReflectionExtension)

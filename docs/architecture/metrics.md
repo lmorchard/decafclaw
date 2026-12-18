@@ -4,6 +4,10 @@ DecafClaw exposes runtime counters and latency at `GET /metrics` in Prometheus t
 
 This endpoint complements [Observability](observability.md): traces show where one turn spent time, while `/metrics` tracks aggregate rates and latency.
 
+## How it works
+
+An allocation-only `EventBus` subscriber (`make_metrics_subscriber`) increments in-memory Prometheus counters as turns, tools, and LLM calls settle; `GET /metrics` renders them in Prometheus text format. Subscribers never block or mutate the turn — recording is fire-and-forget.
+
 ## Agent loop metrics
 
 | Metric | Type | Labels | Source |
@@ -54,3 +58,10 @@ Set `telemetry.metrics_enabled: true` (`TELEMETRY_METRICS_ENABLED`). See [Config
 - Histograms emit `_sum` and `_count` only, with no `_bucket` series.
 - Cancelled LLM calls still publish `llm_end`, which inflates latency averages.
 - OpenAPI declares `application/json` for `/metrics` even though the response is `text/plain`.
+
+## See also
+
+- [Observability](observability.md)
+- [Architecture Overview](overview.md)
+- [Configuration Reference](../setup/config.md)
+- Tests: [`tests/test_metrics.py`](../../tests/test_metrics.py), [`tests/test_telemetry_subscribers.py`](../../tests/test_telemetry_subscribers.py)

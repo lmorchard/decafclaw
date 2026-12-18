@@ -5,6 +5,10 @@ the current state of the house into one status board — no LLM calls, no raw
 payloads — so a scheduled turn can see whether there is work to do before
 spending model requests on exploratory tool calls.
 
+## How it works
+
+`decafclaw.mise` compiles deterministic state probes into `mise.json`: each section is a pure collector (calendar, backlog, files, …) with a status (`ripe`/`idle`/`fault`), and the compiled state feeds scheduled prompts and the Web UI inspector without the agent having to run anything.
+
 ## Web UI inspector
 
 The sidebar footer carries a Mise en Place button next to the Notifications
@@ -115,7 +119,7 @@ the collector.
 | `resources` | RAM, load vs. CPU count, root disk, running background jobs (#2450: the summary counts only jobs still running; finished jobs are reported separately in `data.finished_jobs`, and an `error` job only counts toward attention within `FAILED_JOB_ATTENTION_WINDOW_SEC` of finishing) |
 | `temporal` | local time, timezone, quiet-hours setting, upcoming calendar wakes |
 | `vault_cadence` | last dream/garden timestamps, unprocessed journal depth, pages modified since the last dream |
-| `schedules` | enabled cron inventory, due tasks, degraded/failed runs in the last 24h (#2451: only genuine run failures fault the section — terminal assistant errors, high-priority alerts, unattended denials, and tool errors with no successful recovery; recovered intermediate tool errors are reported as `data.recovered_retries` telemetry instead) |
+| `schedules` | enabled cron inventory, due tasks, degraded/failed runs in the last 24h (#2451: only genuine run failures fault the section — terminal assistant errors, high-priority alerts, unattended denials, and tool errors with no successful recovery; recovered intermediate tool errors are reported as `data.recovered_retries` telemetry instead. #2623: policy/confirmation denials a run routes around are healthy, not faults — they surface as `data.policy_denials` telemetry) |
 | `events` | recent unhandled events from the rolling event buffer (#2166) — see [Rolling event buffer](#rolling-event-buffer) |
 | `backlog` | unified work items from the registered work-item adapters (#2168); idle and command-free when none are configured |
 
@@ -288,3 +292,10 @@ parsing/evaluation layer. See [Schedules → Declarative triggers](schedules.md#
 `cache_ttl_sec` bounds how old the persisted `workspace/mise.json` may be
 before `GET /api/mise` re-collects live (#2399). Values `<= 0` disable the
 cache: every read collects live.
+
+## See also
+
+- [Work Item Adapters](work-items.md)
+- [Background Wake](background-wake.md)
+- [Web UI](../interfaces/web-ui.md)
+- Tests: [`tests/test_mise.py`](../../tests/test_mise.py), [`tests/test_mise_routes.py`](../../tests/test_mise_routes.py)

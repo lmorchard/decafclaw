@@ -2,13 +2,7 @@ import { LitElement, html, nothing } from 'lit';
 import { ApiError, DefaultService } from '../lib/api-client/index.js';
 import { uploadFileWithProgress } from '../lib/upload-client.js';
 import { deriveModifiedFiles } from '../lib/modified-files.js';
-import {
-  PREFERENCE_EVENT,
-  broadcastShowContextProvenance,
-  loadShowContextProvenance,
-  storeShowContextProvenance,
-} from '../lib/context-provenance-preference.js';
-import './model-picker.js';
+import { subscribe as subscribeCanvas } from '../lib/canvas-state.js';
 
 /** @typedef {import('../lib/api-client/index.js').AutocompleteResponse['results'][number]} Completion */
 /** @typedef {{filename: string, mime_type: string, file: File, previewUrl: string | null}} PendingAttachment */
@@ -90,10 +84,13 @@ export class ChatInput extends LitElement {
     _history: { type: Array, state: true },
     _historyIndex: { type: Number, state: true },
     _draft: { type: String, state: true },
-    _conversationMenuOpen: { type: Boolean, state: true },
-    _showContextProvenance: { type: Boolean, state: true },
     _subagentCount: { type: Number, state: true },
     _modifiedFileCount: { type: Number, state: true },
+    // Status-dot sources for the lower-left trigger (#2609): the trigger
+    // replaced the composer's conversation-actions popover, so it carries
+    // the glanceable state the popover used to hide.
+    _notifUnread: { type: Number, state: true },
+    _canvasUnread: { type: Boolean, state: true },
   };
 
   createRenderRoot() { return this; }
@@ -134,8 +131,12 @@ export class ChatInput extends LitElement {
 
   disconnectedCallback() {
     super.disconnectedCallback();
-    document.removeEventListener('click', this.#onDocClick);
-    document.removeEventListener(PREFERENCE_EVENT, this._onContextProvenancePreference);
+    document.removeEventListener('open-file-picker', this.#onOpenFilePickerRequest);
+    window.removeEventListener('notification-created', this._onNotifEvent);
+    window.removeEventListener('notification-read', this._onNotifEvent);
+    window.removeEventListener('ws-connected', this._onWsConnectedForCount);
+    this._canvasUnsub?.();
+    this._canvasUnsub = null;
     if (this._fetchTimeout) {
       clearTimeout(this._fetchTimeout);
       this._fetchTimeout = null;
@@ -144,15 +145,49 @@ export class ChatInput extends LitElement {
 
   connectedCallback() {
     super.connectedCallback();
-    document.addEventListener('click', this.#onDocClick);
-    document.addEventListener(PREFERENCE_EVENT, this._onContextProvenancePreference);
+    // The mobile deck's Attach tile asks the composer to open its file
+    // input (#2609): the input lives here, so the deck's document-level
+    // `open-file-picker` event resolves to it.
+    document.addEventListener('open-file-picker', this.#onOpenFilePickerRequest);
+    // Status-dot sources (#2609): unread notifications and canvas updates
+    // feed the dot; the third source (context usage) is read from the store
+    // at render time. The count is fetched on `ws-connected` only — the
+    // same moment the bell refreshes — so mounting the composer never makes
+    // a request of its own.
+    window.addEventListener('notification-created', this._onNotifEvent);
+    window.addEventListener('notification-read', this._onNotifEvent);
+    window.addEventListener('ws-connected', this._onWsConnectedForCount);
+    this._canvasUnsub = subscribeCanvas((snap) => {
+      this._canvasUnread = Boolean(snap?.unreadDot);
+    });
   }
 
-  #onDocClick = (/** @type {MouseEvent} */ e) => {
-    if (!this._conversationMenuOpen) return;
-    if (e.target instanceof Node && this.contains(e.target)) return;
-    this._conversationMenuOpen = false;
+  #onOpenFilePickerRequest = () => {
+    this.#openFilePicker();
   };
+
+  /** Both notification window events carry a post-change `unread_count`. @param {Event} e */
+  _onNotifEvent = (e) => {
+    const detail = /** @type {CustomEvent} */ (e).detail;
+    const count = detail?.unread_count;
+    if (typeof count === 'number') this._notifUnread = count;
+  };
+
+  _onWsConnectedForCount = () => {
+    void this.#refreshNotifCount();
+  };
+
+  async #refreshNotifCount() {
+    try {
+      const data = await DefaultService.notificationsUnreadCountApiNotificationsUnreadCountGet();
+      this._notifUnread = data.count || 0;
+    } catch (_e) {
+      // Poll quietly — network blips shouldn't break the composer.
+    }
+  }
+
+  /** @type {(() => void)|null} */
+  _canvasUnsub = null;
 
   #onStoreChange = () => {
     this.#syncFromStore();
@@ -219,6 +254,7 @@ export class ChatInput extends LitElement {
     this._history = [];
     this._historyIndex = -1;
     this._draft = '';
+    this._notifUnread = 0;
     /**
      * Composer state per session, keyed by `convId` (#2282), mirroring
      * `SideQuestionDrawer._threadsByConv`: sent history, the ArrowUp/ArrowDown
@@ -231,13 +267,8 @@ export class ChatInput extends LitElement {
     this._composerByConv = new Map();
     this._lastFetchedQuery = '';
     this._fetchTimeout = null;
-    this._conversationMenuOpen = false;
-    this._showContextProvenance = loadShowContextProvenance();
     this._subagentCount = 0;
     this._modifiedFileCount = 0;
-    this._onContextProvenancePreference = (e) => {
-      this._showContextProvenance = Boolean(e.detail?.enabled);
-    };
   }
 
   /** Focus the textarea. */
@@ -486,106 +517,31 @@ export class ChatInput extends LitElement {
     textarea.style.height = Math.max(Math.min(textarea.scrollHeight, 128), floor) + 'px';
   }
 
-  // -- Conversation actions menu (issue #1192) ---------------------------------
+  // -- Mobile menu trigger (issue #2609) ------------------------------------
 
-  /** Toggle the conversation actions menu (the mobile control surface). */
-  #toggleConversationMenu(/** @type {Event} */ e) {
-    e.stopPropagation();
-    this._conversationMenuOpen = !this._conversationMenuOpen;
-  }
-
-  /** Close the conversation actions menu on Escape (toggle button focus). */
-  #handleConversationKeydown(/** @type {KeyboardEvent} */ e) {
-    if (e.key === 'Escape') {
-      e.preventDefault();
-      this._conversationMenuOpen = false;
-    }
-  }
-
-  /** Persist and broadcast the context provenance visibility preference (#1563). */
-  #handleContextProvenanceChange(/** @type {Event} */ e) {
-    const enabled = Boolean(/** @type {HTMLInputElement} */ (e.target).checked);
-    this._showContextProvenance = enabled;
-    storeShowContextProvenance(enabled);
-    broadcastShowContextProvenance(enabled);
-  }
-
-  /** Context item: summon the context inspector. */
-  #handleMenuContext() {
-    this._conversationMenuOpen = false;
-    this.dispatchEvent(new CustomEvent('toggle-context-inspector', {
-      detail: { convId: this.convId },
+  /**
+   * The lower-left trigger opens the conversation sidebar's mobile sheet.
+   * The old `.conversation-menu` popover is gone: the deck hosts the same
+   * actions as tiles, so the button only has to ask for the sheet. The
+   * event bubbles to app.js, which owns the sidebar reference.
+   */
+  #handleOpenMobileMenu() {
+    this.dispatchEvent(new CustomEvent('open-mobile-menu', {
       bubbles: true,
       composed: true,
     }));
   }
 
-  /** Subagents item: summon the subagent panel (#2033). */
-  #handleMenuSubagents() {
-    this._conversationMenuOpen = false;
-    this.dispatchEvent(new CustomEvent('toggle-subagent-panel', {
-      detail: { convId: this.convId },
-      bubbles: true,
-      composed: true,
-    }));
-  }
-
-  /** Files modified item: summon the session file panel (#2112). */
-  #handleMenuModifiedFiles() {
-    this._conversationMenuOpen = false;
-    this.dispatchEvent(new CustomEvent('toggle-modified-files-panel', {
-      detail: { convId: this.convId },
-      bubbles: true,
-      composed: true,
-    }));
-  }
-
-  /** Canvas item: resummon the canvas for the active conversation. */
-  #handleMenuCanvas() {
-    this._conversationMenuOpen = false;
-    this.dispatchEvent(new CustomEvent('conversation-action', {
-      detail: { action: 'canvas' },
-      bubbles: true,
-      composed: true,
-    }));
-  }
-
-  /** Terminal item: open a terminal for the active conversation. */
-  #handleMenuTerminal() {
-    this._conversationMenuOpen = false;
-    this.dispatchEvent(new CustomEvent('conversation-action', {
-      detail: { action: 'terminal' },
-      bubbles: true,
-      composed: true,
-    }));
-  }
-
-  /** Visor item: toggle the drop-down shell pane (issue #2172). Same
-   *  document event the control-strip button and Ctrl+` shortcut use. */
-  #handleMenuVisor() {
-    this._conversationMenuOpen = false;
-    this.dispatchEvent(new CustomEvent('toggle-visor', {
-      bubbles: true,
-      composed: true,
-    }));
-  }
-
-  /** Side question item: open the side-question drawer. */
-  #handleMenuSideQuestion() {
-    this._conversationMenuOpen = false;
-    this.dispatchEvent(new CustomEvent('open-side-question', { bubbles: true, composed: true }));
-  }
-
-  /** Attach lives in the menu on mobile (#1540); the row button stays for desktop. */
-  #handleMenuAttach() {
-    this._conversationMenuOpen = false;
-    this.#openFilePicker();
-  }
-
-  /** Deliberate Stop route while the composer holds text (#1666). */
-  #handleMenuStop() {
-    this._conversationMenuOpen = false;
-    this.#handleStop();
+  /**
+   * True while any of the three unread sources is live: unread
+   * notifications, canvas updates while the canvas is dismissed, or
+   * context usage in warn/full (#2609).
+   */
+  get #statusDot() {
+    if (this._notifUnread > 0 || this._canvasUnread) return true;
+    const limit = this.store?.contextLimit ?? 0;
+    if (!limit || limit <= 0) return false;
+    return ((this.store?.contextUsage ?? 0) / limit) * 100 >= 80;
   }
 
   /** @param {KeyboardEvent} e */
@@ -673,9 +629,6 @@ export class ChatInput extends LitElement {
     } else if (e.key === 'Escape' && this.busy) {
       e.preventDefault();
       this.#handleStop();
-    } else if (e.key === 'Escape' && this._conversationMenuOpen) {
-      e.preventDefault();
-      this._conversationMenuOpen = false;
     }
   }
 
@@ -721,7 +674,6 @@ export class ChatInput extends LitElement {
     textarea.style.height = 'auto';
     this._hasText = false;
     this.#closeMenu();
-    this._conversationMenuOpen = false;
     this.#clearAttachments();
   }
   /**
@@ -966,88 +918,6 @@ export class ChatInput extends LitElement {
           `)}
         </div>
       ` : nothing}
-      ${this._conversationMenuOpen ? html`
-        <div class="conversation-menu" role="region" aria-label="Conversation actions"
-          @keydown=${this.#handleConversationKeydown}>
-          <div class="conversation-menu-heading">Conversation</div>
-          <div class="conversation-menu-actions">
-            ${this.busy ? html`
-              <button type="button" class="conversation-menu-item" @click=${this.#handleMenuStop}>
-                <span class="conversation-menu-icon" aria-hidden="true">&#x25A0;</span>
-                <span class="conversation-menu-label">Stop</span>
-              </button>
-            ` : nothing}
-            ${!this.disabled ? html`
-              <button type="button" class="conversation-menu-item" @click=${this.#handleMenuAttach}>
-                <span class="conversation-menu-icon" aria-hidden="true">&#128206;</span>
-                <span class="conversation-menu-label">Attach file</span>
-              </button>
-            ` : nothing}
-            <button type="button" class="conversation-menu-item" @click=${this.#handleMenuContext}>
-              <span class="conversation-menu-icon" aria-hidden="true">&#x1F50D;</span>
-              <span class="conversation-menu-label">Context</span>
-            </button>
-            ${this._subagentCount > 0 ? html`
-              <button type="button" class="conversation-menu-item" @click=${this.#handleMenuSubagents}>
-                <span class="conversation-menu-icon" aria-hidden="true">&#x1F465;</span>
-                <span class="conversation-menu-label">Subagents (${this._subagentCount})</span>
-              </button>
-            ` : nothing}
-            ${this._modifiedFileCount > 0 ? html`
-              <button type="button" class="conversation-menu-item modified-files-menu-item"
-                @click=${this.#handleMenuModifiedFiles}>
-                <span class="conversation-menu-icon" aria-hidden="true">&#x1F4DD;</span>
-                <span class="conversation-menu-label">Files modified (${this._modifiedFileCount})</span>
-              </button>
-            ` : nothing}
-            <button type="button" class="conversation-menu-item" @click=${this.#handleMenuCanvas}>
-              <span class="conversation-menu-icon" aria-hidden="true">&#x1F4C4;</span>
-              <span class="conversation-menu-label">Canvas</span>
-            </button>
-            <button type="button" class="conversation-menu-item" @click=${this.#handleMenuTerminal}>
-              <span class="conversation-menu-icon" aria-hidden="true">&#x1F5A5;</span>
-              <span class="conversation-menu-label">Terminal</span>
-            </button>
-            <button type="button" class="conversation-menu-item" @click=${this.#handleMenuVisor}>
-              <span class="conversation-menu-icon" aria-hidden="true">&#x25BE;</span>
-              <span class="conversation-menu-label">Visor terminal</span>
-            </button>
-            <button type="button" class="conversation-menu-item" @click=${this.#handleMenuSideQuestion}>
-              <span class="conversation-menu-icon" aria-hidden="true">&#x2753;</span>
-              <span class="conversation-menu-label">Side question</span>
-            </button>
-          </div>
-          ${this._availableModels.length ? html`
-            <div class="conversation-menu-settings">
-              ${this._availableModels.length > 0 ? html`
-                <div class="conversation-menu-section">
-                  <span class="conversation-menu-field-label">Model</span>
-                  <model-picker
-                    inline
-                    .groups=${this._modelGroups}
-                    .activeModel=${this._activeModel}
-                    .defaultModel=${this._defaultModel}
-                    ?disabled=${this._isBusy || this.disabled}
-                    .convId=${this.convId}
-                  ></model-picker>
-                </div>
-              ` : nothing}
-            </div>
-          ` : nothing}
-          <div class="conversation-menu-settings">
-            <span class="conversation-menu-field-label">Context</span>
-            <label class="conversation-menu-toggle" for="conversation-menu-context-provenance">
-              <input
-                type="checkbox"
-                id="conversation-menu-context-provenance"
-                .checked=${this._showContextProvenance}
-                @change=${this.#handleContextProvenanceChange}
-              >
-              <span>Show context capsules</span>
-            </label>
-          </div>
-        </div>
-      ` : nothing}
       <div class="input-row ${this._dragOver ? 'drag-over' : ''}"
         @dragover=${this.#handleDragOver}
         @dragleave=${this.#handleDragLeave}
@@ -1057,12 +927,10 @@ export class ChatInput extends LitElement {
         <button
           type="button"
           class="conversation-actions-btn dc-floating-btn"
-          aria-label="Conversation actions"
-          aria-expanded=${this._conversationMenuOpen}
-          title="Conversation actions"
-          @click=${this.#toggleConversationMenu}
-          @keydown=${this.#handleConversationKeydown}
-        >&#x22EE;</button>
+          aria-label="Open menu"
+          title="Open menu"
+          @click=${this.#handleOpenMobileMenu}
+        >&#x22EE;${this.#statusDot ? html`<span class="conversation-actions-dot" aria-hidden="true"></span>` : nothing}</button>
         ${!this.disabled ? html`
           <button type="button" class="attach-btn" @click=${this.#openFilePicker}
             title="Attach file" aria-label="Attach file">&#128206;</button>

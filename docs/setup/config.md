@@ -8,6 +8,10 @@ DecafClaw resolves configuration in priority order (first non-empty wins):
 
 List fields accept comma-separated strings (`a,b`) or JSON arrays (`["a","b"]`) from env vars; dict fields accept JSON objects (`{"k": v}`).
 
+## How it works
+
+Resolution is per-field and happens at startup and hot-reload: dataclass defaults in `config.py`/`config_types.py`, overridden by `data/{agent_id}/config.json`, overridden by environment variables (highest). The config watcher reloads on change, and the `decafclaw config` CLI reads and writes the resolved view.
+
 ## CLI tool
 
 ```bash
@@ -243,9 +247,11 @@ reads inside an allowed root; mutating commands are not exempt from approval.
 
 See [Self-Reflection](../behavior/reflection.md), [Loop Breaker](../behavior/loop-breaker.md), [Scoped Reminders](../behavior/reminders.md), [Extensions](../architecture/extensions.md), and [Workflow Replay Engine](../behavior/workflows.md).
 
+Self-reflection is opt-in (#2580): `reflection.enabled` defaults to `false`, and the `reflection` extension is not seeded by default — add an `extensions.reflection` entry to mount the judge hook.
+
 | Group.Field | Type | Default | Env Var | Secret |
 |-------------|------|---------|---------|--------|
-| `reflection.enabled` | bool | `true` | `REFLECTION_ENABLED` | |
+| `reflection.enabled` | bool | `false` | `REFLECTION_ENABLED` | |
 | `reflection.url` / `model` | str | `""` | `REFLECTION_URL` / `REFLECTION_MODEL` | |
 | `reflection.verifier_model` | str | `""` | `REFLECTION_VERIFIER_MODEL` | |
 | `reflection.api_key` | str | `""` | `REFLECTION_API_KEY` | yes |
@@ -365,6 +371,10 @@ See [Observability](../architecture/observability.md), [Metrics](../architecture
 | `widgets.web_frame.allow_lan_and_tailnet` | bool | `true` | `WIDGETS_WEB_FRAME_ALLOW_LAN_AND_TAILNET` |
 | `secret_policy.refuse_paths` | list[str] | `[]` | `SECRET_POLICY_REFUSE_PATHS` |
 | `secret_policy.redact_paths` | list[str] | `[]` | `SECRET_POLICY_REDACT_PATHS` |
+| `secret_policy.env_secret_keys` | list[str] | `[]` | `SECRET_POLICY_ENV_SECRET_KEYS` |
+| `secret_policy.env_non_secret_keys` | list[str] | `[]` | `SECRET_POLICY_ENV_NON_SECRET_KEYS` |
+
+The two `env_*_keys` lists correct which `env` config values are treated as secrets for tool-output scrubbing (#2607): by default only credential-shaped keys (`*_KEY`, `*_TOKEN`, `*_SECRET`, `*_PASSWORD`, `AUTH*`, ...) are secrets. `env_secret_keys` forces additional keys in; `env_non_secret_keys` exempts keys whose names look credential-shaped but hold ordinary config (an exemption wins a conflict).
 
 ### `logging`
 
@@ -413,3 +423,14 @@ Store literal secrets in the external `.env` and reference them as `${VAR_NAME}`
 - `data/{agent_id}/shell_scope_rules.jsonl` — global scope-keyed shell rules
 - `data/{agent_id}/ssh_rules.jsonl` — SSH host rules
 - `data/{agent_id}/reminders.json` — scoped tool reminders
+
+## Configuration
+
+Set values in any of the three layers: `decafclaw config set <dotted.key> <value>` (writes `config.json`), environment variables or `.env` (highest priority), or the dataclass defaults. The tables above list every field with its type, default, and env var.
+
+## See also
+
+- [Data Layout](data-layout.md)
+- [Providers](providers.md)
+- [Architecture Overview](../architecture/overview.md)
+- Tests: [`tests/test_config.py`](../../tests/test_config.py), [`tests/test_config_cli.py`](../../tests/test_config_cli.py), [`tests/test_config_watcher.py`](../../tests/test_config_watcher.py)

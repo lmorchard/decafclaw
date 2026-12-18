@@ -2,7 +2,7 @@
 
 DecafClaw includes a browser-based chat interface and Obsidian-compatible wiki editor at `http://localhost:18880` (configurable via `http.port`).
 
-## Architecture
+## How it works
 
 The frontend is a zero-build-step ES module application (`src/decafclaw/web/static/`) using Lit 3, Pico CSS v2, Marked, and Highlight.js. Third-party dependencies are bundled into `static/vendor/` via `make vendor`.
 
@@ -52,3 +52,15 @@ is an availability toggle (checked = the server's tools are usable in this
 conversation, unchecked = suppressed for this conversation). Global
 enable/disable lives on the settings surface — the config panel's MCP tab,
 reached from the sidebar gear — not in the popover.
+
+## Configuration
+
+Server-side knobs ride the `http` and `terminal` groups (ports, allowed origins, auth) — see [Configuration — http & terminal](../setup/config.md#http--terminal).
+
+## See also
+
+- [Web UI Design](web-ui-design.md)
+- [Mobile UI](web-ui-mobile.md)
+- [Client](client.md)
+- [WebSocket Messages](websocket-messages.md)
+- Tests: [`tests/test_web_conversations.py`](../../tests/test_web_conversations.py), [`tests/test_web_auth.py`](../../tests/test_web_auth.py)

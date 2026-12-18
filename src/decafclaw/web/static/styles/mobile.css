@@ -19,60 +19,49 @@
     display: none;
   }
 
-  /* Hamburger floats above whichever content area is showing (chat or
-     wiki/vault) so the user can always summon the sidebar. z-index sits
-     below the sidebar overlay (200) so the sidebar covers it when open.
-     Padding-left on chat-view/wiki-main handled below so content doesn't
-     start under the button. */
-  /* Hamburger uses .dc-floating-btn for border/radius/shadow/tap-target.
-     Local styles cover only the floating position + bg/color (white-or-
-     dark, distinct from the primary-filled disclosure / canvas pill).
-     `display: inline-flex` overrides resize.css's default `display:none`. */
-  .hamburger-btn {
-    display: inline-flex;
-    position: fixed;
-    top: 0.4rem;
-    left: 0.4rem;
-    z-index: 150;
-    background: var(--pico-background-color);
-    color: var(--pico-color);
-    font-size: 1.3rem;
-    padding: 0.25rem 0.5rem;
-  }
-
-  /* Reserve top space so content doesn't start hidden under the
-     floating hamburger. */
-  chat-view,
-  #wiki-main {
-    padding-top: 3rem;
-  }
-
-  /* Off-canvas sidebar overlay */
+  /* Mobile bottom sheet (#2609): the sidebar becomes a two-detent sheet
+     anchored to the bottom edge. Detent 1 ("deck", ~58% of the visual
+     viewport) keeps the chat visible above it; detent 2 (~92%) is the
+     full-height browser. The transform slide is kept so the sheet still
+     animates in and out. */
   conversation-sidebar {
     position: fixed;
-    top: 0;
+    top: auto;
     left: 0;
-    height: 100%;
-    width: 90%;
+    right: 0;
+    bottom: 0;
+    width: 100%;
     min-width: 0;
-    max-width: 90vw;
+    max-width: 100vw;
+    height: calc(var(--vh, 100dvh) * 0.58);
     z-index: 200;
-    transform: translateX(-100%);
-    transition: transform 0.25s ease;
-    box-shadow: 2px 0 12px rgba(0, 0, 0, 0.2);
+    transform: translateY(100%);
+    transition: transform 0.25s ease, height 0.25s ease;
+    box-shadow: 0 -2px 12px rgba(0, 0, 0, 0.2);
+    /* The sheet's transform makes it the containing block for fixed
+       descendants, so its own overflow would clip them (#2610: the
+       full-height Model picker panel floats above the deck from inside
+       the sheet). Visible keeps deck content clipped by .mobile-deck's
+       own overflow while letting the picker escape the sheet's box. */
+    overflow: visible;
   }
 
-  /* Issue #1192: on mobile the conversation control strip is replaced by the
-     composer's `⋮` conversation-actions menu (summoned left of the paperclip in
-     the chat-input row). The whole strip vanishes into the button menu, which
-     now hosts the model / mode / context controls alongside the conversation
-     actions. */
+  /* Issue #1192 → #2609: on mobile the conversation control strip is
+     replaced by the composer's lower-left trigger, which opens this
+     sheet; the strip itself vanishes, and its gauges instance stops
+     polling while hidden (host-gauges `active`). */
   chat-controls {
     display: none;
   }
 
   conversation-sidebar[mobile-open] {
-    transform: translateX(0);
+    transform: translateY(0);
+  }
+
+  /* Detent 2 — the full-height browser. conversation-sidebar.js reflects
+     the detent as an attribute only while the sheet is open. */
+  conversation-sidebar[mobile-open][mobile-detent="section"] {
+    height: calc(var(--vh, 100dvh) * 0.92);
   }
 
   /* Semi-transparent backdrop */
@@ -101,7 +90,32 @@
 
   #wiki-main {
     border-right: none;
-    padding: 1rem;
+    /* Bottom padding reserves room for the fixed #wiki-mobile-bar below,
+       the mobile counterpart of the hamburger gutter this replaces (#2608). */
+    padding: 1rem 1rem 4.5rem;
+  }
+
+  /* #wiki-mobile-bar (#2608): side panels replace #chat-main on mobile, so
+     the bar keeps the sheet's lower-left thumb anchor reachable from them.
+     Fixed, like the hamburger it replaces, with z-index below the sidebar
+     overlay (200) and backdrop (199) so the open sheet covers it. Buttons
+     use the shared .dc-floating-btn look (primitives.css); local styles
+     only set the floating bg/color, as the hamburger did. */
+  #wiki-mobile-bar {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    position: fixed;
+    bottom: 0.5rem;
+    left: 0.5rem;
+    z-index: 150;
+  }
+
+  #wiki-mobile-bar button {
+    background: var(--pico-background-color);
+    color: var(--pico-color);
+    font-size: 1.1rem;
+    padding: 0.25rem 0.75rem;
   }
 
   /* Tap-target HEIGHT floor for interactive elements (WCAG 2.5.5 / Apple
@@ -109,7 +123,8 @@
      typical button styling actually compresses; horizontal width usually
      takes care of itself from text + padding. Icon-only buttons that
      need the full 44×44 floor enforce min-width explicitly (see e.g.
-     `.hamburger-btn` above). See docs/interfaces/web-ui-mobile.md. */
+     `.dc-floating-btn` in primitives.css). See
+     docs/interfaces/web-ui-mobile.md. */
   button,
   [role="button"] {
     min-height: 44px;
@@ -144,5 +159,166 @@
   conversation-sidebar .sidebar-footer mise-inspector .mise-btn {
     padding-left: 0.85rem;
     padding-right: 0.85rem;
+  }
+
+  /* ── Two-detent thumb deck (#2609) ───────────────────────────────────────
+     Detent 1 content, mounted by conversation-sidebar.js only while the
+     sheet is open on a phone-width viewport. Everything must fit the ~58%
+     sheet without scrolling, so the grid controls sit below the 44px floor
+     (documented exception) and the footer rides the bottom via margin-top. */
+  .mobile-deck {
+    display: flex;
+    flex-direction: column;
+    gap: 0.5rem;
+    flex: 1;
+    min-height: 0;
+    padding: 0.5rem;
+    box-sizing: border-box;
+    overflow: hidden;
+  }
+
+  .deck-header {
+    display: flex;
+    align-items: center;
+    gap: 0.25rem;
+    flex-shrink: 0;
+  }
+
+  .deck-title {
+    flex: 1;
+    min-width: 0;
+    font-weight: 600;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .deck-util-btn {
+    flex-shrink: 0;
+    font-size: 0.85rem;
+    padding: 0.25rem 0.5rem;
+    margin: 0;
+  }
+
+  /* Workspace 3×2 grid — replaces the native section select on mobile. */
+  .deck-workspace {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 0.4rem;
+    flex-shrink: 0;
+  }
+
+  /* This-conversation 4×2 tile grid. */
+  .deck-tiles {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 0.4rem;
+    flex-shrink: 0;
+  }
+
+  .deck-pill,
+  .deck-tile {
+    /* Exception to the 44px floor: the whole deck must fit ~58% of a short
+       viewport without scrolling (#2609 acceptance). */
+    min-height: 38px;
+    margin: 0;
+    padding: 0.3rem 0.4rem;
+    font-size: 0.9rem;
+    position: relative;
+  }
+
+  .deck-tile-stop {
+    color: var(--pico-del-color, #c0392b);
+  }
+
+  /* Unread dot on the Canvas tile (same color family as the bell badge). */
+  .deck-dot {
+    position: absolute;
+    top: 4px;
+    right: 4px;
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background: var(--pico-del-color, #c0392b);
+  }
+
+  /* Thumb-nearest footer: gauges strip + Model pill + Context % pill. */
+  .dock-footer {
+    display: flex;
+    align-items: stretch;
+    gap: 0.4rem;
+    margin-top: auto;
+    flex-shrink: 0;
+  }
+
+  .deck-gauges-btn {
+    flex: 1;
+    min-width: 0;
+    margin: 0;
+    padding: 0;
+    background: transparent;
+    border: 0;
+  }
+
+  .dock-footer model-picker {
+    flex-shrink: 0;
+    display: inline-flex;
+  }
+
+  .deck-context-pill {
+    flex-shrink: 0;
+    margin: 0;
+    padding: 0.25rem 0.6rem;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .deck-context-pill.warn {
+    color: var(--pico-color-orange-500, #f59e0b);
+    border-color: var(--pico-color-orange-500, #f59e0b);
+  }
+
+  .deck-context-pill.full {
+    color: var(--pico-del-color, #c0392b);
+    border-color: var(--pico-del-color, #c0392b);
+  }
+
+  /* Detent 2 — the browser: `← Deck` header over the selected section or
+     the System & MCP pane. */
+  .deck-section-header {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    flex-shrink: 0;
+  }
+
+  .deck-back-btn {
+    flex-shrink: 0;
+    margin: 0;
+  }
+
+  .deck-section-title {
+    font-weight: 600;
+  }
+
+  .deck-system-pane {
+    display: flex;
+    flex-direction: column;
+    gap: 0.5rem;
+    flex: 1;
+    min-height: 0;
+    overflow-y: auto;
+  }
+
+  .deck-system-item {
+    margin: 0;
+    text-align: left;
+  }
+
+  .deck-capsule-toggle {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    margin: 0;
+    min-height: 44px;
   }
 }

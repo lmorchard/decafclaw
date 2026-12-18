@@ -12,8 +12,9 @@ those surfaces share:
 - **HTTP authorization headers** — ``Authorization: Bearer ...`` /
   ``Authorization: Basic ...`` (any scheme) keep the header name and scheme
   and lose the credential value.
-- **Configured secret values** — the runtime's own secrets (the ``env``
-  config section plus every value at a ``secret_policy`` redact path) are
+- **Configured secret values** — the runtime's own secrets: credential-shaped
+  ``env`` config keys (plus operator-forced keys, minus operator-exempted
+  ones — #2607), and every value at a ``secret_policy`` redact path. They are
   matched as whole tokens: a shorter value never matches ordinary words, and
   a longer token that merely starts with a secret value is left alone
   (partial-prefix-safe), so scrubbing cannot mangle normal text.
@@ -182,6 +183,55 @@ def scrub_artifact_file(path: Path | None, secret_values: Sequence[str] = ()) ->
 # Runtime secret values
 # ---------------------------------------------------------------------------
 
+# Key shapes that mark an ``env`` config value as a credential (#2607). The
+# env section is a raw ``dict[str, str]`` — the ``secret`` field annotation
+# cannot reach per-key entries — so the key name is the only signal available.
+# Matching is case-insensitive; operators correct a miss in either direction
+# through ``secret_policy.env_secret_keys`` / ``env_non_secret_keys``.
+# Kept small and concrete on purpose: over-matching redacts ordinary config
+# (the #2607 bug class), and the operator lists cover what this misses.
+_ENV_SECRET_KEY_SUFFIXES: tuple[str, ...] = ("_KEY", "_TOKEN", "_SECRET", "_PASSWORD", "_PASSWD")
+_ENV_SECRET_KEY_PREFIXES: tuple[str, ...] = ("AUTH",)
+_ENV_SECRET_KEY_EXACT: frozenset[str] = frozenset({"KEY", "TOKEN", "SECRET", "PASSWORD", "PASSWD", "APIKEY", "AUTH"})
+
+
+def is_credential_env_key(key: str) -> bool:
+    """True if an ``env`` config key is credential-shaped (suffix, prefix, or exact name)."""
+    normalized = key.strip().upper()
+    if not normalized:
+        return False
+    if normalized in _ENV_SECRET_KEY_EXACT:
+        return True
+    if any(normalized.endswith(suffix) for suffix in _ENV_SECRET_KEY_SUFFIXES):
+        return True
+    return any(normalized.startswith(prefix) for prefix in _ENV_SECRET_KEY_PREFIXES)
+
+
+def _operator_key_set(config: Any, attr: str) -> set[str]:
+    policy = getattr(config, "secret_policy", None)
+    entries = getattr(policy, attr, None) or []
+    if isinstance(entries, str):
+        entries = [entries]
+    return {str(entry).strip().casefold() for entry in entries if str(entry).strip()}
+
+
+def env_value_is_secret(config: Any, key: str) -> bool:
+    """Whether one ``env`` config value should be scrubbed from tool output (#2607).
+
+    The default is the key shape (:func:`is_credential_env_key`); the
+    operator's ``secret_policy`` lists correct it in either direction. An
+    ``env_non_secret_keys`` exemption wins over an ``env_secret_keys`` force,
+    so over-redaction always has a config-only escape hatch.
+    """
+    normalized = key.strip().casefold()
+    if not normalized:
+        return False
+    if normalized in _operator_key_set(config, "env_non_secret_keys"):
+        return False
+    if normalized in _operator_key_set(config, "env_secret_keys"):
+        return True
+    return is_credential_env_key(key)
+
 
 def _pattern_matches(pattern: str, segments: Sequence[str]) -> bool:
     """True if a dotted pattern (single-``*`` segments) matches the concrete path."""
@@ -223,17 +273,20 @@ def _collect_secret_leaves(
 
 
 def runtime_secret_values(config: Any) -> tuple[str, ...]:
-    """The concrete secret strings the runtime already holds (#2444).
+    """The concrete secret strings the runtime already holds (#2444, #2607).
 
     Two sources, both already trusted with these values:
 
-    - the ``env`` config section (every value) — provider keys and tokens by
-      convention;
+    - credential-shaped ``env`` config keys (``*_KEY``, ``*_TOKEN``,
+      ``*_SECRET``, ``*_PASSWORD``, ``AUTH*``, ...), as corrected by the
+      operator's ``secret_policy.env_secret_keys`` /
+      ``env_non_secret_keys`` lists. Non-credential keys (paths, base URLs,
+      feature flags) are ordinary config and are NOT secrets (#2607);
     - every string leaf at a path in ``secret_policy.redaction_patterns`` —
       the ``secret``-annotation-derived set (``providers.*.api_key``,
-      ``llm.api_key``, ...), the structural dict-section rules (``env.*``,
-      ``mcpServers.*.headers.*``, ...), and the admin's ``redact_paths``
-      additions.
+      ``llm.api_key``, ...), the structural dict-section rules
+      (``mcpServers.*.env.*``, ``mcpServers.*.headers.*``, ...), and the
+      admin's ``redact_paths`` additions.
 
     Values shorter than :data:`MIN_SECRET_VALUE_LEN` are dropped: they would
     match ordinary words and mangle output.
@@ -243,10 +296,21 @@ def runtime_secret_values(config: Any) -> tuple[str, ...]:
     values: set[str] = set()
     env = getattr(config, "env", None)
     if isinstance(env, dict):
-        for value in env.values():
-            if isinstance(value, str):
+        for key, value in env.items():
+            if isinstance(value, str) and env_value_is_secret(config, key):
                 values.add(value)
     patterns = secret_policy.redaction_patterns(config)
+    if patterns:
+        # The structural blanket ``env.*`` rule would collect every env value,
+        # undoing the per-key decision; the env section is decided by key
+        # shape (plus operator corrections) above instead. Admin-added
+        # ``redact_paths`` (including any ``env.X`` entry) still passes
+        # through the leaf walk unchanged.
+        patterns = tuple(
+            pattern
+            for pattern in patterns
+            if not (pattern in secret_policy.STRUCTURAL_REDACT_PATTERNS and pattern.split(".", 1)[0] == "env")
+        )
     if patterns:
         _collect_secret_leaves(config, [], patterns, values)
     return tuple(sorted(value for value in values if len(value) >= MIN_SECRET_VALUE_LEN and value.strip()))

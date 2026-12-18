@@ -2394,22 +2394,26 @@ def test_browser_mobile_composer_maximizes_textarea(built_static, chromium, conf
                 e.preventDefault();
                 window.__attachClicked = true;
             }, { once: true });
+            // #2609: the trigger opens the mobile sheet (deck); Attach is a
+            // deck tile that delegates to the composer's file input.
             const ci = document.querySelector('chat-input');
             ci.querySelector('.conversation-actions-btn').click();
-            await ci.updateComplete;
-            const item = [...ci.querySelectorAll('.conversation-menu-item')]
-                .find((b) => b.querySelector('.conversation-menu-label')?.textContent.trim() === 'Attach file');
-            if (!item) return {found: false};
-            item.click();
+            await new Promise((r) => requestAnimationFrame(r));
+            const sidebar = document.querySelector('conversation-sidebar');
+            if (!sidebar.hasAttribute('mobile-open')) return {found: false, reason: 'sheet did not open'};
+            const tile = [...sidebar.querySelectorAll('.deck-tile')]
+                .find((b) => b.textContent.includes('Attach'));
+            if (!tile) return {found: false, reason: 'no Attach tile'};
+            tile.click();
             await ci.updateComplete;
             return {
                 found: true,
                 clicked: window.__attachClicked,
-                menuClosed: !ci.querySelector('.conversation-menu'),
+                sheetClosed: !sidebar.hasAttribute('mobile-open'),
             };
         }"""
         )
-        assert attach == {"found": True, "clicked": True, "menuClosed": True}
+        assert attach == {"found": True, "clicked": True, "sheetClosed": True}
 
 
 def test_browser_sidebar_collapse_button_visible_when_narrow(built_static, chromium, config):

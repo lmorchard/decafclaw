@@ -264,18 +264,48 @@ def extract_activity(
     return final_text, vault_touched
 
 
-REFUSAL_MARKERS = (
+# Denial kinds (#2623). Hard denials are the genuine #2451 signal: a human or
+# the unattended-turn gate refused the call, and a run that continues after one
+# is silently degraded. Policy/confirmation denials fire on compound shell
+# commands in unattended runs; the agent does not *recover* from them, it
+# *reroutes* — later successful tools are the run's normal flow, not evidence
+# of a workaround — so a rerouted policy denial is telemetry, not degradation.
+HARD_DENIAL_MARKERS = (
     "denied by user",
     "denied on an unattended turn",
-    "requires explicit confirmation",
-    "blocked by security monitor",
     "[cancelled:",
     "was denied",
 )
+POLICY_DENIAL_MARKERS = (
+    "requires explicit confirmation",
+    "blocked by security monitor",
+)
+REFUSAL_MARKERS = HARD_DENIAL_MARKERS + POLICY_DENIAL_MARKERS
 
 
-def _degradations_from_records(records: list[dict]) -> list[dict]:
-    """Derive silent-degradation evidence from decoded archive records."""
+def _denial_kind(content: str) -> Literal["hard", "policy"]:
+    """Classify a refusal-bearing error result (#2623).
+
+    Hard markers win: when a result carries both kinds of denial text, it is
+    the genuine #2451 signal and stays a degradation rather than being
+    dismissed as policy chatter.
+    """
+    lowered = content.lower()
+    if any(marker in lowered for marker in HARD_DENIAL_MARKERS):
+        return "hard"
+    return "policy"
+
+
+def _degradations_from_records(records: list[dict]) -> tuple[list[dict], list[dict]]:
+    """Derive silent-degradation evidence and rerouted-policy-denial telemetry.
+
+    Returns ``(degradations, policy_denials)``. A hard denial followed by later
+    successful tools is a degradation (#2451). A policy/confirmation denial
+    with later tools was *rerouted around*, not worked around: the later tools
+    are the run's normal flow, so it is telemetry, not degradation (#2623).
+    Denials with no later tools are visible failures handled by ``has_error``
+    and appear in neither list.
+    """
     tool_names: dict[str, str] = {}
     for rec in records:
         if rec.get("role") != "assistant":
@@ -292,10 +322,12 @@ def _degradations_from_records(records: list[dict]) -> list[dict]:
             tool_results.append((index, rec.get("tool_call_id") or "", str(rec.get("content") or "")))
 
     degradations: list[dict] = []
+    policy_denials: list[dict] = []
     for pos, (index, call_id, content) in enumerate(tool_results):
         if not _is_error_result(content):
             continue
-        marker = next((candidate for candidate in REFUSAL_MARKERS if candidate in content), None)
+        lowered = content.lower()
+        marker = next((candidate for candidate in REFUSAL_MARKERS if candidate in lowered), None)
         if marker is None:
             continue
         later_tools = [
@@ -306,33 +338,39 @@ def _degradations_from_records(records: list[dict]) -> list[dict]:
         if not later_tools:
             continue
         refusal_line = next(
-            (line.strip() for line in content.splitlines() if marker in line),
+            (line.strip() for line in content.splitlines() if marker in line.lower()),
             marker,
         )
-        degradations.append(
-            {
-                "refusal": refusal_line[:200],
-                "tool": tool_names.get(call_id, "unknown"),
-                "later_tools": list(dict.fromkeys(later_tools)),
-                "message_index": index,
-            }
-        )
-    return degradations
+        entry = {
+            "refusal": refusal_line[:200],
+            "tool": tool_names.get(call_id, "unknown"),
+            "later_tools": list(dict.fromkeys(later_tools)),
+            "message_index": index,
+            "kind": _denial_kind(content),
+        }
+        if entry["kind"] == "policy":
+            policy_denials.append(entry)
+        else:
+            degradations.append(entry)
+    return degradations, policy_denials
 
 
 def extract_degradations(path: Path) -> list[dict]:
     """Return silent-degradation evidence from one scheduled-run archive.
 
-    A run is degraded when an *error* tool result contains a refusal marker and
-    a later tool result in the same run does not contain ``[error:`` — the agent
-    hit a refusal, worked around it, and continued. A refusal followed only by a
-    final message is a visible failure, not silent degradation. Final prose is
-    never consulted (#1651).
+    A run is degraded when a *hard* denial (``HARD_DENIAL_MARKERS``) lands in
+    an error tool result and a later tool result in the same run does not
+    contain ``[error:`` — the agent hit a refusal, worked around it, and
+    continued. Policy/confirmation denials the run routes around are rerouted
+    telemetry, not degradation (#2623); see :func:`run_record`. A refusal
+    followed only by a final message is a visible failure, not silent
+    degradation. Final prose is never consulted (#1651).
 
     The error gate is load-bearing: without it a successful result that merely
     quotes a refusal phrase reads as a refusal (#2050). See ``_is_error_result``.
     """
-    return _degradations_from_records(read_archive_records(path))
+    degradations, _ = _degradations_from_records(read_archive_records(path))
+    return degradations
 
 
 def run_record(path: Path) -> dict:
@@ -344,7 +382,7 @@ def run_record(path: Path) -> dict:
     """
     records = read_archive_records(path)
     final, vault_touched, workspace_touched, has_error, errors, recovered_errors = _activity_from_records(records)
-    degradations = _degradations_from_records(records)
+    degradations, policy_denials = _degradations_from_records(records)
     return {
         "final_message": final,
         "vault_pages_touched": vault_touched,
@@ -354,6 +392,7 @@ def run_record(path: Path) -> dict:
         "recovered_errors": recovered_errors,
         "degraded": bool(degradations),
         "degradations": degradations,
+        "policy_denials": policy_denials,
     }
 
 
@@ -448,7 +487,10 @@ def collect_scheduled_activity(
       - errors: list[str]
       - recovered_errors: list[str] (tool errors the run recovered from — non-fault telemetry, #2451)
       - degraded: bool
-      - degradations: list[dict] (refusal, tool, later_tools, message_index)
+      - degradations: list[dict] (hard denials the run worked around: refusal, tool,
+        later_tools, message_index, kind)
+      - policy_denials: list[dict] (policy/confirmation denials the run routed
+        around — non-fault telemetry, #2623; same shape as ``degradations``)
     """
     cutoff = datetime.now(timezone.utc) - timedelta(hours=hours)
     cache = _collection_cache.get()

@@ -536,7 +536,12 @@ class AgentConfig:
 
 @dataclass
 class ReflectionConfig:
-    enabled: bool = True
+    # Opt-in (#2580): the generic per-response judge is retired from the
+    # default path — it is a same-model, no-tool judge whose self-correction
+    # value is unevidenced. Enable it explicitly (``reflection.enabled: true``
+    # plus an ``extensions.reflection`` entry) for narrow, evidence-bearing
+    # judges such as source grounding or pre-write safety.
+    enabled: bool = False
     url: str = ""  # empty = resolve from llm
     model: str = ""  # empty = resolve from llm
     # A model_configs key. When set AND present in config.model_configs, every
@@ -1233,6 +1238,16 @@ class SecretPolicyConfig:
       redactable file: ``config.json`` or ``mcp_servers.json``) to REDACT in
       ``admin_read`` output. A single ``*`` segment matches any one key, e.g.
       ``providers.*.api_key``. Applied on top of the annotation-derived set.
+    - ``env_secret_keys`` — env config keys whose values ARE secrets even when
+      the key name is not credential-shaped (``*_KEY``, ``*_TOKEN``,
+      ``*_SECRET``, ``*_PASSWORD``, ``AUTH*``, ...). Tool-output scrubbing
+      treats only credential-shaped env keys as secrets by default (#2607);
+      this list forces additional keys in, so an operator can correct a miss
+      without editing code.
+    - ``env_non_secret_keys`` — env config keys whose values are NOT secrets
+      even when the key name looks credential-shaped (e.g. ``AUTH_SERVICE_URL``
+      holding an ordinary endpoint). An exemption wins over a force, so the
+      operator always has a reliable way to stop over-redaction (#2607).
 
     This is harm reduction, not watertightness: best-effort, admin-extensible.
     See docs/setup/data-layout.md ("Secret files") and docs/tools/reference.md (Admin Files).
@@ -1240,6 +1255,8 @@ class SecretPolicyConfig:
 
     refuse_paths: list[str] = field(default_factory=list)
     redact_paths: list[str] = field(default_factory=list)
+    env_secret_keys: list[str] = field(default_factory=list)
+    env_non_secret_keys: list[str] = field(default_factory=list)
 
 
 @dataclass

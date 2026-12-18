@@ -2,6 +2,10 @@
 
 DecafClaw connects to external [MCP (Model Context Protocol)](https://modelcontextprotocol.io/) servers as tool, resource, and prompt providers.
 
+## How it works
+
+MCP servers are configured globally in `data/{agent_id}/mcp_servers.json`; their tools are namespaced `mcp__<server>__<tool>` and merged into the tool list each iteration. Stdio servers restart with backoff on crash, and pre-dispatch argument validation catches malformed calls before they reach the server.
+
 ## Configuration
 
 Configure servers in `data/{agent_id}/mcp_servers.json` (Claude Code compatible format; supports `${VAR}` and `${VAR:-default}` env expansion):
@@ -65,6 +69,8 @@ An on-demand server is advertised compactly instead: suppressed servers appear i
 - **`mcp_status(action="unsuppress", server=...)`** — activates the whole server for the conversation (persisted as an `activated` entry in the per-conversation `mcp_suppression.json` sidecar, so later turns keep the tools).
 - **Specialist profiles** (`agents/<name>.md`, see [agent profiles](../agents/profiles.md)) declaring the server in `mcpServers` bypass default suppression at turn zero.
 
+A specialist turn's `<mcp_catalog>` follows its MCP grant (#2605): a profile that declares no `mcpServers` (and no `mcp__…` tool entries) gets no catalog block at all — the child has no `tool_search` or `mcp_status` in its allowed set, so the block would be irrelevant context inviting a call it cannot make. A profile that declares servers sees only those servers' entries. Delegated children carry the grant on `ctx.specialist_mcp_servers` (set by `delegate.py`), because a CHILD_AGENT turn never carries `ctx.agent_profile`; standalone specialist sessions use `ctx.agent_profile` as usual. General conversations are unaffected.
+
 Suppression is per conversation: activating a server in one conversation leaves every other conversation's payload untouched. A direct call to a non-activated server's tool is refused with guidance toward `tool_search`/`unsuppress`. Unknown `mode` values fall back to `"always"` with a warning; a non-boolean `default_suppressed` is read as `false`.
 
 ### Deploy gating
@@ -116,3 +122,9 @@ MCP prompts also register as `!mcp__<server>__<prompt>` and `/mcp__<server>__<pr
 ## Auto-restart and `list_changed`
 
 Crashed `stdio` servers auto-reconnect on the next tool call with exponential backoff (1s, 2s, 4s, 8s; max 3 retries). Legacy `notifications/*/list_changed` pushes trigger automatic re-discovery for the next turn.
+
+## See also
+
+- [Tool Search](tool-search.md)
+- [Tool Reference](reference.md)
+- Tests: [`tests/test_mcp.py`](../../tests/test_mcp.py), [`tests/test_mcp_client.py`](../../tests/test_mcp_client.py)

@@ -2,6 +2,10 @@
 
 The vault is an Obsidian-compatible Markdown folder shared by the user and the agent (`vault_path`, default `workspace/vault/`).
 
+## How it works
+
+The vault is a shared Markdown folder (Obsidian-compatible) that the agent curates with `vault_write` and records episodes into with `vault_journal_append`. Frontmatter (`summary`, `keywords`, `tags`, `importance`) feeds embeddings and retrieval; `dream` distills journals into pages.
+
 ## Structure
 
 - Curated topic pages live at the vault root or in topic folders.
@@ -22,3 +26,14 @@ The vault is an Obsidian-compatible Markdown folder shared by the user and the a
 
 - `@[[PageName]]` in a user message injects that page once per conversation.
 - `vault_retrieval.mode` controls automatic retrieval: `always` (full bodies), `headlines` (summaries for on-demand reads), `tapered`, or `on_demand` (explicit search only).
+
+## Configuration
+
+Vault paths, retrieval modes, and standing models are configured under the `vault*` groups — see [Configuration — vault & retrieval](../setup/config.md#vault-vault_guide-vault_retrieval-recent_journal-memory-relevance-importance-embedding).
+
+## See also
+
+- [Semantic Search](semantic-search.md)
+- [Notes](notes.md)
+- [Dream Consolidation](dream-consolidation.md)
+- Tests: [`tests/test_vault_tools.py`](../../tests/test_vault_tools.py), [`tests/test_vault_write_safety.py`](../../tests/test_vault_write_safety.py)

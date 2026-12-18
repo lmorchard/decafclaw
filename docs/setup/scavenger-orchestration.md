@@ -19,7 +19,7 @@ In this setup (local orchestrator, remote worker):
 
 The two sides meet at `run_queue.py --worker-cmd`, which executes any program that speaks the OpenCode CLI shape (`run --auto --format json "<prompt>"`). Scavenger supplies its runner adapter at that seam.
 
-## Architecture and components
+## How it works
 
 ```
 +-----------------------------------------------------------+
@@ -116,3 +116,13 @@ The headless worker never reads stdin, so the guard consuming it is safe. When `
 
 - The worker seam still carries OpenCode-specific logic (`worker_major()`, `worker_run_flags()`, and `session delete` cleanup).
 - The adapter falls back to `gh auth token` when `GH_TOKEN` is unset. Set `GH_TOKEN` explicitly instead.
+
+## Configuration
+
+No bespoke runtime config; orchestration rides the existing groups — see the [Configuration Reference](config.md).
+
+## See also
+
+- [Schedules](../behavior/schedules.md)
+- [Work Item Adapters](../behavior/work-items.md)
+- [Deploy Watch](../behavior/deploy-watch.md)

@@ -2,6 +2,7 @@
 
 import asyncio
 import time
+from datetime import datetime, timezone
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -22,6 +23,13 @@ from decafclaw.schedules import (
     write_last_run,
     write_overlay,
 )
+
+# Fixed clock reference for gate tests (#2603): 2026-01-01T12:00:10Z — ten
+# seconds into a minute, so `PINNED_EPOCH + 1.0` sits 49 seconds before the
+# next `* * * * *` boundary and `PINNED_EPOCH + 50.0` sits exactly on it.
+# Pinning the clock makes due/not-due assertions independent of where in the
+# minute the test starts.
+PINNED_EPOCH = datetime(2026, 1, 1, 12, 0, 10, tzinfo=timezone.utc).timestamp()
 
 # -- Parsing -------------------------------------------------------------------
 
@@ -328,13 +336,15 @@ class TestIsDue:
     def test_recently_run_not_due(self, config):
         task = ScheduleTask(
             name="test",
-            schedule="0 9 * * *",
+            schedule="* * * * *",
             body="test",
             source="admin",
             path=Path("/fake"),
         )
-        write_last_run(config, "test", time.time())
-        assert is_due(config, task) is False
+        write_last_run(config, "test", PINNED_EPOCH)
+        # Clock pinned 1 second after the run: the every-minute cron is still
+        # 49 seconds from its next boundary, so the task is not due (#2603).
+        assert is_due(config, task, now=PINNED_EPOCH + 1.0) is False
 
     def test_overdue_is_due(self, config):
         task = ScheduleTask(
@@ -344,9 +354,10 @@ class TestIsDue:
             source="admin",
             path=Path("/fake"),
         )
-        # Ran 2 minutes ago, every-minute cron → due
-        write_last_run(config, "test", time.time() - 120)
-        assert is_due(config, task) is True
+        write_last_run(config, "test", PINNED_EPOCH)
+        # Clock pinned exactly at the next boundary 50 seconds after the run:
+        # `now >= next_fire` holds, so the every-minute cron is due (#2603).
+        assert is_due(config, task, now=PINNED_EPOCH + 50.0) is True
 
     def test_not_due_in_non_utc_timezone(self, config):
         """is_due must work correctly regardless of local timezone.
@@ -1729,8 +1740,10 @@ class TestTriggerDecisionAndMatcher:
         from decafclaw.mise import MiseSection, MiseSnapshot
 
         task = self._task(trigger={"cooldown": "4h"})
-        write_last_run(config, "t", time.time())
-        assert find_ripe_tasks(config, [task], None) == []
+        write_last_run(config, "t", PINNED_EPOCH)
+        # Clock pinned 1 second after the run: the 4h cooldown has not
+        # elapsed, so the task is not ripe (#2603).
+        assert find_ripe_tasks(config, [task], None, now=PINNED_EPOCH + 1.0) == []
 
     def test_clock_tasks_not_reported_by_matcher(self, config):
         plain = self._task(name="p", schedule="* * * * *")
@@ -1863,10 +1876,17 @@ class TestRunScheduleTimerTriggers:
         admin = config.agent_path / "schedules"
         admin.mkdir(parents=True)
         (admin / "cooled.md").write_text("---\ntrigger:\n  cooldown: 4h\n---\nDo the thing.\n")
-        write_last_run(config, "cooled", time.time())
+        write_last_run(config, "cooled", PINNED_EPOCH)
 
         executed = []
-        with patch("decafclaw.schedules.run_schedule_task", side_effect=self._fake_run(executed)):
+        # Freeze the module clock so the timer's gate reads do not depend on
+        # the wall clock: 1 second after the run, the 4h cooldown has not
+        # elapsed (#2603).
+        with (
+            patch("decafclaw.schedules.time") as mock_time,
+            patch("decafclaw.schedules.run_schedule_task", side_effect=self._fake_run(executed)),
+        ):
+            mock_time.time.return_value = PINNED_EPOCH + 1.0
             await self._run_timer(config)
 
         assert "cooled" not in executed
@@ -1881,17 +1901,23 @@ class TestRunScheduleTimerTriggers:
         (admin / "both.md").write_text(
             '---\nschedule: "* * * * *"\ntrigger:\n  gh.untriaged_issues: ">0"\n---\nDo the thing.\n'
         )
-        # Ran moments ago → cron not due again this minute, even though ripe.
-        write_last_run(config, "both", time.time())
+        # Ran 1 second ago: the every-minute cron is still 49 seconds from
+        # its next boundary, so it is not due again even though the trigger
+        # is ripe (#2603).
+        write_last_run(config, "both", PINNED_EPOCH)
 
         async def fake_collect(ctx, sections=None):
             return MiseSnapshot(sections=[MiseSection(name="gh", status="ok", data={"untriaged_issues": 9})])
 
         executed = []
+        # Freeze the module clock so the timer's gate reads do not depend on
+        # the wall clock (#2603).
         with (
+            patch("decafclaw.schedules.time") as mock_time,
             patch("decafclaw.schedules.run_schedule_task", side_effect=self._fake_run(executed)),
             patch("decafclaw.schedules.collect_mise", side_effect=fake_collect),
         ):
+            mock_time.time.return_value = PINNED_EPOCH + 1.0
             await self._run_timer(config)
 
         assert "both" not in executed

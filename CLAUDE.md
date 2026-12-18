@@ -43,7 +43,7 @@ See [eval loop](docs/testing/eval-loop.md). Unit tests cover deterministic behav
 - New or sharpened tool description: add a disambiguation case in `evals/tool_choice/`, then run `make eval-tools`.
 - Behavior-affecting features (skills, always-loaded tools, routing prompts, commands): add a case in `evals/<theme>.yaml`. Use `expect_tool`, `expect_no_tool`, or `expect_tool_count_by_name`; bound every case with `max_tool_calls` and `max_tool_errors`.
 - Skip evals for non-LLM-visible changes: pure refactors, storage changes, or implementation-only tool tweaks.
-- For `expect_no_tool` with tight call limits, set `setup.config_overrides: {reflection.enabled: false}`. Reflection retries can invoke tools. Positive `expect_tool` alone can leave reflection on.
+- Reflection is opt-in (#2580): the default config makes no judge calls, so `expect_no_tool` cases need no reflection override. For cases that opt in with `reflection.enabled: true`, judge retries can invoke tools — bound them with `max_tool_calls`/`max_tool_errors`.
 - Per-case configuration uses dotted paths under `setup.config_overrides`, applied with recursive `dataclasses.replace`. Do not add bespoke `setup.*` keys for new configuration fields.
 - Run `make eval-history` after evals to inspect trends.
 

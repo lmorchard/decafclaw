@@ -2,6 +2,10 @@
 
 When a background process exits, a wake timer fires, a watched file changes, a calendar event fires, or an `admin_restart` completes, DecafClaw enqueues a synthetic `TurnKind.WAKE` turn (`TaskMode.BACKGROUND_WAKE`) on the conversation via `ConversationManager.enqueue_turn`.
 
+## How it works
+
+When a tracked process exits, a durable wake timer fires and the conversation runs a wake turn: `scheduled_wakes.py` persists pending wakes in the conversation sidecar, `startup_scan` resumes them after restart, and the wake turn activates the responsible skill (for example `deploy_watch`). Overdue wakes fire immediately, and the `BACKGROUND_WAKE_OK` convention keeps clean results silent.
+
 ## Background process exit flow
 
 `_finalize_job(job)` (`skills/background/tools.py`):
@@ -54,3 +58,14 @@ All turn types enter through `ConversationManager.enqueue_turn(kind=...)`:
 | Suppress on sentinel | no | no | yes |
 
 Config: see [Configuration — `background` & `file_watch`](../setup/config.md#schedules-pre_script-restart-background-file_watch).
+
+## Configuration
+
+Wake timers and file watches are configured under the `background` and `file_watch` groups — see [Configuration — schedules, pre_script, restart, background, file_watch](../setup/config.md#schedules-pre_script-restart-background-file_watch).
+
+## See also
+
+- [Deploy Watch](deploy-watch.md)
+- [Widgets](../interfaces/widgets.md)
+- [Tool Reference](../tools/reference.md)
+- Tests: [`tests/test_background_wake_integration.py`](../../tests/test_background_wake_integration.py), [`tests/test_background_tools.py`](../../tests/test_background_tools.py)

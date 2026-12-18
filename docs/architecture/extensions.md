@@ -2,6 +2,10 @@
 
 Runtime middleware extensions subscribe lifecycle hooks on the `EventBus` without modifying core turn code. Configure under `config.extensions` (`ExtensionConfig`: `enabled`, `type`, `options` in [`config_types.py`](../../src/decafclaw/config_types.py)). See [Configuration — `extensions`](../setup/config.md#skills-extensions-env).
 
+## How it works
+
+Extensions subscribe to `TurnLifecycle` hooks on the `EventBus`; the manager invokes them in phase order around the LLM call, and hook results are folded into the context or ignored. Registration lives in the type registry (`extensions/`), default-on extensions are seeded per agent, and every failure path is fail-open so a broken extension can never stall a turn.
+
 ## Protocol
 
 ```python
@@ -53,7 +57,6 @@ Register factories via `register_extension_type(name, factory, *, default_enable
 | `output_guard` | `TOOL_RESULT` | Scans/redacts tool results for injection and credentials before context and archive | [Output Guard](#output-guard) |
 | `preempt_hints` | `PRE_COMPOSE` (`EPILOGUE`) | Keyword-matched deferred tool & skill hints | [Pre-emptive Tool Search](../tools/preemptive-tool-search.md) |
 | `recent_journal` | `PRE_COMPOSE` (`WORKING_MEMORY`) | Unseen recent journal entries | [Context Composer](context-composer.md#vault-guide-standing-models-and-recent-journal) |
-| `reflection` | `CANDIDATE_RESPONSE` | Response judge + retry loop | [Self-Reflection](../behavior/reflection.md) |
 | `scratchpad_notes` | `PRE_COMPOSE` (`WORKING_MEMORY`) | Unseen per-conversation `notes.md` entries | [Notes](../memory/notes.md) |
 | `standing_models` | `PRE_COMPOSE` (`HEAD`) | L1 abstracts of `memory.standing_models` pages | [Context Composer](context-composer.md#vault-guide-standing-models-and-recent-journal) |
 | `vault_guide` | `PRE_COMPOSE` (`HEAD`) | Vault root `AGENTS.md` instructions | [Context Composer](context-composer.md#vault-guide-standing-models-and-recent-journal) |
@@ -72,7 +75,9 @@ context, a spill capture, or the archive. Flagged results get a
 keeps `is_error` false. On top of the guard's own regex tier, the shared #2444
 scrubber (`src/decafclaw/output_redaction.py`) redacts high-confidence secrets
 — URL userinfo credentials, HTTP Authorization headers, and
-runtime-configured secret values — to `<redacted>`; the same scrubber also
+runtime-configured secret values (credential-shaped `env` keys plus operator
+corrections via `secret_policy.env_secret_keys` / `env_non_secret_keys`,
+#2607) — to `<redacted>`; the same scrubber also
 protects saved `tool_outputs` capture artifacts and shell stdout/stderr spill
 artifacts.
 
@@ -103,3 +108,19 @@ Out-of-band `ON_TURN_SETTLE` observer for harness friction (tool `[error:` / non
 Options: `model` (default: `effective_default_model`), `dedup_ttl_seconds` (3600), `max_transcript_chars` (12000). **Privacy:** sends raw unredacted transcript tails to the configured model; use a local or trusted model.
 
 Triage uses `contrib/skills/improvement-inbox`; the companion batched scan for invisible repeated toil is [Procedural Toil Audit](../tools/toil-audit.md).
+
+### `reflection` (`src/decafclaw/extensions/reflection.py`)
+
+Response judge + retry loop on `CANDIDATE_RESPONSE` (#1508). Opt-in (#2580): not default-enabled, so `load_config` seeds no entry and a default agent makes no judge calls. An explicit `extensions.reflection` entry mounts the hook, and `reflection.enabled: true` (also default `false`) lets the judge run — keep both for narrow, evidence-bearing judges such as source grounding (#529) or pre-write safety (#530). See [Self-Reflection](../behavior/reflection.md).
+
+## Configuration
+
+Configured per extension under `config.extensions` (`ExtensionConfig`: `enabled`, `type`, `options`). See [Configuration — skills, extensions, env](../setup/config.md#skills-extensions-env).
+
+## See also
+
+- [Context Composer](context-composer.md)
+- [Reflection](../behavior/reflection.md)
+- [Asides](../behavior/asides.md)
+- [Pre-emptive Tool Search](../tools/preemptive-tool-search.md)
+- Tests: [`tests/test_extensions_registry.py`](../../tests/test_extensions_registry.py), [`tests/test_reflection_extension.py`](../../tests/test_reflection_extension.py)

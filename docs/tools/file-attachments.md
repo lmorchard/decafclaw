@@ -2,6 +2,10 @@
 
 DecafClaw handles user uploads, tool-produced media (`ToolResult.media`), MCP images and audio, workspace file sharing, inline documents, and outbound image budgets across Mattermost and the Web UI.
 
+## How it works
+
+Uploads, `ToolResult.media`, MCP images/audio, and workspace files all flow through `MediaHandler` into per-conversation attachment storage, served back over the HTTP API. Outbound multimodal requests are clamped by `apply_image_budget` (oldest images evicted first), and `file_share` references are exposed as `workspace://` handles.
+
 ## `ToolResult` media and `MediaHandler`
 
 Tools attach binary data (`{"type": "file", "filename": ..., "data": bytes, "content_type": ...}`) or URL references (`{"type": "url", "url": ..., "alt": ...}`) on `ToolResult.media`.
@@ -42,3 +46,13 @@ Outbound multimodal requests are clamped by `apply_image_budget` (`image_budget.
 - `file_share` ceiling: `max_file_share_bytes` (25 MB default). HTTP uploads: `http.max_upload_bytes` (100 MB default). Image embedding into the LLM prompt: `http.max_image_embed_bytes` (5 MiB default, #137).
 - Mattermost post limits: 100 MB per file, 10 files per post (overflow splits), 7680x4320 max image dimensions.
 - Saved tool media files live under `{conv_dir}/uploads/` (or `workspace/media/` when saved explicitly by tools).
+
+## Configuration
+
+Image and payload budgets live under the `image_budget` group — see [Configuration — compaction, cleanup, image_budget, notes](../setup/config.md#compaction-cleanup-image_budget-notes).
+
+## See also
+
+- [Context Composer](../architecture/context-composer.md)
+- [Web UI](../interfaces/web-ui.md)
+- Tests: [`tests/test_attachments.py`](../../tests/test_attachments.py), [`tests/test_attachment_tools.py`](../../tests/test_attachment_tools.py), [`tests/test_tool_media_rendering.py`](../../tests/test_tool_media_rendering.py)

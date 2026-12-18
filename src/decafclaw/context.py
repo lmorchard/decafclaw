@@ -288,6 +288,15 @@ class Context:
         # skills only, interactive-only hooks off unless the profile's
         # `context` block opts in. Set per turn from discovery.
         self.agent_profile: AgentProfile | None = None
+        # Specialist MCP grant for this turn (#2605). None = no specialist
+        # profile is active (a general conversation: the <mcp_catalog> block
+        # follows per-conversation suppression). A list — possibly empty —
+        # when a delegated specialist child is active: the catalog is limited
+        # to these declared servers, and an empty grant gets no catalog at
+        # all. Set by delegate.py's setup closure because a CHILD_AGENT turn
+        # never carries ctx.agent_profile (the child's prompt, including its
+        # per-task addenda, rides on config.system_prompt).
+        self.specialist_mcp_servers: list[str] | None = None
         self.skip_vault_retrieval: bool = False
         self.skip_memory_extension: bool = False
         self.skip_archive: bool = False

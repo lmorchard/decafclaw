@@ -8,6 +8,7 @@ import importlib
 import json
 import logging
 import os
+import re
 import subprocess
 import sys
 import time
@@ -28,6 +29,14 @@ if _skill_dir not in sys.path:
     sys.path.insert(0, _skill_dir)
 
 try:
+    from contrib.skills.scavenger.checkpoints import (
+        CheckpointRecord,
+        checkpoint_archive_path,
+        checkpoint_delete,
+        checkpoint_list,
+        env_checkpoint,
+        env_fork,
+    )
     from contrib.skills.scavenger.scavenger import (
         DEFAULT_FLEET,
         EnvReservation,
@@ -40,6 +49,7 @@ try:
         env_exec,
         env_exec_bg,
         env_reap,
+        env_renew,
         env_sync,
         execute_job,
         find_lease,
@@ -67,7 +77,16 @@ try:
         validate_env_id,
         wake_host,
     )
+    from contrib.skills.scavenger.upgrades import env_upgrade
 except ImportError:
+    from checkpoints import (  # type: ignore[no-redef]
+        CheckpointRecord,
+        checkpoint_archive_path,
+        checkpoint_delete,
+        checkpoint_list,
+        env_checkpoint,
+        env_fork,
+    )
     from scavenger import (  # type: ignore[no-redef]
         DEFAULT_FLEET,
         EnvReservation,
@@ -80,6 +99,7 @@ except ImportError:
         env_exec,
         env_exec_bg,
         env_reap,
+        env_renew,
         env_sync,
         execute_job,
         find_lease,
@@ -107,6 +127,7 @@ except ImportError:
         validate_env_id,
         wake_host,
     )
+    from upgrades import env_upgrade  # type: ignore[no-redef]
 
 #: Network modes accepted by scavenger container tools.
 NETWORK_MODES = ("none", "default")
@@ -118,6 +139,13 @@ def _env_id_error(env_id: str) -> Optional[str]:
         validate_env_id(env_id)
     except ValueError as e:
         return f"Error: {e}"
+    return None
+
+
+def _idle_timeout_error(idle_timeout: str) -> Optional[str]:
+    """Return a tool error string when idle_timeout is not a duration like '30m'."""
+    if idle_timeout and not re.match(r"^\d+[smhd]?$", idle_timeout.strip().lower()):
+        return f"Error: Invalid idle_timeout '{idle_timeout}'. Use a duration like '30m' or '2h'."
     return None
 
 
@@ -414,6 +442,18 @@ def _resolve_seed_credentials(
     return creds, None
 
 
+def _env_create_success(res: EnvReservation, merged: Optional[Dict[str, str]]) -> str:
+    """Build the success report for a fresh reservation."""
+    env_note = f"\nEnv vars: {', '.join(sorted(merged))}" if merged else ""
+    idle_note = f"\nIdle timeout: {res.idle_timeout}s (renews reset it)" if res.idle_timeout else ""
+    return (
+        f"Environment '{res.env_id}' reserved on {res.host} ({res.kind}).\n"
+        f"TTL: {res.ttl_seconds}s (expires in {int(res.expires_at - time.time())}s)\n"
+        f"Target: {res.container_name if res.kind == 'container' else res.workspace_path}\n"
+        f"Image/Recipe: {res.image or 'N/A'}{env_note}{idle_note}"
+    )
+
+
 def scavenger_env_create(
     ctx: Any,
     env_id: str,
@@ -427,13 +467,14 @@ def scavenger_env_create(
     cpus: int = 8,
     network: str = "default",
     ttl: str = "2h",
+    idle_timeout: str = "",
     arch: str = "",
     env_vars: Optional[Dict[str, str]] = None,
     providers: Optional[List[str]] = None,
     include_gh_token: bool = False,
 ) -> str:
     """Reserve a stateful environment (container or native workspace) on the fleet."""
-    invalid = _env_id_error(env_id)
+    invalid = _env_id_error(env_id) or _idle_timeout_error(idle_timeout)
     if invalid:
         return invalid
     if network not in NETWORK_MODES:
@@ -483,19 +524,82 @@ def scavenger_env_create(
             cpus=cpus,
             network=network,
             ttl=ttl,
+            idle_timeout=idle_timeout,
             arch=arch or None,
             recipes_dir=recipes_dir,
             env_vars=merged,
         )
-        env_note = f"\nEnv vars: {', '.join(sorted(merged))}" if merged else ""
-        return (
-            f"Environment '{res.env_id}' reserved on {res.host} ({res.kind}).\n"
-            f"TTL: {res.ttl_seconds}s (expires in {int(res.expires_at - time.time())}s)\n"
-            f"Target: {res.container_name if res.kind == 'container' else res.workspace_path}\n"
-            f"Image/Recipe: {res.image or 'N/A'}{env_note}"
-        )
+        return _env_create_success(res, merged)
     except Exception as e:
         return f"Failed to create environment: {e}"
+
+
+def scavenger_env_upgrade(
+    ctx: Any,
+    env_id: str,
+    image: str = "",
+    recipe: str = "",
+    mem: str = "",
+    cpus: int = 0,
+    network: str = "default",
+    ttl: str = "",
+    force: bool = False,
+) -> str:
+    """Upgrade a container environment in place to a new image or recipe, preserving /workspace."""
+    invalid = _env_id_error(env_id)
+    if invalid:
+        return invalid
+    if network not in NETWORK_MODES:
+        return f"Error: Invalid network '{network}'. Use 'none' (no network) or 'default'."
+
+    fleet = load_fleet_config()
+    if not fleet:
+        return "Error: No fleet configuration found."
+
+    cfg = getattr(ctx, "config", None)
+    ws_root = getattr(cfg, "workspace_path", None)
+    recipes_dir = resolve_recipes_dir(default=os.path.join(str(ws_root), "dockerfiles") if ws_root else None)
+
+    try:
+        res = env_upgrade(
+            fleet=fleet,
+            env_id=env_id,
+            image=image or None,
+            recipe=recipe or None,
+            recipes_dir=recipes_dir,
+            mem_limit=mem or None,
+            cpus=cpus or None,
+            network=network,
+            ttl=ttl or None,
+            force=force,
+        )
+    except Exception as e:
+        return f"Failed to upgrade environment: {e}"
+    return (
+        f"Environment '{res.env_id}' upgraded on {res.host} (image {res.image}).\n"
+        f"Volume {res.volume_name} preserved: /workspace files, git checkouts, and caches survived.\n"
+        f"Controller-side env_vars carried over; no re-seeding needed.\n"
+        f"TTL: {res.ttl_seconds}s (expires in {int(res.expires_at - time.time())}s)"
+    )
+
+
+def scavenger_env_renew(ctx: Any, env_id: str, ttl: str = "2h") -> str:
+    """Extend an active environment lease in place (keep-awake) without destroying it."""
+    invalid = _env_id_error(env_id)
+    if invalid:
+        return invalid
+    fleet = load_fleet_config()
+    try:
+        new_expires = env_renew(fleet, env_id, ttl=ttl)
+    except ValueError as e:
+        return f"Error: {e}"
+    except Exception as e:
+        return f"Failed to renew environment '{env_id}': {e}"
+    remaining = int(new_expires - time.time())
+    return (
+        f"Lease for environment '{env_id}' renewed; expires in {remaining}s "
+        f"(new expiration {int(new_expires)}). The environment was not restarted."
+    )
 
 
 async def scavenger_env_exec(
@@ -730,12 +834,13 @@ def scavenger_env_info(ctx: Any, env_id: str) -> str:
     rem = int(res.expires_at - now)
     rem_str = f"{rem}s" if rem > 0 else "EXPIRED"
     target = res.container_name if res.kind == "container" else (res.workspace_path or "")
+    idle_note = f"\nIdle Timeout: {res.idle_timeout}s (renew resets it)" if res.idle_timeout else ""
     return (
         f"Environment: {res.env_id}\n"
         f"Host:        {res.host} ({res.kind})\n"
         f"Target:      {target}\n"
         f"Image:       {res.image or 'N/A'}\n"
-        f"Expires In:  {rem_str} (TTL: {res.ttl_seconds}s)"
+        f"Expires In:  {rem_str} (TTL: {res.ttl_seconds}s){idle_note}"
     )
 
 
@@ -912,6 +1017,119 @@ def scavenger_runner_path(ctx: Any) -> str:
     return runner_script
 
 
+def scavenger_env_checkpoint(ctx: Any, env_id: str, checkpoint_id: str) -> str:
+    """Snapshot a container environment (rootfs image + /workspace archive) for fast forking."""
+    invalid = _env_id_error(env_id) or _env_id_error(checkpoint_id)
+    if invalid:
+        return invalid
+    fleet = load_fleet_config()
+    if not fleet:
+        return "Error: No fleet configuration found."
+    try:
+        record = env_checkpoint(fleet, env_id, checkpoint_id)
+    except Exception as e:
+        return f"Failed to create checkpoint: {e}"
+    archive = checkpoint_archive_path(record.snapshot_path)
+    size = os.path.getsize(archive) if os.path.isfile(archive) else 0
+    return (
+        f"Checkpoint '{record.checkpoint_id}' captured from environment '{record.source_env}' on {record.host}.\n"
+        f"Image: {record.image}\n"
+        f"Workspace archive: {archive} ({size} bytes)\n"
+        f"Fork with scavenger_env_fork(checkpoint_id='{record.checkpoint_id}', new_env_id=...). "
+        "Controller-side env_vars are never baked into the image or snapshot."
+    )
+
+
+def scavenger_checkpoint_list(ctx: Any) -> str:
+    """List saved environment checkpoints."""
+    records = checkpoint_list()
+    if not records:
+        return "No checkpoints saved."
+    lines = []
+    for r in records:
+        archive = checkpoint_archive_path(r.snapshot_path)
+        size = os.path.getsize(archive) if os.path.isfile(archive) else 0
+        lines.append(
+            f"- {r.checkpoint_id}: host={r.host}, source_env={r.source_env}, "
+            f"image={r.image}, archive={archive} ({size} bytes), created={time.strftime('%Y-%m-%d %H:%M:%S', time.localtime(r.created_at))}"
+        )
+    return "Saved checkpoints:\n" + "\n".join(lines)
+
+
+def scavenger_checkpoint_delete(ctx: Any, checkpoint_id: str) -> str:
+    """Delete a checkpoint's image, workspace archive, and record."""
+    invalid = _env_id_error(checkpoint_id)
+    if invalid:
+        return invalid
+    fleet = load_fleet_config()
+    if not fleet:
+        return "Error: No fleet configuration found."
+    try:
+        warning = checkpoint_delete(fleet, checkpoint_id)
+    except Exception as e:
+        return f"Failed to delete checkpoint: {e}"
+    note = f"\nWarning: {warning}" if warning else ""
+    return f"Checkpoint '{checkpoint_id}' deleted (image, workspace archive, and record).{note}"
+
+
+def scavenger_env_fork(
+    ctx: Any,
+    checkpoint_id: str,
+    new_env_id: str,
+    ttl: str = "2h",
+    network: str = "default",
+    env_vars: Optional[Dict[str, str]] = None,
+    providers: Optional[List[str]] = None,
+    include_gh_token: bool = False,
+) -> str:
+    """Materialize a fresh environment from a checkpoint on the checkpoint's host."""
+    invalid = _env_id_error(checkpoint_id) or _env_id_error(new_env_id)
+    if invalid:
+        return invalid
+    if network not in NETWORK_MODES:
+        return f"Error: Invalid network '{network}'. Use 'none' (no network) or 'default'."
+    fleet = load_fleet_config()
+    if not fleet:
+        return "Error: No fleet configuration found."
+
+    clean_env: Optional[Dict[str, str]] = None
+    if env_vars:
+        if not isinstance(env_vars, dict):
+            return "Error: env_vars must be an object mapping names to values."
+        try:
+            clean_env = parse_env_assignments([f"{k}={v}" for k, v in env_vars.items()])
+        except ValueError as e:
+            return f"Error: {e}"
+
+    seeded, seed_error = _resolve_seed_credentials(ctx, providers, include_gh_token)
+    if seed_error:
+        return seed_error
+    merged: Optional[Dict[str, str]] = None
+    if seeded or clean_env:
+        # Explicit env_vars win over controller-side seeding for the same key.
+        merged = {**seeded, **(clean_env or {})}
+
+    try:
+        res = env_fork(
+            fleet,
+            checkpoint_id,
+            new_env_id,
+            ttl=ttl,
+            network=network,
+            env_vars=merged,
+        )
+    except Exception as e:
+        return f"Failed to fork environment: {e}"
+    env_note = f"\nEnv vars: {', '.join(sorted(merged))}" if merged else ""
+    return (
+        f"Environment '{res.env_id}' forked from checkpoint '{checkpoint_id}' on {res.host}.\n"
+        f"TTL: {res.ttl_seconds}s (expires in {int(res.expires_at - time.time())}s)\n"
+        f"Container: {res.container_name}\n"
+        f"Volume: {res.volume_name}\n"
+        f"Image: {res.image}{env_note}"
+    )
+
+
 TOOLS = {
     "scavenger_probe": scavenger_probe,
     "scavenger_wake": scavenger_wake,
@@ -920,6 +1138,8 @@ TOOLS = {
     "scavenger_run": scavenger_run,
     "scavenger_exec_native": scavenger_exec_native,
     "scavenger_env_create": scavenger_env_create,
+    "scavenger_env_upgrade": scavenger_env_upgrade,
+    "scavenger_env_renew": scavenger_env_renew,
     "scavenger_env_exec": scavenger_env_exec,
     "scavenger_env_set": scavenger_env_set,
     "scavenger_env_watch": scavenger_env_watch,
@@ -929,6 +1149,10 @@ TOOLS = {
     "scavenger_env_destroy": scavenger_env_destroy,
     "scavenger_env_list": scavenger_env_list,
     "scavenger_reap": scavenger_reap,
+    "scavenger_env_checkpoint": scavenger_env_checkpoint,
+    "scavenger_env_fork": scavenger_env_fork,
+    "scavenger_checkpoint_list": scavenger_checkpoint_list,
+    "scavenger_checkpoint_delete": scavenger_checkpoint_delete,
     "scavenger_runner_path": scavenger_runner_path,
 }
 
@@ -1131,6 +1355,10 @@ TOOL_DEFINITIONS = [
                         "type": "string",
                         "description": "Time to live before auto-reap (e.g. '2h', '1h', '30m'). Default: '2h'.",
                     },
+                    "idle_timeout": {
+                        "type": "string",
+                        "description": "Optional idle window (e.g. '30m'): reap when no env-exec / env-renew activity lands within it, even while the TTL is active. Omit to disable idle reaping.",
+                    },
                     "arch": {
                         "type": "string",
                         "enum": ["arm64", "x86_64"],
@@ -1152,6 +1380,73 @@ TOOL_DEFINITIONS = [
                     "include_gh_token": {
                         "type": "boolean",
                         "description": "When true, seed GH_TOKEN/GITHUB_TOKEN from the controller (GH_TOKEN env, ghflow identity token file, or `gh auth token`) into the environment's 0600 env_vars store.",
+                    },
+                },
+                "required": ["env_id"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "scavenger_env_upgrade",
+            "description": "Upgrade a live container environment in place to a new image or rebuilt recipe: removes only the container and relaunches it attached to the same /workspace volume, so all files, git checkouts, and caches inside /workspace survive. Controller-side env_vars carry over without re-seeding. Refuses kind='native' environments and active background jobs (pass force=True to upgrade anyway). Use scavenger_env_destroy + scavenger_env_create only when you need a fresh volume.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "env_id": {
+                        "type": "string",
+                        "description": "Environment to upgrade (must have an active lease, kind='container').",
+                    },
+                    "image": {
+                        "type": "string",
+                        "description": "New container image (e.g. 'opencode-dev:abc123'). Omit with recipe= to rebuild from a recipe, or omit both to relaunch the current image (e.g. after a manual container removal).",
+                    },
+                    "recipe": {
+                        "type": "string",
+                        "description": "Recipe name (Dockerfile) to resolve and build/cache on the host; its content-addressed tag becomes the new image.",
+                    },
+                    "mem": {
+                        "type": "string",
+                        "description": "Memory limit for the new container (default: the host's fleet default_memory).",
+                    },
+                    "cpus": {
+                        "type": "integer",
+                        "description": "CPU limit for the new container (default: the host's fleet default_cpus).",
+                    },
+                    "network": {
+                        "type": "string",
+                        "enum": ["none", "default"],
+                        "description": "Network mode for the new container (default: 'default'). Pass 'none' to keep an offline environment offline.",
+                    },
+                    "ttl": {
+                        "type": "string",
+                        "description": "Reset the time to live (e.g. '2h'); omitted keeps the current expiry.",
+                    },
+                    "force": {
+                        "type": "boolean",
+                        "description": "Upgrade even if background jobs are running inside the container (running jobs die with the old container).",
+                    },
+                },
+                "required": ["env_id"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "scavenger_env_renew",
+            "description": "Extend an active environment lease in place (keep-awake) without destroying or restarting it. Use for long or interactive jobs so containers, volumes, and native slots are not reaped mid-work; renewing also resets an idle_timeout window.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "env_id": {
+                        "type": "string",
+                        "description": "The reserved environment identifier whose lease should be extended.",
+                    },
+                    "ttl": {
+                        "type": "string",
+                        "description": "New time to live measured from now (e.g. '2h', '1h', '30m'). Default: '2h'.",
                     },
                 },
                 "required": ["env_id"],
@@ -1374,6 +1669,103 @@ TOOL_DEFINITIONS = [
                 "type": "object",
                 "properties": {},
                 "required": [],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "scavenger_env_checkpoint",
+            "description": "Snapshot a warmed container environment so it can be forked into new environments in seconds: commits the container's rootfs layer to a local checkpoint image and archives its /workspace volume. Controller-side env_vars are never baked into the image or snapshot. Container environments only.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "env_id": {
+                        "type": "string",
+                        "description": "Environment to checkpoint (must have an active lease).",
+                    },
+                    "checkpoint_id": {
+                        "type": "string",
+                        "description": "Name for this checkpoint; it becomes the image tag suffix (scavenger-ckpt-<id>) and the snapshot directory name.",
+                    },
+                },
+                "required": ["env_id", "checkpoint_id"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "scavenger_env_fork",
+            "description": "Materialize a fresh environment from a checkpoint on the checkpoint's host, without re-cloning or re-installing dependencies. Each fork gets its own container and volume, so /workspace edits stay isolated between forks and from the source environment.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "checkpoint_id": {
+                        "type": "string",
+                        "description": "Checkpoint to fork from (see scavenger_checkpoint_list).",
+                    },
+                    "new_env_id": {
+                        "type": "string",
+                        "description": "Identifier for the new environment.",
+                    },
+                    "ttl": {
+                        "type": "string",
+                        "description": "Time to live before auto-reap (e.g. '2h', '30m'). Default: '2h'.",
+                    },
+                    "network": {
+                        "type": "string",
+                        "enum": ["none", "default"],
+                        "description": "Container network mode (default: 'default'). Use 'none' for environments that need no downloads.",
+                    },
+                    "env_vars": {
+                        "type": "object",
+                        "description": "Environment variables passed to every later env-exec in this environment. Stored in a 0600 file on the controller, never inside the checkpoint image or snapshot.",
+                        "additionalProperties": {"type": "string"},
+                    },
+                    "providers": {
+                        "type": "array",
+                        "items": {
+                            "type": "string",
+                            "enum": ["otari-homelab", "openai", "portia-llamacpp", "anthropic"],
+                        },
+                        "description": "Controller-side provider names whose credentials should be seeded into the forked environment's 0600 env_vars store, without passing secret values through tool arguments.",
+                    },
+                    "include_gh_token": {
+                        "type": "boolean",
+                        "description": "When true, seed GH_TOKEN/GITHUB_TOKEN from the controller into the forked environment's 0600 env_vars store.",
+                    },
+                },
+                "required": ["checkpoint_id", "new_env_id"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "scavenger_checkpoint_list",
+            "description": "List saved environment checkpoints (id, host, source environment, image tag, workspace archive).",
+            "parameters": {
+                "type": "object",
+                "properties": {},
+                "required": [],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "scavenger_checkpoint_delete",
+            "description": "Delete a checkpoint: removes its committed image on the host, its workspace archive, and its record. Use when a checkpoint is no longer needed so no orphaned image or archive remains.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "checkpoint_id": {
+                        "type": "string",
+                        "description": "Checkpoint to delete.",
+                    },
+                },
+                "required": ["checkpoint_id"],
             },
         },
     },

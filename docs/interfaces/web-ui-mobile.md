@@ -7,3 +7,54 @@ Conventions for mobile-friendly Web UI components (`< 640px` and coarse-pointer 
 - **Popover portals**: render popovers and menus outside `overflow: hidden` or transformed ancestors so they do not clip on small screens.
 - **Visual viewport**: listen to `window.visualViewport` resize events so the chat input stays above the on-screen keyboard.
 - **Autofocus**: `lib/chat-focus.js` disables automatic composer focus on coarse-pointer devices (`matchMedia('(pointer: coarse)')`) so the keyboard does not pop up unexpectedly.
+
+## How it works
+
+Mobile conventions target viewports `< 640px` and coarse pointers: touch-friendly targets, viewport-safe floating panels anchored to their triggers, and layouts that degrade to single-column stacks. The rules below apply to every component that ships in the Web UI.
+
+## Two-detent navigation sheet (#2609)
+
+On phone-width viewports the composer's lower-left trigger (`.conversation-actions-btn` in
+`chat-input.js`) is the single entry point to navigation. It dispatches a bubbling
+`open-mobile-menu` event that `app.js` resolves to `conversation-sidebar.openMobile()`, opening
+the sidebar as a bottom sheet with two detents:
+
+- **Detent 1 — thumb deck** (`_mobileDetent === 'deck'`, ~58% of the visual viewport): a header of
+  utility buttons, a 3×2 workspace grid (Chats, Vault, Files, Schedules, Calendar, Tags) replacing
+  the native section `<select>`, a 4×2 conversation tile grid, and a thumb-nearest `.dock-footer`
+  carrying the `<host-gauges>` strip plus `Model` and `Context %` pills. It fits without scrolling.
+- **Detent 2 — browser** (`_mobileDetent === 'section'`, ~92%): a `← Deck` header over the selected
+  section or the `System & MCP` pane. Selecting a conversation, opening a Vault or File tab, or
+  following a notification closes the sheet; every opening resets to the deck.
+
+The section components stay mounted in both detents (only their `display` toggles), so their
+listeners and deep-link hooks remain single-instance. The detent is reflected as a
+`mobile-detent` attribute for `styles/mobile.css` to pick the sheet height. `<host-gauges>` takes
+an `active` flag so only the visible strip polls `/api/host` — the desktop `chat-controls` copy
+goes inactive at phone widths while the deck footer's copy owns the request. At `>= 640px` the
+sidebar and its sections behave exactly as before; the deck markup never mounts.
+
+## Full-height model picker and 100%-width canvas (#2610)
+
+The sheet's `transform` makes it the containing block for its fixed descendants, so
+`styles/mobile.css` keeps the sheet at `overflow: visible`: deck content stays clipped by
+`.mobile-deck`'s own overflow, while a `<picker-popup>` panel opened from the deck's `Model`
+pill escapes the sheet's box instead of being cut at its top edge. At `<= 639px` the panel
+rises to `z-index: 201` (above the sheet's 200) with `max-height: calc(var(--vh, 100dvh) - 1rem)`
+— a full-height, searchable list floating above the open deck. Desktop (`>= 640px`) picker
+sizing is unchanged.
+
+With the hamburger retired there is no top-left button to avoid, so `#canvas-main` spans the
+full viewport width on mobile (`width: 100%; max-width: 100vw`, collapsed state included — the
+transform, not a narrower box, slides it off-screen). The `.canvas-header-mobile` row
+(`Tabs (N) ▼` + `×`) is the column's only chrome. Desktop canvas sizing is unchanged.
+
+## Configuration
+
+No bespoke config; the mobile UI rides the `http` group — see [Configuration — http & terminal](../setup/config.md#http--terminal).
+
+## See also
+
+- [Web UI](web-ui.md)
+- [Web UI Design](web-ui-design.md)
+- Tests: [`tests/test_web_browser_scenarios.py`](../../tests/test_web_browser_scenarios.py)
