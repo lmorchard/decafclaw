@@ -1008,6 +1008,9 @@ class ConversationManager:
                 busy.append(cid)
         return busy
 
+    def conversation_counts(self) -> dict[str, int]:
+        return {"tracked": len(self._conversations), "busy": len(self.get_busy_conversations())}
+
     def _get_or_create(self, conv_id: str) -> ConversationState:
         """Get existing conversation state or create a new one."""
         if conv_id not in self._conversations:
