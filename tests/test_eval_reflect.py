@@ -1,6 +1,11 @@
 """Unit tests for `_summarize_expectations` — judge-prompt assertion coverage."""
 
-from decafclaw.eval.reflect import _summarize_expectations
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
+
+import pytest
+
+from decafclaw.eval.reflect import _summarize_expectations, reflect_on_failure
 
 
 def test_single_response_contains():
@@ -81,3 +86,29 @@ def test_multi_turn_uses_last_turn_expect():
 def test_multi_turn_with_empty_turns_list_falls_back_to_none():
     s = _summarize_expectations({"turns": []})
     assert "none set" in s
+
+
+# -- fail-open judge path (#2581) ----------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_reflect_on_failure_writes_nothing_when_judge_unavailable(tmp_path, monkeypatch):
+    """Eval-time reflection is fail-open: when the judge call cannot run,
+    ``reflect_on_failure`` returns None and writes no reflection file — the
+    eval surface stays inert instead of emitting a partial artifact."""
+    import decafclaw.eval.reflect as reflect_mod
+
+    async def boom(*args, **kwargs):
+        raise RuntimeError("judge unreachable")
+
+    monkeypatch.setattr(reflect_mod, "call_llm", boom)
+    config = SimpleNamespace(model_configs={})
+    result = await reflect_on_failure(
+        config,
+        {"name": "case", "input": "hi", "expect": {}},
+        {"response": "x", "tool_calls": [], "failure_reason": "assertion failed"},
+        "judge-model",
+        tmp_path / "reflections",
+    )
+    assert result is None
+    assert not (tmp_path / "reflections").exists()
