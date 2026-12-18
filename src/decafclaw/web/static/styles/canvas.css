@@ -12,13 +12,69 @@
   overflow: hidden;
   transition: width 0.25s ease, min-width 0.25s ease;
 }
-/* Desktop: collapse the column to zero width (chat reclaims the space).
-   Mobile @media below overrides with a translateX slide. The collapse rail
-   is a separate child of #2514. */
+/* Desktop: collapse the column to its rail — a ~2rem strip carrying the
+   active tab's label and status dot (#2571). The chat-controls resummon
+   pill is retired; clicking the rail (or opening a page/file) expands the
+   column back to its persisted width. Mobile @media below keeps the
+   slide-over presentation with the rail as the collapsed handle. */
 #canvas-main.canvas-collapsed {
-  width: 0;
+  width: 2rem;
+  min-width: 2rem;
+}
+/* Collapsed: the rail is the column's only surface. Hiding the rest keeps
+   every tab's content mounted (widget connections survive) but out of the
+   2rem strip. */
+#canvas-main.canvas-collapsed canvas-panel > *:not(.canvas-rail) { display: none; }
+
+/* Collapse rail (#2571): the collapsed column's only surface. Vertical
+   active-tab label plus a status dot holding the unread indicator (moved
+   from the retired resummon pill). The whole rail is the expand control.
+   Tag-qualified: Pico's `button:not(...)` specificity would beat `.canvas-rail`. */
+button.canvas-rail {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.6rem;
   min-width: 0;
-  border-left: 0;
+  padding: 0.6rem 0;
+  background: var(--pico-card-sectioning-background-color);
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
+  color: inherit;
+  cursor: pointer;
+  font: inherit;
+  overflow: hidden;
+}
+button.canvas-rail:hover { background: var(--pico-muted-border-color); }
+.canvas-rail:focus-visible { outline: 2px solid var(--pico-primary); outline-offset: -2px; }
+/* Status dot: muted while the column is simply collapsed, primary once
+   pending canvas work lights it (data-unread, moved from the pill). */
+.canvas-rail-dot {
+  flex: 0 0 auto;
+  width: 0.55rem;
+  height: 0.55rem;
+  border-radius: 50%;
+  background: var(--pico-muted-color);
+  opacity: 0.5;
+}
+.canvas-rail[data-unread="true"] .canvas-rail-dot {
+  background: var(--pico-primary);
+  opacity: 1;
+}
+/* The active tab's label, rotated vertically (book-spine style). In vertical
+   writing mode the inline axis is vertical, so the label truncates against
+   the rail's height. */
+.canvas-rail-label {
+  writing-mode: vertical-rl;
+  flex: 0 1 auto;
+  min-height: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 0.85rem;
+  color: var(--pico-muted-color);
 }
 
 #canvas-resize-handle {
@@ -125,26 +181,10 @@ canvas-panel {
 }
 .canvas-orphaned code { word-break: break-all; }
 
-/* Resummon pill uses .dc-floating-btn for border/radius/shadow.
-   Local styles cover sizing + the unread dot. */
-.canvas-resummon-pill {
-  padding: 0 0.85rem;
-  font-size: 0.85rem;
-}
-.canvas-resummon-pill[data-unread="true"]::after {
-  content: "•";
-  font-weight: bold;
-}
-
-/* Positioning lives on the chat-controls action cluster (see chat-controls.css).
-   The pill only contributes its own sizing. */
+/* The resummon pill (`.canvas-resummon-pill`) is retired (#2571): the
+   collapse rail above owns expansion and the unread indicator. */
 
 @media (max-width: 639px) {
-  /* Mobile: collapse the pill to icon-only and shrink padding to fit
-     the cluster comfortably alongside any other buttons. */
-  .canvas-resummon-pill { padding: 0.25rem 0.85rem; }
-  .canvas-resummon-pill .resummon-label { display: none; }
-
   #canvas-main {
     position: fixed;
     top: 0;
@@ -160,17 +200,17 @@ canvas-panel {
     z-index: 100;
     border-left: 0;
     transform: translateX(0);
-    transition: transform 0.25s ease;
+    transition: width 0.25s ease, transform 0.25s ease;
     box-shadow: -2px 0 12px rgba(0, 0, 0, 0.2);
   }
-  /* Mobile: slide off-screen to the right. Override the desktop
-     width-collapse so the slide animates instead. The collapsed state
-     keeps the full width (#2610) — the transform, not a narrower box,
-     is what hides it. */
+  /* Mobile: collapsed stays on-screen as the ~2rem rail — the slide-over's
+     collapsed handle (#2571). Tapping it expands back to the full-width
+     slide-over (#2610) instead of the old off-screen translateX. */
   #canvas-main.canvas-collapsed {
-    width: 100%;
-    transform: translateX(100%);
-    pointer-events: none;
+    width: 2rem;
+    min-width: 2rem;
+    max-width: 2rem;
+    transform: translateX(0);
   }
   #canvas-resize-handle { display: none !important; }
   .canvas-btn { min-width: 44px; min-height: 44px; }

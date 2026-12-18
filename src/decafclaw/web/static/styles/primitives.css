@@ -39,8 +39,8 @@ button.dc-overlay-close-x:hover {
 }
 
 /* Shared floating-control look — composer conversation-actions trigger,
-   wiki-mobile-bar buttons, canvas resummon pill, canvas mobile
-   disclosure, "↓ New messages" scroll button.
+   wiki-mobile-bar buttons, canvas mobile disclosure,
+   "↓ New messages" scroll button.
    Provides border + radius + drop shadow + 44px tap-target floor.
    Bg / text color / horizontal padding are set by each consumer
    (the mobile sheet triggers use --pico-background-color; primary CTAs
