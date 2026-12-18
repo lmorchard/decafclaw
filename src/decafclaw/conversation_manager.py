@@ -1785,8 +1785,7 @@ class ConversationManager:
         from .attachments import resolve_attachments_all
 
         # Keep the pre-resolve list so the image budget can attribute filenames
-        # to omission notices; resolve_attachments inlines images as data-URLs.
-        # The to_thread offload keeps the Pillow downscale (#1011) off the loop.
+        # to omission notices; to_thread keeps the Pillow downscale (#1011) off the loop.
         snapshot_originals = snapshot_messages
         snapshot_messages = await asyncio.to_thread(resolve_attachments_all, self.config, snapshot_messages)
 
