@@ -582,7 +582,10 @@ class TestComposerIntegration:
         assert not any(s.source == "memory" for s in composed.sources)
 
     def test_declares_generous_pre_compose_timeout(self, ctx):
-        assert _ext(ctx).pre_compose_timeout == 5.0
+        # A cold/recycled fastembed worker costs ~5.1-5.5 s (spawn + ONNX load
+        # + query embed + graph expansion), so the bound must clear that with
+        # head-room instead of dropping retrieval after idle (#2651).
+        assert _ext(ctx).pre_compose_timeout >= 7.5
 
 
 class TestOptionsOverride:
