@@ -613,3 +613,16 @@ def test_metrics_conversation_gauges_absent_without_manager(config):
     client = TestClient(app)
     resp = client.get("/metrics")
     assert "decafclaw_conversations_tracked" not in resp.text
+
+
+def test_metrics_conversation_gauges_fail_open(config):
+    """A broken conversation count must not break the scrape."""
+    from fastapi.testclient import TestClient
+
+    manager = Mock()
+    manager.conversation_counts.side_effect = RuntimeError("index unreadable")
+    app = create_app(config, Mock(), manager=manager)
+    client = TestClient(app)
+    resp = client.get("/metrics")
+    assert resp.status_code == 200
+    assert "decafclaw_conversations_tracked" not in resp.text

@@ -97,11 +97,13 @@ def record_conversation_gauges(manager) -> None:
         return
     try:
         counts = counts_fn()
+        tracked = float(counts.get("tracked", 0))
+        busy = float(counts.get("busy", 0))
     except Exception as exc:  # fail-open
         log.debug("conversation gauge error: %s", exc)
         return
-    record_metric("decafclaw_conversations_tracked", {}, float(counts.get("tracked", 0)), "gauge")
-    record_metric("decafclaw_conversations_busy", {}, float(counts.get("busy", 0)), "gauge")
+    record_metric("decafclaw_conversations_tracked", {}, tracked, "gauge")
+    record_metric("decafclaw_conversations_busy", {}, busy, "gauge")
 
 
 # ---------------------------------------------------------------------------
