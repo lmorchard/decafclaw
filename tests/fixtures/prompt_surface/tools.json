@@ -2,7 +2,7 @@
   "token_estimate": {
     "active_tool_count": 39,
     "deferred_text_tokens": 1450,
-    "deferred_tool_count": 133,
+    "deferred_tool_count": 134,
     "deferred_tools": [
       "admin_append",
       "admin_delete",
