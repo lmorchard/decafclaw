@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import './notification-inbox.js';
 let fetchMock;
 const record = { id: 'id ?#%é', timestamp: '2026-10-01T00:00:00Z', category: 'background',
@@ -88,4 +88,79 @@ it.each(['success', 'http', 'network'])('mark-all distinguishes HTTP responses f
   if (mode === 'network') {
     await new Promise(resolve => setTimeout(resolve, 0)); expect(el._count).toBe(2); expect(el._records[0].read).toBe(false);
   } else { await vi.waitFor(() => expect(el._count).toBe(0)); expect(el._records[0].read).toBe(true); }
+});
+
+describe('full-screen sheet on phones (#2645)', () => {
+  /**
+   * Replace matchMedia with a controllable stub (jsdom's own never
+   * matches, like conversation-sidebar.test.js assumes). Returns a
+   * setter that flips `matches` and fires the change listeners, plus
+   * a listener counter for cleanup assertions.
+   * @param {boolean} initialMatches
+   */
+  function stubMatchMedia(initialMatches) {
+    let current = initialMatches;
+    const listeners = new Set();
+    const stub = vi.fn((/** @type {string} */ query) => ({
+      media: query,
+      get matches() { return current; },
+      addEventListener: (_type, /** @type {any} */ fn) => listeners.add(fn),
+      removeEventListener: (_type, /** @type {any} */ fn) => listeners.delete(fn),
+    }));
+    vi.stubGlobal('matchMedia', stub);
+    return {
+      setMatches: (/** @type {boolean} */ value) => {
+        current = value;
+        for (const fn of listeners) fn({ matches: value });
+      },
+      listenerCount: () => listeners.size,
+    };
+  }
+
+  it('opens as a full-screen sheet with a close control on phone widths', async () => {
+    stubMatchMedia(true);
+    const el = await mount();
+    await open(el);
+    expect(el._isMobileViewport).toBe(true);
+    // No inline anchor styles — the stylesheet's mobile rule owns the
+    // full-viewport layout, so the popup position never fights it.
+    expect(el._panelStyle).toBe('');
+    expect(document.querySelector('.notification-row')).toBeTruthy();
+    const close = /** @type {HTMLElement} */ (document.querySelector('.notification-close'));
+    expect(close).toBeTruthy();
+    close.click();
+    await vi.waitFor(() => expect(el._open).toBe(false));
+    await el.updateComplete;
+    expect(document.querySelector('.notification-panel')).toBe(null);
+  });
+
+  it('keeps the anchored popup and no close button on desktop', async () => {
+    const el = await mount();
+    await open(el);
+    expect(el._isMobileViewport).toBe(false);
+    expect(el._panelStyle).toContain('left:');
+    expect(el._panelStyle).toContain('bottom:');
+    expect(el._panelStyle).toContain('width:');
+    expect(document.querySelector('.notification-close')).toBe(null);
+  });
+
+  it('re-lays-out as a sheet when the breakpoint flips while open', async () => {
+    const mq = stubMatchMedia(false);
+    const el = await mount();
+    await open(el);
+    expect(el._panelStyle).toContain('left:');
+    mq.setMatches(true);
+    await el.updateComplete;
+    expect(el._isMobileViewport).toBe(true);
+    expect(el._panelStyle).toBe('');
+    expect(document.querySelector('.notification-close')).toBeTruthy();
+  });
+
+  it('removes the matchMedia listener on disconnect', async () => {
+    const mq = stubMatchMedia(true);
+    const el = await mount();
+    expect(mq.listenerCount()).toBe(1);
+    el.remove();
+    expect(mq.listenerCount()).toBe(0);
+  });
 });

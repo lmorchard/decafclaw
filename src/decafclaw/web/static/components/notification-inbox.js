@@ -14,6 +14,9 @@ export class NotificationInbox extends LitElement {
     _loading: { type: Boolean, state: true },
     _error: { type: String, state: true },
     _panelStyle: { type: String, state: true },
+    // Phone-width tracking (#2645): on mobile the panel becomes a
+    // full-screen sheet instead of a popup anchored beside the bell.
+    _isMobileViewport: { type: Boolean, state: true },
   };
 
   createRenderRoot() { return this; }
@@ -28,6 +31,20 @@ export class NotificationInbox extends LitElement {
     this._loading = false;
     this._error = '';
     this._panelStyle = '';
+    // Phone-width tracking drives the full-screen sheet mode (#2645),
+    // mirroring conversation-sidebar.js. jsdom and older browsers may
+    // lack matchMedia; the optional calls leave the desktop path
+    // untouched there.
+    this._mq = window.matchMedia?.('(max-width: 639px)') ?? null;
+    this._onMqChange = () => {
+      this._isMobileViewport = Boolean(this._mq?.matches);
+      // Re-anchor (or clear the inline anchor styles) if the breakpoint
+      // flips while the panel is open, so the sheet CSS takes over
+      // without waiting for the next window resize.
+      if (this._open) this.#positionPanel();
+    };
+    this._isMobileViewport = Boolean(this._mq?.matches);
+    this._mq?.addEventListener('change', this._onMqChange);
     // Bound listeners; held on the instance so we can remove them on disconnect.
     this._onWsConnected = () => this.#refreshCount();
     this._onNotifCreated = (/** @type {Event} */ e) => this.#applyEventUpdate(e);
@@ -59,6 +76,8 @@ export class NotificationInbox extends LitElement {
     window.removeEventListener('ws-connected', this._onWsConnected);
     window.removeEventListener('notification-created', this._onNotifCreated);
     window.removeEventListener('notification-read', this._onNotifRead);
+    this._mq?.removeEventListener('change', this._onMqChange);
+    this._mq = null;
     this.#removeDocClickListener();
     if (this._panelMount) {
       // Clear Lit's tree before removing the node so directives clean up.
@@ -162,9 +181,16 @@ export class NotificationInbox extends LitElement {
   /**
    * Position the panel fixed to the viewport so it escapes the sidebar's
    * overflow:hidden and floats above the page. Panel opens to the right of
-   * the bell, bottom-aligned so it rises upward from the footer.
+   * the bell, bottom-aligned so it rises upward from the footer. On
+   * phone-width viewports there is no anchored popup at all (#2645): the
+   * inline anchor styles are cleared and the stylesheet lays the panel
+   * out as a full-screen sheet under @media (max-width: 639px).
    */
   #positionPanel() {
+    if (this._isMobileViewport) {
+      this._panelStyle = '';
+      return;
+    }
     const bell = this.querySelector('.notification-bell');
     if (!bell) return;
     const rect = bell.getBoundingClientRect();
@@ -300,13 +326,21 @@ export class NotificationInbox extends LitElement {
       <div class="notification-panel" role="dialog" aria-label="Notifications"
            style=${this._panelStyle}>
         <div class="notification-panel-header">
-          <span>Notifications</span>
+          <span class="notification-panel-title">Notifications</span>
           <button
             class="notification-mark-all"
             type="button"
             ?disabled=${this._count === 0}
             @click=${() => this.#markAllRead()}
           >Mark all read</button>
+          ${this._isMobileViewport ? html`
+            <button
+              class="notification-close dc-overlay-close-x"
+              type="button"
+              aria-label="Close notifications"
+              @click=${() => this.#closePanel()}
+            >&times;</button>
+          ` : nothing}
         </div>
         ${body}
       </div>
