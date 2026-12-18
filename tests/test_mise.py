@@ -483,6 +483,80 @@ class TestProbeSchedulesFaultClassification:
         assert schedules.status == STATUS_FAULT
         assert any("ambient-vibes" in fault.get("conv_id", "") for fault in schedules.data.get("recent_faults", []))
 
+    @pytest.mark.asyncio
+    async def test_policy_denial_reroute_is_not_a_fault(self, ctx):
+        """#2623: a compound-command policy denial the run routes around is
+        healthy, not a fault — freeze-sweep must stop holding the board red.
+
+        Reconstructed from `conv://schedule-freeze-sweep-20261215-200010`: the
+        piped `journalctl | grep` probe was denied ("requires explicit
+        confirmation"); the agent rerouted through `git rev-parse`/`git log`,
+        journaled, and notified. The denial surfaces as `policy_denials`
+        telemetry instead.
+        """
+        _write_schedule_archive(
+            ctx.config,
+            "freeze-sweep",
+            1,
+            [
+                {
+                    "role": "assistant",
+                    "content": "",
+                    "tool_calls": [
+                        {
+                            "id": "c1",
+                            "type": "function",
+                            "function": {
+                                "name": "shell",
+                                "arguments": json.dumps(
+                                    {
+                                        "command": 'journalctl --since "2 hours ago" | grep -iE "starting decafclaw|failed"'
+                                    }
+                                ),
+                            },
+                        }
+                    ],
+                },
+                {
+                    "role": "tool",
+                    "tool_call_id": "c1",
+                    "content": (
+                        "[error: command denied: Security monitor requires explicit confirmation: "
+                        "Autonomous execution of chained shell command requires explicit confirmation: "
+                        'segment 2 of 3 (`grep -iE "starting decafclaw|failed"`) follows `|`]'
+                    ),
+                },
+                {
+                    "role": "assistant",
+                    "content": "",
+                    "tool_calls": [
+                        {
+                            "id": "c2",
+                            "type": "function",
+                            "function": {
+                                "name": "shell",
+                                "arguments": json.dumps({"command": "git -C decafclaw rev-parse HEAD"}),
+                            },
+                        }
+                    ],
+                },
+                {"role": "tool", "tool_call_id": "c2", "content": "a3a3f3bc8291d6a4805c4509800a70711c2e3f44"},
+                {"role": "assistant", "content": "Freeze sweep complete; HEAD matches origin/main."},
+            ],
+        )
+
+        snapshot = await MiseRegistry().collect(ctx, sections=["schedules"])
+        schedules = snapshot.section("schedules")
+        assert schedules is not None
+        assert schedules.status != STATUS_FAULT
+        assert not any("freeze-sweep" in fault.get("conv_id", "") for fault in schedules.data.get("recent_faults", []))
+        # The rerouted denial is retained as typed, non-fault telemetry.
+        denials = schedules.data.get("policy_denials", [])
+        assert len(denials) == 1
+        assert denials[0]["kind"] == "policy"
+        assert denials[0]["schedule"] == "freeze-sweep"
+        assert "requires explicit confirmation" in denials[0]["denial"]
+
 
 def test_recent_journal_pointers_are_vault_wiki_links(tmp_path):
     """#2448: vault_cadence pointers are ``[[agent/journal/...]]`` wiki-links
