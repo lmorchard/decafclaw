@@ -342,8 +342,8 @@ describe('chat-controls', () => {
     expect(el.querySelector('button.shell-approval-open-btn')).toBeNull();
   });
 
-  // #2571: the chat-controls resummon pill is retired — the right column's
-  // collapse rail owns expansion and the unread indicator now. Seed a
+  // #2571: the chat-controls resummon pill is retired — the collapse rail of
+  // the right column owns expansion and the unread indicator now. Seed a
   // dismissed canvas (the exact state the pill used to appear in) so this
   // fails if the pill ever comes back.
   it('has no canvas resummon pill even with dismissed canvas tabs', async () => {
@@ -359,7 +359,7 @@ describe('chat-controls', () => {
     dismiss();
     const { el } = await mount();
     await el.updateComplete;
-    // The pill's subscriber only learns of the dismissed state on the next
+    // The pill subscriber only learns of the dismissed state on the next
     // publish (subscribe delivers no initial snapshot), so emit one after
     // connect — the exact moment the old pill appeared.
     applyEvent({ conv_id: 'c1', kind: 'update' });

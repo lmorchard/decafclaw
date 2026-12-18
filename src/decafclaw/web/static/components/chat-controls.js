@@ -225,8 +225,8 @@ export class ChatControls extends LitElement {
            Issue #1192: the copy-conversation-menu moved OUT of this cluster
            into the context inspector raw pane (conversation export copy now
            lives there). The canvas resummon pill that once lived here is
-           retired (#2571): the right column's collapse rail owns expansion
-           and the unread indicator now. -->
+           retired (#2571): the collapse rail of the right column owns
+           expansion and the unread indicator now. -->
       ${convId ? html`
         <div class="control actions-control">
           <button

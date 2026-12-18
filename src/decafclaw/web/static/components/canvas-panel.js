@@ -29,7 +29,7 @@ function basename(path) {
  *
  * Visibility: the column shows whenever any tab exists and the conversation's
  * dismiss flag is clear. Dismissing (the close button) collapses the column
- * to a ~2rem rail (#2571): the rail shows the active tab's label rotated
+ * to a ~2rem rail (#2571): the rail shows the active-tab label rotated
  * vertically plus a status dot carrying the unread indicator (moved from the
  * retired chat-controls resummon pill). Clicking the rail, or opening a page
  * or file, expands the column back to its persisted width. On mobile the
@@ -205,9 +205,9 @@ export class CanvasPanel extends LitElement {
   _onExpand() { resummon(); }
 
   /**
-   * The rail's vertical label: the active tab's label across both stores,
-   * falling back to the first tab when nothing is active. Works for canvas
-   * artifact tabs and client Vault/File tabs alike.
+   * Vertical rail label: the active-tab label across both stores, falling
+   * back to the first tab when nothing is active. Works for canvas artifact
+   * tabs and client Vault/File tabs alike.
    * @returns {string}
    */
   _activeLabel() {
@@ -218,10 +218,10 @@ export class CanvasPanel extends LitElement {
   }
 
   /**
-   * The collapsed column's only surface: a ~2rem rail carrying the active
-   * tab's label rotated vertically and a status dot that holds the unread
-   * indicator (moved from the retired chat-controls resummon pill, #2571).
-   * Clicking it expands the column.
+   * The only surface of the collapsed column: a ~2rem rail carrying the
+   * active-tab label rotated vertically and a status dot that holds the
+   * unread indicator (moved from the retired chat-controls resummon pill,
+   * #2571). Clicking it expands the column.
    */
   _renderRail() {
     const unread = this._snapshot.unreadDot;

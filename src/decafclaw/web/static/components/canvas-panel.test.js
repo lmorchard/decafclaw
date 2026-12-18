@@ -234,7 +234,7 @@ describe('canvas-panel right column', () => {
 
   // --- Collapse rail (#2571) -------------------------------------------------
   // Dismissing the column collapses it to a ~2rem rail instead of zero width:
-  // the rail shows the active tab's label rotated vertically and carries the
+  // the rail shows the active-tab label rotated vertically and carries the
   // status dot that holds the unread indicator (moved from the retired
   // chat-controls resummon pill).
 
@@ -256,7 +256,7 @@ describe('canvas-panel right column', () => {
     const button = rail();
     expect(button).not.toBeNull();
     expect(button.querySelector('.canvas-rail-label').textContent).toBe('Canvas One');
-    // The rail carries the status dot (the unread indicator's new home).
+    // The rail carries the status dot (new home of the unread indicator).
     expect(button.querySelector('.canvas-rail-dot')).not.toBeNull();
     expect(button.dataset.unread).toBe('false');
   });
