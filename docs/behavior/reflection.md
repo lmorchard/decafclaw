@@ -45,9 +45,21 @@ Fail-open: judge network/parse errors log and treat the candidate as passing.
 
 `reflection_metrics.py` appends metadata-only rows (`outcome` ∈ `passed_first | passed_after_retry | loop_exhausted | errored | skipped_empty`, `retry_count`, `judge_prompt_tokens`, `judge_completion_tokens`, `char_delta`, `overlap_ratio`, `critique_fingerprint`) to `{workspace}/reflection/metrics.jsonl`. The subscriber is wired only when the judge is enabled (#2581): `telemetry.reflection_metrics_enabled` stays the kill switch for the sidecar, but a default run (no `reflection.enabled: true`) mounts no subscriber and writes zero rows. `make reflection-stats` is an opt-in inspection command that aggregates the sidecar of runs where the judge ran.
 
+## Pre-write safety judge (#530)
+
+A separate, opt-in judge that evaluates file writes **before** they execute: `src/decafclaw/pre_write_safety.py`, gated in `tool_execution.py`'s `_execute_single_tool_impl`. It covers the mutating file tools `workspace_write`, `workspace_edit`, `vault_write`, and `vault_edit`; read-only and append-only tools (`notes_append`, `vault_journal_append`) are out of scope.
+
+Enable with `reflection.pre_write_safety_judge: true` (default `false`; no `extensions.reflection` entry needed — this judge does not ride the candidate-response hook). On each gated call the judge LLM receives the user's latest message, the proposed arguments, and the target file's current content (best-effort, truncated), and returns `{"verdict": "proceed" | "confirm" | "abort", "critique": "..."}`:
+
+- **proceed / confirm:** the write executes. `confirm` has no interactive dialog in this slice (out of scope), so it executes and the critique is logged.
+- **abort:** the write is blocked before disk mutation; the critique returns to the agent as a synthetic `[error: ...]` tool result. The block does not count toward the per-tool circuit breaker: the result carries an explicit `ToolStatus.DENIED` (the same contract as the shell approval gate, #2395), so telemetry and audit consumers classify the working guard as a denial, not a tool failure.
+- **Judge errors fail open:** a judge call exception or unparseable verdict logs and lets the write proceed, mirroring the response judge.
+
+Judge-model routing inherits the shared ladder above (`reflection.verifier_model` keeps the judge on a distinct model, #591). The prompt template is `src/decafclaw/prompts/PRE_WRITE_SAFETY.md`, overridable per agent at `data/{agent_id}/PRE_WRITE_SAFETY.md` (Python `str.format()` placeholders `{user_message}`, `{tool_name}`, `{tool_args}`, `{current_content}`; escape literal braces as `{{`/`}}`).
+
 ## See also
 
 - [Loop Breaker](loop-breaker.md)
 - [Extensions](../architecture/extensions.md)
 - [Metrics](../architecture/metrics.md)
-- Tests: [`tests/test_reflection.py`](../../tests/test_reflection.py), [`tests/test_reflection_extension.py`](../../tests/test_reflection_extension.py), [`tests/test_reflection_metrics.py`](../../tests/test_reflection_metrics.py)
+- Tests: [`tests/test_reflection.py`](../../tests/test_reflection.py), [`tests/test_reflection_extension.py`](../../tests/test_reflection_extension.py), [`tests/test_reflection_metrics.py`](../../tests/test_reflection_metrics.py), [`tests/test_tool_execution.py`](../../tests/test_tool_execution.py) (pre-write judge section)
