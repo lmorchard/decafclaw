@@ -9,7 +9,9 @@ dependency-free and injectable so it is fully testable without a network.
 [#2616]: https://github.com/lmorchard/decafclaw/issues/2616
 [#2620]: https://github.com/lmorchard/decafclaw/issues/2620
 
-## SSRF protection (`ssrf.py`)
+## How it works
+
+### SSRF protection (`ssrf.py`)
 
 Blocks fetches that would target non-public addresses **before any outbound
 request** is made.
@@ -34,7 +36,7 @@ routable. Resolution failure fails closed.
 `allowlist` accepts hostnames (exact, case-insensitive) and IP/CIDR literals to
 opt specific trusted targets back in.
 
-## Politeness (`politeness.py`)
+### Politeness (`politeness.py`)
 
 - `RobotsCache(fetcher=..., ttl=..., clock=...)` fetches `robots.txt` per origin
   (at most one fetch at a time per origin, guarded by an `asyncio.Lock`) and
@@ -50,7 +52,7 @@ opt specific trusted targets back in.
   `async with limiter.slot(host):` around a request. The `sleep` callable is
   injectable so tests need not wait in real time.
 
-## TTL cache (`cache.py`)
+### TTL cache (`cache.py`)
 
 `TTLCache(db_path, *, default_ttl=3600.0, clock=time.time)` is a SQLite-backed
 cache (crash-recoverable, safe across tasks/threads via SQLite locking).
@@ -65,6 +67,20 @@ cache (crash-recoverable, safe across tasks/threads via SQLite locking).
 - `purge_expired()`, `delete(key)`, and `clear()` assist maintenance.
   `default_cache_path(agent_dir)` computes the conventional file location.
 
+## Configuration
+
+Every knob has a working default, and each constructor takes its dependency as
+an argument so a caller can substitute it.
+
+- `TTLCache(db_path, *, default_ttl=3600.0, clock=time.time)`: cache location and
+  lifetime. The conventional location comes from `default_cache_path(agent_dir)`.
+- `RobotsCache(fetcher=..., ttl=..., clock=...)`: how long parsed `robots.txt`
+  rules stay cached per origin.
+- `HostLimiter(max_per_host=2, min_interval=0.0, sleep=asyncio.sleep)`: concurrent
+  requests per host and the minimum spacing between them.
+- `assert_url_allowed(url, *, allowlist=(), resolver=None)`: `allowlist` admits
+  otherwise blocked hosts, and `resolver` replaces DNS for tests.
+
 ## Relationship to the skill
 
 These modules are the foundation; the `web_research` skill's search providers
@@ -72,3 +88,10 @@ These modules are the foundation; the `web_research` skill's search providers
 #2621 wires the skill into ingestion/writing skills and agents. The guard is
 applied at the fetch boundary, so no outbound request can target a private
 address regardless of which tool initiates it.
+
+## See also
+
+- #2616 the `web_research` epic.
+- #2617 search providers, #2618 extraction, and #2619 the research pipeline,
+  which import these modules.
+- #2621, which wires the skill into ingestion, writing skills, and agents.
