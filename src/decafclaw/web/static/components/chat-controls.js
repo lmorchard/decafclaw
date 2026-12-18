@@ -1,5 +1,4 @@
 import { LitElement, html, nothing } from 'lit';
-import { subscribe as subscribeCanvas, resummon } from '../lib/canvas-state.js';
 import { SIDE_EFFECT_COMMANDS } from '../lib/constants.js';
 import './model-picker.js';
 import './host-gauges.js';
@@ -40,20 +39,12 @@ export class ChatControls extends LitElement {
   disconnectedCallback() {
     super.disconnectedCallback();
     this.store?.removeEventListener('change', this.#onStoreChange);
-    this.#canvasUnsub?.();
-    this.#canvasUnsub = null;
     this._mq?.removeEventListener('change', this._onMqChange);
     this._mq = null;
   }
 
   connectedCallback() {
     super.connectedCallback();
-    // Canvas resummon pill state (issue #1190): the control bar owns the
-    // pill now, so subscribe to the shared canvas snapshot here.
-    this.#canvasUnsub = subscribeCanvas((snap) => {
-      this._canvasSnapshot = snap;
-      this.requestUpdate();
-    });
     // The mobile sheet replaces this strip on phone-width viewports; track
     // the breakpoint so the hidden gauges instance stops polling (#2609).
     this._mq = window.matchMedia?.('(max-width: 639px)');
@@ -69,9 +60,6 @@ export class ChatControls extends LitElement {
     this.requestUpdate();
   };
 
-  /** Latest canvas snapshot for the active conversation (pill visibility). */
-  _canvasSnapshot = null;
-  #canvasUnsub = null;
   /** @type {MediaQueryList|null} */
   _mq = null;
   /** @type {(() => void)|null} */
@@ -211,10 +199,6 @@ export class ChatControls extends LitElement {
   render() {
     const { formatted: contextPct, cls: contextCls } = this.#getContextStatus();
     const convId = this.store?.currentConvId || '';
-    const canvas = this._canvasSnapshot;
-    const showResummon = Boolean(
-      convId && canvas && Array.isArray(canvas.tabs) && canvas.tabs.length > 0 && !canvas.visible,
-    );
     const subagents = this.#getSubagentSummary();
     const subagentLabel = `Subagents: ${subagents.total} total, ${subagents.active} active, `
       + `${subagents.idle} idle, ${subagents.done} done`;
@@ -240,20 +224,11 @@ export class ChatControls extends LitElement {
 
            Issue #1192: the copy-conversation-menu moved OUT of this cluster
            into the context inspector raw pane (conversation export copy now
-           lives there), so the cluster keeps the canvas resummon pill, the
-           terminal button, and the side-question button. -->
+           lives there). The canvas resummon pill that once lived here is
+           retired (#2571): the right column's collapse rail owns expansion
+           and the unread indicator now. -->
       ${convId ? html`
         <div class="control actions-control">
-          ${showResummon && canvas ? html`
-            <button
-              type="button"
-              class="canvas-resummon-pill dc-floating-btn"
-              data-unread=${canvas.unreadDot ? 'true' : 'false'}
-              title="Canvas"
-              aria-label=${canvas.unreadDot ? 'Canvas (unread update)' : 'Canvas'}
-              @click=${() => resummon()}
-            >&#x1F4C4;<span class="resummon-label"> Canvas</span></button>
-          ` : nothing}
           <button
             type="button"
             class="modified-files-open-btn dc-floating-btn"

@@ -191,11 +191,6 @@ chat-controls .actions-control .dc-floating-btn {
   font-size: 0.85rem;
 }
 
-chat-controls .actions-control .canvas-resummon-pill {
-  padding: 0 0.5rem;
-  font-size: 0.85rem;
-}
-
 chat-controls .actions-control button.terminal-open-btn {
   padding: 0 0.6rem;
   font-size: 0.85rem;

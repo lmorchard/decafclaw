@@ -1,6 +1,6 @@
 import { LitElement, html, nothing } from 'lit';
 import {
-  subscribe, currentSnapshot, dismiss, getActiveConvId,
+  subscribe, currentSnapshot, dismiss, resummon, getActiveConvId,
   switchToTab, closeTabFromUi, deleteArtifact,
 } from '../lib/canvas-state.js';
 import {
@@ -29,9 +29,12 @@ function basename(path) {
  *
  * Visibility: the column shows whenever any tab exists and the conversation's
  * dismiss flag is clear. Dismissing (the close button) collapses the column
- * to zero width; the resummon pill (chat-controls) or opening a page brings it
- * back. The collapse rail is a separate child of #2514. On mobile the column
- * is a slide-over that translates off-screen when collapsed.
+ * to a ~2rem rail (#2571): the rail shows the active tab's label rotated
+ * vertically plus a status dot carrying the unread indicator (moved from the
+ * retired chat-controls resummon pill). Clicking the rail, or opening a page
+ * or file, expands the column back to its persisted width. On mobile the
+ * column is a slide-over; collapsed it stays on-screen as the 2rem rail
+ * handle instead of translating off-screen.
  *
  * On mobile (≤639px), opening the column auto-closes #wiki-main — see
  * canvas.css and canvas-panel._reflectVisibility.
@@ -111,20 +114,30 @@ export class CanvasPanel extends LitElement {
     super.disconnectedCallback();
   }
 
+  /** True when any tab exists across both stores (canvas, Vault, File). */
+  _hasAnyTabs() {
+    return this._snapshot.tabs.length > 0
+      || this._client.vaultTabs.length > 0
+      || this._client.fileTabs.length > 0;
+  }
+
+  /**
+   * True when content exists but the user collapsed the column (#2571):
+   * the column shows its rail instead of the tab surface.
+   */
+  _isCollapsed() {
+    return this._hasAnyTabs() && this._snapshot.dismissed;
+  }
+
   _reflectVisibility() {
     const wrap = document.getElementById('canvas-main');
     const handle = document.getElementById('canvas-resize-handle');
     if (!wrap || !handle) return;
-    const snap = this._snapshot;
-    const hasCanvas = snap.tabs.length > 0;
-    const hasClient = this._client.vaultTabs.length > 0 || this._client.fileTabs.length > 0;
-    const hasAny = hasCanvas || hasClient;
-    // Collapsed = content exists but the user dismissed the column: the
-    // pre-existing zero-width collapse (#canvas-collapsed), unchanged by
-    // #2514 — the collapse rail is a separate child.
-    const collapsed = hasAny && snap.dismissed;
+    const hasAny = this._hasAnyTabs();
+    const collapsed = this._isCollapsed();
     // Use the canvas-collapsed class (width transition) instead of the global
-    // .hidden (display:none) so the panel can animate in.
+    // .hidden (display:none) so the panel can animate in. Collapsed means the
+    // ~2rem rail, not zero width (#2571).
     wrap.classList.toggle('hidden', !hasAny);
     wrap.classList.toggle('canvas-collapsed', collapsed);
     handle.classList.toggle('hidden', !hasAny || collapsed);
@@ -187,6 +200,42 @@ export class CanvasPanel extends LitElement {
   }
 
   _onCollapse() { dismiss(); }
+
+  /** Rail click (#2571): expand the column back to its persisted width. */
+  _onExpand() { resummon(); }
+
+  /**
+   * The rail's vertical label: the active tab's label across both stores,
+   * falling back to the first tab when nothing is active. Works for canvas
+   * artifact tabs and client Vault/File tabs alike.
+   * @returns {string}
+   */
+  _activeLabel() {
+    const tabs = this._allTabs();
+    const key = this._activeKey();
+    const active = tabs.find((t) => t.key === key);
+    return (active || tabs[0])?.label || '';
+  }
+
+  /**
+   * The collapsed column's only surface: a ~2rem rail carrying the active
+   * tab's label rotated vertically and a status dot that holds the unread
+   * indicator (moved from the retired chat-controls resummon pill, #2571).
+   * Clicking it expands the column.
+   */
+  _renderRail() {
+    const unread = this._snapshot.unreadDot;
+    return html`
+      <button class="canvas-rail" type="button"
+              data-unread=${unread ? 'true' : 'false'}
+              title="Expand panel"
+              aria-label=${unread ? 'Expand panel (unread update)' : 'Expand panel'}
+              @click=${this._onExpand}>
+        <span class="canvas-rail-dot" aria-hidden="true"></span>
+        <span class="canvas-rail-label">${this._activeLabel()}</span>
+      </button>
+    `;
+  }
 
   /** @param {string} tabId */
   _openTabInWindow(tabId) {
@@ -333,7 +382,9 @@ export class CanvasPanel extends LitElement {
     const orphaned = pane === 'canvas' && active && this._isOrphaned(active);
     if (orphaned) this._clearHosts();
     const activeKey = this._activeKey();
+    const collapsed = this._isCollapsed();
     return html`
+      ${collapsed ? this._renderRail() : nothing}
       <div class="canvas-tab-strip-desktop">
         ${this._renderTabStrip()}
         ${pane === 'canvas' && active && active.artifact_id ? html`
