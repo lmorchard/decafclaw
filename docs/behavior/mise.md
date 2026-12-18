@@ -12,9 +12,9 @@ spending model requests on exploratory tool calls.
 ## Web UI inspector
 
 The sidebar footer carries a Mise en Place button next to the Notifications
-bell (`<mise-inspector>` in `web/static/components/mise-inspector.js`). Its
-badge shows the snapshot's `attention_count`; clicking it opens a
-body-portaled status board — per-section status chips (`ok` / `ripe` /
+bell (`<mise-inspector>` in `web/static/components/mise-inspector.js`). The
+button shows no count; clicking it opens a body-portaled status board —
+per-section status chips (`ok` / `ripe` /
 `idle` / `waiting` / `fault`), one-line summaries, attention counts, and
 clickable pointers: `[[vault/page]]` and `vault://…` pointers open the
 in-session wiki viewer, workspace paths (`workspace://…` or relative) open
@@ -61,8 +61,7 @@ The board reads `GET /api/mise` (`web/mise_routes.py`):
 
 - default: serves the persisted `<workspace>/mise.json` when it exists,
   parses, and is fresh — its `generated_at` (falling back to the file mtime)
-  is within `mise.cache_ttl_sec` of now — so opening the panel or loading
-  the badge stays cheap;
+  is within `mise.cache_ttl_sec` of now — so opening the panel stays cheap;
 - a persisted snapshot older than `cache_ttl_sec` expires the cache: the
   endpoint collects live and persists the fresh snapshot (#2399);
 - `?refresh=1`: always collects live and persists the fresh snapshot,
