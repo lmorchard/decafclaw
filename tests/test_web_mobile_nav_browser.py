@@ -454,7 +454,7 @@ def test_browser_mobile_two_detent_sheet(built_static, chromium, config, viewpor
         }"""
         )
         positions = [
-            next((i for i, l in enumerate(order["labels"]) if label in l), -1)
+            next((i for i, txt in enumerate(order["labels"]) if label in txt), -1)
             for label in ["Canvas", "Terminal", "Visor", "Side ?", "Sub (0)", "Attach", "Inspect"]
         ]
         assert positions == list(range(7)), f"tile order {order['labels']}"
