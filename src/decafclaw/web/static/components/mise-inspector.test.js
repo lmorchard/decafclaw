@@ -115,17 +115,12 @@ function listenNavigation(el) {
   };
 }
 
-it('seeds the badge from the snapshot attention_count on mount', async () => {
-  const el = await mount();
-  expect(fetchMock).toHaveBeenCalledWith('/api/mise', expect.objectContaining({ method: 'GET' }));
-  expect(el.querySelector('.mise-badge').textContent).toBe('2');
-  expect(el.querySelector('.mise-btn').getAttribute('aria-label')).toBe('Mise en Place (2 needing attention)');
-});
-
-it('renders no badge when nothing needs attention', async () => {
-  fetchMock.mockResolvedValue(json(snapshot({ attention_count: 0 })));
+it('renders no badge, attention class, or count in the label despite attention_count', async () => {
+  fetchMock.mockResolvedValue(json(snapshot({ attention_count: 2 })));
   const el = await mount();
   expect(el.querySelector('.mise-badge')).toBeNull();
+  expect(el.querySelector('.mise-btn').classList.contains('has-attention')).toBe(false);
+  expect(el.querySelector('.mise-btn').getAttribute('aria-label')).toBe('Mise en Place');
 });
 
 it('opens a body-portaled status board with status chips and summaries', async () => {
@@ -193,7 +188,6 @@ it('Refresh button re-collects with ?refresh=1 and swaps in the new snapshot', a
   await vi.waitFor(() => expect(el._snapshot.generated_at).toBe('2026-12-09T08:30:00+00:00'));
   await el.updateComplete;
   expect(document.querySelector('.mise-panel').textContent).toContain('collected live');
-  expect(el.querySelector('.mise-badge')).toBeNull();
 });
 
 it('shows an error row when collection fails and no snapshot is cached', async () => {
