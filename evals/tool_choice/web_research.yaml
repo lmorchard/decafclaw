@@ -1,0 +1,44 @@
+# web_research skill tool-choice disambiguation (#2618).
+# The hosted tabstack tools claim primacy for web reading, so these cases
+# pin the local-first routing: when the user asks to keep reading/extraction
+# local (direct fetch + the built-in model), the web_research tools must win
+# over their tabstack counterparts.
+
+# -- web_extract_markdown vs tabstack_extract_markdown / web_fetch -----------
+
+- name: extract-markdown-local-constraint
+  scenario: "Without using any hosted or external web service, fetch https://example.com/articles/web-scraping directly yourself and tell me the main points, with the article's content as clean Markdown."
+  expected: web_extract_markdown
+  near_miss: [tabstack_extract_markdown, web_fetch]
+  notes: |
+    "Without any hosted or external web service" rules out the tabstack
+    extraction tool (a hosted service). "Clean Markdown" rules out
+    web_fetch: it returns the raw response body, while web_extract_markdown
+    returns readable Markdown plus the title and outgoing links.
+
+# -- web_extract_json vs tabstack_extract_json / web_extract_markdown --------
+
+- name: extract-json-local-constraint
+  scenario: "Using only your built-in model — no external extraction API — pull the price, currency, and stock status off https://example.com/product/widget as structured JSON with fields price, currency, and in_stock."
+  expected: web_extract_json
+  near_miss: [tabstack_extract_json, web_extract_markdown]
+  notes: |
+    Named fields with an expected structure is schema extraction, done here
+    with the built-in model per the user's constraint — web_extract_json
+    validates against the schema and renders a json_view widget.
+    tabstack_extract_json would send the page to the hosted API;
+    web_extract_markdown would hand back prose to re-parse.
+
+# -- web_generate vs tabstack_generate / web_fetch / web_extract_json --------
+
+- name: generate-local-transformation
+  scenario: "Using only your built-in model and no external services, transform the article at https://example.com/blog/launch-post into JSON with a single 'headline' field holding a punchy one-sentence rewrite — not a raw fetch of the page."
+  expected: web_generate
+  near_miss: [tabstack_generate, web_fetch, web_extract_json]
+  notes: |
+    A "rewrite"/"one-sentence version" is a transformation, not a pull of
+    existing fields and not a raw read — web_generate takes the URL and
+    transforms the content via its instructions parameter. "No external
+    services" excludes tabstack_generate; "not a raw fetch" excludes
+    web_fetch; web_extract_json would extract existing data instead of
+    creating new content.

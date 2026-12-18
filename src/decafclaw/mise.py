@@ -786,7 +786,9 @@ async def probe_schedules(ctx: "Context") -> MiseSection:
     Only genuine run failures count as faults (#2451): terminal assistant
     errors, high-priority alerts, unattended denials (``degraded``), and tool
     errors with no successful recovery. Recovered intermediate tool errors are
-    reported as ``recovered_retries`` telemetry instead.
+    reported as ``recovered_retries`` telemetry instead. Policy/confirmation
+    denials a run routes around are healthy, not faults (#2623): they surface
+    as ``policy_denials`` telemetry.
     """
     from . import schedules
 
@@ -822,8 +824,22 @@ async def probe_schedules(ctx: "Context") -> MiseSection:
     # #2451: has_error now carries only genuine run-level failure evidence
     # (terminal assistant errors, high-priority alerts, unrecovered tool
     # errors); recovered intermediate tool errors are separate telemetry.
+    # #2623: policy/confirmation denials the run routes around are healthy,
+    # not faults — they surface as typed policy_denials telemetry instead.
     faults = [record for record in activity if record.get("has_error") or record.get("degraded")]
     recovered_retries = sum(len(record.get("recovered_errors") or []) for record in activity)
+    policy_denials = [
+        {
+            "schedule": record.get("skill_name"),
+            "conv_id": record.get("conv_id"),
+            "kind": denial.get("kind", "policy"),
+            "denial": denial.get("refusal"),
+            "tool": denial.get("tool"),
+            "resumed_via": denial.get("later_tools"),
+        }
+        for record in activity
+        for denial in record.get("policy_denials") or []
+    ]
 
     if faults:
         status = STATUS_FAULT
@@ -847,6 +863,7 @@ async def probe_schedules(ctx: "Context") -> MiseSection:
             "due": due,
             "tasks": sorted(task_rows, key=lambda row: row["name"]),
             "recovered_retries": recovered_retries,
+            "policy_denials": policy_denials,
             "recent_faults": [
                 {
                     "schedule": record.get("skill_name"),
