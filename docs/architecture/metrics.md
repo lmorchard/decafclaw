@@ -43,6 +43,27 @@ The `model` label resolves to the actual model used for the call: turn override,
 | `scavenger_job_duration_seconds` | histogram | `host` | `scavenger_run` or `execute_job` |
 | `scavenger_offloaded_memory_bytes` | counter | `host` | `scavenger_run` or `execute_job` |
 
+## Process memory and conversation gauges (#2447)
+
+`GET /metrics` folds live process facts in at scrape time, so a slow leak on
+the host VM becomes visible before it hits swap:
+
+| Metric | Type | Labels | Recorded when |
+|---|---|---|---|
+| `decafclaw_process_rss_bytes` | gauge | — | every scrape (`resource.getrusage` high-water mark; bytes on macOS, KiB-scaled elsewhere) |
+| `decafclaw_python_heap_bytes` | gauge | — | every scrape **only while `tracemalloc` is enabled** (absent, never fabricated, otherwise) |
+| `decafclaw_conversations_tracked` | gauge | — | every scrape, when the app has a `ConversationManager` (`conversation_counts()`) |
+| `decafclaw_conversations_busy` | gauge | — | every scrape, when the app has a `ConversationManager` |
+
+The same facts appear in the unauthenticated `/health` JSON: `process.memory_rss_mb`,
+`process.python_heap_mb` + `process.heap_tracked` (whether the heap figure is
+meaningful), and `busy.tracked` beside the busy-conversation list. Index/cache
+counts that health already reported (`embeddings.total`, `schedules.total`)
+round out the picture; retention-style assertions over these structures live
+in [`tests/test_memory_retention.py`](../../tests/test_memory_retention.py)
+(`tracemalloc` delta bounds + `weakref` release across multi-thousand-iteration
+churn of the event bus, conversation indexes, and repeated turn composition).
+
 ## Endpoint and recording invariants
 
 - `GET /metrics` is unauthenticated, like `/health`. Bind `http.host` to localhost or place it behind a reverse proxy if untrusted clients can reach the port.
@@ -64,4 +85,4 @@ Set `telemetry.metrics_enabled: true` (`TELEMETRY_METRICS_ENABLED`). See [Config
 - [Observability](observability.md)
 - [Architecture Overview](overview.md)
 - [Configuration Reference](../setup/config.md)
-- Tests: [`tests/test_metrics.py`](../../tests/test_metrics.py), [`tests/test_telemetry_subscribers.py`](../../tests/test_telemetry_subscribers.py)
+- Tests: [`tests/test_metrics.py`](../../tests/test_metrics.py), [`tests/test_telemetry_subscribers.py`](../../tests/test_telemetry_subscribers.py), [`tests/test_memory_retention.py`](../../tests/test_memory_retention.py)
