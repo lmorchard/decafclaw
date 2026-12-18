@@ -503,8 +503,12 @@ class ContextComposer:
             combined.append(system_update_msg)
         combined.append(user_msg)
         # Filter/remap roles, reattach tool results, resolve attachments, and
-        # clamp images to the provider budget (#1143).
-        llm_history, image_report = assemble_provider_history(combined, config, ctx, active_tools)
+        # clamp images to the provider budget (#1143). Resolving an over-cap
+        # image downscales it with Pillow (#1011) — hundreds of milliseconds
+        # of file work — so keep the whole assembly off the event loop.
+        llm_history, image_report = await asyncio.to_thread(
+            assemble_provider_history, combined, config, ctx, active_tools
+        )
 
         # -- History source entry --
         # history_tokens / history_msg_count were computed above (budget side);
