@@ -54,7 +54,7 @@ from .context_diagnostics import (
 from .context_messages import _expand_background_event, _reorder_tool_results
 from .context_pipeline import (
     account_history_tokens,
-    assemble_provider_history,
+    assemble_provider_history_async,
     compose_pre_compose_hooks,
     compose_system_prompt,
     compute_fixed_tokens,
@@ -503,8 +503,9 @@ class ContextComposer:
             combined.append(system_update_msg)
         combined.append(user_msg)
         # Filter/remap roles, reattach tool results, resolve attachments, and
-        # clamp images to the provider budget (#1143).
-        llm_history, image_report = assemble_provider_history(combined, config, ctx, active_tools)
+        # clamp images to the provider budget (#1143). The _async variant keeps
+        # the Pillow downscale of over-cap images (#1011) off the event loop.
+        llm_history, image_report = await assemble_provider_history_async(combined, config, ctx, active_tools)
 
         # -- History source entry --
         # history_tokens / history_msg_count were computed above (budget side);
