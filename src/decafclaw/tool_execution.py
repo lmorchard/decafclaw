@@ -27,6 +27,7 @@ from .conversation_paths import conversation_dir
 from .events import TurnLifecycle
 from .json_repair import JSONRepairError, repair_json
 from .media import EndTurnConfirm, ToolResult, ToolStatus, WidgetInputPause, derive_tool_status, media_render_kind
+from .pre_write_safety import ABORT, PRE_WRITE_TOOLS, evaluate_pre_write_safety, latest_user_message
 from .telemetry import get_tracer
 from .tool_outputs import COMPLETE, capture, handle_note
 from .tools import TOOL_DEFINITIONS, execute_tool
@@ -363,6 +364,78 @@ async def _tool_heartbeat(ctx, tool_name, tool_call_id, started, interval=None, 
         last_check = time.monotonic()
 
 
+async def _pre_write_safety_gate(ctx: "Context", fn_name: str, fn_args: dict) -> ToolResult | None:
+    """Opt-in pre-write safety judge (#530).
+
+    Returns an error ``ToolResult`` when the judge aborts the write, so the
+    caller can hand it back instead of executing the tool. Returns None —
+    the write proceeds — when the judge is disabled, the tool is not a gated
+    write, the verdict is proceed/confirm, or the judge fails open (error or
+    unparseable output).
+    """
+    if fn_name not in PRE_WRITE_TOOLS:
+        return None
+    if not ctx.config.reflection.pre_write_safety_judge:
+        return None
+    verdict = await evaluate_pre_write_safety(
+        ctx.config,
+        tool_name=fn_name,
+        fn_args=fn_args,
+        user_message=latest_user_message(ctx),
+    )
+    if verdict.error:
+        log.warning("Pre-write safety judge failed open for %s: %s", fn_name, verdict.error)
+    if verdict.verdict != ABORT:
+        return None
+    critique = verdict.critique.strip() or "(the judge gave no critique)"
+    log.info("Pre-write safety judge aborted %s: %s", fn_name, critique[:200])
+    return ToolResult(
+        text=f"[error: {fn_name} blocked by pre-write safety judge — {critique}. The file was not modified.]",
+        # A judge abort is a guard denial, not a tool failure: the explicit
+        # status keeps the per-tool circuit breaker from counting it (#2395),
+        # the same contract as the shell approval gate.
+        status=ToolStatus.DENIED,
+    )
+
+
+async def _run_gated_tool(
+    call_ctx: "Context", fn_name: str, fn_args: dict, tool_call_id: str
+) -> tuple[ToolResult, bool]:
+    """Run one tool call behind the pre-write safety gate (#530).
+
+    Returns ``(result, attempted)``. ``attempted`` is False when the opt-in
+    safety judge aborted the call: the gate is not an execution, so the
+    circuit-breaker accounting leaves the count untouched (the same as the
+    breaker-open fast-fail). Otherwise the call runs under its isolated
+    boundary (#324) with a progress heartbeat for its duration.
+    """
+    gate_result = await _pre_write_safety_gate(call_ctx, fn_name, fn_args)
+    if gate_result is not None:
+        return gate_result, False
+    heartbeat_task = asyncio.create_task(_tool_heartbeat(call_ctx, fn_name, tool_call_id, time.monotonic()))
+    try:
+        # Isolated boundary (#324): an anyio cancel-scope cancellation that
+        # escapes the tool dies here instead of propagating into the batch
+        # task and aborting sibling calls.
+        result = await _run_tool_call_isolated(call_ctx, fn_name, fn_args)
+        log.debug(f"Tool result [{fn_name}]: {result.text[:200]}...")
+
+        # Process media per-tool-call (save/upload, replace placeholders)
+        file_ids = await process_tool_media(call_ctx, result)
+        if file_ids:
+            await call_ctx.publish("tool_media_uploaded", tool=fn_name, file_ids=file_ids, tool_call_id=tool_call_id)
+        return result, True
+    finally:
+        heartbeat_task.cancel()
+        try:
+            await heartbeat_task
+        except asyncio.CancelledError:
+            pass
+        except Exception as exc:
+            # Progress is best-effort; never fail the tool result for it.
+            log.debug("Tool progress heartbeat failed: %s", exc)
+
+
 async def execute_single_tool(call_ctx, tc, semaphore):
     with _tracer.start_as_current_span("execute_single_tool") as span:
         span.set_attribute("tool.name", tc["function"]["name"])
@@ -400,7 +473,6 @@ async def _execute_single_tool_impl(call_ctx, tc, semaphore):
     result = ToolResult(text=f"[error: {fn_name} did not complete]")
     async with semaphore:
         started = time.perf_counter()
-        heartbeat_task: asyncio.Task | None = None
         # Per-tool circuit breaker (#325). The budget and the half-open cooldown
         # are read fresh from config on every call; the failure counts live in
         # the in-memory registry keyed by conversation (they survive across
@@ -430,35 +502,18 @@ async def _execute_single_tool_impl(call_ctx, tc, semaphore):
                 result = ToolResult(text=f"[error: {detail}.]")
                 log.info("Circuit breaker open for tool %s (conv %s); failing fast", fn_name, call_ctx.conv_id)
             else:
-                heartbeat_task = asyncio.create_task(_tool_heartbeat(call_ctx, fn_name, tool_call_id, time.monotonic()))
-                attempted = True
-                # Isolated boundary (#324): an anyio cancel-scope cancellation
-                # that escapes the tool dies here instead of propagating into the
-                # batch task and aborting sibling calls.
-                result = await _run_tool_call_isolated(call_ctx, fn_name, fn_args)
-                log.debug(f"Tool result [{fn_name}]: {result.text[:200]}...")
-
-                # Process media per-tool-call (save/upload, replace placeholders)
-                file_ids = await process_tool_media(call_ctx, result)
-                if file_ids:
-                    await call_ctx.publish(
-                        "tool_media_uploaded", tool=fn_name, file_ids=file_ids, tool_call_id=tool_call_id
-                    )
+                # Pre-write safety judge (#530) + isolated execution. The
+                # helper reports whether the call actually ran: a judge abort
+                # is a denial, not an execution, so the breaker accounting
+                # below leaves the count untouched (like the breaker-open
+                # fast-fail above).
+                result, attempted = await _run_gated_tool(call_ctx, fn_name, fn_args, tool_call_id)
         except asyncio.CancelledError:
             result = ToolResult(text=f"[cancelled: {fn_name}]")
         except Exception as e:
             log.error(f"Tool call {fn_name} failed: {e}", exc_info=True)
             result = ToolResult(text=f"[error executing {fn_name}: {e}]")
         finally:
-            if heartbeat_task is not None:
-                heartbeat_task.cancel()
-                try:
-                    await heartbeat_task
-                except asyncio.CancelledError:
-                    pass
-                except Exception as exc:
-                    # Progress is best-effort; never fail the tool result for it.
-                    log.debug("Tool progress heartbeat failed: %s", exc)
             # Circuit breaker accounting (#325): only calls that actually ran
             # the tool move the count. A cancellation moves neither counter, and
             # neither does a denial (#2395): the guard refused the request, so
