@@ -139,8 +139,12 @@ class VaultRetrievalExtension(BaseExtension):
     """Inject scored proactive vault retrieval as a WORKING_MEMORY contribution."""
 
     # Local embedding plus SQLite query; the shared 300 ms collector bound is
-    # too tight for the first call that loads the embedding model.
-    pre_compose_timeout = 5.0
+    # too tight for the first call that loads the embedding model. A cold or
+    # recycled fastembed worker adds ~5.1-5.5 s (process spawn + ONNX load +
+    # query embed + hybrid search + graph expansion), so this bound carries
+    # head-room for that cold path instead of dropping retrieval on turns
+    # after idle (#2651).
+    pre_compose_timeout = 10.0
 
     # Trims to the dynamic pool, so the composer runs this hook after fixed
     # contributions are charged and the budget is published (#1365).
