@@ -1783,9 +1783,7 @@ class ConversationManager:
 
         # Keep the pre-resolve list so the image budget can attribute filenames
         # to omission notices; resolve_attachments inlines images as data-URLs.
-        # Resolving an over-cap image downscales it with Pillow (#1011) —
-        # hundreds of milliseconds of file work — so keep it off the event
-        # loop.
+        # The to_thread offload keeps the Pillow downscale (#1011) off the loop.
         snapshot_originals = snapshot_messages
         snapshot_messages = await asyncio.to_thread(resolve_attachments_all, self.config, snapshot_messages)
 

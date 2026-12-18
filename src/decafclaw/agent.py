@@ -949,7 +949,7 @@ class TurnRunner:
         duplicate message delivery and duplicate archive rows (#2206).
         """
         from .compaction import estimate_history_tokens
-        from .context_pipeline import assemble_provider_history
+        from .context_pipeline import assemble_provider_history_async
         from .tools.tool_registry import estimate_tool_tokens
 
         if self.composer is not None:
@@ -959,12 +959,7 @@ class TurnRunner:
             all_tools, _, _ = build_tool_list(self.ctx)
 
         system_msgs = [m for m in self.messages if m.get("role") == "system"]
-        # Resolving an over-cap image downscales it with Pillow (#1011) —
-        # hundreds of milliseconds of file work — so keep the assembly off
-        # the event loop.
-        llm_history, _ = await asyncio.to_thread(
-            assemble_provider_history, self.history, self.config, self.ctx, all_tools
-        )
+        llm_history, _ = await assemble_provider_history_async(self.history, self.config, self.ctx, all_tools)
         self.messages = [*system_msgs, *llm_history]
         self.ctx.messages = self.messages
         # Note: Setting turn_start_index to len(self.history) aligns with the
