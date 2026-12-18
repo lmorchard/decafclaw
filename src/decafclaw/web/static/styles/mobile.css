@@ -39,10 +39,10 @@
     transition: transform 0.25s ease, height 0.25s ease;
     box-shadow: 0 -2px 12px rgba(0, 0, 0, 0.2);
     /* The sheet's transform makes it the containing block for fixed
-       descendants, so its own overflow would clip them (#2610: the
-       full-height Model picker panel floats above the deck from inside
-       the sheet). Visible keeps deck content clipped by .mobile-deck's
-       own overflow while letting the picker escape the sheet's box. */
+       descendants, so its own overflow would clip them. The Model picker
+       now portals to a body-level mount instead (#2649); visible is kept
+       so deck content stays clipped by .mobile-deck's own overflow while
+       any remaining in-sheet overlay can still escape the sheet's box. */
     overflow: visible;
   }
 

@@ -67,15 +67,18 @@ form; `styles/host-gauges.css` hides only that strip (`chat-controls host-gauges
 so the deck footer's bars remain visible. `.dock-footer` lays out in two rows: the gauges bar
 across the full width, then the Model and Context % pills.
 
-## Full-height model picker and 100%-width canvas (#2610)
+## Full-screen model picker sheet and 100%-width canvas (#2610, #2649)
 
 The sheet's `transform` makes it the containing block for its fixed descendants, so
-`styles/mobile.css` keeps the sheet at `overflow: visible`: deck content stays clipped by
-`.mobile-deck`'s own overflow, while a `<picker-popup>` panel opened from the deck's `Model`
-pill escapes the sheet's box instead of being cut at its top edge. At `<= 639px` the panel
-rises to `z-index: 201` (above the sheet's 200) with `max-height: calc(var(--vh, 100dvh) - 1rem)`
-— a full-height, searchable list floating above the open deck. Desktop (`>= 640px`) picker
-sizing is unchanged.
+`<picker-popup>` portals its open panel into a body-level `.picker-popup-mount` div — the
+same portal pattern the context inspector and subagent panel use — and `position: fixed`
+resolves against the viewport instead of the sheet's box (#2649; #2610's in-sheet escape
+was the first attempt). At `<= 639px` the panel is a full-screen sheet: `top: 0` with
+`max-height: var(--vh, 100dvh)` (app.js tracks the visual viewport, so the sheet also fits
+above the soft keyboard) and `z-index: 201`, above the sheet's 200. Its header row carries
+the cancel affordance — the picker's title plus a close-X (`dc-overlay-close-x`) that
+dismisses without picking — and is hidden on desktop, where Escape, an outside click, and
+re-tapping the trigger already dismiss. Desktop (`>= 640px`) picker sizing is unchanged.
 
 With the hamburger retired there is no top-left button to avoid, so `#canvas-main` spans the
 full viewport width on mobile (`width: 100%; max-width: 100vw`, collapsed state included — the
