@@ -16,9 +16,168 @@ from ..config import load_config
 from .history import HISTORY_PATH, append_run, build_run_record, read_history, render_table
 from .inventory import build_inventory, render_json
 from .inventory import render_table as render_inventory_table
-from .repeat import analyze_repeats, render_noise_report, write_noise_artifact
 from .reflect import reflect_on_failure
+from .repeat import analyze_repeats, render_noise_report, write_noise_artifact
 from .runner import run_eval
+
+
+def _run_iteration(
+    *,
+    iteration: int,
+    repeat: int,
+    all_cases: list[dict],
+    config,
+    sources: list[str],
+    judge_model: str,
+    model: str | None,
+    verbose: bool,
+    concurrency: int,
+    max_waste_rate: float | None,
+) -> tuple[dict, bool, bool, str]:
+    """Run one suite iteration end-to-end: eval, bundle, reflection, history,
+    summary print, waste-rate check.
+
+    Returns ``(results, failed, waste_over, timestamp)``. Extracted from
+    ``main`` so the iteration mechanics stay out of the CLI's complexity
+    budget (``check_code_health``).
+    """
+    results, timestamp, effective_model = asyncio.run(
+        run_eval(all_cases, config, model=model, verbose=verbose, concurrency=concurrency)
+    )
+
+    # Create result bundle. Iterations inside the same minute share a
+    # timestamp, so the iteration index keeps repeat-mode bundles from
+    # colliding on top of each other.
+    safe_model = effective_model.replace("/", "-")
+    bundle_suffix = f"-iter{iteration}" if repeat > 1 else ""
+    bundle_dir = Path("evals/results") / f"{timestamp}-{safe_model}{bundle_suffix}"
+    bundle_dir.mkdir(parents=True, exist_ok=True)
+
+    # Run reflections for failures — single-run mode only. N iterations
+    # would multiply judge calls by N, and repeat mode's deliverable is
+    # the flip report, not per-failure essays (#650).
+    if repeat == 1:
+        failed_tests = [(j, t) for j, t in enumerate(results["tests"]) if t["status"] == "fail"]
+        if failed_tests:
+            print(f"\nReflecting on {len(failed_tests)} failure(s)...")
+            reflect_dir = bundle_dir / "reflections"
+            for j, test_result in failed_tests:
+                test_case = all_cases[j]
+                ref_path = asyncio.run(reflect_on_failure(config, test_case, test_result, judge_model, reflect_dir))
+                if ref_path:
+                    test_result["reflection_file"] = f"reflections/{ref_path}"
+
+    # Save results
+    results["source"] = ", ".join(sources)
+    results["judge_model"] = judge_model
+    with open(bundle_dir / "results.json", "w") as f:
+        json.dump(results, f, indent=2)
+
+    # Append per-run summary to evals/history.jsonl (committed to git) so
+    # pass-rate trends are visible across runs without re-running. Repeat
+    # mode appends one line per iteration: each is a real full-suite run,
+    # and their spread is itself the noise floor made visible in trends.
+    s = results["summary"]
+    record = build_run_record(
+        timestamp=timestamp,
+        model=effective_model,
+        judge_model=judge_model,
+        sources=sources,
+        test_results=results["tests"],
+        cases=all_cases,
+        duration_sec=s["duration_sec"],
+        total_tokens=s["total_tokens"],
+    )
+    try:
+        append_run(record)
+    except OSError as exc:
+        # Don't fail the eval run if history write hits a filesystem issue.
+        print(f"warning: could not append to {HISTORY_PATH}: {exc}", file=sys.stderr)
+
+    # Print summary
+    if repeat == 1:
+        print(
+            f"\n{s['total']} tests, {s['passed']} passed, {s['failed']} failed "
+            f"({s['duration_sec']}s, {s['total_tokens']} tokens)"
+        )
+        print(f"Results: {bundle_dir}/")
+        print(f"History: {HISTORY_PATH} (use `make eval-history` to view the trend)\n")
+    else:
+        print(
+            f"  [{iteration}/{repeat}] {s['passed']}/{s['total']} passed, {s['failed']} failed "
+            f"({s['duration_sec']}s, {s['total_tokens']} tokens) -> {bundle_dir}/"
+        )
+
+    # Wasted-turn threshold (#2285): report-only by default; a configured
+    # --max-waste-rate turns an over-threshold aggregate rate into a failure.
+    waste_over = False
+    if max_waste_rate is not None:
+        rate = (s.get("wasted_turn_audit") or {}).get("waste_rate", 0.0)
+        if rate > max_waste_rate:
+            waste_over = True
+            print(f"error: wasted-turn rate {rate * 100:.1f}% exceeds --max-waste-rate {max_waste_rate * 100:.1f}%")
+
+    return results, s["failed"] > 0, waste_over, timestamp
+
+
+def _run_eval_iterations(
+    repeat: int | None,
+    all_cases: list[dict],
+    config,
+    sources: list[str],
+    judge_model: str,
+    model: str | None,
+    verbose: bool,
+    concurrency: int,
+    max_waste_rate: float | None,
+) -> tuple[bool, bool]:
+    """Run the suite ``repeat`` times (default 1) and return
+    ``(any_failed, waste_over)``.
+
+    Holds the iteration loop, the noise-floor report, and the history/bundle
+    bookkeeping so ``main`` stays inside the code-health complexity budget
+    (``check_code_health``).
+    """
+    n = repeat or 1
+    if n > 1:
+        print(f"Repeat mode: {n} iterations under one fixed config — failure reflections are skipped.\n")
+
+    iteration_bundles: list[dict] = []
+    any_failed = False
+    waste_over = False
+    first_timestamp = ""
+
+    for i in range(n):
+        results, failed, iter_waste, timestamp = _run_iteration(
+            iteration=i + 1,
+            repeat=n,
+            all_cases=all_cases,
+            config=config,
+            sources=sources,
+            judge_model=judge_model,
+            model=model,
+            verbose=verbose,
+            concurrency=concurrency,
+            max_waste_rate=max_waste_rate,
+        )
+        if not first_timestamp:
+            first_timestamp = timestamp
+        any_failed = any_failed or failed
+        waste_over = waste_over or iter_waste
+        iteration_bundles.append(results)
+
+    if n > 1:
+        analysis = analyze_repeats(iteration_bundles)
+        print()
+        print(render_noise_report(analysis))
+        try:
+            artifact = write_noise_artifact(analysis, Path("evals/results"), first_timestamp)
+            print(f"Noise-floor artifact: {artifact}")
+        except OSError as exc:
+            print(f"warning: could not write noise-floor artifact: {exc}", file=sys.stderr)
+        print(f"History: {HISTORY_PATH} (use `make eval-history` to view the trend)\n")
+
+    return any_failed, waste_over
 
 
 def main(argv: list[str] | None = None):
@@ -147,110 +306,17 @@ def main(argv: list[str] | None = None):
 
     print(f"\ndecafclaw eval — {model_name} — {args.path}\n")
 
-    repeat = args.repeat or 1
-    if repeat > 1:
-        print(f"Repeat mode: {repeat} iterations under one fixed config — failure reflections are skipped.\n")
-
-    iteration_bundles: list[dict] = []
-    any_failed = False
-    waste_over = False
-    first_timestamp = ""
-
-    for i in range(repeat):
-        # Run evals
-        results, timestamp, effective_model = asyncio.run(
-            run_eval(all_cases, config, model=args.model, verbose=args.verbose, concurrency=args.concurrency)
-        )
-        if not first_timestamp:
-            first_timestamp = timestamp
-
-        # Create result bundle. Iterations inside the same minute share a
-        # timestamp, so the iteration index keeps repeat-mode bundles from
-        # colliding on top of each other.
-        safe_model = effective_model.replace("/", "-")
-        bundle_suffix = f"-iter{i + 1}" if repeat > 1 else ""
-        bundle_dir = Path("evals/results") / f"{timestamp}-{safe_model}{bundle_suffix}"
-        bundle_dir.mkdir(parents=True, exist_ok=True)
-
-        # Run reflections for failures — single-run mode only. N iterations
-        # would multiply judge calls by N, and repeat mode's deliverable is
-        # the flip report, not per-failure essays (#650).
-        if repeat == 1:
-            failed_tests = [(j, t) for j, t in enumerate(results["tests"]) if t["status"] == "fail"]
-            if failed_tests:
-                print(f"\nReflecting on {len(failed_tests)} failure(s)...")
-                reflect_dir = bundle_dir / "reflections"
-                for j, test_result in failed_tests:
-                    test_case = all_cases[j]
-                    ref_path = asyncio.run(reflect_on_failure(config, test_case, test_result, judge_model, reflect_dir))
-                    if ref_path:
-                        test_result["reflection_file"] = f"reflections/{ref_path}"
-
-        # Save results
-        results["source"] = ", ".join(sources)
-        results["judge_model"] = judge_model
-        with open(bundle_dir / "results.json", "w") as f:
-            json.dump(results, f, indent=2)
-
-        # Append per-run summary to evals/history.jsonl (committed to git) so
-        # pass-rate trends are visible across runs without re-running. Repeat
-        # mode appends one line per iteration: each is a real full-suite run,
-        # and their spread is itself the noise floor made visible in trends.
-        s = results["summary"]
-        record = build_run_record(
-            timestamp=timestamp,
-            model=effective_model,
-            judge_model=judge_model,
-            sources=sources,
-            test_results=results["tests"],
-            cases=all_cases,
-            duration_sec=s["duration_sec"],
-            total_tokens=s["total_tokens"],
-        )
-        try:
-            append_run(record)
-        except OSError as exc:
-            # Don't fail the eval run if history write hits a filesystem issue.
-            print(f"warning: could not append to {HISTORY_PATH}: {exc}", file=sys.stderr)
-
-        # Print summary
-        if repeat == 1:
-            print(
-                f"\n{s['total']} tests, {s['passed']} passed, {s['failed']} failed "
-                f"({s['duration_sec']}s, {s['total_tokens']} tokens)"
-            )
-            print(f"Results: {bundle_dir}/")
-            print(f"History: {HISTORY_PATH} (use `make eval-history` to view the trend)\n")
-        else:
-            print(
-                f"  [{i + 1}/{repeat}] {s['passed']}/{s['total']} passed, {s['failed']} failed "
-                f"({s['duration_sec']}s, {s['total_tokens']} tokens) -> {bundle_dir}/"
-            )
-
-        any_failed = any_failed or s["failed"] > 0
-
-        # Wasted-turn threshold (#2285): report-only by default; a configured
-        # --max-waste-rate turns an over-threshold aggregate rate into a failure.
-        if args.max_waste_rate is not None:
-            rate = (s.get("wasted_turn_audit") or {}).get("waste_rate", 0.0)
-            if rate > args.max_waste_rate:
-                waste_over = True
-                print(
-                    f"error: wasted-turn rate {rate * 100:.1f}% exceeds --max-waste-rate {args.max_waste_rate * 100:.1f}%"
-                )
-
-        iteration_bundles.append(results)
-
-    if repeat > 1:
-        analysis = analyze_repeats(iteration_bundles)
-        print()
-        print(render_noise_report(analysis))
-        try:
-            artifact = write_noise_artifact(analysis, Path("evals/results"), first_timestamp)
-            print(f"Noise-floor artifact: {artifact}")
-        except OSError as exc:
-            print(f"warning: could not write noise-floor artifact: {exc}", file=sys.stderr)
-        print(f"History: {HISTORY_PATH} (use `make eval-history` to view the trend)\n")
+    any_failed, waste_over = _run_eval_iterations(
+        args.repeat,
+        all_cases,
+        config,
+        sources,
+        judge_model,
+        args.model,
+        args.verbose,
+        args.concurrency,
+        args.max_waste_rate,
+    )
 
     sys.exit(1 if (any_failed or waste_over) else 0)
 
