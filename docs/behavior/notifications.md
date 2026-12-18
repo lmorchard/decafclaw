@@ -8,7 +8,7 @@ Producers append JSONL records to the conversation's inbox (`{workspace}/notific
 
 ## Web UI bell & WebSocket push
 
-`<notification-inbox>` in the sidebar footer seeds unread counts on mount and reconnect via `GET /api/notifications/unread-count`, then updates live over `/ws/chat` (`notification_created` and `notification_read` frames bridged in `app.js`). Clicking a row marks it read (`POST /api/notifications/{id}/read`) and opens `conv://<id>`, `vault://<path>`, or HTTP(S) URLs.
+`<notification-inbox>` in the sidebar footer seeds unread counts on mount and reconnect via `GET /api/notifications/unread-count`, then updates live over `/ws/chat` (`notification_created` and `notification_read` frames bridged in `app.js`). Clicking a row marks it read (`POST /api/notifications/{id}/read`) and opens `conv://<id>`, `vault://<path>`, or HTTP(S) URLs. On phone widths (`< 640px`) the panel drops the bell-anchored popup and opens as a full-screen sheet with a close control — see [mobile UI](../interfaces/web-ui-mobile.md#full-screen-notification-sheet-2645).
 
 *(Single-user scope: the inbox is per-agent rather than partitioned per authenticated web username.)*
 

@@ -34,6 +34,19 @@ an `active` flag so only the visible strip polls `/api/host` — the desktop `ch
 goes inactive at phone widths while the deck footer's copy owns the request. At `>= 640px` the
 sidebar and its sections behave exactly as before; the deck markup never mounts.
 
+## Full-screen notification sheet (#2645)
+
+The bell-anchored notification popup does not fit narrow viewports: beside the
+bell in the mobile deck it overflows the top edge and fights the sheet behind
+it. At `<= 639px` the panel drops the anchored-popup layout entirely —
+`notification-inbox.js` tracks the breakpoint with `matchMedia` (same pattern
+as the sidebar's `_isMobileViewport`), clears the inline anchor styles, and
+`styles/notification-inbox.css` lays the panel out full-viewport
+(`left/right/top/bottom: 0`, no radius or border). Because the sheet covers
+everything, the header grows a close (×) button (shared `.dc-overlay-close-x`
+primitive) — the outside-click-to-close rule has nowhere outside to land.
+Desktop (`>= 640px`) keeps the bell-anchored popup unchanged.
+
 ## Full-screen model picker sheet and 100%-width canvas (#2610, #2649)
 
 The sheet's `transform` makes it the containing block for its fixed descendants, so
