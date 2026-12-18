@@ -97,12 +97,16 @@ def stopping_at() -> float | None:
     return _stopping_at
 
 
-def announce_ready() -> None:
-    """Announce readiness, including how long startup took."""
+def announce_ready(**fields: object) -> None:
+    """Announce readiness, including how long startup took.
+
+    Extra keyword fields are merged into the ready record (e.g. ``run_mode``,
+    #2656), so observers learn lifecycle details without a second sidecar.
+    """
     if _process_started is None:
-        announce("ready")
+        announce("ready", **fields)
         return
-    announce("ready", startup_s=round(time.monotonic() - _process_started, 3))
+    announce("ready", startup_s=round(time.monotonic() - _process_started, 3), **fields)
 
 
 def announce_exiting(stopping_at: float | None = None) -> float | None:

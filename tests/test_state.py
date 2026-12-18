@@ -66,6 +66,26 @@ def test_ready_reports_startup_duration(scratch_state):
     assert ready["startup_s"] >= 0.04, "startup_s looks like a placeholder, not a measurement"
 
 
+def test_ready_carries_extra_fields(scratch_state):
+    """The ready announcement accepts keyword fields (#2656): the daemon reports
+    its effective run mode without a second sidecar."""
+    state.mark_process_start()
+    state.announce_ready(run_mode="supervised")
+
+    ready = [r for r in read_records(scratch_state) if r["state"] == "ready"][0]
+    assert ready["run_mode"] == "supervised"
+    assert ready["startup_s"] >= 0  # startup_s still present
+
+
+def test_ready_without_process_start_still_carries_fields(scratch_state):
+    """Even without a marked start, extra fields land in the ready record."""
+    state.announce_ready(run_mode="manual")
+
+    ready = [r for r in read_records(scratch_state) if r["state"] == "ready"][0]
+    assert ready["run_mode"] == "manual"
+    assert "startup_s" not in ready
+
+
 def test_exiting_reports_stop_duration(scratch_state):
     """`stop_s` is what answers 'how long did draining take' — the number the
     stuck-handler incident lacked."""

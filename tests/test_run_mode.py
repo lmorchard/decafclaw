@@ -3,11 +3,14 @@
 Covers the pure contract module — normalization, the documented default, the
 two predicates — plus ``global_run_mode`` fallbacks and ``load_config()``
 resolution order: env (DECAFCLAW_RUN_MODE > RUN_MODE) > config.json >
-dataclass default, with invalid values warning instead of crashing.
+dataclass default, with invalid values warning instead of crashing. Also
+covers the transition telemetry sidecar (#2656).
 """
 
 import json
 import logging
+import os
+from datetime import datetime
 
 import pytest
 
@@ -21,6 +24,8 @@ from decafclaw.run_mode import (
     global_run_mode,
     landing_requires_confirmation,
     parse_run_mode,
+    record_transition,
+    transition_path,
 )
 
 
@@ -206,3 +211,54 @@ class TestLoadConfigResolution:
         monkeypatch.setenv("DATA_HOME", str(tmp_path))
         cfg = load_config()
         assert cfg.run_mode == "supervised"
+
+
+class TestTransitionTelemetry:
+    """``record_transition`` appends a JSONL record; it never breaks a reload."""
+
+    @pytest.fixture
+    def config(self, tmp_path):
+        # Config() does not read env — that is load_config's job — so pin the
+        # agent dir explicitly rather than monkeypatching DATA_HOME.
+        from decafclaw.config_types import AgentConfig
+
+        return Config(agent=AgentConfig(data_home=str(tmp_path), id="test-agent"))
+
+    def test_transition_path_points_at_workspace_telemetry(self, config, tmp_path):
+        assert transition_path(config) == tmp_path / "test-agent" / "workspace" / "telemetry" / "run_mode.jsonl"
+
+    def test_record_transition_appends_one_json_line_per_call(self, config, tmp_path):
+        record_transition(config, "auto", "manual", trigger="test")
+        record_transition(config, "manual", "auto", trigger="test")
+        lines = transition_path(config).read_text().splitlines()
+        assert len(lines) == 2
+        first, second = (json.loads(line) for line in lines)
+        assert first["previous"] == "auto"
+        assert first["current"] == "manual"
+        assert second["previous"] == "manual"
+        assert second["current"] == "auto"
+
+    def test_record_transition_fields(self, config):
+        record_transition(config, "auto", "manual", trigger="config-reload")
+        record = json.loads(transition_path(config).read_text())
+        assert record["trigger"] == "config-reload"
+        assert record["pid"] == os.getpid()
+        # Timestamp is a real, parseable ISO-8601 instant.
+        datetime.fromisoformat(record["timestamp"])
+
+    def test_record_transition_fail_open_on_os_error(self, config, monkeypatch, caplog):
+        blocker = config.agent_path.parent / "blocker"
+        blocker.write_text("not a directory")
+        monkeypatch.setattr(
+            "decafclaw.run_mode.transition_path",
+            lambda cfg: blocker / "telemetry" / "run_mode.jsonl",
+        )
+        with caplog.at_level(logging.WARNING, logger="decafclaw.run_mode"):
+            record_transition(config, "auto", "manual", trigger="test")  # must not raise
+        assert caplog.records
+
+    def test_record_transition_fail_open_on_serialization_error(self, config, caplog):
+        with caplog.at_level(logging.WARNING, logger="decafclaw.run_mode"):
+            record_transition(config, "auto", object(), trigger="test")  # must not raise
+        assert caplog.records
+        assert not transition_path(config).exists()

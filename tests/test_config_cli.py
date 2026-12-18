@@ -5,7 +5,7 @@ import os
 
 import pytest
 
-from decafclaw.config_cli import cmd_get, cmd_import_env, cmd_set, cmd_show
+from decafclaw.config_cli import cmd_get, cmd_import_env, cmd_set, cmd_show, mode_main
 
 
 @pytest.fixture(autouse=True)
@@ -331,3 +331,143 @@ def test_import_env(capsys, monkeypatch, tmp_path):
     out = capsys.readouterr().out
     assert "3 settings" in out
     assert "1 env vars" in out
+
+
+# --- `decafclaw mode` runtime run-mode switch (#2656) ---
+
+
+@pytest.fixture(autouse=True)
+def _no_ambient_run_mode(monkeypatch):
+    """Keep ambient run-mode env vars out of the mode-CLI tests."""
+    monkeypatch.delenv("DECAFCLAW_RUN_MODE", raising=False)
+    monkeypatch.delenv("RUN_MODE", raising=False)
+
+
+def test_mode_prints_effective_default(capsys, monkeypatch, tmp_path):
+    monkeypatch.setenv("DATA_HOME", str(tmp_path))
+    (tmp_path / "decafclaw").mkdir()
+    mode_main([])
+    assert capsys.readouterr().out.strip() == "auto"
+
+
+def test_mode_honors_env_resolution(capsys, monkeypatch, tmp_path):
+    """`decafclaw mode` reads through load_config: env > config.json > default."""
+    agent_dir = tmp_path / "decafclaw"
+    agent_dir.mkdir()
+    (agent_dir / "config.json").write_text(json.dumps({"run_mode": "manual"}))
+    monkeypatch.setenv("DATA_HOME", str(tmp_path))
+    mode_main([])
+    assert capsys.readouterr().out.strip() == "manual"
+
+    monkeypatch.setenv("DECAFCLAW_RUN_MODE", "supervised")
+    mode_main([])
+    assert capsys.readouterr().out.strip() == "supervised"
+
+
+def test_mode_set_persists_and_reads_back(capsys, monkeypatch, tmp_path):
+    agent_dir = tmp_path / "decafclaw"
+    agent_dir.mkdir()
+    config_file = agent_dir / "config.json"
+    config_file.write_text(json.dumps({"llm": {"model": "keep-me"}}))
+    monkeypatch.setenv("DATA_HOME", str(tmp_path))
+
+    mode_main(["set", "supervised"])
+    assert capsys.readouterr().out.strip() == "supervised"
+    data = json.loads(config_file.read_text())
+    assert data["run_mode"] == "supervised"
+    # Every other key survives the write.
+    assert data["llm"] == {"model": "keep-me"}
+    # Formatted JSON with a trailing newline.
+    assert config_file.read_text().endswith("\n")
+
+    # `decafclaw mode` and `decafclaw config get run_mode` read it back.
+    mode_main([])
+    assert capsys.readouterr().out.strip() == "supervised"
+    cmd_get(_Args(path="run_mode"))
+    assert capsys.readouterr().out.strip() == "supervised"
+
+
+def test_mode_set_normalizes_value(capsys, monkeypatch, tmp_path):
+    agent_dir = tmp_path / "decafclaw"
+    agent_dir.mkdir()
+    monkeypatch.setenv("DATA_HOME", str(tmp_path))
+    mode_main(["set", "  Supervised "])
+    assert capsys.readouterr().out.strip() == "supervised"
+    data = json.loads((agent_dir / "config.json").read_text())
+    assert data["run_mode"] == "supervised"
+
+
+def test_mode_set_creates_file_when_absent(capsys, monkeypatch, tmp_path):
+    monkeypatch.setenv("DATA_HOME", str(tmp_path))
+    (tmp_path / "decafclaw").mkdir()
+    mode_main(["set", "manual"])
+    data = json.loads((tmp_path / "decafclaw" / "config.json").read_text())
+    assert data["run_mode"] == "manual"
+
+
+def test_mode_set_rejects_invalid_value_without_writing(capsys, monkeypatch, tmp_path):
+    agent_dir = tmp_path / "decafclaw"
+    agent_dir.mkdir()
+    config_file = agent_dir / "config.json"
+    config_file.write_text(json.dumps({"llm": {"model": "x"}}))
+    monkeypatch.setenv("DATA_HOME", str(tmp_path))
+
+    with pytest.raises(SystemExit) as excinfo:
+        mode_main(["set", "bogus"])
+    assert excinfo.value.code == 1
+    err = capsys.readouterr().err
+    for mode in ("auto", "supervised", "manual"):
+        assert mode in err
+    # The file was never opened for writing.
+    assert json.loads(config_file.read_text()) == {"llm": {"model": "x"}}
+
+
+def test_mode_set_without_value_exits_nonzero(capsys, monkeypatch, tmp_path):
+    monkeypatch.setenv("DATA_HOME", str(tmp_path))
+    (tmp_path / "decafclaw").mkdir()
+    with pytest.raises(SystemExit) as excinfo:
+        mode_main(["set"])
+    assert excinfo.value.code != 0
+
+
+def test_mode_json_prints_machine_readback(capsys, monkeypatch, tmp_path):
+    monkeypatch.setenv("DATA_HOME", str(tmp_path))
+    (tmp_path / "decafclaw").mkdir()
+    mode_main(["--json"])
+    payload = json.loads(capsys.readouterr().out)
+    assert payload == {"run_mode": "auto"}
+
+    mode_main(["set", "manual"])
+    capsys.readouterr()
+    mode_main(["--json"])
+    payload = json.loads(capsys.readouterr().out)
+    assert payload == {"run_mode": "manual"}
+
+
+def test_config_set_run_mode_rejects_invalid(capsys, monkeypatch, tmp_path):
+    """`config set run_mode bogus` exits non-zero and leaves config.json unchanged."""
+    agent_dir = tmp_path / "decafclaw"
+    agent_dir.mkdir()
+    config_file = agent_dir / "config.json"
+    config_file.write_text("{}")
+    monkeypatch.setenv("DATA_HOME", str(tmp_path))
+
+    with pytest.raises(SystemExit) as excinfo:
+        cmd_set(_Args(path="run_mode", value="bogus"))
+    assert excinfo.value.code == 1
+    err = capsys.readouterr().err
+    for mode in ("auto", "supervised", "manual"):
+        assert mode in err
+    assert config_file.read_text() == "{}"
+
+
+def test_config_set_run_mode_manual_persists(capsys, monkeypatch, tmp_path):
+    agent_dir = tmp_path / "decafclaw"
+    agent_dir.mkdir()
+    monkeypatch.setenv("DATA_HOME", str(tmp_path))
+    cmd_set(_Args(path="run_mode", value="manual"))
+    capsys.readouterr()  # drain the "Set run_mode = ..." confirmation
+    data = json.loads((agent_dir / "config.json").read_text())
+    assert data["run_mode"] == "manual"
+    cmd_get(_Args(path="run_mode"))
+    assert capsys.readouterr().out.strip() == "manual"

@@ -182,6 +182,7 @@ async def run_all(app_ctx, *, on_shutdown_complete: Callable[[], None] | None = 
     """
     from . import state
     from .mcp_client import init_mcp, shutdown_mcp
+    from .run_mode import global_run_mode
 
     config = app_ctx.config
 
@@ -375,7 +376,7 @@ async def run_all(app_ctx, *, on_shutdown_complete: Callable[[], None] | None = 
         await manager.startup_scan_restart_wakes()
 
         log.info("Startup phase: transports ready in %.3fs", time.monotonic() - startup_started)
-        state.announce_ready()
+        state.announce_ready(run_mode=global_run_mode(config).value)
 
         # Wait for shutdown
         await shutdown_event.wait()

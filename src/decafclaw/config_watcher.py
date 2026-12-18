@@ -29,6 +29,7 @@ from dotenv import load_dotenv
 
 from .config import Config, load_config
 from .config_types import AgentConfig
+from .run_mode import record_transition
 
 log = logging.getLogger(__name__)
 
@@ -345,8 +346,13 @@ async def config_change_watcher(
         # "safe" claim is honest (#149 review). The runtime holder keeps its
         # identity through the reload (it is runtime-only, never diffed); the
         # env re-apply diffs its recorded section against the fresh one.
+        old_run_mode = config.run_mode
         for name in changed:
             setattr(config, name, getattr(new_config, name))
+        if "run_mode" in changed:
+            # Record the transition for the telemetry sidecar (#2656). The
+            # write is fail-open: a telemetry failure never breaks a reload.
+            record_transition(config, old_run_mode, config.run_mode, trigger="config-reload")
         if "env" in changed:
             config.runtime.apply_env_update(config.env)
         if "providers" in changed:

@@ -1,14 +1,19 @@
-"""Typed run-mode trust dial for unattended work (#2167, #2653).
+"""Typed run-mode trust dial for unattended work (#2167, #2653, #2656).
 
-This module is a pure contract: it declares the three-position autonomy
-dial (``auto`` / ``supervised`` / ``manual``), its documented default, the
-parsing helpers, and the predicates later consumers will gate on. Nothing
-outside config loading reads the value in this slice — schedule dispatch,
-the CLI, and the schedules API behave exactly as before.
+This module declares the three-position autonomy dial (``auto`` /
+``supervised`` / ``manual``), its documented default, the parsing helpers,
+the predicates later consumers will gate on, and the transition telemetry
+sidecar (#2656). Nothing outside config loading, the CLI, and the config
+watcher reads the value yet — schedule dispatch and the schedules API
+behave exactly as before.
 """
 
+import json
 import logging
+import os
+from datetime import datetime, timezone
 from enum import StrEnum
+from pathlib import Path
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
@@ -104,3 +109,37 @@ def auto_dispatches(mode: RunMode) -> bool:
 def landing_requires_confirmation(mode: RunMode) -> bool:
     """True only for ``supervised`` — landing or merging needs an operator barrier there."""
     return mode == RunMode.SUPERVISED
+
+
+def transition_path(config: "Config") -> Path:
+    """The append-only run-mode transition log for this agent.
+
+    Lives under the agent workspace at ``telemetry/run_mode.jsonl``, beside
+    the other workspace telemetry sidecars.
+    """
+    return Path(config.workspace_path) / "telemetry" / "run_mode.jsonl"
+
+
+def record_transition(config: "Config", previous: object, current: object, *, trigger: str) -> None:
+    """Append one JSON line recording a run-mode change. Never raises.
+
+    The record carries ``timestamp`` (ISO-8601 UTC), ``previous``,
+    ``current``, ``trigger`` (e.g. ``config-reload``), and ``pid``. Writes
+    are fail-open: an ``OSError`` or a serialization error logs a warning
+    and the record is dropped. Telemetry must never break a reload.
+    """
+    record = {
+        "timestamp": datetime.now(timezone.utc).isoformat(),
+        "previous": previous,
+        "current": current,
+        "trigger": trigger,
+        "pid": os.getpid(),
+    }
+    try:
+        line = json.dumps(record)
+        path = transition_path(config)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with path.open("a", encoding="utf-8") as handle:
+            handle.write(line + "\n")
+    except (OSError, TypeError, ValueError) as exc:
+        log.warning("run_mode: could not record transition: %s", exc)

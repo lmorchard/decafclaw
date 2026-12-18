@@ -146,6 +146,13 @@ def start_app(extra_provider_hook: Callable[[Any], None] | None = None) -> None:
 def main():
     _setup_logging()
 
+    # CLI subcommand: python -m decafclaw mode [set <mode>] [--json]
+    if len(sys.argv) > 1 and sys.argv[1] == "mode":
+        from .config_cli import mode_main
+
+        mode_main(sys.argv[2:])
+        return
+
     # CLI subcommand: python -m decafclaw config ...
     if len(sys.argv) > 1 and sys.argv[1] == "config":
         sys.argv = sys.argv[1:]  # shift so argparse sees "config show"

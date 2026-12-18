@@ -21,7 +21,19 @@ decafclaw config show --reveal     # unmask secret values
 decafclaw config get <dotted.key>  # single value
 decafclaw config set <dotted.key> <value>
 decafclaw config import [.env]     # migrate .env entries into config.json
+
+decafclaw mode                     # print the effective global run mode
+decafclaw mode set <mode>          # validate, persist run_mode, print the stored value
+decafclaw mode --json              # {"run_mode": "..."} for machine read-back
 ```
+
+`decafclaw mode set` validates the value through the run-mode contract
+(`auto`, `supervised`, `manual`) and exits 1 without touching `config.json`
+on anything else; `decafclaw config set run_mode <value>` applies the same
+validation. A running daemon picks up a `config.json` edit through the config
+watcher without a restart, appends a `config-reload` transition record to
+`workspace/telemetry/run_mode.jsonl` (see [data layout](data-layout.md)), and
+the `ready` lifecycle announcement carries the effective `run_mode`.
 
 ## Top-level fields
 
