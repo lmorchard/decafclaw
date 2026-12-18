@@ -3222,6 +3222,14 @@ def build_parser() -> argparse.ArgumentParser:
     p_ern.add_argument("env_id", help="Environment identifier")
     p_ern.add_argument("--ttl", default="2h", help="New time to live from now (e.g. '1h', '30m')")
 
+    # Cycle breaker at call time: upgrades imports this module's engine
+    # helpers, so its CLI command registers through `add` here (CLAUDE.md).
+    try:
+        from contrib.skills.scavenger.upgrades import add_upgrade_commands
+    except ImportError:
+        from upgrades import add_upgrade_commands  # type: ignore[no-redef]
+    add_upgrade_commands(add)
+
     p_ee = add("env-exec", "Run command inside a reserved environment", cmd_env_exec)
     p_ee.add_argument("env_id", help="Environment identifier")
     p_ee.add_argument("command", help="Command to execute")

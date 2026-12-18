@@ -99,6 +99,16 @@ Transfers files up to or down from the reserved workspace via fast compressed ta
 ### `scavenger_env_destroy(env_id)`
 Tears down the container and volume (or removes the native workspace directory) and releases the lease lock.
 
+### `scavenger_env_upgrade(env_id, image="", recipe="", mem="", cpus=0, network="default", ttl="", force=False)`
+Upgrades a live container environment **in place** to a new image or rebuilt recipe (#2627): it removes only `scavenger-env-<env_id>` and relaunches it attached to the existing `scavenger-vol-<env_id>` volume, so every file, git checkout, and cache inside `/workspace` survives. Prefer this over `env_destroy` + `env_create` when a recipe changed (e.g. a rebuilt `opencode-dev:<new_hash>` image) — no re-cloning, no re-syncing.
+
+- **`image` / `recipe`**: the new image, or a recipe Dockerfile to resolve and build/cache on the host (its content-addressed tag becomes the new image). Omit both to relaunch the image the environment already runs (the lease record, or an inspect of the running container, supplies it). A setup-script recipe is refused — upgrades swap container images, not host setup.
+- **`mem` / `cpus` / `network`**: limits for the new container; omitted values fall back to the host's fleet defaults (`default_memory`, `default_cpus`) and `"default"` network. Pass them explicitly to keep non-default settings.
+- **`ttl`**: resets the expiry (e.g. `"2h"`); omitted keeps the current expiry. Creation time and lease identity are preserved.
+- **Refusals**: `kind="native"` environments (container-only), missing/expired leases, unknown hosts, and active background jobs — the last unless `force=True` (running jobs die with the old container; the check is best-effort `ps` inside the container, so an image without `ps` degrades to "no jobs detected").
+- **`env_vars` carry over**: the controller-side 0600 store is keyed by `env_id` and never touched, so later `scavenger_env_exec` calls receive the same variables without re-seeding. Nothing secret reaches container labels or the new image.
+- A launch failure leaves the lease in place; retrying `scavenger_env_upgrade` (or destroy + create) recovers the environment.
+
 ### `scavenger_env_list()` / `scavenger_reap()`
 Lists active reservations with remaining TTL; `scavenger_reap()` cleans up any expired leases across the fleet. Expired environments are also reaped automatically by `scavenger_probe()` and `scavenger_env_create()`, so a manual reap is only needed to force an immediate sweep.
 
@@ -294,6 +304,10 @@ python contrib/skills/scavenger/scavenger.py env-create my-env --image node:22-a
 python contrib/skills/scavenger/scavenger.py env-exec my-env 'npm test'
 python contrib/skills/scavenger/scavenger.py env-renew my-env --ttl 2h
 python contrib/skills/scavenger/scavenger.py env-destroy my-env
+
+# In-place upgrade of a live container environment (keeps /workspace):
+python contrib/skills/scavenger/scavenger.py env-upgrade my-env --recipe opencode-dev --ttl 4h
+python contrib/skills/scavenger/scavenger.py env-upgrade my-env --image opencode-dev:newhash --force
 
 # Checkpoint + fast-fork (container environments only):
 python contrib/skills/scavenger/scavenger.py env-checkpoint my-env warm-v1

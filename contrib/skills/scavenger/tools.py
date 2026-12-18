@@ -77,6 +77,7 @@ try:
         validate_env_id,
         wake_host,
     )
+    from contrib.skills.scavenger.upgrades import env_upgrade
 except ImportError:
     from checkpoints import (  # type: ignore[no-redef]
         CheckpointRecord,
@@ -126,6 +127,7 @@ except ImportError:
         validate_env_id,
         wake_host,
     )
+    from upgrades import env_upgrade  # type: ignore[no-redef]
 
 #: Network modes accepted by scavenger container tools.
 NETWORK_MODES = ("none", "default")
@@ -530,6 +532,55 @@ def scavenger_env_create(
         return _env_create_success(res, merged)
     except Exception as e:
         return f"Failed to create environment: {e}"
+
+
+def scavenger_env_upgrade(
+    ctx: Any,
+    env_id: str,
+    image: str = "",
+    recipe: str = "",
+    mem: str = "",
+    cpus: int = 0,
+    network: str = "default",
+    ttl: str = "",
+    force: bool = False,
+) -> str:
+    """Upgrade a container environment in place to a new image or recipe, preserving /workspace."""
+    invalid = _env_id_error(env_id)
+    if invalid:
+        return invalid
+    if network not in NETWORK_MODES:
+        return f"Error: Invalid network '{network}'. Use 'none' (no network) or 'default'."
+
+    fleet = load_fleet_config()
+    if not fleet:
+        return "Error: No fleet configuration found."
+
+    cfg = getattr(ctx, "config", None)
+    ws_root = getattr(cfg, "workspace_path", None)
+    recipes_dir = resolve_recipes_dir(default=os.path.join(str(ws_root), "dockerfiles") if ws_root else None)
+
+    try:
+        res = env_upgrade(
+            fleet=fleet,
+            env_id=env_id,
+            image=image or None,
+            recipe=recipe or None,
+            recipes_dir=recipes_dir,
+            mem_limit=mem or None,
+            cpus=cpus or None,
+            network=network,
+            ttl=ttl or None,
+            force=force,
+        )
+    except Exception as e:
+        return f"Failed to upgrade environment: {e}"
+    return (
+        f"Environment '{res.env_id}' upgraded on {res.host} (image {res.image}).\n"
+        f"Volume {res.volume_name} preserved: /workspace files, git checkouts, and caches survived.\n"
+        f"Controller-side env_vars carried over; no re-seeding needed.\n"
+        f"TTL: {res.ttl_seconds}s (expires in {int(res.expires_at - time.time())}s)"
+    )
 
 
 def scavenger_env_renew(ctx: Any, env_id: str, ttl: str = "2h") -> str:
@@ -1087,6 +1138,7 @@ TOOLS = {
     "scavenger_run": scavenger_run,
     "scavenger_exec_native": scavenger_exec_native,
     "scavenger_env_create": scavenger_env_create,
+    "scavenger_env_upgrade": scavenger_env_upgrade,
     "scavenger_env_renew": scavenger_env_renew,
     "scavenger_env_exec": scavenger_env_exec,
     "scavenger_env_set": scavenger_env_set,
@@ -1328,6 +1380,52 @@ TOOL_DEFINITIONS = [
                     "include_gh_token": {
                         "type": "boolean",
                         "description": "When true, seed GH_TOKEN/GITHUB_TOKEN from the controller (GH_TOKEN env, ghflow identity token file, or `gh auth token`) into the environment's 0600 env_vars store.",
+                    },
+                },
+                "required": ["env_id"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "scavenger_env_upgrade",
+            "description": "Upgrade a live container environment in place to a new image or rebuilt recipe: removes only the container and relaunches it attached to the same /workspace volume, so all files, git checkouts, and caches inside /workspace survive. Controller-side env_vars carry over without re-seeding. Refuses kind='native' environments and active background jobs (pass force=True to upgrade anyway). Use scavenger_env_destroy + scavenger_env_create only when you need a fresh volume.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "env_id": {
+                        "type": "string",
+                        "description": "Environment to upgrade (must have an active lease, kind='container').",
+                    },
+                    "image": {
+                        "type": "string",
+                        "description": "New container image (e.g. 'opencode-dev:abc123'). Omit with recipe= to rebuild from a recipe, or omit both to relaunch the current image (e.g. after a manual container removal).",
+                    },
+                    "recipe": {
+                        "type": "string",
+                        "description": "Recipe name (Dockerfile) to resolve and build/cache on the host; its content-addressed tag becomes the new image.",
+                    },
+                    "mem": {
+                        "type": "string",
+                        "description": "Memory limit for the new container (default: the host's fleet default_memory).",
+                    },
+                    "cpus": {
+                        "type": "integer",
+                        "description": "CPU limit for the new container (default: the host's fleet default_cpus).",
+                    },
+                    "network": {
+                        "type": "string",
+                        "enum": ["none", "default"],
+                        "description": "Network mode for the new container (default: 'default'). Pass 'none' to keep an offline environment offline.",
+                    },
+                    "ttl": {
+                        "type": "string",
+                        "description": "Reset the time to live (e.g. '2h'); omitted keeps the current expiry.",
+                    },
+                    "force": {
+                        "type": "boolean",
+                        "description": "Upgrade even if background jobs are running inside the container (running jobs die with the old container).",
                     },
                 },
                 "required": ["env_id"],

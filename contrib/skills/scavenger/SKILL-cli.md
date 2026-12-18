@@ -39,6 +39,7 @@ python3 path/to/scavenger.py [--config FLEET_JSON] <command> [--json] ...
 | `env-sync ID up\|down DIR` | Copy files into `/workspace` (`up`) or out of it (`down`). |
 | `env-list` | List active leases. |
 | `env-destroy ID` | Remove the environment and its lease. |
+| `env-upgrade ID [--image I] [--recipe R] [--recipes-dir DIR] [--mem M] [--cpus N] [--network none\|default] [--ttl 2h] [--force]` | Upgrade a container environment in place: removes only the container and relaunches it on the same `scavenger-vol-ID` volume, so `/workspace` survives. `--recipe` builds/caches the new image first; omit both `--image` and `--recipe` to relaunch the current image. Refuses `kind=native` and active background jobs unless `--force`. Always prints JSON. |
 | `env-checkpoint ID CKPT` | Snapshot a container environment: commits its rootfs layer to image `scavenger-ckpt-CKPT` on the host and archives `/workspace` to `~/.local/share/scavenger/checkpoints/CKPT/workspace.tar.gz` on the controller. Container environments only; `env_vars` are never baked in. |
 | `checkpoint-list` | List saved checkpoints. |
 | `env-fork CKPT NEW_ID [--ttl 2h] [--network none\|default] [--env K=V]...` | Materialize a fresh environment from a checkpoint on the checkpoint's host. Each fork gets its own container and volume, so `/workspace` edits stay isolated. |
@@ -83,6 +84,19 @@ python3 $S checkpoint-delete warm-v1            # clean up image + archive + rec
 ```
 
 Checkpoint metadata lives in `~/.config/scavenger/checkpoints.json` (0600). Checkpoints outlive the source environment; delete them when done so no orphaned image or archive remains.
+
+## In-place upgrade
+
+When a recipe changed (e.g. a rebuilt `opencode-dev:<new_hash>` image), upgrade the live environment instead of destroying and re-syncing it: `env-upgrade` removes only the container and relaunches it on the same volume, so `/workspace` (clones, worktrees, caches) survives and controller-side `--env` variables carry over without re-seeding.
+
+```sh
+python3 $S env-upgrade build1 --recipe opencode-dev --ttl 4h  # build the new recipe image, swap the container
+python3 $S env-upgrade build1 --image opencode-dev:abc123     # or point at an already-present image
+python3 $S env-upgrade build1 --force                         # upgrade even if background jobs are running
+python3 $S env-exec build1 'cd /workspace && git status'     # /workspace is intact
+```
+
+Refusals: `kind=native` environments, missing/expired leases, and active background jobs (the check is a best-effort `ps` inside the container; `--force` overrides). Omitting both `--image` and `--recipe` relaunches the image the environment already runs. `--mem`/`--cpus`/`--network` default to the host's fleet values, so pass them to keep non-default settings.
 
 ## Not in the CLI
 
