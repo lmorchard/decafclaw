@@ -43,7 +43,7 @@ Fail-open: judge network/parse errors log and treat the candidate as passing.
 
 ## Metrics
 
-`reflection_metrics.py` (`telemetry.reflection_metrics_enabled: true`) appends metadata-only rows (`outcome` ∈ `passed_first | passed_after_retry | loop_exhausted | errored | skipped_empty`, `retry_count`, `judge_prompt_tokens`, `judge_completion_tokens`, `char_delta`, `overlap_ratio`, `critique_fingerprint`) to `{workspace}/reflection/metrics.jsonl`. Inspect with `make reflection-stats`.
+`reflection_metrics.py` appends metadata-only rows (`outcome` ∈ `passed_first | passed_after_retry | loop_exhausted | errored | skipped_empty`, `retry_count`, `judge_prompt_tokens`, `judge_completion_tokens`, `char_delta`, `overlap_ratio`, `critique_fingerprint`) to `{workspace}/reflection/metrics.jsonl`. The subscriber is wired only when the judge is enabled (#2581): `telemetry.reflection_metrics_enabled` stays the kill switch for the sidecar, but a default run (no `reflection.enabled: true`) mounts no subscriber and writes zero rows. `make reflection-stats` is an opt-in inspection command that aggregates the sidecar of runs where the judge ran.
 
 ## See also
 
