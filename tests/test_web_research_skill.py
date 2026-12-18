@@ -654,7 +654,7 @@ class TestSkillConfigDefaults:
 
     def test_tool_definitions_names(self):
         names = [d["function"]["name"] for d in tools.TOOL_DEFINITIONS]
-        assert names == ["web_search", "web_extract_markdown", "web_extract_json", "web_generate"]
+        assert names == ["web_search", "web_research", "web_extract_markdown", "web_extract_json", "web_generate"]
         assert set(tools.TOOLS) == set(names)
 
 
