@@ -548,3 +548,68 @@ def test_metrics_endpoint_exports_scavenger_fleet_metrics(config):
     assert 'scavenger_host_online{arch="arm64",host="portia"} 1.0' in resp.text
     assert 'scavenger_active_leases{host="portia",kind="container"} 1.0' in resp.text
     assert 'scavenger_jobs_total{host="portia",status="failure"} 1.0' in resp.text
+
+
+# -- Process memory / conversation-count gauges (#2447) -------------------------
+
+
+def test_metrics_endpoint_reports_process_rss_gauge(config):
+    """Every scrape reports the process RSS high-water mark."""
+    from fastapi.testclient import TestClient
+
+    app = create_app(config, Mock())
+    client = TestClient(app)
+    resp = client.get("/metrics")
+    assert resp.status_code == 200
+    assert "decafclaw_process_rss_bytes" in resp.text
+
+
+def test_metrics_heap_gauge_absent_when_tracing_off(config):
+    """No fabricated heap number: the gauge exists only while tracemalloc runs."""
+    import tracemalloc
+
+    from fastapi.testclient import TestClient
+
+    assert not tracemalloc.is_tracing()
+    app = create_app(config, Mock())
+    client = TestClient(app)
+    resp = client.get("/metrics")
+    assert "decafclaw_python_heap_bytes" not in resp.text
+
+
+def test_metrics_heap_gauge_present_when_tracing(config):
+    import tracemalloc
+
+    from fastapi.testclient import TestClient
+
+    tracemalloc.start()
+    try:
+        app = create_app(config, Mock())
+        client = TestClient(app)
+        resp = client.get("/metrics")
+        assert "decafclaw_python_heap_bytes" in resp.text
+    finally:
+        tracemalloc.stop()
+
+
+def test_metrics_conversation_gauges_from_manager(config):
+    """Active conversation counts come from the live manager, when present."""
+    from fastapi.testclient import TestClient
+
+    manager = Mock()
+    manager.conversation_counts.return_value = {"tracked": 7, "busy": 2}
+    app = create_app(config, Mock(), manager=manager)
+    client = TestClient(app)
+    resp = client.get("/metrics")
+    assert resp.status_code == 200
+    assert "decafclaw_conversations_tracked 7.0" in resp.text
+    assert "decafclaw_conversations_busy 2.0" in resp.text
+
+
+def test_metrics_conversation_gauges_absent_without_manager(config):
+    from fastapi.testclient import TestClient
+
+    app = create_app(config, Mock())
+    client = TestClient(app)
+    resp = client.get("/metrics")
+    assert "decafclaw_conversations_tracked" not in resp.text

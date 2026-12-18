@@ -24,7 +24,10 @@ Any unreadable source degrades its own field to ``None``.
 import asyncio
 import logging
 import os
+import resource
+import sys
 import time
+import tracemalloc
 from collections import deque
 
 log = logging.getLogger(__name__)
@@ -222,6 +225,43 @@ def read_process_count() -> int | None:
         log.debug("host_metrics: cannot list %s: %s", _PROC_DIR, exc)
         return None
     return sum(1 for name in entries if name.isdigit())
+
+
+def read_process_rss_bytes() -> int | None:
+    """Peak resident-set size of *this* process, in bytes, or None.
+
+    ``resource.getrusage(RUSAGE_SELF).ru_maxrss`` is the portable source:
+    bytes on macOS, kibibytes elsewhere (Linux). It is the high-water mark
+    rather than the instantaneous RSS — for leak detection on the host VM
+    that is the better signal, because a slow leak only ever moves it up,
+    and it costs one syscall with no /proc parsing.
+    """
+    try:
+        usage = resource.getrusage(resource.RUSAGE_SELF)
+    except (OSError, ValueError) as exc:
+        log.debug("host_metrics: getrusage failed: %s", exc)
+        return None
+    if sys.platform == "darwin":
+        return int(usage.ru_maxrss)
+    return int(usage.ru_maxrss * 1024)
+
+
+def read_python_heap_bytes() -> int | None:
+    """Bytes currently traced by ``tracemalloc``, or None when tracing is off.
+
+    Tracing is opt-in (``PYTHONTRACEMALLOC`` or an explicit
+    ``tracemalloc.start()`` — the retention tests do both). When it is off
+    there is no honest heap number, so the gauge stays absent instead of
+    being fabricated from RSS.
+    """
+    if not tracemalloc.is_tracing():
+        return None
+    try:
+        current, _peak = tracemalloc.get_traced_memory()
+    except Exception as exc:  # fail-open, like _safe() below: a gauge is not worth a raise
+        log.debug("host_metrics: get_traced_memory failed: %s", exc)
+        return None
+    return int(current)
 
 
 def _safe(gather, label: str):

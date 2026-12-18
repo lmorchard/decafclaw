@@ -20,6 +20,7 @@ from collections import defaultdict
 from collections.abc import Awaitable, Callable, Mapping
 from typing import Optional, Protocol
 
+from decafclaw.host_metrics import read_process_rss_bytes, read_python_heap_bytes
 from decafclaw.tool_telemetry import infer_outcome
 
 log = logging.getLogger(__name__)
@@ -66,6 +67,41 @@ def record_metric(
         _prom_counts[f"{metric_name}_count"][label_str] += 1
     elif metric_type == "gauge":
         _prom_counters[metric_name][label_str] = value
+
+
+def record_process_gauges() -> None:
+    """Fold live process memory facts into gauge state (#2447).
+
+    Called by the ``/metrics`` scrape handler, so every scrape reports the
+    current RSS high-water mark and — only while ``tracemalloc`` is enabled —
+    the traced heap size. Allocation-only like :func:`record_metric`, so it
+    is safe to call on the event loop.
+    """
+    rss = read_process_rss_bytes()
+    if rss is not None:
+        record_metric("decafclaw_process_rss_bytes", {}, rss, "gauge")
+    heap = read_python_heap_bytes()
+    if heap is not None:
+        record_metric("decafclaw_python_heap_bytes", {}, heap, "gauge")
+
+
+def record_conversation_gauges(manager) -> None:
+    """Fold active conversation counts from a live ``ConversationManager``.
+
+    No manager (or one without the counting method) simply leaves the
+    gauges absent — the endpoint reports what it can observe, never a
+    fabricated zero. Fail-open: a broken count must not break the scrape.
+    """
+    counts_fn = getattr(manager, "conversation_counts", None)
+    if counts_fn is None:
+        return
+    try:
+        counts = counts_fn()
+    except Exception as exc:  # fail-open
+        log.debug("conversation gauge error: %s", exc)
+        return
+    record_metric("decafclaw_conversations_tracked", {}, float(counts.get("tracked", 0)), "gauge")
+    record_metric("decafclaw_conversations_busy", {}, float(counts.get("busy", 0)), "gauge")
 
 
 # ---------------------------------------------------------------------------
