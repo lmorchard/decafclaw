@@ -20,11 +20,9 @@
       "cc": 33
     },
     "contrib/skills/scavenger/scavenger.py": {
-      "lines": 3045,
-      "cc": 36
-    },
-    "contrib/skills/scavenger/tools.py": {
-      "cc": 22
+      "lines": 3279,
+      "cc": 36,
+      "_reason": "#2614: explicit lease renewal (keep-awake) and idle auto-reap add the mutable host-side lease-state mechanism: env_renew, host-side override/activity file helpers (_write_host_record, _activity_touch), override+activity parsing in list_host_script/parse_host_listing, idle logic in env_reap, activity stamping on the env_exec/env_exec_bg paths, stale-state clearing in env_create/env_destroy, and the env-renew CLI subcommand (~234 lines). The mechanism is coupled to the listing/reconcile core, so extracting a module would fragment it across import boundaries; function complexity stayed at or under baseline (the shared record write was extracted into _write_host_record)."
     },
     "scripts/backfill_memory.py": {
       "cc": 56

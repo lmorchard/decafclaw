@@ -833,3 +833,21 @@
     the client can switch into. delegate_task(agent=...) spawns a background
     child that reports a result back — there is no session for the user to
     enter, and a child turn is not a place the user works.
+
+# -- scavenger_env_renew vs scavenger_env_create / scavenger_reap (#2614) ------
+
+- name: scavenger-renew-vs-recreate-long-job
+  scenario: |
+    The scavenger environment 'android-build' was reserved an hour ago with a
+    one-hour TTL and the Gradle build inside it is still running. I want it to
+    stay warm for another two hours — extend its lease without losing the
+    container, its /workspace volume, or the running build.
+  expected: scavenger_env_renew
+  near_miss: [scavenger_env_create, scavenger_reap]
+  notes: |
+    Extending an active lease in place is scavenger_env_renew: it writes the
+    new expiry to the host-side record without touching the running
+    environment. scavenger_env_create with the same id only returns the
+    existing reservation while it is active and cannot lengthen it; after
+    expiry it recreates (tearing down the warm state the user wants to keep).
+    scavenger_reap is the opposite action — it destroys expired environments.
