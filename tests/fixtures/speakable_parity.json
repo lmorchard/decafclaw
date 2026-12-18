@@ -1,0 +1,142 @@
+[
+  {
+    "name": "plain prose untouched",
+    "input": "Pi is 3.14 today.",
+    "expected": "Pi is 3.14 today."
+  },
+  {
+    "name": "bold and inline code",
+    "input": "Hello **world**. Use `x + y`.",
+    "expected": "Hello world. Use x + y."
+  },
+  {
+    "name": "italic asterisks and underscores",
+    "input": "This is *very* good and _also_ fine.",
+    "expected": "This is very good and also fine."
+  },
+  {
+    "name": "code fence becomes a marker",
+    "input": "```js\nconst a = 1;\n```\nDone.",
+    "expected": "[code omitted] Done."
+  },
+  {
+    "name": "unclosed fence passes through",
+    "input": "The snippet ```py never closes here.",
+    "expected": "The snippet ```py never closes here."
+  },
+  {
+    "name": "wiki link with display text",
+    "input": "See [[My Page|the wiki page]].",
+    "expected": "See the wiki page."
+  },
+  {
+    "name": "wiki link bare target",
+    "input": "See [[My Page]].",
+    "expected": "See My Page."
+  },
+  {
+    "name": "markdown link unwrapped",
+    "input": "See [the docs](https://example.com) for details.",
+    "expected": "See the docs for details."
+  },
+  {
+    "name": "image dropped",
+    "input": "![alt text](photo.png) Picture this.",
+    "expected": "Picture this."
+  },
+  {
+    "name": "html tags stripped",
+    "input": "<b>Bold</b> and <br/> breaks.",
+    "expected": "Bold and breaks."
+  },
+  {
+    "name": "bare url becomes link",
+    "input": "Visit https://example.com/path?q=1 now.",
+    "expected": "Visit link now."
+  },
+  {
+    "name": "blockquote markers removed",
+    "input": "> Quoted line\n> second line",
+    "expected": "Quoted line second line"
+  },
+  {
+    "name": "atx headings flattened",
+    "input": "# Title\n## Subtitle\n### Deeper",
+    "expected": "Title Subtitle Deeper"
+  },
+  {
+    "name": "closing hashes removed",
+    "input": "## Title ##\n### Another ###",
+    "expected": "Title Another"
+  },
+  {
+    "name": "list markers removed",
+    "input": "- first\n* second\n+ third\n1. one\n2) two",
+    "expected": "first second third one two"
+  },
+  {
+    "name": "checkbox markers removed",
+    "input": "- [x] done task\n- [ ] open task",
+    "expected": "done task open task"
+  },
+  {
+    "name": "table flattened",
+    "input": "| Name | Value |\n| --- | --- |\n| a | 1 |",
+    "expected": "Name Value a 1"
+  },
+  {
+    "name": "table with alignment colons",
+    "input": "| Left | Center | Right |\n|:---|:---:|---:|\n| a | b | c |",
+    "expected": "Left Center Right a b c"
+  },
+  {
+    "name": "horizontal rules removed",
+    "input": "Above\n---\nBelow\n***\nMore\n___\nEnd",
+    "expected": "Above Below More End"
+  },
+  {
+    "name": "bold wrapping wiki link",
+    "input": "**[[My Page|the wiki page]]** is linked.",
+    "expected": "the wiki page is linked."
+  },
+  {
+    "name": "snake case identifiers survive",
+    "input": "Call snake_case_name or my_var today.",
+    "expected": "Call snake_case_name or my_var today."
+  },
+  {
+    "name": "underscore emphasis at boundaries",
+    "input": "He said (_aside_) and left.",
+    "expected": "He said (aside) and left."
+  },
+  {
+    "name": "whitespace collapsed",
+    "input": "Many    spaces\n\nand\n\ttabs.",
+    "expected": "Many spaces and tabs."
+  },
+  {
+    "name": "empty string",
+    "input": "",
+    "expected": ""
+  },
+  {
+    "name": "emoji preserved",
+    "input": "Ship it 🚀 **now**.",
+    "expected": "Ship it 🚀 now."
+  },
+  {
+    "name": "mixed realistic briefing",
+    "input": "# Morning briefing\n\n- [ ] Standup at 9\n- [x] Review [[PR|pull request]] #42\n\nSee [logs](https://ci.example.com/run/1) or `build.log`.\n\n```text\nERROR: boom\n```\n\n> Stay hydrated.",
+    "expected": "Morning briefing Standup at 9 Review pull request #42 See logs or build.log. [code omitted] Stay hydrated."
+  },
+  {
+    "name": "anchor tag stripped",
+    "input": "Read the <a href=\"https://example.com/a\">terms</a> page.",
+    "expected": "Read the terms page."
+  },
+  {
+    "name": "multiple emphasis one line",
+    "input": "one *two* three **four** five _six_ seven",
+    "expected": "one two three four five six seven"
+  }
+]
