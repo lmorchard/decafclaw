@@ -5,9 +5,9 @@ host-gauges {
   flex-shrink: 0;
 }
 
-/* Mobile deck footer (#2609): the strip rides the sheet's bottom edge as
-   the thumb-nearest glanceable row. Fill the footer's flexible slot and
-   tighten the grid so six readings fit the ~58%-height sheet unscrolled. */
+/* Mobile deck footer (#2609, #2648): the gauges ride the sheet's bottom
+   edge as the thumb-nearest glanceable row. Fill the footer's flexible slot
+   so the three-bar variant fits the ~58%-height sheet unscrolled. */
 conversation-sidebar .dock-footer host-gauges {
   flex: 1;
   min-width: 0;
@@ -81,12 +81,54 @@ host-gauges .gauge.unknown .gauge-value {
   color: var(--pico-muted-color);
 }
 
+/* #2648 — the deck footer's bars variant: three horizontal percentage bars
+   (CPU, RAM, DISK) in place of the six text readings. Same band thresholds,
+   same detail text; the fill carries the pressure colour. */
+host-gauges .host-gauges.bars {
+  display: flex;
+  gap: 0.5rem;
+}
+
+host-gauges .gauge-bar {
+  flex: 1;
+  align-items: center;
+}
+
+host-gauges .gauge-track {
+  flex: 1;
+  min-width: 0;
+  height: 4px;
+  border-radius: 2px;
+  background: var(--pico-muted-border-color);
+  overflow: hidden;
+}
+
+host-gauges .gauge-fill {
+  display: block;
+  height: 100%;
+  border-radius: 2px;
+  background: var(--pico-muted-color);
+  transition: width 0.3s ease;
+}
+
+host-gauges .gauge-bar.warn .gauge-fill {
+  background: var(--pico-color-orange-500, #f59e0b);
+}
+
+host-gauges .gauge-bar.danger .gauge-fill {
+  background: var(--pico-del-color, #c0392b);
+}
+
 host-gauges .host-gauges.error .gauge-value {
   color: var(--pico-del-color);
 }
 
-@media (max-width: 640px) {
-  host-gauges {
+@media (max-width: 639px) {
+  /* #2648: only the compact control strip hides at phone widths (the
+     chat-controls bar it lives in is hidden anyway); the deck footer's
+     bars variant must stay visible, so the blanket `host-gauges { display:
+     none }` rule is gone. 639px matches the deck's own breakpoint. */
+  chat-controls host-gauges {
     display: none;
   }
 }
