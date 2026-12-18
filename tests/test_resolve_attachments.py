@@ -1,10 +1,15 @@
 """Tests for resolve_attachments in attachments.py."""
 
+import base64
+import io
+import os
 from unittest.mock import MagicMock
 
 import pytest
+from PIL import Image
 
-from decafclaw.attachments import resolve_attachments, save_attachment
+import decafclaw.attachments
+from decafclaw.attachments import list_conversation_attachments, resolve_attachments, save_attachment, uploads_dir
 
 PNG_HEADER = b"\x89PNG\r\n\x1a\n"
 
@@ -234,3 +239,124 @@ def test_real_image_under_cap_is_embedded_with_sniffed_type(config):
     img_part = result["content"][1]
     assert img_part["type"] == "image_url"
     assert img_part["image_url"]["url"].startswith("data:image/png;base64,")
+
+
+# -- Over-cap downscale (#1011) -------------------------------------------------
+#
+# Before #1011 an image over http.max_image_embed_bytes reached the LLM only
+# as the #137 "[file: ... is too large to embed]" placeholder. Now an
+# oversized image is downscaled with Pillow into a cached copy that fits the
+# byte budget; the placeholder remains the fail-open fallback.
+
+
+def _gradient_jpeg(w: int, h: int, quality: int = 95) -> bytes:
+    """Smooth RGB gradient photo-like JPEG (compresses well, like a photo)."""
+    ramp = Image.linear_gradient("L").resize((w, h))
+    img = Image.merge("RGB", (ramp, ramp.point(lambda v: 255 - v), ramp))
+    buf = io.BytesIO()
+    img.save(buf, "JPEG", quality=quality)
+    return buf.getvalue()
+
+
+def _counting_helper(monkeypatch, calls: list):
+    """Wrap the real downscale helper, recording each invocation."""
+    real = decafclaw.attachments.downscale_for_embed
+
+    def counting(src, max_bytes, max_dimension):
+        calls.append(src)
+        return real(src, max_bytes, max_dimension)
+
+    monkeypatch.setattr("decafclaw.attachments.downscale_for_embed", counting)
+
+
+def test_over_cap_image_is_downscaled_and_original_unchanged(config):
+    """An over-cap image is embedded as a downscaled copy within the cap, a
+    notice text part says it was downscaled, and the stored original is
+    byte-for-byte unchanged (#1011 test 8)."""
+    config.http.max_image_embed_bytes = 50_000
+    pixel = _gradient_jpeg(2000, 1500)  # ~100 KB, over the 50 KB cap
+    att = save_attachment(config, "test-conv", "phone.jpg", pixel, "image/jpeg")
+    assert att["mime_type"] == "image/jpeg"
+    original = (config.workspace_path / att["path"]).read_bytes()
+
+    msg = {"role": "user", "content": "look", "attachments": [att]}
+    result = resolve_attachments(config, msg)
+
+    img_parts = [p for p in result["content"] if p["type"] == "image_url"]
+    assert len(img_parts) == 1, "an over-cap image must now be embedded as a downscaled copy"
+    url = img_parts[0]["image_url"]["url"]
+    assert url.startswith("data:image/jpeg;base64,")
+    data = base64.b64decode(url.split(",", 1)[1])
+    assert len(data) <= 50_000
+    notes = [p["text"] for p in result["content"] if p["type"] == "text" and "downscaled" in p["text"]]
+    assert notes, "expected a notice text part saying the image was downscaled"
+    # The stored original is untouched.
+    assert (config.workspace_path / att["path"]).read_bytes() == original
+
+
+def test_second_resolve_call_uses_the_cache(config, monkeypatch):
+    """A second resolve_attachments call for the same message reads the
+    cached copy instead of resizing again (#1011 test 9)."""
+    config.http.max_image_embed_bytes = 50_000
+    att = save_attachment(config, "test-conv", "phone.jpg", _gradient_jpeg(2000, 1500), "image/jpeg")
+    calls: list = []
+    _counting_helper(monkeypatch, calls)
+
+    msg = {"role": "user", "content": "look", "attachments": [att]}
+    first = resolve_attachments(config, msg)
+    second = resolve_attachments(config, msg)
+
+    assert len(calls) == 1, "the second call must hit the embed cache, not resize again"
+    for result in (first, second):
+        assert any(p["type"] == "image_url" for p in result["content"])
+
+
+def test_changed_source_rebuilds_the_copy(config, monkeypatch):
+    """When the source file changes (mtime/size), the next call builds a new
+    copy instead of serving a stale cache entry (#1011 test 10)."""
+    config.http.max_image_embed_bytes = 50_000
+    att = save_attachment(config, "test-conv", "phone.jpg", _gradient_jpeg(2000, 1500), "image/jpeg")
+    calls: list = []
+    _counting_helper(monkeypatch, calls)
+
+    msg = {"role": "user", "content": "look", "attachments": [att]}
+    resolve_attachments(config, msg)
+    assert len(calls) == 1
+
+    path = config.workspace_path / att["path"]
+    st = path.stat()
+    os.utime(path, ns=(st.st_atime_ns, st.st_mtime_ns + 60_000_000_000))
+
+    resolve_attachments(config, msg)
+    assert len(calls) == 2, "a changed source must produce a new cache key"
+
+
+def test_downscale_failure_falls_back_to_placeholder(config, monkeypatch):
+    """When the helper cannot make a small enough copy (None), the #137
+    'too large' placeholder is emitted unchanged (#1011 test 11)."""
+    config.http.max_image_embed_bytes = 50_000
+    att = save_attachment(config, "test-conv", "phone.jpg", _gradient_jpeg(2000, 1500), "image/jpeg")
+    monkeypatch.setattr("decafclaw.attachments.downscale_for_embed", lambda *a, **k: None)
+
+    msg = {"role": "user", "content": "look", "attachments": [att]}
+    result = resolve_attachments(config, msg)
+
+    part = result["content"][1]
+    assert part["type"] == "text"
+    assert att["filename"] in part["text"]
+    assert "too large" in part["text"]
+    assert not any(p["type"] == "image_url" for p in result["content"])
+
+
+def test_cache_file_is_not_listed_as_attachment(config):
+    """The embed_cache/ copy lives beside uploads/, so
+    list_conversation_attachments never lists it (#1011 test 12)."""
+    config.http.max_image_embed_bytes = 50_000
+    att = save_attachment(config, "test-conv", "phone.jpg", _gradient_jpeg(2000, 1500), "image/jpeg")
+
+    resolve_attachments(config, {"role": "user", "content": "look", "attachments": [att]})
+
+    cache_dir = uploads_dir(config, "test-conv").parent / "embed_cache"
+    assert cache_dir.is_dir() and any(cache_dir.iterdir()), "the downscaled copy should be cached"
+    names = [a["filename"] for a in list_conversation_attachments(config, "test-conv")]
+    assert names == [att["filename"]]
