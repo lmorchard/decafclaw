@@ -367,7 +367,10 @@ async def _plan(ctx: "Context", cfg: "SkillConfig", question: str, prefetch_line
         return ResearchPlan(objective=question, complexity="moderate", queries=[question])
     if not isinstance(data, dict):
         return ResearchPlan(objective=question, complexity="moderate", queries=[question])
-    complexity = data.get("complexity") if data.get("complexity") in COMPLEXITY_BUDGETS else "moderate"
+    raw_complexity = data.get("complexity")
+    complexity = (
+        raw_complexity if isinstance(raw_complexity, str) and raw_complexity in COMPLEXITY_BUDGETS else "moderate"
+    )
     queries = [str(q).strip() for q in data.get("queries") or [] if str(q).strip()][:_MAX_PLAN_QUERIES]
     if not queries:
         queries = [question]
@@ -643,8 +646,242 @@ async def _judge_report(
 # -- Orchestration ----------------------------------------------------------------
 
 
+class _Abort(Exception):
+    """Internal signal: stop the pipeline and return ``result`` to the caller."""
+
+    def __init__(self, result: ToolResult) -> None:
+        super().__init__(result.text)
+        self.result = result
+
+
+@dataclass
+class _RunState:
+    """Mutable state shared across the iteration loop."""
+
+    records: list[SourceRecord] = field(default_factory=list)
+    seen_keys: set[str] = field(default_factory=set)
+    seeded_urls: list[str] = field(default_factory=list)
+    pending_followups: list[str] = field(default_factory=list)
+    queries_used: list[str] = field(default_factory=list)
+    prefetch_lines: list[str] = field(default_factory=list)
+
+
 async def _status(ctx: "Context", message: str) -> None:
     await ctx.publish("tool_status", tool="web_research", message=message)
+
+
+async def _prefetch(
+    ctx: "Context",
+    cfg: "SkillConfig",
+    fetch_config: FetchConfig,
+    urls: list[str],
+    question: str,
+    used_ids: set[str],
+    state: _RunState,
+) -> None:
+    """Analyze question URLs up front; record them and seed their links."""
+    lines: list[str] = []
+    for url in urls:
+        source_id = new_source_id(used_ids)
+        outcome = await _analyze_url(ctx, cfg, fetch_config, url, question, question, [], source_id)
+        if outcome is None:
+            continue
+        record, followups = outcome
+        record.seed = "prefetch"
+        state.records.append(record)
+        lines.append(f"- [{record.source_id}] {record.title or record.url}: {record.summary}")
+        for link in followups:
+            if link not in state.seeded_urls:
+                state.seeded_urls.append(link)
+    state.prefetch_lines = lines
+
+
+def _failfast_search(failures: int, total: int, cfg: "SkillConfig", iteration: int) -> None:
+    """Abort when the iteration-1 search failure rate exceeds the threshold."""
+    if iteration != 1 or not total:
+        return
+    if failures / total > cfg.research_failfast_search_rate:
+        raise _Abort(
+            ToolResult(
+                text=(
+                    f"[error: insufficient data — {failures}/{total} iteration-1 search "
+                    f"queries failed (threshold {cfg.research_failfast_search_rate})]"
+                )
+            )
+        )
+
+
+def _failfast_analyze(outcomes: list, cfg: "SkillConfig", iteration: int) -> None:
+    """Abort when the iteration-1 fetch/analysis failure rate exceeds the threshold."""
+    if iteration != 1 or not outcomes:
+        return
+    failures = sum(1 for outcome in outcomes if outcome is None)
+    if failures / len(outcomes) > cfg.research_failfast_analyze_rate:
+        raise _Abort(
+            ToolResult(
+                text=(
+                    f"[error: insufficient data — {failures}/{len(outcomes)} iteration-1 page "
+                    f"fetch/analysis attempts failed (threshold {cfg.research_failfast_analyze_rate})]"
+                )
+            )
+        )
+
+
+def _select_fetch_targets(
+    results: list, budget: ModeBudget, state: _RunState, *, first: bool
+) -> list[tuple[str, str, str, str]]:
+    """Pick this iteration's fetch targets: seeds (first), follow-ups, then search hits.
+
+    Returns ``(url, seed, inline_text, title)`` tuples. Selected URLs are
+    marked seen so nothing is fetched twice across iterations.
+    """
+    targets: list[tuple[str, str, str, str]] = []
+    if first and state.seeded_urls:
+        for url in state.seeded_urls[: budget.fetches_per_iteration]:
+            state.seen_keys.add(_url_key(url))
+            targets.append((url, "prefetch", "", ""))
+        state.seeded_urls = []
+    if not first and state.pending_followups:
+        for url in state.pending_followups[: budget.followup_links]:
+            state.seen_keys.add(_url_key(url))
+            targets.append((url, "followup", "", ""))
+        state.pending_followups = state.pending_followups[budget.followup_links :]
+    remaining = budget.fetches_per_iteration - len(targets)
+    for result in results:
+        if remaining <= 0:
+            break
+        key = _url_key(result.url)
+        if not result.url or key in state.seen_keys:
+            continue
+        state.seen_keys.add(key)
+        inline = "\n\n".join(p for p in result.passages if p and p.strip())
+        targets.append((result.url, "search", inline, result.title))
+        remaining -= 1
+    return targets
+
+
+async def _analyze_all(
+    ctx: "Context",
+    cfg: "SkillConfig",
+    fetch_config: FetchConfig,
+    targets: list[tuple[str, str, str, str]],
+    question: str,
+    plan: ResearchPlan,
+    used_ids: set[str],
+) -> list:
+    """Analyze every fetch target concurrently (bounded); None = failed."""
+    if not targets:
+        return []
+    semaphore = asyncio.Semaphore(_FETCH_CONCURRENCY)
+
+    async def bounded(target: tuple[str, str, str, str]):
+        url, seed, inline, title = target
+        async with semaphore:
+            source_id = new_source_id(used_ids)
+            outcome = await _analyze_url(
+                ctx,
+                cfg,
+                fetch_config,
+                url,
+                question,
+                plan.objective,
+                plan.sub_questions,
+                source_id,
+                inline_text=inline,
+                title_hint=title,
+            )
+            if outcome is not None:
+                record, followups = outcome
+                record.seed = seed
+                return record, followups
+            return None
+
+    return list(await asyncio.gather(*(bounded(target) for target in targets)))
+
+
+def _collect_votes(outcomes: list, state: _RunState) -> dict[str, dict]:
+    """Record analyzed pages and tally their follow-up link votes."""
+    votes: dict[str, dict] = {}
+    for outcome in outcomes:
+        if outcome is None:
+            continue
+        record, followups = outcome
+        state.records.append(record)
+        for link in followups:
+            key = _url_key(link)
+            entry = votes.setdefault(key, {"url": link, "count": 0, "quality_sum": 0.0})
+            entry["count"] += 1
+            entry["quality_sum"] += record.quality
+    return votes
+
+
+async def _judge_phase(
+    ctx: "Context",
+    cfg: "SkillConfig",
+    question: str,
+    draft: str,
+    plan: ResearchPlan,
+    outline: dict,
+    cited: list[SourceRecord],
+    budget: ModeBudget,
+) -> tuple[str, dict | None]:
+    """Deep-mode verification: judge the draft, revise up to 2 times."""
+    if not budget.judge:
+        return draft, None
+    verdicts: list[JudgeVerdict] = []
+    revisions = 0
+    for _ in range(2):
+        verdict = await _judge_report(ctx, cfg, question, draft, cited)
+        if verdict is None:
+            break
+        verdicts.append(verdict)
+        if verdict.verdict != "revise":
+            break
+        await _status(ctx, f"judge requested a revision (pass {revisions + 1}/2)")
+        revised = await _write_report(ctx, cfg, plan, outline, cited, feedback=verdict.issues)
+        if revised is None:
+            break
+        draft = revised
+        revisions += 1
+    judge_info = None
+    if verdicts:
+        last = verdicts[-1]
+        judge_info = {
+            "verdict": last.verdict,
+            "factual_fidelity": last.factual_fidelity,
+            "citation_fidelity": last.citation_fidelity,
+            "issues": last.issues,
+            "revisions": revisions,
+        }
+    return draft, judge_info
+
+
+async def _finalize_report(
+    ctx: "Context",
+    cfg: "SkillConfig",
+    plan: ResearchPlan,
+    question: str,
+    records: list[SourceRecord],
+    budget: ModeBudget,
+) -> tuple[str, list[dict], dict | None]:
+    """Rank/filter sources, outline, write, judge, and rewrite citations."""
+    ranked = sorted(records, key=lambda record: -record.quality)
+    qualified = [r for r in ranked if r.relevance != "low" and r.reliability != "low"]
+    if not qualified:
+        log.info("web_research: all sources scored low; keeping the full ranked set")
+        qualified = ranked
+
+    await _status(ctx, "building outline")
+    outline, cited = await _build_outline(ctx, cfg, plan, qualified)
+
+    await _status(ctx, "writing report")
+    draft = await _write_report(ctx, cfg, plan, outline, cited)
+    if draft is None:
+        raise _Abort(ToolResult(text="[error: the report writer produced no output]"))
+
+    draft, judge_info = await _judge_phase(ctx, cfg, question, draft, plan, outline, cited, budget)
+    final_text, citations = rewrite_citations(draft, cited)
+    return final_text, citations, judge_info
 
 
 async def run_research(
@@ -667,7 +904,7 @@ async def run_research(
         mode = "balanced"
     budget = MODE_BUDGETS[mode]
 
-    question_urls, stripped = split_query_urls(query)
+    question_urls, _stripped = split_query_urls(query)
     question = query or " ".join(question_urls)
     if not providers and not question_urls:
         return ToolResult(
@@ -681,29 +918,13 @@ async def run_research(
 
     await _status(ctx, f"planning research ({mode} mode)")
     used_ids: set[str] = set()
-    records: list[SourceRecord] = []
-    prefetch_lines: list[str] = []
-    seeded_urls: list[str] = []
-
-    # Phase 0 — URL prefetch: fetch/analyze question URLs up front; their
-    # extracted links seed the first iteration.
+    state = _RunState(seen_keys={_url_key(url) for url in question_urls})
     if question_urls:
         take = question_urls[: max(0, cfg.research_prefetch_max_urls)]
         await _status(ctx, f"prefetching {len(take)} URL(s) from the question")
-        for url in take:
-            source_id = new_source_id(used_ids)
-            outcome = await _analyze_url(ctx, cfg, fetch_config, url, question, question, [], source_id, title_hint="")
-            if outcome is None:
-                continue
-            record, followups = outcome
-            record.seed = "prefetch"
-            records.append(record)
-            prefetch_lines.append(f"- [{record.source_id}] {record.title or record.url}: {record.summary}")
-            for link in followups:
-                if link not in seeded_urls:
-                    seeded_urls.append(link)
+        await _prefetch(ctx, cfg, fetch_config, take, question, used_ids, state)
 
-    plan = await _plan(ctx, cfg, question, prefetch_lines)
+    plan = await _plan(ctx, cfg, question, state.prefetch_lines)
     log.info(
         "web_research: plan (complexity=%s, %d sub-questions, %d queries)",
         plan.complexity,
@@ -711,156 +932,41 @@ async def run_research(
         len(plan.queries),
     )
 
-    seen_keys = {_url_key(url) for url in question_urls}
     search_options = _build_search_options(cfg, budget)
     current_queries = plan.queries
-    queries_used: list[str] = []
-    pending_followups: list[str] = []
     iterations_run = 0
-
-    for iteration in range(1, budget.iterations + 1):
-        iterations_run = iteration
-        results: list = []
-        queries = current_queries
-        if providers and queries:
-            await _status(ctx, f"iteration {iteration}/{budget.iterations}: searching ({len(queries)} queries)")
-            results, search_failures = await _search_round(providers, queries, search_options)
-            if iteration == 1 and search_failures / len(queries) > cfg.research_failfast_search_rate:
-                return ToolResult(
-                    text=(
-                        f"[error: insufficient data — {search_failures}/{len(queries)} iteration-1 search "
-                        f"queries failed (threshold {cfg.research_failfast_search_rate})]"
-                    )
+    try:
+        for iteration in range(1, budget.iterations + 1):
+            iterations_run = iteration
+            results: list = []
+            if providers and current_queries:
+                await _status(
+                    ctx, f"iteration {iteration}/{budget.iterations}: searching ({len(current_queries)} queries)"
                 )
-            queries_used.extend(queries)
-
-        # Fetch targets: prefetch seeds (iteration 1), aggregated follow-ups
-        # (later iterations, bounded), then unseen top search results.
-        fetch_targets: list[tuple[str, str, str, str]] = []  # (url, seed, inline, title)
-        if iteration == 1 and seeded_urls:
-            for url in seeded_urls[: budget.fetches_per_iteration]:
-                seen_keys.add(_url_key(url))
-                fetch_targets.append((url, "prefetch", "", ""))
-            seeded_urls = []
-        if iteration > 1 and pending_followups:
-            for url in pending_followups[: budget.followup_links]:
-                seen_keys.add(_url_key(url))
-                fetch_targets.append((url, "followup", "", ""))
-            pending_followups = pending_followups[budget.followup_links :]
-        remaining = budget.fetches_per_iteration - len(fetch_targets)
-        for result in results:
-            if remaining <= 0:
-                break
-            key = _url_key(result.url)
-            if not result.url or key in seen_keys:
-                continue
-            seen_keys.add(key)
-            inline = "\n\n".join(p for p in result.passages if p and p.strip())
-            fetch_targets.append((result.url, "search", inline, result.title))
-            remaining -= 1
-
-        semaphore = asyncio.Semaphore(_FETCH_CONCURRENCY)
-
-        async def bounded(url: str, seed: str, inline: str, title: str):
-            async with semaphore:
-                source_id = new_source_id(used_ids)
-                outcome = await _analyze_url(
-                    ctx,
-                    cfg,
-                    fetch_config,
-                    url,
-                    question,
-                    plan.objective,
-                    plan.sub_questions,
-                    source_id,
-                    inline_text=inline,
-                    title_hint=title,
-                )
-                if outcome is not None:
-                    record, followups = outcome
-                    record.seed = seed
-                    return record, followups
-                return None
-
-        outcomes = await asyncio.gather(*(bounded(*target) for target in fetch_targets)) if fetch_targets else []
-        failures = sum(1 for outcome in outcomes if outcome is None)
-        if iteration == 1 and fetch_targets and failures / len(fetch_targets) > cfg.research_failfast_analyze_rate:
-            return ToolResult(
-                text=(
-                    f"[error: insufficient data — {failures}/{len(fetch_targets)} iteration-1 page "
-                    f"fetch/analysis attempts failed (threshold {cfg.research_failfast_analyze_rate})]"
-                )
-            )
-
-        link_votes: dict[str, dict] = {}
-        for outcome in outcomes:
-            if outcome is None:
-                continue
-            record, followups = outcome
-            records.append(record)
+                results, search_failures = await _search_round(providers, current_queries, search_options)
+                _failfast_search(search_failures, len(current_queries), cfg, iteration)
+                state.queries_used.extend(current_queries)
+            targets = _select_fetch_targets(results, budget, state, first=iteration == 1)
+            outcomes = await _analyze_all(ctx, cfg, fetch_config, targets, question, plan, used_ids)
+            _failfast_analyze(outcomes, cfg, iteration)
+            votes = _collect_votes(outcomes, state)
+            if iteration < budget.iterations and budget.followup_links > 0 and votes:
+                selected = select_followups(votes, budget.followup_links)
+                state.pending_followups = [url for url in selected if _url_key(url) not in state.seen_keys]
             if iteration < budget.iterations:
-                for link in followups:
-                    key = _url_key(link)
-                    entry = link_votes.setdefault(key, {"url": link, "count": 0, "quality_sum": 0.0})
-                    entry["count"] += 1
-                    entry["quality_sum"] += record.quality
-        if iteration < budget.iterations and budget.followup_links > 0 and link_votes:
-            selected = select_followups(link_votes, budget.followup_links)
-            pending_followups = [url for url in selected if _url_key(url) not in seen_keys]
+                await _status(ctx, f"iteration {iteration}/{budget.iterations}: evaluating coverage")
+                current_queries, complete = await _evaluate_gaps(ctx, cfg, question, plan, state.records)
+                if complete:
+                    await _status(ctx, "coverage complete — stopping the iteration loop")
+                    break
+    except _Abort as abort:
+        return abort.result
 
-        if iteration < budget.iterations:
-            await _status(ctx, f"iteration {iteration}/{budget.iterations}: evaluating coverage")
-            current_queries, complete = await _evaluate_gaps(ctx, cfg, question, plan, records)
-            if complete:
-                await _status(ctx, "coverage complete — stopping the iteration loop")
-                break
-
-    if not records:
+    if not state.records:
         return ToolResult(text="[error: insufficient data — no pages could be searched, fetched, or analyzed]")
 
-    ranked = sorted(records, key=lambda record: -record.quality)
-    qualified = [r for r in ranked if r.relevance != "low" and r.reliability != "low"]
-    if not qualified:
-        log.info("web_research: all sources scored low; keeping the full ranked set")
-        qualified = ranked
-
-    await _status(ctx, "building outline")
-    outline, cited = await _build_outline(ctx, cfg, plan, qualified)
-
-    await _status(ctx, "writing report")
-    draft = await _write_report(ctx, cfg, plan, outline, cited)
-    if draft is None:
-        return ToolResult(text="[error: the report writer produced no output]")
-
-    judge_info: dict | None = None
-    revisions = 0
-    verdicts: list[JudgeVerdict] = []
-    if budget.judge:
-        for _ in range(2):
-            verdict = await _judge_report(ctx, cfg, question, draft, cited)
-            if verdict is None:
-                break
-            verdicts.append(verdict)
-            if verdict.verdict != "revise":
-                break
-            await _status(ctx, f"judge requested a revision (pass {revisions + 1}/2)")
-            revised = await _write_report(ctx, cfg, plan, outline, cited, feedback=verdict.issues)
-            if revised is None:
-                break
-            draft = revised
-            revisions += 1
-        if verdicts:
-            last = verdicts[-1]
-            judge_info = {
-                "verdict": last.verdict,
-                "factual_fidelity": last.factual_fidelity,
-                "citation_fidelity": last.citation_fidelity,
-                "issues": last.issues,
-                "revisions": revisions,
-            }
-
-    final_text, citations = rewrite_citations(draft, cited)
-    await _status(ctx, f"research complete: {len(records)} source(s) analyzed")
+    final_text, citations, judge_info = await _finalize_report(ctx, cfg, plan, question, state.records, budget)
+    await _status(ctx, f"research complete: {len(state.records)} source(s) analyzed")
     return ToolResult(
         text=final_text,
         data={
@@ -868,7 +974,7 @@ async def run_research(
             "complexity": plan.complexity,
             "objective": plan.objective,
             "iterations": iterations_run,
-            "queries": queries_used,
+            "queries": state.queries_used,
             "prefetched_urls": question_urls,
             "sources": [
                 {
@@ -880,7 +986,7 @@ async def run_research(
                     "fetched": r.fetched,
                     "seed": r.seed,
                 }
-                for r in records
+                for r in state.records
             ],
             "citations": citations,
             "judge": judge_info,
