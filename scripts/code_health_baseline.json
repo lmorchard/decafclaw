@@ -20,11 +20,9 @@
       "cc": 33
     },
     "contrib/skills/scavenger/scavenger.py": {
-      "lines": 3053,
-      "cc": 36
-    },
-    "contrib/skills/scavenger/tools.py": {
-      "cc": 22
+      "lines": 3287,
+      "cc": 36,
+      "_reason": "#2614: explicit lease renewal (keep-awake) and idle auto-reap add the mutable host-side lease-state mechanism: env_renew, host-side override/activity file helpers (_write_host_record, _activity_touch), override+activity parsing in list_host_script/parse_host_listing, idle logic in env_reap, activity stamping on the env_exec/env_exec_bg paths, stale-state clearing in env_create/env_destroy, and the env-renew CLI subcommand (~234 lines). The mechanism is coupled to the listing/reconcile core, so extracting a module would fragment it across import boundaries; function complexity stayed at or under baseline (the shared record write was extracted into _write_host_record). #2627: the env-upgrade slice moved to upgrades.py; scavenger.py carries only the 8-line build_parser cycle breaker that registers its CLI (upgrades imports the engine's helpers at module level, so no zero-line registration exists under the import-cycle constraint), raising the record by those 8 lines (3279 -> 3287)."
     },
     "scripts/backfill_memory.py": {
       "cc": 56
@@ -241,7 +239,7 @@
     },
     "tests/test_web_browser_scenarios.py": {
       "lines": 3010,
-      "_reason": "#2515: adds the Talk to Moka browser scenario (+98 lines) — the Mise en Place inspector's dispatch buttons are a UI change, and the browser suite is the gate for live DOM wiring: it proves the section/row payloads dispatch, the panel closes on handoff, and Home resolves once through the real endpoint."
+      "_reason": "#2515: adds the Talk to Moka browser scenario (+98 lines) \u2014 the Mise en Place inspector's dispatch buttons are a UI change, and the browser suite is the gate for live DOM wiring: it proves the section/row payloads dispatch, the panel closes on handoff, and Home resolves once through the real endpoint."
     },
     "tests/test_web_conversations.py": {
       "lines": 2050

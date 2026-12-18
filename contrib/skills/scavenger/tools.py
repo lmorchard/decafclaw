@@ -8,6 +8,7 @@ import importlib
 import json
 import logging
 import os
+import re
 import subprocess
 import sys
 import time
@@ -48,6 +49,7 @@ try:
         env_exec,
         env_exec_bg,
         env_reap,
+        env_renew,
         env_sync,
         execute_job,
         find_lease,
@@ -97,6 +99,7 @@ except ImportError:
         env_exec,
         env_exec_bg,
         env_reap,
+        env_renew,
         env_sync,
         execute_job,
         find_lease,
@@ -136,6 +139,13 @@ def _env_id_error(env_id: str) -> Optional[str]:
         validate_env_id(env_id)
     except ValueError as e:
         return f"Error: {e}"
+    return None
+
+
+def _idle_timeout_error(idle_timeout: str) -> Optional[str]:
+    """Return a tool error string when idle_timeout is not a duration like '30m'."""
+    if idle_timeout and not re.match(r"^\d+[smhd]?$", idle_timeout.strip().lower()):
+        return f"Error: Invalid idle_timeout '{idle_timeout}'. Use a duration like '30m' or '2h'."
     return None
 
 
@@ -432,6 +442,18 @@ def _resolve_seed_credentials(
     return creds, None
 
 
+def _env_create_success(res: EnvReservation, merged: Optional[Dict[str, str]]) -> str:
+    """Build the success report for a fresh reservation."""
+    env_note = f"\nEnv vars: {', '.join(sorted(merged))}" if merged else ""
+    idle_note = f"\nIdle timeout: {res.idle_timeout}s (renews reset it)" if res.idle_timeout else ""
+    return (
+        f"Environment '{res.env_id}' reserved on {res.host} ({res.kind}).\n"
+        f"TTL: {res.ttl_seconds}s (expires in {int(res.expires_at - time.time())}s)\n"
+        f"Target: {res.container_name if res.kind == 'container' else res.workspace_path}\n"
+        f"Image/Recipe: {res.image or 'N/A'}{env_note}{idle_note}"
+    )
+
+
 def scavenger_env_create(
     ctx: Any,
     env_id: str,
@@ -445,13 +467,14 @@ def scavenger_env_create(
     cpus: int = 8,
     network: str = "default",
     ttl: str = "2h",
+    idle_timeout: str = "",
     arch: str = "",
     env_vars: Optional[Dict[str, str]] = None,
     providers: Optional[List[str]] = None,
     include_gh_token: bool = False,
 ) -> str:
     """Reserve a stateful environment (container or native workspace) on the fleet."""
-    invalid = _env_id_error(env_id)
+    invalid = _env_id_error(env_id) or _idle_timeout_error(idle_timeout)
     if invalid:
         return invalid
     if network not in NETWORK_MODES:
@@ -501,17 +524,12 @@ def scavenger_env_create(
             cpus=cpus,
             network=network,
             ttl=ttl,
+            idle_timeout=idle_timeout,
             arch=arch or None,
             recipes_dir=recipes_dir,
             env_vars=merged,
         )
-        env_note = f"\nEnv vars: {', '.join(sorted(merged))}" if merged else ""
-        return (
-            f"Environment '{res.env_id}' reserved on {res.host} ({res.kind}).\n"
-            f"TTL: {res.ttl_seconds}s (expires in {int(res.expires_at - time.time())}s)\n"
-            f"Target: {res.container_name if res.kind == 'container' else res.workspace_path}\n"
-            f"Image/Recipe: {res.image or 'N/A'}{env_note}"
-        )
+        return _env_create_success(res, merged)
     except Exception as e:
         return f"Failed to create environment: {e}"
 
@@ -562,6 +580,25 @@ def scavenger_env_upgrade(
         f"Volume {res.volume_name} preserved: /workspace files, git checkouts, and caches survived.\n"
         f"Controller-side env_vars carried over; no re-seeding needed.\n"
         f"TTL: {res.ttl_seconds}s (expires in {int(res.expires_at - time.time())}s)"
+    )
+
+
+def scavenger_env_renew(ctx: Any, env_id: str, ttl: str = "2h") -> str:
+    """Extend an active environment lease in place (keep-awake) without destroying it."""
+    invalid = _env_id_error(env_id)
+    if invalid:
+        return invalid
+    fleet = load_fleet_config()
+    try:
+        new_expires = env_renew(fleet, env_id, ttl=ttl)
+    except ValueError as e:
+        return f"Error: {e}"
+    except Exception as e:
+        return f"Failed to renew environment '{env_id}': {e}"
+    remaining = int(new_expires - time.time())
+    return (
+        f"Lease for environment '{env_id}' renewed; expires in {remaining}s "
+        f"(new expiration {int(new_expires)}). The environment was not restarted."
     )
 
 
@@ -797,12 +834,13 @@ def scavenger_env_info(ctx: Any, env_id: str) -> str:
     rem = int(res.expires_at - now)
     rem_str = f"{rem}s" if rem > 0 else "EXPIRED"
     target = res.container_name if res.kind == "container" else (res.workspace_path or "")
+    idle_note = f"\nIdle Timeout: {res.idle_timeout}s (renew resets it)" if res.idle_timeout else ""
     return (
         f"Environment: {res.env_id}\n"
         f"Host:        {res.host} ({res.kind})\n"
         f"Target:      {target}\n"
         f"Image:       {res.image or 'N/A'}\n"
-        f"Expires In:  {rem_str} (TTL: {res.ttl_seconds}s)"
+        f"Expires In:  {rem_str} (TTL: {res.ttl_seconds}s){idle_note}"
     )
 
 
@@ -1101,6 +1139,7 @@ TOOLS = {
     "scavenger_exec_native": scavenger_exec_native,
     "scavenger_env_create": scavenger_env_create,
     "scavenger_env_upgrade": scavenger_env_upgrade,
+    "scavenger_env_renew": scavenger_env_renew,
     "scavenger_env_exec": scavenger_env_exec,
     "scavenger_env_set": scavenger_env_set,
     "scavenger_env_watch": scavenger_env_watch,
@@ -1316,6 +1355,10 @@ TOOL_DEFINITIONS = [
                         "type": "string",
                         "description": "Time to live before auto-reap (e.g. '2h', '1h', '30m'). Default: '2h'.",
                     },
+                    "idle_timeout": {
+                        "type": "string",
+                        "description": "Optional idle window (e.g. '30m'): reap when no env-exec / env-renew activity lands within it, even while the TTL is active. Omit to disable idle reaping.",
+                    },
                     "arch": {
                         "type": "string",
                         "enum": ["arm64", "x86_64"],
@@ -1383,6 +1426,27 @@ TOOL_DEFINITIONS = [
                     "force": {
                         "type": "boolean",
                         "description": "Upgrade even if background jobs are running inside the container (running jobs die with the old container).",
+                    },
+                },
+                "required": ["env_id"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "scavenger_env_renew",
+            "description": "Extend an active environment lease in place (keep-awake) without destroying or restarting it. Use for long or interactive jobs so containers, volumes, and native slots are not reaped mid-work; renewing also resets an idle_timeout window.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "env_id": {
+                        "type": "string",
+                        "description": "The reserved environment identifier whose lease should be extended.",
+                    },
+                    "ttl": {
+                        "type": "string",
+                        "description": "New time to live measured from now (e.g. '2h', '1h', '30m'). Default: '2h'.",
                     },
                 },
                 "required": ["env_id"],
