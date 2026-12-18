@@ -4,27 +4,78 @@ description: >-
   Web research toolkit. Search the web with pluggable backends (self-hosted
   SearXNG, Brave Search, or Exa): web_search fans multiple query variants out
   concurrently, merges results with Reciprocal Rank Fusion, and caps results
-  per domain for source diversity. Read a specific web page or PDF as clean
-  Markdown (web_extract_markdown), pull schema-constrained JSON from it
-  (web_extract_json), or transform its content into custom JSON with
-  instructions (web_generate). No API key is required for the direct fetch
-  tier; Exa and a remote-browser endpoint are optional fallbacks. Triggers on:
-  'search for', 'look up', 'find sources', 'what are people saying about',
+  per domain for source diversity. Run iterative multi-phase deep research
+  that produces a cited Markdown report (web_research): it plans
+  sub-questions, searches, fetches and analyzes pages, follows high-value
+  links, and writes a report with numbered source citations. Read a specific
+  web page or PDF as clean Markdown (web_extract_markdown), pull
+  schema-constrained JSON from it (web_extract_json), or transform its
+  content into custom JSON with instructions (web_generate). No API key is
+  required for the direct fetch tier; Exa and a remote-browser endpoint are
+  optional fallbacks. Triggers on: 'search for', 'look up', 'find sources',
+  'deep dive on', 'research with citations', 'what are people saying about',
   'recent news on', 'read this page', 'summarize this article', 'read this
   PDF', 'extract data from this URL', 'turn this page into JSON', 'follow the
   links on this page'.
-summary: Pluggable web search (SearXNG, Brave, Exa) plus local-first page/PDF reading and JSON extraction
+summary: Pluggable web search (SearXNG, Brave, Exa), local-first page/PDF reading, and iterative cited deep-research reports
 ---
 
 # Web Research — pluggable search and local-first page reading
 
 `web_search` runs queries against whichever search backend is configured,
 merges the per-query result lists with Reciprocal Rank Fusion, and caps
-results per domain so no single source dominates. The extract/generate tools
-read a specific web page or PDF, pull structured data out of it, or reshape
-its content — without a hosted browsing API. For multi-step browser
-automation (clicking, forms, logins) use the tabstack skill's
-`tabstack_automate` instead.
+results per domain so no single source dominates. `web_research` runs the
+full deep-research pipeline (plan -> search -> fetch -> analyze ->
+gap-check -> cited report). The extract/generate tools read a specific web
+page or PDF, pull structured data out of it, or reshape its content —
+without a hosted browsing API. For multi-step browser automation (clicking,
+forms, logins) use the tabstack skill's `tabstack_automate` instead.
+
+## Deep research
+
+### `web_research(query, mode="balanced")`
+
+One research question in, a cited Markdown report out. The pipeline:
+
+1. **URL prefetch** — http(s) URLs in the question are fetched and analyzed
+   up front and stripped from the search queries; their extracted links seed
+   the first iteration. A question that is only URLs needs no search provider.
+2. **Planning** — an LLM pass formulates the research objective,
+   dependency-ordered sub-questions, a `complexity` rating
+   (`simple`/`moderate`/`complex`, inferred from the question — it bounds
+   report length and target citations), and initial search queries.
+3. **Search -> fetch -> analyze loop** — queries run across the configured
+   providers; the top unseen URLs are fetched (skipped when a provider's
+   inline passages already suffice). A per-page content analyst extracts
+   query-relevant claims, a 2–3 sentence summary, `relevance`/`reliability`
+   scores, and follow-up links — validated against a per-page candidate
+   allowlist so the model cannot invent URLs. From `balanced` up, links are
+   aggregated across pages (frequency x parent-page quality) for a bounded
+   second-hop pass. Between iterations a gap evaluator refines the queries;
+   on the final iteration it is skipped. Iteration-1 search or
+   fetch/analysis failure rates above the configured thresholds abort with
+   an insufficient-data error.
+4. **Outline & cited writing** — low-quality sources are filtered out,
+   summaries are fitted to a token budget, and an outliner assigns sections.
+   Every analyzed source gets a short opaque ID (`[a1b2c3]`); only
+   outline-cited sources get full text in the Writer prompt, which must cite
+   with `[id]` tokens. Post-processing rewrites the tokens into numbered
+   `[1]`/`[2]` citations plus a `## Sources` section — the verified
+   citation-to-URL mapping is preserved in the structured `data`.
+5. **Verification judge (`deep` only)** — scores the draft against the
+   analyzed sources and triggers up to 2 revision passes.
+
+`mode` is the work budget, independent of query complexity: `fast` = 1
+iteration, no link following; `balanced` = up to 3 iterations with
+aggregated second-hop links; `deep` = up to 5 iterations plus judge review.
+Progress streams as `tool_status` events per phase and iteration.
+
+### Per-role models
+
+`analyst_model_name` (fast/local model for per-page claim extraction) and
+`synth_model_name` (default/stronger model for planning, synthesis, and
+judging) resolve through `config.model_configs` by name; unset means the
+agent default model.
 
 ## Search
 
@@ -134,6 +185,8 @@ Other knobs: `max_per_domain` (default 3), `max_results` (default 10),
 | `exa_subpage_target` | `WEB_RESEARCH_EXA_SUBPAGE_TARGET` | (none) |
 | `browser_endpoint_url` | `WEB_RESEARCH_BROWSER_URL` | (none — tier skipped) |
 | `model_name` | `WEB_RESEARCH_MODEL` | (agent default model) |
+| `analyst_model_name` | `WEB_RESEARCH_ANALYST_MODEL` | (agent default model) |
+| `synth_model_name` | `WEB_RESEARCH_SYNTH_MODEL` | (agent default model) |
 | `fetch_timeout_sec` | `WEB_RESEARCH_FETCH_TIMEOUT_SEC` | `30` |
 | `max_bytes` | `WEB_RESEARCH_MAX_BYTES` | `5000000` |
 | `max_per_domain` | — | `3` |
@@ -143,3 +196,8 @@ Other knobs: `max_per_domain` (default 3), `max_results` (default 10),
 | `retry_backoff_sec` | — | `0.5` |
 | `primary_provider` | — | (auto: first configured) |
 | `fallback_providers` | — | (auto: remaining configured) |
+| `research_prefetch_max_urls` | — | `3` |
+| `research_inline_min_chars` | — | `400` |
+| `research_failfast_search_rate` | — | `0.5` |
+| `research_failfast_analyze_rate` | — | `0.5` |
+| `research_outline_budget_chars` | — | `20000` |

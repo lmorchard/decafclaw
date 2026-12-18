@@ -145,8 +145,8 @@ def _fix_json_text(text: str) -> str:
             i += 1
             continue
         if ch in "}]":
-            expected = "}" if ch == "}" else "]"
-            if stack and stack[-1] == expected:
+            opening = "{" if ch == "}" else "["
+            if stack and stack[-1] == opening:
                 stack.pop()
                 out.append(ch)
             # Stray or mismatched closer: drop it; the end-of-input pass
