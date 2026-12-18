@@ -13,6 +13,15 @@ agent profiles in ``src/decafclaw/agents/``:
   is one identical tool set are specialist candidates (scoping a
   specialist to that set cuts fixed prefix rent).
 
+The audit also answers the #2491 roster-expansion gate question: did the
+specialist composer actually cut fixed prefix rent on this instance? The
+profiled-vs-generic comparison splits conversations by their
+``agent_profile.json`` binding sidecar (#2300), compares per-call prefix
+rent between profiled runs and generic children, projects monthly savings
+at a configurable call volume, and prints an explicit GO/NO-GO verdict.
+With no profiled runs recorded it fails closed (NO-GO) — the gate that
+blocks roster expansion until profiled children produce measured rent.
+
 The audit never writes: it only reads the data directory and prints a
 Markdown report. ``--json`` prints machine-readable findings instead.
 
@@ -20,6 +29,7 @@ Usage:
     uv run python scripts/audit_conversation_history.py
     uv run python scripts/audit_conversation_history.py --json
     uv run python scripts/audit_conversation_history.py --top 30
+    uv run python scripts/audit_conversation_history.py --schedule meta-ingest --since 2026-12-01
 """
 
 from __future__ import annotations
@@ -30,10 +40,12 @@ import statistics
 import sys
 from collections import defaultdict
 from dataclasses import dataclass, field
+from datetime import datetime, timezone
 from pathlib import Path
 
 from decafclaw.archive import read_archive_file
 from decafclaw.conversation_paths import iter_conversation_dirs
+from decafclaw.persistence import read_agent_profile_binding
 from decafclaw.tool_telemetry import aggregate, known_tool_names, load_records
 
 #: Context sources that make up the per-call fixed prefix rent: the system
@@ -46,6 +58,17 @@ PREFIX_SOURCES = ("system_prompt", "tools", "activated_skills", "agent_profile")
 #: least this error rate.
 HOTSPOT_MIN_CALLS = 5
 HOTSPOT_MIN_ERROR_RATE = 0.25
+
+#: #2491 gate: the profiled-vs-generic median rent drop must reach this
+#: fraction of the generic median (0.5 = "at least half the rent is gone")
+#: for a GO verdict. The epic's scoping claim is 85–90%; half of that is
+#: still far above what a broken composer (tool filter not applying, so the
+#: profiled child pays full rent) could produce.
+GO_REDUCTION_THRESHOLD = 0.5
+
+#: Default assumed monthly child-call volume for the savings projection
+#: (~300 invocations/month on the meta-ingest harness, #2491).
+DEFAULT_CALLS_PER_MONTH = 300
 
 
 @dataclass
@@ -61,6 +84,12 @@ class ConversationAudit:
     # is absent (None-able prefix_tokens distinguishes "no diagnostics"
     # from "diagnostics with no prefix sources").
     source_tokens: dict[str, int] = field(default_factory=dict)
+    # Specialist profile name from the agent_profile.json binding sidecar
+    # (#2300); "" when the conversation has no binding (generic).
+    agent_profile: str = ""
+    # ISO timestamp of the context.json diagnostics (latest compose), for
+    # time-window filtering; "" when the sidecar carries none.
+    context_timestamp: str = ""
 
     @property
     def prefix_tokens(self) -> int | None:
@@ -120,8 +149,12 @@ def scan_conversations(config) -> list[ConversationAudit]:
             skills = sorted(str(name) for name in skills_raw)
 
         source_tokens: dict[str, int] = {}
+        context_timestamp = ""
         context_raw = _read_json_sidecar(conv_dir / "context.json")
         if isinstance(context_raw, dict):
+            stamp = context_raw.get("timestamp")
+            if isinstance(stamp, str):
+                context_timestamp = stamp
             sources = context_raw.get("sources")
             if isinstance(sources, list):
                 for entry in sources:
@@ -135,14 +168,22 @@ def scan_conversations(config) -> list[ConversationAudit]:
                     if name:
                         source_tokens[name] = source_tokens.get(name, 0) + tokens
 
+        # The binding sidecar (#2300) is the authoritative profile marker;
+        # the conv-id child marker stays as the fallback classifier.
+        binding = read_agent_profile_binding(config, conv_id)
+        agent_profile = binding.agent_profile if binding is not None else ""
+        is_child = "--child-" in conv_id or (binding is not None and binding.is_child)
+
         audits.append(
             ConversationAudit(
                 conv_id=conv_id,
-                is_child="--child-" in conv_id,
+                is_child=is_child,
                 message_count=len(message_rows),
                 tool_call_count=tool_calls,
                 activated_skills=skills,
                 source_tokens=source_tokens,
+                agent_profile=agent_profile,
+                context_timestamp=context_timestamp,
             )
         )
     return audits
@@ -200,12 +241,8 @@ def error_hotspots(
     return hot
 
 
-def prefix_rent_summary(audits: list[ConversationAudit]) -> dict:
-    """Median/max/p90 fixed-prefix rent across conversations with diagnostics."""
-    rents = [a.prefix_tokens for a in audits if a.prefix_tokens is not None and a.prefix_tokens > 0]
-    if not rents:
-        return {"count": 0, "median": 0, "p90": 0, "max": 0}
-    ordered = sorted(rents)
+def _summarize_rents(ordered: list[int]) -> dict:
+    """count/median/p90/max over a sorted, non-empty list of rent samples."""
     p90_index = min(len(ordered) - 1, int(len(ordered) * 0.9))
     return {
         "count": len(ordered),
@@ -213,6 +250,149 @@ def prefix_rent_summary(audits: list[ConversationAudit]) -> dict:
         "p90": ordered[p90_index],
         "max": ordered[-1],
     }
+
+
+def prefix_rent_summary(audits: list[ConversationAudit]) -> dict:
+    """Median/max/p90 fixed-prefix rent across conversations with diagnostics."""
+    rents = [a.prefix_tokens for a in audits if a.prefix_tokens is not None and a.prefix_tokens > 0]
+    if not rents:
+        return {"count": 0, "median": 0, "p90": 0, "max": 0}
+    return _summarize_rents(sorted(rents))
+
+
+def _owner_session_id(conv_id: str) -> str:
+    """The session that owns a conversation: its parent for children, else itself."""
+    return conv_id.split("--child-", 1)[0]
+
+
+def _parse_timestamp(value: str) -> datetime | None:
+    """Parse an ISO timestamp, assuming UTC when it carries no offset."""
+    try:
+        parsed = datetime.fromisoformat(value)
+    except ValueError:
+        return None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=timezone.utc)
+    return parsed
+
+
+def _filter_audits(
+    audits: list[ConversationAudit], *, schedule: str | None = None, since: str | None = None
+) -> list[ConversationAudit]:
+    """Narrow audits to one schedule's conversations and/or a time window.
+
+    ``schedule`` is a substring match on the owning session id (a child's
+    parent conv id, or the conv id itself), so ``--schedule meta-ingest``
+    keeps ``schedule-meta-ingest-*`` runs and drops every other schedule.
+    ``since`` is an ISO date or datetime; samples whose context.json
+    timestamp predates it — or carries none — are dropped, so a window
+    never silently admits undated samples.
+    """
+    since_dt = _parse_timestamp(since) if since else None
+    if since and since_dt is None:
+        raise ValueError(f"unparseable --since value: {since!r}")
+    kept: list[ConversationAudit] = []
+    for audit in audits:
+        if schedule and schedule not in _owner_session_id(audit.conv_id):
+            continue
+        if since_dt is not None:
+            stamp = _parse_timestamp(audit.context_timestamp) if audit.context_timestamp else None
+            if stamp is None or stamp < since_dt:
+                continue
+        kept.append(audit)
+    return kept
+
+
+def _rent_group(audits: list[ConversationAudit]) -> dict:
+    """Rent statistics for one comparison group (profiled or generic)."""
+    rents = [a.prefix_tokens for a in audits if a.prefix_tokens is not None and a.prefix_tokens > 0]
+    by_source: dict[str, int] = {}
+    for source in PREFIX_SOURCES:
+        values = sorted(tokens for tokens in (a.source_tokens.get(source, 0) for a in audits) if tokens > 0)
+        if values:
+            by_source[source] = int(statistics.median(values))
+    summary = _summarize_rents(sorted(rents)) if rents else {"count": 0, "median": 0, "p90": 0, "max": 0}
+    return {
+        "conversations": len(audits),
+        "with_diagnostics": summary["count"],
+        "median": summary["median"],
+        "p90": summary["p90"],
+        "max": summary["max"],
+        "by_source": by_source,
+        "sample_conversations": sorted(a.conv_id for a in audits)[:5],
+    }
+
+
+def profile_rent_comparison(
+    audits: list[ConversationAudit],
+    *,
+    schedule: str | None = None,
+    since: str | None = None,
+    calls_per_month: int = DEFAULT_CALLS_PER_MONTH,
+    go_threshold: float = GO_REDUCTION_THRESHOLD,
+) -> dict:
+    """Profiled-vs-generic child fixed-prefix rent comparison — the #2491 gate.
+
+    Groups conversations by the ``agent_profile.json`` binding (#2300):
+    profiled runs (non-empty ``agent_profile``) versus generic children (no
+    binding). Each group's per-call rent comes from the latest
+    ``context.json`` compose diagnostics. The verdict fails closed: with no
+    profiled runs, or no generic baseline to compare against, or a median
+    drop below ``go_threshold``, the answer is NO-GO and roster expansion
+    stays blocked.
+    """
+    filtered = _filter_audits(audits, schedule=schedule, since=since)
+    profiled = [a for a in filtered if a.agent_profile]
+    generic = [a for a in filtered if not a.agent_profile and a.is_child]
+    profiled_stats = _rent_group(profiled)
+    generic_stats = _rent_group(generic)
+
+    result: dict = {
+        "calls_per_month": calls_per_month,
+        "go_threshold": go_threshold,
+        "filters": {"schedule": schedule, "since": since},
+        "profiled": profiled_stats,
+        "generic_children": generic_stats,
+        "delta_per_call": None,
+        "delta_pct": None,
+        "projected_monthly_savings_tokens": 0,
+        "verdict": "no-go",
+        "verdict_reason": "",
+    }
+
+    if profiled_stats["with_diagnostics"] == 0:
+        result["verdict_reason"] = (
+            "no profiled runs with context.json diagnostics recorded — "
+            "roster expansion stays blocked until profiled children produce measured rent"
+        )
+        return result
+    if generic_stats["with_diagnostics"] == 0:
+        result["verdict_reason"] = (
+            "no generic-child baseline with context.json diagnostics — nothing to compare against"
+        )
+        return result
+
+    delta = generic_stats["median"] - profiled_stats["median"]
+    generic_median = generic_stats["median"]
+    delta_pct = (delta / generic_median) if generic_median > 0 else 0.0
+    result["delta_per_call"] = delta
+    result["delta_pct"] = delta_pct
+    result["projected_monthly_savings_tokens"] = max(0, delta) * calls_per_month
+
+    if delta_pct >= go_threshold:
+        result["verdict"] = "go"
+        result["verdict_reason"] = (
+            f"profiled median rent {profiled_stats['median']:,} tokens/call is {delta_pct:.0%} below the "
+            f"generic-child median {generic_median:,} (threshold {go_threshold:.0%}); "
+            f"projected savings ~{max(0, delta) * calls_per_month:,} tokens/month at {calls_per_month} calls/month"
+        )
+    else:
+        result["verdict_reason"] = (
+            f"profiled median rent {profiled_stats['median']:,} tokens/call versus generic-child median "
+            f"{generic_median:,} is only {delta_pct:.0%} below it (threshold {go_threshold:.0%}) — "
+            f"debug the composer before expanding the roster"
+        )
+    return result
 
 
 def skill_activation_summary(audits: list[ConversationAudit]) -> dict:
@@ -231,7 +411,14 @@ def skill_activation_summary(audits: list[ConversationAudit]) -> dict:
     }
 
 
-def build_findings(config, *, top: int = 20) -> dict:
+def build_findings(
+    config,
+    *,
+    top: int = 20,
+    schedule: str | None = None,
+    since: str | None = None,
+    calls_per_month: int = DEFAULT_CALLS_PER_MONTH,
+) -> dict:
     """Assemble the full audit as a JSON-serializable dict."""
     audits = scan_conversations(config)
     records = load_records(config)
@@ -272,6 +459,9 @@ def build_findings(config, *, top: int = 20) -> dict:
         ],
         "skill_activation": skill_activation_summary(audits),
         "prefix_rent": prefix_rent_summary(audits),
+        "profiled_vs_generic_rent": profile_rent_comparison(
+            audits, schedule=schedule, since=since, calls_per_month=calls_per_month
+        ),
         "top_prefix_sources": _top_source_totals(audits)[:8],
     }
 
@@ -287,9 +477,16 @@ def _top_source_totals(audits: list[ConversationAudit]) -> list[dict]:
     ]
 
 
-def build_report(config, *, top: int = 20) -> str:
+def build_report(
+    config,
+    *,
+    top: int = 20,
+    schedule: str | None = None,
+    since: str | None = None,
+    calls_per_month: int = DEFAULT_CALLS_PER_MONTH,
+) -> str:
     """Render the Markdown audit report from :func:`build_findings`."""
-    findings = build_findings(config, top=top)
+    findings = build_findings(config, top=top, schedule=schedule, since=since, calls_per_month=calls_per_month)
     conv = findings["conversations"]
     usage = findings["tool_usage"]
     lines: list[str] = ["# Conversation history & tool usage audit", ""]
@@ -379,22 +576,83 @@ def build_report(config, *, top: int = 20) -> str:
             marker = " *(prefix)*" if entry["source"] in PREFIX_SOURCES else ""
             lines.append(f"- `{entry['source']}`: {entry['tokens']:,}{marker}")
     lines.append("")
+
+    lines.extend(_render_comparison(findings["profiled_vs_generic_rent"]))
     return "\n".join(lines)
+
+
+def _render_comparison(comparison: dict) -> list[str]:
+    """Markdown rendering of the profiled-vs-generic rent comparison (#2491)."""
+    lines: list[str] = ["## Profiled vs generic child prefix rent (#2491 gate)", ""]
+    lines.append(
+        "(samples are each conversation's latest context.json compose diagnostics; "
+        "groups split by the agent_profile.json binding sidecar)"
+    )
+    lines.append("")
+    for label, key in (("Profiled runs", "profiled"), ("Generic children", "generic_children")):
+        group = comparison[key]
+        lines.append(
+            f"**{label}**: {group['conversations']} conversations, {group['with_diagnostics']} with diagnostics"
+        )
+        if group["with_diagnostics"]:
+            lines.append(f"  - median {group['median']:,} tokens/call — p90 {group['p90']:,} — max {group['max']:,}")
+            if group["by_source"]:
+                sources = ", ".join(f"`{name}`: {tokens:,}" for name, tokens in sorted(group["by_source"].items()))
+                lines.append(f"  - median by source: {sources}")
+        if group["sample_conversations"]:
+            lines.append(f"  - sample: {', '.join(group['sample_conversations'])}")
+    lines.append("")
+    if comparison["delta_per_call"] is not None:
+        lines.append(
+            f"Delta per call: {comparison['delta_per_call']:,} tokens "
+            f"({comparison['delta_pct']:.0%} below generic); "
+            f"projected savings ~{comparison['projected_monthly_savings_tokens']:,} tokens/month "
+            f"at {comparison['calls_per_month']} calls/month"
+        )
+        lines.append("")
+    verdict = "GO" if comparison["verdict"] == "go" else "NO-GO"
+    lines.append(f"Verdict: **{verdict}** — {comparison['verdict_reason']}")
+    lines.append("")
+    return lines
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0] if __doc__ else None)
     parser.add_argument("--json", action="store_true", help="print machine-readable findings instead of Markdown")
     parser.add_argument("--top", type=int, default=20, help="rows per ranked section (default 20)")
+    parser.add_argument(
+        "--schedule",
+        default=None,
+        help="restrict the profiled-vs-generic comparison to conversations whose owning "
+        "session id contains this substring (e.g. --schedule meta-ingest)",
+    )
+    parser.add_argument(
+        "--since",
+        default=None,
+        help="ISO date or datetime; comparison samples whose context.json timestamp "
+        "predates it (or carries none) are dropped",
+    )
+    parser.add_argument(
+        "--calls-per-month",
+        type=int,
+        default=DEFAULT_CALLS_PER_MONTH,
+        help=f"assumed monthly child-call volume for the savings projection (default {DEFAULT_CALLS_PER_MONTH})",
+    )
     args = parser.parse_args()
 
     from decafclaw.config import load_config
 
     config = load_config()
+    kwargs = {
+        "top": args.top,
+        "schedule": args.schedule,
+        "since": args.since,
+        "calls_per_month": args.calls_per_month,
+    }
     if args.json:
-        print(json.dumps(build_findings(config, top=args.top), indent=2))
+        print(json.dumps(build_findings(config, **kwargs), indent=2))
     else:
-        print(build_report(config, top=args.top))
+        print(build_report(config, **kwargs))
 
 
 if __name__ == "__main__":
