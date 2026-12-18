@@ -1008,6 +1008,9 @@ class ConversationManager:
                 busy.append(cid)
         return busy
 
+    def conversation_counts(self) -> dict[str, int]:
+        return {"tracked": len(self._conversations), "busy": len(self.get_busy_conversations())}
+
     def _get_or_create(self, conv_id: str) -> ConversationState:
         """Get existing conversation state or create a new one."""
         if conv_id not in self._conversations:
@@ -1779,12 +1782,12 @@ class ConversationManager:
 
         snapshot_messages = _flatten_side_question_history(raw_history)
 
-        from .attachments import resolve_attachments
+        from .attachments import resolve_attachments_all
 
         # Keep the pre-resolve list so the image budget can attribute filenames
-        # to omission notices; resolve_attachments inlines images as data-URLs.
+        # to omission notices; to_thread keeps the Pillow downscale (#1011) off the loop.
         snapshot_originals = snapshot_messages
-        snapshot_messages = [resolve_attachments(self.config, m) for m in snapshot_messages]
+        snapshot_messages = await asyncio.to_thread(resolve_attachments_all, self.config, snapshot_messages)
 
         # Image / payload budget (#1143): clamp the history's images to the
         # active provider's count/byte limits. Side questions strip all tools, so

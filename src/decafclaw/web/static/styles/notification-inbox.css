@@ -71,6 +71,34 @@ notification-inbox .notification-badge {
   z-index: 1;
 }
 
+.notification-panel-mount .notification-panel-title {
+  flex: 1;
+  min-width: 0;
+}
+
+/* Full-screen sheet on phones (#2645): the popup anchored beside the bell
+   does not fit narrow viewports, so the panel takes over the whole
+   viewport instead. notification-inbox.js clears the inline anchor styles
+   on phone widths, so these offsets apply cleanly. The panel remains the
+   scroll container; the sticky header stays pinned while the list scrolls
+   under it. */
+@media (max-width: 639px) {
+  .notification-panel-mount .notification-panel {
+    left: 0;
+    right: 0;
+    top: 0;
+    bottom: 0;
+    width: auto;
+    max-height: none;
+    border: none;
+    border-radius: 0;
+  }
+
+  .notification-panel-mount .notification-panel-header {
+    gap: 0.5rem;
+  }
+}
+
 .notification-panel-mount .notification-mark-all {
   background: none;
   border: 1px solid var(--pico-muted-border-color);
