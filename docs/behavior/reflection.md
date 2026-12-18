@@ -52,7 +52,7 @@ A separate, opt-in judge that evaluates file writes **before** they execute: `sr
 Enable with `reflection.pre_write_safety_judge: true` (default `false`; no `extensions.reflection` entry needed — this judge does not ride the candidate-response hook). On each gated call the judge LLM receives the user's latest message, the proposed arguments, and the target file's current content (best-effort, truncated), and returns `{"verdict": "proceed" | "confirm" | "abort", "critique": "..."}`:
 
 - **proceed / confirm:** the write executes. `confirm` has no interactive dialog in this slice (out of scope), so it executes and the critique is logged.
-- **abort:** the write is blocked before disk mutation; the critique returns to the agent as a synthetic `[error: ...]` tool result. The block does not count toward the per-tool circuit breaker.
+- **abort:** the write is blocked before disk mutation; the critique returns to the agent as a synthetic `[error: ...]` tool result. The block does not count toward the per-tool circuit breaker: the result carries an explicit `ToolStatus.DENIED` (the same contract as the shell approval gate, #2395), so telemetry and audit consumers classify the working guard as a denial, not a tool failure.
 - **Judge errors fail open:** a judge call exception or unparseable verdict logs and lets the write proceed, mirroring the response judge.
 
 Judge-model routing inherits the shared ladder above (`reflection.verifier_model` keeps the judge on a distinct model, #591). The prompt template is `src/decafclaw/prompts/PRE_WRITE_SAFETY.md`, overridable per agent at `data/{agent_id}/PRE_WRITE_SAFETY.md` (Python `str.format()` placeholders `{user_message}`, `{tool_name}`, `{tool_args}`, `{current_content}`; escape literal braces as `{{`/`}}`).

@@ -461,6 +461,32 @@ async def test_pre_write_judge_abort_blocks_write_before_disk_mutation(ctx):
     assert target.read_text() == "original content"
 
 
+async def test_pre_write_judge_abort_classifies_as_denied_not_error(ctx):
+    """A judge abort is a guard denial, not a tool failure (#2395).
+
+    The abort text keeps its legacy ``[error:`` prefix, which would derive
+    to ERROR; the explicit ``ToolStatus.DENIED`` on the result is the
+    contract consumers read, so telemetry/audit do not count a working
+    guard as a broken tool.
+    """
+    ctx.config.reflection.pre_write_safety_judge = True
+    ctx.config.workspace_path.mkdir(parents=True, exist_ok=True)
+    events: list[dict] = []
+
+    async def _capture(ev):
+        events.append(ev)
+
+    ctx.event_bus.subscribe(_capture)
+    with patch(
+        "decafclaw.pre_write_safety.call_llm",
+        new_callable=AsyncMock,
+        return_value=_judge_llm_response("abort", "wrong target file"),
+    ):
+        await execute_single_tool(ctx.fork_for_tool_call("tc-pw"), _workspace_write_tc(), asyncio.Semaphore(1))
+    end = next(e for e in events if e.get("type") == "tool_end")
+    assert end["status"] == "denied"
+
+
 async def test_pre_write_judge_fail_open_when_judge_call_raises(ctx):
     """A judge exception must not block the write (fail-open)."""
     ctx.config.reflection.pre_write_safety_judge = True

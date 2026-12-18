@@ -96,7 +96,7 @@ def load_pre_write_prompt(config: Config) -> str:
 
 def latest_user_message(ctx: Context) -> str:
     """The most recent real user message in ``ctx.history``, or ""."""
-    history = getattr(ctx, "history", None) or []
+    history = ctx.history or []
     for msg in reversed(history):
         if not isinstance(msg, dict) or msg.get("role") != "user":
             continue
