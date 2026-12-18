@@ -70,7 +70,8 @@
       <!-- Shared right-hand column: one tabbed surface for canvas artifact
            tabs plus client-owned Vault and File tabs (components/
            canvas-panel.js + lib/right-tabs.js). `canvas-collapsed` shrinks
-           it to zero width; `.hidden` means no tabs at all. -->
+           it to a ~2rem rail showing the active tab's label and status dot
+           (#2571); `.hidden` means no tabs at all. -->
       <div id="canvas-main" class="hidden">
         <canvas-panel></canvas-panel>
       </div>
