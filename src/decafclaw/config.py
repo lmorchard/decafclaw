@@ -74,6 +74,7 @@ from .model_resolution import (
     effective_default_model,
     resolve_model,  # noqa: F401  (re-exported for `from decafclaw.config import resolve_model`)
 )
+from .run_mode import DEFAULT_RUN_MODE, RunMode, parse_run_mode
 from .secrets import is_secret_ref, resolve_secret
 from .skills import SkillInfo
 from .skills.vault._grants import normalize_folder
@@ -523,6 +524,14 @@ class Config:
     model_configs: dict[str, ModelConfig] = field(default_factory=dict)
     default_model: str = ""
     auxiliary_model: str = ""
+    # Unattended-work trust dial (#2167, #2653): "auto" (default) preserves
+    # the pre-#2167 behavior — schedules dispatch themselves and pipelines may
+    # land gated work; "supervised" grants autonomous planning/coding/testing
+    # but requires an operator barrier before landing; "manual" runs nothing
+    # unattended. Resolution: env (DECAFCLAW_RUN_MODE, RUN_MODE) >
+    # config.json > default; an invalid value warns and resolves to the
+    # default. See run_mode.py. Nothing gates on the value in this slice.
+    run_mode: str = RunMode.AUTO.value
     extra_skill_paths: list[str] = field(default_factory=list)
     # External agent-profile directories (`agents/<name>.md`), lowest
     # discovery precedence. Resolved like extra_skill_paths.
@@ -1030,6 +1039,18 @@ def load_config() -> Config:
     )
     if max_file_share_bytes is None:
         max_file_share_bytes = 25 * 1024 * 1024
+
+    # Unattended-work trust dial (#2167, #2653): env > config.json > default.
+    # Normalized through parse_run_mode so an invalid value warns and resolves
+    # to the default instead of crashing config loading; an explicit null in
+    # config.json behaves like an absent key (the helper's None contract).
+    run_mode_raw = _resolve_top_level_scalar(
+        file_data, "run_mode", ("DECAFCLAW_RUN_MODE", "RUN_MODE"), RunMode.AUTO.value
+    )
+    if run_mode_raw is None:
+        run_mode_raw = DEFAULT_RUN_MODE
+    run_mode_parsed = parse_run_mode(run_mode_raw, context="run_mode")
+    run_mode = run_mode_parsed.value if run_mode_parsed is not None else DEFAULT_RUN_MODE
 
     # Migration: if no providers/model_configs but old-style llm config exists,
     # auto-generate a "default" openai-compat provider + model config
