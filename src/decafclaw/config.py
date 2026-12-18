@@ -740,6 +740,22 @@ def _load_model_configs(raw: dict) -> dict[str, ModelConfig]:
     return result
 
 
+def _resolve_run_mode(file_data: dict) -> str:
+    """Resolve the unattended-work trust dial (#2167, #2653): env > config.json > default.
+
+    Normalized through parse_run_mode so an invalid value warns and resolves
+    to the default instead of crashing config loading; an explicit null in
+    config.json behaves like an absent key (the helper's None contract).
+    Extracted from load_config to keep its complexity at the code-health
+    baseline.
+    """
+    raw = _resolve_top_level_scalar(file_data, "run_mode", ("DECAFCLAW_RUN_MODE", "RUN_MODE"), RunMode.AUTO.value)
+    if raw is None:
+        raw = DEFAULT_RUN_MODE
+    parsed = parse_run_mode(raw, context="run_mode")
+    return parsed.value if parsed is not None else DEFAULT_RUN_MODE
+
+
 def load_config() -> Config:
     """Load config from defaults → config.json → env vars."""
     # The ephemeral test server (#957) sets DECACLAW_LOAD_DOTENV=0 so a child
@@ -1040,17 +1056,9 @@ def load_config() -> Config:
     if max_file_share_bytes is None:
         max_file_share_bytes = 25 * 1024 * 1024
 
-    # Unattended-work trust dial (#2167, #2653): env > config.json > default.
-    # Normalized through parse_run_mode so an invalid value warns and resolves
-    # to the default instead of crashing config loading; an explicit null in
-    # config.json behaves like an absent key (the helper's None contract).
-    run_mode_raw = _resolve_top_level_scalar(
-        file_data, "run_mode", ("DECAFCLAW_RUN_MODE", "RUN_MODE"), RunMode.AUTO.value
-    )
-    if run_mode_raw is None:
-        run_mode_raw = DEFAULT_RUN_MODE
-    run_mode_parsed = parse_run_mode(run_mode_raw, context="run_mode")
-    run_mode = run_mode_parsed.value if run_mode_parsed is not None else DEFAULT_RUN_MODE
+    # Unattended-work trust dial (#2167, #2653); resolution lives in
+    # _resolve_run_mode to keep this function at its complexity baseline.
+    run_mode = _resolve_run_mode(file_data)
 
     # Migration: if no providers/model_configs but old-style llm config exists,
     # auto-generate a "default" openai-compat provider + model config
