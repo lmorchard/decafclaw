@@ -969,10 +969,11 @@ def review_main(args: Any = None) -> int:
 
     async def _run() -> ReviewOutcome:
         snapshot = await collect_snapshot(ctx, sections=getattr(args, "section", None))
+        # run_review stamps its own now (after collection) so the digest's
+        # generated_at reflects when the review actually produced it.
         return await run_review(
             config,
             snapshot=snapshot,
-            now=now,
             act_enabled=not getattr(args, "no_act", False),
         )
 
