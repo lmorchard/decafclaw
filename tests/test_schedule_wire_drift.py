@@ -97,6 +97,11 @@ SAMPLE_OVERRIDES = {
     "deadman": "48h",
     "quiet_streak": 7,
     "run_mode": "manual",
+    # `stages` is a list of canonical stage dicts (all five keys), not a
+    # scalar type in SAMPLES. The sample must be the full canonical form
+    # so the write_overlay → serialize → reparse round-trip reproduces it
+    # exactly (parse fills defaults; a sparse sample would not match).
+    "stages": [{"do": "sample-value", "prompt": "", "with": "", "runtime": "local", "group": 0}],
 }
 # One distinct value per patchable field, used by
 # test_wire_values_match_task_fields below. Distinct *per field* (not
@@ -129,6 +134,15 @@ DISTINCT_VALUES = {
     "deadman": "72h",
     "quiet_streak": 21,
     "run_mode": "manual",
+    "stages": [
+        {
+            "do": "distinct-skill",
+            "prompt": "distinct-prompt",
+            "with": "distinct-model",
+            "runtime": "scavenger",
+            "group": 2,
+        }
+    ],
 }
 
 

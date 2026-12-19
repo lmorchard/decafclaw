@@ -34,7 +34,7 @@ from typing import Literal
 
 from croniter import croniter
 from fastapi import APIRouter, Request
-from pydantic import BaseModel, ConfigDict, field_validator
+from pydantic import BaseModel, ConfigDict, JsonValue, field_validator
 from starlette.responses import JSONResponse
 
 from ..run_mode import DEFAULT_RUN_MODE, resolve_run_mode
@@ -50,6 +50,7 @@ from ..schedules import (
 )
 from ..skills import _extract_frontmatter_text
 from .http_auth import _authenticated
+from .openapi_helpers import _request_schema
 
 log = logging.getLogger(__name__)
 
@@ -153,6 +154,7 @@ def _schedule_to_dict(config, task, skill_schedule_names: set | None = None) -> 
         "trigger": dict(task.trigger),
         "deadman": task.deadman,
         "quiet_streak": task.quiet_streak,
+        "stages": [dict(s) for s in task.stages],
         "unknown_keys": list(task.unknown_keys),
         "frontmatter_raw": _read_frontmatter_raw(task),
         "body": task.body,
@@ -189,6 +191,9 @@ class ScheduleResponse(BaseModel):
     trigger: dict[str, str] = {}
     deadman: str = ""
     quiet_streak: int = 0
+    # Integer stage grouping (#2169): canonical stage dicts
+    # (do/prompt/with/runtime/group). Empty = single-turn task.
+    stages: list[JsonValue] = []
     unknown_keys: list[str]
     frontmatter_raw: str
     body: str
@@ -233,6 +238,9 @@ class ScheduleUpdateRequest(BaseModel):
     trigger: dict[str, str] | None = None
     deadman: str | None = None
     quiet_streak: int | None = None
+    # Patch the stage pipeline (#2169): a list of stage mappings, or []
+    # to clear. Validated by write_overlay (malformed entries → 400).
+    stages: list[JsonValue] | None = None
 
     @field_validator("server_timeout")
     @classmethod
@@ -461,9 +469,10 @@ schedule_router.add_api_route(
             "required": True,
             "content": {
                 "application/json": {
-                    # Flat model: identical to http_server._request_schema, which
-                    # stays there for the routes that still live in http_server.
-                    "schema": ScheduleUpdateRequest.model_json_schema(),
+                    # Flat model: refs into OpenAPI components (JsonValue
+                    # and friends) resolve via the shared helper, exactly
+                    # like every other resource module.
+                    "schema": _request_schema(ScheduleUpdateRequest),
                 },
             },
         },

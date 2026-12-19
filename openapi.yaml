@@ -2245,6 +2245,13 @@ paths:
                   - type: integer
                   - type: 'null'
                   title: Quiet Streak
+                stages:
+                  anyOf:
+                  - items:
+                      $ref: '#/components/schemas/JsonValue'
+                    type: array
+                  - type: 'null'
+                  title: Stages
               title: ScheduleUpdateRequest
               type: object
   /api/vault:
@@ -5039,6 +5046,12 @@ components:
           type: integer
           title: Quiet Streak
           default: 0
+        stages:
+          items:
+            $ref: '#/components/schemas/JsonValue'
+          type: array
+          title: Stages
+          default: []
         unknown_keys:
           items:
             type: string
