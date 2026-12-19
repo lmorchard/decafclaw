@@ -8,15 +8,16 @@ through the tools `browser_get_active_tab` and `browser_read_selection`.
 Nothing is tracked passively — no keystroke or form monitoring exists in the
 chain, and the extension only speaks when a tool call asks it to.
 
-- Daemon side: [`src/decafclaw/browser_bridge.py`](../../src/decafclaw/browser_bridge.py)
-  (route + RPC), [`src/decafclaw/tools/browser_tools.py`](../../src/decafclaw/tools/browser_tools.py)
-  (the two tools).
-- Extension side: `contrib/browser-extension/` (side-panel skeleton, #2151).
-  Its service worker implements the client half of the protocol below.
-- Demo client: [`scripts/browser_bridge_demo.py`](../../scripts/browser_bridge_demo.py)
-  impersonates the extension so the tools can be verified live without a browser.
+It lives in [`src/decafclaw/browser_bridge.py`](../../src/decafclaw/browser_bridge.py)
+(daemon side: route + RPC) and
+[`src/decafclaw/tools/browser_tools.py`](../../src/decafclaw/tools/browser_tools.py)
+(the two tools). The extension side is `contrib/browser-extension/`
+(side-panel skeleton, #2151); its service worker implements the client half
+of the protocol below.
 
-## Endpoint and auth
+## How it works
+
+### Endpoint and auth
 
 `GET /ws/browser` (WebSocket upgrade) on the daemon's HTTP server
 (`http.host` / `http.port`, default `127.0.0.1:18880`).
@@ -27,7 +28,7 @@ handshake) or as the `decafclaw_session` cookie. Unauthenticated sockets are
 closed with code `4001` before accept. The token — not network position — is
 the boundary; the extension's `host_permissions` are loopback-only.
 
-## Wire protocol
+### Wire protocol
 
 JSON text frames in both directions.
 
@@ -88,19 +89,19 @@ An empty/absent `text` means "nothing selected"; the tool says so instead of
 erroring. The daemon caps the excerpt at 20,000 chars and each anchor at 300
 chars before handing anything to the model.
 
-## Tools
+### The tools
 
-See [Tool Reference](../tools/reference.md#browser-page-sensing). Both tools
-are `priority: low` (deferred behind `tool_search` under budget pressure)
-and take no parameters.
+`browser_get_active_tab` returns URL, title, description, byline, published
+date, and a readable-text excerpt; `browser_read_selection` returns the
+selected snippet plus surrounding anchor context and the tab's URL/title.
+Both are `priority: low` (deferred behind `tool_search` under budget
+pressure) and take no parameters — see the
+[Tool Reference](../tools/reference.md#browser-page-sensing).
 
-## Configuration
+### Verifying live without a browser
 
-| Key | Env | Default | Meaning |
-| --- | --- | --- | --- |
-| `http.browser_bridge_timeout_sec` | `HTTP_BROWSER_BRIDGE_TIMEOUT_SEC` | `10.0` | How long a tool waits for the extension to answer. |
-
-## Verifying live without a browser
+[`scripts/browser_bridge_demo.py`](../../scripts/browser_bridge_demo.py)
+impersonates the extension so the tools can be checked without one:
 
 ```sh
 uv run python scripts/browser_bridge_demo.py \
@@ -109,6 +110,12 @@ uv run python scripts/browser_bridge_demo.py \
 
 Then ask the agent "Summarize the page I'm reading right now" in the web UI
 or Mattermost; the demo answers with a canned tab. Ctrl-C stops it.
+
+## Configuration
+
+| Key | Env | Default | Meaning |
+| --- | --- | --- | --- |
+| `http.browser_bridge_timeout_sec` | `HTTP_BROWSER_BRIDGE_TIMEOUT_SEC` | `10.0` | How long a tool waits for the extension to answer. |
 
 ## See also
 

@@ -45,6 +45,16 @@ def _cap(text: str, limit: int) -> tuple[str, bool]:
     return text[:limit] + f"\n[truncated at {limit} chars]", True
 
 
+def _clean(result: dict, key: str) -> str:
+    """One optional string field off an extension result, stripped."""
+    return str(result.get(key) or "").strip()
+
+
+def _none_if_empty(value: str) -> str | None:
+    """Normalize "" to None for structured payloads."""
+    return value or None
+
+
 def _timeout_of(ctx: "Context") -> float:
     return ctx.config.http.browser_bridge_timeout_sec
 
@@ -77,44 +87,34 @@ async def _request(ctx: "Context", method: str) -> dict | ToolResult:
         return ToolResult(text=f"[error: the browser extension reported: {e}]")
 
 
-async def tool_browser_get_active_tab(ctx: "Context") -> str | ToolResult:
-    """Read the page the user is currently viewing in their browser."""
-    result = await _request(ctx, "get_active_tab")
-    if isinstance(result, ToolResult):
-        return result
-    assert isinstance(result, dict)
+def _format_active_tab(result: dict) -> ToolResult:
+    """Shape a ``get_active_tab`` result into model-facing text + data."""
+    url = _clean(result, "url")
+    title = _clean(result, "title")
+    byline = _clean(result, "byline")
+    published = _clean(result, "published_date")
+    description = _clean(result, "description")
+    text = _clean(result, "text")
 
-    url = str(result.get("url") or "").strip()
-    title = str(result.get("title") or "").strip()
-    byline = str(result.get("byline") or "").strip()
-    published = str(result.get("published_date") or "").strip()
-    description = str(result.get("description") or "").strip()
-    text = str(result.get("text") or "")
-
-    lines = ["Active browser tab:"]
-    lines.append(f"URL: {url or '(unknown)'}")
-    if title:
-        lines.append(f"Title: {title}")
-    if byline:
-        lines.append(f"Byline: {byline}")
-    if published:
-        lines.append(f"Published: {published}")
-    if description:
-        lines.append(f"Description: {description}")
+    lines = ["Active browser tab:", f"URL: {url or '(unknown)'}"]
+    meta = (("Title", title), ("Byline", byline), ("Published", published), ("Description", description))
+    for label, value in meta:
+        if value:
+            lines.append(f"{label}: {value}")
     truncated = False
-    if text.strip():
-        text, truncated = _cap(text.strip(), _MAX_TEXT_CHARS)
+    if text:
+        text, truncated = _cap(text, _MAX_TEXT_CHARS)
         lines.append("")
         lines.append("Page text (readable excerpt):")
         lines.append(text)
 
     data = {
         "status": "ok",
-        "url": url or None,
-        "title": title or None,
-        "byline": byline or None,
-        "published_date": published or None,
-        "description": description or None,
+        "url": _none_if_empty(url),
+        "title": _none_if_empty(title),
+        "byline": _none_if_empty(byline),
+        "published_date": _none_if_empty(published),
+        "description": _none_if_empty(description),
         "text_chars": len(text),
         "truncated": truncated,
     }
@@ -125,25 +125,20 @@ async def tool_browser_get_active_tab(ctx: "Context") -> str | ToolResult:
     )
 
 
-async def tool_browser_read_selection(ctx: "Context") -> str | ToolResult:
-    """Read the text the user has selected in their browser."""
-    result = await _request(ctx, "read_selection")
-    if isinstance(result, ToolResult):
-        return result
-    assert isinstance(result, dict)
-
-    text = str(result.get("text") or "").strip()
-    url = str(result.get("url") or "").strip()
-    title = str(result.get("title") or "").strip()
+def _format_selection(result: dict) -> ToolResult:
+    """Shape a ``read_selection`` result into model-facing text + data."""
+    text = _clean(result, "text")
+    url = _clean(result, "url")
+    title = _clean(result, "title")
     if not text:
         return ToolResult(
             text="No text is currently selected in the active browser tab.",
-            data={"status": "no_selection", "url": url or None, "title": title or None},
+            data={"status": "no_selection", "url": _none_if_empty(url), "title": _none_if_empty(title)},
             display_short_text="no selection",
         )
 
-    before = str(result.get("before") or "").strip()
-    after = str(result.get("after") or "").strip()
+    before = _clean(result, "before")
+    after = _clean(result, "after")
     before, before_cut = _cap(before, _MAX_ANCHOR_CHARS) if before else ("", False)
     after, after_cut = _cap(after, _MAX_ANCHOR_CHARS) if after else ("", False)
 
@@ -155,16 +150,16 @@ async def tool_browser_read_selection(ctx: "Context") -> str | ToolResult:
             lines.append(f"…{before}")
         if after:
             lines.append(f"{after}…")
-    source = " — ".join(part for part in (title, url) if part)
+    source = [part for part in (title, url) if part]
     if source:
         lines.append("")
-        lines.append(f"(Source: {source})")
+        lines.append(f"(Source: {' — '.join(source)})")
 
     data = {
         "status": "ok",
         "selected_chars": len(text),
-        "url": url or None,
-        "title": title or None,
+        "url": _none_if_empty(url),
+        "title": _none_if_empty(title),
         "anchor_truncated": before_cut or after_cut,
     }
     return ToolResult(
@@ -172,6 +167,24 @@ async def tool_browser_read_selection(ctx: "Context") -> str | ToolResult:
         data=data,
         display_short_text=f"selection · {len(text)} chars",
     )
+
+
+async def tool_browser_get_active_tab(ctx: "Context") -> str | ToolResult:
+    """Read the page the user is currently viewing in their browser."""
+    result = await _request(ctx, "get_active_tab")
+    if isinstance(result, ToolResult):
+        return result
+    assert isinstance(result, dict)
+    return _format_active_tab(result)
+
+
+async def tool_browser_read_selection(ctx: "Context") -> str | ToolResult:
+    """Read the text the user has selected in their browser."""
+    result = await _request(ctx, "read_selection")
+    if isinstance(result, ToolResult):
+        return result
+    assert isinstance(result, dict)
+    return _format_selection(result)
 
 
 BROWSER_TOOL_DEFINITIONS = [
