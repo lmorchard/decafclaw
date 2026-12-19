@@ -11,11 +11,12 @@ import os
 import re
 import subprocess
 import sys
+import tempfile
 import time
 import uuid
 from typing import Any, Dict, List, Optional, Tuple
 
-from decafclaw import canvas
+from decafclaw import canvas, schedule_stages
 from decafclaw.metrics import record_fleet_job
 from decafclaw.mise import STATUS_FAULT, STATUS_OK, STATUS_WAITING, MiseSection
 
@@ -1862,3 +1863,69 @@ def scavenger_capacity_probe() -> MiseSection:
 
 
 MISE_PROBES = {"scavenger": scavenger_capacity_probe}
+
+
+# ---------------------------------------------------------------------------
+# Stage runtime executor: runtime: scavenger stages (#2169)
+# ---------------------------------------------------------------------------
+
+#: Timeout for one scavenger stage job (seconds) — same ceiling the
+#: ``scavenger_run`` tool applies to its SSH dispatch.
+STAGE_JOB_TIMEOUT_SEC = 1800
+
+
+def _dispatch_stage_job(command: str) -> str:
+    """Blocking fleet dispatch for one stage: select a host, run the job, capture output.
+
+    Runs under ``asyncio.to_thread`` from :func:`scavenger_stage_executor`.
+    Raises :class:`~decafclaw.schedule_stages.StageFailure` on any dispatch
+    failure (no fleet, no eligible host, timeout, non-zero exit) so the
+    stage pipeline halts with the stage's failure context — a scavenger
+    stage never falls back to local execution.
+    """
+    fleet = load_fleet_config()
+    if not fleet:
+        raise schedule_stages.StageFailure("no scavenger fleet configured (check ~/.config/scavenger/fleet.json)")
+    try:
+        target_host, _status = select_best_host(fleet, allow_wake=True)
+    except Exception as e:
+        log.warning("Scavenger stage host selection failed: %s", e)
+        raise schedule_stages.StageFailure(f"fleet host selection failed: {e}") from e
+    with tempfile.TemporaryFile(mode="w+", encoding="utf-8", errors="replace") as out_f:
+        try:
+            code = execute_job(target_host, command, timeout_seconds=STAGE_JOB_TIMEOUT_SEC, stdout=out_f, stderr=out_f)
+        except subprocess.TimeoutExpired as e:
+            raise schedule_stages.StageFailure(
+                f"scavenger job timed out after {STAGE_JOB_TIMEOUT_SEC}s on {target_host.name}"
+            ) from e
+        except OSError as e:
+            raise schedule_stages.StageFailure(f"failed to dispatch scavenger job to {target_host.name}: {e}") from e
+        out_f.seek(0)
+        output = out_f.read().strip()
+    if code != 0:
+        detail = output or "(no output)"
+        raise schedule_stages.StageFailure(f"scavenger job exited {code} on {target_host.name}: {detail[-2000:]}")
+    lines = [f"Host: {target_host.name} ({target_host.arch})", f"Exit Code: {code}"]
+    if output:
+        lines.append("\n--- OUTPUT ---\n" + output)
+    return "\n".join(lines)
+
+
+async def scavenger_stage_executor(stage: Any) -> str:
+    """Run one ``runtime: scavenger`` stage as a one-shot fleet job (#2169).
+
+    Registered with :func:`decafclaw.schedule_stages.register_stage_runtime`
+    at module load — the same cross-module pattern as the ``scavenger``
+    capacity probe above. The stage's ``prompt`` is the job command; an
+    empty prompt has nothing to run on the fleet and fails the stage. All
+    fleet dispatch mechanics stay in this skill; core never imports them.
+    """
+    command = schedule_stages.stage_prompt(stage).strip()
+    if not command:
+        raise schedule_stages.StageFailure(
+            f"scavenger stage {schedule_stages.stage_do(stage)!r} has no command to run on the fleet"
+        )
+    return await asyncio.to_thread(_dispatch_stage_job, command)
+
+
+schedule_stages.register_stage_runtime(schedule_stages.RUNTIME_SCAVENGER, scavenger_stage_executor)

@@ -247,6 +247,11 @@ class SchedulesConfig:
     # burst of staggered cron slots cannot stampede local compute. Values
     # below 1 are clamped to 1 at dispatch time.
     max_concurrent_tasks: int = 2
+    # Cap on stages running at once *within* one stage pipeline group
+    # (#2169). Stages sharing an integer group launch concurrently up to
+    # this limit; the next group starts only after the group succeeded.
+    # Values below 1 are clamped to 1 at run time.
+    stage_concurrency: int = 2
 
 
 @dataclass

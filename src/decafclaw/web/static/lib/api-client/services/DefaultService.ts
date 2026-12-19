@@ -1899,6 +1899,7 @@ export class DefaultService {
             trigger?: (Record<string, string> | null);
             deadman?: (string | null);
             quiet_streak?: (number | null);
+            stages?: (Array<JsonValue> | null);
         },
     ): CancelablePromise<ScheduleUpdateResponse>;
     public static schedulesUpdateApiSchedulesNamePut(
@@ -1925,6 +1926,7 @@ export class DefaultService {
             trigger?: (Record<string, string> | null);
             deadman?: (string | null);
             quiet_streak?: (number | null);
+            stages?: (Array<JsonValue> | null);
         },
         discardResponse: true,
     ): CancelablePromise<void>;
@@ -1952,6 +1954,7 @@ export class DefaultService {
             trigger?: (Record<string, string> | null);
             deadman?: (string | null);
             quiet_streak?: (number | null);
+            stages?: (Array<JsonValue> | null);
         },
         discardResponse = false,
     ): CancelablePromise<ScheduleUpdateResponse | void> {

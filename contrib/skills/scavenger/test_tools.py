@@ -1647,3 +1647,128 @@ class TestScavengerCapacityProbe:
         from contrib.skills.scavenger import tools as scavenger_tools
 
         assert callable(scavenger_tools.MISE_PROBES.get("scavenger"))
+
+
+class TestScavengerStageRuntime:
+    """The scavenger skill registers its ``runtime: scavenger`` stage
+    executor at module load (#2169): a staged schedule pipeline must be
+    able to dispatch stages to the fleet, never fail for lack of a
+    registered executor while the skill is loaded.
+    """
+
+    def _stage(self, prompt: str = "pytest tests/") -> dict:
+        return {"do": "compile-suite", "prompt": prompt, "with": "", "runtime": "scavenger", "group": 0}
+
+    def test_module_load_registers_scavenger_executor(self):
+        import importlib
+
+        from contrib.skills.scavenger import tools as scavenger_tools
+        from decafclaw.schedule_stages import RUNTIME_SCAVENGER, get_stage_runtime
+
+        # A sibling test file may have cleared the process-wide registry
+        # with ``reset_stage_runtimes()``; re-executing the module proves
+        # the load-time registration side effect itself.
+        importlib.reload(scavenger_tools)
+        executor = get_stage_runtime(RUNTIME_SCAVENGER)
+        assert executor is scavenger_tools.scavenger_stage_executor, (
+            "importing the scavenger tools module must register the scavenger stage runtime executor"
+        )
+
+    async def test_executor_rejects_empty_prompt_without_touching_fleet(self):
+        from contrib.skills.scavenger.tools import scavenger_stage_executor
+        from decafclaw.schedule_stages import StageFailure
+
+        def _no_fleet():
+            raise AssertionError("fleet config must not be read for an empty-prompt stage")
+
+        with patch("contrib.skills.scavenger.tools.load_fleet_config", side_effect=_no_fleet):
+            with pytest.raises(StageFailure, match="no command to run"):
+                await scavenger_stage_executor(self._stage(prompt=""))
+
+    async def test_executor_dispatches_prompt_as_fleet_job(self):
+        from contrib.skills.scavenger.scavenger import HostConfig
+        from contrib.skills.scavenger.tools import scavenger_stage_executor
+
+        host = HostConfig(
+            name="desktop-linux", ssh_alias="scavenger-desktop", os="linux", engine="podman", arch="x86_64"
+        )
+        seen_commands: list[str] = []
+
+        def fake_execute_job(job_host, command, **kwargs):
+            seen_commands.append(command)
+            kwargs["stdout"].write("all tests passed\n")
+            return 0
+
+        with (
+            patch("contrib.skills.scavenger.tools.load_fleet_config", return_value={"desktop-linux": host}),
+            patch("contrib.skills.scavenger.tools.select_best_host", return_value=(host, MagicMock())),
+            patch("contrib.skills.scavenger.tools.execute_job", side_effect=fake_execute_job),
+        ):
+            result = await scavenger_stage_executor(self._stage(prompt="pytest tests/"))
+
+        assert seen_commands == ["pytest tests/"], "the stage prompt is the fleet job command"
+        assert "desktop-linux" in result
+        assert "all tests passed" in result
+
+    async def test_executor_raises_on_nonzero_exit(self):
+        from contrib.skills.scavenger.scavenger import HostConfig
+        from contrib.skills.scavenger.tools import scavenger_stage_executor
+        from decafclaw.schedule_stages import StageFailure
+
+        host = HostConfig(name="desktop-linux", ssh_alias="scavenger-desktop")
+
+        def failing_job(job_host, command, **kwargs):
+            kwargs["stdout"].write("command not found\n")
+            return 127
+
+        with (
+            patch("contrib.skills.scavenger.tools.load_fleet_config", return_value={"desktop-linux": host}),
+            patch("contrib.skills.scavenger.tools.select_best_host", return_value=(host, MagicMock())),
+            patch("contrib.skills.scavenger.tools.execute_job", side_effect=failing_job),
+        ):
+            with pytest.raises(StageFailure, match="127"):
+                await scavenger_stage_executor(self._stage())
+
+    async def test_executor_raises_when_no_eligible_host(self):
+        from contrib.skills.scavenger.scavenger import HostConfig
+        from contrib.skills.scavenger.tools import scavenger_stage_executor
+        from decafclaw.schedule_stages import StageFailure
+
+        host = HostConfig(name="desktop-linux", ssh_alias="scavenger-desktop")
+        with (
+            patch("contrib.skills.scavenger.tools.load_fleet_config", return_value={"desktop-linux": host}),
+            patch(
+                "contrib.skills.scavenger.tools.select_best_host",
+                side_effect=RuntimeError("No eligible scavenger host available"),
+            ),
+        ):
+            with pytest.raises(StageFailure, match="No eligible scavenger host"):
+                await scavenger_stage_executor(self._stage())
+
+    async def test_executor_raises_when_fleet_unconfigured(self):
+        from contrib.skills.scavenger.tools import scavenger_stage_executor
+        from decafclaw.schedule_stages import StageFailure
+
+        with patch("contrib.skills.scavenger.tools.load_fleet_config", return_value={}):
+            with pytest.raises(StageFailure, match="fleet"):
+                await scavenger_stage_executor(self._stage())
+
+    async def test_executor_raises_on_job_timeout(self):
+        import subprocess
+
+        from contrib.skills.scavenger.scavenger import HostConfig
+        from contrib.skills.scavenger.tools import scavenger_stage_executor
+        from decafclaw.schedule_stages import StageFailure
+
+        host = HostConfig(name="desktop-linux", ssh_alias="scavenger-desktop")
+
+        def timing_out(job_host, command, **kwargs):
+            raise subprocess.TimeoutExpired(cmd="ssh", timeout=1800)
+
+        with (
+            patch("contrib.skills.scavenger.tools.load_fleet_config", return_value={"desktop-linux": host}),
+            patch("contrib.skills.scavenger.tools.select_best_host", return_value=(host, MagicMock())),
+            patch("contrib.skills.scavenger.tools.execute_job", side_effect=timing_out),
+        ):
+            with pytest.raises(StageFailure, match="timed out"):
+                await scavenger_stage_executor(self._stage())

@@ -2,6 +2,7 @@
 /* istanbul ignore file */
 /* tslint:disable */
 /* eslint-disable */
+import type { JsonValue } from './JsonValue';
 export type ScheduleResponse = {
     name: string;
     source_tier: ScheduleResponse.source_tier;
@@ -26,6 +27,7 @@ export type ScheduleResponse = {
     trigger?: Record<string, string>;
     deadman?: string;
     quiet_streak?: number;
+    stages?: Array<JsonValue>;
     unknown_keys: Array<string>;
     frontmatter_raw: string;
     body: string;

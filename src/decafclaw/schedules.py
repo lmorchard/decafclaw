@@ -12,6 +12,7 @@ from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import TYPE_CHECKING
+from uuid import uuid4
 
 import yaml
 from croniter import croniter
@@ -23,6 +24,22 @@ from .run_mode import (
     parse_run_mode,
     resolve_run_mode,
     run_mode_prompt_block,
+)
+from .schedule_stages import (
+    DEFAULT_STAGE_CONCURRENCY,
+    RUNTIME_LOCAL,
+    Stage,
+    StageFailure,
+    get_stage_runtime,
+    parse_stages,
+    run_stage_pipeline,
+    stage_do,
+    stage_group,
+    stage_prompt,
+    stage_runtime,
+    stage_with,
+    stages_to_frontmatter,
+    validate_stages_patch,
 )
 from .schedule_triggers import (
     TriggerDecision,
@@ -145,6 +162,11 @@ class ScheduleTask:
     # See decafclaw/schedule_silence.py.
     deadman: str = ""
     quiet_streak: int = 0
+    # Integer stage grouping (#2169): an ordered list of canonical stage
+    # dicts (see schedule_stages.parse_stages). Stages sharing a `group`
+    # run concurrently; the pipeline advances groups only on clean success.
+    # Empty = single-turn task (the historical behavior).
+    stages: list[Stage] = field(default_factory=list)
     # Frontmatter keys the parser does not recognize. Diagnostic only —
     # never serialized back, never patchable. Exists so a typo'd key is
     # visible in the UI instead of being silently dropped (#729).
@@ -179,6 +201,7 @@ _KNOWN_FRONTMATTER_KEYS = frozenset(
         "deadman",
         "quiet-streak",
         "quiet_streak",
+        "stages",
     }
 )
 
@@ -204,6 +227,7 @@ VALID_PATCH_KEYS = frozenset(
         "requires_capacity",
         "deadman",
         "quiet_streak",
+        "stages",
     }
 )
 
@@ -348,6 +372,11 @@ def parse_schedule_file(path: Path) -> ScheduleTask | None:
 
     deadman, quiet_streak = _parse_silence_frontmatter(meta, path.name)
 
+    # Integer stage grouping (#2169): an ordered list of stages tagged
+    # with integer groups. Invalid entries are skipped with a warning —
+    # a typo'd stage must not reject the whole schedule file.
+    stages = parse_stages(meta.get("stages"), context=f"schedule {path.name!r}")
+
     return ScheduleTask(
         name=path.stem,
         schedule=schedule,
@@ -371,6 +400,7 @@ def parse_schedule_file(path: Path) -> ScheduleTask | None:
         trigger=trigger,
         deadman=deadman,
         quiet_streak=quiet_streak,
+        stages=stages,
         unknown_keys=unknown_keys,
     )
 
@@ -465,7 +495,8 @@ def serialize_to_markdown(task: ScheduleTask) -> str:
     Frontmatter includes only fields with values. Field order:
     schedule, enabled (only if false), channel, model, run-mode (only if
     set), allowed-tools, pre_script, heavy (only if true),
-    requires-capacity, required-skills, email-recipients.
+    requires-capacity, required-skills, email-recipients, deadman,
+    quiet-streak, stages (only if set).
     """
     fm: dict = {"schedule": task.schedule}
     if task.trigger:
@@ -502,6 +533,8 @@ def serialize_to_markdown(task: ScheduleTask) -> str:
         fm["deadman"] = task.deadman
     if task.quiet_streak:
         fm["quiet-streak"] = task.quiet_streak
+    if task.stages:
+        fm["stages"] = stages_to_frontmatter(task.stages)
     fm_text = yaml.safe_dump(fm, sort_keys=False).rstrip()
     return f"---\n{fm_text}\n---\n\n{task.body}\n"
 
@@ -529,38 +562,15 @@ def _validated_run_mode_patch(raw: object, *, name: str) -> str:
     return parsed.value
 
 
-def write_overlay(config, name: str, patch: dict) -> ScheduleTask:
-    """Apply patch to current effective state and write full resolved
-    task to disk. Returns the newly resolved task.
+def _validate_patch_fields(patch: dict, name: str) -> None:
+    """Validate and normalize ``write_overlay`` patch values in place.
 
-    Patch keys (all optional): enabled (bool), schedule (str), trigger (dict),
-    body (str), channel (str), allowed_tools (list[str]), required_skills
-    (list[str]), shell_patterns (list[str]), email_recipients (list[str]),
-    model (str), run_mode (str, "" clears the override), pre_script (str),
-    heavy (bool), requires_capacity (str), deadman (str), quiet_streak (int).
-
-    Write targets:
-    - workspace source → workspace/schedules/{name}.md (in-place edit)
-    - admin source (standalone) → data/{agent_id}/schedules/{name}.md (in-place edit)
-    - skill SCHEDULE.md source (bundled/admin/extra) → data/{agent_id}/schedules/{name}.md (creates overlay)
-
-    Raises KeyError if the schedule name is not found.
-    Raises ValueError if the name is unsafe or the cron expression is invalid.
+    Split out of :func:`write_overlay` to keep its cyclomatic complexity
+    under the code-health ratchet: every field validator is a guard that
+    raises ``ValueError`` (the route turns that into a 400) rather than
+    silently dropping or coercing a bad value. Mutates ``patch`` so the
+    normalized values flow into the ``replace(...)`` call.
     """
-    tasks = {t.name: t for t in discover_schedules(config)}
-    base = tasks.get(name)
-    if base is None:
-        raise KeyError(name)
-
-    # Treat null (None) values as "leave unchanged" rather than overwriting.
-    patch = {k: v for k, v in patch.items() if v is not None}
-
-    # Reject unrecognized patch keys.
-    unknown = set(patch) - VALID_PATCH_KEYS
-    if unknown:
-        keys_str = ", ".join(sorted(unknown))
-        raise ValueError(f"unrecognized patch key(s): {keys_str}")
-
     # Validate cron expression before touching disk.
     if "schedule" in patch:
         if not isinstance(patch["schedule"], str):
@@ -585,8 +595,14 @@ def write_overlay(config, name: str, patch: dict) -> ScheduleTask:
     if "run_mode" in patch:
         patch["run_mode"] = _validated_run_mode_patch(patch["run_mode"], name=name)
 
-    # Validate list fields — reject non-list values (e.g. comma-separated strings)
-    # rather than silently iterating characters.
+    # Integer stage grouping (#2169): strict validation — a malformed
+    # stage entry raises ValueError (400) instead of silently dropping
+    # the stage. An empty list clears the stage pipeline.
+    if "stages" in patch:
+        patch["stages"] = validate_stages_patch(patch["stages"], name=name)
+
+    # Validate list fields — reject non-list values (e.g. comma-separated
+    # strings) rather than silently iterating characters.
     for list_field in (
         "allowed_tools",
         "disallowed_tools",
@@ -619,6 +635,43 @@ def write_overlay(config, name: str, patch: dict) -> ScheduleTask:
         if val < 0:
             raise ValueError("quiet_streak must be a non-negative integer")
         patch["quiet_streak"] = val
+
+
+def write_overlay(config, name: str, patch: dict) -> ScheduleTask:
+    """Apply patch to current effective state and write full resolved
+    task to disk. Returns the newly resolved task.
+
+    Patch keys (all optional): enabled (bool), schedule (str), trigger (dict),
+    body (str), channel (str), allowed_tools (list[str]), required_skills
+    (list[str]), shell_patterns (list[str]), email_recipients (list[str]),
+    model (str), run_mode (str, "" clears the override), pre_script (str),
+    heavy (bool), requires_capacity (str), deadman (str), quiet_streak (int),
+    stages (list of stage mappings, [] clears the pipeline).
+
+    Write targets:
+    - workspace source → workspace/schedules/{name}.md (in-place edit)
+    - admin source (standalone) → data/{agent_id}/schedules/{name}.md (in-place edit)
+    - skill SCHEDULE.md source (bundled/admin/extra) → data/{agent_id}/schedules/{name}.md (creates overlay)
+
+    Raises KeyError if the schedule name is not found.
+    Raises ValueError if the name is unsafe or the cron expression is invalid.
+    """
+    tasks = {t.name: t for t in discover_schedules(config)}
+    base = tasks.get(name)
+    if base is None:
+        raise KeyError(name)
+
+    # Treat null (None) values as "leave unchanged" rather than overwriting.
+    patch = {k: v for k, v in patch.items() if v is not None}
+
+    # Reject unrecognized patch keys.
+    unknown = set(patch) - VALID_PATCH_KEYS
+    if unknown:
+        keys_str = ", ".join(sorted(unknown))
+        raise ValueError(f"unrecognized patch key(s): {keys_str}")
+
+    # Validate/normalize every patched field before touching disk.
+    _validate_patch_fields(patch, name)
     updated = replace(
         base,
         enabled=patch.get("enabled", base.enabled),
@@ -640,6 +693,7 @@ def write_overlay(config, name: str, patch: dict) -> ScheduleTask:
         requires_capacity=str(patch.get("requires_capacity", base.requires_capacity)).strip(),
         deadman=str(patch.get("deadman", base.deadman)).strip(),
         quiet_streak=int(patch.get("quiet_streak", base.quiet_streak)),
+        stages=list(patch.get("stages", base.stages)),
     )
 
     if base.source == "workspace":
@@ -1136,23 +1190,15 @@ async def _record_silence(config, event_bus, task: ScheduleTask, *, ok: bool, co
         log.warning("Failed to emit stall alert for %r: %s", task.name, e)
 
 
-async def run_schedule_task(config, event_bus, manager, task: ScheduleTask, conv_id: str | None = None) -> dict:
-    """Run a single scheduled task as an agent turn via ConversationManager.
+def _resolve_tool_policy(task: ScheduleTask, skill_dir: str):
+    """Return ``(allowed_tools_set, preapproved, shell_patterns, email_recipients)``.
 
-    If conv_id is provided, use it; otherwise generate from task.name + now.
-    Returns {"task_name", "channel", "response", "is_ok", "context_id"}.
+    Frontmatter always RESTRICTS which tools are visible. It only GRANTS
+    pre-approval at a human-controlled tier — an agent-writable schedule
+    must not be able to approve its own shell commands (#731). Shared by
+    the single-turn and stage-pipeline run paths so the grant logic lives
+    in exactly one place.
     """
-    from .context import TaskMode
-    from .conversation_manager import TurnKind
-
-    if conv_id is None:
-        timestamp = datetime.now().strftime("%Y%m%d-%H%M%S")
-        conv_id = f"schedule-{task.name}-{timestamp}"
-    channel = task.channel or f"schedule:{task.name}"
-
-    # Frontmatter always RESTRICTS which tools are visible. It only GRANTS
-    # pre-approval at a human-controlled tier — an agent-writable schedule
-    # must not be able to approve its own shell commands (#731).
     trusted = task.source in _PREAPPROVAL_TIERS
 
     allowed_tools_set = None
@@ -1168,15 +1214,91 @@ async def run_schedule_task(config, event_bus, manager, task: ScheduleTask, conv
         if trusted:
             preapproved = set(task.allowed_tools)
 
-    skill_dir = _resolve_skill_dir(config, task)
     shell_patterns = None
     if trusted and task.shell_patterns:
         shell_patterns = [p.replace("$SKILL_DIR", skill_dir) for p in task.shell_patterns]
 
+    email_recipients = (task.email_recipients or None) if trusted else None
+    return allowed_tools_set, preapproved, shell_patterns, email_recipients
+
+
+async def _activate_required_skills(ctx: "Context", config, required_skills: list[str], task_name: str) -> None:
+    """Pre-activate a scheduled task's required skills, with the #731 gate.
+
+    Shared by the single-turn and stage-pipeline run paths. Each skill
+    still passes ``grants_schedule_capability`` — a denied skill is
+    recorded on ``ctx.skills.activation_denials`` and skipped.
+    """
+    if not required_skills:
+        return
+    discovered = config.discovered_skills
+    skill_map = {s.name: s for s in discovered}
+    from .tools.skill_tools import activate_skill_internal
+
+    for skill_name in required_skills:
+        skill_info = skill_map.get(skill_name)
+        if skill_info and not grants_schedule_capability(skill_info):
+            # Activation imports and execs the skill's tools.py, so
+            # `required-skills` is a code-execution grant (#731).
+            # `workspace/skills/` is agent-writable AND the
+            # highest-precedence scan entry, so an agent-authored
+            # skill shadows a bundled one of the same name — which
+            # makes this reachable from a *trusted* schedule too.
+            # activate_skill already refuses workspace tier on an
+            # unattended turn (#649); this is the same rule for the
+            # path that never went through it. The one exception is
+            # an explicit name-based promotion via
+            # config.trusted_workspace_skills (#2099): the user
+            # listed this frontmatter name as trusted to run
+            # unattended, so `grants_schedule_capability` admits it.
+            log.warning(
+                "Skipping workspace-tier skill '%s' required by task "
+                "'%s': workspace skills are not activated on "
+                "scheduled turns (list the name in "
+                "config.trusted_workspace_skills to promote it)",
+                skill_name,
+                task_name,
+            )
+            ctx.skills.activation_denials.append(skill_name)
+            continue
+        if skill_info:
+            try:
+                await activate_skill_internal(ctx, skill_info)
+            except Exception as e:
+                log.error(f"Failed to activate skill '{skill_name}' for task '{task_name}': {e}")
+                ctx.skills.activation_denials.append(skill_name)
+            # The task prompt carries this skill's body in
+            # <loaded_skills>; skip it in <activated_skills> (#1823).
+            ctx.skills.body_in_prompt.add(skill_name)
+
+
+async def run_schedule_task(config, event_bus, manager, task: ScheduleTask, conv_id: str | None = None) -> dict:
+    """Run a single scheduled task as an agent turn via ConversationManager.
+
+    If conv_id is provided, use it; otherwise generate from task.name + now.
+    Returns {"task_name", "channel", "response", "is_ok", "context_id"}.
+
+    A task declaring ``stages:`` (#2169) runs as a stage pipeline instead:
+    each stage becomes its own scheduled turn, stages sharing an integer
+    group run concurrently, and groups advance in ascending order.
+    """
+    if task.stages:
+        return await _run_stage_pipeline(config, event_bus, manager, task)
+
+    from .context import TaskMode
+    from .conversation_manager import TurnKind
+
+    if conv_id is None:
+        timestamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+        conv_id = f"schedule-{task.name}-{timestamp}"
+    channel = task.channel or f"schedule:{task.name}"
+
+    skill_dir = _resolve_skill_dir(config, task)
+    allowed_tools_set, preapproved, shell_patterns, email_recipients = _resolve_tool_policy(task, skill_dir)
+
     # Per-task settings applied after the manager creates the context
     required_skills = list(task.required_skills)
     task_model = task.model
-    email_recipients = (task.email_recipients or None) if trusted else None
 
     # Effective run mode for this turn (#2654): pipeline override > most
     # restrictive skill override > global default. Reported in the prompt
@@ -1204,47 +1326,8 @@ async def run_schedule_task(config, event_bus, manager, task: ScheduleTask, conv
         # Override channel info so events land in the right place
         ctx.channel_id = channel
         ctx.channel_name = channel
-        # Pre-activate required skills
-        if required_skills:
-            discovered = config.discovered_skills
-            skill_map = {s.name: s for s in discovered}
-            from .tools.skill_tools import activate_skill_internal
-
-            for skill_name in required_skills:
-                skill_info = skill_map.get(skill_name)
-                if skill_info and not grants_schedule_capability(skill_info):
-                    # Activation imports and execs the skill's tools.py, so
-                    # `required-skills` is a code-execution grant (#731).
-                    # `workspace/skills/` is agent-writable AND the
-                    # highest-precedence scan entry, so an agent-authored
-                    # skill shadows a bundled one of the same name — which
-                    # makes this reachable from a *trusted* schedule too.
-                    # activate_skill already refuses workspace tier on an
-                    # unattended turn (#649); this is the same rule for the
-                    # path that never went through it. The one exception is
-                    # an explicit name-based promotion via
-                    # config.trusted_workspace_skills (#2099): the user
-                    # listed this frontmatter name as trusted to run
-                    # unattended, so `grants_schedule_capability` admits it.
-                    log.warning(
-                        "Skipping workspace-tier skill '%s' required by task "
-                        "'%s': workspace skills are not activated on "
-                        "scheduled turns (list the name in "
-                        "config.trusted_workspace_skills to promote it)",
-                        skill_name,
-                        task.name,
-                    )
-                    ctx.skills.activation_denials.append(skill_name)
-                    continue
-                if skill_info:
-                    try:
-                        await activate_skill_internal(ctx, skill_info)
-                    except Exception as e:
-                        log.error(f"Failed to activate skill '{skill_name}' for task '{task.name}': {e}")
-                        ctx.skills.activation_denials.append(skill_name)
-                    # The task prompt carries this skill's body in
-                    # <loaded_skills>; skip it in <activated_skills> (#1823).
-                    ctx.skills.body_in_prompt.add(skill_name)
+        # Pre-activate required skills (#731 capability gate inside)
+        await _activate_required_skills(ctx, config, required_skills, task.name)
 
     try:
         if task.required_servers:
@@ -1336,6 +1419,184 @@ async def run_schedule_task(config, event_bus, manager, task: ScheduleTask, conv
             f"[error: {e}]",
             ok=False,
             conv_id=conv_id,
+        )
+        return {
+            "task_name": task.name,
+            "channel": channel,
+            "response": f"[error: scheduled task failed: {e}]",
+            "is_ok": False,
+            "context_id": None,
+        }
+
+
+async def _run_stage_pipeline(config, event_bus, manager, task: ScheduleTask) -> dict:
+    """Run a staged pipeline task (#2169): groups ascend, stages within
+    each group run concurrently under ``schedules.stage_concurrency``.
+
+    Each stage becomes its own scheduled turn:
+
+    - ``runtime: local`` stages run via the agent loop, exactly like a
+      single-turn task (same tool policy, skill gates, run-mode block).
+    - ``runtime: scavenger`` stages dispatch through the executor
+      registered for that runtime
+      (``schedule_stages.register_stage_runtime``); with no executor
+      registered, the stage fails with an explicit error instead of
+      silently running locally.
+
+    Any stage failure halts the pipeline: later groups do not run, and
+    the failure context (stage, group, error) rides the response and
+    notification.
+    """
+    from .context import TaskMode
+    from .conversation_manager import TurnKind
+
+    channel = task.channel or f"schedule:{task.name}"
+    timestamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+    skill_dir = _resolve_skill_dir(config, task)
+    allowed_tools_set, preapproved, shell_patterns, email_recipients = _resolve_tool_policy(task, skill_dir)
+
+    # Effective run mode for this run (#2654): pipeline override > most
+    # restrictive skill override > global default — same resolution as
+    # the single-turn path.
+    skill_map = {s.name: s for s in config.discovered_skills}
+    task_skills = [skill_map[name] for name in task.required_skills if name in skill_map]
+    effective_run_mode = resolve_run_mode(config, task=task, skills=task_skills)
+
+    try:
+        if task.required_servers:
+            from .mcp_client import MCPReadinessError, get_registry
+
+            registry = get_registry()
+            if not registry:
+                raise MCPReadinessError(
+                    f"Required MCP server(s) {task.required_servers} declared for task {task.name!r}, but MCP is not initialized"
+                )
+            await registry.wait_for_servers(task.required_servers, timeout=task.server_timeout)
+
+        from .polling import build_task_preamble
+
+        preamble = build_task_preamble("scheduled task", task.name)
+        # Pre-script runs once per pipeline (not per stage) so a script
+        # with side effects isn't N-executed; its output rides every
+        # stage prompt like the single-turn path.
+        pre_output = await _run_pre_script(config, task)
+        pre_block = f"<pre_script_output>\n{pre_output.rstrip()}\n</pre_script_output>\n\n" if pre_output else ""
+        run_mode_block = run_mode_prompt_block(effective_run_mode)
+
+        async def _run_local_stage(stage: Stage) -> str:
+            """Run one stage as a local scheduled turn; raise on failure."""
+            stage_name = stage_do(stage)
+            stage_conv = f"schedule-{task.name}-{timestamp}-stage-{uuid4().hex[:8]}"
+            stage_model = stage_with(stage) or task.model
+            # The stage's `do` skill joins the task's required skills for
+            # this turn only — same #731 capability gate as before.
+            stage_skills = list(task.required_skills)
+            if stage_name and stage_name not in stage_skills:
+                stage_skills.append(stage_name)
+
+            async def setup_stage_ctx(ctx: "Context") -> None:
+                if stage_model:
+                    ctx.active_model = stage_model
+                if allowed_tools_set is not None:
+                    ctx.tools.allowed = allowed_tools_set
+                    ctx.tools.preapproved = preapproved
+                if task.disallowed_tools:
+                    ctx.tools.disallowed = set(task.disallowed_tools)
+                if shell_patterns:
+                    ctx.tools.preapproved_shell_patterns = shell_patterns
+                if email_recipients is not None:
+                    ctx.tools.preapproved_email_recipients = email_recipients
+                # Override channel info so events land in the right place
+                ctx.channel_id = channel
+                ctx.channel_name = channel
+                await _activate_required_skills(ctx, config, stage_skills, task.name)
+
+            body = substitute_skill_placeholders(stage_prompt(stage) or task.body, skill_dir=skill_dir)
+            loaded_skills = _render_required_skill_bodies(config, stage_skills)
+            prompt = preamble + run_mode_block + (f"{loaded_skills}\n\n" if loaded_skills else "") + pre_block + body
+            future = await manager.enqueue_turn(
+                conv_id=stage_conv,
+                kind=TurnKind.SCHEDULED_TASK,
+                prompt=prompt,
+                history=[],
+                task_mode=TaskMode.SCHEDULED,
+                user_id=f"schedule-{task.source}",
+                context_setup=setup_stage_ctx,
+                metadata={
+                    "task_name": task.name,
+                    "channel": channel,
+                    "run_mode": effective_run_mode,
+                    "stage_do": stage_name,
+                    "stage_group": stage_group(stage),
+                    "stage_runtime": stage_runtime(stage),
+                },
+            )
+            result = await future
+            if result is None:
+                raise StageFailure(f"stage {stage_name!r} produced no result")
+            termination = getattr(result, "termination_reason", None)
+            if termination is not None:
+                raise StageFailure(f"stage {stage_name!r} ended abnormally: {termination}")
+            return result.text or ""
+
+        async def _execute(stage: Stage) -> str:
+            runtime = stage_runtime(stage)
+            if runtime == RUNTIME_LOCAL:
+                return await _run_local_stage(stage)
+            executor = get_stage_runtime(runtime)
+            if executor is None:
+                raise StageFailure(
+                    f"no stage runtime executor registered for {runtime!r}; "
+                    f"the runtime that owns it must be loaded before stage {stage_do(stage)!r} can run"
+                )
+            return await executor(stage)
+
+        try:
+            stage_concurrency = int(config.schedules.stage_concurrency)
+        except (TypeError, ValueError):
+            log.warning("schedules.stage_concurrency is not a usable int; using %d", DEFAULT_STAGE_CONCURRENCY)
+            stage_concurrency = DEFAULT_STAGE_CONCURRENCY
+        pipeline = await run_stage_pipeline(task.stages, _execute, concurrency=stage_concurrency)
+
+        if pipeline.ok:
+            parts = [
+                f"[stage {stage_do(outcome.stage)}] {outcome.text.strip() or '(no response)'}"
+                for outcome in pipeline.outcomes
+            ]
+            response_text = "\n".join(parts) if parts else "(no stages ran)"
+            ok = True
+        else:
+            failed = pipeline.failure
+            detail = failed.error if failed is not None else "unknown error"
+            failed_do = stage_do(failed.stage) if failed is not None else "?"
+            response_text = (
+                f"[error: stage {failed_do!r} (group {pipeline.halted_group}) failed: {detail}; "
+                f"pipeline halted — later groups were not run]"
+            )
+            ok = False
+        # A halted pipeline is not silence — record it so any dead-man
+        # baseline resets and the quiet streak breaks (#958).
+        await _record_silence(config, event_bus, task, ok=ok)
+        await _notify_task_complete(config, event_bus, task.name, response_text, ok)
+        return {
+            "task_name": task.name,
+            "channel": channel,
+            "response": response_text,
+            "is_ok": ok,
+            "context_id": None,
+        }
+    except Exception as e:
+        log.error(f"Scheduled task '{task.name}' failed: {e}", exc_info=True)
+        # A crashed run is not silence — it already alerts loudly via the
+        # error notification below. Record it as non-quiet so it resets any
+        # quiet streak / dead-man baseline (#958).
+        await _record_silence(config, event_bus, task, ok=False)
+        await _notify_task_complete(
+            config,
+            event_bus,
+            task.name,
+            f"[error: {e}]",
+            ok=False,
         )
         return {
             "task_name": task.name,
