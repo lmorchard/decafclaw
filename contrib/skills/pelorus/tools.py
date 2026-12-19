@@ -188,7 +188,7 @@ async def pelorus_desktop(ctx: "Context" = None) -> ToolResult:
             suffix = f" [{' '.join(flags)}]" if flags else ""
             lines.append(
                 f"#{window.get('id')} {window.get('app_id', '?')} "
-                f"\"{window.get('title', '')}\" @{geometry} pid={window.get('pid')}{suffix}"
+                f'"{window.get("title", "")}" @{geometry} pid={window.get("pid")}{suffix}'
             )
         text = "\n".join(lines)
 

@@ -116,10 +116,15 @@ async def test_desktop_renders_windows(monkeypatch):
         "wm": True,
         "focus": 1,
         "windows": [
-            {"id": 1, "app_id": "xfce4-terminal", "title": "Terminal", "rect": [549, 246, 822, 535],
-             "focused": True, "pid": 507},
-            {"id": 2, "app_id": "thunar", "title": "Files", "rect": [10, 20, 400, 300],
-             "minimized": True, "pid": 612},
+            {
+                "id": 1,
+                "app_id": "xfce4-terminal",
+                "title": "Terminal",
+                "rect": [549, 246, 822, 535],
+                "focused": True,
+                "pid": 507,
+            },
+            {"id": 2, "app_id": "thunar", "title": "Files", "rect": [10, 20, 400, 300], "minimized": True, "pid": 612},
         ],
     }
     _install(monkeypatch, get=_FakeResponse(json_body=payload))
@@ -167,7 +172,7 @@ async def test_look_returns_outline(monkeypatch):
     _install(monkeypatch, get=_FakeResponse(text=outline))
     result = await pelorus.pelorus_look(None, window_id=1)
     assert result.status is ToolStatus.SUCCESS
-    assert '@1354,270' in result.text
+    assert "@1354,270" in result.text
     assert "\n" in result.text
 
 
