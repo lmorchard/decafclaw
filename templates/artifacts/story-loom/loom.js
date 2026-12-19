@@ -102,6 +102,13 @@ async function write(promise) {
   }
 }
 
+// The drawer and the board share one rule: a share we cannot write must not
+// offer edits. `noAccess` (revoked share) implies `readOnly` in practice, but
+// both are checked so a stale access callback can never re-enable a field.
+function editable() {
+  return !readOnly && !noAccess;
+}
+
 function renderStatus() {
   let text;
   if (noAccess) text = "This page no longer has access to the board.";
@@ -111,7 +118,7 @@ function renderStatus() {
   else if (readOnly) text = "Read-only";
   else text = loaded ? "Saved" : "Loading…";
   statusEl.textContent = text;
-  const writable = !readOnly && !noAccess && !disconnected;
+  const writable = editable() && !disconnected;
   addLaneBtn.hidden = !writable || !loaded;
   addCardForm.hidden = !writable || lanes.length === 0;
   addCardLane.disabled = !writable;
@@ -311,7 +318,14 @@ function renderCard(card) {
 function renderBoard() {
   if (dragging || laneEditing) return; // never yank DOM mid-drag or mid-edit
   boardEl.replaceChildren();
-  const showWelcome = loaded && lanes.length === 0 && cards.length === 0 && !noAccess;
+  if (noAccess) {
+    // The no-access welcome owns the page; the store read error that follows
+    // a revoked share must not overwrite it with the no-store advice.
+    welcomeEl.hidden = false;
+    boardEl.hidden = true;
+    return;
+  }
+  const showWelcome = loaded && lanes.length === 0 && cards.length === 0;
   welcomeEl.hidden = !showWelcome;
   boardEl.hidden = showWelcome;
   if (showWelcome) return;
@@ -420,6 +434,7 @@ const saveTimers = new Map();
 const pendingSaves = new Map(); // field -> latest value
 
 function scheduleSave(field, value) {
+  if (!editable()) return;
   pendingSaves.set(field, value);
   clearTimeout(saveTimers.get(field));
   saveTimers.set(
@@ -502,7 +517,12 @@ function refreshDrawer() {
   cardLane.value = card.lane ?? "";
   const words = countWords(card.body);
   cardWords.textContent = words === 0 ? "No words yet" : `${words} ${words === 1 ? "word" : "words"}`;
-  cardDelete.hidden = readOnly;
+  const canEdit = editable();
+  cardTitle.disabled = !canEdit;
+  cardBody.disabled = !canEdit;
+  cardTags.disabled = !canEdit;
+  cardLane.disabled = !canEdit;
+  cardDelete.hidden = !canEdit;
 }
 
 // Two-step destructive confirmations: first click arms, second confirms.
@@ -551,7 +571,7 @@ cardTitle.addEventListener("input", () => scheduleSave("title", cardTitle.value)
 cardBody.addEventListener("input", () => scheduleSave("body", cardBody.value));
 cardTags.addEventListener("input", () => scheduleSave("tags", cardTags.value));
 cardLane.addEventListener("change", () => {
-  if (openCardKey !== null) write(moveCard(openCardKey, cardLane.value, null));
+  if (openCardKey !== null && editable()) write(moveCard(openCardKey, cardLane.value, null));
 });
 cardDelete.addEventListener("click", () => {
   if (openCardKey === null) return;
@@ -606,10 +626,14 @@ onValue(
   },
   (failure) => {
     if (failure?.code === "no-store") {
-      showWelcome(
-        "No JSON store here",
-        "This page is not served from a Television artifact with its own store, so the board cannot load data. Register the folder as a path artifact — the recipe is in templates/artifacts/story-loom/README.md.",
-      );
+      // A revoked share surfaces as no-store too; keep the no-access welcome
+      // that onAccessChanged already rendered instead of blaming registration.
+      if (!noAccess) {
+        showWelcome(
+          "No JSON store here",
+          "This page is not served from a Television artifact with its own store, so the board cannot load data. Register the folder as a path artifact — the recipe is in templates/artifacts/story-loom/README.md.",
+        );
+      }
       return;
     }
     report(failure);
