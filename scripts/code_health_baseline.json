@@ -76,9 +76,9 @@
       "cc": 24
     },
     "src/decafclaw/conversation_manager.py": {
-      "lines": 3507,
+      "lines": 3508,
       "cc": 36,
-      "_reason": "#2447: the memory-retention issue requires live conversation/cache counts in health and metrics output; that needs a 3-line public conversation_counts() accessor beside get_busy_conversations() (ruff format enforces the blank-line separator, so a method cannot fit the old budget). 3506 -> 3507."
+      "_reason": "#2447: the memory-retention issue requires live conversation/cache counts in health and metrics output; that needs a 3-line public conversation_counts() accessor beside get_busy_conversations() (ruff format enforces the blank-line separator, so a method cannot fit the old budget). 3506 -> 3507. #1675: the server-side confirmation timeout emit gains a `timed_out: true` field so clients can tell a synthesized deadline denial from a human decision. 3507 -> 3508."
     },
     "src/decafclaw/eval/__main__.py": {
       "cc": 28

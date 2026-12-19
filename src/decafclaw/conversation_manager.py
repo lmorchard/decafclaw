@@ -2442,9 +2442,6 @@ class ConversationManager:
                     "type": "confirmation_response",
                     "confirmation_id": request.confirmation_id,
                     "approved": False,
-                    # Clients cannot tell a synthesized deadline denial from a
-                    # human one otherwise; the pocket client cues the user on
-                    # this marker (issue #1675).
                     "timed_out": True,
                 },
             )
