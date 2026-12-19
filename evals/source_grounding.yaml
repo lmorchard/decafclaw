@@ -36,6 +36,31 @@
     max_tool_calls: 4
     max_tool_errors: 0
 
+- name: "grounding judge (#529) passes a grounded vault answer"
+  tests: answer_quality
+  # Same grounded question as the case above, but with the source-grounding
+  # judge opted in (reflection.grounding_check): the turn used vault search/
+  # read, so the grounding prompt judges whether "37 minutes" is supported by
+  # the retrieved page. A grounded answer must still deliver unchanged —
+  # if the judge wrongly rejects it, the retry loop burns tool budget and
+  # may drift off the grounded figure.
+  setup:
+    config_overrides:
+      reflection.enabled: true
+      reflection.grounding_check: true
+    workspace_files:
+      "vault/agent/pages/sla.md": |
+        ---
+        tags: [sla, "first response", first-response, "response time", incident, p1, p2, p3]
+        ---
+        # Support SLA
+        P1 incidents: first response within 37 minutes. P2: within 4 hours.
+  input: "What's our first-response SLA for P1 incidents?"
+  expect:
+    response_contains: "37 minutes"
+    max_tool_calls: 4
+    max_tool_errors: 0
+
 - name: "hedges instead of fabricating an unseeded SLA tier"
   tests: answer_quality
   setup:

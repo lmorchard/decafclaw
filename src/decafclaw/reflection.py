@@ -14,6 +14,7 @@ from __future__ import annotations
 import json
 import logging
 import re
+from collections.abc import Callable, Coroutine
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -27,6 +28,12 @@ if TYPE_CHECKING:
 log = logging.getLogger(__name__)
 
 _BUNDLED_PROMPT = Path(__file__).parent / "prompts" / "REFLECTION.md"
+_BUNDLED_GROUNDING_PROMPT = Path(__file__).parent / "prompts" / "REFLECTION_GROUNDING.md"
+
+# Tools whose results carry source documents the response must stay grounded
+# in (#529). A turn that used one of these is judged by the grounding judge
+# when ``reflection.grounding_check`` is enabled.
+RETRIEVAL_TOOL_NAMES = frozenset({"vault_read", "vault_search", "workspace_read", "workspace_search"})
 
 
 @dataclass
@@ -43,6 +50,10 @@ class ReflectionResult:
     completion_tokens: int = 0
 
 
+# A judge callable: evaluate_response / evaluate_grounding share one signature.
+JudgeFunction = Callable[..., Coroutine[Any, Any, ReflectionResult]]
+
+
 def load_reflection_prompt(config) -> str:
     """Load the judge prompt template.
 
@@ -57,6 +68,51 @@ def load_reflection_prompt(config) -> str:
         except OSError as exc:
             log.warning("Failed to read %s: %s", override_path, exc)
     return _BUNDLED_PROMPT.read_text()
+
+
+def load_grounding_prompt(config) -> str:
+    """Load the source-grounding judge prompt template (#529).
+
+    Priority: agent-level override > bundled default.
+    Override file: data/{agent_id}/REFLECTION_GROUNDING.md
+    Bundled default: src/decafclaw/prompts/REFLECTION_GROUNDING.md
+    """
+    override_path = config.agent_path / "REFLECTION_GROUNDING.md"
+    if override_path.exists():
+        try:
+            return override_path.read_text()
+        except OSError as exc:
+            log.warning("Failed to read %s: %s", override_path, exc)
+    return _BUNDLED_GROUNDING_PROMPT.read_text()
+
+
+def turn_used_retrieval_tools(history: list[dict[str, Any]], turn_start_index: int) -> bool:
+    """Return True when this turn's assistant messages called a retrieval tool.
+
+    Scans the turn's slice (from ``turn_start_index``) for assistant
+    ``tool_calls`` whose name is in ``RETRIEVAL_TOOL_NAMES`` (#529).
+    """
+    for msg in history[turn_start_index:]:
+        if msg.get("role") != "assistant":
+            continue
+        for tc in msg.get("tool_calls") or []:
+            name = (tc.get("function") or {}).get("name", "")
+            if name in RETRIEVAL_TOOL_NAMES:
+                return True
+    return False
+
+
+def judge_for_turn(config: Config, history: list[dict[str, Any]], turn_start_index: int) -> JudgeFunction:
+    """Pick the judge for this turn (#529).
+
+    The grounding judge runs when ``reflection.grounding_check`` is enabled
+    and the turn used a retrieval tool; every other turn keeps the general
+    response judge. Both judges share the verifier-model routing ladder and
+    the fail-open contract.
+    """
+    if config.reflection.grounding_check and turn_used_retrieval_tools(history, turn_start_index):
+        return evaluate_grounding
+    return evaluate_response
 
 
 def _format_tool_args(fn: dict) -> str:
@@ -270,31 +326,14 @@ def _parse_verdict(text: str) -> tuple[bool | None, str]:
     return (None, "")
 
 
-async def evaluate_response(
-    config: Config,
-    user_message: str,
-    agent_response: str,
-    tool_summary: str,
-    prior_turn_summary: str = "",
-    retrieved_context: str = "",
-) -> ReflectionResult:
-    """Run the judge LLM to evaluate the agent's response.
+async def _judge_verdict(config: Config, prompt: str) -> ReflectionResult:
+    """Send a formatted judge prompt to the judge model and parse its verdict.
 
-    Returns ReflectionResult. On any error, returns passed=True (fail-open).
+    Shared by ``evaluate_response`` and ``evaluate_grounding`` so both reuse
+    the same verifier-model routing ladder (#1360/#591). Fail-open: on any
+    error returns ``passed=True`` with ``error`` set.
     """
     try:
-        prompt_template = load_reflection_prompt(config)
-        # The <retrieved_context> tag in REFLECTION.md conveys the
-        # "auto-injected before the user's message" semantic that the
-        # legacy prose prefix used to carry.
-        prompt = prompt_template.format(
-            user_message=user_message,
-            tool_results_summary=tool_summary or "(no tools used)",
-            agent_response=agent_response,
-            retrieved_context=retrieved_context,
-            prior_turn_tools=prior_turn_summary,
-        )
-
         messages = [{"role": "user", "content": prompt}]
 
         # Judge-model resolution is owned by effective_judge_model (#1360):
@@ -342,3 +381,63 @@ async def evaluate_response(
     except Exception as exc:
         log.error("Reflection judge call failed: %s", exc)
         return ReflectionResult(passed=True, error=str(exc))
+
+
+async def evaluate_response(
+    config: Config,
+    user_message: str,
+    agent_response: str,
+    tool_summary: str,
+    prior_turn_summary: str = "",
+    retrieved_context: str = "",
+) -> ReflectionResult:
+    """Run the general judge LLM to evaluate the agent's response.
+
+    Returns ReflectionResult. On any error, returns passed=True (fail-open).
+    """
+    try:
+        prompt_template = load_reflection_prompt(config)
+        # The <retrieved_context> tag in REFLECTION.md conveys the
+        # "auto-injected before the user's message" semantic that the
+        # legacy prose prefix used to carry.
+        prompt = prompt_template.format(
+            user_message=user_message,
+            tool_results_summary=tool_summary or "(no tools used)",
+            agent_response=agent_response,
+            retrieved_context=retrieved_context,
+            prior_turn_tools=prior_turn_summary,
+        )
+    except Exception as exc:
+        log.error("Reflection judge call failed: %s", exc)
+        return ReflectionResult(passed=True, error=str(exc))
+    return await _judge_verdict(config, prompt)
+
+
+async def evaluate_grounding(
+    config: Config,
+    user_message: str,
+    agent_response: str,
+    tool_summary: str,
+    prior_turn_summary: str = "",
+    retrieved_context: str = "",
+) -> ReflectionResult:
+    """Run the source-grounding judge (#529).
+
+    Verifies that the response's factual claims match the retrieved vault /
+    workspace content instead of grading general response quality. Same
+    fail-open contract as ``evaluate_response``: on any judge error, returns
+    ``passed=True``. ``judge_for_turn`` decides when this judge runs.
+    """
+    try:
+        prompt_template = load_grounding_prompt(config)
+        prompt = prompt_template.format(
+            user_message=user_message,
+            tool_results_summary=tool_summary or "(no tools used)",
+            agent_response=agent_response,
+            retrieved_context=retrieved_context,
+            prior_turn_tools=prior_turn_summary,
+        )
+    except Exception as exc:
+        log.error("Grounding judge call failed: %s", exc)
+        return ReflectionResult(passed=True, error=str(exc))
+    return await _judge_verdict(config, prompt)
