@@ -17,6 +17,7 @@ This directory holds reference and architecture documentation for DecafClaw. Dec
 
 ## Other Project Docs
 
+- [Starter Artifact Catalog](templates/index.md): turn-key Television mini-apps (story-loom) kept as plain template folders with agent contracts.
 - [Glossary](glossary.md): canonical terms — model, harness, primary agent, specialist, subagent, skill, schedule, and session.
 - [CLAUDE.md](../CLAUDE.md): development conventions, invariants, and workflow rules.
 - [docs/dev-sessions/](dev-sessions/): per-feature `spec.md`, `plan.md`, and `notes.md` session archives.
