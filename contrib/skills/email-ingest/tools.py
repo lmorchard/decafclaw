@@ -11,6 +11,7 @@ from email.header import decode_header
 from email.message import EmailMessage
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 from bs4 import BeautifulSoup
 from bs4.element import NavigableString, Tag
@@ -228,6 +229,99 @@ def _sanitize_title(title: str) -> str:
     return title or "Untitled Email"
 
 
+# --- Auth-material scrubbing (pre-write, deterministic, zero-LLM) -----------
+#
+# Inboxes routinely contain one-time passcodes, magic login links, and
+# password-reset URLs. Persisting raw auth tokens into the vault creates a
+# credential-escalation path if an email or downstream prompt injection
+# reaches model context, so scrub them before the page is written (#2661).
+
+# Path segments marking password-reset / magic-login / verification URLs.
+_AUTH_URL_PATH_RE = re.compile(
+    r"(?:reset[-_]?password|password[-_]?reset|magic[-_]?link|one[-_]?time|\botp\b"
+    r"|verify|verification|sign[-_]?in|confirm[-_]?email|activate[-_]?account)",
+    re.IGNORECASE,
+)
+# Query parameters carrying tokens or one-time codes (token=, code=, otp=, ...).
+_AUTH_URL_QUERY_RE = re.compile(r"[?&][a-z0-9_]*(?:token|otp|code|magic|verify|secret)[a-z0-9_]*=", re.IGNORECASE)
+# Markdown links produced by _html_to_markdown: [text](url)
+_MD_AUTH_LINK_RE = re.compile(r"\[([^\]\n]*)\]\((https?://[^)\s]+)\)")
+# Bare URLs in plain-text bodies (stops at markdown/quote delimiters).
+_BARE_URL_RE = re.compile(r"""https?://[^\s<>()\[\]"']+""")
+# Context terms that make a nearby 6-8 digit run an OTP rather than noise.
+_OTP_CONTEXT_RE = re.compile(
+    r"(?:verification\s+code|security\s+code|login\s+code|auth(?:\s+|\-)code"
+    r"|one[-\s]?time|passcode|\botp\b|2fa|two[-\s]factor)",
+    re.IGNORECASE,
+)
+# Standalone 6-8 digit runs; skips #123456-style issue refs and longer numbers.
+_OTP_CODE_RE = re.compile(r"(?<![\d#])(\d{6,8})(?!\d)")
+_OTP_WINDOW = 80
+
+
+def _is_auth_url(url: str) -> bool:
+    """True when a URL's path or query looks like auth material."""
+    try:
+        parts = urlsplit(url)
+    except ValueError:
+        return False
+    return bool(_AUTH_URL_PATH_RE.search(parts.path) or _AUTH_URL_QUERY_RE.search("?" + parts.query))
+
+
+def _scrub_auth_links(text: str) -> tuple[str, int]:
+    """Replace password-reset / magic-login / token-bearing URLs with a placeholder."""
+    count = 0
+
+    def _md_link_cb(m: re.Match[str]) -> str:
+        nonlocal count
+        if _is_auth_url(m.group(2)):
+            count += 1
+            return "[REDACTED_AUTH_LINK]"
+        return m.group(0)
+
+    text = _MD_AUTH_LINK_RE.sub(_md_link_cb, text)
+
+    def _bare_url_cb(m: re.Match[str]) -> str:
+        nonlocal count
+        url = m.group(0).rstrip(".,;:!?")
+        if url and _is_auth_url(url):
+            count += 1
+            return "[REDACTED_AUTH_LINK]"
+        return m.group(0)
+
+    text = _BARE_URL_RE.sub(_bare_url_cb, text)
+    return text, count
+
+
+def _scrub_otps(text: str) -> tuple[str, int]:
+    """Replace 6-8 digit codes that appear near auth context terms."""
+    count = 0
+
+    def _otp_cb(m: re.Match[str]) -> str:
+        nonlocal count
+        start, end = m.span(1)
+        window = text[max(0, start - _OTP_WINDOW) : end + _OTP_WINDOW]
+        if _OTP_CONTEXT_RE.search(window):
+            count += 1
+            return "[REDACTED_OTP]"
+        return m.group(0)
+
+    return _OTP_CODE_RE.sub(_otp_cb, text), count
+
+
+def _scrub_auth_tokens(text: str) -> tuple[str, int]:
+    """Deterministically strip auth material from email text before vault writes.
+
+    Returns ``(scrubbed_text, redacted_count)`` where ``redacted_count`` is the
+    number of replaced auth URLs and OTP codes (0 for benign mail).
+    """
+    if not text:
+        return text, 0
+    text, link_count = _scrub_auth_links(text)
+    text, otp_count = _scrub_otps(text)
+    return text, link_count + otp_count
+
+
 async def email_ingest_sync(
     ctx: Any,
     folder: str | None = None,
@@ -367,6 +461,8 @@ async def email_ingest_sync(
             iso_date = _parse_date(msg_date)
 
             body_md = _extract_body_markdown(msg)
+            # Scrub auth material before summary extraction and vault write (#2661).
+            body_md, redacted_auth_items = _scrub_auth_tokens(body_md)
             summary = _extract_summary(body_md)
 
             safe_title = _sanitize_title(subject)
@@ -381,6 +477,8 @@ async def email_ingest_sync(
             clean_subject_yaml = safe_title.replace('"', '\\"')
             clean_from_yaml = from_addr.replace('"', '\\"')
             clean_summary_yaml = summary.replace('"', '\\"')
+            # Record that scrubbing ran (count only, never the secret material).
+            redaction_line = f"redacted_auth_items: {redacted_auth_items}\n" if redacted_auth_items else ""
 
             page_content = f"""---
 title: "{clean_subject_yaml}"
@@ -391,7 +489,7 @@ tags:
   - email
   - newsletter
 summary: "{clean_summary_yaml}"
-sources:
+{redaction_line}sources:
   - added_by: email-ingest
     date: {iso_date}
     folder: "{target_folder}"
