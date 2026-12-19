@@ -84,3 +84,50 @@
   font-size: 0.8rem;
   padding: 3px 8px;
 }
+/* Ambient connection embers (#2153): a quiet pill row in the tray header.
+   Embers never steal focus, play sounds, or overlay the browsing tab —
+   they wait for a click before opening the resonance card. */
+
+.ember-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+button.ember-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin: 0;
+  padding: 3px 10px;
+  border: 1px solid var(--pico-muted-border-color);
+  border-radius: 999px;
+  background: var(--pico-card-background-color);
+  color: inherit;
+  font-size: 0.75rem;
+  line-height: 1.4;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.12);
+  cursor: pointer;
+  opacity: 0.92;
+  transition: opacity 120ms ease;
+}
+
+button.ember-pill:hover,
+button.ember-pill-open {
+  opacity: 1;
+  border-color: var(--pico-primary);
+}
+
+.ember-icon {
+  font-size: 0.8rem;
+}
+
+.ember-entity {
+  font-weight: 600;
+}
+
+.ember-tab-title {
+  font-size: 0.72rem;
+  opacity: 0.7;
+  margin-bottom: 4px;
+}
