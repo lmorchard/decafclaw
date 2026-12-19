@@ -398,6 +398,62 @@ class TestTurnLoopDispatch:
         assert result.text == "delivered"
 
 
+class TestGroundingRouting:
+    """#529: with ``reflection.grounding_check`` on, a turn that used a
+    retrieval tool routes to the grounding judge; other turns keep the
+    general response judge."""
+
+    @staticmethod
+    def _retrieval_candidate(content: str = "Answer") -> CandidateResponse:
+        history = [
+            {"role": "user", "content": "What is the P1 SLA?"},
+            {
+                "role": "assistant",
+                "content": None,
+                "tool_calls": [
+                    {
+                        "id": "tc1",
+                        "function": {"name": "vault_read", "arguments": json.dumps({"path": "pages/sla.md"})},
+                    },
+                ],
+            },
+            {"role": "tool", "content": "P1 incidents: first response within 37 minutes."},
+        ]
+        return _candidate(content, history=history)
+
+    @pytest.mark.asyncio
+    async def test_retrieval_turn_routes_to_grounding_judge(self, refl_ctx):
+        refl_ctx.config.reflection = ReflectionConfig(enabled=True, grounding_check=True)
+        ext = _reflection_extension(refl_ctx)
+
+        with (
+            patch(EVALUATE, new_callable=AsyncMock) as general,
+            patch("decafclaw.reflection.evaluate_grounding", new_callable=AsyncMock) as grounding,
+        ):
+            grounding.return_value = ReflectionResult(passed=True)
+            verdict = await ext.on_candidate_response(refl_ctx, self._retrieval_candidate())
+
+        grounding.assert_called_once()
+        general.assert_not_called()
+        assert verdict == CandidateVerdict(reject=False, text="Answer")
+
+    @pytest.mark.asyncio
+    async def test_non_retrieval_turn_keeps_general_judge(self, refl_ctx):
+        refl_ctx.config.reflection = ReflectionConfig(enabled=True, grounding_check=True)
+        ext = _reflection_extension(refl_ctx)
+
+        with (
+            patch(EVALUATE, new_callable=AsyncMock) as general,
+            patch("decafclaw.reflection.evaluate_grounding", new_callable=AsyncMock) as grounding,
+        ):
+            general.return_value = ReflectionResult(passed=True)
+            verdict = await ext.on_candidate_response(refl_ctx, _candidate("Answer"))
+
+        general.assert_called_once()
+        grounding.assert_not_called()
+        assert verdict == CandidateVerdict(reject=False, text="Answer")
+
+
 class TestEvalRunnerMount:
     """Eval turns mount the reflection hook that used to live in core."""
 

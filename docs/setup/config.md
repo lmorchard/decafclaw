@@ -272,6 +272,7 @@ Self-reflection is opt-in (#2580): `reflection.enabled` defaults to `false`, and
 | `reflection.max_retries` | int | `2` | `REFLECTION_MAX_RETRIES` | |
 | `reflection.visibility` | str | `hidden` | `REFLECTION_VISIBILITY` | |
 | `reflection.max_tool_result_len` | int | `2000` | `REFLECTION_MAX_TOOL_RESULT_LEN` | |
+| `reflection.grounding_check` | bool | `false` | `REFLECTION_GROUNDING_CHECK` | |
 | `reflection.pre_write_safety_judge` | bool | `false` | `REFLECTION_PRE_WRITE_SAFETY_JUDGE` | |
 | `loop_breaker.enabled` | bool | `true` | `LOOP_BREAKER_ENABLED` | |
 | `loop_breaker.repeat_threshold` | int | `3` | `LOOP_BREAKER_REPEAT_THRESHOLD` | |
