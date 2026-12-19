@@ -4773,6 +4773,46 @@
         }
       }
     },
+    "/api/asides/{id}/stash": {
+      "post": {
+        "summary": "Aside Stash",
+        "description": "Stash an ambient ember (#2153): append the connection to today's\nvault journal, then close the record (``status=\"stashed\"``).\n\nBest-effort journaling mirrors :func:`decafclaw.asides.record_aside_answer`:\na vault write failure is logged, and the record still closes.",
+        "operationId": "aside_stash_api_asides__id__stash_post",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AsideResolveResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/mcp/servers": {
       "get": {
         "summary": "Mcp List Servers",
@@ -5015,6 +5055,45 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/DeployWatchResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/browser/tab": {
+      "post": {
+        "summary": "Browser Tab",
+        "description": "Ingest one tab fingerprint; emit an ember when the page resonates.",
+        "operationId": "browser_tab_api_browser_tab_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TabFingerprintRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TabFingerprintResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
                 }
               }
             }
@@ -5311,6 +5390,36 @@
               }
             ],
             "title": "Fork Conv Id"
+          },
+          "kind": {
+            "type": "string",
+            "title": "Kind",
+            "default": ""
+          },
+          "ember_kind": {
+            "type": "string",
+            "title": "Ember Kind",
+            "default": ""
+          },
+          "entity": {
+            "type": "string",
+            "title": "Entity",
+            "default": ""
+          },
+          "source": {
+            "type": "string",
+            "title": "Source",
+            "default": ""
+          },
+          "tab_url": {
+            "type": "string",
+            "title": "Tab Url",
+            "default": ""
+          },
+          "tab_title": {
+            "type": "string",
+            "title": "Tab Title",
+            "default": ""
           }
         },
         "type": "object",
@@ -8184,6 +8293,71 @@
           "conversations"
         ],
         "title": "SystemConversationListingResponse"
+      },
+      "TabFingerprintRequest": {
+        "properties": {
+          "url": {
+            "type": "string",
+            "title": "Url",
+            "default": ""
+          },
+          "title": {
+            "type": "string",
+            "title": "Title",
+            "default": ""
+          },
+          "description": {
+            "type": "string",
+            "title": "Description",
+            "default": ""
+          }
+        },
+        "type": "object",
+        "title": "TabFingerprintRequest",
+        "description": "The extension's debounced tab navigation fingerprint."
+      },
+      "TabFingerprintResponse": {
+        "properties": {
+          "ok": {
+            "type": "boolean",
+            "title": "Ok"
+          },
+          "disabled": {
+            "type": "boolean",
+            "title": "Disabled",
+            "default": false
+          },
+          "duplicate": {
+            "type": "boolean",
+            "title": "Duplicate",
+            "default": false
+          },
+          "ember": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ember"
+          },
+          "evaporated": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Evaporated",
+            "default": []
+          }
+        },
+        "type": "object",
+        "required": [
+          "ok"
+        ],
+        "title": "TabFingerprintResponse"
       },
       "UserResponse": {
         "properties": {

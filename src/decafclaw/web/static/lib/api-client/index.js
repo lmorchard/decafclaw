@@ -2423,6 +2423,29 @@ var DefaultService = class {
     });
   }
   /**
+   * Aside Stash
+   * Stash an ambient ember (#2153): append the connection to today's
+   * vault journal, then close the record (``status="stashed"``).
+   *
+   * Best-effort journaling mirrors :func:`decafclaw.asides.record_aside_answer`:
+   * a vault write failure is logged, and the record still closes.
+   * @param id
+   * @returns AsideResolveResponse Successful Response
+   * @throws ApiError
+   */
+  static asideStashApiAsidesIdStashPost(id) {
+    return request2(OpenAPI, {
+      method: "POST",
+      url: "/api/asides/{id}/stash",
+      path: {
+        "id": id
+      },
+      errors: {
+        422: `Validation Error`
+      }
+    });
+  }
+  /**
    * Mcp List Servers
    * List globally configured MCP servers with status, tools, and payload size.
    * @returns McpServerInfo Successful Response
@@ -2519,6 +2542,24 @@ var DefaultService = class {
       url: "/api/ops/deploy-watch",
       body: requestBody,
       mediaType: "application/json"
+    });
+  }
+  /**
+   * Browser Tab
+   * Ingest one tab fingerprint; emit an ember when the page resonates.
+   * @param requestBody
+   * @returns TabFingerprintResponse Successful Response
+   * @throws ApiError
+   */
+  static browserTabApiBrowserTabPost(requestBody) {
+    return request2(OpenAPI, {
+      method: "POST",
+      url: "/api/browser/tab",
+      body: requestBody,
+      mediaType: "application/json",
+      errors: {
+        422: `Validation Error`
+      }
     });
   }
   /**

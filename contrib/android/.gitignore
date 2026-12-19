@@ -13,10 +13,14 @@ expo-env.d.ts
 .kotlin/
 *.orig.*
 *.jks
+*.keystore
 *.p8
 *.p12
 *.key
 *.mobileprovision
+
+# Release signing (#1623): keystore material stays outside the repo
+keystore.properties
 
 # Metro
 .metro-health-check*

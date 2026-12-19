@@ -60,6 +60,8 @@ import type { SessionPinResponse } from '../models/SessionPinResponse';
 import type { SideQuestionCancelResponse } from '../models/SideQuestionCancelResponse';
 import type { StickyResponse } from '../models/StickyResponse';
 import type { SystemConversationListingResponse } from '../models/SystemConversationListingResponse';
+import type { TabFingerprintRequest } from '../models/TabFingerprintRequest';
+import type { TabFingerprintResponse } from '../models/TabFingerprintResponse';
 import type { UserResponse } from '../models/UserResponse';
 import type { VaultCreateResponse } from '../models/VaultCreateResponse';
 import type { VaultDeleteResponse } from '../models/VaultDeleteResponse';
@@ -2738,6 +2740,31 @@ export class DefaultService {
         });
     }
     /**
+     * Aside Stash
+     * Stash an ambient ember (#2153): append the connection to today's
+     * vault journal, then close the record (``status="stashed"``).
+     *
+     * Best-effort journaling mirrors :func:`decafclaw.asides.record_aside_answer`:
+     * a vault write failure is logged, and the record still closes.
+     * @param id
+     * @returns AsideResolveResponse Successful Response
+     * @throws ApiError
+     */
+    public static asideStashApiAsidesIdStashPost(
+        id: string,
+    ): CancelablePromise<AsideResolveResponse> {
+        return __request(OpenAPI, {
+            method: 'POST',
+            url: '/api/asides/{id}/stash',
+            path: {
+                'id': id,
+            },
+            errors: {
+                422: `Validation Error`,
+            },
+        });
+    }
+    /**
      * Mcp List Servers
      * List globally configured MCP servers with status, tools, and payload size.
      * @returns McpServerInfo Successful Response
@@ -2857,6 +2884,26 @@ export class DefaultService {
             url: '/api/ops/deploy-watch',
             body: requestBody,
             mediaType: 'application/json',
+        });
+    }
+    /**
+     * Browser Tab
+     * Ingest one tab fingerprint; emit an ember when the page resonates.
+     * @param requestBody
+     * @returns TabFingerprintResponse Successful Response
+     * @throws ApiError
+     */
+    public static browserTabApiBrowserTabPost(
+        requestBody: TabFingerprintRequest,
+    ): CancelablePromise<TabFingerprintResponse> {
+        return __request(OpenAPI, {
+            method: 'POST',
+            url: '/api/browser/tab',
+            body: requestBody,
+            mediaType: 'application/json',
+            errors: {
+                422: `Validation Error`,
+            },
         });
     }
     /**
