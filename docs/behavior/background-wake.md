@@ -49,13 +49,13 @@ At LLM assembly, `ContextComposer` expands `background_event` records into synth
 
 All turn types enter through `ConversationManager.enqueue_turn(kind=...)`:
 
-| Policy | `USER` | `UNATTENDED` / `SCHEDULED_TASK` / `CHILD_AGENT` | `WAKE` |
-|---|---|---|---|
-| Circuit breaker | yes | no | no (wake rate limiter) |
-| `user_message` event | yes | no | no |
-| `Context.for_task` | no | yes | yes (`TaskMode.BACKGROUND_WAKE`) |
-| Persist per-conv state | yes | no | yes |
-| Suppress on sentinel | no | no | yes |
+| Policy | `USER` | `UNATTENDED` / `SCHEDULED_TASK` / `CHILD_AGENT` | `WAKE` | `WORKFLOW` |
+|---|---|---|---|---|
+| Circuit breaker | yes | no | no (wake rate limiter) | no |
+| `user_message` event | yes | no | no | no |
+| `Context.for_task` | no | yes | yes (`TaskMode.BACKGROUND_WAKE`) | yes (`TaskMode.INTERACTIVE`, #575) |
+| Persist per-conv state | yes | no | yes | no |
+| Suppress on sentinel | no | no | yes | no |
 
 Config: see [Configuration — `background` & `file_watch`](../setup/config.md#schedules-pre_script-restart-background-file_watch).
 
