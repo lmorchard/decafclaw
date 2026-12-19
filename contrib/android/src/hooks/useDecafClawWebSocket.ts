@@ -2,6 +2,8 @@ import { useState, useEffect, useRef, useCallback } from 'react';
 import { AppState, AppStateStatus } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 
+import { parseConfirmRequest, PendingApproval } from '../utils/approval';
+
 interface UseWebSocketOptions {
   host: string;
   token: string;
@@ -11,9 +13,13 @@ interface UseWebSocketOptions {
   onError: (message: string) => void;
   onHistoryRecovered: (text: string) => void;
   onConversationSwitched?: (convId: string, title: string) => void;
+  /** The server confirmation timeout elapsed without a decision. */
+  onApprovalTimedOut?: () => void;
 }
 
-interface ServerMessage {
+// Type alias (not interface) so it stays assignable to the parser's
+// index-signature event type; wire payloads carry extra fields.
+type ServerMessage = {
   type?: string;
   text?: string;
   tool?: string;
@@ -23,7 +29,10 @@ interface ServerMessage {
   title?: string;
   reason?: string;
   messages?: unknown[];
-}
+  confirmation_id?: string;
+  action_type?: string;
+  timeout?: number;
+};
 
 interface QueuedTurn {
   convId: string;
@@ -86,6 +95,7 @@ export function useDecafClawWebSocket(options: UseWebSocketOptions) {
   const [status, setStatus] = useState('Connecting...');
   const [conversationId, setConversationId] = useState<string | null>(null);
   const [conversationTitle, setConversationTitle] = useState<string | null>(null);
+  const [pendingApproval, setPendingApproval] = useState<PendingApproval | null>(null);
 
   const callbacksRef = useRef(options);
   useEffect(() => {
@@ -107,6 +117,42 @@ export function useDecafClawWebSocket(options: UseWebSocketOptions) {
   const turnsInFlightRef = useRef(0);
   const announceVoiceRef = useRef(true);
   const historyRequestConvRef = useRef<string | null>(null);
+  const pendingApprovalRef = useRef<PendingApproval | null>(null);
+  const approvalTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const approvalSeqRef = useRef(0);
+
+  // Bumping the sequence invalidates any armed timeout timer, so a timer
+  // from a superseded or resolved confirmation can never fire.
+  const invalidateApprovalTimer = useCallback(() => {
+    approvalSeqRef.current += 1;
+    clearTimeoutRef(approvalTimerRef);
+  }, []);
+
+  const clearPendingApproval = useCallback(() => {
+    invalidateApprovalTimer();
+    pendingApprovalRef.current = null;
+    setPendingApproval(null);
+  }, [invalidateApprovalTimer]);
+
+  const setApprovalTimeout = useCallback(
+    (timeoutSec: number | undefined) => {
+      invalidateApprovalTimer();
+      if (timeoutSec === undefined) {
+        return;
+      }
+      const seq = approvalSeqRef.current;
+      approvalTimerRef.current = setTimeout(() => {
+        approvalTimerRef.current = null;
+        if (approvalSeqRef.current !== seq) {
+          return;
+        }
+        pendingApprovalRef.current = null;
+        setPendingApproval(null);
+        callbacksRef.current.onApprovalTimedOut?.();
+      }, timeoutSec * 1000);
+    },
+    [invalidateApprovalTimer]
+  );
 
   const scheduleReconnect = useCallback(() => {
     if (stoppedRef.current || authFailedRef.current || reconnectTimerRef.current) {
@@ -218,6 +264,8 @@ export function useDecafClawWebSocket(options: UseWebSocketOptions) {
       pendingTurnsRef.current = [];
       turnsInFlightRef.current = 0;
       clearTimeoutRef(watchdogRef);
+      // A confirmation belongs to the conversation being left behind.
+      clearPendingApproval();
       historyRequestConvRef.current = null;
       const ws = wsRef.current;
       if (ws) {
@@ -226,7 +274,7 @@ export function useDecafClawWebSocket(options: UseWebSocketOptions) {
       setStatus(title ? `Switched: ${title}` : 'Switched');
       callbacksRef.current.onConversationSwitched?.(targetConvId, title);
     },
-    [persistConversation, sendRaw]
+    [clearPendingApproval, persistConversation, sendRaw]
   );
 
   const clearSavedConversation = useCallback(() => {
@@ -237,13 +285,17 @@ export function useDecafClawWebSocket(options: UseWebSocketOptions) {
     (event: ServerMessage) => {
       const callbacks = callbacksRef.current;
       const ws = wsRef.current;
-      if (ws && turnsInFlightRef.current > 0) {
-        // Any server traffic resets the inactivity watchdog.
+      if (ws && turnsInFlightRef.current > 0 && pendingApprovalRef.current === null) {
+        // Any server traffic resets the inactivity watchdog — except while
+        // a confirmation is pending, where silence is expected and stray
+        // background traffic must not re-arm the stall detector (#1675).
         armWatchdog(ws);
       }
 
       switch (event.type) {
         case 'chunk': {
+          // Turn resumed: any server text clears a pending approval.
+          clearPendingApproval();
           const text = typeof event.text === 'string' ? event.text : '';
           if (text) {
             callbacks.onChunk(text);
@@ -252,6 +304,7 @@ export function useDecafClawWebSocket(options: UseWebSocketOptions) {
           return;
         }
         case 'tool_start': {
+          clearPendingApproval();
           const tool = typeof event.tool === 'string' && event.tool ? event.tool : 'tool';
           setStatus(`Tool: ${tool}...`);
           return;
@@ -260,6 +313,7 @@ export function useDecafClawWebSocket(options: UseWebSocketOptions) {
           setStatus('Thinking...');
           return;
         case 'turn_complete':
+          clearPendingApproval();
           turnsInFlightRef.current = Math.max(0, turnsInFlightRef.current - 1);
           clearTimeoutRef(watchdogRef);
           if (turnsInFlightRef.current > 0 && wsRef.current) {
@@ -268,7 +322,25 @@ export function useDecafClawWebSocket(options: UseWebSocketOptions) {
           callbacks.onTurnComplete();
           setStatus('Ready');
           return;
+        case 'confirm_request': {
+          // Announce-and-hand-off: track the approval, cue the user, and
+          // pause the inactivity watchdog so the wait is not mistaken for
+          // a stalled turn (#1675).
+          const approval = parseConfirmRequest(event);
+          pendingApprovalRef.current = approval;
+          setPendingApproval(approval);
+          clearTimeoutRef(watchdogRef);
+          setApprovalTimeout(approval.timeoutSec);
+          return;
+        }
+        case 'confirmation_response':
+          // The decision landed (this tab, another tab, or a server-side
+          // timeout): clear the pending approval. The turn resumption
+          // traffic that follows resets the watchdog as usual.
+          clearPendingApproval();
+          return;
         case 'error': {
+          clearPendingApproval();
           const message =
             typeof event.message === 'string' && event.message
               ? event.message
@@ -343,7 +415,7 @@ export function useDecafClawWebSocket(options: UseWebSocketOptions) {
           return;
       }
     },
-    [armWatchdog, persistConversation, switchConversation]
+    [armWatchdog, clearPendingApproval, persistConversation, setApprovalTimeout, switchConversation]
   );
 
   const connect = useCallback(() => {
@@ -472,13 +544,14 @@ export function useDecafClawWebSocket(options: UseWebSocketOptions) {
     turnsInFlightRef.current = 0;
     announceVoiceRef.current = true;
     historyRequestConvRef.current = null;
+    clearPendingApproval();
     // Defer the state reset so the effect does not synchronously set state.
     const timer = setTimeout(() => {
       setConversationId(null);
       setConversationTitle(null);
     }, 0);
     return () => clearTimeout(timer);
-  }, [host, token]);
+  }, [clearPendingApproval, host, token]);
 
   // Connect on mount and whenever the connection target changes.
   useEffect(() => {
@@ -490,6 +563,7 @@ export function useDecafClawWebSocket(options: UseWebSocketOptions) {
       stoppedRef.current = true;
       clearTimeoutRef(reconnectTimerRef);
         clearTimeoutRef(watchdogRef);
+      clearTimeoutRef(approvalTimerRef);
       const ws = wsRef.current;
       wsRef.current = null;
       if (ws) {
@@ -648,9 +722,11 @@ export function useDecafClawWebSocket(options: UseWebSocketOptions) {
       sendRaw(ws, { type: 'cancel_turn', conv_id: convId });
       turnsInFlightRef.current = 0;
       clearTimeoutRef(watchdogRef);
+      // The cancelled turn's pending confirmation is gone with it.
+      clearPendingApproval();
       setStatus('Cancelled');
     }
-  }, [sendRaw]);
+  }, [clearPendingApproval, sendRaw]);
 
   const returnToHome = useCallback(async () => {
     let targetId = customLobbyConvId?.trim();
@@ -717,6 +793,7 @@ export function useDecafClawWebSocket(options: UseWebSocketOptions) {
     status,
     convId: conversationId,
     convTitle: conversationTitle,
+    pendingApproval,
     manualReconnect,
     sendTurn,
     cancelTurn,
