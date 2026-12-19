@@ -103,3 +103,105 @@ it('fork creates a dedicated session and toasts the target', async () => {
   await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledWith('/api/asides/asid_1/fork', expect.objectContaining({ method: 'POST' })));
   await vi.waitFor(() => expect(document.querySelector('.toast')?.textContent).toContain('conv-new'));
 });
+
+// -- Ambient connection embers (#2153) -------------------------------------------
+
+const ember = {
+  id: 'asid_e1',
+  topic: 'Jane Doe',
+  prompt: 'Browsing Jane Doe today touches Jane Doe, who has a people card in your vault. Worth a glance before you move on.',
+  origin_conv_id: '',
+  created_at: '2026-10-01T00:00:00Z',
+  status: 'pending',
+  resolved_at: null,
+  answer: null,
+  fork_conv_id: null,
+  kind: 'ember',
+  ember_kind: 'person',
+  entity: 'Jane Doe',
+  source: 'people-card',
+  tab_url: 'https://example.org/jane',
+  tab_title: 'Jane Doe today',
+};
+
+async function mountWith(records) {
+  fetchMock = vi.fn((url) =>
+    Promise.resolve(String(url).includes('/api/asides') && !String(url).includes('/asides/') ? json({ asides: records, snoozed: false }) : json({ ok: true })),
+  );
+  vi.stubGlobal('fetch', fetchMock);
+  const el = document.createElement('aside-tray');
+  document.body.append(el);
+  await el.updateComplete;
+  await vi.waitFor(() => expect(el._asides.length).toBe(records.length));
+  return el;
+}
+
+it('renders ambient embers as quiet pills, not cards', async () => {
+  const el = await mountWith([ember]);
+  const pill = el.querySelector('.ember-pill');
+  expect(pill).not.toBeNull();
+  expect(pill.textContent).toContain('Jane Doe');
+  expect(pill.textContent).toContain('👤');
+  // Quiet by default: no resonance card is shown until the pill is clicked.
+  expect(el.querySelector('.ember-card')).toBeNull();
+});
+
+it('clicking an ember pill opens the resonance card with 1-turn actions', async () => {
+  const el = await mountWith([ember]);
+  el.querySelector('.ember-pill').click();
+  await el.updateComplete;
+  const card = el.querySelector('.ember-card');
+  expect(card).not.toBeNull();
+  expect(card.textContent).toContain('people card in your vault');
+  const labels = [...card.querySelectorAll('button')].map((b) => b.textContent.trim());
+  expect(labels).toContain('Stash');
+  expect(labels).toContain('Discuss');
+  expect(labels).toContain('Dismiss');
+});
+
+it('stash appends the connection to the journal and closes the ember', async () => {
+  const el = await mountWith([ember]);
+  el.querySelector('.ember-pill').click();
+  await el.updateComplete;
+  const stashBtn = [...el.querySelectorAll('.ember-card button')].find((b) => b.textContent.trim() === 'Stash');
+  stashBtn.click();
+  await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledWith('/api/asides/asid_e1/stash', expect.objectContaining({ method: 'POST' })));
+  window.dispatchEvent(new CustomEvent('aside-resolved', { detail: { id: ember.id, status: 'stashed' } }));
+  await el.updateComplete;
+  expect(el.querySelector('.ember-pill')).toBeNull();
+});
+
+it('discuss seeds a dedicated session through the fork endpoint', async () => {
+  const el = await mountWith([ember]);
+  el.querySelector('.ember-pill').click();
+  await el.updateComplete;
+  const discussBtn = [...el.querySelectorAll('.ember-card button')].find((b) => b.textContent.trim() === 'Discuss');
+  discussBtn.click();
+  await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledWith('/api/asides/asid_e1/fork', expect.objectContaining({ method: 'POST' })));
+});
+
+it('dismiss closes the ember', async () => {
+  const el = await mountWith([ember]);
+  el.querySelector('.ember-pill').click();
+  await el.updateComplete;
+  const dismissBtn = [...el.querySelectorAll('.ember-card button')].find((b) => b.textContent.trim() === 'Dismiss');
+  dismissBtn.click();
+  await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledWith('/api/asides/asid_e1/dismiss', expect.objectContaining({ method: 'POST' })));
+});
+
+it('unclicked embers evaporate on the resolved push without refetching', async () => {
+  const el = await mountWith([ember]);
+  const callsBefore = fetchMock.mock.calls.length;
+  window.dispatchEvent(new CustomEvent('aside-resolved', { detail: { id: ember.id, status: 'evaporated' } }));
+  await el.updateComplete;
+  expect(el.querySelector('.ember-pill')).toBeNull();
+  expect(fetchMock.mock.calls.length).toBe(callsBefore);
+});
+
+it('adds pushed embers without refetching', async () => {
+  const el = await mountWith([]);
+  window.dispatchEvent(new CustomEvent('aside-created', { detail: { aside: ember } }));
+  await el.updateComplete;
+  expect(el.querySelector('.ember-pill')?.textContent).toContain('Jane Doe');
+  expect(fetchMock).toHaveBeenCalledTimes(1);
+});

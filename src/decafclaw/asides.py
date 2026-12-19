@@ -44,8 +44,10 @@ ASIDES_FILENAME = "asides.jsonl"
 SNOOZE_FILENAME = "asides_snooze.json"
 EMISSIONS_FILENAME = "asides_emissions.json"
 
-#: Lifecycle states of an aside record.
-ASIDE_STATUSES = ("pending", "dismissed", "answered", "forked")
+#: Lifecycle states of an aside record. ``stashed`` and ``evaporated`` close
+#: ambient ember records (#2153): stashed journals the connection, evaporated
+#: means navigation moved on before the user clicked.
+ASIDE_STATUSES = ("pending", "dismissed", "answered", "forked", "stashed", "evaporated")
 
 #: One process can run several conversation turns at once; this lock keeps
 # appends and rewrites from interleaving within the process.

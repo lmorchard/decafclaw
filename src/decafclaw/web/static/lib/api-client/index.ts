@@ -89,6 +89,8 @@ export type { SideQuestionCancelResponse } from './models/SideQuestionCancelResp
 export type { StickyResponse } from './models/StickyResponse';
 export type { SystemConversationListingItem } from './models/SystemConversationListingItem';
 export type { SystemConversationListingResponse } from './models/SystemConversationListingResponse';
+export type { TabFingerprintRequest } from './models/TabFingerprintRequest';
+export type { TabFingerprintResponse } from './models/TabFingerprintResponse';
 export type { UserResponse } from './models/UserResponse';
 export type { ValidationError } from './models/ValidationError';
 export { VaultCompletion } from './models/VaultCompletion';
