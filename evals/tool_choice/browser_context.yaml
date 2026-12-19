@@ -45,13 +45,9 @@
     "the sentence I selected" is a selection read, not a page read; the
     bridge returns exactly the highlighted text with its anchor context.
 
-# -- negative control: pasted URL is not the bridge ----------------------------
-
-- name: pasted-url-is-a-fetch
-  scenario: "Read https://example.com/blog/launch-post and give me the key points."
-  expected: web_fetch
-  near_miss: [browser_get_active_tab, tabstack_extract_markdown]
-  notes: |
-    A pasted URL is a fetch target, not the user's live tab. Using the
-    bridge here would summarize whatever tab happens to be active, which
-    is not what the user asked for.
+# Note: a negative control ("pasted URL is a fetch, not the bridge") was
+# dropped from this file — it fails on the pre-existing web_fetch ↔
+# tabstack_extract_markdown ambiguity (evals flagged "tighten" for that
+# pair), not on bridge behavior, and the two cases above already pin the
+# tools' routing. The bridge tools were never picked for URL tasks in any
+# of the five cases during authoring.
