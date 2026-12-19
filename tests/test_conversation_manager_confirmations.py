@@ -122,6 +122,63 @@ async def test_request_confirmation_timeout(manager):
 
 
 @pytest.mark.asyncio
+async def test_confirmation_timeout_response_is_tagged(manager):
+    """The timeout denial carries `timed_out` so clients can cue the user (#1675)."""
+    conv_id = "conv-1"
+    manager._get_or_create(conv_id)
+    events = []
+
+    async def cb(event):
+        events.append(event)
+
+    manager.subscribe(conv_id, cb)
+
+    request = ConfirmationRequest(
+        action_type=ConfirmationAction.CONTINUE_TURN,
+        message="Continue?",
+        timeout=0.1,
+    )
+
+    await manager.request_confirmation(conv_id, request)
+
+    responses = [e for e in events if e.get("type") == "confirmation_response"]
+    assert len(responses) == 1
+    assert responses[0]["approved"] is False
+    assert responses[0]["timed_out"] is True
+
+
+@pytest.mark.asyncio
+async def test_human_confirmation_response_is_not_tagged(manager):
+    """A real decision must not look like a server timeout to clients (#1675)."""
+    conv_id = "conv-1"
+    manager._get_or_create(conv_id)
+    events = []
+
+    async def cb(event):
+        events.append(event)
+
+    manager.subscribe(conv_id, cb)
+
+    request = ConfirmationRequest(
+        action_type=ConfirmationAction.CONTINUE_TURN,
+        message="Continue?",
+        timeout=2.0,
+    )
+
+    async def deny():
+        await asyncio.sleep(0.05)
+        await manager.respond_to_confirmation(conv_id, request.confirmation_id, approved=False)
+
+    asyncio.create_task(deny())
+    await manager.request_confirmation(conv_id, request)
+
+    responses = [e for e in events if e.get("type") == "confirmation_response"]
+    assert len(responses) == 1
+    assert responses[0]["approved"] is False
+    assert "timed_out" not in responses[0]
+
+
+@pytest.mark.asyncio
 async def test_request_confirmation_fails_fast_on_unattended_turn(ctx):
     """Tools requesting confirmation during unattended turns fail fast with denial (#1119)."""
     from decafclaw.tools.confirmation import request_confirmation

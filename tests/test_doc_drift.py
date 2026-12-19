@@ -85,7 +85,14 @@ def _markdown_files() -> list[pathlib.Path]:
         if "dev-sessions" not in p.relative_to(docs).parts
     ]
     files += [REPO_ROOT / "README.md", REPO_ROOT / "CLAUDE.md"]
-    files += sorted((REPO_ROOT / "contrib").rglob("*.md"))
+    files += sorted(
+        p
+        for p in (REPO_ROOT / "contrib").rglob("*.md")
+        # Vendored third-party trees (npm's node_modules under contrib/, e.g.
+        # the Android app) ship their own docs whose relative links only
+        # resolve inside their package; they are not our documentation.
+        if "node_modules" not in p.relative_to(REPO_ROOT).parts
+    )
     return files
 
 
