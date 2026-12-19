@@ -1,5 +1,6 @@
 """Skills system — discovery, parsing, and catalog for Agent Skills standard."""
 
+import ast
 import logging
 import os
 import re
@@ -97,6 +98,22 @@ class SkillInfo:
     # always-loaded/auto-approve stripping all keep their workspace-tier
     # semantics. Set by `discover_skills`, never by a consumer.
     promoted: bool = False
+    # Staging lifecycle (#1280): "draft" skills are staged for review —
+    # excluded from the default prompt catalog and tool lists until a
+    # management path promotes them (`promote_skill`) or a caller opts in
+    # with `discover_skills(include_drafts=True)`. "active" is the default —
+    # what pre-#1280 skills without a `status` field get — and participates
+    # normally. "archived" retires a skill: excluded even with
+    # `include_drafts`. Status never changes the trust tier: a promoted
+    # workspace skill is still agent-writable and still requires activation
+    # confirmation (#649).
+    status: str = "active"
+    # Quarantine marker (#1280): set when a workspace-tier skill's tools.py
+    # failed to load (activation or post-restart restore). Advisory state —
+    # the failure already failed soft — recorded so `refresh_skills` can
+    # report it and the next successful load clears it. Set via
+    # `mark_quarantined`, never by a consumer.
+    quarantined: bool = False
 
     def __post_init__(self):
         if self.has_native_tools and self.tools_location is None:
@@ -258,6 +275,158 @@ def substitute_skill_placeholders(body: str, *, arguments: str = "", skill_dir: 
     return result
 
 
+def _static_tool_names(tools_py: Path) -> set[str]:
+    """Best-effort tool names declared in a tools.py source, without executing it.
+
+    Parses with ``ast`` and reads literal ``TOOL_DEFINITIONS`` entries
+    (``function.name`` strings) and ``TOOLS`` dict keys. Names built
+    dynamically (comprehensions, helpers, ``get_tools`` providers) are
+    invisible to a static read — the collision gate is best-effort by
+    design: it must never import an untrusted skill's tools.py just to
+    collect names, because importing execs module-level code and only
+    trusted tiers may do that before activation (#744). A file that fails
+    to parse contributes no names here; the loader's contract check and
+    ``skill_validate``'s import check report that failure with better
+    diagnostics.
+    """
+    names: set[str] = set()
+    try:
+        tree = ast.parse(tools_py.read_text())
+    except (OSError, SyntaxError):
+        return names
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Assign):
+            continue
+        for target in node.targets:
+            if not isinstance(target, ast.Name):
+                continue
+            if target.id == "TOOL_DEFINITIONS" and isinstance(node.value, ast.List | ast.Tuple):
+                for elt in node.value.elts:
+                    if not isinstance(elt, ast.Dict):
+                        continue
+                    for key, val in zip(elt.keys, elt.values):
+                        if isinstance(key, ast.Constant) and key.value == "function" and isinstance(val, ast.Dict):
+                            for k2, v2 in zip(val.keys, val.values):
+                                if (
+                                    isinstance(k2, ast.Constant)
+                                    and k2.value == "name"
+                                    and isinstance(v2.value, str)
+                                    and v2.value
+                                ):
+                                    names.add(v2.value)
+            elif target.id == "TOOLS" and isinstance(node.value, ast.Dict):
+                for key in node.value.keys:
+                    if isinstance(key, ast.Constant) and isinstance(key.value, str) and key.value:
+                        names.add(key.value)
+    return names
+
+
+_core_tool_names_cache: set[str] | None = None
+_bundled_tool_owners_cache: dict[str, Path] | None = None
+_reserved_tool_names_cache: set[str] | None = None
+
+
+def core_tool_names() -> set[str]:
+    """Names of the built-in tools declared by the registry (computed once).
+
+    Read from ``decafclaw.tools.TOOL_DEFINITIONS`` — the same registry the
+    runtime dispatches against — so a rename there moves the collision gate
+    with it. Function-level import because ``tools`` imports ``skills`` at
+    module level; the cycle only exists during import, not at call time.
+    """
+    global _core_tool_names_cache
+    if _core_tool_names_cache is None:
+        names: set[str] = set()
+        try:
+            from ..tools import TOOL_DEFINITIONS  # noqa: PLC0415 — breaks skills→tools cycle
+
+            for td in TOOL_DEFINITIONS:
+                fn = td.get("function") if isinstance(td, dict) else None
+                name = fn.get("name") if isinstance(fn, dict) else None
+                if isinstance(name, str) and name:
+                    names.add(name)
+        except Exception as exc:  # noqa: BLE001 — a registry import failure must not break validation
+            log.warning("collision gate could not read the core tool registry: %s", exc)
+        _core_tool_names_cache = names
+    return _core_tool_names_cache
+
+
+def _bundled_tool_owners() -> dict[str, Path]:
+    """Map each bundled-skill tool name to the tools.py that declares it.
+
+    Provenance matters for the collision gate: a skill declaring a tool
+    name its OWN tools.py already declares is not colliding with itself,
+    while a different skill declaring that name is. First declaration wins
+    (matches discovery precedence), so a duplicate name owned by two
+    bundled tools.py files attributes to the first.
+    """
+    global _bundled_tool_owners_cache
+    if _bundled_tool_owners_cache is None:
+        owners: dict[str, Path] = {}
+        for skill_dir in _iter_skill_dirs(_BUNDLED_SKILLS_DIR):
+            tools_py = skill_dir / "tools.py"
+            if tools_py.is_file():
+                for name in _static_tool_names(tools_py):
+                    owners.setdefault(name, tools_py)
+        _bundled_tool_owners_cache = owners
+    return _bundled_tool_owners_cache
+
+
+def reserved_tool_names() -> set[str]:
+    """Tool names an agent-authored skill must not shadow (computed once).
+
+    The union of the core registry's tool names (:func:`core_tool_names`)
+    and the tool names bundled skills declare in their tools.py. A skill
+    declaring any of these — from another skill's tools.py — would shadow
+    an existing tool at dispatch time (``execute_tool`` checks
+    ``ctx.tools.extra`` before the global registry), so
+    :func:`validate_skill_md` rejects it (#1280).
+    """
+    global _reserved_tool_names_cache
+    if _reserved_tool_names_cache is None:
+        names = set(core_tool_names())
+        names |= set(_bundled_tool_owners())
+        _reserved_tool_names_cache = names
+    return _reserved_tool_names_cache
+
+
+def _reserved_name_collisions(skill_dir: Path, name: str) -> list[str]:
+    """Collision reports for a skill's name and its declared tool names (#1280).
+
+    Empty list when nothing collides. The skill's own tools.py is read
+    statically (never imported — #744), so a syntactically broken tools.py
+    contributes no names here; the loader and ``skill_validate`` report
+    that failure with better diagnostics. A name this skill's own tools.py
+    declares is not a collision with itself — only names owned by another
+    skill (or the core registry) are.
+    """
+    problems: list[str] = []
+    reserved = reserved_tool_names()
+    own_tools_py = skill_dir / "tools.py"
+    if name and name in reserved:
+        owner = _bundled_tool_owners().get(name)
+        # A bundled name owned by this skill's OWN tools.py is not a
+        # collision with itself (the bundled `web_research` skill is named
+        # after its own tool). Core names have no file owner, so they
+        # always collide — with or without a tools.py of their own.
+        self_owned = own_tools_py.is_file() and owner == own_tools_py
+        if not self_owned:
+            problems.append(
+                f"skill name {name!r} collides with a core or bundled-skill tool "
+                f"name — rename the skill so it does not shadow an existing tool"
+            )
+    if own_tools_py.is_file():
+        owners = _bundled_tool_owners()
+        colliding = sorted(n for n in _static_tool_names(own_tools_py) & reserved if owners.get(n) != own_tools_py)
+        if colliding:
+            problems.append(
+                f"tool name(s) {', '.join(repr(c) for c in colliding)} declared in tools.py "
+                f"collide with core or bundled-skill tool names — rename them so they do "
+                f"not shadow existing tools"
+            )
+    return problems
+
+
 def validate_skill_md(path: Path) -> SkillValidation:
     """Run the discovery-level checks on a SKILL.md — THE accept/reject decision.
 
@@ -310,6 +479,15 @@ def validate_skill_md(path: Path) -> SkillValidation:
         return SkillValidation(path=path, checks=checks, meta=meta, body=body)
     checks.append(CheckResult("description", True, "description present"))
 
+    # Collision gate (#1280): a skill whose name or declared tool names
+    # shadow core/bundled tool names is rejected here, at the validation
+    # boundary, instead of shadowing silently at dispatch time.
+    collisions = _reserved_name_collisions(path.parent, str(meta["name"]))
+    if collisions:
+        checks.append(CheckResult("tool_collisions", False, "; ".join(collisions)))
+        return SkillValidation(path=path, checks=checks, meta=meta, body=body)
+    checks.append(CheckResult("tool_collisions", True, "no tool-name collisions with core or bundled tools"))
+
     return SkillValidation(path=path, checks=checks, meta=meta, body=body)
 
 
@@ -351,6 +529,12 @@ def build_skill_info(result: SkillValidation) -> SkillInfo:
         requires_skills=_coerce_str_list(meta.get("required-skills", [])),
         always_loaded=bool(meta.get("always-loaded", False)),
         auto_approve=bool(meta.get("auto-approve", False)),
+        # Staging lifecycle (#1280): absent status means "active", which is
+        # what every pre-#1280 SKILL.md carries by default. Normalized so
+        # "Draft"/" draft " still stage correctly; unrecognized values are
+        # treated as active by discover_skills (only "draft"/"archived" are
+        # special).
+        status=str(meta.get("status") or "active").strip().lower(),
     )
 
 
@@ -703,6 +887,7 @@ def discover_skills(
     config,
     rejections: list | None = None,
     candidates: list[CandidateRecord] | None = None,
+    include_drafts: bool = False,
 ) -> list[SkillInfo]:
     """Scan skill directories and return discovered skills.
 
@@ -719,6 +904,14 @@ def discover_skills(
     Both forms can be freely mixed in any scan entry — most useful for
     `extra_skill_paths`, where deployments opt into shared skills
     from `contrib/skills/` by referencing them directly.
+
+    Staging lifecycle (#1280): skills whose frontmatter says
+    `status: draft` are excluded unless `include_drafts=True` — they are
+    skipped before name resolution, so a draft can never shadow an active
+    same-name skill, and they stay out of the prompt catalog and tool
+    lists. `status: archived` skills are retired and excluded either way.
+    Management views (draft inspection, promotion) pass
+    `include_drafts=True`; routine conversation turns use the default.
 
     When `rejections` is provided, SKILL.md files that fail validation
     are appended as SkillRejection(path, reason) instead of being
@@ -765,6 +958,18 @@ def discover_skills(
             info = build_skill_info(result)
 
             info.trust_tier = tier
+
+            # Staging lifecycle (#1280): drafts are invisible to routine
+            # turns. Filtered BEFORE name resolution, so a draft can never
+            # shadow an active same-name skill; management views opt in
+            # with include_drafts=True. Archived skills are retired and
+            # stay out either way.
+            if info.status == "draft" and not include_drafts:
+                log.debug(f"Skipping draft skill '{info.name}' at {skill_dir} (status: draft)")
+                continue
+            if info.status == "archived":
+                log.debug(f"Skipping archived skill '{info.name}' at {skill_dir}")
+                continue
 
             # Capability requests the trust policy will deny, recorded for
             # explain_skill_resolution as the strips happen (observational
@@ -946,6 +1151,100 @@ def discover_skills(
 
     log.info(f"Discovered {len(skills)} skills: {[s.name for s in skills]}")
     return skills
+
+
+def mark_quarantined(info: SkillInfo, reason: str) -> None:
+    """Mark a workspace-tier skill quarantined after a load failure (#1280).
+
+    Advisory state: the load failure already failed soft (the activation
+    caller gets an error result and startup continues), so quarantining
+    records that this skill's tools.py could not be imported —
+    `refresh_skills` reports it, and the next successful load clears the
+    marker. Only the workspace tier is quarantined: trusted tiers are the
+    user's own code, and a broken trusted skill should retry loudly every
+    time rather than go quiet behind a marker.
+    """
+    if not info.quarantined:
+        log.warning(
+            "Quarantining workspace skill '%s' after load failure: %s",
+            info.name,
+            reason,
+        )
+    info.quarantined = True
+
+
+def _set_frontmatter_status(text: str, status: str) -> str | None:
+    """Rewrite the frontmatter `status` value in raw SKILL.md text (#1280).
+
+    Returns the updated text, or None when the text has no delimited
+    frontmatter block. An existing `status:` key is replaced in place —
+    the rest of the file is preserved byte-for-byte — and an absent key is
+    inserted directly after the opening `---` delimiter. Line endings of
+    the opening delimiter are matched for the inserted line.
+    """
+    lines = text.splitlines(keepends=True)
+    open_idx = next((i for i, line in enumerate(lines) if line.strip() == "---"), None)
+    if open_idx is None:
+        return None
+    close_idx = next((i for i in range(open_idx + 1, len(lines)) if lines[i].strip() == "---"), None)
+    if close_idx is None:
+        return None
+
+    status_re = re.compile(r"^(\s*status\s*:)(.*)$")
+    for i in range(open_idx + 1, close_idx):
+        stripped = lines[i].rstrip("\r\n")
+        m = status_re.match(stripped)
+        if m is not None:
+            eol = lines[i][len(stripped) :]  # keep the file's own line ending
+            lines[i] = f"{m.group(1)} {status}{eol}"
+            return "".join(lines)
+
+    eol = "\r\n" if lines[open_idx].endswith("\r\n") else "\n"
+    lines.insert(open_idx + 1, f"status: {status}{eol}")
+    return "".join(lines)
+
+
+def promote_skill(config, name: str) -> str:
+    """Promote a staged skill to active and reload the catalog (#1280).
+
+    Finds the first skill directory — in discovery priority order — whose
+    frontmatter `name` (or directory name) matches `name`, rewrites its
+    SKILL.md frontmatter `status` to `active` (inserting the key when
+    absent), and reloads the runtime catalog so subsequent turns see the
+    skill. Returns a human-readable result; a missing skill is reported in
+    the returned text, not raised.
+
+    Promotion changes staging status only — never the trust tier. A
+    promoted workspace skill is still agent-writable: activation keeps
+    requiring user confirmation (#649), and it still cannot always-load
+    or auto-approve.
+    """
+    from ..tools.skill_tools import rediscover_skills  # noqa: PLC0415 — breaks skills→tools cycle
+
+    for _tier, base_path in skill_scan_entries(config):
+        for skill_dir in _iter_skill_dirs(base_path):
+            skill_md = skill_dir / "SKILL.md"
+            if not skill_md.is_file():
+                continue
+            try:
+                text = skill_md.read_text()
+            except OSError:
+                continue  # unreadable: discovery reports it; promotion moves on
+            meta, _body = _split_frontmatter(text)
+            meta_name = str(meta.get("name", "")) if meta else ""
+            if meta_name.strip() != name and skill_dir.name != name:
+                continue
+            updated = _set_frontmatter_status(text, "active")
+            if updated is None:
+                return f"[error: {skill_md} has no parseable YAML frontmatter — fix it before promoting]"
+            if updated != text:
+                skill_md.write_text(updated)
+            rediscover_skills(config)
+            return (
+                f"Promoted skill {name!r} to active ({display_skill_path(config, skill_md)}); "
+                f"the catalog was reloaded and the skill is available to subsequent turns."
+            )
+    return f"[error: no skill named {name!r} was found in the scanned skill directories]"
 
 
 def explain_skill_resolution(config, name: str | None = None) -> str:

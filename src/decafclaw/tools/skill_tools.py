@@ -21,6 +21,7 @@ from ..skills import (
     find_skill,
     index_skills,
     is_discoverable_skill_dir,
+    mark_quarantined,
     validate_skill_md,
 )
 from ..web.workspace_paths import PathContainmentError, resolve_contained, workspace_allowed_roots
@@ -590,6 +591,11 @@ async def restore_skills(ctx: "Context") -> None:
             log.info(f"Restored skill '{name}' with tools: {list(tools.keys())}")
         except Exception as e:
             log.error(f"Failed to restore skill '{name}': {e}")
+            if skill_info.trust_tier == "workspace":
+                # #1280: a workspace skill that cannot be restored from its
+                # persisted state is quarantined (advisory marker, reported
+                # by refresh_skills) instead of crashing the turn's startup.
+                mark_quarantined(skill_info, f"{type(e).__name__}: {e}")
 
 
 async def tool_activate_skill(ctx: "Context", name: str) -> str | ToolResult:
@@ -970,6 +976,11 @@ async def activate_skill_internal(ctx: "Context", skill_info, reloading: bool = 
 
         except Exception as e:
             log.error(f"Failed to load skill '{name}' tools: {e}")
+            if skill_info.trust_tier == "workspace":
+                # #1280: agent-authored skills that fail to load are
+                # quarantined — an advisory marker (reported by
+                # refresh_skills), never a startup or turn crash.
+                mark_quarantined(skill_info, f"{type(e).__name__}: {e}")
             # Name the exception type, as skill_validate does — a bare
             # str(SyntaxError) is just "invalid syntax (tools.py, line 1)",
             # which reads like a description rather than a Python error.
@@ -988,6 +999,10 @@ async def activate_skill_internal(ctx: "Context", skill_info, reloading: bool = 
             return SkillActivationResult(text=f"[error: failed to load skill '{name}': {detail}]")
     else:
         log.info(f"Activated shell-based skill '{name}'")
+
+    # A successful load clears any quarantine marker (#1280): the skill
+    # recovered, so it is no longer "failed to load" state.
+    skill_info.quarantined = False
 
     ctx.skills.activated[name] = _compute_skill_hash(skill_info)
 
@@ -1108,6 +1123,9 @@ def tool_refresh_skills(ctx: "Context") -> str | ToolResult:
     # "did the skill I just wrote show up?" is the only question the caller
     # usually has — answering it directly beats making them diff the list.
     before = {s.name for s in config.discovered_skills}
+    # Snapshot quarantine markers BEFORE rediscovery replaces the SkillInfo
+    # objects (#1280), so the report names the skills that failed to load.
+    quarantined = sorted(s.name for s in config.discovered_skills if s.quarantined)
     rejections = rediscover_skills(config)
     # List all discovered skills — text-only, native-tools, and user-invocable
     # are all valid activatable skills
@@ -1132,6 +1150,9 @@ def tool_refresh_skills(ctx: "Context") -> str | ToolResult:
         text += "\nRejected (found but not loaded):\n" + "\n".join(
             f"  - {_rejection_display_path(config, r.path)} — {r.reason}" for r in rejections
         )
+
+    if quarantined:
+        text += "\nQuarantined after load failures (fix tools.py, then activate again):\n" + ", ".join(quarantined)
 
     # A skill in an unscanned directory produces no rejection — discovery
     # never walks there — so without this the author sees only an absence.
