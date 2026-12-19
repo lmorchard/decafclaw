@@ -34,7 +34,10 @@ def _format_save_result(result: dict) -> str:
     note = result.get("vault_note")
     if note:
         verb = "created" if note.get("created") else "updated"
-        lines.append(f"Vault source note {verb}: {note.get('path')} (indexed for search)")
+        if note.get("indexed"):
+            lines.append(f"Vault source note {verb}: {note.get('path')} (indexed for search)")
+        else:
+            lines.append(f"Vault source note {verb}: {note.get('path')} (embedding index failed; not searchable yet)")
     elif result.get("vault_note_error"):
         lines.append(f"Warning: vault source note write failed: {result['vault_note_error']}")
     else:
@@ -62,6 +65,7 @@ async def tool_linkding_save(
             tags=tags,
             unread=unread,
             content=content,
+            event_bus=ctx.event_bus,
         )
     except LinkdingError as exc:
         return ToolResult(text=f"[error: {exc}]")

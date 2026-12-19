@@ -1,5 +1,8 @@
 """Tests for the Linkding save tool and warm vault ingestion (#2154)."""
 
+import json
+import threading
+
 import httpx
 import pytest
 
@@ -66,6 +69,7 @@ def index_calls(monkeypatch):
 
     async def fake_index_entry(config, file_path, entry_text, source_type="memory", **kwargs):
         calls["indexed"].append({"path": file_path, "text": entry_text, "source_type": source_type})
+        return True
 
     def fake_delete_entries(config, file_path, source_type=None):
         calls["deleted"].append({"path": file_path, "source_type": source_type})
@@ -98,29 +102,27 @@ async def test_create_bookmark_posts_expected_payload(ld_config, mock_linkding, 
     assert len(ld_requests) == 1
     request = ld_requests[0]
     assert request.method == "POST"
-    assert str(request.url) == f"{LD_URL}/api/bookmarks/"
+    assert request.url.path == "/api/bookmarks/"
+    assert request.url.params["disable_scraping"] == "true"
     assert request.headers["Authorization"] == f"Token {LD_TOKEN}"
-    import json
 
     payload = json.loads(request.content)
     assert payload == {
         "url": "https://example.test/article",
         "title": "An Article",
         "description": "About things",
-        "tag": ["python", "testing"],
+        "tag_names": ["python", "testing"],
         "unread": False,
     }
 
 
 async def test_create_bookmark_omits_empty_optional_fields(ld_config, mock_linkding, ld_requests):
     await create_bookmark(ld_config, url="https://example.test/x")
-    import json
-
     payload = json.loads(ld_requests[0].content)
     assert payload == {"url": "https://example.test/x", "unread": True}
     assert "title" not in payload
     assert "description" not in payload
-    assert "tag" not in payload
+    assert "tag_names" not in payload
 
 
 async def test_create_bookmark_unconfigured_raises(config):
@@ -220,10 +222,8 @@ async def test_save_bookmark_autosuggests_tags(ld_config, mock_linkding, ld_requ
     assert result["suggested_tags"], "expected auto-suggested tags"
     assert "python" in [str(t).lower() for t in result["suggested_tags"]]
     assert result["tags"] == result["suggested_tags"]
-    import json
-
     payload = json.loads(ld_requests[0].content)
-    assert payload["tag"] == result["suggested_tags"]
+    assert payload["tag_names"] == result["suggested_tags"]
 
 
 async def test_save_bookmark_uses_given_tags_without_suggesting(
@@ -239,10 +239,8 @@ async def test_save_bookmark_uses_given_tags_without_suggesting(
     )
     assert result["suggested_tags"] == []
     assert result["tags"] == ["manual-tag"]
-    import json
-
     payload = json.loads(ld_requests[0].content)
-    assert payload["tag"] == ["manual-tag"]
+    assert payload["tag_names"] == ["manual-tag"]
 
 
 async def test_save_source_note_skipped_without_content(ld_config, mock_linkding, index_calls, vault_pages):
@@ -266,6 +264,81 @@ async def test_save_source_note_updates_existing_on_same_url(ld_config, mock_lin
     assert "first body" not in text
     # One note per URL, re-indexed on update.
     assert len(index_calls["indexed"]) == 2
+
+
+async def test_save_source_note_reports_not_indexed_on_embedding_failure(
+    ld_config, mock_linkding, vault_pages, monkeypatch
+):
+    async def failing_index(*args, **kwargs):
+        raise RuntimeError("embedding service down")
+
+    monkeypatch.setattr(linkding, "index_entry", failing_index)
+    monkeypatch.setattr(linkding, "delete_entries", lambda *args, **kwargs: None)
+    result = await linkding.save_source_note(ld_config, url="https://example.test/article", title="T", content="warm")
+    assert result is not None
+    assert result["indexed"] is False
+    # The note survives the indexing failure and is still readable.
+    assert (ld_config.vault_root / result["path"]).exists()
+
+
+async def test_save_source_note_reports_not_indexed_without_vector(ld_config, mock_linkding, vault_pages, monkeypatch):
+    async def no_vector(*args, **kwargs):
+        return False
+
+    monkeypatch.setattr(linkding, "index_entry", no_vector)
+    monkeypatch.setattr(linkding, "delete_entries", lambda *args, **kwargs: None)
+    result = await linkding.save_source_note(ld_config, url="https://example.test/article", title="T", content="warm")
+    assert result["indexed"] is False
+
+
+async def test_save_source_note_publishes_vault_changed(ctx, ld_config, index_calls, vault_pages, mock_linkding):
+    from decafclaw.linkding import save_source_note
+
+    events: list[dict] = []
+
+    async def capture(event):
+        if event.get("type") == "vault_changed":
+            events.append(event)
+
+    ctx.event_bus.subscribe(capture)
+    first = await save_source_note(
+        ld_config, url="https://example.test/article", title="First", content="one", event_bus=ctx.event_bus
+    )
+    second = await save_source_note(
+        ld_config, url="https://example.test/article", title="Second", content="two", event_bus=ctx.event_bus
+    )
+    assert events == [
+        {"type": "vault_changed", "kind": "create", "path": first["path"]},
+        {"type": "vault_changed", "kind": "update", "path": second["path"]},
+    ]
+
+
+async def test_save_source_note_filesystem_work_runs_off_event_loop(
+    ld_config, mock_linkding, index_calls, vault_pages, monkeypatch
+):
+    from decafclaw.linkding import save_source_note
+
+    main_thread = threading.main_thread()
+    threads: list[threading.Thread] = []
+    original_find = linkding._find_note_by_url
+    original_read = linkding._read_note
+
+    def find_spy(*args):
+        threads.append(threading.current_thread())
+        return original_find(*args)
+
+    def read_spy(*args):
+        threads.append(threading.current_thread())
+        return original_read(*args)
+
+    monkeypatch.setattr(linkding, "_find_note_by_url", find_spy)
+    monkeypatch.setattr(linkding, "_read_note", read_spy)
+
+    await save_source_note(ld_config, url="https://example.test/article", title="T", content="one")
+    await save_source_note(ld_config, url="https://example.test/article", title="T", content="two")
+
+    assert threads, "expected the note lookup and read to run"
+    assert all(thread is not main_thread for thread in threads)
 
 
 async def test_save_bookmark_note_failure_reported_not_raised(
@@ -310,6 +383,19 @@ async def test_tool_empty_url_returns_error(ctx, ld_config, mock_linkding):
     result = await tool_linkding_save(ctx, url="   ")
     assert result.text.startswith("[error:")
     assert "url is required" in result.text
+
+
+async def test_tool_reports_index_failure_honestly(ctx, ld_config, mock_linkding, vault_pages, monkeypatch):
+    async def failing_index(*args, **kwargs):
+        raise RuntimeError("embedding service down")
+
+    monkeypatch.setattr(linkding, "index_entry", failing_index)
+    monkeypatch.setattr(linkding, "delete_entries", lambda *args, **kwargs: None)
+    result = await tool_linkding_save(ctx, url="https://example.test/article", title="T", content="warm body")
+    assert not result.text.startswith("[error:")
+    assert result.data["vault_note"]["indexed"] is False
+    assert "indexed for search" not in result.text
+    assert "not searchable yet" in result.text
 
 
 async def test_tool_without_content_notes_skip(ctx, ld_config, mock_linkding, index_calls, vault_pages):

@@ -21,7 +21,10 @@ The save sequence:
 
 1. **Bookmark create** — `POST {linkding_url}/api/bookmarks/` with the
    `Authorization: Token <token>` header (Linkding's documented API auth).
-   Payload: `url`, `title`, `description`, `tag` (list), `unread`.
+   Payload: `url`, `title`, `description`, `tag_names` (list), `unread`.
+   The request carries `disable_scraping` so Linkding does not fetch the
+   page server-side; the caller already supplies the metadata and any warm
+   text, and a second fetch can only reintroduce paywall/auth-wall errors.
 2. **Tag auto-suggestion** — when `tags` is omitted, tags are suggested
    from the existing vault tag taxonomy (the same scan `vault_tags`
    reports, `decafclaw.tags.collect_all_tags`). Title, description, and
@@ -35,7 +38,10 @@ The save sequence:
    page is searchable without waiting for a batch pass. Re-saving the same
    URL updates the existing note in place (matched by `source_url`
    frontmatter) and re-indexes it. With no `content`, the bookmark is
-   still created and the vault note is skipped.
+   still created and the vault note is skipped. Each write publishes a
+   `vault_changed` event so caches and connected clients refresh. The
+   result's `indexed` flag reports whether the embedding was actually
+   stored; a false value means the note exists but is not yet searchable.
 
 Note failures after a successful bookmark never fail the save; they are
 reported in `vault_note_error` (tool data / route response).

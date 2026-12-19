@@ -76,6 +76,7 @@ def index_calls(monkeypatch):
 
     async def fake_index_entry(config, file_path, entry_text, source_type="memory", **kwargs):
         calls["indexed"].append({"path": file_path, "text": entry_text, "source_type": source_type})
+        return True
 
     def fake_delete_entries(config, file_path, source_type=None):
         pass
@@ -107,11 +108,13 @@ async def test_linkding_save_happy_path(client, http_config, mock_linkding, inde
     assert body["ok"] is True
     assert body["vault_note"] is not None
     assert body["vault_note"]["created"] is True
+    assert body["vault_note"]["indexed"] is True
 
-    # The Linkding API saw the bookmark create call.
+    # The Linkding API saw the bookmark create call, with scraping disabled.
     assert len(mock_linkding) == 1
     payload = json.loads(mock_linkding[0].content)
     assert payload["url"] == "https://example.test/article"
+    assert mock_linkding[0].url.params["disable_scraping"] == "true"
     assert mock_linkding[0].headers["Authorization"] == f"Token {LD_TOKEN}"
 
     # The vault note exists and was indexed immediately.
@@ -151,6 +154,25 @@ async def test_linkding_save_auto_suggests_tags(client, http_config, mock_linkdi
     body = resp.json()
     assert "python" in [str(t).lower() for t in body["suggested_tags"]]
     payload = json.loads(mock_linkding[0].content)
-    assert payload["tag"] == body["suggested_tags"]
+    assert payload["tag_names"] == body["suggested_tags"]
     # No warm content supplied: bookmark only, no vault note.
     assert body["vault_note"] is None
+
+
+async def test_linkding_save_publishes_vault_changed(client, app, http_config, mock_linkding, index_calls):
+    http_config.linkding.url = LD_URL
+    http_config.linkding.token = LD_TOKEN
+    events: list[dict] = []
+
+    async def capture(event):
+        if event.get("type") == "vault_changed":
+            events.append(event)
+
+    app.state.event_bus.subscribe(capture)
+    resp = await client.post(
+        "/api/browser/linkding/save",
+        json={"url": "https://example.test/article", "title": "An Article", "content": "warm text"},
+    )
+    assert resp.status_code == 200
+    body = resp.json()
+    assert events == [{"type": "vault_changed", "kind": "create", "path": body["vault_note"]["path"]}]

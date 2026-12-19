@@ -29,6 +29,7 @@ import httpx
 
 from .embeddings import delete_entries, index_entry
 from .frontmatter import build_composite_text, parse_frontmatter, serialize_frontmatter
+from .skills.vault._events import KIND_CREATE, KIND_UPDATE, publish_vault_changed
 from .tags import collect_all_tags
 
 log = logging.getLogger(__name__)
@@ -130,16 +131,21 @@ async def create_bookmark(
     if description:
         payload["description"] = description
     if tags:
-        # Linkding's create endpoint takes the tag list under "tag".
-        payload["tag"] = list(tags)
+        # Linkding's create serializer reads the tag list from "tag_names".
+        payload["tag_names"] = list(tags)
     try:
         timeout = float(config.linkding.timeout_sec)
     except (TypeError, ValueError):
         timeout = 10.0
     client = _make_client(timeout)
     try:
+        # A present `disable_scraping` query parameter tells Linkding not to
+        # fetch the page server-side. The caller supplies the metadata and any
+        # warm text, so a second fetch can only reintroduce paywall/auth-wall
+        # failures.
         response = await client.post(
             f"{base}/api/bookmarks/",
+            params={"disable_scraping": "true"},
             json=payload,
             headers={"Authorization": f"Token {token}"},
         )
@@ -221,6 +227,11 @@ def _unique_path(directory: Path, stem: str) -> Path:
     return candidate
 
 
+def _read_note(path: Path) -> tuple[dict[str, Any], str]:
+    """Parse a source note (sync; call through ``asyncio.to_thread``)."""
+    return parse_frontmatter(path.read_text(encoding="utf-8", newline=""))
+
+
 def _find_note_by_url(directory: Path, url: str) -> Path | None:
     """The existing source note whose frontmatter ``source_url`` matches."""
     if not directory.is_dir():
@@ -244,6 +255,7 @@ async def save_source_note(
     description: str = "",
     tags: list[str] | None = None,
     content: str = "",
+    event_bus=None,
 ) -> dict[str, Any] | None:
     """Write or update the vault source note for a saved bookmark.
 
@@ -256,14 +268,14 @@ async def save_source_note(
     """
     content = (content or "").strip()
     directory = sources_dir(config)
-    existing = _find_note_by_url(directory, url)
+    existing = await asyncio.to_thread(_find_note_by_url, directory, url)
     if not content and existing is None:
         return None
 
     if existing is not None:
         path = existing
         try:
-            previous_metadata, previous_body = parse_frontmatter(path.read_text(encoding="utf-8", newline=""))
+            previous_metadata, previous_body = await asyncio.to_thread(_read_note, path)
         except (OSError, UnicodeDecodeError):
             previous_metadata, previous_body = {}, ""
     else:
@@ -290,14 +302,22 @@ async def save_source_note(
     text = serialize_frontmatter(metadata, body)
     await asyncio.to_thread(_write_text, path, text)
 
+    rel_path = str(path.resolve().relative_to(Path(config.vault_root).resolve()))
+    await publish_vault_changed(
+        event_bus,
+        config,
+        kind=KIND_CREATE if existing is None else KIND_UPDATE,
+        path=rel_path,
+    )
+
     # Index immediately: delete any prior embedding row, then embed the
     # frontmatter-enriched composite (same shape vault_write uses).
-    rel_path = str(path.resolve().relative_to(Path(config.vault_root).resolve()))
     source_type = "page"  # under agent/ — the curated-page tier
+    indexed = False
     try:
         await asyncio.to_thread(delete_entries, config, rel_path, source_type=source_type)
         embed_metadata, embed_body = parse_frontmatter(text)
-        await index_entry(
+        indexed = await index_entry(
             config,
             rel_path,
             build_composite_text(embed_metadata, embed_body),
@@ -309,7 +329,7 @@ async def save_source_note(
     return {
         "path": rel_path,
         "created": existing is None,
-        "indexed": True,
+        "indexed": bool(indexed),
     }
 
 
@@ -330,6 +350,7 @@ async def save_bookmark(
     tags: list[str] | None = None,
     unread: bool = True,
     content: str = "",
+    event_bus=None,
 ) -> dict[str, Any]:
     """Save a bookmark end-to-end: Linkding create + warm vault ingestion.
 
@@ -358,7 +379,13 @@ async def save_bookmark(
     note_error = ""
     try:
         note_info = await save_source_note(
-            config, url=url, title=title, description=description, tags=tag_list, content=content
+            config,
+            url=url,
+            title=title,
+            description=description,
+            tags=tag_list,
+            content=content,
+            event_bus=event_bus,
         )
     except OSError as exc:
         log.warning("linkding: vault source note write failed: %s", exc)

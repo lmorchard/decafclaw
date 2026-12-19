@@ -53,6 +53,7 @@ async def browser_linkding_save(request: Request, username: str, body: LinkdingS
             tags=body.tags,
             unread=body.unread,
             content=body.content,
+            event_bus=request.app.state.event_bus,
         )
     except LinkdingError as exc:
         return JSONResponse({"ok": False, "error": str(exc)}, status_code=502)
