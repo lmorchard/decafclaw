@@ -2863,9 +2863,11 @@ def test_browser_specialist_session_kickoff(built_static, chromium, config, stub
         page.goto(scenario.base + "/")
         page.wait_for_function("document.querySelector('conversation-sidebar')")
 
-        # The specialist appears in the new-session menu; choosing it creates
-        # the session and immediately sends the one visible kickoff turn.
+        # The specialist lives behind the + New menu's Specialist row; its
+        # flyout (#2622) lists the profile, and choosing it creates the
+        # session and immediately sends the one visible kickoff turn.
         page.locator(".new-session-menu-btn").click()
+        page.locator("#new-session-specialist-row").click()
         page.locator(".new-session-menu-mount .new-session-menu-item", has_text="worker").click()
 
         # The kickoff is a visible user turn in the new transcript.
