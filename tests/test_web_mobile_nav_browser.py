@@ -644,11 +644,23 @@ def test_browser_mobile_composer_trigger_status_dot(built_static, chromium, conf
 
         assert page.evaluate("() => document.querySelector('.conversation-actions-dot') === null")
 
-        # Unread notifications light the dot.
-        page.evaluate(
-            "() => window.dispatchEvent(new CustomEvent('notification-created', {detail: {unread_count: 1}}))"
+        # Unread notifications light the dot. The composer and the bell each
+        # re-fetch the unread count on every `ws-connected`; those fetches
+        # resolve asynchronously and can land after a dispatched event,
+        # writing the server's stale 0 over the event-driven count within the
+        # same frame the dot would render — a timing coin toss that made this
+        # scenario flaky. Re-dispatch from the polling predicate until the lit
+        # dot survives a render, so the finite stale writes cannot decide the
+        # outcome.
+        page.wait_for_function(
+            """() => {
+            const el = document.querySelector('chat-input');
+            if (!el) return false;
+            window.dispatchEvent(new CustomEvent('notification-created', {detail: {unread_count: 1}}));
+            const dot = el.querySelector('.conversation-actions-dot');
+            return Boolean(dot) && dot.checkVisibility();
+        }"""
         )
-        page.wait_for_selector("chat-input .conversation-actions-dot")
 
         # Reading them all clears it.
         page.evaluate("() => window.dispatchEvent(new CustomEvent('notification-read', {detail: {unread_count: 0}}))")
