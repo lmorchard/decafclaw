@@ -932,11 +932,22 @@ def _pre_script_env(config, task: ScheduleTask) -> dict[str, str]:
     which leaves a reviewable trail.
     """
     env = {k: os.environ[k] for k in _PRE_SCRIPT_ENV_PASSTHROUGH if k in os.environ}
+    # The task's effective run mode (#2655), resolved through the same
+    # contract as the scheduled turn: pipeline override > most restrictive
+    # skill override > global default. Derived per task, so it is deliberately
+    # NOT in _PRE_SCRIPT_ENV_PASSTHROUGH — an ambient DECAFCLAW_RUN_MODE
+    # exported by the daemon must not spoof the child's value. The skills
+    # argument is the same lookup setup_schedule_ctx performs (names in
+    # required-skills resolved against discovered_skills), with nothing
+    # activated: run_mode is a declaration, not a capability grant.
+    skill_map = {s.name: s for s in config.discovered_skills}
+    task_skills = [skill_map[name] for name in task.required_skills if name in skill_map]
     env.update(
         {
             "DECAFCLAW_AGENT_ID": config.agent.id,
             "DECAFCLAW_ROUTINE_NAME": task.name,
             "DECAFCLAW_WORKSPACE": str(config.workspace_path),
+            "DECAFCLAW_RUN_MODE": resolve_run_mode(config, task=task, skills=task_skills),
         }
     )
     return env

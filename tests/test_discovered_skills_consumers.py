@@ -222,6 +222,12 @@ REVIEWED_CONSUMERS: dict[tuple[str, str], str] = {
     "in the turn's prompt and metadata. Activation and its "
     "grants_schedule_capability gate happen downstream in "
     "setup_schedule_ctx; resolving a mode string grants no capability.",
+    ("schedules.py", "_pre_script_env"): "NO GRANT (#2655): reads skill run_mode metadata of the skills "
+    "named in required-skills to resolve the effective run mode emitted as "
+    "DECAFCLAW_RUN_MODE to the pre_script child process. Nothing is "
+    "activated or imported — activation and its grants_schedule_capability "
+    "gate happen downstream in _activate_required_skills; resolving a mode "
+    "string grants no capability.",
     ("schedules.py", "_run_stage_pipeline"): "NO GRANT (#2654): the staged sibling of run_schedule_task — "
     "reads skill run_mode metadata to resolve the effective run mode for "
     "the pipeline. Activation and its grants_schedule_capability gate "
