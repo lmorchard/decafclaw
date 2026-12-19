@@ -5,6 +5,7 @@
 - [Web UI on Mobile](web-ui-mobile.md): responsive breakpoints, tap targets, popover portals, and visual viewport.
 - [Files Tab](files-tab.md): workspace file browser, preview/edit, and upload/download routes.
 - [Web Terminal](web-terminal.md): human-only PTY shell rendered in a canvas tab via `/terminal`.
+- [Browser Side-Panel Extension](browser-extension.md): minimal MV3 extension framing the Web UI in Chrome/Firefox side panels with token-in-fragment auth.
 - [Widgets](widgets.md): `<dc-widget-host>` interactive tool widgets, input pauses, and `progress_tracker`.
 - [Streaming](streaming.md): LLM token streaming, chunk buffering, and Mattermost/Web UI delivery.
 - [HTTP Server](http-server.md): FastAPI lifecycle, auth tokens, and mounted routers.

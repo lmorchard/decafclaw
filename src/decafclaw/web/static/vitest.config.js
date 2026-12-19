@@ -5,6 +5,13 @@ import { defineConfig } from 'vitest/config';
 const here = (p) => fileURLToPath(new URL(p, import.meta.url));
 
 export default defineConfig({
+  // The browser side-panel extension (#2151) lives outside static/ but its
+  // tests run in this project; Vite must be allowed to serve those files.
+  server: {
+    fs: {
+      allow: [here('./'), here('../../../../contrib/browser-extension')],
+    },
+  },
   resolve: {
     // Mirror the browser import map in index.html: bare specifiers that point
     // at a vendor bundle resolve to that bundle's *entry*, not the npm package
@@ -28,6 +35,13 @@ export default defineConfig({
   test: {
     environment: 'jsdom',
     setupFiles: ['./vitest.setup.js'],
-    include: ['lib/**/*.test.js', 'components/**/*.test.js', 'widgets/**/*.test.js'],
+    // The browser side-panel extension (#2151) lives outside static/ but
+    // shares this vitest project so its pure logic is gated by `make test-js`.
+    include: [
+      'lib/**/*.test.js',
+      'components/**/*.test.js',
+      'widgets/**/*.test.js',
+      '../../../../contrib/browser-extension/tests/**/*.test.js',
+    ],
   },
 });

@@ -1,0 +1,23 @@
+{
+  "manifest_version": 3,
+  "name": "DecafClaw Side Panel",
+  "version": "0.1.0",
+  "description": "Dock the DecafClaw Web UI beside your tabs in a Chrome side panel or Firefox sidebar, authenticated with a local token.",
+  "permissions": ["storage"],
+  "host_permissions": ["http://127.0.0.1/*", "http://localhost/*"],
+  "action": {
+    "default_title": "Open DecafClaw"
+  },
+  "side_panel": {
+    "default_path": "panel.html"
+  },
+  "sidebar_action": {
+    "default_title": "DecafClaw",
+    "default_panel": "panel.html",
+    "open_at_install": false
+  },
+  "background": {
+    "service_worker": "background.js"
+  },
+  "options_page": "options.html"
+}
