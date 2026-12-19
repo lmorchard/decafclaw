@@ -53,6 +53,9 @@ Runs a command natively on the target host OS under the `scavenger` user account
 ### `scavenger_wake(host)`
 Sends a Wake-on-LAN magic packet to a sleep-capable host (such as an S3 desktop or an AC-connected MacBook in DarkWake) and waits for it to come online.
 
+### Stage pipeline integration (#2169)
+When this skill's tools module loads, it registers the `runtime: scavenger` executor with `decafclaw.schedule_stages.register_stage_runtime` — the same cross-module pattern as its `scavenger` capacity probe. A schedule stage declaring `runtime: scavenger` is then dispatched as a one-shot fleet job: the stage's `prompt` is the job command, run on the best eligible host under the same 1800s ceiling `scavenger_run` applies. Every dispatch failure (no fleet configured, no eligible host, timeout, non-zero exit) raises an explicit `StageFailure` that halts the pipeline with the stage's failure context — a scavenger stage never falls back to local execution. While the skill is not loaded, scavenger stages fail with an explicit "no stage runtime executor registered" error. See `docs/behavior/schedules.md` → "Stage pipelines".
+
 ---
 
 ## 3. Stateful / Long-Running Environment Tools

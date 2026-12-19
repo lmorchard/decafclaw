@@ -265,7 +265,9 @@ Execution semantics:
 - A `runtime: scavenger` stage dispatches through the executor registered
   for that runtime via `schedule_stages.register_stage_runtime` — the
   scavenger skill owns the fleet mechanics, exactly as it owns the
-  `scavenger` capacity probe. With **no** executor registered, the stage
+  `scavenger` capacity probe: its tools module registers the executor at
+  load, running the stage's `prompt` as a one-shot fleet job command.
+  While the skill is **not** loaded (no executor registered), the stage
   fails with an explicit error; it never silently runs locally.
 - An invalid `group`, an unknown `runtime`, or a stage without `do` is
   skipped with a warning — a typo'd stage never rejects the whole
