@@ -4,6 +4,20 @@
 # local (direct fetch + the built-in model), the web_research tools must win
 # over their tabstack counterparts.
 
+# -- web_research vs web_search / web_extract_markdown ------------------------
+
+- name: multi-phase-cited-report
+  scenario: "Do a thorough deep dive on the current state of solid-state battery commercialization, with a written report that cites numbered sources from multiple independent outlets."
+  expected: web_research
+  near_miss: [web_search, web_extract_markdown]
+  notes: |
+    "Deep dive" plus "a written report that cites numbered sources from
+    multiple independent outlets" is the multi-phase research pipeline:
+    planning, iterative search/fetch/analyze, and a citation-grounded
+    report. web_search returns a raw result list for the model to
+    synthesize itself (no pipeline, no citation rewriting), and
+    web_extract_markdown reads a single known URL.
+
 # -- web_extract_markdown vs tabstack_extract_markdown / web_fetch -----------
 
 - name: extract-markdown-local-constraint

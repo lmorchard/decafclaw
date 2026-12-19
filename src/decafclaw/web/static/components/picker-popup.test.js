@@ -25,21 +25,32 @@ async function mount(props = {}) {
   return el;
 }
 
+/**
+ * Scope holding the open panel's chrome (#2649): the body-level portal
+ * mount, which escapes transformed ancestors such as the mobile sheet.
+ * Falls back to the element itself when no panel is portaled (closed, or
+ * inline mode, where the chrome renders inside the component).
+ * @param {any} [el]
+ */
+function panelRoot(el) {
+  return el?._panelMount?.querySelector('.picker-popup-panel') ? el._panelMount : el;
+}
+
 /** @param {any} el */
 async function open(el) {
   el.querySelector('.picker-popup-trigger').click();
   await el.updateComplete;
-  return el.querySelector('.picker-popup-panel');
+  return panelRoot(el).querySelector('.picker-popup-panel');
 }
 
 /** @param {any} el */
 function values(el) {
-  return [...el.querySelectorAll('.picker-popup-option')].map((row) => row.dataset.value);
+  return [...panelRoot(el).querySelectorAll('.picker-popup-option')].map((row) => row.dataset.value);
 }
 
 /** @param {any} el @param {string} value */
 async function type(el, value) {
-  const input = /** @type {HTMLInputElement} */ (el.querySelector('.picker-popup-search'));
+  const input = /** @type {HTMLInputElement} */ (panelRoot(el).querySelector('.picker-popup-search'));
   input.value = value;
   input.dispatchEvent(new Event('input', { bubbles: true }));
   await el.updateComplete;
@@ -56,7 +67,7 @@ describe('picker-popup', () => {
     const el = await mount();
     await open(el);
     expect(values(el)).toEqual(['alpha', 'beta', 'gamma']);
-    expect(el.querySelectorAll('.picker-popup-group-name').length).toBe(0);
+    expect(panelRoot(el).querySelectorAll('.picker-popup-group-name').length).toBe(0);
   });
 
   it('renders grouped items when given groups instead of items', async () => {
@@ -68,7 +79,7 @@ describe('picker-popup', () => {
       ],
     });
     await open(el);
-    const names = [...el.querySelectorAll('.picker-popup-group-name')].map((n) => n.textContent.trim());
+    const names = [...panelRoot(el).querySelectorAll('.picker-popup-group-name')].map((n) => n.textContent.trim());
     expect(names).toEqual(['One', 'Two']);
     expect(values(el)).toEqual(['a', 'b']);
   });
@@ -124,7 +135,7 @@ describe('picker-popup', () => {
 
     await type(el, 'zzz');
     expect(values(el)).toEqual([]);
-    expect(el.querySelector('.picker-popup-no-match').textContent).toContain('No matches');
+    expect(panelRoot(el).querySelector('.picker-popup-no-match').textContent).toContain('No matches');
   });
 
   it('dispatches one pick with the value and item on a click', async () => {
@@ -133,14 +144,14 @@ describe('picker-popup', () => {
     document.addEventListener('pick', handler);
 
     await open(el);
-    el.querySelector('[data-value="gamma"]').click();
+    panelRoot(el).querySelector('[data-value="gamma"]').click();
     await el.updateComplete;
 
     document.removeEventListener('pick', handler);
     expect(handler).toHaveBeenCalledTimes(1);
     expect(handler.mock.calls[0][0].detail.value).toBe('gamma');
     expect(handler.mock.calls[0][0].detail.item.label).toBe('gamma');
-    expect(el.querySelector('.picker-popup-panel')).toBeNull();
+    expect(panelRoot(el).querySelector('.picker-popup-panel')).toBeNull();
   });
 
   it('dispatches pick for the already-selected row too — consumers dedupe', async () => {
@@ -149,7 +160,7 @@ describe('picker-popup', () => {
     document.addEventListener('pick', handler);
 
     await open(el);
-    el.querySelector('[data-value="beta"]').click();
+    panelRoot(el).querySelector('[data-value="beta"]').click();
     await el.updateComplete;
 
     document.removeEventListener('pick', handler);
@@ -162,7 +173,7 @@ describe('picker-popup', () => {
     document.addEventListener('pick', handler);
 
     await open(el);
-    el.querySelector('[data-value=""]').click();
+    panelRoot(el).querySelector('[data-value=""]').click();
     await el.updateComplete;
 
     document.removeEventListener('pick', handler);
@@ -173,29 +184,29 @@ describe('picker-popup', () => {
   it('highlights the selected row on open and moves with Arrow keys', async () => {
     const el = await mount();
     await open(el);
-    expect(el.querySelector('.picker-popup-option.highlighted').dataset.value).toBe('beta');
+    expect(panelRoot(el).querySelector('.picker-popup-option.highlighted').dataset.value).toBe('beta');
 
-    const search = /** @type {HTMLInputElement} */ (el.querySelector('.picker-popup-search'));
+    const search = /** @type {HTMLInputElement} */ (panelRoot(el).querySelector('.picker-popup-search'));
     search.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }));
     await el.updateComplete;
-    expect(el.querySelector('.picker-popup-option.highlighted').dataset.value).toBe('gamma');
+    expect(panelRoot(el).querySelector('.picker-popup-option.highlighted').dataset.value).toBe('gamma');
 
     search.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowUp', bubbles: true }));
     await el.updateComplete;
-    expect(el.querySelector('.picker-popup-option.highlighted').dataset.value).toBe('beta');
+    expect(panelRoot(el).querySelector('.picker-popup-option.highlighted').dataset.value).toBe('beta');
   });
 
   it('counts the pinned empty row in keyboard navigation', async () => {
     const el = await mount({ emptyItem: { value: '', label: '(inherit)' } });
     await open(el);
-    const search = /** @type {HTMLInputElement} */ (el.querySelector('.picker-popup-search'));
+    const search = /** @type {HTMLInputElement} */ (panelRoot(el).querySelector('.picker-popup-search'));
 
     // The selected item is `beta`, which now sits at index 2.
-    expect(el.querySelector('.picker-popup-option.highlighted').dataset.value).toBe('beta');
+    expect(panelRoot(el).querySelector('.picker-popup-option.highlighted').dataset.value).toBe('beta');
     search.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowUp', bubbles: true }));
     search.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowUp', bubbles: true }));
     await el.updateComplete;
-    expect(el.querySelector('.picker-popup-option.highlighted').dataset.value).toBe('');
+    expect(panelRoot(el).querySelector('.picker-popup-option.highlighted').dataset.value).toBe('');
   });
 
   it('selects the highlighted row with Enter', async () => {
@@ -203,7 +214,7 @@ describe('picker-popup', () => {
     const handler = vi.fn();
     document.addEventListener('pick', handler);
     await open(el);
-    const search = /** @type {HTMLInputElement} */ (el.querySelector('.picker-popup-search'));
+    const search = /** @type {HTMLInputElement} */ (panelRoot(el).querySelector('.picker-popup-search'));
 
     search.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
     await el.updateComplete;
@@ -217,12 +228,12 @@ describe('picker-popup', () => {
     const el = await mount();
     await open(el);
     await type(el, 'al');
-    const search = /** @type {HTMLInputElement} */ (el.querySelector('.picker-popup-search'));
+    const search = /** @type {HTMLInputElement} */ (panelRoot(el).querySelector('.picker-popup-search'));
     search.focus();
     search.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
     await el.updateComplete;
 
-    expect(el.querySelector('.picker-popup-panel')).toBeNull();
+    expect(panelRoot(el).querySelector('.picker-popup-panel')).toBeNull();
     expect(document.activeElement).toBe(el.querySelector('.picker-popup-trigger'));
   });
 
@@ -231,7 +242,7 @@ describe('picker-popup', () => {
     await open(el);
     document.body.click();
     await el.updateComplete;
-    expect(el.querySelector('.picker-popup-panel')).toBeNull();
+    expect(panelRoot(el).querySelector('.picker-popup-panel')).toBeNull();
   });
 
   it('close() lets a caller dismiss the panel', async () => {
@@ -239,7 +250,35 @@ describe('picker-popup', () => {
     await open(el);
     el.close();
     await el.updateComplete;
+    expect(panelRoot(el).querySelector('.picker-popup-panel')).toBeNull();
+  });
+
+  it('portals the open panel to a body-level mount (#2649)', async () => {
+    // The mobile sidebar sheet carries a transform, which would become the
+    // containing block for the panel's `position: fixed` and clip or push it
+    // off-screen. The panel must therefore live in a body-level mount, out of
+    // every transformed ancestor.
+    const el = await mount();
+    await open(el);
+    const mountEl = document.querySelector('.picker-popup-mount');
+    expect(mountEl).toBeTruthy();
+    expect(mountEl.parentElement).toBe(document.body);
+    expect(mountEl.querySelector('.picker-popup-panel')).toBeTruthy();
     expect(el.querySelector('.picker-popup-panel')).toBeNull();
+  });
+
+  it('the sheet close button dismisses the panel without picking (#2649)', async () => {
+    const el = await mount();
+    const handler = vi.fn();
+    document.addEventListener('pick', handler);
+    await open(el);
+    const close = /** @type {HTMLButtonElement | null} */ (document.querySelector('.picker-popup-close'));
+    expect(close).toBeTruthy();
+    close.click();
+    await el.updateComplete;
+    document.removeEventListener('pick', handler);
+    expect(handler).not.toHaveBeenCalled();
+    expect(panelRoot(el).querySelector('.picker-popup-panel')).toBeNull();
   });
 
   it('sizes the desktop panel for long provider-prefixed labels', async () => {
@@ -252,7 +291,7 @@ describe('picker-popup', () => {
     try {
       const el = await mount();
       await open(el);
-      const panel = /** @type {HTMLElement} */ (el.querySelector('.picker-popup-panel'));
+      const panel = /** @type {HTMLElement} */ (panelRoot(el).querySelector('.picker-popup-panel'));
       expect(panel.style.getPropertyValue('--pp-width')).toBe('448px');
     } finally {
       Object.defineProperty(window, 'innerWidth', { configurable: true, value: originalWidth });
@@ -265,13 +304,13 @@ describe('picker-popup', () => {
     expect(trigger.disabled).toBe(true);
     trigger.click();
     await el.updateComplete;
-    expect(el.querySelector('.picker-popup-panel')).toBeNull();
+    expect(panelRoot(el).querySelector('.picker-popup-panel')).toBeNull();
   });
 
   it('renders inline without a trigger or panel', async () => {
     const el = await mount({ inline: true });
     expect(el.querySelector('.picker-popup-trigger')).toBeNull();
-    expect(el.querySelector('.picker-popup-panel')).toBeNull();
+    expect(panelRoot(el).querySelector('.picker-popup-panel')).toBeNull();
     expect(el.querySelector('.picker-popup-search')).toBeTruthy();
     expect(values(el)).toEqual(['alpha', 'beta', 'gamma']);
 

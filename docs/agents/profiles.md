@@ -418,7 +418,54 @@ sidecars from `sessions/`, plus `workspace/tool_usage.jsonl` for per-tool
 call and error rates, pure tool-footprint clusters (specialist candidates),
 unused-tool consolidation candidates, and fixed-prefix rent estimates.
 `--json` prints machine-readable findings; `--top N` sizes the ranked
-sections.
+sections. It also prints the roster-expansion gate comparison below
+(`--schedule`, `--since`, and `--calls-per-month` tune it).
+
+## Roster-expansion gate: measured prefix rent (#2491)
+
+The specialist composer's premise — scoping a child to a specialist's
+tools cuts the ~38k-token fixed prefix rent by 85–90% — was measured
+across generic interactive sessions (#2303). Issue #2491 gates roster
+expansion on re-measuring it against actual profiled child turns. The
+audit script now answers that question read-only: conversations split by
+their `agent_profile.json` binding sidecar (#2300) into profiled runs and
+generic children, per-call prefix rent compared from each conversation's
+latest `context.json` compose diagnostics, monthly savings projected at
+~300 calls/month (`--calls-per-month`), and an explicit GO/NO-GO verdict.
+The verdict fails closed: **NO-GO** while no profiled run has been
+recorded, or when the profiled median rent is less than
+`GO_REDUCTION_THRESHOLD` (50%) below the generic-children median — the
+conservative bar, since a composer whose tool filter silently fails to
+apply would pay full rent and could never clear half.
+
+**Finding (this instance, measured 2026-12-18):**
+
+- **Profiled runs recorded: 0.** No `agent_profile.json` binding sidecar
+  exists anywhere under the data home; the specialist run reviewer's
+  2026-12-12 report confirms it ("No profiled runs found"). The
+  `source-ingest` profile (#2490/#2544, merged 2026-12-15) has had no
+  traffic because no schedule on this instance invokes it: the admin
+  `schedules/` directory holds only `newsletter.md` (plus a disabled
+  `workspace/schedules/hello.md`), and real conversation data ends
+  2026-11-05.
+- **Generic-children baseline:** 361 child conversations, 149 with
+  `context.json` diagnostics; per-call fixed-prefix rent median **4,581**
+  tokens (p90 5,132; max 12,477). Median by source: `system_prompt`
+  2,225, `tools` 2,823.
+- **Delta per call: not measurable** — no profiled sample exists to
+  compare against. Projected monthly savings: 0.
+- **Verdict: NO-GO.** Roster expansion stays blocked. There is no
+  measured delta yet, so the gate cannot certify the composer; it also
+  cannot condemn it. The gate reopens when profiled children exist.
+
+**To re-run the gate:** let profiled runs accumulate (a schedule that
+delegates to a profile, e.g. meta-ingest passing `agent="source-ingest"`),
+then `make audit-conversation-history` — add
+`--schedule meta-ingest --since <first-profiled-date>` to pin the
+comparison to the harness's schedule and window. A GO verdict requires the
+profiled median to sit at least 50% below the generic-children median;
+anything less means debug the composer, not expand the roster.
+
 
 ## Mining new candidates
 

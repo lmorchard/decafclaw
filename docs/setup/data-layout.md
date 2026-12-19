@@ -65,6 +65,7 @@ data/{agent_id}/                    # Admin-level (read-only to workspace tools)
       workflow.json                 # Durable workflow journal
       tool_outputs/                 # Truncated tool output artifacts + .meta.json
       uploads/                      # Uploaded/shared conversation attachments
+      embed_cache/                  # Cached downscaled copies of over-cap image attachments (#1011)
     conversations/{conv_id}/        # Legacy pre-#1112 conversation dir (read-only fallback)
     projects/{YYYY-MM-DD-HHMM}-{slug}/ # Project skill directories
     todos/{conv_id}.md              # Per-conversation checklists

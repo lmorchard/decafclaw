@@ -169,6 +169,23 @@ def arm_shutdown_watchdog(grace: float = SHUTDOWN_EXIT_GRACE_SECONDS) -> None:
     timer.start()
 
 
+def _wire_reflection_metrics(app_ctx) -> None:
+    """Wire the reflection-metrics subscriber only when the judge is enabled.
+
+    Opt-in (#2581): the generic judge was retired from the default path
+    (#2580), so the subscriber is mounted only when ``reflection.enabled`` —
+    a default run writes zero rows. ``telemetry.reflection_metrics_enabled``
+    stays the operator's kill switch for the sidecar itself.
+    """
+    config = app_ctx.config
+    if not (config.telemetry.reflection_metrics_enabled and config.reflection.enabled):
+        return
+    from .reflection_metrics import make_reflection_metrics_subscriber
+
+    app_ctx.event_bus.subscribe(make_reflection_metrics_subscriber(config))
+    log.info("Telemetry: reflection-metrics subscriber active (%s)", config.telemetry.reflection_metrics_path)
+
+
 async def run_all(app_ctx, *, on_shutdown_complete: Callable[[], None] | None = None):
     """Run all subsystems: MCP, HTTP server, Mattermost, schedules.
 
@@ -228,11 +245,7 @@ async def run_all(app_ctx, *, on_shutdown_complete: Callable[[], None] | None = 
 
         app_ctx.event_bus.subscribe(make_tool_telemetry_subscriber(config))
         log.info("Telemetry: tool-usage subscriber active (%s)", config.telemetry.tool_usage_path)
-    if config.telemetry.reflection_metrics_enabled:
-        from .reflection_metrics import make_reflection_metrics_subscriber
-
-        app_ctx.event_bus.subscribe(make_reflection_metrics_subscriber(config))
-        log.info("Telemetry: reflection-metrics subscriber active (%s)", config.telemetry.reflection_metrics_path)
+    _wire_reflection_metrics(app_ctx)
     if config.telemetry.loop_breaker_enabled:
         from .loop_breaker_telemetry import make_loop_breaker_subscriber
 

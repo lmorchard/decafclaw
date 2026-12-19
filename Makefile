@@ -315,7 +315,9 @@ audit-conversation-history:
 agent-miner:
 	uv run python -m decafclaw.agent_miner --write
 
-# Reflection cost/effectiveness stats from workspace/reflection/metrics.jsonl (#409)
+# Reflection cost/effectiveness stats from workspace/reflection/metrics.jsonl (#409).
+# Opt-in inspection (#2581): the sidecar is only written when reflection.enabled
+# is true, so this reads the metrics of opt-in judge runs only.
 reflection-stats:
 	uv run python -m decafclaw.reflection_metrics
 
@@ -370,6 +372,12 @@ config:
 # Run all evals against the default model
 eval:
 	uv run python -m decafclaw.eval evals/
+
+# Repeat the suite N times under one fixed config and report per-case flip
+# rates — the noise floor a config sweep must exceed to count as signal (#650)
+REPEAT ?= 3
+eval-repeat:
+	uv run python -m decafclaw.eval --repeat $(REPEAT) evals/
 
 # Run the tool-choice disambiguation eval against the default model
 eval-tools:

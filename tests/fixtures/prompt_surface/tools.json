@@ -2,7 +2,7 @@
   "token_estimate": {
     "active_tool_count": 39,
     "deferred_text_tokens": 1450,
-    "deferred_tool_count": 132,
+    "deferred_tool_count": 134,
     "deferred_tools": [
       "admin_append",
       "admin_delete",
@@ -55,6 +55,7 @@
       "newsletter_list_recent_memories",
       "newsletter_list_scheduled_activity",
       "newsletter_list_vault_changes",
+      "newsletter_mise_digest",
       "newsletter_publish",
       "newsletter_scheduled_faults",
       "notes_read",
@@ -120,6 +121,7 @@
       "web_extract_json",
       "web_extract_markdown",
       "web_generate",
+      "web_research",
       "web_search",
       "widget_pin_sticky",
       "widget_unpin_sticky",
@@ -138,7 +140,7 @@
       "workspace_search"
     ],
     "guidance_text_tokens": 176,
-    "system_prompt_tokens": 9113,
+    "system_prompt_tokens": 9118,
     "tool_definitions_tokens": 11824,
     "tool_surface_tokens": 13450
   },

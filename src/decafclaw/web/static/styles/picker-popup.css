@@ -92,21 +92,53 @@ button.picker-popup-trigger:focus-visible {
   box-shadow: 0 4px 16px rgba(0, 0, 0, 0.3);
 }
 
+/* Sheet header (mobile, #2649): title + close-X, the sheet's cancel
+   affordance. Hidden on desktop, where Escape, an outside click, and
+   re-tapping the trigger already dismiss the panel. */
+.picker-popup-sheet-header {
+  display: none;
+}
+
 @media (max-width: 639px) {
+  /* Full-screen sheet (#2649): the panel takes the whole visual viewport
+     instead of floating above the deck. The body-level mount (picker-popup.js)
+     keeps the panel out of the sheet's transformed box, so `position: fixed`
+     resolves against the viewport and the sheet can no longer clip or push
+     it off-screen. `--vh` (app.js) tracks the visual viewport, so the sheet
+     also fits above the soft keyboard. z-index 201 keeps it above the sheet
+     (200, mobile.css). */
   .picker-popup-panel {
-    left: 0.5rem;
-    right: 0.5rem;
-    top: auto;
-    bottom: 0.5rem;
+    left: 0;
+    right: 0;
+    top: 0;
+    bottom: auto;
     width: auto;
-    /* Full-height floating list above the mobile sheet (#2610): the panel
-       is a descendant of the sheet (z-index 200, mobile.css), so 201
-       keeps it above the deck's content inside the sheet's stacking
-       context. max-height fills the visual viewport minus the 0.5rem
-       margins top and bottom. */
+    max-height: var(--vh, 100dvh);
+    border: 0;
+    border-radius: 0;
+    box-shadow: none;
     z-index: 201;
-    max-height: calc(var(--vh, 100dvh) - 1rem);
-    border-radius: 10px;
+  }
+
+  .picker-popup-sheet-header {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    flex: 0 0 auto;
+    padding: 0.4rem 0.75rem;
+    min-height: 57px;
+    border-bottom: 1px solid var(--pico-muted-border-color);
+    box-sizing: border-box;
+  }
+
+  .picker-popup-sheet-title {
+    flex: 1 1 auto;
+    min-width: 0;
+    font-weight: 600;
+    font-size: 1rem;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
 }
 

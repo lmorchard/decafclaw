@@ -1,6 +1,7 @@
 ---
 schedule: "0 7 * * *"
-allowed-tools: newsletter_list_scheduled_activity, newsletter_list_vault_changes, newsletter_list_recent_memories, newsletter_publish, current_time, vault_read
+pre_script: mise_review.py
+allowed-tools: newsletter_list_scheduled_activity, newsletter_list_vault_changes, newsletter_list_recent_memories, newsletter_mise_digest, newsletter_publish, current_time, vault_read
 required-skills:
   - newsletter
 ---
