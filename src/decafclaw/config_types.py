@@ -568,6 +568,14 @@ class ReflectionConfig:
     max_retries: int = 2
     visibility: str = "hidden"  # hidden | visible | debug
     max_tool_result_len: int = 2000  # max chars per tool result shown to judge
+    # Source-grounding judge (#529): opt-in. When true, candidate responses
+    # on turns that used a retrieval tool (vault_read, vault_search,
+    # workspace_read, workspace_search) are judged by a grounding prompt
+    # that verifies factual claims against the retrieved content, instead
+    # of the general response judge. Judge errors fail open. Prompt
+    # template: prompts/REFLECTION_GROUNDING.md (per-agent override:
+    # data/{agent_id}/REFLECTION_GROUNDING.md).
+    grounding_check: bool = False
     # Pre-write edit-safety judge (#530): opt-in. When true, calls to the
     # mutating file tools (workspace_write, workspace_edit, vault_write,
     # vault_edit) are evaluated by a judge model before execution, routed

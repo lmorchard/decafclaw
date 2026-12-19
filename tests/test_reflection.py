@@ -14,14 +14,19 @@ from decafclaw.config_types import (
     ReflectionConfig,
 )
 from decafclaw.reflection import (
+    _BUNDLED_GROUNDING_PROMPT,
     _BUNDLED_PROMPT,
     ReflectionResult,
     _parse_verdict,
     _summarize_tool_result,
     build_prior_turn_summary,
     build_tool_summary,
+    evaluate_grounding,
     evaluate_response,
+    judge_for_turn,
+    load_grounding_prompt,
     load_reflection_prompt,
+    turn_used_retrieval_tools,
 )
 
 # ---------------------------------------------------------------------------
@@ -1024,3 +1029,207 @@ class TestReflectionPromptStructure:
         assert "Retrieved context (automatically injected" not in text
         assert "User: {user_message}" not in text
         assert "Assistant response: {agent_response}" not in text
+
+
+# ---------------------------------------------------------------------------
+# Source-grounding judge (#529)
+# ---------------------------------------------------------------------------
+
+
+def _retrieval_history(
+    tool_name: str = "vault_read", result: str = "P1 incidents: first response within 37 minutes."
+) -> list:
+    """A one-turn history whose assistant called a single tool."""
+    args = json.dumps({"path": "pages/sla.md"}) if tool_name != "vault_search" else json.dumps({"query": "SLA"})
+    return [
+        {"role": "user", "content": "What is our P1 first-response SLA?"},
+        {
+            "role": "assistant",
+            "content": None,
+            "tool_calls": [
+                {"id": "tc1", "function": {"name": tool_name, "arguments": args}},
+            ],
+        },
+        {"role": "tool", "content": result},
+        {"role": "assistant", "content": "P1 first response is within 37 minutes."},
+    ]
+
+
+class TestTurnUsedRetrievalTools:
+    def test_detects_each_retrieval_tool(self):
+        for name in ("vault_read", "vault_search", "workspace_read", "workspace_search"):
+            assert turn_used_retrieval_tools(_retrieval_history(name), 0) is True
+
+    def test_ignores_non_retrieval_tools(self):
+        assert turn_used_retrieval_tools(_retrieval_history("memory_search"), 0) is False
+        assert turn_used_retrieval_tools(_retrieval_history("shell"), 0) is False
+
+    def test_no_tools(self):
+        history = [
+            {"role": "user", "content": "hello"},
+            {"role": "assistant", "content": "hi"},
+        ]
+        assert turn_used_retrieval_tools(history, 0) is False
+
+    def test_respects_turn_start_index(self):
+        prior = _retrieval_history("vault_read")
+        current = [
+            {"role": "user", "content": "thanks"},
+            {"role": "assistant", "content": "you're welcome"},
+        ]
+        history = prior + current
+        # Retrieval happened in the prior turn, not the one starting here.
+        assert turn_used_retrieval_tools(history, len(prior)) is False
+        assert turn_used_retrieval_tools(history, 0) is True
+
+
+class TestGroundingPrompt:
+    def test_bundled_prompt_has_judge_placeholders(self):
+        text = _BUNDLED_GROUNDING_PROMPT.read_text()
+        for placeholder in (
+            "{user_message}",
+            "{tool_results_summary}",
+            "{agent_response}",
+            "{retrieved_context}",
+            "{prior_turn_tools}",
+        ):
+            assert placeholder in text, f"missing placeholder {placeholder}"
+        # Verdict contract: JSON with pass + critique fields.
+        assert '"pass"' in text
+        assert '"critique"' in text
+
+    def test_default(self, tmp_path):
+        config = Config(agent=AgentConfig(data_home=str(tmp_path), id="test"))
+        assert load_grounding_prompt(config) == _BUNDLED_GROUNDING_PROMPT.read_text()
+
+    def test_override_file(self, tmp_path):
+        agent_dir = tmp_path / "test"
+        agent_dir.mkdir()
+        override = agent_dir / "REFLECTION_GROUNDING.md"
+        override.write_text("Custom grounding: {user_message}")
+        config = Config(agent=AgentConfig(data_home=str(tmp_path), id="test"))
+        assert load_grounding_prompt(config) == "Custom grounding: {user_message}"
+
+
+class TestEvaluateGrounding:
+    @pytest.fixture
+    def config(self, tmp_path):
+        return Config(
+            agent=AgentConfig(data_home=str(tmp_path), id="test"),
+            llm=LlmConfig(url="http://test/v1/chat/completions", model="test-model", api_key="test-key"),
+            reflection=ReflectionConfig(enabled=True, grounding_check=True),
+        )
+
+    @pytest.mark.asyncio
+    async def test_grounded_claim_passes(self, config):
+        """A response whose claims match the retrieved page passes."""
+        mock_response = {"content": '{"pass": true, "critique": ""}'}
+        with patch("decafclaw.reflection.call_llm", new_callable=AsyncMock, return_value=mock_response):
+            result = await evaluate_grounding(
+                config,
+                "What is our P1 first-response SLA?",
+                "P1 first response is within 37 minutes.",
+                'Tools used this turn:\nTool: vault_read(path="pages/sla.md")\nResult: P1 incidents: first response within 37 minutes.',
+            )
+        assert result.passed is True
+        assert result.error == ""
+
+    @pytest.mark.asyncio
+    async def test_unsupported_claim_fails_with_critique(self, config):
+        """A response stating a figure the retrieved page does not support fails."""
+        mock_response = {
+            "content": '{"pass": false, "critique": "The response says 30 minutes, but the page says 37 minutes."}'
+        }
+        with patch("decafclaw.reflection.call_llm", new_callable=AsyncMock, return_value=mock_response):
+            result = await evaluate_grounding(
+                config, "What is the P1 SLA?", "Within 30 minutes.", 'Tool: vault_read(path="x")'
+            )
+        assert result.passed is False
+        assert "37 minutes" in result.critique
+
+    @pytest.mark.asyncio
+    async def test_judge_error_fails_open(self, config):
+        with patch("decafclaw.reflection.call_llm", new_callable=AsyncMock, side_effect=ConnectionError("timeout")):
+            result = await evaluate_grounding(config, "hello", "Hi!", "")
+        assert result.passed is True
+        assert "timeout" in result.error
+
+    @pytest.mark.asyncio
+    async def test_unparseable_output_fails_open(self, config):
+        mock_response = {"content": "I can't decide, this looks fine I guess"}
+        with patch("decafclaw.reflection.call_llm", new_callable=AsyncMock, return_value=mock_response):
+            result = await evaluate_grounding(config, "hello", "Hi!", "")
+        assert result.passed is True
+        assert "unparseable" in result.error
+
+    @pytest.mark.asyncio
+    async def test_prompt_carries_tool_results_and_retrieved_context(self, config):
+        mock_response = {"content": '{"pass": true, "critique": ""}'}
+        with patch("decafclaw.reflection.call_llm", new_callable=AsyncMock, return_value=mock_response) as mock_call:
+            await evaluate_grounding(
+                config,
+                "What is the SLA?",
+                "37 minutes.",
+                'Tool: vault_search(query="SLA")\nResult: # Support SLA',
+                retrieved_context="page sla.md is relevant",
+            )
+        prompt = mock_call.call_args[0][1][0]["content"]
+        assert "vault_search" in prompt
+        assert "# Support SLA" in prompt
+        assert "page sla.md is relevant" in prompt
+
+    @pytest.mark.asyncio
+    async def test_reuses_verifier_model_routing(self, tmp_path):
+        """The grounding judge routes through the shared judge ladder (#591)."""
+        config = Config(
+            agent=AgentConfig(data_home=str(tmp_path), id="test"),
+            llm=LlmConfig(url="http://test/v1/chat/completions", model="legacy-model", api_key="test-key"),
+            providers={"p": ProviderConfig(type="openai-compat", url="http://test/v1", api_key="test-key")},
+            model_configs={
+                "author": ModelConfig(provider="p", model="author-model"),
+                "judge": ModelConfig(provider="p", model="judge-model"),
+            },
+            default_model="author",
+            reflection=ReflectionConfig(enabled=True, grounding_check=True, verifier_model="judge"),
+        )
+        mock_response = {"content": '{"pass": true, "critique": ""}'}
+        with patch("decafclaw.reflection.call_llm", new_callable=AsyncMock, return_value=mock_response) as mock_call:
+            await evaluate_grounding(config, "hello", "Hi!", "")
+        assert mock_call.call_args.kwargs == {"model_name": "judge"}
+
+
+class TestJudgeForTurn:
+    """Routing: grounding_check + retrieval tools in the turn select the
+    grounding judge; everything else keeps the general response judge."""
+
+    @staticmethod
+    def _config(tmp_path, **reflection_kwargs):
+        return Config(
+            agent=AgentConfig(data_home=str(tmp_path), id="test"),
+            llm=LlmConfig(url="http://test/v1/chat/completions", model="test-model", api_key="test-key"),
+            reflection=ReflectionConfig(enabled=True, **reflection_kwargs),
+        )
+
+    def test_grounding_check_routes_retrieval_turn(self, tmp_path):
+        config = self._config(tmp_path, grounding_check=True)
+        history = _retrieval_history("vault_read")
+        assert judge_for_turn(config, history, 0) is evaluate_grounding
+
+    def test_grounding_check_off_uses_general_judge(self, tmp_path):
+        config = self._config(tmp_path, grounding_check=False)
+        history = _retrieval_history("vault_read")
+        assert judge_for_turn(config, history, 0) is evaluate_response
+
+    def test_no_retrieval_tools_uses_general_judge(self, tmp_path):
+        config = self._config(tmp_path, grounding_check=True)
+        history = [
+            {"role": "user", "content": "hello"},
+            {"role": "assistant", "content": "hi"},
+        ]
+        assert judge_for_turn(config, history, 0) is evaluate_response
+
+    def test_retrieval_in_prior_turn_uses_general_judge(self, tmp_path):
+        config = self._config(tmp_path, grounding_check=True)
+        prior = _retrieval_history("vault_read")
+        current = [{"role": "user", "content": "thanks"}]
+        assert judge_for_turn(config, prior + current, len(prior)) is evaluate_response
