@@ -37,6 +37,7 @@ from fastapi import APIRouter, Request
 from pydantic import BaseModel, ConfigDict, field_validator
 from starlette.responses import JSONResponse
 
+from ..run_mode import DEFAULT_RUN_MODE, resolve_run_mode
 from ..schedules import (
     _discover_skill_schedule_files,
     _safe_task_name,
@@ -47,7 +48,6 @@ from ..schedules import (
     write_last_run,
     write_overlay,
 )
-from ..run_mode import DEFAULT_RUN_MODE, resolve_run_mode
 from ..skills import _extract_frontmatter_text
 from .http_auth import _authenticated
 

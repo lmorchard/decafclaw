@@ -33,6 +33,8 @@ from decafclaw.run_mode import (
     task_run_mode,
     transition_path,
 )
+from decafclaw.schedules import ScheduleTask
+from decafclaw.skills import SkillInfo
 
 
 @pytest.fixture(autouse=True)
@@ -273,10 +275,8 @@ class TestTransitionTelemetry:
 # -- Per-pipeline / per-skill overrides (#2654) ---------------------------------
 
 
-def _task(run_mode: str = "", name: str = "probe") -> "ScheduleTask":
+def _task(run_mode: str = "", name: str = "probe") -> ScheduleTask:
     from pathlib import Path
-
-    from decafclaw.schedules import ScheduleTask
 
     return ScheduleTask(
         name=name,
@@ -288,10 +288,8 @@ def _task(run_mode: str = "", name: str = "probe") -> "ScheduleTask":
     )
 
 
-def _skill(run_mode: str = "", name: str = "probe-skill") -> "SkillInfo":
+def _skill(run_mode: str = "", name: str = "probe-skill") -> SkillInfo:
     from pathlib import Path
-
-    from decafclaw.skills import SkillInfo
 
     return SkillInfo(name=name, description="d", location=Path("/fake"), run_mode=run_mode)
 
