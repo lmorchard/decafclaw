@@ -883,6 +883,56 @@ def find_misplaced_skills(config) -> list[tuple[str, str]]:
     return found
 
 
+def _skill_config_class(info):
+    """Return the skill's SkillConfig class when its tools can grant capabilities.
+
+    Loading tools here is best-effort: a tools.py that fails to import only
+    means requires.env cannot be satisfied from config, which the caller
+    reports as a missing variable rather than as a load error.
+    """
+    if not (info.has_native_tools and tools_grant_capability(info)):
+        return None
+    try:
+        from ..tools.skill_tools import _load_native_tools
+
+        _, _, module = _load_native_tools(info)
+        return getattr(module, "SkillConfig", None)
+    except Exception as exc:
+        log.debug(f"Failed to load SkillConfig for '{info.name}': {exc}")
+        return None
+
+
+def _env_satisfied_by_config(v, config, info, skill_config_cls):
+    """Return True when a SkillConfig field for this skill supplies env var `v`."""
+    if skill_config_cls is None:
+        return False
+    try:
+        from dataclasses import fields as dc_fields
+
+        raw = config.skills.get(info.name, {})
+        prefix = f"SKILLS_{info.name.upper().replace('-', '_')}"
+        for f in dc_fields(skill_config_cls):
+            env_alias = f.metadata.get("env_alias")
+            sys_env_name = f"{prefix}_{f.name.upper()}"
+            if env_alias == v or sys_env_name == v:
+                return f.name in raw and raw[f.name] not in (None, "")
+    except Exception as exc:
+        log.debug(f"Failed to check SkillConfig for '{info.name}': {exc}")
+    return False
+
+
+def _missing_required_env(info, config, skill_config_cls):
+    """Return the requires.env entries this skill does not satisfy."""
+    missing = []
+    for v in info.requires_env:
+        if os.environ.get(v):
+            continue
+        if _env_satisfied_by_config(v, config, info, skill_config_cls):
+            continue
+        missing.append(v)
+    return missing
+
+
 def discover_skills(
     config,
     rejections: list | None = None,
@@ -1062,40 +1112,8 @@ def discover_skills(
                     log.debug(f"Skill '{info.name}' at {info.location} inherited tools from {p_dir} ({p_tier})")
 
             # Check requires.env
-            missing_env = []
-            skill_config_cls = None
-            if info.has_native_tools and tools_grant_capability(info):
-                try:
-                    from ..tools.skill_tools import _load_native_tools
-
-                    _, _, module = _load_native_tools(info)
-                    skill_config_cls = getattr(module, "SkillConfig", None)
-                except Exception as exc:
-                    log.debug(f"Failed to load SkillConfig for '{info.name}': {exc}")
-
-            for v in info.requires_env:
-                if os.environ.get(v):
-                    continue
-
-                satisfied_by_config = False
-                if skill_config_cls is not None:
-                    try:
-                        from dataclasses import fields as dc_fields
-
-                        raw = config.skills.get(info.name, {})
-                        prefix = f"SKILLS_{info.name.upper().replace('-', '_')}"
-                        for f in dc_fields(skill_config_cls):
-                            env_alias = f.metadata.get("env_alias")
-                            sys_env_name = f"{prefix}_{f.name.upper()}"
-                            if env_alias == v or sys_env_name == v:
-                                if f.name in raw and raw[f.name] not in (None, ""):
-                                    satisfied_by_config = True
-                                    break
-                    except Exception as exc:
-                        log.debug(f"Failed to check SkillConfig for '{info.name}': {exc}")
-
-                if not satisfied_by_config:
-                    missing_env.append(v)
+            skill_config_cls = _skill_config_class(info)
+            missing_env = _missing_required_env(info, config, skill_config_cls)
 
             if missing_env:
                 log.debug(f"Skipping skill '{info.name}': missing env vars {missing_env}")

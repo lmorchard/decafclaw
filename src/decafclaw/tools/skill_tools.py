@@ -789,6 +789,50 @@ class SkillActivationResult:
     text: str
 
 
+def _check_phantom_calls(skill_info, ctx, result_parts, reloading):
+    """Refuse or warn on phantom decaf-tool calls before the tools import.
+
+    They import cleanly and fail only when the tool is invoked, so this is the
+    last point at which the author can be told without the user hitting it
+    first. Workspace tier is agent-authored: refuse to load, which is the
+    forcing function #701 is about. Trusted tiers are the user's own code and
+    may hold many working tools beside one broken one, so warn instead of
+    breaking their agent — and `activate_always_loaded` skips workspace tier
+    entirely, so startup is never gated on this.
+
+    Returns a refusal result for a workspace-tier phantom call, else None.
+    """
+    name = skill_info.name
+    phantom = _skill_phantom_calls(skill_info, ctx.config)
+    if not phantom:
+        return None
+    detail = "; ".join(phantom)
+    if skill_info.trust_tier == "workspace":
+        log.warning(
+            "Refusing to activate skill %r — phantom tool call: %s",
+            name,
+            detail,
+        )
+        still_active = " The previously loaded tools are still active." if reloading else ""
+        return SkillActivationResult(
+            text=(
+                f"[error: skill '{name}' cannot be activated: {detail}."
+                f"{still_active} Fix tools.py and activate the skill "
+                f"again.]"
+            )
+        )
+    log.warning(
+        "Skill %r (%s tier) has a phantom tool call: %s",
+        name,
+        skill_info.trust_tier,
+        detail,
+    )
+    result_parts.append(
+        f"\n\nWarning: this skill's tools.py {detail}. It loaded, but that call will raise when the tool runs."
+    )
+    return None
+
+
 async def activate_skill_internal(ctx: "Context", skill_info, reloading: bool = False) -> str | SkillActivationResult:
     """Activate a skill: load tools, register on ctx, mark active.
 
@@ -819,41 +863,9 @@ async def activate_skill_internal(ctx: "Context", skill_info, reloading: bool = 
     ]
 
     if skill_info.has_native_tools:
-        # Phantom decaf-tool calls, before the import. They import cleanly and
-        # fail only when the tool is invoked, so this is the last point at
-        # which the author can be told without the user hitting it first.
-        #
-        # Workspace tier is agent-authored: refuse to load, which is the
-        # forcing function #701 is about. Trusted tiers are the user's own
-        # code and may hold many working tools beside one broken one, so warn
-        # instead of breaking their agent — and `activate_always_loaded` skips
-        # workspace tier entirely, so startup is never gated on this.
-        phantom = _skill_phantom_calls(skill_info, ctx.config)
-        if phantom:
-            detail = "; ".join(phantom)
-            if skill_info.trust_tier == "workspace":
-                log.warning(
-                    "Refusing to activate skill %r — phantom tool call: %s",
-                    name,
-                    detail,
-                )
-                still_active = " The previously loaded tools are still active." if reloading else ""
-                return SkillActivationResult(
-                    text=(
-                        f"[error: skill '{name}' cannot be activated: {detail}."
-                        f"{still_active} Fix tools.py and activate the skill "
-                        f"again.]"
-                    )
-                )
-            log.warning(
-                "Skill %r (%s tier) has a phantom tool call: %s",
-                name,
-                skill_info.trust_tier,
-                detail,
-            )
-            result_parts.append(
-                f"\n\nWarning: this skill's tools.py {detail}. It loaded, but that call will raise when the tool runs."
-            )
+        refusal = _check_phantom_calls(skill_info, ctx, result_parts, reloading)
+        if refusal is not None:
+            return refusal
 
         try:
             tools, tool_defs, module = _load_native_tools(skill_info)
