@@ -101,6 +101,7 @@ Read [web UI design](docs/interfaces/web-ui-design.md), [web UI](docs/interfaces
 Read [skills](docs/skills/overview.md) and [schedules](docs/behavior/schedules.md).
 
 - Skills are lazy-loaded: the system prompt holds their catalog; `activate_skill` loads bodies/tools. `always-loaded: true` opts out of deferral.
+- Staging lifecycle (#1280): `status: draft` frontmatter keeps agent-authored skills out of the catalog until `promote_skill(config, name)` flips them to `active`; `validate_skill_md` rejects skills whose name or tools shadow core/bundled tool names. See [skills overview](docs/skills/overview.md).
 - Bundled skills live at `src/decafclaw/skills/`, with required `SKILL.md` and optional `tools.py`. Discovery precedence: workspace > agent-level > bundled > `extra_skill_paths`.
 - Use absolute imports (`from decafclaw.skills.X.Y import ...`); the loader has no package context for relative imports.
 - Define `SkillConfig` in `tools.py`. Activation resolves it through `load_sub_config` (defaults, `config.skills[name]`, env); `init(config, skill_config)` receives both.

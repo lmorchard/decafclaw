@@ -40,6 +40,58 @@ class MattermostConvState:
     manager_sub_id: str = ""
 
 
+# -- Thread-history fork -------------------------------------------------------
+
+
+def _seed_thread_history(config, manager, conv_id: str, channel_id: str) -> None:
+    """Pre-load a conversation's history, forking a new thread durably (#1004).
+
+    A reply in the bot's thread runs as ``conv_id == root_id``, distinct from
+    the top-level channel conversation. The first thread reply forks the
+    channel's history into it. That fork is durable: the seed messages are
+    written to the thread archive, so they survive a restart.
+
+    Behavior:
+    - If the thread already has an archive, restore it into memory; copy
+      nothing.
+    - Else if ``conv_id == channel_id`` (a top-level mention), do nothing.
+      Copying the channel archive into itself would duplicate every line.
+    - Else fork: take the channel's in-memory history when present, otherwise
+      its archive (after a restart the channel has no in-memory state). Write
+      each message to the thread archive — ``append_message`` keeps an existing
+      timestamp, so the copied turns keep their original order and times —
+      then set the same list as the thread's in-memory history.
+    """
+    from .archive import append_message, restore_history
+
+    restored = restore_history(config, conv_id)
+    if restored:
+        manager.set_initial_history(conv_id, restored)
+        return
+    if conv_id == channel_id:
+        # Top-level mention: conv_id is the channel itself. Nothing to fork.
+        return
+
+    channel_state = manager.get_state(channel_id)
+    source = list(channel_state.history) if channel_state and channel_state.history else []
+    if not source:
+        # After a restart the channel may have no in-memory state yet; its
+        # archive is the source of truth.
+        source = restore_history(config, channel_id) or []
+    if not source:
+        return
+
+    for msg in source:
+        append_message(config, conv_id, msg)
+    manager.set_initial_history(conv_id, list(source))
+    log.debug(
+        "Forked thread %s history from channel %s (%d msgs, archived)",
+        conv_id[:8],
+        channel_id[:8],
+        len(source),
+    )
+
+
 # -- Mattermost client ---------------------------------------------------------
 
 
@@ -485,25 +537,10 @@ class MattermostClient:
             mm_state.cancel_task = asyncio.create_task(poll_and_cancel())
 
         # Pre-load history with Mattermost thread-fork logic.
-        # For threads: if no archive exists, fork from the channel history.
+        # For threads: if no archive exists, fork from the channel history
+        # (durably — the seed is written to the thread archive, #1004).
         # The manager's load_history will use this pre-loaded history.
-        from .archive import restore_history
-
-        restored = restore_history(app_ctx.config, conv_id)
-        if restored:
-            manager.set_initial_history(conv_id, restored)
-        elif root_id:
-            # New thread — fork from channel history
-            channel_state = manager.get_state(channel_id)
-            channel_history = channel_state.history if channel_state else []
-            if channel_history:
-                manager.set_initial_history(conv_id, list(channel_history))
-                log.debug(
-                    "Forked thread %s history from channel %s (%d msgs)",
-                    conv_id[:8],
-                    channel_id[:8],
-                    len(channel_history),
-                )
+        _seed_thread_history(app_ctx.config, manager, conv_id, channel_id)
 
         # Subscribe to manager events for this conversation
         self._ensure_subscribed(mm_state, conv_id, channel_id, root_id, app_ctx, manager)
