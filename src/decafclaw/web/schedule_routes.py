@@ -37,6 +37,7 @@ from fastapi import APIRouter, Request
 from pydantic import BaseModel, ConfigDict, field_validator
 from starlette.responses import JSONResponse
 
+from ..run_mode import DEFAULT_RUN_MODE, resolve_run_mode
 from ..schedules import (
     _discover_skill_schedule_files,
     _safe_task_name,
@@ -123,6 +124,11 @@ def _schedule_to_dict(config, task, skill_schedule_names: set | None = None) -> 
     Pass a pre-computed ``skill_schedule_names`` set to avoid O(N) directory
     walks when serializing many tasks at once (see ``schedules_list``).
     """
+    # Effective run mode for this task (#2654): pipeline override > most
+    # restrictive skill override > global default. Read-only reporting —
+    # resolves names to SkillInfo metadata, activates nothing.
+    skill_map = {s.name: s for s in config.discovered_skills}
+    task_skills = [skill_map[name] for name in task.required_skills if name in skill_map]
     return {
         "name": task.name,
         "source_tier": task.source,
@@ -132,6 +138,8 @@ def _schedule_to_dict(config, task, skill_schedule_names: set | None = None) -> 
         "schedule": task.schedule,
         "channel": task.channel,
         "model": task.model,
+        "run_mode": task.run_mode,
+        "run_mode_effective": resolve_run_mode(config, task=task, skills=task_skills),
         "allowed_tools": list(task.allowed_tools),
         "disallowed_tools": list(task.disallowed_tools),
         "required_skills": list(task.required_skills),
@@ -166,6 +174,8 @@ class ScheduleResponse(BaseModel):
     schedule: str
     channel: str
     model: str
+    run_mode: str = ""
+    run_mode_effective: str = DEFAULT_RUN_MODE
     allowed_tools: list[str]
     disallowed_tools: list[str]
     required_skills: list[str]
@@ -209,6 +219,7 @@ class ScheduleUpdateRequest(BaseModel):
     schedule: str | None = None
     channel: str | None = None
     model: str | None = None
+    run_mode: str | None = None
     allowed_tools: list[str] | None = None
     disallowed_tools: list[str] | None = None
     required_skills: list[str] | None = None

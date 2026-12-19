@@ -41,6 +41,7 @@ Summarize workspace changes from the last 24 hours.
 | `channel` | no | — | Mattermost channel ID for output (omit for log/inbox only) |
 | `enabled` | no | `true` | Enable/disable flag |
 | `model` | no | — | Named `model_configs` key (`effort` accepted as legacy alias) |
+| `run-mode` | no | — | Per-pipeline run-mode override (`auto`/`supervised`/`manual`; `run_mode` accepted as alias; empty = inherit) ([Run-mode overrides](#run-mode-overrides--2654)) |
 | `allowed-tools` | no | all | Tool allowlist (automatically adds `tool_search` and `activate_skill` escape hatches) |
 | `shell_patterns` | no | derived | Derived from `shell(...)` entries in `allowed-tools`; editable in UI, not a raw frontmatter key |
 | `email-recipients` | no | — | Pre-approved addresses/`@domain` for `send_email` ([Email](email.md)) |
@@ -191,16 +192,43 @@ The timer does not fire every due task the moment its cron slot arrives. Before 
 
 The timer collects the mise snapshot once per tick (only when a capacity-gated task is due) and shares it across every gated task in that tick. A failing collector degrades to "no capacity verifiable" — gated tasks defer rather than launch blind.
 
+## Run-mode overrides (#2654)
+
+A scheduled turn can declare the autonomy it operates under — the
+`auto` / `supervised` / `manual` trust dial ([run_mode.py](../../src/decafclaw/run_mode.py)) —
+at two locations, resolved over the global default in this precedence, highest first:
+
+1. **Pipeline override** — `run-mode:` in the schedule file's frontmatter
+   (stored on `ScheduleTask.run_mode`; editable through the overlay API as
+   `run_mode`, where `""` clears the override).
+2. **Skill override** — `run-mode:` in a `SKILL.md`'s frontmatter (stored on
+   `SkillInfo.run_mode`).
+3. **Global default** — `run_mode` in `config.json` (`DECAFCLAW_RUN_MODE` /
+   `RUN_MODE`), falling back to `auto`.
+
+When a task involves several skills that each carry an override, the most
+restrictive wins: `manual` beats `supervised`, and `supervised` beats `auto`.
+An invalid `run-mode` value logs a warning and behaves as absent — it
+inherits the next level instead of rejecting the schedule or the skill.
+
+The effective mode is declared to the turn in a `<run_mode>` prompt block
+(silent for `auto`, explicit for `supervised` and `manual`) and carried in
+the turn's metadata. `GET /api/schedules` reports it as `run_mode` (the
+override, `""` when inheriting) and `run_mode_effective` (the resolved
+value); the Schedules sidebar badges the effective mode when it is stricter
+than `auto`. Dispatch gating on the resolved mode lands in a later slice —
+today the mode is reported, not enforced.
+
 ## HTTP API & Web UI
 
 All `/api/schedules` endpoints require session cookie auth (`src/decafclaw/web/schedule_routes.py`):
-- `GET /api/schedules` — list discovered schedules (`source_tier`, `has_overlay`, `next_run_iso`, `last_run_iso`, `modified`)
+- `GET /api/schedules` — list discovered schedules (`source_tier`, `has_overlay`, `next_run_iso`, `last_run_iso`, `modified`, `run_mode`, `run_mode_effective`)
 - `GET /api/schedules/{name}` / `PUT /api/schedules/{name}` — inspect or update (writes admin overlay for skill schedules; edits standalone in place)
 - `POST /api/schedules/{name}/run` — immediate background run (returns `202` `{conv_id, task_name, started_at}`)
 - `DELETE /api/schedules/{name}/overlay` — revert admin overlay to skill default
 - `GET /api/models` — available model configs for dropdowns
 
-The Web UI **Schedules** sidebar tab provides toggles, metadata chip editors, Milkdown body editor, **Run now**, **Reset to default**, and `?schedule={name}` deep links ([Web UI](../interfaces/web-ui.md#files-schedules-calendar-tags-bookmarks)).
+The Web UI **Schedules** sidebar tab provides toggles, metadata chip editors, Milkdown body editor, **Run now**, **Reset to default**, `?schedule={name}` deep links, and a badge showing the effective run mode when it is stricter than `auto` ([Web UI](../interfaces/web-ui.md#files-schedules-calendar-tags-bookmarks)).
 
 ## Configuration
 

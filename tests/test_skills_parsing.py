@@ -1,5 +1,7 @@
 """Tests for SKILL.md parsing and frontmatter validation (split from #1419)."""
 
+import logging
+
 from decafclaw.skills import build_skill_info, parse_skill_md, validate_skill_md
 from tests.skill_helpers import _write_skill
 
@@ -115,6 +117,67 @@ def test_parse_all_fields(tmp_path):
     assert info.has_native_tools is True
     assert info.requires_env == ["API_KEY", "SECRET"]
     assert info.user_invocable is False
+
+
+# -- run-mode override frontmatter (#2654) --
+
+
+def test_parse_run_mode_frontmatter(tmp_path):
+    skill_dir = tmp_path / "strict"
+    _write_skill(skill_dir, "name: strict\ndescription: Strict skill.\nrun-mode: supervised")
+    info = parse_skill_md(skill_dir / "SKILL.md")
+    assert info is not None
+    assert info.run_mode == "supervised"
+
+
+def test_parse_run_mode_underscore_alias(tmp_path):
+    skill_dir = tmp_path / "alias"
+    _write_skill(skill_dir, "name: alias\ndescription: Alias skill.\nrun_mode: manual")
+    info = parse_skill_md(skill_dir / "SKILL.md")
+    assert info is not None
+    assert info.run_mode == "manual"
+
+
+def test_parse_run_mode_normalized(tmp_path):
+    skill_dir = tmp_path / "mixed"
+    _write_skill(skill_dir, "name: mixed\ndescription: Mixed.\nrun-mode: '  MANUAL '")
+    info = parse_skill_md(skill_dir / "SKILL.md")
+    assert info is not None
+    assert info.run_mode == "manual"
+
+
+def test_parse_missing_run_mode_is_empty(tmp_path):
+    skill_dir = tmp_path / "inherit"
+    _write_skill(skill_dir, "name: inherit\ndescription: Inherits.")
+    info = parse_skill_md(skill_dir / "SKILL.md")
+    assert info is not None
+    assert info.run_mode == ""
+
+
+def test_parse_invalid_run_mode_warns_and_skill_stays_accepted(tmp_path, caplog):
+    skill_dir = tmp_path / "typo"
+    _write_skill(skill_dir, "name: typo\ndescription: Typo'd mode.\nrun-mode: bogus")
+    with caplog.at_level(logging.WARNING, logger="decafclaw.run_mode"):
+        info = parse_skill_md(skill_dir / "SKILL.md")
+    assert info is not None, "an invalid run-mode must not reject the skill"
+    assert info.run_mode == "", "an invalid run-mode inherits instead of blocking the skill"
+    assert any("bogus" in rec.getMessage() for rec in caplog.records)
+
+
+def test_build_skill_info_populates_run_mode(tmp_path):
+    skill_dir = tmp_path / "built"
+    _write_skill(skill_dir, "name: built\ndescription: Built.\nrun-mode: manual")
+    result = validate_skill_md(skill_dir / "SKILL.md")
+    info = build_skill_info(result)
+    assert info.run_mode == "manual"
+
+
+def test_build_skill_info_without_run_mode(tmp_path):
+    skill_dir = tmp_path / "plain"
+    _write_skill(skill_dir, "name: plain\ndescription: Plain.")
+    result = validate_skill_md(skill_dir / "SKILL.md")
+    info = build_skill_info(result)
+    assert info.run_mode == ""
 
 
 def test_parse_minimal_skill_md(tmp_path):

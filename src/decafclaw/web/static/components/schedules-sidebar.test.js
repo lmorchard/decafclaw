@@ -5,6 +5,7 @@ await import('./schedules-sidebar.js');
 const SCHEDULE = {
   name: 'Daily #1 日本語', source_tier: 'admin', source_path: 'schedules/Daily #1 日本語.md',
   has_overlay: false, enabled: true, schedule: '0 3 * * *', channel: '', model: '',
+  run_mode: '', run_mode_effective: 'auto',
   allowed_tools: [], disallowed_tools: [], required_skills: [], shell_patterns: [],
   email_recipients: [], pre_script: '', unknown_keys: [], frontmatter_raw: '',
   body: 'Body.', modified: 1, next_run_iso: null, last_run_iso: null,
@@ -86,5 +87,34 @@ describe('schedules-sidebar generated calls', () => {
     run.click();
     await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(3));
     expect(sidebar._runStatus[SCHEDULE.name]).toBe('error');
+  });
+});
+
+describe('schedules-sidebar run-mode badge', () => {
+  afterEach(() => {
+    document.body.innerHTML = '';
+    vi.unstubAllGlobals();
+  });
+
+  it('shows no badge for the auto default', async () => {
+    vi.stubGlobal('fetch', vi.fn()
+      .mockResolvedValueOnce(jsonResponse({ schedules: [{ ...SCHEDULE, run_mode_effective: 'auto' }] })));
+    const sidebar = await mount();
+    expect(sidebar.querySelector('.schedule-run-mode-badge')).toBeNull();
+  });
+
+  it('badges the effective mode when stricter than auto', async () => {
+    vi.stubGlobal('fetch', vi.fn()
+      .mockResolvedValueOnce(jsonResponse({ schedules: [
+        { ...SCHEDULE, name: 'sup', run_mode: '', run_mode_effective: 'supervised' },
+        { ...SCHEDULE, name: 'man', run_mode: 'manual', run_mode_effective: 'manual' },
+      ] })));
+    const sidebar = await mount();
+    const badges = [...sidebar.querySelectorAll('.schedule-run-mode-badge')];
+    expect(badges.map(b => b.textContent)).toEqual(['supervised', 'manual']);
+    expect(badges.map(b => b.className)).toEqual([
+      'schedule-run-mode-badge mode-supervised',
+      'schedule-run-mode-badge mode-manual',
+    ]);
   });
 });

@@ -215,6 +215,18 @@ REVIEWED_CONSUMERS: dict[tuple[str, str], str] = {
     "Specialist children (#2302) set discovered_skills to the profile's "
     "pinned skills resolved through resolve_profile_skills, which applies "
     "grants_capability — the tier decision is made there, not here.",
+    ("schedules.py", "run_schedule_task"): "NO GRANT (#2654): reads skill run_mode metadata of the skills "
+    "named in required-skills to resolve the effective run mode reported "
+    "in the turn's prompt and metadata. Activation and its "
+    "grants_schedule_capability gate happen downstream in "
+    "setup_schedule_ctx; resolving a mode string grants no capability.",
+    (
+        "web/schedule_routes.py",
+        "_schedule_to_dict",
+    ): "NO GRANT (#2654): reads skill run_mode metadata to compute "
+    "run_mode_effective for the schedules API and sidebar badge. Display "
+    "data only — no activation, no tools.py import, no pre-approval; the "
+    "tier decision for anything that runs lands in setup_schedule_ctx.",
     # -- test/eval harness -----------------------------------------------------
     ("eval/runner.py", "run_test"): "HARNESS: populates the catalog for an eval run and delegates to "
     "build_skill_tool_owners, which applies grants_capability (#744). Not "

@@ -10,6 +10,8 @@ from typing import TYPE_CHECKING
 
 import yaml
 
+from ..run_mode import _normalized_override
+
 if TYPE_CHECKING:
     from decafclaw.context import Context
 
@@ -58,6 +60,11 @@ class SkillInfo:
     context: str = "inline"  # "inline" or "fork"
     argument_hint: str = ""
     model: str = ""  # named model config, empty = inherit conversation model
+    # Per-skill run-mode override (#2654): "auto" / "supervised" / "manual",
+    # empty = inherit. When a scheduled turn involves several skills, the
+    # most restrictive override wins (run_mode.most_restrictive). A
+    # declaration only — trust tiers are unchanged (grants_capability).
+    run_mode: str = ""
     requires_skills: list[str] = field(default_factory=list)
     always_loaded: bool = False
     auto_approve: bool = False  # bundled-only — skip activation confirmation
@@ -337,6 +344,10 @@ def build_skill_info(result: SkillValidation) -> SkillInfo:
         context=meta.get("context", "inline"),
         argument_hint=meta.get("argument-hint", ""),
         model=meta.get("model", meta.get("effort", "")),
+        run_mode=_normalized_override(
+            meta.get("run-mode", meta.get("run_mode", "")),
+            context=f"skill {meta.get('name', skill_dir.name)!r}",
+        ),
         requires_skills=_coerce_str_list(meta.get("required-skills", [])),
         always_loaded=bool(meta.get("always-loaded", False)),
         auto_approve=bool(meta.get("auto-approve", False)),

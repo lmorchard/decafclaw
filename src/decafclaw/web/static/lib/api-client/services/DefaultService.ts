@@ -1885,6 +1885,7 @@ export class DefaultService {
             schedule?: (string | null);
             channel?: (string | null);
             model?: (string | null);
+            run_mode?: (string | null);
             allowed_tools?: (Array<string> | null);
             disallowed_tools?: (Array<string> | null);
             required_skills?: (Array<string> | null);
@@ -1910,6 +1911,7 @@ export class DefaultService {
             schedule?: (string | null);
             channel?: (string | null);
             model?: (string | null);
+            run_mode?: (string | null);
             allowed_tools?: (Array<string> | null);
             disallowed_tools?: (Array<string> | null);
             required_skills?: (Array<string> | null);
@@ -1936,6 +1938,7 @@ export class DefaultService {
             schedule?: (string | null);
             channel?: (string | null);
             model?: (string | null);
+            run_mode?: (string | null);
             allowed_tools?: (Array<string> | null);
             disallowed_tools?: (Array<string> | null);
             required_skills?: (Array<string> | null);

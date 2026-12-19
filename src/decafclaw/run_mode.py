@@ -2,10 +2,13 @@
 
 This module declares the three-position autonomy dial (``auto`` /
 ``supervised`` / ``manual``), its documented default, the parsing helpers,
-the predicates later consumers will gate on, and the transition telemetry
-sidecar (#2656). Nothing outside config loading, the CLI, and the config
-watcher reads the value yet — schedule dispatch and the schedules API
-behave exactly as before.
+the predicates later consumers will gate on, the transition telemetry
+sidecar (#2656), and the per-pipeline / per-skill override resolution
+(#2654). Config loading, the CLI, and the config watcher read the global
+value; :func:`resolve_run_mode` resolves the effective mode for scheduled
+turns (pipeline override > most restrictive skill override > global
+default) and the schedules API reports it. Dispatch gating still lands in
+a later slice — resolution alone does not change what runs.
 """
 
 import json
@@ -17,7 +20,11 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
+    from collections.abc import Iterable, Sequence
+
     from .config import Config
+    from .schedules import ScheduleTask
+    from .skills import SkillInfo
 
 log = logging.getLogger(__name__)
 
@@ -99,6 +106,124 @@ def global_run_mode(config: "Config") -> RunMode:
     if parsed is None:
         return RunMode(DEFAULT_RUN_MODE)
     return parsed
+
+
+MODE_RESTRICTIVENESS: dict[str, int] = {
+    RunMode.AUTO.value: 0,
+    RunMode.SUPERVISED.value: 1,
+    RunMode.MANUAL.value: 2,
+}
+"""Rank of each mode by restrictiveness (higher = stricter).
+
+`manual` beats `supervised`, and `supervised` beats `auto` — the ordering
+:func:`most_restrictive` uses when several skills each declare an override
+on one scheduled turn.
+"""
+
+
+def most_restrictive(modes: "Iterable[str]") -> str:
+    """The strictest of ``modes``; :data:`DEFAULT_RUN_MODE` when none are valid.
+
+    Unknown values are ignored rather than raising — every parse path in
+    this module degrades instead of crashing, and an empty or all-invalid
+    input must not invent a stricter mode than was declared.
+    """
+    valid = [m for m in modes if isinstance(m, str) and m in MODE_RESTRICTIVENESS]
+    if not valid:
+        return DEFAULT_RUN_MODE
+    return max(valid, key=lambda m: MODE_RESTRICTIVENESS[m])
+
+
+def _normalized_override(raw: object, *, context: str = "") -> str:
+    """Normalize an optional override value to ``""`` (inherit) or a mode value.
+
+    Empty/absent values are inherit and never warn — an unset override is
+    not an error. A non-empty invalid value warns through
+    :func:`parse_run_mode` and degrades to ``""`` so the caller inherits
+    the next level instead of rejecting the schedule or the skill.
+    """
+    if not isinstance(raw, str) or not raw.strip():
+        return ""
+    parsed = parse_run_mode(raw, context=context)
+    return parsed.value if parsed is not None else ""
+
+
+def task_run_mode(config: "Config", task: "ScheduleTask") -> str:
+    """The pipeline's run-mode override, normalized; ``""`` when inheriting.
+
+    Reads ``task.run_mode`` (the schedule file's ``run-mode`` frontmatter).
+    An invalid non-empty value warns and behaves as absent — it never
+    rejects the schedule.
+    """
+    return _normalized_override(task.run_mode, context=f"schedule {task.name!r}")
+
+
+def skill_run_mode(config: "Config", skill: "SkillInfo") -> str:
+    """The skill's run-mode override, normalized; ``""`` when inheriting.
+
+    Reads ``skill.run_mode`` (the SKILL.md ``run-mode`` frontmatter). An
+    invalid non-empty value warns and behaves as absent — it never rejects
+    the skill. This is a declaration, not a capability grant: trust tiers
+    are unchanged (see ``skills.grants_capability``).
+    """
+    return _normalized_override(skill.run_mode, context=f"skill {skill.name!r}")
+
+
+def resolve_run_mode(
+    config: "Config",
+    *,
+    task: "ScheduleTask | None" = None,
+    skill: "SkillInfo | None" = None,
+    skills: "Sequence[SkillInfo] | None" = None,
+) -> str:
+    """The effective run mode for a scheduled turn, highest precedence first.
+
+    1. The pipeline override (``task.run_mode``) when valid.
+    2. The most restrictive skill override among ``skill``/``skills``
+       (:func:`most_restrictive`) when any is valid.
+    3. The global default (:func:`global_run_mode`, falling back to
+       :data:`DEFAULT_RUN_MODE`).
+
+    Invalid overrides warn and behave as absent, so resolution falls
+    through to the next level. Returns the mode's string value.
+    """
+    if task is not None:
+        override = task_run_mode(config, task)
+        if override:
+            return override
+    candidates: list["SkillInfo"] = []
+    if skill is not None:
+        candidates.append(skill)
+    if skills:
+        candidates.extend(skills)
+    modes = [m for m in (skill_run_mode(config, s) for s in candidates) if m]
+    if modes:
+        return most_restrictive(modes)
+    return global_run_mode(config).value
+
+
+def run_mode_prompt_block(mode: str) -> str:
+    """The ``<run_mode>`` prompt block for an effective run mode.
+
+    Silent for ``auto`` — the pre-dial behavior needs no declaration — and
+    explicit for ``supervised`` and ``manual`` so a scheduled turn knows
+    the autonomy it operates under. Unknown values return ``""`` rather
+    than risk injecting a misleading instruction.
+    """
+    if mode == RunMode.SUPERVISED:
+        return (
+            "<run_mode>supervised</run_mode>\n\n"
+            "This turn runs in supervised mode: plan, code, and test "
+            "autonomously, but landing or merging requires an operator "
+            "barrier — present the result for review instead of landing it.\n\n"
+        )
+    if mode == RunMode.MANUAL:
+        return (
+            "<run_mode>manual</run_mode>\n\n"
+            "This turn runs in manual mode: produce the work product for "
+            "operator review; nothing runs unattended on your behalf.\n\n"
+        )
+    return ""
 
 
 def auto_dispatches(mode: RunMode) -> bool:

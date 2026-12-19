@@ -11,6 +11,8 @@ export type ScheduleResponse = {
     schedule: string;
     channel: string;
     model: string;
+    run_mode?: string;
+    run_mode_effective?: string;
     allowed_tools: Array<string>;
     disallowed_tools: Array<string>;
     required_skills: Array<string>;

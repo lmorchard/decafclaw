@@ -151,6 +151,10 @@ export class SchedulesSidebar extends LitElement {
           <span class="schedule-name">${s.name}</span>
           <span class="schedule-tier-badge tier-${s.source_tier}">${s.source_tier}</span>
           ${s.has_overlay ? html`<span class="schedule-overlay-badge">overridden</span>` : nothing}
+          ${s.run_mode_effective && s.run_mode_effective !== 'auto'
+            ? html`<span class="schedule-run-mode-badge mode-${s.run_mode_effective}"
+                       title=${`Effective run mode: ${s.run_mode_effective}`}>${s.run_mode_effective}</span>`
+            : nothing}
           <button class="dc-icon-btn schedule-row-run"
                   @click=${(/** @type {Event} */ e) => { e.stopPropagation(); this.#runNow(s.name); }}
                   title="Run now"
