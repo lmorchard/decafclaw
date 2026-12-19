@@ -285,8 +285,10 @@ export function useDecafClawWebSocket(options: UseWebSocketOptions) {
     (event: ServerMessage) => {
       const callbacks = callbacksRef.current;
       const ws = wsRef.current;
-      if (ws && turnsInFlightRef.current > 0) {
-        // Any server traffic resets the inactivity watchdog.
+      if (ws && turnsInFlightRef.current > 0 && pendingApprovalRef.current === null) {
+        // Any server traffic resets the inactivity watchdog — except while
+        // a confirmation is pending, where silence is expected and stray
+        // background traffic must not re-arm the stall detector (#1675).
         armWatchdog(ws);
       }
 
