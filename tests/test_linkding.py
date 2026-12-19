@@ -6,7 +6,7 @@ import threading
 import httpx
 import pytest
 
-from decafclaw import linkding
+from decafclaw import embeddings, linkding
 from decafclaw.linkding import LinkdingError, create_bookmark, save_bookmark, suggest_tags
 from decafclaw.media import ToolResult
 from decafclaw.tools.bookmark_tools import BOOKMARK_TOOL_DEFINITIONS, tool_linkding_save
@@ -288,6 +288,21 @@ async def test_save_source_note_reports_not_indexed_without_vector(ld_config, mo
     monkeypatch.setattr(linkding, "index_entry", no_vector)
     monkeypatch.setattr(linkding, "delete_entries", lambda *args, **kwargs: None)
     result = await linkding.save_source_note(ld_config, url="https://example.test/article", title="T", content="warm")
+    assert result["indexed"] is False
+
+
+async def test_save_source_note_reports_not_indexed_when_store_rejects_vector(
+    ld_config, mock_linkding, vault_pages, monkeypatch
+):
+    # The embedding exists, but the store refuses it (e.g. a dimension
+    # mismatch after a model change). The save must report the real outcome.
+    def rejected_by_store(*args, **kwargs):
+        return False
+
+    monkeypatch.setattr(embeddings, "index_entry_sync", rejected_by_store)
+    monkeypatch.setattr(linkding, "delete_entries", lambda *args, **kwargs: None)
+    result = await linkding.save_source_note(ld_config, url="https://example.test/article", title="T", content="warm")
+    assert result is not None
     assert result["indexed"] is False
 
 
