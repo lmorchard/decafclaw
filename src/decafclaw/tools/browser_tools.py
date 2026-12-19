@@ -191,6 +191,7 @@ BROWSER_TOOL_DEFINITIONS = [
     {
         "type": "function",
         "priority": "low",
+        "writes": False,
         "summary": "Read the page the user is viewing in their browser.",
         "function": {
             "name": "browser_get_active_tab",
@@ -211,6 +212,7 @@ BROWSER_TOOL_DEFINITIONS = [
     {
         "type": "function",
         "priority": "low",
+        "writes": False,
         "summary": "Read text the user selected in their browser.",
         "function": {
             "name": "browser_read_selection",
