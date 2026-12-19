@@ -322,6 +322,13 @@ def _scrub_auth_tokens(text: str) -> tuple[str, int]:
     return text, link_count + otp_count
 
 
+def _redaction_frontmatter_line(redacted_count: int) -> str:
+    """Frontmatter line proving scrubbing ran: the count only, never secret material."""
+    if redacted_count <= 0:
+        return ""
+    return f"redacted_auth_items: {redacted_count}\n"
+
+
 async def email_ingest_sync(
     ctx: Any,
     folder: str | None = None,
@@ -478,7 +485,7 @@ async def email_ingest_sync(
             clean_from_yaml = from_addr.replace('"', '\\"')
             clean_summary_yaml = summary.replace('"', '\\"')
             # Record that scrubbing ran (count only, never the secret material).
-            redaction_line = f"redacted_auth_items: {redacted_auth_items}\n" if redacted_auth_items else ""
+            redaction_line = _redaction_frontmatter_line(redacted_auth_items)
 
             page_content = f"""---
 title: "{clean_subject_yaml}"
