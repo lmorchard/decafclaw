@@ -17,6 +17,13 @@ import yaml
 from croniter import croniter
 
 from .mise import STATUS_OK, STATUS_RIPE, MiseSnapshot, collect_mise
+from .run_mode import (
+    VALID_RUN_MODES,
+    _normalized_override,
+    parse_run_mode,
+    resolve_run_mode,
+    run_mode_prompt_block,
+)
 from .schedule_triggers import (
     TriggerDecision,
     cooldown_elapsed,
@@ -94,6 +101,11 @@ class ScheduleTask:
     channel: str = ""
     enabled: bool = True
     model: str = ""  # named model config, empty = default
+    # Per-pipeline run-mode override (#2654): "auto" / "supervised" /
+    # "manual", empty = inherit (skill overrides, then the global
+    # config.run_mode). Resolved by run_mode.resolve_run_mode; reported
+    # in the scheduled turn's prompt and metadata, not yet dispatch-gated.
+    run_mode: str = ""
     allowed_tools: list[str] = field(default_factory=list)
     disallowed_tools: list[str] = field(default_factory=list)
     shell_patterns: list[str] = field(default_factory=list)
@@ -149,6 +161,8 @@ _KNOWN_FRONTMATTER_KEYS = frozenset(
         "channel",
         "model",
         "effort",
+        "run-mode",
+        "run_mode",
         "allowed-tools",
         "disallowed-tools",
         "pre_script",
@@ -184,6 +198,7 @@ VALID_PATCH_KEYS = frozenset(
         "shell_patterns",
         "email_recipients",
         "model",
+        "run_mode",
         "pre_script",
         "heavy",
         "requires_capacity",
@@ -327,6 +342,10 @@ def parse_schedule_file(path: Path) -> ScheduleTask | None:
     if requires_capacity is None:
         requires_capacity = ""
 
+    # Per-pipeline run-mode override (#2654). An invalid value warns and
+    # inherits — it must not reject the file or disable its schedule.
+    run_mode = _normalized_override(meta.get("run-mode", meta.get("run_mode", "")), context=f"schedule {path.name!r}")
+
     deadman, quiet_streak = _parse_silence_frontmatter(meta, path.name)
 
     return ScheduleTask(
@@ -339,6 +358,7 @@ def parse_schedule_file(path: Path) -> ScheduleTask | None:
         pre_script=str(meta.get("pre_script", "")),
         enabled=enabled,
         model=str(meta.get("model", meta.get("effort", ""))),
+        run_mode=run_mode,
         allowed_tools=allowed_tools,
         disallowed_tools=disallowed_tools,
         shell_patterns=shell_patterns,
@@ -443,9 +463,9 @@ def serialize_to_markdown(task: ScheduleTask) -> str:
     """Render a ScheduleTask as a SCHEDULE.md-format markdown string.
 
     Frontmatter includes only fields with values. Field order:
-    schedule, enabled (only if false), channel, model, allowed-tools,
-    pre_script, heavy (only if true), requires-capacity, required-skills,
-    email-recipients.
+    schedule, enabled (only if false), channel, model, run-mode (only if
+    set), allowed-tools, pre_script, heavy (only if true),
+    requires-capacity, required-skills, email-recipients.
     """
     fm: dict = {"schedule": task.schedule}
     if task.trigger:
@@ -456,6 +476,8 @@ def serialize_to_markdown(task: ScheduleTask) -> str:
         fm["channel"] = task.channel
     if task.model:
         fm["model"] = task.model
+    if task.run_mode:
+        fm["run-mode"] = task.run_mode
     if task.disallowed_tools:
         fm["disallowed-tools"] = ", ".join(task.disallowed_tools)
     if task.allowed_tools or task.shell_patterns:
@@ -499,8 +521,8 @@ def write_overlay(config, name: str, patch: dict) -> ScheduleTask:
     Patch keys (all optional): enabled (bool), schedule (str), trigger (dict),
     body (str), channel (str), allowed_tools (list[str]), required_skills
     (list[str]), shell_patterns (list[str]), email_recipients (list[str]),
-    model (str), pre_script (str), heavy (bool), requires_capacity (str),
-    deadman (str), quiet_streak (int).
+    model (str), run_mode (str, "" clears the override), pre_script (str),
+    heavy (bool), requires_capacity (str), deadman (str), quiet_streak (int).
 
     Write targets:
     - workspace source → workspace/schedules/{name}.md (in-place edit)
@@ -542,6 +564,19 @@ def write_overlay(config, name: str, patch: dict) -> ScheduleTask:
         if canonical and parse_trigger(canonical) is None:
             raise ValueError(f"invalid trigger declaration: {raw!r}")
         patch["trigger"] = canonical
+
+    # Per-pipeline run-mode override (#2654): "" clears the override; a
+    # non-empty value must be a valid mode, matching the strict style of
+    # the other patch validators above (invalid cron → 400, not silence).
+    if "run_mode" in patch:
+        raw = patch["run_mode"]
+        if not isinstance(raw, str) or not raw.strip():
+            patch["run_mode"] = ""
+        else:
+            parsed = parse_run_mode(raw, context=f"schedule overlay {name!r}")
+            if parsed is None:
+                raise ValueError(f"invalid run_mode: {raw!r}; expected one of {', '.join(VALID_RUN_MODES)}")
+            patch["run_mode"] = parsed.value
 
     # Validate list fields — reject non-list values (e.g. comma-separated strings)
     # rather than silently iterating characters.
@@ -592,6 +627,7 @@ def write_overlay(config, name: str, patch: dict) -> ScheduleTask:
         shell_patterns=list(patch.get("shell_patterns", base.shell_patterns)),
         email_recipients=list(patch.get("email_recipients", base.email_recipients)),
         model=patch.get("model", base.model),
+        run_mode=patch.get("run_mode", base.run_mode),
         pre_script=patch.get("pre_script", base.pre_script),
         heavy=patch.get("heavy", base.heavy),
         requires_capacity=str(patch.get("requires_capacity", base.requires_capacity)).strip(),
@@ -1135,6 +1171,16 @@ async def run_schedule_task(config, event_bus, manager, task: ScheduleTask, conv
     task_model = task.model
     email_recipients = (task.email_recipients or None) if trusted else None
 
+    # Effective run mode for this turn (#2654): pipeline override > most
+    # restrictive skill override > global default. Reported in the prompt
+    # and turn metadata; dispatch gating lands in a later slice. Skills
+    # named by the task contribute their overrides whether or not they
+    # survive the activation gate below — a denied skill must not be able
+    # to loosen the mode, and counting it errs toward stricter.
+    skill_map = {s.name: s for s in config.discovered_skills}
+    task_skills = [skill_map[name] for name in required_skills if name in skill_map]
+    effective_run_mode = resolve_run_mode(config, task=task, skills=task_skills)
+
     async def setup_schedule_ctx(ctx: "Context") -> None:
         """Apply per-task settings (model, tools, skills) to the context."""
         if task_model:
@@ -1218,7 +1264,15 @@ async def run_schedule_task(config, event_bus, manager, task: ScheduleTask, conv
         loaded_skills = _render_required_skill_bodies(config, required_skills)
         pre_output = await _run_pre_script(config, task)
         pre_block = f"<pre_script_output>\n{pre_output.rstrip()}\n</pre_script_output>\n\n" if pre_output else ""
-        prompt = preamble + condition_block + (f"{loaded_skills}\n\n" if loaded_skills else "") + pre_block + body
+        run_mode_block = run_mode_prompt_block(effective_run_mode)
+        prompt = (
+            preamble
+            + condition_block
+            + run_mode_block
+            + (f"{loaded_skills}\n\n" if loaded_skills else "")
+            + pre_block
+            + body
+        )
         future = await manager.enqueue_turn(
             conv_id=conv_id,
             kind=TurnKind.SCHEDULED_TASK,
@@ -1227,7 +1281,7 @@ async def run_schedule_task(config, event_bus, manager, task: ScheduleTask, conv
             task_mode=TaskMode.SCHEDULED,
             user_id=f"schedule-{task.source}",
             context_setup=setup_schedule_ctx,
-            metadata={"task_name": task.name, "channel": channel},
+            metadata={"task_name": task.name, "channel": channel, "run_mode": effective_run_mode},
         )
         result = await future
         from .sentinels import is_heartbeat_ok, response_starts_with_sentinel

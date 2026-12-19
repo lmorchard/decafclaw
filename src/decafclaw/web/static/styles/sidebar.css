@@ -923,6 +923,28 @@ button.vault-breadcrumb-segment {
   text-transform: uppercase;
 }
 
+/* Effective run-mode badge (#2654): shown only when stricter than the
+   "auto" default, so the dial is visible without cluttering every row. */
+.schedule-run-mode-badge {
+  flex-shrink: 0;
+  font-size: 0.65rem;
+  padding: 0.1rem 0.3rem;
+  border-radius: 3px;
+  background: var(--pico-muted-border-color);
+  color: var(--pico-muted-color);
+  text-transform: uppercase;
+}
+
+.schedule-run-mode-badge.mode-supervised {
+  background: var(--pico-color-amber-500, #f59e0b);
+  color: var(--pico-primary-inverse);
+}
+
+.schedule-run-mode-badge.mode-manual {
+  background: var(--pico-color-red-500, #ef4444);
+  color: var(--pico-primary-inverse);
+}
+
 /* Run-now button in row — small icon, sits next to the enabled toggle */
 button.schedule-row-run {
   flex-shrink: 0;

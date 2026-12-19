@@ -49,7 +49,7 @@ the `ready` lifecycle announcement carries the effective `run_mode`.
 | `max_tool_output_lines` | int | `2000` | `MAX_TOOL_OUTPUT_LINES` | Tool output preview line cap |
 | `max_tool_output_disk_bytes` | int | `10485760` | `MAX_TOOL_OUTPUT_DISK_BYTES` | Disk cap (10 MB) for spilled `tool_outputs/` artifacts |
 | `max_file_share_bytes` | int | `26214400` | `MAX_FILE_SHARE_BYTES` | Max file size (25 MB) for `file_share` |
-| `run_mode` | str | `"auto"` | `DECAFCLAW_RUN_MODE` / `RUN_MODE` | Unattended-work trust dial: `"auto"` (default — schedules dispatch themselves, pipelines may land gated work), `"supervised"` (autonomous planning/coding/testing, operator barrier before landing), or `"manual"` (nothing runs unattended). See [run_mode.py](../../src/decafclaw/run_mode.py) |
+| `run_mode` | str | `"auto"` | `DECAFCLAW_RUN_MODE` / `RUN_MODE` | Unattended-work trust dial: `"auto"` (default — schedules dispatch themselves, pipelines may land gated work), `"supervised"` (autonomous planning/coding/testing, operator barrier before landing), or `"manual"` (nothing runs unattended). Per-pipeline (`run-mode:` in a schedule file's frontmatter) and per-skill (`run-mode:` in a `SKILL.md`) overrides resolve over this default — pipeline first, then the most restrictive skill override — see [Schedules — Run-mode overrides](../behavior/schedules.md#run-mode-overrides). See [run_mode.py](../../src/decafclaw/run_mode.py) |
 
 ## Config groups
 

@@ -2161,6 +2161,11 @@ paths:
                   - type: string
                   - type: 'null'
                   title: Model
+                run_mode:
+                  anyOf:
+                  - type: string
+                  - type: 'null'
+                  title: Run Mode
                 allowed_tools:
                   anyOf:
                   - items:
@@ -4966,6 +4971,14 @@ components:
         model:
           type: string
           title: Model
+        run_mode:
+          type: string
+          title: Run Mode
+          default: ''
+        run_mode_effective:
+          type: string
+          title: Run Mode Effective
+          default: auto
         allowed_tools:
           items:
             type: string

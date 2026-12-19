@@ -50,6 +50,7 @@ NON_FIELD_WIRE_KEYS = {
     "modified",
     "next_run_iso",
     "last_run_iso",
+    "run_mode_effective",
 }
 
 # Sample values by annotated type. A field with a new type raises
@@ -95,6 +96,7 @@ SAMPLE_OVERRIDES = {
     "server_timeout": 15.0,
     "deadman": "48h",
     "quiet_streak": 7,
+    "run_mode": "manual",
 }
 # One distinct value per patchable field, used by
 # test_wire_values_match_task_fields below. Distinct *per field* (not
@@ -126,6 +128,7 @@ DISTINCT_VALUES = {
     "trigger": {"distinct-predicate": ">1", "cooldown": "2h"},
     "deadman": "72h",
     "quiet_streak": 21,
+    "run_mode": "manual",
 }
 
 
