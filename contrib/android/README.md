@@ -33,6 +33,8 @@ Designed for screen-on, tap-to-talk voice interactions on the **Google Pixel 10 
    - Exponential backoff reconnect, foreground wake recovery (`AppState`), and a 45s inactivity watchdog that reconnects and reloads the turn from conversation history.
    - No application-level keepalive: RN's `WebSocket.ping()` sends an empty binary frame on Android, which DecafClaw's `receive_text()` rejects by closing the socket. The server's protocol ping/pong keeps the connection alive.
    - Turns spoken while the socket is down are queued and flushed on reconnect.
+   - A server `confirm_request` sets a pending-approval state (#1675): an amber `⚠` status glyph plus a tappable amber banner in the footer, and a one-time spoken "Approval needed" cue that is foreground-gated, so a locked or backgrounded phone cues on the next foreground. Tapping the banner hands off to the web UI (`/?conv=<conv_id>`) — the approval decision always happens in the browser, never natively.
+   - While a confirmation is pending, the 45s inactivity watchdog is paused so the wait is not mistaken for a stalled turn. The pending state clears on the server's `confirmation_response` replay, on turn-resumption traffic (`chunk`, `tool_start`, `turn_complete`), on `error`, on conversation switch, and on cancel. When the request carried a `timeout` and it elapses without a decision, the app speaks "Approval timed out".
    - Server `error` events render as transcript errors instead of hanging on "Thinking...". A `4001` close reports an auth failure and stops reconnecting.
    - Starting to listen cancels the in-flight turn via `cancel_turn` when Server Barge-In is enabled; local TTS stays suppressed until the next turn.
    - The active conversation ID and title persist (`@decafclaw_conv_id`, `@decafclaw_conv_title`) and are restored on launch. With none saved, the app resolves the user's Home Lobby from `/api/conversations/home`.
@@ -45,7 +47,7 @@ Designed for screen-on, tap-to-talk voice interactions on the **Google Pixel 10 
    - A tap starts one-shot listening; the engine auto-sends when you pause (`Listening... Tap to Stop`).
    - A long press (~450ms) gives a 40ms vibrate and starts a continuous session that keeps listening across silences (`Listening... Tap to Finish`). Finalized segments accumulate; tapping again stops the engine and sends the whole monologue as one turn.
    - On Android 13+ the continuous session uses the segmented on-device recognizer; if the engine ends unexpectedly, it restarts up to 3 times into the same buffer.
-   - A status glyph inside the button shows state at a glance: green connected, amber connecting/thinking/tooling, red offline/error, `♪` speaking, white listening.
+   - A status glyph inside the button shows state at a glance: green connected, amber connecting/thinking/tooling, amber `⚠` approval pending, red offline/error, `♪` speaking, white listening.
    - The title bar shows the active session title (or `No session` before one exists), so agent-driven switches are visible without a chat UI.
    - A floating `⌂` button on the left returns to the Home Lobby; the `↗` button on the right opens the current conversation in the web UI (`/?conv=<conv_id>`). The browser keeps its own login; the web client re-selects the linked conversation after sign-in.
    - The active conversation survives app restarts; the transcript itself stays session-local, so use the web link for history.
