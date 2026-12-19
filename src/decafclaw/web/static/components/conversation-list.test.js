@@ -1841,6 +1841,73 @@ describe('new-session menu (#2519)', () => {
     }
   });
 
+  it('cancels a pending hover-open when the pointer leaves the row early (#2729)', async () => {
+    vi.useFakeTimers();
+    try {
+      const mounted = await mountSessionList({ agents });
+      list = mounted.list;
+      await openMenu();
+      // A sweep across the row: leave before the 150 ms hover delay elapses.
+      const row = /** @type {HTMLElement} */ (specialistRow());
+      row.dispatchEvent(new PointerEvent('pointerenter'));
+      vi.advanceTimersByTime(100);
+      row.dispatchEvent(new PointerEvent('pointerleave'));
+      vi.advanceTimersByTime(100);
+      await list.updateComplete;
+      // The pending open was cancelled, so no flyout appears behind the
+      // pointer that already moved on…
+      expect(document.querySelector('.new-session-submenu')).toBeNull();
+      // …and nothing re-opens it later either.
+      vi.advanceTimersByTime(1000);
+      await list.updateComplete;
+      expect(document.querySelector('.new-session-submenu')).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('closes the flyout when the pointer enters the safe-travel corridor and then leaves it (#2729)', async () => {
+    vi.useFakeTimers();
+    try {
+      const mounted = await mountSessionList({ agents });
+      list = mounted.list;
+      await openMenu();
+      // Open by hover, then leave the row: the close delay starts.
+      const row = /** @type {HTMLElement} */ (specialistRow());
+      row.dispatchEvent(new PointerEvent('pointerenter'));
+      vi.advanceTimersByTime(150);
+      await list.updateComplete;
+      expect(document.querySelector('.new-session-submenu')).toBeTruthy();
+      // jsdom reports zero rects; stub the row and flyout boxes with a gap
+      // between them so the corridor check has geometry to work with.
+      const stubRect = (/** @type {HTMLElement} */ el, /** @type {Partial<DOMRect>} */ rect) => {
+        vi.spyOn(el, 'getBoundingClientRect').mockReturnValue(/** @type {DOMRect} */ ({
+          left: 0, top: 0, right: 0, bottom: 0, width: 0, height: 0, x: 0, y: 0,
+          toJSON: () => ({}),
+          ...rect,
+        }));
+      };
+      stubRect(row, { left: 0, top: 0, right: 200, bottom: 30, width: 200, height: 30 });
+      const flyout = /** @type {HTMLElement} */ (document.querySelector('.new-session-submenu'));
+      stubRect(flyout, { left: 208, top: 0, right: 408, bottom: 100, width: 200, height: 100 });
+      row.dispatchEvent(new PointerEvent('pointerleave'));
+      vi.advanceTimersByTime(100);
+      // The pointer is in the gap: the countdown is held, not dropped.
+      document.dispatchEvent(new PointerEvent('pointermove', { clientX: 204, clientY: 10 }));
+      vi.advanceTimersByTime(100);
+      // Then it leaves the corridor entirely without entering the flyout.
+      document.dispatchEvent(new PointerEvent('pointermove', { clientX: 900, clientY: 700 }));
+      vi.advanceTimersByTime(1000);
+      await list.updateComplete;
+      // The flyout closes instead of staying sticky forever (#2729).
+      expect(document.querySelector('.new-session-submenu')).toBeNull();
+      // The top-level popup is unaffected.
+      expect(document.querySelector('.new-session-menu-mount .new-session-menu')).toBeTruthy();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('opens on ArrowRight and focuses the first specialist (#2622)', async () => {
     const mounted = await mountSessionList({ agents });
     list = mounted.list;

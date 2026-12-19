@@ -519,23 +519,78 @@ export class ConversationList extends LitElement {
 
   /**
    * Hover intent, close half (#2622): leaving the row or the flyout starts a
-   * 250ms close timer. While it is pending, a document pointermove inside the
-   * safe-travel corridor (the row/flyout rects grown by 8px, covering the gap
-   * between them) cancels it, so a diagonal move into the flyout never
-   * dismisses.
+   * 250ms close timer. Leaving the row also cancels a still-pending open, so
+   * a brief sweep across the row never opens the flyout behind the pointer
+   * (#2729). While a close is pending, a document pointermove keeps the
+   * listener watching: inside the safe-travel corridor (the row/flyout rects
+   * grown by 8px, covering the gap between them) it holds the countdown, so a
+   * diagonal move into the flyout never dismisses; once the pointer leaves the
+   * corridor without reaching the flyout it re-arms the countdown, so the
+   * flyout cannot stay sticky; and entering the flyout cancels everything
+   * (#2729).
    */
   #scheduleSpecialistClose() {
-    if (!this._specialistFlyoutOpen || this._specialistCloseTimer) return;
+    this.#cancelSpecialistHover();
+    if (!this._specialistFlyoutOpen) return;
+    this.#armSpecialistClose();
+  }
+
+  /** Clear the pending hover-open timer (#2622, #2729). */
+  #cancelSpecialistHover() {
+    if (this._specialistHoverTimer) {
+      clearTimeout(this._specialistHoverTimer);
+      this._specialistHoverTimer = null;
+    }
+  }
+
+  /**
+   * (Re)start the close countdown and keep the document pointermove watcher
+   * attached until the countdown fires, the pointer reaches the flyout, or the
+   * row takes the pointer back (#2729).
+   */
+  #armSpecialistClose() {
+    clearTimeout(this._specialistCloseTimer);
     this._specialistCloseTimer = setTimeout(() => {
-      this.#cancelSpecialistClose();
+      this.#cancelSpecialistTimers();
       this._specialistFlyoutOpen = false;
     }, SPECIALIST_FLYOUT_CLOSE_MS);
     if (!this._onMenuPointerMove) {
       this._onMenuPointerMove = (/** @type {PointerEvent} */ e) => {
-        if (this.#pointerInSpecialistCorridor(e)) this.#cancelSpecialistClose();
+        if (!this._specialistFlyoutOpen) {
+          this.#cancelSpecialistClose();
+          return;
+        }
+        const flyout = /** @type {HTMLElement|null} */ (this._menuMount?.querySelector('.new-session-submenu'));
+        if (flyout && this.#pointerInsideRect(e, flyout.getBoundingClientRect())) {
+          this.#cancelSpecialistTimers();
+          return;
+        }
+        if (this.#pointerInSpecialistCorridor(e)) {
+          this.#holdSpecialistClose();
+        } else {
+          this.#armSpecialistClose();
+        }
       };
       document.addEventListener('pointermove', this._onMenuPointerMove);
     }
+  }
+
+  /** Park the pending close while the pointer travels the corridor (#2729). */
+  #holdSpecialistClose() {
+    clearTimeout(this._specialistCloseTimer);
+    this._specialistCloseTimer = null;
+  }
+
+  /**
+   * Whether the pointer event lies inside `rect`, optionally grown by `pad`
+   * (#2622).
+   * @param {PointerEvent} e
+   * @param {DOMRect} rect
+   * @param {number} [pad]
+   */
+  #pointerInsideRect(e, rect, pad = 0) {
+    return e.clientX >= rect.left - pad && e.clientX <= rect.right + pad
+      && e.clientY >= rect.top - pad && e.clientY <= rect.bottom + pad;
   }
 
   /**
@@ -548,10 +603,8 @@ export class ConversationList extends LitElement {
     const flyout = this._menuMount?.querySelector('.new-session-submenu');
     if (!row || !flyout) return false;
     const pad = SPECIALIST_FLYOUT_CORRIDOR_PAD;
-    const inside = (/** @type {DOMRect} */ rect) =>
-      e.clientX >= rect.left - pad && e.clientX <= rect.right + pad
-      && e.clientY >= rect.top - pad && e.clientY <= rect.bottom + pad;
-    return inside(row.getBoundingClientRect()) || inside(flyout.getBoundingClientRect());
+    return this.#pointerInsideRect(e, row.getBoundingClientRect(), pad)
+      || this.#pointerInsideRect(e, flyout.getBoundingClientRect(), pad);
   }
 
   /**
