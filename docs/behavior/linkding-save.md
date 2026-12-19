@@ -8,14 +8,16 @@ no batch scraper, no paywall re-fetch.
 Part of the browser sidecar epic (#2143); the daemon-side halves are the
 `linkding_save` tool and the sidecar HTTP route.
 
-## Entry points
+## How it works
+
+Two entry points share the core in `src/decafclaw/linkding.py`:
 
 | Entry point | Trigger |
 | --- | --- |
 | `linkding_save` tool (built-in, `tools/bookmark_tools.py`) | Chat: "save this bookmark/article/page …" |
 | `POST /api/browser/linkding/save` (`web/linkding_routes.py`) | The sidecar's **[Save to Linkding]** header button posts the active tab's metadata plus warm text |
 
-Both share the core in `src/decafclaw/linkding.py`:
+The save sequence:
 
 1. **Bookmark create** — `POST {linkding_url}/api/bookmarks/` with the
    `Authorization: Token <token>` header (Linkding's documented API auth).
@@ -38,20 +40,7 @@ Both share the core in `src/decafclaw/linkding.py`:
 Note failures after a successful bookmark never fail the save; they are
 reported in `vault_note_error` (tool data / route response).
 
-## Configuration
-
-`linkding` block in `data/{agent_id}/config.json`, with env overrides:
-
-| Setting | Env var | Default | Meaning |
-| --- | --- | --- | --- |
-| `url` | `LINKDING_URL` | `""` | Linkding base URL (trailing slash optional) |
-| `token` | `LINKDING_TOKEN` | `""` | API token from Linkding *Settings* (secret) |
-| `timeout_sec` | `LINKDING_TIMEOUT_SEC` | `10.0` | Per-request HTTP timeout |
-
-Unconfigured (missing URL or token) yields a `[error: Linkding is not
-configured …]` tool result, not a crash.
-
-## Source note shape
+The source note shape (Obsidian-compatible frontmatter):
 
 ```markdown
 ---
@@ -69,6 +58,20 @@ tags: [python, testing]
 The note is embedded as the curated-page tier (`source_type: page`), the
 same tier `vault_write` uses for pages under `agent/`.
 
+## Configuration
+
+`linkding` block in `data/{agent_id}/config.json`, with env overrides
+(documented in [Configuration](../setup/config.md#linkding)):
+
+| Setting | Env var | Default | Meaning |
+| --- | --- | --- | --- |
+| `url` | `LINKDING_URL` | `""` | Linkding base URL (trailing slash optional) |
+| `token` | `LINKDING_TOKEN` | `""` | API token from Linkding *Settings* (secret) |
+| `timeout_sec` | `LINKDING_TIMEOUT_SEC` | `10.0` | Per-request HTTP timeout |
+
+Unconfigured (missing URL or token) yields a `[error: Linkding is not
+configured …]` tool result, not a crash.
+
 ## Limits
 
 - The tool does not fetch or extract page content itself; it bookmarks
@@ -76,3 +79,9 @@ same tier `vault_write` uses for pages under `agent/`.
   when extraction is needed.
 - The sidecar button itself lives in the browser extension (epic #2143);
   this repo provides the endpoint it posts to.
+
+## See also
+
+- [Configuration](../setup/config.md) — `linkding` config group.
+- [Vault](../memory/vault.md) — where source notes land.
+- [Tool reference](../tools/reference.md) — `linkding_save` entry.
