@@ -75,6 +75,9 @@ decafclaw mise                 # readable terminal board, writes workspace/mise.
 decafclaw mise --json          # machine-readable snapshot on stdout
 decafclaw mise --section resources --section schedules
 decafclaw mise --json --no-write
+decafclaw mise review          # morning triage pass (#2652), writes the digest
+decafclaw mise review --no-act          # dry run: classify ACT items, execute nothing
+decafclaw mise review --unsuppress schedules:kindle   # clear one ledger entry
 ```
 
 `mise.json` lives at `<workspace>/mise.json` by default; `--output PATH`
@@ -100,6 +103,85 @@ overrides it. The snapshot schema is stable:
   ]
 }
 ```
+
+## Morning review (#2652)
+
+`decafclaw mise review` is the deterministic triage pass that runs as the
+newsletter schedule's `pre_script` (a thin wrapper at
+`data/decafclaw/mise_review.py`; see [schedules](schedules.md)). It takes a
+fresh snapshot, bins every attention item, acts only where unattended-safe,
+and writes a digest the newsletter reads instead of re-deriving faults from
+raw probes. Pure Python: no LLM calls, no confirmation gate routed around —
+container/service restarts and flag clears are STAGE, executed only after an
+operator nod through the [dispatch-button surface](#web-ui-inspector).
+
+### Bins
+
+- **ACT** — exactly the allowlist: safe reads, workspace writes, issue
+  filing (`ACT_ISSUE_MARKER`-carrying GitHub issues via `gh`, deduped by
+  `acted.json`), and notification emission. A test proves no ACT path
+  reaches `shell()`. An ACT action that fails is re-binned **STAGE** with
+  its failure attached, never dropped. Item kinds in scope: faulted probes
+  and fresh error background jobs. `--no-act` classifies without executing.
+- **STAGE** — anything state-changing. The digest carries the exact check
+  to run; the operator executes it after a nod.
+- **ESCALATE** — needs human judgement.
+- **SUPPRESS** — stale noise, recorded in the ledger (below) so it is not
+  re-reported. A genuinely clean run emits empty bins and the newsletter
+  omits its Tier-1 section.
+
+### Digest schema
+
+`workspace/mise-review/latest.json` plus one dated copy per run
+(`YYYY-MM-DD.json`):
+
+```json
+{
+  "generated_at": "2026-12-18T07:00:00+00:00",
+  "snapshot_generated_at": "2026-12-18T06:59:58+00:00",
+  "ledger_version": 1,
+  "bins": {
+    "act": [], "stage": [], "escalate": [],
+    "suppress": [
+      {"section": "newsletter", "item_key": "youtube-oauth-…", "summary": "…",
+       "evidence": {"kind": "tier1", "text": "…"}, "reason": "revalidation: …"}
+    ]
+  }
+}
+```
+
+Each entry is `{section, item_key, summary, evidence, reason}`. The
+newsletter's `newsletter_mise_digest` tool reads it with a 2-hour freshness
+bound (`DIGEST_FRESHNESS_SEC`): Tier 1 renders `stage` + `escalate` from the
+digest only. A missing, stale, or corrupt digest makes the tool report
+`mise review unavailable (<reason>); Tier 1 shown untriaged` — the edition
+then uses the probe-driven Tier-1 path (`newsletter_mise_probe` /
+`_extract_tier1_items`, which stay). It never falls back to a count, and a
+failed review raises one `action_needed`-priority notification (deduped per
+failure episode by `review-state.json`, not one per day).
+
+### Ledger: key and expiry
+
+`workspace/mise-review/ledger.json`, keyed by `(section, item_key)`; each
+entry `{evidence_hash, reason, suppressed_at, suppressed_until,
+suppressed_by}`. The default window is 30 days after `suppressed_at`. A
+suppression lifts when the recomputed `evidence_hash` for that item changes
+or when the window expires, whichever comes first — the item is then
+re-validated, not silently skipped. An unreadable ledger starts empty with
+a logged warning. Every decision appends one line to
+`workspace/mise-review/audit.jsonl`. Operators clear an entry with
+`decafclaw mise review --unsuppress <section>:<item_key>`; the file is never
+hand-edited.
+
+### Re-validation evidence
+
+An item is re-validated only against the review run's fresh snapshot plus
+the item's own evidence fields — never by executing the failing task. A
+newsletter Tier-1 bullet whose condition no other section still reports
+(two shared distinctive tokens, edition echoes excluded) becomes SUPPRESS
+with the reason and snapshot timestamp: the newsletter-lag case (the
+2026-12-17 YouTube item). If a live check would need a side effect, the
+item is binned STAGE with the exact check to run.
 
 ## Section contract
 
@@ -297,4 +379,4 @@ cache: every read collects live.
 - [Work Item Adapters](work-items.md)
 - [Background Wake](background-wake.md)
 - [Web UI](../interfaces/web-ui.md)
-- Tests: [`tests/test_mise.py`](../../tests/test_mise.py), [`tests/test_mise_routes.py`](../../tests/test_mise_routes.py)
+- Tests: [`tests/test_mise.py`](../../tests/test_mise.py), [`tests/test_mise_review.py`](../../tests/test_mise_review.py), [`tests/test_mise_routes.py`](../../tests/test_mise_routes.py)
