@@ -9,6 +9,7 @@ import { WebSocketClient } from './lib/websocket-client.js';
 import { ConnectionOverlay } from './lib/connection-overlay.js';
 import { ConversationStore } from './lib/conversation-store.js';
 import { getConvFromUrl } from './lib/conversation-url.js';
+import { announceConversationToParent, extractTokenFromHash, stripTokenFromUrl } from './lib/embed-bridge.js';
 import { clearPanel, getOpenPanel, getPanel, hideSiblingPanels, setPanel } from './lib/panel-url.js';
 import { MESSAGE_TYPES, KNOWN_MESSAGE_TYPES } from './lib/message-types.js';
 import { SIDE_EFFECT_COMMANDS } from './lib/constants.js';
@@ -677,6 +678,10 @@ store.addEventListener('change', () => {
     params.set('conv', convId);
     history.replaceState(null, '', '?' + params.toString());
   }
+  // Echo the selection to an embedding extension panel (#2151) so it can
+  // restore ?conv= when the side panel is re-opened. A null parent means
+  // the app is not framed, so nothing is posted.
+  announceConversationToParent(convId, window.parent === window ? null : window.parent);
 });
 
 function selectSavedConversation(savedConvId) {
@@ -715,9 +720,28 @@ window.addEventListener('hashchange', () => {
 // -- Init ---------------------------------------------------------------------
 
 async function init() {
-  const username = await auth.checkSession();
+  let username = await auth.checkSession();
+  // Extension side panels bootstrap with the token in the URL fragment
+  // (#2151): consume it once and strip it, so it cannot linger in history
+  // or be re-sent on reload. auth.login() fires the 'login' listener,
+  // which already shows the chat and schedules the conversation selection,
+  // so init must not repeat those — a second showChat() would rebuild the
+  // WebSocket.
+  let viaTokenLogin = false;
+  if (!username) {
+    const token = extractTokenFromHash(location.hash);
+    if (token) {
+      stripTokenFromUrl();
+      try {
+        username = await auth.login(token);
+        viaTokenLogin = true;
+      } catch {
+        username = null; // invalid or unreachable token — fall through to the login view
+      }
+    }
+  }
   if (username) {
-    showChat();
+    if (!viaTokenLogin) showChat();
     // Restore the open Vault/File tabs and the active tab from localStorage
     // (#2572). The ?vault= / ?file= params read below win over the restored
     // active tab: opening the named page/file re-activates it. Panel params
@@ -730,7 +754,7 @@ async function init() {
     if (savedWiki) showWikiPage(savedWiki, { replace: true });
     else if (savedFile) showFilePage({ path: savedFile }, { replace: true });
     else if (savedSchedule) showSchedulePage(savedSchedule, { replace: true });
-    selectSavedConversation(getConvFromUrl());
+    if (!viaTokenLogin) selectSavedConversation(getConvFromUrl());
   } else {
     showLogin();
   }
