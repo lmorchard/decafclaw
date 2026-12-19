@@ -322,6 +322,47 @@ def _downscale_note(filename: str, src: Path, data: bytes, size: int, embed_cap:
     )
 
 
+def resolve_tool_media(config, message: dict) -> dict:
+    """Inline a tool result's image media for the outbound provider request.
+
+    Tools (including MCP servers) save produced images through a
+    ``MediaHandler`` into per-conversation storage and archive a render
+    descriptor on the tool message's ``media`` list (#2044). Vision models can
+    only see the frame when those bytes ride the request, so this builds the
+    ephemeral multimodal content array from the descriptors — reusing the same
+    magic-byte confirmation, size cap, and downscale path as user attachments
+    (#137, #1011, #2694).
+
+    Only ``image/*`` media with a workspace ``path`` are inlined; every other
+    media item keeps its existing text representation. A missing file degrades
+    to the same placeholder user attachments use. The archived message is never
+    mutated: ``resolve_attachments`` returns a new message. Returns
+    ``message`` unchanged when it carries no inlinable image media.
+    """
+    if message.get("role") != "tool":
+        return message
+    media = message.get("media")
+    if not media:
+        return message
+
+    attachments = [
+        {
+            "filename": item.get("filename") or "image",
+            "path": item.get("path") or "",
+            "mime_type": item.get("content_type") or "",
+        }
+        for item in media
+        if isinstance(item, dict) and item.get("path") and str(item.get("content_type") or "").startswith("image/")
+    ]
+    if not attachments:
+        return message
+
+    # ``media`` is an archive-only render descriptor; keep it out of the wire
+    # message once the image parts carry the bytes.
+    base = {k: v for k, v in message.items() if k != "media"}
+    return resolve_attachments(config, {**base, "attachments": attachments})
+
+
 def resolve_attachments_all(config, messages: list[dict]) -> list[dict]:
     """``resolve_attachments`` over a whole message list.
 

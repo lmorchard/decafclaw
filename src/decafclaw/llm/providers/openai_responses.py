@@ -55,6 +55,41 @@ def _visible_output(output: list[dict]) -> tuple[str | None, str | None, list[di
     return "".join(text) or None, "".join(thinking) or None, calls or None
 
 
+def _responses_content_parts(content: list[dict], supported: frozenset[str]) -> list[dict]:
+    """Translate an internal multimodal content list to Responses input parts.
+
+    Shared by user messages (``role: user`` content) and tool results
+    (``function_call_output.output``, which accepts the same item shapes — so
+    tool-result images reach the model as ``input_image`` parts, #2694).
+    """
+    parts = []
+    for part in degrade_file_data_parts(content, supported):
+        if part["type"] == "text":
+            parts.append({"type": "input_text", "text": part["text"]})
+        elif part["type"] == "image_url":
+            image = part["image_url"]
+            parts.append(
+                {
+                    "type": "input_image",
+                    "image_url": image["url"],
+                    "detail": image.get("detail", "auto"),
+                }
+            )
+        elif part["type"] == "file_data":
+            # Responses carries a document as an input_file.
+            file_data = part["file_data"]
+            parts.append(
+                {
+                    "type": "input_file",
+                    "filename": file_data.get("filename", "document"),
+                    "file_data": file_data["data"],
+                }
+            )
+        else:
+            raise ValueError(f"Unsupported Responses input content: {part['type']}")
+    return parts
+
+
 class OpenAIResponsesProvider(OpenAIProvider):
     """Uses local history, never a mutable server-side conversation chain.
 
@@ -112,37 +147,17 @@ class OpenAIResponsesProvider(OpenAIProvider):
                         }
                     )
             elif role == "tool":
-                items.append(
-                    {"type": "function_call_output", "call_id": message["tool_call_id"], "output": content or ""}
-                )
+                # A tool result with image media arrives as a multimodal content
+                # list from resolve_tool_media (#2694). function_call_output
+                # accepts the same input_text/input_image item shapes.
+                if isinstance(content, list):
+                    output = _responses_content_parts(content, self.inline_document_mime_types)
+                else:
+                    output = content or ""
+                items.append({"type": "function_call_output", "call_id": message["tool_call_id"], "output": output})
             elif role in ("system", "developer", "user"):
                 if isinstance(content, list):
-                    parts = []
-                    for part in degrade_file_data_parts(content, self.inline_document_mime_types):
-                        if part["type"] == "text":
-                            parts.append({"type": "input_text", "text": part["text"]})
-                        elif part["type"] == "image_url":
-                            image = part["image_url"]
-                            parts.append(
-                                {
-                                    "type": "input_image",
-                                    "image_url": image["url"],
-                                    "detail": image.get("detail", "auto"),
-                                }
-                            )
-                        elif part["type"] == "file_data":
-                            # Responses carries a document as an input_file.
-                            file_data = part["file_data"]
-                            parts.append(
-                                {
-                                    "type": "input_file",
-                                    "filename": file_data.get("filename", "document"),
-                                    "file_data": file_data["data"],
-                                }
-                            )
-                        else:
-                            raise ValueError(f"Unsupported Responses input content: {part['type']}")
-                    content = parts
+                    content = _responses_content_parts(content, self.inline_document_mime_types)
                 items.append({"role": role, "content": content or ""})
             else:
                 raise ValueError(f"Unsupported Responses input role: {role}")

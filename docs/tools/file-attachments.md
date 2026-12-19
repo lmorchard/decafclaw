@@ -39,7 +39,9 @@ Uploads are validated server-side with magic bytes (#137): `save_attachment` —
 
 ## Image and payload budget
 
-Outbound multimodal requests are clamped by `apply_image_budget` (`image_budget.py`) for count and serialized byte limits. It evicts the oldest images first and inserts `[image omitted: provider image limit (filename)]` notices. See [Context Composer](../architecture/context-composer.md#image--payload-budget).
+Outbound multimodal requests are clamped by `apply_image_budget` (`image_budget.py`) for count and serialized byte limits. It evicts the oldest images first and inserts `[image omitted: provider payload limit (filename)]` notices. Tool-result images also get a rolling retention (`image_budget.tool_result_max_images`, default 2): only the newest screenshots stay in active context, older frames become `[image omitted: tool-result retention (filename)]`. See [Context Composer](../architecture/context-composer.md#image--payload-budget).
+
+`resolve_tool_media` (`attachments.py`) forwards tool-result images to vision-capable models (#2694): the archived tool message keeps its text plus the `media` render descriptor, and prompt assembly rebuilds ephemeral `image_url` parts from the descriptor's workspace file (magic-byte confirmed, downscaled by the same `http.max_image_embed_bytes` cap). Providers receive them as Vertex `inlineData` beside `functionResponse`, OpenAI Responses `input_image` inside `function_call_output`, or a transient user image message after the tool batch on openai-compat. Mattermost-uploaded tool media is not written to the workspace, so it has no image to forward.
 
 ## Limits and storage
 
@@ -55,4 +57,4 @@ Image and payload budgets live under the `image_budget` group — see [Configura
 
 - [Context Composer](../architecture/context-composer.md)
 - [Web UI](../interfaces/web-ui.md)
-- Tests: [`tests/test_attachments.py`](../../tests/test_attachments.py), [`tests/test_attachment_tools.py`](../../tests/test_attachment_tools.py), [`tests/test_tool_media_rendering.py`](../../tests/test_tool_media_rendering.py)
+- Tests: [`tests/test_attachments.py`](../../tests/test_attachments.py), [`tests/test_attachment_tools.py`](../../tests/test_attachment_tools.py), [`tests/test_tool_media_rendering.py`](../../tests/test_tool_media_rendering.py), [`tests/test_tool_result_images.py`](../../tests/test_tool_result_images.py)

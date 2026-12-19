@@ -185,6 +185,7 @@ See [Context Composer](../architecture/context-composer.md), [Conversations](../
 | `cleanup.prune_resolved_same_args_only` | bool | `false` | `CLEANUP_PRUNE_RESOLVED_SAME_ARGS_ONLY` | |
 | `cleanup.prune_superseded_reads` | bool | `true` | `CLEANUP_PRUNE_SUPERSEDED_READS` | |
 | `image_budget.providers` | dict | `{}` | `IMAGE_BUDGET_PROVIDERS` | |
+| `image_budget.tool_result_max_images` | int \| null | `2` | `IMAGE_BUDGET_TOOL_RESULT_MAX_IMAGES` | Rolling retention for tool-result screenshots (#2694); `null` disables, `0` omits all |
 | `notes.enabled` | bool | `true` | `NOTES_ENABLED` | |
 | `notes.max_entry_chars` | int | `1024` | `NOTES_MAX_ENTRY_CHARS` | |
 | `notes.context_max_entries` | int | `20` | `NOTES_CONTEXT_MAX_ENTRIES` | |

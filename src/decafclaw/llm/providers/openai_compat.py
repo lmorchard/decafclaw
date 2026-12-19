@@ -53,6 +53,63 @@ def _clean_messages(messages: list) -> list:
     return [{k: v for k, v in m.items() if k != "thinking"} for m in without_provider_data(messages)]
 
 
+def _tool_image_turn(images: list[dict]) -> dict:
+    """Transient user message carrying tool-result images (#2694).
+
+    Most chat-completions endpoints accept tool content as text only, so tool
+    frames are re-attached as an ordinary user image message immediately after
+    the tool batch. Never archived; it lives only in this request.
+    """
+    return {
+        "role": "user",
+        "content": [
+            {"type": "text", "text": "[images returned by the preceding tool result]"},
+            *images,
+        ],
+    }
+
+
+def _hoist_tool_images(messages: list) -> list:
+    """Move tool-result image parts into a transient user message.
+
+    Chat-completions tool messages carry a string body; image content parts are
+    not universally supported on the ``tool`` role. A tool message whose
+    content is a multimodal list (from ``resolve_tool_media``, #2694) is split
+    into its text body plus a user image message placed after the tool batch,
+    so vision-capable endpoints still receive the frames and text-only ones
+    keep working. Messages without image parts pass through unchanged.
+    """
+    out: list = []
+    pending: list[dict] = []
+    for message in messages:
+        if message.get("role") == "tool":
+            # Tool messages of one batch stay contiguous; the image turn is
+            # inserted only once the batch ends.
+            content = message.get("content")
+            if isinstance(content, list):
+                texts = []
+                for part in content:
+                    if part.get("type") == "text":
+                        texts.append(part.get("text") or "")
+                    elif part.get("type") == "image_url":
+                        pending.append(part)
+                message = {**message, "content": "\n".join(t for t in texts if t)}
+            out.append(message)
+            continue
+        if pending:
+            out.append(_tool_image_turn(pending))
+            pending = []
+        out.append(message)
+    if pending:
+        out.append(_tool_image_turn(pending))
+    return out
+
+
+def _prepare_messages(messages: list, supported: frozenset[str]) -> list:
+    """Outbound chat-completions message list: hoist tool images, clean, degrade."""
+    return degrade_file_data_messages(_clean_messages(_hoist_tool_images(messages)), supported)
+
+
 def _sampler_body(
     *,
     temperature: float | None = None,
@@ -438,7 +495,7 @@ class OpenAICompatProvider:
         url = self._completions_url()
         body: dict = {
             "model": model,
-            "messages": degrade_file_data_messages(_clean_messages(messages), self.inline_document_mime_types),
+            "messages": _prepare_messages(messages, self.inline_document_mime_types),
         }
         if sampler:
             body.update(sampler)
@@ -516,7 +573,7 @@ class OpenAICompatProvider:
         url = self._completions_url()
         body: dict = {
             "model": model,
-            "messages": degrade_file_data_messages(_clean_messages(messages), self.inline_document_mime_types),
+            "messages": _prepare_messages(messages, self.inline_document_mime_types),
             "stream": True,
             "stream_options": {"include_usage": True},
         }

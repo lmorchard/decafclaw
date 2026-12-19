@@ -572,3 +572,29 @@ def test_verified_defaults_match_provider_docs():
         limits = cfg.resolved(provider_type)
         assert limits.max_images is None
         assert limits.max_request_bytes is None
+
+
+# ---------------------------------------------------------------------------
+# Tool-result retention config (#2694)
+# ---------------------------------------------------------------------------
+
+
+def test_tool_result_max_images_env_override(monkeypatch):
+    """IMAGE_BUDGET_TOOL_RESULT_MAX_IMAGES configures the rolling retention."""
+    from decafclaw.config import load_sub_config
+    from decafclaw.config_types import ImageBudgetConfig
+
+    monkeypatch.setenv("IMAGE_BUDGET_TOOL_RESULT_MAX_IMAGES", "1")
+    cfg = load_sub_config(ImageBudgetConfig, {}, "IMAGE_BUDGET")
+
+    assert cfg.tool_result_max_images == 1
+
+
+def test_tool_result_max_images_null_disables_retention():
+    """An explicit null in config.json disables the rolling retention."""
+    from decafclaw.config import load_sub_config
+    from decafclaw.config_types import ImageBudgetConfig
+
+    cfg = load_sub_config(ImageBudgetConfig, {"tool_result_max_images": None}, "IMAGE_BUDGET")
+
+    assert cfg.tool_result_max_images is None

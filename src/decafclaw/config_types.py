@@ -913,9 +913,15 @@ class ImageBudgetConfig:
     ``max_images`` and/or ``max_request_bytes``; unset keys fall back to the
     verified defaults in :data:`_VERIFIED_IMAGE_LIMITS`. A provider type with no
     entry and no verified default is unenforced.
+
+    ``tool_result_max_images`` is the rolling retention for tool-result images
+    (browser/desktop screenshots et al., #2694): only the newest N tool frames
+    stay in active context, older ones become omission notices. ``None``
+    disables the policy; ``0`` omits every tool-result image.
     """
 
     providers: dict[str, dict] = field(default_factory=dict)
+    tool_result_max_images: int | None = 2
 
     def resolved(self, provider_type: str | None) -> ResolvedImageLimits:
         """Merge the verified defaults for ``provider_type`` with any override.
