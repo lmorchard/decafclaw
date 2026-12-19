@@ -133,7 +133,7 @@ Every tier can **restrict** tools via `allowed-tools`, but **pre-approvals** (`s
 
 - **Global switch:** `schedules.enabled: false` (`SCHEDULES_ENABLED=false`) disables the schedule timer completely ([Configuration](../setup/config.md#schedules-pre_script-restart-background-file_watch)).
 - **Last-run tracking & overlap:** State persists in `workspace/.schedule_last_run/`; running tasks are skipped on overlap.
-- **Pre-agent scripts (`pre_script`):** Runs via `sys.executable` (no shell, cwd `workspace/`, timeout `pre_script.timeout_sec` default 60s, uncharged against `max_tool_iterations`); stdout up to 8000 chars injects as `<pre_script_output>`. Disabled cleanly with `pre_script.enabled = false`.
+- **Pre-agent scripts (`pre_script`):** Runs via `sys.executable` (no shell, cwd `workspace/`, timeout `pre_script.timeout_sec` default 60s, uncharged against `max_tool_iterations`); stdout up to 8000 chars injects as `<pre_script_output>`. Disabled cleanly with `pre_script.enabled = false`. The child receives `DECAFCLAW_RUN_MODE` set to the task's effective run mode (the same [Run-mode overrides](#run-mode-overrides--2654) resolution the scheduled turn uses), and a pipeline it launches must honor that mode — in a `supervised` run, a green reviewed PR parks at the landing barrier instead of merging. An operator launching a runner by hand sets `GHFLOW_RUN_MODE` or passes the runner's `--run-mode` instead.
 - **Sentinels:** Start-anchored `HEARTBEAT_OK` logs a compact line while keeping the archive narrative; start-anchored `[SILENT]` suppresses notification emission completely (failures are never suppressed).
 - **Structured status (#553):** Scheduled/heartbeat turns prefer the `heartbeat_status` tool (`status="quiet"` or `"action_needed"`) over the text sentinel. The verdict rides on the turn result's `data`, quiet cycles stay normal-priority, `action_needed` raises a high-priority alert, and the notification body uses the tool's `summary` so sentinel text never leaks. `is_heartbeat_ok()` still accepts a leading `HEARTBEAT_OK` as a backwards-compatible fallback.
 
@@ -214,7 +214,8 @@ inherits the next level instead of rejecting the schedule or the skill.
 
 The effective mode is declared to the turn in a `<run_mode>` prompt block
 (silent for `auto`, explicit for `supervised` and `manual`) and carried in
-the turn's metadata. `GET /api/schedules` reports it as `run_mode` (the
+the turn's metadata; a task's `pre_script` child receives it as
+`DECAFCLAW_RUN_MODE` (see Execution features above). `GET /api/schedules` reports it as `run_mode` (the
 override, `""` when inheriting) and `run_mode_effective` (the resolved
 value); the Schedules sidebar badges the effective mode when it is stricter
 than `auto`. Dispatch gating on the resolved mode lands in a later slice —
