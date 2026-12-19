@@ -11,12 +11,13 @@ This directory holds reference and architecture documentation for DecafClaw. Dec
 - [Tools](tools/index.md): built-in tool reference, shell execution and approval, priority and deferred search, `tool_output://` handles, MCP servers, file attachments, SSH, and toil audit.
 - [Skills](skills/index.md): Agent Skills standard, trust tiers, user commands, and guides for bundled and contributed skills.
 - [Agents](agents/index.md): `agents/<name>.md` profiles, the minimal specialist composer mode, and the periodic candidate miner.
-- [Agent Behavior and Automation](behavior/index.md): workflow replay engine, self-reflection, loop breaker, scoped reminders, delegation, schedules, calendar, notifications, asides, newsletter, email, and background wakes.
+- [Agent Behavior and Automation](behavior/index.md): workflow replay engine, self-reflection, loop breaker, scoped reminders, delegation, schedules, calendar, notifications, asides, ambient browser embers, newsletter, email, and background wakes.
 - [Testing and Evals](testing/index.md): scripted provider, `AgentHarness`, ephemeral test instance, YAML and tool-choice evals, and archive-replay surveys.
 - [Specs and Historical](specs/index.md): design specifications and historical architecture documents.
 
 ## Other Project Docs
 
+- [Starter Artifact Catalog](templates/index.md): turn-key Television mini-apps (story-loom) kept as plain template folders with agent contracts.
 - [Glossary](glossary.md): canonical terms — model, harness, primary agent, specialist, subagent, skill, schedule, and session.
 - [CLAUDE.md](../CLAUDE.md): development conventions, invariants, and workflow rules.
 - [docs/dev-sessions/](dev-sessions/): per-feature `spec.md`, `plan.md`, and `notes.md` session archives.

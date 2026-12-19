@@ -1,0 +1,68 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Story Loom</title>
+  <!-- Television's canonical artifact resources; the version parameter is
+       advisory authoring context. See templates/artifacts/story-loom/README.md. -->
+  <link rel="stylesheet" href="/canonical/v2/styles.css?authoredForAppVersion=1.6.2">
+  <script type="module" src="/canonical/v2/components.js"></script>
+  <link rel="stylesheet" href="./loom.css">
+  <script type="module" src="./loom.js"></script>
+</head>
+<body>
+  <header class="loom-topbar">
+    <h1>Story Loom</h1>
+    <p id="loom-status" class="loom-status" aria-live="polite">Loading…</p>
+    <div class="loom-topbar-actions">
+      <form id="loom-add-card" class="loom-add-card" hidden>
+        <select id="loom-add-card-lane" aria-label="Lane for the new card"></select>
+        <input id="loom-add-card-title" type="text" placeholder="New card title" aria-label="New card title" required>
+        <button type="submit">Add card</button>
+      </form>
+      <button id="loom-add-lane" type="button" hidden>+ Lane</button>
+    </div>
+  </header>
+
+  <div id="loom-filters" class="loom-filters" aria-label="Filter cards by tag" hidden></div>
+
+  <main id="loom-board" class="loom-board" aria-label="Loom board" hidden></main>
+
+  <section id="loom-welcome" class="loom-welcome" aria-label="Welcome" hidden>
+    <h2 id="loom-welcome-title">Your loom is empty</h2>
+    <p id="loom-welcome-body">
+      This board keeps its lanes and cards in a live JSON store shared with
+      your agent. Ask your agent to weave the board, or run the commands
+      below yourself — the page updates the moment the store changes.
+    </p>
+    <pre id="loom-welcome-recipe">tv resource json set --artifact &lt;artifact-id&gt; config/lanes/draft '{"name":"Drafts","color":"blue","order":1}'
+tv resource json push --artifact &lt;artifact-id&gt; cards '{"lane":"draft","title":"Cold open","body":"...","tags":["act-one"],"order":1}'</pre>
+    <p class="loom-welcome-hint">
+      The full contract — schema, triggers, and the instantiation recipe —
+      lives in <code>templates/artifacts/story-loom/README.md</code>.
+    </p>
+  </section>
+
+  <aside id="loom-drawer" class="loom-drawer" aria-label="Card details">
+    <header class="loom-drawer-header">
+      <h2>Card</h2>
+      <button id="loom-drawer-close" type="button" class="loom-icon-btn" aria-label="Close card details">✕</button>
+    </header>
+    <div class="loom-drawer-body">
+      <label for="loom-card-title">Title</label>
+      <input id="loom-card-title" type="text" autocomplete="off">
+      <label for="loom-card-body">Body</label>
+      <textarea id="loom-card-body" rows="10" autocomplete="off"></textarea>
+      <label for="loom-card-tags">Tags <span class="loom-hint">comma-separated</span></label>
+      <input id="loom-card-tags" type="text" autocomplete="off">
+      <label for="loom-card-lane">Lane</label>
+      <select id="loom-card-lane"></select>
+      <p id="loom-card-words" class="loom-hint" aria-live="polite"></p>
+    </div>
+    <footer class="loom-drawer-footer">
+      <button id="loom-card-delete" type="button" class="loom-danger">Delete card</button>
+    </footer>
+  </aside>
+</body>
+</html>

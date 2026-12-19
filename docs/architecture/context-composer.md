@@ -31,7 +31,7 @@ Each section is wrapped in XML delimiters during assembly (`load_system_prompt` 
 | `<agent_role>` | `AGENT.md` | Always present |
 | `<user_context>` | `USER.md` | Non-empty file in agent dir |
 | `<custom_context>` | `CUSTOM.md` | Non-empty file in agent dir |
-| `<skill_catalog>` | `build_catalog_text` (single-line `- **name**: summary`) | At least one discovered skill |
+| `<skill_catalog>` | `build_catalog_text` (single-line `- **name**: summary`) | At least one discovered skill. Draft-staged skills (`status: draft`, #1280) are excluded from discovery, so they never reach the catalog; see [skills overview](../skills/overview.md#draft-staging-lifecycle-1280) |
 | `<agent_catalog>` | `render_agent_catalog` (single-line `- name: description`) | At least one delegation-eligible (`subagent`/`all`) agent profile |
 | `<loaded_skills>` | Always-loaded trusted skill bodies (`<skill name="…">`) | At least one always-loaded skill |
 | `<deferred_tools>` | `build_deferred_list_text` (marks tripped tools `[degraded: repeated errors]`) | At least one deferred tool |

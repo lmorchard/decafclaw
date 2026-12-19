@@ -85,7 +85,7 @@ def init(config, skill_config: SkillConfig):
 
 - **`extra_skill_paths`**: accepts directories of skills (`~/.claude/skills`, `~/.agents/skills`) or direct skill directories (`$DECAFCLAW_REPO/contrib/skills/kindle`), supporting `~`, `$VAR` expansion, and `config.agent_path`-relative resolution.
 - **Permissions**: "Always" approvals persist in `data/{agent_id}/skill_permissions.json` (outside the workspace).
-- **Tools**: `activate_skill(name)` (also hot-reloads `tools.py` from source without `__pycache__`, keeping old tools on import failure), `refresh_skills` (re-scans catalog and flags misplaced directories like `workspace/skills/<name>/`), `skill_validate('skills/<name>')` (checks discoverability, frontmatter, `tools.py` contract, and static phantom-tool-call detection), and `skill_explain` (read-only resolution report — see below).
+- **Tools**: `activate_skill(name)` (also hot-reloads `tools.py` from source without `__pycache__`, keeping old tools on import failure), `refresh_skills` (re-scans catalog and flags misplaced directories like `workspace/skills/<name>/`), `skill_validate('skills/<name>')` (checks discoverability, frontmatter, `tools.py` contract, core/bundled tool-name collisions, and static phantom-tool-call detection), and `skill_explain` (read-only resolution report — see below).
 - **In-context guide**: activate `skill-creator` (`/skill-creator`) before authoring a new workspace skill.
 
 ### Resolution diagnostics (#1145)
@@ -93,6 +93,16 @@ def init(config, skill_config: SkillConfig):
 `discover_skills` accepts an optional `candidates` accumulator that records one `CandidateRecord` per considered SKILL.md — `selected`, `shadowed` (a higher-precedence same-name definition won), `rejected` (failed validation), or `skipped-env` (unmet `requires.env`) — with the source path, trust tier, and an actionable reason. Recording is observational: it never changes what discovery selects or grants.
 
 `explain_skill_resolution(config, name=None)` renders those records as a read-only view, and is what the `skill_explain` tool returns. It re-runs the same discovery scan (no parallel directory/precedence list, so it cannot drift from what the runtime resolves and reflects file changes without `refresh_skills` first). It shows prompt-body origin separately from inherited native-tool origin (a prompt-only override names the tier and location whose `tools.py` it inherits), reports capability verdicts through the existing `grants_capability`/`tools_grant_capability` checks, and lists capability requests trust policy ignored (workspace-tier `auto-approve`/`always-loaded` strips). Inspection imports no tool module for shadowed or untrusted candidates, mutates no state, redacts external host paths (`display_skill_path`), and never echoes env var values.
+
+### Draft staging lifecycle (#1280)
+
+Agent-authored skills (workflow harvesting #1278/#1279, `skill-creator` output) can be staged before they go live:
+
+- **`status` frontmatter**: `SKILL.md` may carry `status: draft | active | archived`. Absent means `active`, so every pre-#1280 skill is unaffected. A `draft` skill is skipped by `discover_skills` before name resolution — it never enters the `<skill_catalog>` prompt section, the deferred tool list, or `!`/`/` command lookup, and it cannot shadow an active same-name skill. `archived` retires a skill; it stays out even when management code passes `include_drafts=True`. Management/inspection code opts drafts back in with `discover_skills(config, include_drafts=True)`; routine conversation turns use the default.
+- **Promotion**: `promote_skill(config, name)` rewrites the skill's frontmatter `status` to `active` in place (inserting the key when absent) and reloads the runtime catalog, so subsequent turns see the skill. It changes staging status only — never the trust tier: a promoted workspace skill is still agent-writable and still requires activation confirmation (#649).
+- **Collision gate**: `validate_skill_md` rejects a skill whose `name` or `tools.py` tool declarations shadow core (`TOOL_DEFINITIONS`) or bundled-skill tool names, with an explicit collision error (surfaced by `skill_validate` and `refresh_skills` rejections). Tool names are extracted statically via `ast` — the gate never imports an untrusted skill's `tools.py` (#744) — and a skill declaring a name its own `tools.py` owns is not a self-collision.
+- **Quarantine**: if a workspace-tier skill's `tools.py` fails to load (activation or post-restart restore), the failure fails soft as before and the skill is marked quarantined (`SkillInfo.quarantined`, set via `mark_quarantined`); `refresh_skills` reports quarantined names, and the next successful load clears the marker. Agent startup never crashes on a broken workspace skill.
+- Tests: [`tests/test_skill_staging.py`](../../tests/test_skill_staging.py) covers draft isolation, collision rejection, promotion, and quarantine.
 
 ## Shell-based skill environment
 

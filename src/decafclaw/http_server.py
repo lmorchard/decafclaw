@@ -23,6 +23,7 @@ from .browser_bridge import BrowserBridge, set_browser_bridge, ws_browser_endpoi
 from .mattermost_ui import get_token_registry
 from .web.aside_routes import aside_router
 from .web.bookmarks import KINDS_BY_TARGET, BookmarkStore, validate_bookmark_path
+from .web.browser_routes import browser_router
 from .web.calendar_routes import calendar_router
 from .web.config_routes import config_router
 from .web.conversation_routes import conversation_router
@@ -1234,6 +1235,9 @@ def create_app(config, event_bus, app_ctx=None, manager=None) -> FastAPI:
         # The deploy-watch trigger's routes live in web/deploy_watch_routes.py (#2334).
         # Appended last so existing OpenAPI path order is undisturbed.
         *deploy_watch_router.routes,
+        # The browser ambient-ember ingest route lives in web/browser_routes.py
+        # (#2153). Appended last so existing OpenAPI path order is undisturbed.
+        *browser_router.routes,
     ]
 
     # Static file serving for web UI
