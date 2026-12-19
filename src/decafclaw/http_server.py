@@ -27,6 +27,7 @@ from .web.config_routes import config_router
 from .web.conversation_routes import conversation_router
 from .web.deploy_watch_routes import deploy_watch_router
 from .web.http_auth import _authenticated
+from .web.linkding_routes import linkding_router
 from .web.mcp_routes import mcp_router
 from .web.mise_routes import mise_router
 from .web.models_routes import models_router
@@ -1219,6 +1220,10 @@ def create_app(config, event_bus, app_ctx=None, manager=None) -> FastAPI:
         # The deploy-watch trigger's routes live in web/deploy_watch_routes.py (#2334).
         # Appended last so existing OpenAPI path order is undisturbed.
         *deploy_watch_router.routes,
+        # The Linkding save route for the browser sidecar lives in
+        # web/linkding_routes.py (#2154). Appended last so existing OpenAPI
+        # path order is undisturbed.
+        *linkding_router.routes,
     ]
 
     # Static file serving for web UI

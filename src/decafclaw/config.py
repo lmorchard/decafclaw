@@ -32,6 +32,7 @@ from .config_types import (
     ImageBudgetConfig,
     ImportanceConfig,
     LifecycleConfig,
+    LinkdingConfig,
     LlmConfig,
     LoggingConfig,
     LoopBreakerConfig,
@@ -505,6 +506,7 @@ class ConfigRuntime:
 class Config:
     llm: LlmConfig = field(default_factory=LlmConfig)
     mattermost: MattermostConfig = field(default_factory=MattermostConfig)
+    linkding: LinkdingConfig = field(default_factory=LinkdingConfig)
     compaction: CompactionConfig = field(default_factory=CompactionConfig)
     cleanup: CleanupConfig = field(default_factory=CleanupConfig)
     image_budget: ImageBudgetConfig = field(default_factory=ImageBudgetConfig)
@@ -786,6 +788,11 @@ def load_config() -> Config:
         "MATTERMOST",
         env_aliases={"stream_throttle_ms": "LLM_STREAM_THROTTLE_MS"},
     )
+
+    # Linkding bookmark service (#2154): systematic LINKDING_ env vars
+    # (LINKDING_URL, LINKDING_TOKEN, LINKDING_TIMEOUT_SEC) over the
+    # config.json "linkding" block.
+    linkding = load_sub_config(LinkdingConfig, file_data.get("linkding", {}), "LINKDING")
 
     compaction = load_sub_config(
         CompactionConfig,

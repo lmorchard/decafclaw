@@ -109,6 +109,12 @@ See [Background Job Agent Wake](../behavior/background-wake.md).
 
 See [SSH Tools](ssh.md).
 
+## Bookmarks (`tools/bookmark_tools.py`)
+
+| Tool | What it does |
+|------|--------------|
+| `linkding_save` | Saves a URL as a bookmark on the user's Linkding service and immediately ingests warm readability text into a vault source note under `agent/pages/sources/` (indexed for search). Tags auto-suggest from the vault taxonomy when omitted. Sidecar button posts to `POST /api/browser/linkding/save`. See [Linkding Save](../behavior/linkding-save.md). |
+
 ## Vault (`skills/vault/tools.py`, always-loaded)
 
 `vault_read` ✓, `vault_write` ✓, `vault_edit` ✓, `vault_append`, `vault_replace_lines`, `vault_delete`, `vault_rename`, `vault_grant_folder`, `vault_journal_append` ✓, `vault_search` ✓, `vault_list` ✓, `vault_tags`, `vault_backlinks`. See [Vault](../memory/vault.md).

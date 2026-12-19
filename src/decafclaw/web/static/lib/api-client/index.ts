@@ -62,6 +62,8 @@ export type { HostMemoryGauge } from './models/HostMemoryGauge';
 export type { HostMetricsResponse } from './models/HostMetricsResponse';
 export type { HTTPValidationError } from './models/HTTPValidationError';
 export type { JsonValue } from './models/JsonValue';
+export type { LinkdingSaveRequest } from './models/LinkdingSaveRequest';
+export type { LinkdingSaveResponse } from './models/LinkdingSaveResponse';
 export type { LoginResponse } from './models/LoginResponse';
 export type { LogoutResponse } from './models/LogoutResponse';
 export { McpCompletion } from './models/McpCompletion';
