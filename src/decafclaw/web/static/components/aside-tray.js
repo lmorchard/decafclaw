@@ -4,13 +4,23 @@ import { showToast } from '../lib/toast.js';
 
 /** @typedef {import('../lib/api-client/index.js').AsideResponse} AsideRecord */
 
+/** Pill icons per ember kind (#2153), mirrored from decafclaw.embers.EMBER_ICONS. */
+const EMBER_ICONS = { rhyme: '⚡', person: '👤', meme: '💡' };
+
 /**
- * Aside margin tray (#2150, the "Reverse BTW" channel).
+ * Aside margin tray (#2150, the "Reverse BTW" channel) + ambient embers (#2153).
  *
- * Out-of-band presentation for agent asides raised after a settled turn.
- * Asides are never injected into the conversation; this tray floats at the
- * page margin and offers the bounded 1-turn resolution contract:
- * dismiss, micro-answer (1 line), or fork into a dedicated session.
+ * Out-of-band presentation for agent asides raised after a settled turn, and
+ * for ambient connection embers raised when a browser tab fingerprint meets
+ * the vault. Asides are never injected into the conversation; this tray
+ * floats at the page margin and offers the bounded 1-turn resolution
+ * contract: dismiss, micro-answer (1 line), or fork into a dedicated session.
+ *
+ * Embers render as quiet pills in the tray header — never focus-stealing,
+ * never a sound, never an overlay on the browsing tab. Clicking a pill opens
+ * its two-sentence resonance card with the ember actions: Stash to Journal,
+ * Discuss in Chat (the fork endpoint), or Dismiss. Unclicked embers
+ * evaporate over the wire when navigation moves on.
  *
  * Push-driven: app.js re-dispatches `aside-created` / `aside-resolved` /
  * `aside-snoozed` window events from the WebSocket, and `ws-connected`
@@ -24,6 +34,7 @@ export class AsideTray extends LitElement {
     _draft: { type: String, state: true },
     _busyId: { type: String, state: true },
     _collapsed: { type: Boolean, state: true },
+    _openEmberId: { type: String, state: true },
   };
 
   createRenderRoot() {
@@ -39,6 +50,7 @@ export class AsideTray extends LitElement {
     this._draft = '';
     this._busyId = '';
     this._collapsed = false;
+    this._openEmberId = '';
     this._onWsConnected = () => this.#refresh();
     this._onAsideCreated = (/** @type {Event} */ e) => this.#applyCreated(/** @type {CustomEvent} */ (e));
     this._onAsideResolved = (/** @type {Event} */ e) => this.#applyResolved(/** @type {CustomEvent} */ (e));
@@ -93,6 +105,7 @@ export class AsideTray extends LitElement {
       this._answeringId = '';
       this._draft = '';
     }
+    if (this._openEmberId === id) this._openEmberId = '';
   }
 
   /** @param {string} id */
@@ -102,6 +115,18 @@ export class AsideTray extends LitElement {
       await DefaultService.asideDismissApiAsidesIdDismissPost(id);
     } catch (_e) {
       // Leave the card in place so the user can retry.
+    } finally {
+      this._busyId = '';
+    }
+  }
+
+  /** @param {string} id */
+  async #stash(id) {
+    this._busyId = id;
+    try {
+      await DefaultService.asideStashApiAsidesIdStashPost(id);
+    } catch (_e) {
+      // Leave the pill in place so the user can retry.
     } finally {
       this._busyId = '';
     }
@@ -152,6 +177,9 @@ export class AsideTray extends LitElement {
 
   render() {
     if (!this._asides.length) return '';
+    const embers = this._asides.filter((a) => /** @type {any} */ (a).kind === 'ember');
+    const notes = this._asides.filter((a) => /** @type {any} */ (a).kind !== 'ember');
+    const openEmber = embers.find((a) => a.id === this._openEmberId) || null;
     return html`
       <aside class="aside-tray" aria-label="Agent asides">
         <div class="aside-tray-header">
@@ -162,9 +190,57 @@ export class AsideTray extends LitElement {
             ${this._collapsed ? '+' : '–'}
           </button>
         </div>
+        ${embers.length
+          ? html`
+              <div class="ember-row" role="group" aria-label="Ambient connection embers">
+                ${embers.map((ember) => {
+                  const rec = /** @type {any} */ (ember);
+                  const icon = EMBER_ICONS[rec.ember_kind] || '✨';
+                  return html`
+                    <button
+                      type="button"
+                      class="ember-pill ${this._openEmberId === ember.id ? 'ember-pill-open' : ''}"
+                      data-ember-id=${ember.id}
+                      title=${rec.prompt || ''}
+                      ?disabled=${this._busyId === ember.id}
+                      @click=${() => { this._openEmberId = this._openEmberId === ember.id ? '' : ember.id; }}
+                    >
+                      <span class="ember-icon">${icon}</span>
+                      <span class="ember-entity">${rec.entity || rec.topic}</span>
+                    </button>
+                  `;
+                })}
+              </div>
+            `
+          : ''}
+        ${openEmber
+          ? html`
+              <div class="aside-card ember-card" data-ember-id=${openEmber.id}>
+                <div class="aside-card-topic">
+                  ${EMBER_ICONS[/** @type {any} */ (openEmber).ember_kind] || '✨'}
+                  ${/** @type {any} */ (openEmber).entity || openEmber.topic}
+                </div>
+                ${/** @type {any} */ (openEmber).tab_title
+                  ? html`<div class="ember-tab-title">${/** @type {any} */ (openEmber).tab_title}</div>`
+                  : ''}
+                <div class="aside-card-prompt">${openEmber.prompt}</div>
+                <div class="aside-card-actions">
+                  <button type="button" class="aside-btn aside-btn-stash" title="Stash to today's journal"
+                    ?disabled=${this._busyId === openEmber.id}
+                    @click=${() => this.#stash(openEmber.id)}>Stash</button>
+                  <button type="button" class="aside-btn aside-btn-discuss" title="Discuss in a dedicated session"
+                    ?disabled=${this._busyId === openEmber.id}
+                    @click=${() => this.#fork(openEmber.id)}>Discuss</button>
+                  <button type="button" class="aside-btn aside-btn-dismiss" title="Dismiss"
+                    ?disabled=${this._busyId === openEmber.id}
+                    @click=${() => this.#dismiss(openEmber.id)}>Dismiss</button>
+                </div>
+              </div>
+            `
+          : ''}
         ${this._collapsed
           ? ''
-          : this._asides.map((aside) => html`
+          : notes.map((aside) => html`
               <div class="aside-card" data-aside-id=${aside.id}>
                 <div class="aside-card-topic">${aside.topic}</div>
                 <div class="aside-card-prompt">${aside.prompt}</div>

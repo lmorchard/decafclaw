@@ -15,7 +15,7 @@ This document guides autonomous coding agents (Claude Code, OpenCode, Aider, etc
 * **Java**: System default Java on `mordecai` is JDK 27, but **Gradle 9.4 requires JDK 17**. Homebrew's `openjdk@17` is installed at `/opt/homebrew/opt/openjdk@17`.
 * **Android SDK**: Located at `$HOME/Library/Android/sdk` (`platform-tools`, `platforms;android-35`, `build-tools;35.0.0`).
 * **Build Launcher**: **ALWAYS use `./run-android.sh`** (directly or through the npm scripts) to compile native builds. It automatically exports `JAVA_HOME`, `ANDROID_HOME`, and sets up the correct PATH before calling `npx expo run:android`. Never run bare `gradlew` or `npx expo run:android` without these environment variables.
-* **Two variants**: `app.config.js` switches on `APP_VARIANT`. `development` is `com.lmorchard.decafclawvoice.dev` (debug + Metro); anything else is `com.lmorchard.decafclawvoice` (production release). Use `npm run android:dev` / `npm run android:dev:install` + `npm run start:dev`, and `npm run android:prod`. Variant switches run `expo prebuild --clean`, regenerating the ignored `android/` folder; installed APKs stay put. Both currently use the debug keystore (self-install only).
+* **Two variants**: `app.config.js` switches on `APP_VARIANT`. `development` is `com.lmorchard.decafclawvoice.dev` (debug + Metro); anything else is `com.lmorchard.decafclawvoice` (production release). Use `npm run android:dev` / `npm run android:dev:install` + `npm run start:dev`, and `npm run android:prod`. Variant switches run `expo prebuild --clean`, regenerating the ignored `android/` folder; installed APKs stay put. The dev variant uses the debug keystore; production uses the dedicated release keystore described by the gitignored `keystore.properties` (injected by `plugins/with-release-signing.js`, which survives prebuild; without the file both variants fall back to debug signing). `app.config.js` also sets `android.versionCode` (env `ANDROID_VERSION_CODE`, else wall-clock seconds) so successive production builds update in place. See `contrib/android/README.md` § Release Signing.
 
 ---
 
@@ -90,11 +90,11 @@ Before completing any task, execute these verification gates:
    ```
    All three must exit 0. The utility tests cover markdown normalization, voice labels, and host normalization.
 2. **Native Config Changes**:
-   `app.json`/`app.config.js` use config plugins (`expo-build-properties` enables Android cleartext so the default `http://` host works in release builds). After changing plugins or variants, regenerate the ignored native folder:
+   `app.json`/`app.config.js` use config plugins (`expo-build-properties` enables Android cleartext so the default `http://` host works in release builds; `plugins/with-release-signing.js` injects release signing from the gitignored `keystore.properties`). After changing plugins or variants, regenerate the ignored native folder:
    ```bash
    npx expo prebuild --platform android --clean --no-install
    ```
-   Verify `android/app/src/main/AndroidManifest.xml` contains `android:usesCleartextTraffic="true"`.
+   Verify `android/app/src/main/AndroidManifest.xml` contains `android:usesCleartextTraffic="true"`. With a complete `keystore.properties`, `android/app/build.gradle` ends with the `decafclaw:release-signing` block; without it, there must be no such block (debug-signing fallback).
 3. **Device Connection Verification**:
    ```bash
    export PATH=$HOME/Library/Android/sdk/platform-tools:/opt/homebrew/bin:$PATH

@@ -100,4 +100,5 @@ Enabled per agent under `config.extensions.aside_observer` (options: `model`, `m
 - [Extensions](../architecture/extensions.md)
 - [Web UI](../interfaces/web-ui.md)
 - [Vault](../memory/vault.md)
+- [Ambient Connection Embers](browser-embers.md) — the browser-driven sibling channel.
 - Tests: [`tests/test_asides.py`](../../tests/test_asides.py), [`tests/test_web_asides.py`](../../tests/test_web_asides.py)

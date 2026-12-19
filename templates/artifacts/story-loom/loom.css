@@ -1,0 +1,380 @@
+/* Story Loom — layout and chrome for the swimlane card board.
+ *
+ * Colors and metrics come from Television's canonical tokens with literal
+ * fallbacks, so the board follows the active theme and stays readable even
+ * without the canonical stylesheet. Tokens are a closed inventory: only
+ * documented names are used here. */
+
+/* The canonical styles give buttons a display, which would show them while
+   hidden. Keep this rule so `hidden` always wins. */
+[hidden] {
+  display: none !important;
+}
+
+html,
+body {
+  height: 100%;
+}
+
+body {
+  display: flex;
+  flex-direction: column;
+  margin: 0;
+  overflow: hidden;
+  background: var(--color-surface, #ffffff);
+  color: var(--color-text, #18181b);
+  font-family: var(--font-sans, system-ui, sans-serif);
+}
+
+/* ------------------------------------------------------------- top bar */
+
+.loom-topbar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-8, 8px) var(--space-12, 12px);
+  padding: var(--space-8, 8px) var(--space-12, 12px);
+  border-bottom: 1px solid var(--panel-border-color, #e4e4e7);
+}
+
+.loom-topbar h1 {
+  margin: 0;
+  font-size: var(--text-lg, 1.125rem);
+  font-weight: var(--font-weight-semibold, 600);
+}
+
+.loom-status {
+  margin: 0;
+  font-size: var(--text-sm, 0.875rem);
+  color: var(--color-text-muted, #71717a);
+}
+
+.loom-topbar-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-6, 6px);
+  margin-inline-start: auto;
+}
+
+.loom-add-card {
+  display: flex;
+  align-items: center;
+  gap: var(--space-6, 6px);
+}
+
+.loom-add-card input[type="text"] {
+  width: 12rem;
+}
+
+/* ------------------------------------------------------------- filters */
+
+.loom-filters {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-6, 6px);
+  padding: var(--space-8, 8px) var(--space-12, 12px);
+  border-bottom: 1px solid var(--panel-border-color, #e4e4e7);
+}
+
+.loom-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-4, 4px);
+  padding: var(--space-2, 2px) var(--space-10, 10px);
+  border: 1px solid var(--panel-border-color, #d4d4d8);
+  border-radius: var(--radius-pill, 999px);
+  background: var(--control-background, #ffffff);
+  color: var(--control-text-color, #3f3f46);
+  font-size: var(--text-sm, 0.875rem);
+  cursor: pointer;
+}
+
+.loom-chip[aria-pressed="true"] {
+  background: var(--color-primary, #2563eb);
+  border-color: var(--color-primary, #2563eb);
+  color: var(--color-text-reversed, #ffffff);
+}
+
+.loom-chip-count {
+  font-size: var(--text-sm, 0.75rem);
+  opacity: 0.7;
+}
+
+/* ---------------------------------------------------------------- board */
+
+.loom-board {
+  flex: 1;
+  display: flex;
+  align-items: stretch;
+  gap: var(--space-10, 10px);
+  padding: var(--space-12, 12px);
+  overflow-x: auto;
+  overflow-y: hidden;
+}
+
+.loom-lane {
+  flex: 0 0 17rem;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  background: var(--color-surface-muted, #f4f4f5);
+  border: 1px solid var(--panel-border-color, #e4e4e7);
+  border-radius: var(--panel-radius, 10px);
+}
+
+.loom-lane-header {
+  display: flex;
+  align-items: center;
+  gap: var(--space-6, 6px);
+  padding: var(--space-8, 8px) var(--space-10, 10px);
+  border-bottom: 1px solid var(--panel-border-color, #e4e4e7);
+}
+
+.loom-dot {
+  flex: none;
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+}
+
+.loom-dot-accent { background: var(--color-primary, #6366f1); }
+.loom-dot-blue { background: var(--blue-500, #3b82f6); }
+.loom-dot-green { background: var(--green-500, #22c55e); }
+.loom-dot-orange { background: var(--orange-500, #f97316); }
+.loom-dot-red { background: var(--red-500, #ef4444); }
+.loom-dot-purple { background: var(--purple-500, #a855f7); }
+.loom-dot-cyan { background: var(--cyan-500, #06b6d4); }
+.loom-dot-pink { background: var(--pink-500, #ec4899); }
+
+.loom-lane-name {
+  flex: 1;
+  margin: 0;
+  font-size: var(--text-md, 1rem);
+  font-weight: var(--font-weight-semibold, 600);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.loom-lane-count {
+  padding: 0 var(--space-6, 6px);
+  border-radius: var(--radius-pill, 999px);
+  background: var(--neutral-alpha-10, rgba(0, 0, 0, 0.06));
+  color: var(--color-text-muted, #71717a);
+  font-size: var(--text-sm, 0.75rem);
+}
+
+.loom-lane-edit {
+  flex: 1;
+  min-width: 0;
+}
+
+.loom-lane-body {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-8, 8px);
+  padding: var(--space-8, 8px);
+  overflow-y: auto;
+  min-height: 5rem;
+}
+
+.loom-lane-body.drop-target {
+  outline: 2px dashed var(--color-primary, #2563eb);
+  outline-offset: -2px;
+  background: var(--tint-primary, rgba(37, 99, 235, 0.06));
+}
+
+.loom-lane-empty {
+  margin: var(--space-6, 6px) 0;
+  font-size: var(--text-sm, 0.875rem);
+  font-style: italic;
+  color: var(--color-text-muted, #71717a);
+  text-align: center;
+}
+
+/* ---------------------------------------------------------------- cards */
+
+.loom-card {
+  padding: var(--space-8, 8px) var(--space-10, 10px);
+  background: var(--panel-background, #ffffff);
+  border: 1px solid var(--panel-border-color, #e4e4e7);
+  border-radius: var(--control-radius, 8px);
+  box-shadow: var(--shadow-sm, 0 1px 2px rgba(0, 0, 0, 0.05));
+  cursor: grab;
+}
+
+.loom-card.dragging {
+  opacity: 0.45;
+  cursor: grabbing;
+}
+
+.loom-card-title {
+  font-weight: var(--font-weight-medium, 500);
+  overflow-wrap: anywhere;
+}
+
+.loom-card-untitled {
+  color: var(--color-text-muted, #71717a);
+  font-style: italic;
+}
+
+.loom-card-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-4, 4px);
+  margin-top: var(--space-6, 6px);
+}
+
+.loom-tag {
+  padding: 0 var(--space-6, 6px);
+  border-radius: var(--radius-pill, 999px);
+  background: var(--neutral-alpha-10, rgba(0, 0, 0, 0.06));
+  color: var(--color-text-muted, #52525b);
+  font-size: var(--text-sm, 0.75rem);
+}
+
+.loom-words {
+  margin-inline-start: auto;
+  font-size: var(--text-sm, 0.75rem);
+  color: var(--color-text-muted, #71717a);
+}
+
+/* -------------------------------------------------------------- welcome */
+
+.loom-welcome {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-10, 10px);
+  padding: var(--space-24, 24px);
+  text-align: center;
+  color: var(--color-text-muted, #71717a);
+  overflow-y: auto;
+}
+
+.loom-welcome h2 {
+  margin: 0;
+  color: var(--color-text, #18181b);
+  font-size: var(--text-xl, 1.25rem);
+}
+
+.loom-welcome p {
+  margin: 0;
+  max-width: 46rem;
+}
+
+.loom-welcome pre {
+  margin: 0;
+  max-width: 100%;
+  overflow-x: auto;
+  padding: var(--space-12, 12px);
+  border: 1px solid var(--panel-border-color, #e4e4e7);
+  border-radius: var(--control-radius, 8px);
+  background: var(--color-surface-muted, #f4f4f5);
+  color: var(--color-text, #18181b);
+  font-family: var(--font-mono, ui-monospace, monospace);
+  font-size: var(--text-sm, 0.8125rem);
+  text-align: left;
+}
+
+.loom-welcome-hint {
+  font-size: var(--text-sm, 0.875rem);
+}
+
+/* --------------------------------------------------------------- drawer */
+
+.loom-drawer {
+  position: fixed;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  width: min(24rem, 92vw);
+  display: flex;
+  flex-direction: column;
+  background: var(--panel-background, #ffffff);
+  border-left: 1px solid var(--panel-border-color, #e4e4e7);
+  box-shadow: var(--shadow-lg, 0 8px 24px rgba(0, 0, 0, 0.15));
+  transform: translateX(105%);
+  visibility: hidden;
+  transition: transform 0.18s ease, visibility 0.18s;
+  z-index: var(--layer-overlay, 30);
+}
+
+.loom-drawer.open {
+  transform: none;
+  visibility: visible;
+}
+
+.loom-drawer-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: var(--space-8, 8px) var(--space-12, 12px);
+  border-bottom: 1px solid var(--panel-border-color, #e4e4e7);
+}
+
+.loom-drawer-header h2 {
+  margin: 0;
+  font-size: var(--text-md, 1rem);
+  font-weight: var(--font-weight-semibold, 600);
+}
+
+.loom-drawer-body {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4, 4px);
+  padding: var(--space-12, 12px);
+  overflow-y: auto;
+}
+
+.loom-drawer-body label {
+  margin-top: var(--space-6, 6px);
+  font-size: var(--text-sm, 0.875rem);
+  font-weight: var(--font-weight-medium, 500);
+}
+
+.loom-hint {
+  margin: 0;
+  font-size: var(--text-sm, 0.8125rem);
+  color: var(--color-text-muted, #71717a);
+}
+
+.loom-drawer-footer {
+  display: flex;
+  justify-content: flex-end;
+  gap: var(--space-6, 6px);
+  padding: var(--space-8, 8px) var(--space-12, 12px);
+  border-top: 1px solid var(--panel-border-color, #e4e4e7);
+}
+
+.loom-icon-btn {
+  padding: var(--space-2, 2px) var(--space-6, 6px);
+}
+
+.loom-danger {
+  color: var(--color-danger, #dc2626);
+}
+
+.loom-danger.armed {
+  border-color: var(--color-danger, #dc2626);
+  background: var(--tint-danger, rgba(220, 38, 38, 0.08));
+}
+
+/* ------------------------------------------------------- small screens */
+
+@media (max-width: 640px) {
+  .loom-lane {
+    flex-basis: 85vw;
+  }
+
+  .loom-add-card input[type="text"] {
+    width: 8rem;
+  }
+}

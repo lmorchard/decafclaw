@@ -12,6 +12,7 @@
 - [Calendar Events](calendar.md): one-shot and RRULE recurring reminders targeting conversations or dedicated sessions.
 - [Notifications](notifications.md): append-only inbox, deferred escalation, channel adapters (`mattermost_dm`, `email`, `ntfy`, `vault_page`), and WebSocket push.
 - [Asides](asides.md): out-of-band `ON_TURN_SETTLE` observer and rate-gated margin tray.
+- [Ambient Connection Embers](browser-embers.md): browser tab fingerprints meeting the vault — quiet pills in the sidecar tray (`POST /api/browser/tab`).
 - [Newsletter](newsletter.md): scheduled narrative recap of autonomous agent activity.
 - [Email](email.md): outbound SMTP (`send_email` tool and notification channel).
 - [Background Job Agent Wake](background-wake.md): `TurnKind.WAKE` orchestration for background jobs, `schedule_turn`, `admin_restart`, `watch_file`, and calendar events.

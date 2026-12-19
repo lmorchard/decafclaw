@@ -197,8 +197,11 @@ REVIEWED_CONSUMERS: dict[tuple[str, str], str] = {
     (
         "tools/skill_tools.py",
         "tool_refresh_skills",
-    ): "NO GRANT: diffs skill names before/after to report what changed. The "
-    "rediscovery it triggers is covered by the rediscover_skills entry.",
+    ): "NO GRANT: diffs skill names before/after to report what changed, and "
+    "reports quarantine markers (#1280) snapshotted before rediscovery — "
+    "catalog-equivalent status data; it activates nothing and imports no "
+    "tools.py. The rediscovery it triggers is covered by the "
+    "rediscover_skills entry.",
     ("tools/skill_tools.py", "rediscover_skills"): "DELEGATES to build_skill_tool_owners, which applies "
     "grants_capability before importing any tools.py (#744). Rebuilding "
     "the catalog itself grants nothing.",
