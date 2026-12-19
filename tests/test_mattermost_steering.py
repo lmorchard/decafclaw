@@ -55,7 +55,7 @@ async def _run(client, config, manager):
 async def test_busy_conversation_passes_steering_true(config):
     client = _make_client()
     manager = MagicMock()
-    manager.get_state.return_value = SimpleNamespace(busy=True)
+    manager.get_state.return_value = SimpleNamespace(busy=True, history=[])
     manager.send_message = AsyncMock()
 
     await _run(client, config, manager)
@@ -68,7 +68,7 @@ async def test_busy_conversation_passes_steering_true(config):
 async def test_idle_conversation_passes_steering_false(config):
     client = _make_client()
     manager = MagicMock()
-    manager.get_state.return_value = SimpleNamespace(busy=False)
+    manager.get_state.return_value = SimpleNamespace(busy=False, history=[])
     manager.send_message = AsyncMock()
 
     await _run(client, config, manager)
@@ -118,7 +118,7 @@ async def test_reply_elsewhere_keeps_normal_routing(config):
     client._pending_confirm_posts["conv1"] = "card1"
 
     manager = MagicMock()
-    manager.get_state.return_value = SimpleNamespace(busy=False, pending_confirmation=_pending_shell())
+    manager.get_state.return_value = SimpleNamespace(busy=False, history=[], pending_confirmation=_pending_shell())
     manager.respond_to_confirmation = AsyncMock()
     manager.send_message = AsyncMock()
 
