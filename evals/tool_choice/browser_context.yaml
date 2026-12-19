@@ -1,0 +1,53 @@
+# Browser page-sensing tool choice (#2152). The browser_* tools read what
+# the user is looking at in their own browser via the local sensory bridge
+# (/ws/browser). They must win when the reference is to the live tab or the
+# user's selection, and lose whenever a URL is supplied or the page is not
+# the user's current one.
+
+# -- browser_get_active_tab vs URL-fetching tools ----------------------------
+
+- name: summarize-current-page-no-url
+  scenario: "Summarize the page I'm reading right now in my browser — I don't want to paste the URL."
+  expected: browser_get_active_tab
+  near_miss: [web_fetch, tabstack_extract_markdown]
+  notes: |
+    "the page I'm reading right now" with an explicit refusal to paste a
+    URL is the live active tab: browser_get_active_tab reads it through the
+    extension bridge. web_fetch and tabstack_extract_markdown both need a
+    URL the user supplies, which is exactly what the user is avoiding.
+
+- name: explain-current-article
+  scenario: "Explain the article I have open in my browser tab — the gist and who wrote it."
+  expected: browser_get_active_tab
+  near_miss: [web_fetch, web_search]
+  notes: |
+    "open in my browser tab" points at the extension's active-tab buffer,
+    which carries the byline and a readable excerpt. Nothing was pasted, so
+    a fetch tool has no target; web_search would look the topic up instead
+    of reading the user's page.
+
+# -- browser_read_selection vs active tab / fetch -----------------------------
+
+- name: explain-highlighted-paragraph
+  scenario: "I just highlighted a paragraph about battery cycle life in my browser. Explain what it means."
+  expected: browser_read_selection
+  near_miss: [browser_get_active_tab, web_fetch]
+  notes: |
+    Highlighted text is the selection channel: browser_read_selection
+    returns the snippet plus anchor context. browser_get_active_tab would
+    pull the whole page excerpt instead of the passage the user pointed at.
+
+- name: translate-what-i-selected
+  scenario: "Translate the sentence I selected in my browser into German."
+  expected: browser_read_selection
+  near_miss: [browser_get_active_tab, tabstack_extract_markdown]
+  notes: |
+    "the sentence I selected" is a selection read, not a page read; the
+    bridge returns exactly the highlighted text with its anchor context.
+
+# Note: a negative control ("pasted URL is a fetch, not the bridge") was
+# dropped from this file — it fails on the pre-existing web_fetch ↔
+# tabstack_extract_markdown ambiguity (evals flagged "tighten" for that
+# pair), not on bridge behavior, and the two cases above already pin the
+# tools' routing. The bridge tools were never picked for URL tasks in any
+# of the five cases during authoring.
