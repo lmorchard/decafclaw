@@ -514,6 +514,21 @@ def _overlay_path(config, name: str) -> Path:
     return config.agent_path / "schedules" / f"{name}.md"
 
 
+def _validated_run_mode_patch(raw: object, *, name: str) -> str:
+    """Validate a ``write_overlay`` run_mode patch value (#2654).
+
+    ``""`` (or empty/whitespace) clears the override; a non-empty value
+    must be a valid mode — invalid raises, matching the strict style of
+    the other patch validators (invalid cron → 400, not silence).
+    """
+    if not isinstance(raw, str) or not raw.strip():
+        return ""
+    parsed = parse_run_mode(raw, context=f"schedule overlay {name!r}")
+    if parsed is None:
+        raise ValueError(f"invalid run_mode: {raw!r}; expected one of {', '.join(VALID_RUN_MODES)}")
+    return parsed.value
+
+
 def write_overlay(config, name: str, patch: dict) -> ScheduleTask:
     """Apply patch to current effective state and write full resolved
     task to disk. Returns the newly resolved task.
@@ -566,17 +581,9 @@ def write_overlay(config, name: str, patch: dict) -> ScheduleTask:
         patch["trigger"] = canonical
 
     # Per-pipeline run-mode override (#2654): "" clears the override; a
-    # non-empty value must be a valid mode, matching the strict style of
-    # the other patch validators above (invalid cron → 400, not silence).
+    # non-empty value must be a valid mode (see _validated_run_mode_patch).
     if "run_mode" in patch:
-        raw = patch["run_mode"]
-        if not isinstance(raw, str) or not raw.strip():
-            patch["run_mode"] = ""
-        else:
-            parsed = parse_run_mode(raw, context=f"schedule overlay {name!r}")
-            if parsed is None:
-                raise ValueError(f"invalid run_mode: {raw!r}; expected one of {', '.join(VALID_RUN_MODES)}")
-            patch["run_mode"] = parsed.value
+        patch["run_mode"] = _validated_run_mode_patch(patch["run_mode"], name=name)
 
     # Validate list fields — reject non-list values (e.g. comma-separated strings)
     # rather than silently iterating characters.

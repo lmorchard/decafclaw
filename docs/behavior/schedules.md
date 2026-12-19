@@ -41,7 +41,7 @@ Summarize workspace changes from the last 24 hours.
 | `channel` | no | — | Mattermost channel ID for output (omit for log/inbox only) |
 | `enabled` | no | `true` | Enable/disable flag |
 | `model` | no | — | Named `model_configs` key (`effort` accepted as legacy alias) |
-| `run-mode` | no | — | Per-pipeline run-mode override (`auto`/`supervised`/`manual`; `run_mode` accepted as alias; empty = inherit) ([Run-mode overrides](#run-mode-overrides)) |
+| `run-mode` | no | — | Per-pipeline run-mode override (`auto`/`supervised`/`manual`; `run_mode` accepted as alias; empty = inherit) ([Run-mode overrides](#run-mode-overrides--2654)) |
 | `allowed-tools` | no | all | Tool allowlist (automatically adds `tool_search` and `activate_skill` escape hatches) |
 | `shell_patterns` | no | derived | Derived from `shell(...)` entries in `allowed-tools`; editable in UI, not a raw frontmatter key |
 | `email-recipients` | no | — | Pre-approved addresses/`@domain` for `send_email` ([Email](email.md)) |
