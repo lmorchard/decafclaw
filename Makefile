@@ -379,6 +379,12 @@ REPEAT ?= 3
 eval-repeat:
 	uv run python -m decafclaw.eval --repeat $(REPEAT) evals/
 
+# Run the full suite once per model and write a combined report (#350):
+# evals/results/{timestamp}-matrix/{model}/... plus matrix.md / matrix.json.
+# Example: make eval-matrix MATRIX_MODELS=gemini-3-flash,gemini-3-pro
+eval-matrix:
+	uv run python -m decafclaw.eval --models $(MATRIX_MODELS) evals/
+
 # Run the tool-choice disambiguation eval against the default model
 eval-tools:
 	uv run python -m decafclaw.eval.tool_choice evals/tool_choice/
