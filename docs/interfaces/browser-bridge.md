@@ -49,14 +49,19 @@ Daemon → extension:
 
 Semantics pinned by the daemon:
 
-- The **most recently connected** client serves requests (a browser restart
-  supersedes a stale connection without waiting for its timeout).
+- Requests are routed **per user**: each connection is scoped to the
+  authenticated token's username, and a request is served only by the most
+  recently connected client for the requesting user (a browser restart
+  supersedes that user's stale connection without waiting for its timeout).
+  A user with no connected client gets "no browser extension is connected"
+  rather than another user's page context, and a response is accepted only
+  from the client the request was sent to.
 - A request waits at most `http.browser_bridge_timeout_sec` (default 10 s);
   on expiry the daemon reports a timeout and ignores the late answer.
 - If the client disconnects mid-request, pending requests fail with a
   disconnect error; a client-less daemon makes the tools return
   `[error: no browser extension is connected ...]`.
-- Unknown/late frames are ignored, never fatal.
+- Unknown/late/malformed frames are ignored, never fatal.
 
 ### Result payloads
 

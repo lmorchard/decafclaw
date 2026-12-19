@@ -59,10 +59,15 @@ class FakeWS:
         msg = await self._inbox.get()
         if msg is None:
             raise WebSocketDisconnect(code=1000)
+        if isinstance(msg, BaseException):
+            raise msg
         return msg
 
     async def feed(self, msg):
         await self._inbox.put(msg)
+
+    async def feed_error(self, exc):
+        await self._inbox.put(exc)
 
     async def disconnect(self):
         await self._inbox.put(None)
@@ -77,11 +82,13 @@ class FakeBridge:
 
     def __init__(self, result=None, error=None):
         self.calls: list[tuple] = []
+        self.usernames: list[str | None] = []
         self._result = result
         self._error = error
 
-    async def request(self, method, params=None, timeout=None):
+    async def request(self, method, params=None, timeout=None, username=None):
         self.calls.append((method, params, timeout))
+        self.usernames.append(username)
         if self._error is not None:
             raise self._error
         return self._result if self._result is not None else {}
@@ -152,7 +159,7 @@ async def connected_bridge():
 
 async def test_bridge_request_round_trip(connected_bridge):
     bridge, ws = connected_bridge
-    request = asyncio.create_task(bridge.request("get_active_tab"))
+    request = asyncio.create_task(bridge.request("get_active_tab", username="les"))
     sent = await ws.next_sent()
     assert sent["type"] == "request"
     assert sent["method"] == "get_active_tab"
@@ -163,7 +170,7 @@ async def test_bridge_request_round_trip(connected_bridge):
 
 async def test_bridge_extension_error_surfaces(connected_bridge):
     bridge, ws = connected_bridge
-    request = asyncio.create_task(bridge.request("read_selection"))
+    request = asyncio.create_task(bridge.request("read_selection", username="les"))
     sent = await ws.next_sent()
     await ws.feed({"type": "response", "id": sent["id"], "ok": False, "error": "tab closed"})
     with pytest.raises(BrowserBridgeError, match="tab closed"):
@@ -172,7 +179,7 @@ async def test_bridge_extension_error_surfaces(connected_bridge):
 
 async def test_bridge_timeout_and_late_response(connected_bridge):
     bridge, ws = connected_bridge
-    request = asyncio.create_task(bridge.request("get_active_tab", timeout=0.05))
+    request = asyncio.create_task(bridge.request("get_active_tab", timeout=0.05, username="les"))
     sent = await ws.next_sent()
     with pytest.raises(BrowserTimeoutError):
         await asyncio.wait_for(request, 2)
@@ -185,7 +192,7 @@ async def test_bridge_timeout_and_late_response(connected_bridge):
 
 async def test_bridge_disconnect_fails_pending_request(connected_bridge):
     bridge, ws = connected_bridge
-    request = asyncio.create_task(bridge.request("get_active_tab"))
+    request = asyncio.create_task(bridge.request("get_active_tab", username="les"))
     await ws.next_sent()
     await ws.disconnect()
     with pytest.raises(BrowserDisconnectedError):
@@ -199,13 +206,13 @@ async def test_bridge_no_client_raises():
         await bridge.request("get_active_tab")
 
 
-async def test_bridge_newest_client_serves(connected_bridge):
+async def test_bridge_newest_client_for_user_serves(connected_bridge):
     bridge, _old_ws = connected_bridge
     new_ws = FakeWS()
-    task = asyncio.create_task(bridge.handle_connection(new_ws, username="les2"))
+    task = asyncio.create_task(bridge.handle_connection(new_ws, username="les"))
     try:
         await _wait_until(lambda: bridge.client_count == 2)
-        request = asyncio.create_task(bridge.request("get_active_tab"))
+        request = asyncio.create_task(bridge.request("get_active_tab", username="les"))
         sent = await new_ws.next_sent()
         await new_ws.feed({"type": "response", "id": sent["id"], "ok": True, "result": {"url": "https://new/"}})
         result = await asyncio.wait_for(request, 2)
@@ -224,6 +231,69 @@ async def test_bridge_ignores_unknown_frames(connected_bridge):
     await ws.feed({"type": "ping"})
     assert await _wait_until(lambda: len(ws.sent) == 1)
     assert ws.sent[0] == {"type": "pong"}
+
+
+async def test_bridge_drops_malformed_frames(connected_bridge):
+    """Invalid JSON and binary frames must not kill the connection."""
+    import json
+
+    bridge, ws = connected_bridge
+    await ws.feed_error(json.JSONDecodeError("Expecting value", "{", 0))
+    await ws.feed_error(KeyError("text"))  # starlette receive_json on a binary frame
+    await ws.feed({"type": "ping"})
+    assert await _wait_until(lambda: len(ws.sent) == 1)
+    assert ws.sent[0] == {"type": "pong"}
+    assert bridge.client_count == 1
+
+
+async def test_bridge_refuses_user_without_client(connected_bridge):
+    """A user with no connected extension never borrows another user's."""
+    bridge, ws = connected_bridge
+    with pytest.raises(NoBrowserClientError):
+        await bridge.request("get_active_tab", username="other-user")
+    with pytest.raises(NoBrowserClientError):
+        await bridge.request("get_active_tab")  # unknown/empty user
+    assert ws.sent == []
+    assert bridge.client_count == 1
+
+
+async def test_bridge_routes_to_requesting_users_client(connected_bridge):
+    bridge, les_ws = connected_bridge
+    other_ws = FakeWS()
+    other_task = asyncio.create_task(bridge.handle_connection(other_ws, username="other-user"))
+    try:
+        await _wait_until(lambda: bridge.client_count == 2)
+        request = asyncio.create_task(bridge.request("get_active_tab", username="les"))
+        sent = await les_ws.next_sent()
+        assert other_ws.sent == []
+        await les_ws.feed({"type": "response", "id": sent["id"], "ok": True, "result": {"url": "https://les/"}})
+        assert await asyncio.wait_for(request, 2) == {"url": "https://les/"}
+    finally:
+        await other_ws.disconnect()
+        await asyncio.gather(other_task, return_exceptions=True)
+
+
+async def test_bridge_ignores_response_from_other_client(connected_bridge):
+    """A different user's connection cannot answer someone else's request."""
+    bridge, les_ws = connected_bridge
+    other_ws = FakeWS()
+    other_task = asyncio.create_task(bridge.handle_connection(other_ws, username="other-user"))
+    try:
+        await _wait_until(lambda: bridge.client_count == 2)
+        request = asyncio.create_task(bridge.request("get_active_tab", username="les"))
+        sent = await les_ws.next_sent()
+
+        # The wrong client answers with the right id: it must be ignored.
+        await other_ws.feed({"type": "response", "id": sent["id"], "ok": True, "result": {"url": "https://injected/"}})
+        await other_ws.feed({"type": "ping"})
+        await _wait_until(lambda: bool(other_ws.sent))  # response frame was processed
+        assert not request.done()
+
+        await les_ws.feed({"type": "response", "id": sent["id"], "ok": True, "result": {"url": "https://les/"}})
+        assert await asyncio.wait_for(request, 2) == {"url": "https://les/"}
+    finally:
+        await other_ws.disconnect()
+        await asyncio.gather(other_task, return_exceptions=True)
 
 
 # ---------------------------------------------------------------------------
@@ -263,6 +333,14 @@ async def test_get_active_tab_shapes_result(monkeypatch, ctx_with_http):
     method, _params, timeout = fake.calls[0]
     assert method == "get_active_tab"
     assert timeout == 10.0
+
+
+async def test_get_active_tab_scopes_request_to_context_user(monkeypatch, ctx_with_http):
+    """The bridge routes by the turn's user, not a global newest client."""
+    fake = FakeBridge(result={"url": "https://example.com/"})
+    _use_bridge(monkeypatch, fake)
+    await tool_browser_get_active_tab(ctx_with_http)
+    assert fake.usernames == ["testuser"]
 
 
 async def test_get_active_tab_truncates_long_text(monkeypatch, ctx_with_http):
@@ -327,6 +405,17 @@ async def test_read_selection_no_selection(monkeypatch, ctx_with_http):
     assert out.text == "No text is currently selected in the active browser tab."
     assert out.data["status"] == "no_selection"
     assert out.display_short_text == "no selection"
+
+
+async def test_read_selection_truncates_selected_text(monkeypatch, ctx_with_http):
+    _use_bridge(monkeypatch, FakeBridge(result={"text": "x" * 25_000}))
+    out = await tool_browser_read_selection(ctx_with_http)
+    assert isinstance(out, ToolResult)
+    assert out.data["truncated"] is True
+    assert out.data["selected_chars"] == 25_000
+    assert "[truncated at 20000 chars]" in out.text
+    assert out.display_short_text == "selection · 25000 chars"
+    assert len(out.text) < 25_000
 
 
 async def test_read_selection_truncates_anchors(monkeypatch, ctx_with_http):

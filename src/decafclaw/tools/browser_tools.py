@@ -70,7 +70,7 @@ async def _request(ctx: "Context", method: str) -> dict | ToolResult:
         return ToolResult(text=_NO_CLIENT_TEXT)
     timeout = _timeout_of(ctx)
     try:
-        return await bridge.request(method, timeout=timeout)
+        return await bridge.request(method, timeout=timeout, username=ctx.user_id)
     except NoBrowserClientError:
         return ToolResult(text=_NO_CLIENT_TEXT)
     except BrowserTimeoutError as e:
@@ -137,6 +137,8 @@ def _format_selection(result: dict) -> ToolResult:
             display_short_text="no selection",
         )
 
+    selected_chars = len(text)
+    text, text_cut = _cap(text, _MAX_TEXT_CHARS)
     before = _clean(result, "before")
     after = _clean(result, "after")
     before, before_cut = _cap(before, _MAX_ANCHOR_CHARS) if before else ("", False)
@@ -157,7 +159,8 @@ def _format_selection(result: dict) -> ToolResult:
 
     data = {
         "status": "ok",
-        "selected_chars": len(text),
+        "selected_chars": selected_chars,
+        "truncated": text_cut,
         "url": _none_if_empty(url),
         "title": _none_if_empty(title),
         "anchor_truncated": before_cut or after_cut,
@@ -165,7 +168,7 @@ def _format_selection(result: dict) -> ToolResult:
     return ToolResult(
         text="\n".join(lines),
         data=data,
-        display_short_text=f"selection · {len(text)} chars",
+        display_short_text=f"selection · {selected_chars} chars",
     )
 
 

@@ -73,10 +73,13 @@ class BrowserClient:
 class BrowserBridge:
     """Registry of connected extension clients plus the request RPC.
 
-    The most recently connected client serves requests (one extension per
-    daemon is the normal case; a second connection — e.g. after a browser
-    restart — supersedes the stale one without waiting for its socket to
-    time out).
+    Clients are scoped by the authenticated username captured at connect.
+    A request is served by the most recently connected client *for the
+    requesting user* (a browser restart supersedes that user's stale
+    connection without waiting for its socket to time out), and a response
+    is only accepted from the client the request was sent to. Users with no
+    connected client get :class:`NoBrowserClientError` — never another
+    user's page context.
     """
 
     def __init__(self) -> None:
@@ -113,6 +116,12 @@ class BrowserBridge:
                     # Server shutdown closes the socket under us.
                     log.debug("browser bridge: receive stopped: %s", e)
                     break
+                except (ValueError, KeyError) as e:
+                    # Invalid JSON raises JSONDecodeError (a ValueError); a
+                    # binary frame has no "text" key (KeyError). Bad frames
+                    # are dropped, never fatal to the connection.
+                    log.info("browser bridge: dropping malformed frame: %s", e)
+                    continue
                 await self._handle_frame(client, msg)
         finally:
             self._drop_client(client)
@@ -141,12 +150,24 @@ class BrowserBridge:
         mtype = msg.get("type")
         if mtype == "response":
             rid = msg.get("id")
-            entry = self._pending.pop(rid, None) if isinstance(rid, str) else None
+            if not isinstance(rid, str):
+                log.debug("browser bridge: ignoring response with non-string id %r", rid)
+                return
+            entry = self._pending.get(rid)
             if entry is None:
                 # Late answer after a timeout, or an unsolicited frame.
                 log.debug("browser bridge: ignoring response for unknown id %r", rid)
                 return
-            fut, _owner = entry
+            fut, owner = entry
+            if owner is not client:
+                # A different connection may not answer another client's
+                # request, even if it knows the id.
+                log.warning(
+                    "browser bridge: ignoring response for id %r from a different client",
+                    rid,
+                )
+                return
+            self._pending.pop(rid, None)
             if fut.done():
                 return
             if msg.get("ok"):
@@ -166,18 +187,28 @@ class BrowserBridge:
     # -- request RPC ----------------------------------------------------------
 
     async def request(
-        self, method: str, params: dict[str, Any] | None = None, timeout: float | None = None
+        self,
+        method: str,
+        params: dict[str, Any] | None = None,
+        timeout: float | None = None,
+        username: str = "",
     ) -> dict[str, Any]:
-        """Send a request to the newest connected extension and await its answer.
+        """Send a request to ``username``'s newest connected extension.
 
-        Raises :class:`NoBrowserClientError` when nothing is connected,
-        :class:`BrowserTimeoutError` on expiry, :class:`BrowserDisconnectedError`
-        when the socket dies mid-request, and :class:`BrowserBridgeError` when
-        the extension itself reports an error.
+        Only that user's clients are eligible: the requesting user's page
+        context is never served by (or sent to) another user's connection.
+
+        Raises :class:`NoBrowserClientError` when no extension is connected
+        for ``username``, :class:`BrowserTimeoutError` on expiry,
+        :class:`BrowserDisconnectedError` when the socket dies mid-request,
+        and :class:`BrowserBridgeError` when the extension itself reports an
+        error.
         """
         if not self._clients:
             raise NoBrowserClientError("no browser extension is connected to the DecafClaw bridge")
-        client = self._clients[-1]
+        client = next((c for c in reversed(self._clients) if c.username == username), None)
+        if client is None:
+            raise NoBrowserClientError(f"no browser extension is connected for user {username or '(unknown)'}")
         rid = uuid4().hex
         loop = asyncio.get_running_loop()
         fut: asyncio.Future = loop.create_future()
