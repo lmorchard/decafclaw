@@ -101,12 +101,12 @@ _VERBS: tuple[CaptureVerb, ...] = (
         question="Who wrote this, and what do we know?",
         instruction=(
             "Profile the author or organization behind this page against the user's "
-            "knowledge: look for a people card under agent/pages/people/ (via vault_read / "
-            "vault_search), scan past interaction logs and conversation archives for prior "
-            "dealings with this person or domain (via conversation_search), and summarize "
-            "what memory holds about them — or report plainly that memory is empty. Keep it "
-            "to a short profile: who they are, prior touchpoints, and anything worth "
-            "remembering from this page."
+            "knowledge: look for people cards in the vault (conventionally under "
+            "people/ — use vault_search / vault_read), scan past interaction logs and "
+            "conversation archives for prior dealings with this person or domain (via "
+            "conversation_search), and summarize what memory holds about them — or "
+            "report plainly that memory is empty. Keep it to a short profile: who they "
+            "are, prior touchpoints, and anything worth remembering from this page."
         ),
     ),
 )

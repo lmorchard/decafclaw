@@ -119,7 +119,7 @@ async def test_trigger_unknown_verb_is_404(client):
 
 @pytest.mark.asyncio
 async def test_trigger_requires_conversation_id(client, http_config):
-    conv = _seed_conversation(http_config)
+    _seed_conversation(http_config)
     resp = await client.post("/api/browser/verbs/spark", json={"url": "https://example.test/"})
     assert resp.status_code == 400
     assert "conversation_id" in resp.json()["error"]

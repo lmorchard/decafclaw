@@ -16,7 +16,7 @@ routes (`src/decafclaw/web/browser_verb_routes.py`).
 | --- | --- | --- |
 | **Rhyme** | "Does this article rhyme with anything we've already seen?" | Cross-references the active tab against the vault and Linkding bookmarks; replies with a 3-bullet thematic comparison (or plainly says memory holds nothing close). |
 | **Spark** | "Pin this to today's sparks journal." | Appends the selected text — with source attribution (title + URL) — to today's journal entry under `#sparks` via `vault_journal_append`, or links it to an active seedling page under `seeds/`. |
-| **Who** | "Who wrote this, and what do we know?" | Profiles the author/organization against `agent/pages/people/` cards and past interaction logs (`conversation_search`), and reports what memory holds — or that it is empty. |
+| **Who** | "Who wrote this, and what do we know?" | Profiles the author/organization against people cards in the vault and past interaction logs (`conversation_search`), and reports what memory holds — or that it is empty. |
 
 ## How it works
 
@@ -51,6 +51,13 @@ Auth follows the rest of the web UI: session cookies via `_authenticated`
 — the side panel frames the localhost UI, so it already holds a session.
 The routes extend the `/api/browser/*` namespace used by the companion
 (#2153 fingerprint ingest, #2154 Linkding save).
+
+## Configuration
+
+No dedicated runtime configuration: the verbs are prompt-assembly only, and
+the agent acts through tools governed by the usual vault settings (see the
+[Configuration Reference](../setup/config.md)). The sidecar reaches the
+daemon over the standard `config.http` origin and auth.
 
 ## See also
 

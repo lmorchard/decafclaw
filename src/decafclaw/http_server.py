@@ -21,8 +21,8 @@ from starlette.types import Receive, Scope, Send
 
 from .mattermost_ui import get_token_registry
 from .web.aside_routes import aside_router
-from .web.browser_verb_routes import browser_verb_router
 from .web.bookmarks import KINDS_BY_TARGET, BookmarkStore, validate_bookmark_path
+from .web.browser_verb_routes import browser_verb_router
 from .web.calendar_routes import calendar_router
 from .web.config_routes import config_router
 from .web.conversation_routes import conversation_router
