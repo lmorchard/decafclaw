@@ -3332,6 +3332,31 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/HTTPValidationError'
+  /api/browser/linkding/save:
+    post:
+      summary: Browser Linkding Save
+      description: Create the Linkding bookmark and ingest the warm text into the
+        vault.
+      operationId: browser_linkding_save_api_browser_linkding_save_post
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/LinkdingSaveRequest'
+        required: true
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LinkdingSaveResponse'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
   /:
     get:
       summary: Serve Index
@@ -4706,6 +4731,70 @@ components:
 
         unreadable /proc file nulls its own gauge instead of failing the response.'
     JsonValue: {}
+    LinkdingSaveRequest:
+      properties:
+        url:
+          type: string
+          title: Url
+          default: ''
+        title:
+          type: string
+          title: Title
+          default: ''
+        description:
+          type: string
+          title: Description
+          default: ''
+        tags:
+          items:
+            type: string
+          type: array
+          title: Tags
+        unread:
+          type: boolean
+          title: Unread
+          default: true
+        content:
+          type: string
+          title: Content
+          default: ''
+      type: object
+      title: LinkdingSaveRequest
+      description: "The sidecar button's save request \u2014 tab metadata plus warm\
+        \ text."
+    LinkdingSaveResponse:
+      properties:
+        ok:
+          type: boolean
+          title: Ok
+        error:
+          type: string
+          title: Error
+          default: ''
+        tags:
+          items:
+            type: string
+          type: array
+          title: Tags
+        suggested_tags:
+          items:
+            type: string
+          type: array
+          title: Suggested Tags
+        vault_note:
+          anyOf:
+          - additionalProperties: true
+            type: object
+          - type: 'null'
+          title: Vault Note
+        vault_note_error:
+          type: string
+          title: Vault Note Error
+          default: ''
+      type: object
+      required:
+      - ok
+      title: LinkdingSaveResponse
     LoginResponse:
       properties:
         username:

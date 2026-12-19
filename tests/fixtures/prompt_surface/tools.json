@@ -1,8 +1,8 @@
 {
   "token_estimate": {
     "active_tool_count": 39,
-    "deferred_text_tokens": 1488,
-    "deferred_tool_count": 136,
+    "deferred_text_tokens": 1510,
+    "deferred_tool_count": 137,
     "deferred_tools": [
       "admin_append",
       "admin_delete",
@@ -41,6 +41,7 @@
       "health_status",
       "host_resources",
       "http_request",
+      "linkding_save",
       "list_attachments",
       "llm_models",
       "llm_query",
@@ -144,7 +145,7 @@
     "guidance_text_tokens": 176,
     "system_prompt_tokens": 9118,
     "tool_definitions_tokens": 11824,
-    "tool_surface_tokens": 13488
+    "tool_surface_tokens": 13510
   },
   "tools": [
     {

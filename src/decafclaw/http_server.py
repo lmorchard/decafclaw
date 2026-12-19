@@ -29,6 +29,7 @@ from .web.config_routes import config_router
 from .web.conversation_routes import conversation_router
 from .web.deploy_watch_routes import deploy_watch_router
 from .web.http_auth import _authenticated
+from .web.linkding_routes import linkding_router
 from .web.mcp_routes import mcp_router
 from .web.mise_routes import mise_router
 from .web.models_routes import models_router
@@ -1236,8 +1237,11 @@ def create_app(config, event_bus, app_ctx=None, manager=None) -> FastAPI:
         # Appended last so existing OpenAPI path order is undisturbed.
         *deploy_watch_router.routes,
         # The browser ambient-ember ingest route lives in web/browser_routes.py
-        # (#2153). Appended last so existing OpenAPI path order is undisturbed.
+        # (#2153), and the Linkding save route for the browser sidecar lives in
+        # web/linkding_routes.py (#2154). Both appended last so existing
+        # OpenAPI path order is undisturbed.
         *browser_router.routes,
+        *linkding_router.routes,
     ]
 
     # Static file serving for web UI

@@ -17,3 +17,4 @@
 - [Email](email.md): outbound SMTP (`send_email` tool and notification channel).
 - [Background Job Agent Wake](background-wake.md): `TurnKind.WAKE` orchestration for background jobs, `schedule_turn`, `admin_restart`, `watch_file`, and calendar events.
 - [Post-Deploy Health Watch](deploy-watch.md): delayed wake turn after a forward deploy — trigger helper, `deploy_watch` skill, alert-only judgment.
+- [Linkding Save](linkding-save.md): `linkding_save` tool + sidecar `POST /api/browser/linkding/save` route — bookmark create on the user's Linkding service with immediate warm-vault ingestion and vault-taxonomy tag suggestions.

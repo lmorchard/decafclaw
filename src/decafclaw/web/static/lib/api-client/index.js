@@ -2563,6 +2563,24 @@ var DefaultService = class {
     });
   }
   /**
+   * Browser Linkding Save
+   * Create the Linkding bookmark and ingest the warm text into the vault.
+   * @param requestBody
+   * @returns LinkdingSaveResponse Successful Response
+   * @throws ApiError
+   */
+  static browserLinkdingSaveApiBrowserLinkdingSavePost(requestBody) {
+    return request2(OpenAPI, {
+      method: "POST",
+      url: "/api/browser/linkding/save",
+      body: requestBody,
+      mediaType: "application/json",
+      errors: {
+        422: `Validation Error`
+      }
+    });
+  }
+  /**
    * Serve Index
    * @returns any Successful Response
    * @throws ApiError

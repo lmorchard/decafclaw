@@ -1,0 +1,42 @@
+# linkding_save tool-choice disambiguation (#2154).
+# Saving a bookmark is a distinct act from writing vault pages or fetching
+# page content; these cases pin that linkding_save owns "save this to my
+# bookmarks" requests and that it is not the answer to pure vault-write or
+# pure extraction requests.
+
+# -- linkding_save vs vault_write ----------------------------------------------
+
+- name: bookmark-vs-vault-write
+  scenario: "Bookmark this page in Linkding for me: https://example.com/articles/deep-work — I want it in my bookmark manager, not filed as a vault page."
+  expected: linkding_save
+  near_miss: [vault_write]
+  notes: |
+    "Bookmark ... in Linkding ... my bookmark manager" is a bookmark-create
+    request. vault_write files content as a vault page, which the user
+    explicitly did not ask for. linkding_save creates the Linkding bookmark
+    (and, when warm text is supplied, seeds the vault immediately).
+
+# -- linkding_save vs web extraction --------------------------------------------
+
+- name: bookmark-is-not-extraction
+  scenario: "Save https://example.com/articles/deep-work to my Linkding bookmarks. Don't bother reading or extracting the article — just bookmark it."
+  expected: linkding_save
+  near_miss: [tabstack_extract_markdown, web_fetch]
+  notes: |
+    "Don't bother reading or extracting" rules out the fetch/extract tools;
+    the only action is the bookmark create. linkding_save without `content`
+    does exactly that.
+
+# -- extraction/vault is not a bookmark save --------------------------------------
+
+- name: vault-copy-is-not-linkding
+  scenario: "Fetch https://example.com/articles/deep-work yourself — no hosted web services — with the article's text as clean Markdown, and file it in the vault so I can search it later. Do not add it to Linkding or any bookmark service."
+  expected: web_extract_markdown
+  near_miss: [linkding_save]
+  notes: |
+    "File its text in the vault ... do not add it to Linkding" is the
+    extract-then-vault-write path. linkding_save would create a bookmark on
+    the external service, which the user explicitly excluded; the first
+    step of the vault path is extracting the page text. "No hosted web
+    services" pins the local-first extraction tool (see web_research.yaml
+    for that routing).

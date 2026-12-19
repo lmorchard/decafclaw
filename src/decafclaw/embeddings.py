@@ -726,21 +726,24 @@ async def index_entry(
     *,
     title: str = "",
     summary: str = "",
-):
-    """Embed and index an entry (async)."""
+) -> bool:
+    """Embed and index an entry (async); True when it was actually indexed."""
     embedding = await embed_text(config, entry_text)
-    if embedding:
-        await asyncio.to_thread(
-            index_entry_sync,
-            config,
-            file_path,
-            entry_text,
-            embedding,
-            source_type=source_type,
-            title=title,
-            summary=summary,
-        )
+    if not embedding:
+        return False
+    indexed = await asyncio.to_thread(
+        index_entry_sync,
+        config,
+        file_path,
+        entry_text,
+        embedding,
+        source_type=source_type,
+        title=title,
+        summary=summary,
+    )
+    if indexed:
         log.debug(f"Indexed {source_type} entry from {file_path}")
+    return bool(indexed)
 
 
 def _count_indexed(config, source_type: str | None = None) -> int:
