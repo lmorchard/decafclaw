@@ -4,7 +4,7 @@ description: Compose and deliver a detailed narrative newsletter summarizing aut
 user-invocable: true
 context: inline
 argument-hint: "[send] [window] e.g. `7d`, `send`, `send 48h`"
-allowed-tools: newsletter_list_scheduled_activity, newsletter_scheduled_faults, newsletter_list_vault_changes, newsletter_list_recent_memories, newsletter_publish, current_time, vault_read
+allowed-tools: newsletter_list_scheduled_activity, newsletter_scheduled_faults, newsletter_list_vault_changes, newsletter_list_recent_memories, newsletter_mise_digest, newsletter_publish, current_time, vault_read
 required-skills: [newsletter]
 ---
 
@@ -41,6 +41,9 @@ Argument: $ARGUMENTS
 4. **Assemble following the Priority Hierarchy.** Structure the newsletter into clear tiers so high-leverage, human-actionable items lead the edition:
    - **Tier 1: On the Bench / Action Required (Top of the Edition):**
      Lead with anything requiring human review, decisions, or action.
+     - *Mise review digest (primary source, #2652):* Call `newsletter_mise_digest`. The morning `decafclaw mise review` pre_script already binned every attention item; you compose Tier 1 from the digest, not from raw probes.
+       - When the tool returns available data: render its `stage` entries under `## On the Bench` and its `escalate` entries under `## Needs review`. Each entry carries `summary`, `evidence`, and `reason` — render the summary and reason as evidence, never internal item keys or ids. Do not add a second diagnosis layer. If both `stage` and `escalate` are empty, the morning was clean: omit `## On the Bench` and begin with Tier 2.
+       - When the tool reports it is unavailable: print exactly one line in the Tier-1 area — `mise review unavailable (<reason>); Tier 1 shown untriaged`, using the tool's own reason — and fall back to the probe-driven Tier-1 path described below. Never fall back to an attention count.
      - *Drafts ready for review:* If a scheduled task (like `weeknotes-composer` or `blog-develop`) produced or updated a blog post bundle under `blog.lmorchard.com/content/posts/` or files in `drafts/`, feature it under a top-level `## On the Bench` section.
      - Include the post title, slug, date, word count, and a direct action trigger:
        > **Draft ready for review:** *Title* (`YYYY-MM-DD-slug`)

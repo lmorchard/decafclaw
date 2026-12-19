@@ -80,6 +80,17 @@ describe('chat-controls', () => {
     return picker;
   }
 
+  /**
+   * Scope holding the open panel's chrome (#2649): the nested popup's
+   * body-level portal mount, which escapes transformed ancestors. Falls back
+   * to the host when no panel is portaled (closed).
+   * @param {any} host
+   */
+  function panelRoot(host) {
+    const popup = host?._panelMount ? host : host?.querySelector('picker-popup');
+    return popup?._panelMount?.querySelector('.picker-popup-panel') ? popup._panelMount : host;
+  }
+
   it('dispatches set-model with the chosen model through the picker', async () => {
     const { el } = await mount();
     const picker = await pickerOf(el);
@@ -87,7 +98,7 @@ describe('chat-controls', () => {
     document.addEventListener('set-model', handler);
     picker.querySelector('.picker-popup-trigger').click();
     await picker.updateComplete;
-    const option = [...picker.querySelectorAll('.picker-popup-option')]
+    const option = [...panelRoot(picker).querySelectorAll('.picker-popup-option')]
       .find((row) => row.dataset.value === 'anthropic-claude-3.5-sonnet');
     option.click();
     expect(handler).toHaveBeenCalledTimes(1);

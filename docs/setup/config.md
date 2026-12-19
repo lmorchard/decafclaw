@@ -123,6 +123,7 @@ Set `MATTERMOST_ENABLED=false` to run the web gateway without connecting to Matt
 | `http.allowed_origins` | list[str] | `[]` | `HTTP_ALLOWED_ORIGINS` | |
 | `http.max_upload_bytes` | int | `104857600` | `HTTP_MAX_UPLOAD_BYTES` | |
 | `http.max_image_embed_bytes` | int | `5242880` | `HTTP_MAX_IMAGE_EMBED_BYTES` | |
+| `http.image_embed_max_dimension` | int | `2048` | `HTTP_IMAGE_EMBED_MAX_DIMENSION` | |
 | `terminal.enabled` | bool | `true` | `TERMINAL_ENABLED` | |
 | `terminal.buffer_bytes` | int | `10485760` | `TERMINAL_BUFFER_BYTES` | |
 | `terminal.default_cwd` | str \| null | `null` | `TERMINAL_DEFAULT_CWD` | |
@@ -259,6 +260,7 @@ Self-reflection is opt-in (#2580): `reflection.enabled` defaults to `false`, and
 | `reflection.max_retries` | int | `2` | `REFLECTION_MAX_RETRIES` | |
 | `reflection.visibility` | str | `hidden` | `REFLECTION_VISIBILITY` | |
 | `reflection.max_tool_result_len` | int | `2000` | `REFLECTION_MAX_TOOL_RESULT_LEN` | |
+| `reflection.pre_write_safety_judge` | bool | `false` | `REFLECTION_PRE_WRITE_SAFETY_JUDGE` | |
 | `loop_breaker.enabled` | bool | `true` | `LOOP_BREAKER_ENABLED` | |
 | `loop_breaker.repeat_threshold` | int | `3` | `LOOP_BREAKER_REPEAT_THRESHOLD` | |
 | `loop_breaker.error_threshold` | int | `4` | `LOOP_BREAKER_ERROR_THRESHOLD` | |

@@ -172,7 +172,7 @@ Python modules below are under `src/decafclaw/`. Use [docs/index.md](docs/index.
 | Persistence | `archive.py`, `conversation_paths.py`, `persistence.py`, `attachments.py`, `embeddings.py`, `frontmatter.py` |
 | UI/transports | `mattermost*.py`, `http_server.py`, `web/`, `terminals.py`, `canvas.py`, `sticky.py`, `widgets.py` |
 | Skills | `skills/` (vault/background/mcp always-loaded); opt-in skills under `contrib/skills/`; `agents/` (`agents/<name>.md` specialist profiles, #2299; `agent_review.py` run reviewer, #2304) |
-| Other subsystems | `notifications.py`, `notification_channels/`, `mail.py`, `schedules.py`, `scheduled_wakes.py`, `polling.py`, `mise.py`, `event_buffer.py`, `extensions/` (see [docs/architecture/extensions.md](docs/architecture/extensions.md)) |
+| Other subsystems | `notifications.py`, `notification_channels/`, `mail.py`, `schedules.py`, `scheduled_wakes.py`, `polling.py`, `mise.py`, `mise_review.py` (morning triage pass, #2652), `event_buffer.py`, `extensions/` (see [docs/architecture/extensions.md](docs/architecture/extensions.md)) |
 | Telemetry | `metrics.py`, `tool_telemetry.py`, `reflection_metrics.py`, `agent_miner.py` (periodic candidate miner, #2305), `eval/` |
 
 [Workflows](docs/behavior/workflows.md) use the durable replay engine in `workflow/` (`engine.py`, `journal.py`, `handle.py`, `resume.py`). The project skill emits a sticky progress tracker while EXECUTING and clears it on DONE or leaving EXECUTING.
@@ -187,7 +187,7 @@ Common Make targets (see `Makefile` for the complete list):
 | Web | `check-js`, `test-js`, `vendor`, `gen-api-client`, `check-browser-assets` |
 | TUI | `check-tui`, `test-tui` (separate from `check`) |
 | Policy/generated types | `check-npm-policy`, `gen-message-types`, `check-message-types`, `check-skill-annotations` |
-| Evals | `eval`, `eval-tools`, `eval-history`, `eval-inventory`, `eval-inventory-json`, `build-eval-fixtures` |
+| Evals | `eval`, `eval-repeat`, `eval-tools`, `eval-history`, `eval-inventory`, `eval-inventory-json`, `build-eval-fixtures` |
 | Data | `config`, `reindex`, `prune-embeddings`, `migrate-sidecars`, `migrate-sessions` |
 | Worktrees | `prune-worktrees-dry`, `prune-worktrees` |
 
