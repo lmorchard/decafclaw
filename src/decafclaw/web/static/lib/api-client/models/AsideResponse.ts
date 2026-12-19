@@ -12,5 +12,11 @@ export type AsideResponse = {
     resolved_at?: (string | null);
     answer?: (string | null);
     fork_conv_id?: (string | null);
+    kind?: string;
+    ember_kind?: string;
+    entity?: string;
+    source?: string;
+    tab_url?: string;
+    tab_title?: string;
 };
 

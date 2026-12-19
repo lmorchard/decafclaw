@@ -796,6 +796,46 @@ conversation-sidebar .conv-list + .vault-action-btns {
   max-width: 22rem;
 }
 
+/* Specialist flyout (#2622): the nested submenu of the new-session menu.
+   conversation-list.js publishes `--sfly-*` variables while the flyout is
+   open — left edge at the popup's right edge plus 4px, flipped to the
+   popup's left side when it would clip the viewport edge — so the flyout
+   overrides the popup's `--nsm-*` fallback placement here (source order
+   puts this rule after the base one). */
+.new-session-menu-mount .new-session-submenu {
+  position: fixed;
+  /* Above the popup (.new-session-menu's 1000) so the flyout never clips
+     under it where they touch. */
+  z-index: 1001;
+  left: var(--sfly-left, auto);
+  right: auto;
+  top: var(--sfly-top, auto);
+  bottom: auto;
+  width: var(--sfly-width, 14rem);
+  max-height: var(--sfly-max, 20rem);
+  overflow-y: auto;
+}
+
+/* The Specialist row stays highlighted while its flyout is open, reusing the
+   hover/focus background (#2622). */
+.new-session-menu-mount .new-session-menu-item[aria-expanded="true"] {
+  background: var(--pico-form-element-background-color);
+}
+
+/* Chevron affordance on the Specialist row's name, rotated when the flyout
+   is open (#2622). Generated content, so the row's textContent stays
+   "Specialist". */
+.new-session-menu-mount .new-session-submenu-trigger .new-session-menu-item-name::after {
+  content: "\203A";
+  display: inline-block;
+  margin-left: 0.3rem;
+  transition: transform 0.1s ease;
+}
+
+.new-session-menu-mount .new-session-submenu-trigger[aria-expanded="true"] .new-session-menu-item-name::after {
+  transform: rotate(90deg);
+}
+
 .wiki-item {
   cursor: pointer;
   flex-wrap: wrap;

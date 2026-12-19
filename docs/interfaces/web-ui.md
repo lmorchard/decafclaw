@@ -16,14 +16,19 @@ The frontend is a zero-build-step ES module application (`src/decafclaw/web/stat
 - **Right column tabs**: Vault pages and workspace files open as client-owned tabs in the shared right-hand column (`#canvas-main`) beside the server-driven canvas artifact tabs. The tabs are workspace-wide, so they survive conversation switches, and the open list plus the active tab persist in `localStorage` (`right-panel-tabs`) and restore on reload (#2572). `?vault=` / `?file=` deep links and back/forward select the named tab, while a history entry without either parameter leaves the open tabs intact.
 - **Conversations & Folders**: sidebar with folder organization, search, archive/unarchive, and side-question asides. Folder rows expose Rename and Delete through their kebab (⋮) menu, like session rows — not through double-click, which can never fire because the first click navigates into the folder (#2469). Selecting a chat from anywhere — search results, notifications, deep links (`?conv=`), in-chat links, calendar events — navigates the sidebar to the chat's parent folder (#2358); the server names that home via `folder`/`section` on `conv_selected` (see [WebSocket messages](websocket-messages.md)).
 - **New-session menu**: the Chats action row carries exactly two create
-  controls (#2519): the `+ New` menu — ordinary Chat first, then the
-  standalone-capable specialist profiles (`GET /api/agents`, `mode: session|all`
-  only) — and `+ Folder`. Picking an item creates the session through
-  `POST /api/conversations` in the folder being viewed on the current model,
-  with `agent=<name>` for specialist profiles; specialist rows carry an
-  `agent_profile` badge (#2339). Home is not a button: the first Chats render
-  of a page load ensures the store's listing includes the Home conversation
-  (`GET /api/conversations/home`), so it lists as an ordinary row. See
+  controls (#2519): the `+ New` menu — ordinary Chat first, then a single
+  **Specialist** row (#2622) whose nested flyout lists the standalone-capable
+  specialist profiles (`GET /api/agents`, `mode: session|all` only) — and
+  `+ Folder`. The flyout opens on hover (150 ms intent, with a safe-travel
+  corridor so a diagonal move into it never dismisses), click, or keyboard
+  (ArrowRight/Enter); Escape closes only the flyout and returns focus to the
+  Specialist row. With no profiles the popup holds Chat alone. Picking an
+  item creates the session through `POST /api/conversations` in the folder
+  being viewed on the current model, with `agent=<name>` for specialist
+  profiles; specialist rows carry an `agent_profile` badge (#2339). Home is
+  not a button: the first Chats render of a page load ensures the store's
+  listing includes the Home conversation (`GET /api/conversations/home`), so
+  it lists as an ordinary row. See
   [Agent Profiles](../agents/profiles.md#standalone-sessions).
 - **Tags tab**: lists every tag in use with usage counts; clicking a tag shows the pages carrying it. Opening a page from a Tags row keeps the sidebar on the Tags tab (no forced switch to Vault) and highlights the open page in both the Tags and Vault lists. All openers send the extensionless page form, so `?vault=` URLs carry no `.md`; a bare-name `[[link]]` adopts the canonical path the server resolves (#949).
 - **Subagents & Context Inspector**: live subagent activity panel and `/api/conversations/{id}/context` token breakdown. Delegated children also appear as a collapsible inline tree under the parent turn in the transcript (#2574): one row per child with status, title (the activity summary), elapsed time, and the latest tool name (`last_tool` on the session payload, derived from the child's archived tool calls). Row clicks open the child conversation through the same `open-subagent` flow as the panel.
@@ -42,7 +47,11 @@ clip them, and they anchor near the control-strip button that summons them:
 the component reads the trigger's viewport rect and publishes it as `--<prefix>-*`
 CSS variables (`--mfp-*`, `--sp-*`, `--mcp-*`, `--nsm-*`) that the panel's fixed layout
 consumes, flipping above the trigger when the space below is too small and
-re-anchoring on viewport changes. Never hardcode a detached corner position
+re-anchoring on viewport changes. The new-session menu's Specialist flyout
+(#2622) anchors one level deeper — beside the open popup rather than the
+trigger — publishing `--sfly-*` variables for its own fixed layout, flipping
+to the popup's left side when the default right-side placement would clip the
+viewport edge. Never hardcode a detached corner position
 (e.g. `right: 1.5rem; bottom: 7.25rem`) on a summon-button popover — when no
 trigger is in view (the mobile conversation-actions menu hides the strip) the
 panel falls back to its default bottom-right placement, and the conversation-scoped

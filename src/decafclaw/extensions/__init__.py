@@ -154,6 +154,7 @@ def ensure_builtin_extension_types() -> None:
     from . import aside_observer as _aside_observer
     from . import compaction as _compaction
     from . import diagnostics_and_telemetry as _diagnostics_and_telemetry
+    from . import ember_observer as _ember_observer
     from . import improvement_scout as _improvement_scout
     from . import mem0 as _mem0
     from . import mentions as _mentions
@@ -220,6 +221,10 @@ def ensure_builtin_extension_types() -> None:
         register_extension_type("improvement_scout", _improvement_scout.ImprovementScoutExtension)
     if get_extension_type("aside_observer") is None:
         register_extension_type("aside_observer", _aside_observer.AsideObserverExtension)
+    if get_extension_type("ember_observer") is None:
+        # Config-gate stub (#2153): the entry switches ambient embers on;
+        # the HTTP ingest route in web/browser_routes.py does the work.
+        register_extension_type("ember_observer", _ember_observer.EmberObserverExtension)
 
 
 @runtime_checkable

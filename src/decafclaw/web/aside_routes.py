@@ -30,7 +30,7 @@ from fastapi import APIRouter, Request
 from pydantic import BaseModel
 from starlette.responses import JSONResponse
 
-from .. import asides
+from .. import asides, embers
 from .http_auth import _authenticated
 
 log = logging.getLogger(__name__)
@@ -49,6 +49,13 @@ class AsideResponse(BaseModel):
     resolved_at: str | None = None
     answer: str | None = None
     fork_conv_id: str | None = None
+    # Ambient ember fields (#2153); empty strings for turn-settled asides.
+    kind: str = ""
+    ember_kind: str = ""
+    entity: str = ""
+    source: str = ""
+    tab_url: str = ""
+    tab_title: str = ""
 
 
 class AsideListResponse(BaseModel):
@@ -100,6 +107,14 @@ def _to_response(record: dict) -> dict:
         "resolved_at": record.get("resolved_at"),
         "answer": record.get("answer"),
         "fork_conv_id": record.get("fork_conv_id"),
+        # Ember contract (#2153): kind distinguishes ambient pills from
+        # turn-settled asides; the entity fields feed the resonance card.
+        "kind": record.get("kind", ""),
+        "ember_kind": record.get("ember_kind", ""),
+        "entity": record.get("entity", ""),
+        "source": record.get("source", ""),
+        "tab_url": record.get("tab_url", ""),
+        "tab_title": record.get("tab_title", ""),
     }
 
 
@@ -225,6 +240,30 @@ async def aside_fork(request: Request, username: str, id: str, body: AsideForkRe
     )
 
 
+@_authenticated
+async def aside_stash(request: Request, username: str, id: str) -> JSONResponse:
+    """Stash an ambient ember (#2153): append the connection to today's
+    vault journal, then close the record (``status="stashed"``).
+
+    Best-effort journaling mirrors :func:`decafclaw.asides.record_aside_answer`:
+    a vault write failure is logged, and the record still closes.
+    """
+    config = request.app.state.config
+    existing = asides.get_aside(config, id)
+    if existing is None:
+        return JSONResponse({"error": "aside not found"}, status_code=404)
+    if existing.get("status") != "pending":
+        if existing.get("status") == "stashed":
+            return JSONResponse({"ok": True, "aside": _to_response(existing)})
+        return JSONResponse({"error": f"aside already {existing.get('status')}"}, status_code=409)
+    embers.stash_ember(config, existing)
+    updated = asides.resolve_aside(config, id, "stashed")
+    if updated is None:
+        return JSONResponse({"error": "aside not found or already resolved"}, status_code=404)
+    await asides.publish_aside_event(request.app.state.event_bus, "aside_resolved", id=id, status="stashed")
+    return JSONResponse({"ok": True, "aside": _to_response(updated)})
+
+
 # -- Router --------------------------------------------------------------------
 
 aside_router = APIRouter()
@@ -276,4 +315,10 @@ aside_router.add_api_route(
             "content": {"application/json": {"schema": AsideForkRequest.model_json_schema()}},
         }
     },
+)
+aside_router.add_api_route(
+    "/api/asides/{id}/stash",
+    aside_stash,
+    methods=["POST"],
+    response_model=AsideResolveResponse,
 )
