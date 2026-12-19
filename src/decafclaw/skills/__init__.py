@@ -310,6 +310,7 @@ def _static_tool_names(tools_py: Path) -> set[str]:
                                 if (
                                     isinstance(k2, ast.Constant)
                                     and k2.value == "name"
+                                    and isinstance(v2, ast.Constant)
                                     and isinstance(v2.value, str)
                                     and v2.value
                                 ):
