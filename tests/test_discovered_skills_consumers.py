@@ -85,12 +85,14 @@ REVIEWED_CONSUMERS: dict[tuple[str, str], str] = {
     "grants_capability before importing any tools.py (#744). This is the "
     "shared startup call site (decafclaw.main and the ephemeral test server "
     "both run it, #957); the decision lands in the callee.",
-    ("schedules.py", "setup_schedule_ctx"): "GATE (#731 vector 5): skips skills that fail "
+    ("schedules.py", "_activate_required_skills"): "GATE (#731 vector 5): skips skills that fail "
     "grants_schedule_capability before activate_skill_internal, which execs "
     "the skill's tools.py. The predicate is placement trust plus the "
     "name-based promotion allowlist config.trusted_workspace_skills (#2099)"
     " — an explicit user decision that a named workspace skill may run "
-    "unattended; everything else about workspace tier is unchanged.",
+    "unattended; everything else about workspace tier is unchanged. This is "
+    "the shared helper both setup_schedule_ctx (single-turn) and "
+    "_run_stage_pipeline (staged) call, so the gate lives here once.",
     (
         "skills/__init__.py",
         "activate_always_loaded",
@@ -220,6 +222,11 @@ REVIEWED_CONSUMERS: dict[tuple[str, str], str] = {
     "in the turn's prompt and metadata. Activation and its "
     "grants_schedule_capability gate happen downstream in "
     "setup_schedule_ctx; resolving a mode string grants no capability.",
+    ("schedules.py", "_run_stage_pipeline"): "NO GRANT (#2654): the staged sibling of run_schedule_task — "
+    "reads skill run_mode metadata to resolve the effective run mode for "
+    "the pipeline. Activation and its grants_schedule_capability gate "
+    "happen downstream in _activate_required_skills (called per stage "
+    "turn); resolving a mode string grants no capability.",
     (
         "web/schedule_routes.py",
         "_schedule_to_dict",

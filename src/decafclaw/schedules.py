@@ -26,8 +26,8 @@ from .run_mode import (
     run_mode_prompt_block,
 )
 from .schedule_stages import (
-    RUNTIME_LOCAL,
     DEFAULT_STAGE_CONCURRENCY,
+    RUNTIME_LOCAL,
     Stage,
     StageFailure,
     get_stage_runtime,
@@ -562,6 +562,81 @@ def _validated_run_mode_patch(raw: object, *, name: str) -> str:
     return parsed.value
 
 
+def _validate_patch_fields(patch: dict, name: str) -> None:
+    """Validate and normalize ``write_overlay`` patch values in place.
+
+    Split out of :func:`write_overlay` to keep its cyclomatic complexity
+    under the code-health ratchet: every field validator is a guard that
+    raises ``ValueError`` (the route turns that into a 400) rather than
+    silently dropping or coercing a bad value. Mutates ``patch`` so the
+    normalized values flow into the ``replace(...)`` call.
+    """
+    # Validate cron expression before touching disk.
+    if "schedule" in patch:
+        if not isinstance(patch["schedule"], str):
+            raise ValueError(f"schedule must be a string, got {type(patch['schedule']).__name__}")
+        if not croniter.is_valid(patch["schedule"]):
+            raise ValueError(f"invalid cron expression: {patch['schedule']!r}")
+
+    # Validate the declarative trigger (#2163) before touching disk: a
+    # mapping of predicate expressions, same grammar as frontmatter. An
+    # empty mapping clears the trigger (back to clock-only scheduling).
+    if "trigger" in patch:
+        raw = patch["trigger"]
+        if not isinstance(raw, dict):
+            raise ValueError(f"trigger must be a mapping, got {type(raw).__name__}")
+        canonical = {str(k): str(v) for k, v in raw.items() if not isinstance(v, (dict, list))}
+        if canonical and parse_trigger(canonical) is None:
+            raise ValueError(f"invalid trigger declaration: {raw!r}")
+        patch["trigger"] = canonical
+
+    # Per-pipeline run-mode override (#2654): "" clears the override; a
+    # non-empty value must be a valid mode (see _validated_run_mode_patch).
+    if "run_mode" in patch:
+        patch["run_mode"] = _validated_run_mode_patch(patch["run_mode"], name=name)
+
+    # Integer stage grouping (#2169): strict validation — a malformed
+    # stage entry raises ValueError (400) instead of silently dropping
+    # the stage. An empty list clears the stage pipeline.
+    if "stages" in patch:
+        patch["stages"] = validate_stages_patch(patch["stages"], name=name)
+
+    # Validate list fields — reject non-list values (e.g. comma-separated
+    # strings) rather than silently iterating characters.
+    for list_field in (
+        "allowed_tools",
+        "disallowed_tools",
+        "required_skills",
+        "required_servers",
+        "shell_patterns",
+        "email_recipients",
+    ):
+        if list_field in patch and not isinstance(patch[list_field], list):
+            raise ValueError(f"{list_field} must be a list of strings")
+
+    if "server_timeout" in patch:
+        try:
+            val = float(patch["server_timeout"])
+            if not math.isfinite(val) or val <= 0:
+                raise ValueError("server_timeout must be a finite positive number")
+            patch["server_timeout"] = val
+        except (TypeError, ValueError):
+            raise ValueError("server_timeout must be a finite positive number")
+    if "deadman" in patch:
+        val = str(patch["deadman"] or "").strip()
+        if val and parse_duration(val) is None:
+            raise ValueError(f"deadman must be a usable duration like '48h' or '2d', got {patch['deadman']!r}")
+        patch["deadman"] = val
+    if "quiet_streak" in patch:
+        try:
+            val = int(patch["quiet_streak"])
+        except (TypeError, ValueError):
+            raise ValueError("quiet_streak must be a non-negative integer")
+        if val < 0:
+            raise ValueError("quiet_streak must be a non-negative integer")
+        patch["quiet_streak"] = val
+
+
 def write_overlay(config, name: str, patch: dict) -> ScheduleTask:
     """Apply patch to current effective state and write full resolved
     task to disk. Returns the newly resolved task.
@@ -595,70 +670,8 @@ def write_overlay(config, name: str, patch: dict) -> ScheduleTask:
         keys_str = ", ".join(sorted(unknown))
         raise ValueError(f"unrecognized patch key(s): {keys_str}")
 
-    # Validate cron expression before touching disk.
-    if "schedule" in patch:
-        if not isinstance(patch["schedule"], str):
-            raise ValueError(f"schedule must be a string, got {type(patch['schedule']).__name__}")
-        if not croniter.is_valid(patch["schedule"]):
-            raise ValueError(f"invalid cron expression: {patch['schedule']!r}")
-
-    # Validate the declarative trigger (#2163) before touching disk: a
-    # mapping of predicate expressions, same grammar as frontmatter. An
-    # empty mapping clears the trigger (back to clock-only scheduling).
-    if "trigger" in patch:
-        raw = patch["trigger"]
-        if not isinstance(raw, dict):
-            raise ValueError(f"trigger must be a mapping, got {type(raw).__name__}")
-        canonical = {str(k): str(v) for k, v in raw.items() if not isinstance(v, (dict, list))}
-        if canonical and parse_trigger(canonical) is None:
-            raise ValueError(f"invalid trigger declaration: {raw!r}")
-        patch["trigger"] = canonical
-
-    # Per-pipeline run-mode override (#2654): "" clears the override; a
-    # non-empty value must be a valid mode (see _validated_run_mode_patch).
-    if "run_mode" in patch:
-        patch["run_mode"] = _validated_run_mode_patch(patch["run_mode"], name=name)
-
-    # Integer stage grouping (#2169): strict validation — a malformed
-    # stage entry raises ValueError (400) instead of silently dropping
-    # the stage. An empty list clears the stage pipeline.
-    if "stages" in patch:
-        patch["stages"] = validate_stages_patch(patch["stages"], name=name)
-
-    # Validate list fields — reject non-list values (e.g. comma-separated strings)
-    # rather than silently iterating characters.
-    for list_field in (
-        "allowed_tools",
-        "disallowed_tools",
-        "required_skills",
-        "required_servers",
-        "shell_patterns",
-        "email_recipients",
-    ):
-        if list_field in patch and not isinstance(patch[list_field], list):
-            raise ValueError(f"{list_field} must be a list of strings")
-
-    if "server_timeout" in patch:
-        try:
-            val = float(patch["server_timeout"])
-            if not math.isfinite(val) or val <= 0:
-                raise ValueError("server_timeout must be a finite positive number")
-            patch["server_timeout"] = val
-        except (TypeError, ValueError):
-            raise ValueError("server_timeout must be a finite positive number")
-    if "deadman" in patch:
-        val = str(patch["deadman"] or "").strip()
-        if val and parse_duration(val) is None:
-            raise ValueError(f"deadman must be a usable duration like '48h' or '2d', got {patch['deadman']!r}")
-        patch["deadman"] = val
-    if "quiet_streak" in patch:
-        try:
-            val = int(patch["quiet_streak"])
-        except (TypeError, ValueError):
-            raise ValueError("quiet_streak must be a non-negative integer")
-        if val < 0:
-            raise ValueError("quiet_streak must be a non-negative integer")
-        patch["quiet_streak"] = val
+    # Validate/normalize every patched field before touching disk.
+    _validate_patch_fields(patch, name)
     updated = replace(
         base,
         enabled=patch.get("enabled", base.enabled),

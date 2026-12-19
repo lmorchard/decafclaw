@@ -294,6 +294,7 @@ See [Scheduled Tasks](../behavior/schedules.md), [Deployment](deployment.md), an
 |-------------|------|---------|---------|
 | `schedules.enabled` | bool | `true` | `SCHEDULES_ENABLED` |
 | `schedules.max_concurrent_tasks` | int | `2` | `SCHEDULES_MAX_CONCURRENT_TASKS` |
+| `schedules.stage_concurrency` | int | `2` | `SCHEDULES_STAGE_CONCURRENCY` |
 | `pre_script.enabled` | bool | `true` | `PRE_SCRIPT_ENABLED` |
 | `pre_script.timeout_sec` | float | `60.0` | `PRE_SCRIPT_TIMEOUT_SEC` |
 | `restart.on_idle_max_wait_sec` | float | `120.0` | `RESTART_ON_IDLE_MAX_WAIT_SEC` |

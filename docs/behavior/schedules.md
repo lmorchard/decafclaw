@@ -51,6 +51,7 @@ Summarize workspace changes from the last 24 hours.
 | `requires-capacity` | no | — | Name of a [Mise en Place](mise.md) section whose status gates this task; the task defers unless the section reports `ok`/`ripe` |
 | `deadman` | no | — | Silence-monitoring threshold: a duration (`48h`, `2d`, `1w`, or bare seconds) — the maximum allowed interval between productive (non-quiet) runs ([Silence monitoring](#silence-monitoring--958)) |
 | `quiet-streak` | no | — | Silence-monitoring threshold: alert on the Nth consecutive quiet (`HEARTBEAT_OK`) cycle ([Silence monitoring](#silence-monitoring--958)) |
+| `stages` | no | — | Integer stage grouping: an ordered list of stages tagged with integer `group`s; stages sharing a group run concurrently and the pipeline advances groups only on clean success ([Stage pipelines](#stage-pipelines--2169)) |
 
 \* A file needs `schedule:`, `trigger:`, or both; a file with neither is skipped with a warning.
 
@@ -219,11 +220,72 @@ value); the Schedules sidebar badges the effective mode when it is stricter
 than `auto`. Dispatch gating on the resolved mode lands in a later slice —
 today the mode is reported, not enforced.
 
+## Stage pipelines (#2169)
+
+A schedule can express a multi-step pipeline as an ordered list of stages
+tagged with integer `group`s — no DAG syntax, no dependency names. Stages
+sharing group `N` run **concurrently**; the pipeline advances to group
+`N+1` only after **every** stage of group `N` succeeded. Any stage failure
+halts the pipeline: later groups do not run, and the failure context
+(stage, group, error) rides the run's notification.
+
+```markdown
+---
+schedule: "0 3 * * *"
+stages:
+  - do: compile-suite
+    prompt: Run the heavy test suite and report failures.
+    with: gemini-flash
+    runtime: scavenger
+    group: 0
+  - do: review-diff
+    prompt: Review the merged diff for regressions.
+    runtime: local
+    group: 1
+---
+```
+
+| Stage key | Required | Default | Description |
+|---|---|---|---|
+| `do` | yes | — | Skill the stage runs; pre-activated for that stage's turn under the same capability gate as `required-skills` |
+| `prompt` | no | task body | The stage's work instruction; empty falls back to the schedule body |
+| `with` | no | task model | Named `model_configs` key for this stage's turn (`model` accepted as an alias) |
+| `runtime` | no | `local` | `local` runs the stage as a local scheduled turn; `scavenger` dispatches to the LAN scavenger fleet |
+| `group` | no | `0` | Integer stage group; stages sharing a group run concurrently |
+
+Execution semantics:
+
+- Each stage becomes its own scheduled turn (`TurnKind.SCHEDULED_TASK`)
+  carrying the task's tool policy, run-mode block, and channel; the stage
+  identity (`stage_do`, `stage_group`, `stage_runtime`) rides the turn's
+  metadata.
+- Within a group, stages launch concurrently up to
+  `schedules.stage_concurrency` (default 2, `SCHEDULES_STAGE_CONCURRENCY`),
+  independent of the timer-wide `schedules.max_concurrent_tasks` cap.
+- A `runtime: scavenger` stage dispatches through the executor registered
+  for that runtime via `schedule_stages.register_stage_runtime` — the
+  scavenger skill owns the fleet mechanics, exactly as it owns the
+  `scavenger` capacity probe. With **no** executor registered, the stage
+  fails with an explicit error; it never silently runs locally.
+- An invalid `group`, an unknown `runtime`, or a stage without `do` is
+  skipped with a warning — a typo'd stage never rejects the whole
+  schedule file. Omitting `stages:` (or `stages: []`) keeps the historical
+  single-turn behavior.
+- `pre_script` runs once per pipeline (not per stage); its output rides
+  every stage prompt.
+
+Worktree-diff merging between groups is the stage executor's
+responsibility — the runner gates on group success, not on merge
+mechanics. The Web UI Schedules sidebar does not yet edit stages; edit the
+Markdown file or `PUT /api/schedules/{name}` with a `stages` patch.
+
+Tests: [`tests/test_schedule_stages.py`](../../tests/test_schedule_stages.py).
+
 ## HTTP API & Web UI
 
 All `/api/schedules` endpoints require session cookie auth (`src/decafclaw/web/schedule_routes.py`):
-- `GET /api/schedules` — list discovered schedules (`source_tier`, `has_overlay`, `next_run_iso`, `last_run_iso`, `modified`, `run_mode`, `run_mode_effective`)
-- `GET /api/schedules/{name}` / `PUT /api/schedules/{name}` — inspect or update (writes admin overlay for skill schedules; edits standalone in place)
+- `GET /api/schedules` — list discovered schedules (`source_tier`, `has_overlay`, `next_run_iso`, `last_run_iso`, `modified`, `run_mode`, `run_mode_effective`, `stages`)
+- `GET /api/schedules/{name}` / `PUT /api/schedules/{name}` — inspect or update (writes admin overlay for skill schedules; edits standalone in place; a `stages` patch replaces the stage pipeline, `[]` clears it)
 - `POST /api/schedules/{name}/run` — immediate background run (returns `202` `{conv_id, task_name, started_at}`)
 - `DELETE /api/schedules/{name}/overlay` — revert admin overlay to skill default
 - `GET /api/models` — available model configs for dropdowns
