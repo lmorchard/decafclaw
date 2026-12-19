@@ -269,15 +269,12 @@ class TurnKind(Enum):
 
 
 # Kinds that use Context.for_task (sensible skip defaults for background work).
-# WORKFLOW joined in #575: the durable replay engine only needs ctx.config +
-# ctx.conv_id, so task-context skip defaults (no reflection, no vault
-# retrieval) fit better than the USER interactive path.
 TASK_KINDS = {
     TurnKind.UNATTENDED,
     TurnKind.SCHEDULED_TASK,
     TurnKind.CHILD_AGENT,
     TurnKind.WAKE,
-    TurnKind.WORKFLOW,
+    TurnKind.WORKFLOW,  # #575: the engine needs only ctx.config + ctx.conv_id
 }
 
 # Default TaskMode for each task kind (can be overridden by caller).
@@ -286,11 +283,7 @@ KIND_TASK_MODE = {
     TurnKind.SCHEDULED_TASK: TaskMode.SCHEDULED,
     TurnKind.CHILD_AGENT: TaskMode.CHILD_AGENT,
     TurnKind.WAKE: TaskMode.BACKGROUND_WAKE,
-    # WORKFLOW stays INTERACTIVE (#575): it runs on the user's live
-    # conversation, so its phases are watched and its suspend/resume
-    # confirmation must reach a human (unattended modes would auto-deny).
-    # Only the Context.for_task skip flags change vs. the USER path.
-    TurnKind.WORKFLOW: TaskMode.INTERACTIVE,
+    TurnKind.WORKFLOW: TaskMode.INTERACTIVE,  # #575: attended/watched; skip flags only
 }
 
 
@@ -2687,13 +2680,9 @@ class ConversationManager:
                 self._restore_per_conv_state(state, ctx)
         else:
             # USER turns — full interactive Context with per-conv state
-            # restored. Decision (#575, ratified after the workflow live
-            # smoke passed): WORKFLOW deliberately does NOT take this path.
-            # The replay engine only needs ctx.config + ctx.conv_id, so
-            # WORKFLOW joined TASK_KINDS above and runs on Context.for_task
-            # (skip_reflection/skip_vault_retrieval, clean per-turn state).
-            # Phases stay visible in the timeline because the turn still runs
-            # on the user's conversation; only the Context kind changed.
+            # restored. Decision (#575): WORKFLOW deliberately does NOT take
+            # this path; it joined TASK_KINDS for Context.for_task semantics
+            # (the engine only needs ctx.config + ctx.conv_id).
             ctx = Context(config=self.config, event_bus=self.event_bus)
             ctx.extension_manager = self.extension_manager
             ctx.restart_coordinator = self.restart_coordinator
