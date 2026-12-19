@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import logging
 import os
 
 from decafclaw.config import load_config
@@ -739,4 +740,79 @@ async def test_unparseable_config_is_skipped_until_it_parses(ctx, monkeypatch, t
         assert "llm" in events[-1]["keys"]
     finally:
         ctx.event_bus.unsubscribe(sub_id)
+        await _cancel(task)
+
+
+# --- run-mode runtime pickup and transition telemetry (#2656) ---
+
+
+async def test_run_mode_change_applies_in_place_and_records_transition(ctx, monkeypatch, tmp_path):
+    """A config.json run_mode edit applies without restart and logs the transition."""
+    _align_config(ctx, monkeypatch, tmp_path)
+
+    task, shutdown_event = await _run_watcher(ctx)
+    events: list[dict] = []
+    sub_id = ctx.event_bus.subscribe(events.append)
+
+    try:
+        await _settle()
+        _write_config(tmp_path, {"run_mode": "supervised"})
+
+        await _wait_for(lambda: ctx.config.run_mode == "supervised")
+        assert not shutdown_event.is_set()
+        assert not task.done()
+        assert any(e["type"] == "config_changed" and not e["requires_restart"] for e in events)
+
+        telemetry = ctx.config.workspace_path / "telemetry" / "run_mode.jsonl"
+        await _wait_for(telemetry.exists)
+        records = [json.loads(line) for line in telemetry.read_text().splitlines() if line.strip()]
+        assert len(records) == 1
+        assert records[0]["previous"] == "auto"
+        assert records[0]["current"] == "supervised"
+        assert records[0]["trigger"] == "config-reload"
+        assert records[0]["pid"] == os.getpid()
+    finally:
+        ctx.event_bus.unsubscribe(sub_id)
+        await _cancel(task)
+
+
+async def test_run_mode_transition_write_failure_only_logs(ctx, monkeypatch, tmp_path, caplog):
+    """A telemetry write failure must not break the reload (fail-open)."""
+    _align_config(ctx, monkeypatch, tmp_path)
+    # Shadow the telemetry path with a regular file so mkdir/open raises OSError.
+    blocker = tmp_path / "blocker"
+    blocker.write_text("not a directory")
+    monkeypatch.setattr(
+        "decafclaw.run_mode.transition_path",
+        lambda cfg: blocker / "telemetry" / "run_mode.jsonl",
+    )
+
+    task, shutdown_event = await _run_watcher(ctx)
+    try:
+        with caplog.at_level(logging.WARNING, logger="decafclaw.run_mode"):
+            await _settle()
+            _write_config(tmp_path, {"run_mode": "manual"})
+            await _wait_for(lambda: ctx.config.run_mode == "manual")
+            await _settle(2)
+        # The reload applied and the daemon kept running despite the failed write.
+        assert ctx.config.run_mode == "manual"
+        assert not shutdown_event.is_set()
+        assert not task.done()
+        assert caplog.records
+    finally:
+        await _cancel(task)
+
+
+async def test_unrelated_change_records_no_transition(ctx, monkeypatch, tmp_path):
+    """Only an actual run_mode change appends a transition record."""
+    _align_config(ctx, monkeypatch, tmp_path)
+
+    task, shutdown_event = await _run_watcher(ctx)
+    try:
+        await _settle()
+        _write_config(tmp_path, {"llm": {"model": "other-model"}})
+        await _wait_for(lambda: ctx.config.llm.model == "other-model")
+        await _settle(2)  # give any errant telemetry write a chance to land
+        assert not (ctx.config.workspace_path / "telemetry" / "run_mode.jsonl").exists()
+    finally:
         await _cancel(task)

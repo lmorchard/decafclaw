@@ -29,6 +29,7 @@ from dotenv import load_dotenv
 
 from .config import Config, load_config
 from .config_types import AgentConfig
+from .run_mode import record_transition
 
 log = logging.getLogger(__name__)
 
@@ -247,6 +248,33 @@ def _reapply_model_catalog(config: Config) -> None:
     warn_unresolvable_model_configs(config, catalog)
 
 
+async def _apply_safe_changes(app_ctx, config, new_config, changed) -> None:
+    """Apply safe section changes onto the live config so the next turn sees them.
+
+    Sections whose consumers snapshot at startup get an explicit re-application so
+    the "safe" claim is honest (#149 review). The runtime holder keeps its identity
+    through the reload (it is runtime-only, never diffed); the env re-apply diffs
+    its recorded section against the fresh one.
+    """
+    old_run_mode = config.run_mode
+    for name in changed:
+        setattr(config, name, getattr(new_config, name))
+    if "run_mode" in changed:
+        # Record the transition for the telemetry sidecar (#2656). The write is
+        # fail-open: a telemetry failure never breaks a reload.
+        record_transition(config, old_run_mode, config.run_mode, trigger="config-reload")
+    if "env" in changed:
+        config.runtime.apply_env_update(config.env)
+    if "providers" in changed:
+        _refresh_providers(config)
+    if SKILL_CATALOG_KEYS & set(changed):
+        _rediscover_skills(config)
+    if "model_configs" in changed:
+        _reapply_model_catalog(config)
+    await app_ctx.event_bus.publish({"type": "config_changed", "requires_restart": False, "keys": changed})
+    log.info("Config change applied in place: %s", ", ".join(changed))
+
+
 async def config_change_watcher(
     app_ctx,
     shutdown_event: asyncio.Event,
@@ -340,20 +368,5 @@ async def config_change_watcher(
             return
 
         # Safe sections changed: apply them onto the live config so the next
-        # agent turn picks them up without a process restart. Sections whose
-        # consumers snapshot at startup get an explicit re-application so the
-        # "safe" claim is honest (#149 review). The runtime holder keeps its
-        # identity through the reload (it is runtime-only, never diffed); the
-        # env re-apply diffs its recorded section against the fresh one.
-        for name in changed:
-            setattr(config, name, getattr(new_config, name))
-        if "env" in changed:
-            config.runtime.apply_env_update(config.env)
-        if "providers" in changed:
-            _refresh_providers(config)
-        if SKILL_CATALOG_KEYS & set(changed):
-            _rediscover_skills(config)
-        if "model_configs" in changed:
-            _reapply_model_catalog(config)
-        await app_ctx.event_bus.publish({"type": "config_changed", "requires_restart": False, "keys": changed})
-        log.info("Config change applied in place: %s", ", ".join(changed))
+        # agent turn picks them up without a process restart.
+        await _apply_safe_changes(app_ctx, config, new_config, changed)

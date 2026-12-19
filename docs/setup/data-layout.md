@@ -85,6 +85,7 @@ data/{agent_id}/                    # Admin-level (read-only to workspace tools)
     tool_usage.jsonl                # Tool-usage telemetry
     reflection/metrics.jsonl        # Reflection telemetry
     telemetry/retrieval.jsonl       # Retrieval telemetry (+ loop_breaker.jsonl, archive/)
+    telemetry/run_mode.jsonl        # Run-mode transition records (#2656): timestamp, previous, current, trigger, pid
     .schedule_last_run/             # Per-task last-run timestamps
 ```
 

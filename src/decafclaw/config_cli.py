@@ -4,6 +4,7 @@ Usage:
     python -m decafclaw config show [group] [--reveal]
     python -m decafclaw config get <path>
     python -m decafclaw config set <path> <value>
+    python -m decafclaw mode [set <mode>] [--json]
 """
 
 import argparse
@@ -13,6 +14,7 @@ from dataclasses import fields, replace
 from typing import get_origin
 
 from .config import Config, load_config
+from .run_mode import VALID_RUN_MODES, global_run_mode, parse_run_mode
 
 
 def _print_group(prefix: str, dc_instance, reveal: bool) -> None:
@@ -212,6 +214,18 @@ def cmd_set(args) -> None:
             sys.exit(1)
         parent, field_info, _ = resolved
         value = _coerce_cli_value(field_info, args.value)
+        if args.path == "run_mode":
+            # The trust dial is a closed set (#2656): validate through the
+            # contract parser instead of accepting any string, and reject a
+            # bad value before config.json is opened for writing.
+            parsed = parse_run_mode(value, context="run_mode")
+            if parsed is None:
+                print(
+                    f"Invalid config value for run_mode: {args.value!r}; expected one of: {', '.join(VALID_RUN_MODES)}",
+                    file=sys.stderr,
+                )
+                sys.exit(1)
+            value = parsed.value
         try:
             replace(parent, **{field_info.name: value})
         except (TypeError, ValueError) as exc:
@@ -244,6 +258,81 @@ def cmd_set(args) -> None:
 
     config_path.write_text(json.dumps(file_data, indent=2) + "\n")
     print(f"Set {args.path} = {json.dumps(value) if isinstance(value, list) else value}")
+
+
+def _write_config_value(config: Config, path: str, value: object) -> None:
+    """Write one value into the agent's config.json, preserving every other key.
+
+    Reads the existing file from ``config.agent_path`` (or starts fresh when
+    absent), sets ``path`` (dotted) in the parsed JSON, and writes formatted
+    JSON with a trailing newline. Callers validate the value first — this
+    helper never rejects input.
+    """
+    config_path = config.agent_path / "config.json"
+    if config_path.exists():
+        try:
+            file_data = json.loads(config_path.read_text())
+        except json.JSONDecodeError:
+            file_data = {}
+        if not isinstance(file_data, dict):
+            file_data = {}
+    else:
+        config_path.parent.mkdir(parents=True, exist_ok=True)
+        file_data = {}
+
+    parts = path.split(".")
+    d = file_data
+    for part in parts[:-1]:
+        if not isinstance(d.get(part), dict):
+            d[part] = {}
+        d = d[part]
+    d[parts[-1]] = value
+    config_path.write_text(json.dumps(file_data, indent=2) + "\n")
+
+
+def mode_main(argv: list[str] | None = None) -> None:
+    """Read or switch the global run-mode trust dial (#2656).
+
+    ``decafclaw mode`` prints the effective mode (env > config.json >
+    default, via ``load_config``). ``decafclaw mode set <mode>`` validates
+    with :func:`parse_run_mode`, persists ``run_mode`` into config.json, and
+    prints the stored value. ``--json`` prints a single ``{"run_mode": ...}``
+    object for machine read-back. Invalid input exits 1 before any file is
+    written.
+    """
+    parser = argparse.ArgumentParser(
+        prog="decafclaw mode",
+        description="Read or switch the global run-mode trust dial (auto, supervised, manual).",
+    )
+    parser.add_argument("command", nargs="?", help="'set <mode>' persists a new run mode")
+    parser.add_argument("mode_value", nargs="?", metavar="mode", help="New run mode value (with 'set')")
+    parser.add_argument("--json", action="store_true", help='Print {"run_mode": "..."} for machine read-back')
+    args = parser.parse_args(argv)
+
+    if args.command == "set":
+        if not args.mode_value:
+            parser.error(f"a run mode value is required (one of: {', '.join(VALID_RUN_MODES)})")
+        parsed = parse_run_mode(args.mode_value, context="mode set")
+        if parsed is None:
+            print(
+                f"Invalid run mode {args.mode_value!r}; expected one of: {', '.join(VALID_RUN_MODES)}",
+                file=sys.stderr,
+            )
+            sys.exit(1)
+        config = load_config()
+        _write_config_value(config, "run_mode", parsed.value)
+        effective = parsed.value
+    elif args.command is not None:
+        parser.error(f"unknown mode command: {args.command!r} (expected 'set')")
+        return  # unreachable: parser.error exits
+    else:
+        config = load_config()
+        effective = global_run_mode(config).value
+
+    if args.json:
+        print(json.dumps({"run_mode": effective}))
+    else:
+        print(effective)
 
 
 # Mapping of env var names → JSON config paths
