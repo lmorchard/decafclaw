@@ -19,6 +19,7 @@ from starlette.routing import BaseRoute, Mount, WebSocketRoute
 from starlette.staticfiles import StaticFiles
 from starlette.types import Receive, Scope, Send
 
+from .browser_bridge import BrowserBridge, set_browser_bridge, ws_browser_endpoint
 from .mattermost_ui import get_token_registry
 from .web.aside_routes import aside_router
 from .web.bookmarks import KINDS_BY_TARGET, BookmarkStore, validate_bookmark_path
@@ -949,6 +950,17 @@ async def ws_chat(websocket):
     )
 
 
+async def ws_browser(websocket):
+    """WebSocket entry point for the browser extension sensory bridge (#2152).
+
+    Defers to `browser_bridge.ws_browser_endpoint`, which authenticates the
+    extension's token and serves its frame loop against the bridge published
+    on ``app.state.browser_bridge``.
+    """
+    state = websocket.app.state
+    await ws_browser_endpoint(websocket, state.config, state.browser_bridge)
+
+
 # The terminal resource's route lives in web/terminal_routes.py; create_app
 # aggregates it. Its gateway is the same `web/websocket.py` module as ws_chat.
 
@@ -1206,6 +1218,9 @@ def create_app(config, event_bus, app_ctx=None, manager=None) -> FastAPI:
         # in that order.
         *widget_router.routes,
         WebSocketRoute("/ws/chat", ws_chat),
+        # The browser extension sensory bridge (#2152): the extension's
+        # service worker connects here; browser_* tools query it.
+        WebSocketRoute("/ws/browser", ws_browser),
         # The terminal resource's route lives in web/terminal_routes.py; its
         # router registers it in its historical position.
         *terminal_router.routes,
@@ -1257,6 +1272,12 @@ def create_app(config, event_bus, app_ctx=None, manager=None) -> FastAPI:
     app.state.event_bus = event_bus
     app.state.manager = manager
     app.state.app_ctx = app_ctx
+    # Sensory bridge for the browser companion extension (#2152). One bridge
+    # per app, published module-wide so tool calls (which only receive a
+    # Context) can find it; the /ws/browser route serves extension clients.
+    browser_bridge = BrowserBridge()
+    app.state.browser_bridge = browser_bridge
+    set_browser_bridge(browser_bridge)
     from .terminals import TerminalRegistry
 
     app.state.terminal_registry = TerminalRegistry(config)

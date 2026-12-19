@@ -299,6 +299,11 @@ class HttpConfig:
     # same-origin and needs no entry. Env: ``HTTP_ALLOWED_ORIGINS`` (JSON
     # array or comma-separated).
     allowed_origins: list[str] = field(default_factory=list)
+    # How long the browser page-sensing tools (``browser_get_active_tab``,
+    # ``browser_read_selection``, #2152) wait for the browser extension to
+    # answer an on-demand query over the sensory bridge (``/ws/browser``).
+    # Env: ``HTTP_BROWSER_BRIDGE_TIMEOUT_SEC``.
+    browser_bridge_timeout_sec: float = 10.0
 
 
 @dataclass

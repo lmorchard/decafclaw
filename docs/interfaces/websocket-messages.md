@@ -133,7 +133,7 @@ Server is asking the user to approve or deny a pending action (tool call, end-of
 
 ### `confirmation_response`
 
-Replay of a prior confirmation response, forwarded to all tabs so non-originating tabs clear the widget.
+Replay of a prior confirmation response, forwarded to all tabs so non-originating tabs clear the widget. `timed_out` marks a denial the server synthesized when its own deadline expired, so a client can tell a timeout from a human decision (issue #1675).
 
 **Fields:**
 
@@ -141,6 +141,7 @@ Replay of a prior confirmation response, forwarded to all tabs so non-originatin
 - `confirmation_id` — string
 - `approved` — boolean
 - `data` — object?
+- `timed_out` — boolean?
 
 ### `conv_history`
 

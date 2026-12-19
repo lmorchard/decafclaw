@@ -1,8 +1,8 @@
 {
   "token_estimate": {
     "active_tool_count": 39,
-    "deferred_text_tokens": 1472,
-    "deferred_tool_count": 135,
+    "deferred_text_tokens": 1510,
+    "deferred_tool_count": 137,
     "deferred_tools": [
       "admin_append",
       "admin_delete",
@@ -18,6 +18,8 @@
       "agent_review_scan",
       "ask_user_multiple_choice",
       "ask_user_text",
+      "browser_get_active_tab",
+      "browser_read_selection",
       "calendar_cancel",
       "calendar_create",
       "calendar_list",
@@ -143,7 +145,7 @@
     "guidance_text_tokens": 176,
     "system_prompt_tokens": 9118,
     "tool_definitions_tokens": 11824,
-    "tool_surface_tokens": 13472
+    "tool_surface_tokens": 13510
   },
   "tools": [
     {

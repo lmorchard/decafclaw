@@ -226,6 +226,7 @@ class SrvConfirmationResponse(TypedDict):
     confirmation_id: str
     approved: bool
     data: NotRequired[dict[str, object]]
+    timed_out: NotRequired[bool]
 
 
 class SrvConvHistory(TypedDict):

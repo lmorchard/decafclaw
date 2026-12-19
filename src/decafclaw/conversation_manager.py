@@ -2442,6 +2442,7 @@ class ConversationManager:
                     "type": "confirmation_response",
                     "confirmation_id": request.confirmation_id,
                     "approved": False,
+                    "timed_out": True,
                 },
             )
         # Note: when ``_promote_next_confirmation_unlocked`` promoted
