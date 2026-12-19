@@ -13,11 +13,17 @@ copied; the rest pass through by reference) plus an :class:`ImageBudgetReport`
 for context diagnostics.
 
 Dual clamp, in order: (1) image count, then (2) total serialized request bytes.
-Only **user-role** messages carry images today (assistant/tool content is
-string-typed), so the budget counts and evicts ``image_url`` parts there only.
-Eviction is oldest-first; the newest message's images are protected while they
-fit the byte room. Mirrors oh-my-pi's ``provider-image-budget`` (64 KB request
-envelope, count-then-byte clamp, assistant images excluded as model outputs).
+Replayed input images ride two roles: **user** messages (uploads) and **tool**
+messages (tool-result media, #2694). Assistant images are model outputs and are
+never replayed, so they stay excluded. Eviction is oldest-first; the newest
+message's images are protected while they fit the byte room. Mirrors oh-my-pi's
+``provider-image-budget`` (64 KB request envelope, count-then-byte clamp,
+assistant images excluded as model outputs).
+
+Tool-result images also get a stricter rolling retention
+(``image_budget.tool_result_max_images``, default 2): in a multi-step loop only
+the newest frames stay in active context, so five screenshots do not accumulate
+five full frames of payload. Older frames become concise omission notices.
 
 See docs/architecture/context-composer.md and docs/tools/file-attachments.md.
 """
@@ -55,9 +61,12 @@ class ImageBudgetReport:
     provider_type: str | None = None
     max_images: int | None = None  # count cap used (None = unenforced)
     max_request_bytes: int | None = None  # byte cap used (None = unenforced)
+    max_tool_images: int | None = None  # rolling tool-result retention (None = unenforced)
     vision_unsupported: bool = False  # True when supports_vision=False forced notices
     images_included: int = 0  # image parts actually serialized to the provider
     images_omitted: int = 0  # image parts replaced by omission notices
+    tool_images_included: int = 0  # of which came from tool results (#2694)
+    tool_images_omitted: int = 0  # tool-result images replaced by notices
     inline_bytes: int = 0  # bytes of the included images (base64 + data-URL header)
     other_bytes: int = 0  # serialized bytes of non-image content (text + tools)
     envelope_bytes: int = ENVELOPE_RESERVATION_BYTES  # reserved for post-clamp fields
@@ -91,24 +100,50 @@ def _image_part_bytes(part: dict) -> int:
     return _inline_part_bytes(part)
 
 
-def _user_image_messages(llm_history: list[dict]):
-    """Yield ``(message_index, [part_indices])`` for user messages with images.
+def _image_messages(llm_history: list[dict], roles: frozenset[str]):
+    """Yield ``(message_index, [part_indices])`` for replayed images by role.
 
-    Only user-role messages carry images today, so the budget operates there
-    only. Messages are yielded in list order (oldest first); part indices are in
-    content order. Assistant/tool image parts (model outputs, never replayed as
-    inputs) are deliberately ignored — counting them would inflate the drop
-    budget and evict user images the provider was happy to accept.
+    Messages are yielded in list order (oldest first); part indices are in
+    content order. Only the requested roles are considered: assistant images
+    are model outputs, never replayed as inputs, so counting them would inflate
+    the drop budget and evict input images the provider was happy to accept.
+    User messages count inline documents (``file_data``) alongside images;
+    tool messages only carry images (#2694).
     """
     for i, m in enumerate(llm_history):
-        if not isinstance(m, dict) or m.get("role") != "user":
+        if not isinstance(m, dict) or m.get("role") not in roles:
             continue
         content = m.get("content")
         if not isinstance(content, list):
             continue
-        part_indices = [j for j, p in enumerate(content) if _is_inline_part(p)]
+        if "tool" in roles and m.get("role") == "tool":
+            part_indices = [j for j, p in enumerate(content) if _is_image_part(p)]
+        else:
+            part_indices = [j for j, p in enumerate(content) if _is_inline_part(p)]
         if part_indices:
             yield i, part_indices
+
+
+def _tool_image_messages(llm_history: list[dict]):
+    """Yield image parts in tool-role messages (tool-result frames, #2694)."""
+    return _image_messages(llm_history, frozenset({"tool"}))
+
+
+def _resolved_tool_limit(config) -> int | None:
+    """Resolve ``image_budget.tool_result_max_images``, failing open.
+
+    ``None`` disables the rolling retention; a negative or malformed value is
+    treated the same way. ``0`` omits every tool-result image.
+    """
+    raw = getattr(getattr(config, "image_budget", None), "tool_result_max_images", None)
+    if raw is None:
+        return None
+    try:
+        limit = int(raw)
+    except (TypeError, ValueError):
+        log.warning("image_budget: non-numeric tool_result_max_images=%r; disabling retention", raw)
+        return None
+    return limit if limit >= 0 else None
 
 
 def _resolve(config, model_name: str):
@@ -160,17 +195,38 @@ def _attachment_is_inline(mime: str) -> bool:
     return mime in INLINE_DOCUMENT_MIME_TYPES
 
 
+def _inline_descriptors(original: dict) -> list[dict]:
+    """Inlinable file descriptors from an archived message.
+
+    User uploads archive ``attachments``; tool-result media archives a
+    ``media`` render descriptor list (#2044). Both name the file and its MIME
+    type, which is all the notice attribution needs.
+    """
+    atts = original.get("attachments")
+    if atts:
+        return list(atts)
+    media = original.get("media")
+    if media:
+        return [
+            {"filename": item.get("filename"), "mime_type": item.get("content_type")}
+            for item in media
+            if isinstance(item, dict)
+        ]
+    return []
+
+
 def _omission_notice(
     originals: list[dict] | None,
     msg_index: int,
     image_ordinal: int = 0,
     image_part_count: int | None = None,
     kind: str = "image",
+    reason: str = "provider payload limit",
 ) -> str:
     """Omission-notice text for an evicted inline payload.
 
-    Attributes the pre-resolve attachment filename to this part: the k-th inline
-    part in a message maps to the k-th inlinable attachment (the order
+    Attributes the pre-resolve filename to this part: the k-th inline part in a
+    message maps to the k-th inlinable attachment (the order
     :func:`decafclaw.attachments.resolve_attachments` inlines them). A uniform
     fallback is used when no filename can be attributed (no ``originals``, an
     unattributable ordinal, or a missing-file shift). The filename lets the
@@ -184,21 +240,22 @@ def _omission_notice(
     notice.
 
     ``kind`` distinguishes an image from an inline document in the fallback text
-    (#2255) — "image omitted" would be wrong for a PDF.
+    (#2255) — "image omitted" would be wrong for a PDF. ``reason`` distinguishes
+    the provider payload clamp from the rolling tool-result retention (#2694).
     """
     noun = "document" if kind == "file_data" else "image"
     if originals is not None and 0 <= msg_index < len(originals):
-        atts = originals[msg_index].get("attachments") or []
+        atts = _inline_descriptors(originals[msg_index])
         names = [
             a.get("filename")
             for a in atts
             if _attachment_is_inline(a.get("mime_type") or "") and _attachment_kind(a.get("mime_type") or "") == kind
         ]
         if image_part_count is not None and len(names) != image_part_count:
-            return f"[{noun} omitted: provider payload limit]"
+            return f"[{noun} omitted: {reason}]"
         if 0 <= image_ordinal < len(names) and names[image_ordinal]:
-            return f"[{noun} omitted: provider payload limit ({names[image_ordinal]})]"
-    return f"[{noun} omitted: provider payload limit]"
+            return f"[{noun} omitted: {reason} ({names[image_ordinal]})]"
+    return f"[{noun} omitted: {reason}]"
 
 
 def _other_serialized_bytes(llm_history: list[dict], tools: list[dict] | None) -> int:
@@ -226,6 +283,81 @@ def _other_serialized_bytes(llm_history: list[dict], tools: list[dict] | None) -
     return len(json.dumps(body, ensure_ascii=False).encode("utf-8"))
 
 
+def _plan_evictions(
+    llm_history: list[dict],
+    img_msgs: list[tuple[int, list[int]]],
+    tool_msgs: list[tuple[int, list[int]]],
+    *,
+    max_images: int | None,
+    max_request_bytes: int | None,
+    max_tool_images: int | None,
+    supports_vision: bool | None,
+    tools: list[dict] | None,
+) -> tuple[dict[int, dict[int, str | None]], int]:
+    """Choose which image parts to evict, with the notice reason for each.
+
+    Returns ``(evict_by_msg, other_bytes)``: part indices per message mapped to
+    their notice reason (``None`` = provider payload limit), and the measured
+    non-image serialized bytes (0 when the byte dimension is unenforced).
+    """
+    # part evictions mapped to their notice reason; None = provider payload limit
+    evict_by_msg: dict[int, dict[int, str | None]] = {}
+
+    def mark(msg_index: int, part_index: int, reason: str | None = None) -> None:
+        evict_by_msg.setdefault(msg_index, {}).setdefault(part_index, reason)
+
+    def is_evicted(msg_index: int, part_index: int) -> bool:
+        return part_index in evict_by_msg.get(msg_index, {})
+
+    if supports_vision is False:
+        # The model cannot see images: every image part becomes a notice. No
+        # budget math — sending pixels to a non-vision model is pure waste.
+        for mi, pidxs in img_msgs:
+            for pi in pidxs:
+                mark(mi, pi)
+        return evict_by_msg, 0
+
+    # -- Tool-result rolling retention (newest frames kept, #2694) --
+    if max_tool_images is not None:
+        tool_images = [(mi, pi) for mi, pidxs in tool_msgs for pi in pidxs]
+        excess = len(tool_images) - max_tool_images
+        for mi, pi in tool_images[: max(excess, 0)]:  # list order = oldest first
+            mark(mi, pi, "tool-result retention")
+
+    # -- Count clamp (oldest-first, part-level) --
+    if max_images is not None:
+        survivors = [(mi, pi) for mi, pidxs in img_msgs for pi in pidxs if not is_evicted(mi, pi)]
+        excess = len(survivors) - max_images
+        for mi, pi in survivors[: max(excess, 0)]:
+            mark(mi, pi)
+
+    if max_request_bytes is None:
+        return evict_by_msg, 0
+
+    # -- Byte clamp (protect newest while they fit; evict oldest-first) --
+    other_bytes = _other_serialized_bytes(llm_history, tools)
+    image_room = max_request_bytes - other_bytes - ENVELOPE_RESERVATION_BYTES
+    if image_room <= 0:
+        # Non-image content alone fills the body; no image can fit.
+        for mi, pidxs in img_msgs:
+            for pi in pidxs:
+                mark(mi, pi)
+        return evict_by_msg, other_bytes
+
+    kept = 0
+    for mi, pidxs in reversed(img_msgs):  # newest first
+        surviving = [pi for pi in pidxs if not is_evicted(mi, pi)]
+        msg_bytes = sum(_image_part_bytes(llm_history[mi]["content"][pi]) for pi in surviving)
+        if msg_bytes == 0:
+            continue
+        if kept + msg_bytes <= image_room:
+            kept += msg_bytes  # keep this message's images
+        else:
+            for pi in surviving:
+                mark(mi, pi)
+    return evict_by_msg, other_bytes
+
+
 def apply_image_budget(
     config,
     model_name: str,
@@ -241,9 +373,9 @@ def apply_image_budget(
         model_name: The active model name (a ``model_configs`` key); empty falls
             back to the effective default. Resolved fresh on every call, so a
             provider/config change between calls uses the new limits.
-        llm_history: The message list **after** ``resolve_attachments`` (the
-            outbound request view). Image parts in user-role messages are the
-            clamp target. Never mutated.
+        llm_history: The message list **after** ``resolve_attachments`` and
+            ``resolve_tool_media`` (the outbound request view). Image parts in
+            user- and tool-role messages are the clamp target. Never mutated.
         originals: The message list **before** ``resolve_attachments`` (same
             order as ``llm_history``), used to attribute filenames to omission
             notices. Optional; a uniform fallback is used without it.
@@ -256,58 +388,24 @@ def apply_image_budget(
         evicted image parts are replaced by omission-notice text parts.
     """
     provider_type, max_images, max_request_bytes, supports_vision = _resolve(config, model_name)
+    max_tool_images = _resolved_tool_limit(config)
 
-    img_msgs = list(_user_image_messages(llm_history))
+    tool_msgs = list(_tool_image_messages(llm_history))
+    # Every replayed input image, in message order (oldest first), so the
+    # count/byte clamps treat uploads and tool frames on one timeline.
+    img_msgs = list(_image_messages(llm_history, frozenset({"user", "tool"})))
     total_images = sum(len(p) for _, p in img_msgs)
 
-    evict_by_msg: dict[int, set[int]] = {}
-
-    def mark(msg_index: int, part_index: int) -> None:
-        evict_by_msg.setdefault(msg_index, set()).add(part_index)
-
-    other_bytes = 0  # measured only when the byte dimension is enforced
-
-    if supports_vision is False:
-        # The model cannot see images: every image part becomes a notice. No
-        # budget math — sending pixels to a non-vision model is pure waste.
-        for mi, pidxs in img_msgs:
-            for pi in pidxs:
-                mark(mi, pi)
-    else:
-        # -- Count clamp (oldest-first, part-level) --
-        if max_images is not None and total_images > max_images:
-            remaining = total_images - max_images
-            for mi, pidxs in img_msgs:  # list order = oldest first
-                if remaining <= 0:
-                    break
-                for pi in pidxs:
-                    if remaining <= 0:
-                        break
-                    mark(mi, pi)
-                    remaining -= 1
-
-        # -- Byte clamp (protect newest while they fit; evict oldest-first) --
-        if max_request_bytes is not None:
-            other_bytes = _other_serialized_bytes(llm_history, tools)
-            image_room = max_request_bytes - other_bytes - ENVELOPE_RESERVATION_BYTES
-            if image_room <= 0:
-                # Non-image content alone fills the body; no image can fit.
-                for mi, pidxs in img_msgs:
-                    for pi in pidxs:
-                        mark(mi, pi)
-            else:
-                kept = 0
-                for mi, pidxs in reversed(img_msgs):  # newest first
-                    already = evict_by_msg.get(mi, set())
-                    surviving = [pi for pi in pidxs if pi not in already]
-                    msg_bytes = sum(_image_part_bytes(llm_history[mi]["content"][pi]) for pi in surviving)
-                    if msg_bytes == 0:
-                        continue
-                    if kept + msg_bytes <= image_room:
-                        kept += msg_bytes  # keep this message's images
-                    else:
-                        for pi in surviving:
-                            mark(mi, pi)
+    evict_by_msg, other_bytes = _plan_evictions(
+        llm_history,
+        img_msgs,
+        tool_msgs,
+        max_images=max_images,
+        max_request_bytes=max_request_bytes,
+        max_tool_images=max_tool_images,
+        supports_vision=supports_vision,
+        tools=tools,
+    )
 
     # -- Apply evictions (copy only affected messages; never mutate originals) --
     new_history = _apply_evictions(llm_history, originals, evict_by_msg)
@@ -316,20 +414,29 @@ def apply_image_budget(
     included = 0
     inline_bytes = 0
     for mi, pidxs in img_msgs:
-        dropped = evict_by_msg.get(mi, set())
         for pi in pidxs:
-            if pi in dropped:
+            if pi in evict_by_msg.get(mi, {}):
                 continue
             included += 1
             inline_bytes += _inline_part_bytes(llm_history[mi]["content"][pi])
+
+    tool_included = 0
+    for mi, pidxs in tool_msgs:
+        for pi in pidxs:
+            if pi not in evict_by_msg.get(mi, {}):
+                tool_included += 1
+    total_tool = sum(len(p) for _, p in tool_msgs)
 
     report = ImageBudgetReport(
         provider_type=provider_type,
         max_images=max_images,
         max_request_bytes=max_request_bytes,
+        max_tool_images=max_tool_images,
         vision_unsupported=supports_vision is False,
         images_included=included,
         images_omitted=total_images - included,
+        tool_images_included=tool_included,
+        tool_images_omitted=total_tool - tool_included,
         inline_bytes=inline_bytes,
         other_bytes=other_bytes,  # measured in the byte clamp above (0 when unenforced)
         envelope_bytes=ENVELOPE_RESERVATION_BYTES if max_request_bytes is not None else 0,
@@ -337,10 +444,11 @@ def apply_image_budget(
 
     if report.images_omitted:
         log.info(
-            "image_budget[%s]: omitted %d/%d images (%d inline bytes kept of room; other=%dB)",
+            "image_budget[%s]: omitted %d/%d images (%d tool-result; %d inline bytes kept; other=%dB)",
             provider_type or "?",
             report.images_omitted,
             total_images,
+            report.tool_images_omitted,
             inline_bytes,
             report.other_bytes,
         )
@@ -351,23 +459,24 @@ def apply_image_budget(
 def _apply_evictions(
     llm_history: list[dict],
     originals: list[dict] | None,
-    evict_by_msg: dict[int, set[int]],
+    evict_by_msg: dict[int, dict[int, str | None]],
 ) -> list[dict]:
     """Return a new message list with evicted image parts replaced by notices.
 
     Messages without evictions pass through by reference (identity preserved, so
     unchanged turns keep their prompt-cache prefix). A message with any eviction
     is copied with each evicted image part replaced by an omission-notice text
-    part, in place. The input list and its messages are never mutated.
+    part, in place. The input list and its messages are never mutated. Each
+    evicted part carries its notice reason (``None`` = provider payload limit).
     """
     if not evict_by_msg:
         return llm_history
 
     new = []
     for i, m in enumerate(llm_history):
-        part_set = evict_by_msg.get(i)
+        part_reasons = evict_by_msg.get(i)
         content = m.get("content") if isinstance(m, dict) else None
-        if not part_set or not isinstance(content, list):
+        if not part_reasons or not isinstance(content, list):
             new.append(m)
             continue
         # Map each content index to its ordinal among the message's image parts,
@@ -380,12 +489,17 @@ def _apply_evictions(
         new_content = []
         for j, p in enumerate(content):
             if _is_inline_part(p):
-                if j in part_set:
+                if j in part_reasons:
                     new_content.append(
                         {
                             "type": "text",
                             "text": _omission_notice(
-                                originals, i, ordinal, image_part_count, p.get("type", "image_url")
+                                originals,
+                                i,
+                                ordinal,
+                                image_part_count,
+                                p.get("type", "image_url"),
+                                part_reasons[j] or "provider payload limit",
                             ),
                         }
                     )

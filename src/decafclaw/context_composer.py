@@ -519,9 +519,12 @@ class ContextComposer:
                 "image_budget": {
                     "images_included": image_report.images_included,
                     "images_omitted": image_report.images_omitted,
+                    "tool_images_included": image_report.tool_images_included,
+                    "tool_images_omitted": image_report.tool_images_omitted,
                     "inline_bytes": image_report.inline_bytes,
                     "other_bytes": image_report.other_bytes,
                     "max_images": image_report.max_images,
+                    "max_tool_images": image_report.max_tool_images,
                     "max_request_bytes": image_report.max_request_bytes,
                     "provider_type": image_report.provider_type,
                     "vision_unsupported": image_report.vision_unsupported,

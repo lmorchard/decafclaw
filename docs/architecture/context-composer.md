@@ -191,11 +191,14 @@ All clearing is in-memory only; `archive.jsonl` retains full outputs.
 
 ## Image / payload budget
 
-`apply_image_budget` (`src/decafclaw/image_budget.py`) clamps outbound multimodal user messages after `resolve_attachments`:
-1. Count clamp (`max_images`, evicts oldest first)
-2. Byte clamp (`max_request_bytes` minus non-image bytes and 64 KB envelope reservation; keeps newest images)
+`apply_image_budget` (`src/decafclaw/image_budget.py`) clamps outbound replayed input images after `resolve_attachments` and `resolve_tool_media` (#2694):
+1. Tool-result rolling retention (`tool_result_max_images`, default 2; newest tool frames kept, older ones become notices)
+2. Count clamp (`max_images`, evicts oldest first across user uploads and tool results)
+3. Byte clamp (`max_request_bytes` minus non-image bytes and 64 KB envelope reservation; keeps newest images)
 
-Evicted images become `[image omitted: provider image limit (filename)]`; `supports_vision: false` omits all images. Defaults: `openai`/`openai-compat`: 1,500 images / 512 MB; `vertex`: 3,000 images / 256 MB; `openai-responses`/`litellm`/`scripted`: unenforced unless overridden in `image_budget.providers`.
+Evicted images become `[image omitted: provider payload limit (filename)]`; the rolling retention uses `[image omitted: tool-result retention (filename)]`. `supports_vision: false` omits all images. Defaults: `openai`/`openai-compat`: 1,500 images / 512 MB; `vertex`: 3,000 images / 256 MB; `openai-responses`/`litellm`/`scripted`: unenforced unless overridden in `image_budget.providers`.
+
+Tool-result images are archived as a `media` render descriptor on the tool message, not as request content. `resolve_tool_media` (`src/decafclaw/attachments.py`) reads those workspace files back into ephemeral `image_url` parts with the same magic-byte confirmation and downscale path as uploads, so archived JSONL is never rewritten. Providers translate them per wire form: Vertex adds sibling `inlineData` parts to the user `Content` holding the `functionResponse`; OpenAI Responses maps them to `input_image` items inside `function_call_output`; openai-compat keeps the tool body text-only and injects a transient `user` image message after the tool batch (degrading to text on endpoints that reject image content). Mattermost-uploaded tool media has no workspace file, so it is not forwarded.
 
 Before the budget runs, `resolve_attachments` confirms images with magic bytes (#137) and bounds them by `http.max_image_embed_bytes`. Since #1011 an over-cap image is downscaled with Pillow (`src/decafclaw/image_downscale.py`) into a cached copy under `<conversation_dir>/embed_cache/` and embedded as that copy; the #137 "too large" placeholder remains the fail-open fallback. Because the first resize of a large photo takes hundreds of milliseconds, `compose()` runs `assemble_provider_history` (attachment resolution included) in a worker thread via `asyncio.to_thread`, so the resize never blocks the event loop; the same offload covers the post-compaction recompose (`agent.py`) and the side-question snapshot (`conversation_manager.py`).
 
