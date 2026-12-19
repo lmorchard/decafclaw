@@ -114,12 +114,64 @@ describe('createConfirmationTracker', () => {
     expect(timeouts).toHaveLength(1);
   });
 
-  it('ignores restore payloads without a confirmation id', () => {
+  it('treats a snapshot without a confirmation as nothing pending', () => {
     const { tracker, changes } = makeTracker();
 
     expect(tracker.restore(undefined)).toBeNull();
     expect(tracker.restore({ tool: 'shell' })).toBeNull();
     expect(changes).toEqual([]);
+  });
+
+  it('clears a confirmation resolved while the socket was down', () => {
+    const { tracker, changes, timeouts } = makeTracker();
+    tracker.request(REQUEST);
+
+    vi.advanceTimersByTime(10_000);
+    // The reconnect reply proves nothing is pending any more, so the banner
+    // goes away and the fallback timer cannot speak a false timeout.
+    expect(tracker.restore(undefined)).toBeNull();
+
+    expect(changes).toEqual(['c1', null]);
+    expect(tracker.pending()).toBeNull();
+
+    vi.advanceTimersByTime(120_000);
+    expect(timeouts).toHaveLength(0);
+  });
+
+  it('keeps one countdown across repeated reconnect replies', () => {
+    const { tracker, timeouts } = makeTracker();
+    tracker.request(REQUEST);
+
+    vi.advanceTimersByTime(20_000);
+    expect(tracker.restore(REQUEST)).toBeNull();
+    vi.advanceTimersByTime(20_000);
+    expect(tracker.restore(REQUEST)).toBeNull();
+
+    // Still the original 60s deadline, not 60s from the last reply.
+    vi.advanceTimersByTime(19_000);
+    expect(timeouts).toHaveLength(0);
+    vi.advanceTimersByTime(1_000);
+    expect(timeouts).toHaveLength(1);
+    vi.advanceTimersByTime(60_000);
+    expect(timeouts).toHaveLength(1);
+  });
+
+  it('a snapshot with a different confirmation replaces the tracked one', () => {
+    const { tracker, changes, timeouts } = makeTracker();
+    tracker.request(REQUEST);
+
+    const restored = tracker.restore({ ...REQUEST, confirmation_id: 'c2', timeout: 30 });
+
+    expect(restored?.confirmationId).toBe('c2');
+    expect(changes).toEqual(['c1', 'c2']);
+    expect(tracker.pending()?.confirmationId).toBe('c2');
+
+    // c2's 30s deadline fires first; c1's cancelled timer never fires.
+    vi.advanceTimersByTime(30_000);
+    expect(timeouts).toHaveLength(1);
+    expect(tracker.pending()).toBeNull();
+    vi.advanceTimersByTime(60_000);
+    expect(timeouts).toHaveLength(1);
   });
 
   it('clear drops the pending approval and its timer', () => {

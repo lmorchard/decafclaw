@@ -24,9 +24,15 @@ export interface ConfirmationTrackerOptions {
 
 export interface ConfirmationTracker {
   pending(): PendingApproval | null;
-  /** A live `confirm_request` arrived. */
+  /**
+   * A live `confirm_request` arrived.
+   */
   request(event: ConfirmRequestEvent): PendingApproval;
-  /** The live request repeated in `conv_selected`/`conv_history`. */
+  /**
+   * Apply an authoritative `conv_selected`/`conv_history` snapshot. A
+   * repeated request keeps its running countdown; an absent or different
+   * request clears whatever was tracked.
+   */
   restore(payload: unknown): PendingApproval | null;
   /** A `confirmation_response` arrived; reports how it resolved. */
   respond(event: { confirmation_id?: unknown; timed_out?: unknown }): ConfirmationOutcome;
@@ -84,11 +90,23 @@ export function createConfirmationTracker(
     },
 
     restore(payload) {
+      // These replies are authoritative for the conversation: the server
+      // reports whatever confirmation is live for it. Treat a payload without
+      // an id as "nothing pending" so a confirmation resolved while the socket
+      // was down cannot survive as a stale banner or a fallback timeout.
       if (!payload || typeof payload !== 'object') {
+        if (pending) {
+          cancelTimer();
+          setPending(null);
+        }
         return null;
       }
       const approval = parseConfirmRequest(payload as ConfirmRequestEvent);
       if (!approval.confirmationId) {
+        if (pending) {
+          cancelTimer();
+          setPending(null);
+        }
         return null;
       }
       // A re-select or reconnect reply repeats the request we already track;
@@ -96,6 +114,7 @@ export function createConfirmationTracker(
       if (pending && pending.confirmationId === approval.confirmationId) {
         return null;
       }
+      // A different live confirmation supersedes the tracked one outright.
       setPending(approval);
       arm(approval);
       return approval;
