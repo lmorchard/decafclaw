@@ -13,6 +13,7 @@ Two layers are pinned:
 """
 
 import asyncio
+import json
 import time
 
 import pytest
@@ -235,8 +236,6 @@ async def test_bridge_ignores_unknown_frames(connected_bridge):
 
 async def test_bridge_drops_malformed_frames(connected_bridge):
     """Invalid JSON and binary frames must not kill the connection."""
-    import json
-
     bridge, ws = connected_bridge
     await ws.feed_error(json.JSONDecodeError("Expecting value", "{", 0))
     await ws.feed_error(KeyError("text"))  # starlette receive_json on a binary frame
@@ -244,6 +243,61 @@ async def test_bridge_drops_malformed_frames(connected_bridge):
     assert await _wait_until(lambda: len(ws.sent) == 1)
     assert ws.sent[0] == {"type": "pong"}
     assert bridge.client_count == 1
+
+
+async def test_bridge_survives_pathologically_nested_frame():
+    """Parser-stack overflow on one frame is a malformed frame, not a crash."""
+
+    class JsonParsingWS(FakeWS):
+        async def receive_json(self):
+            msg = await super().receive_json()
+            return json.loads(msg) if isinstance(msg, str) else msg
+
+    bridge = BrowserBridge()
+    ws = JsonParsingWS()
+    task = asyncio.create_task(bridge.handle_connection(ws, username="les"))
+    await _wait_until(lambda: bridge.client_count == 1)
+    try:
+        # Python 3.13's C JSON scanner tolerates several thousand levels, so
+        # nest far past any interpreter's recursion limit.
+        depth = 100_000
+        await ws.feed("[" * depth + "]" * depth)
+        await ws.feed({"type": "ping"})
+        assert await _wait_until(lambda: len(ws.sent) == 1)
+        assert ws.sent[0] == {"type": "pong"}
+        assert bridge.client_count == 1
+    finally:
+        await ws.disconnect()
+        await asyncio.gather(task, return_exceptions=True)
+
+
+async def test_bridge_cancel_during_send_leaves_no_pending():
+    """Cancelling a request mid-send must not strand its ``_pending`` entry."""
+    bridge = BrowserBridge()
+    send_started = asyncio.Event()
+    release = asyncio.Event()
+
+    class BlockingSendWS(FakeWS):
+        async def send_json(self, msg):
+            send_started.set()
+            await release.wait()
+            await super().send_json(msg)
+
+    ws = BlockingSendWS()
+    task = asyncio.create_task(bridge.handle_connection(ws, username="les"))
+    await _wait_until(lambda: bridge.client_count == 1)
+    try:
+        request = asyncio.create_task(bridge.request("get_active_tab", username="les"))
+        await asyncio.wait_for(send_started.wait(), 2)
+        assert bridge._pending
+        request.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await request
+        assert bridge._pending == {}
+    finally:
+        release.set()
+        await ws.disconnect()
+        await asyncio.gather(task, return_exceptions=True)
 
 
 async def test_bridge_refuses_user_without_client(connected_bridge):

@@ -112,14 +112,21 @@ class BrowserBridge:
                     msg = await websocket.receive_json()
                 except WebSocketDisconnect:
                     break
+                except RecursionError as e:
+                    # Pathologically nested JSON overflows the parser's stack.
+                    # RecursionError subclasses RuntimeError, so it must be
+                    # caught before the shutdown clause below; the frame is
+                    # consumed, so dropping it keeps the connection alive.
+                    log.info("browser bridge: dropping malformed frame: %s", e)
+                    continue
                 except RuntimeError as e:
                     # Server shutdown closes the socket under us.
                     log.debug("browser bridge: receive stopped: %s", e)
                     break
                 except (ValueError, KeyError) as e:
                     # Invalid JSON raises JSONDecodeError (a ValueError); a
-                    # binary frame has no "text" key (KeyError). Bad frames
-                    # are dropped, never fatal to the connection.
+                    # binary frame has no "text" key (KeyError). Both frames are
+                    # consumed, so dropping them is never fatal to the connection.
                     log.info("browser bridge: dropping malformed frame: %s", e)
                     continue
                 await self._handle_frame(client, msg)
@@ -213,17 +220,20 @@ class BrowserBridge:
         loop = asyncio.get_running_loop()
         fut: asyncio.Future = loop.create_future()
         self._pending[rid] = (fut, client)
-        try:
-            await client.ws.send_json({"type": "request", "id": rid, "method": method, "params": params or {}})
-        except Exception as e:
-            self._pending.pop(rid, None)
-            raise BrowserDisconnectedError(f"failed to reach the browser extension: {e}") from e
         effective = DEFAULT_TIMEOUT_SEC if timeout is None else timeout
         try:
-            return await asyncio.wait_for(fut, effective)
-        except asyncio.TimeoutError as e:
-            raise BrowserTimeoutError(effective) from e
+            try:
+                await client.ws.send_json({"type": "request", "id": rid, "method": method, "params": params or {}})
+            except Exception as e:
+                raise BrowserDisconnectedError(f"failed to reach the browser extension: {e}") from e
+            try:
+                return await asyncio.wait_for(fut, effective)
+            except asyncio.TimeoutError as e:
+                raise BrowserTimeoutError(effective) from e
         finally:
+            # Covers send failures, timeouts, task cancellation (which is not
+            # an Exception subclass), and success: the entry never outlives
+            # the request.
             self._pending.pop(rid, None)
 
 
