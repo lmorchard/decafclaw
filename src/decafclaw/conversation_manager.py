@@ -259,11 +259,11 @@ class TurnKind(Enum):
     def task_mode_for(cls, kind: "TurnKind") -> TaskMode:
         """The single ``TurnKind`` → ``TaskMode`` mapping (#1355).
 
-        Task kinds take their mode from ``KIND_TASK_MODE``; attended kinds
-        (``USER``, ``WORKFLOW``) are ``TaskMode.INTERACTIVE``. Callers may
-        still pass an explicit ``task_mode`` to ``enqueue_turn`` to override
-        the default. The mode's skip/unattended/watched classification lives
-        in ``context_types.TASK_MODE_TRAITS``.
+        Task kinds take their mode from ``KIND_TASK_MODE``; ``USER`` falls
+        back to ``TaskMode.INTERACTIVE``. Callers may still pass an explicit
+        ``task_mode`` to ``enqueue_turn`` to override the default. The mode's
+        skip/unattended/watched classification lives in
+        ``context_types.TASK_MODE_TRAITS``.
         """
         return KIND_TASK_MODE.get(kind, TaskMode.INTERACTIVE)
 
@@ -274,6 +274,7 @@ TASK_KINDS = {
     TurnKind.SCHEDULED_TASK,
     TurnKind.CHILD_AGENT,
     TurnKind.WAKE,
+    TurnKind.WORKFLOW,  # #575: the engine needs only ctx.config + ctx.conv_id
 }
 
 # Default TaskMode for each task kind (can be overridden by caller).
@@ -282,6 +283,7 @@ KIND_TASK_MODE = {
     TurnKind.SCHEDULED_TASK: TaskMode.SCHEDULED,
     TurnKind.CHILD_AGENT: TaskMode.CHILD_AGENT,
     TurnKind.WAKE: TaskMode.BACKGROUND_WAKE,
+    TurnKind.WORKFLOW: TaskMode.INTERACTIVE,  # #575: attended/watched; skip flags only
 }
 
 
@@ -2677,12 +2679,10 @@ class ConversationManager:
             if kind is TurnKind.WAKE:
                 self._restore_per_conv_state(state, ctx)
         else:
-            # USER (and WORKFLOW) turns — full interactive Context with
-            # per-conv state restored. WORKFLOW deliberately reuses this path
-            # for now: the orchestrator only needs ctx.config + ctx.conv_id,
-            # and running on the user conv keeps phases visible in the timeline.
-            # (Revisit after live smoke: WORKFLOW may want Context.for_task
-            # semantics — if so, add it to TASK_KINDS with a KIND_TASK_MODE entry.)
+            # USER turns — full interactive Context with per-conv state
+            # restored. Decision (#575): WORKFLOW deliberately does NOT take
+            # this path; it joined TASK_KINDS for Context.for_task semantics
+            # (the engine only needs ctx.config + ctx.conv_id).
             ctx = Context(config=self.config, event_bus=self.event_bus)
             ctx.extension_manager = self.extension_manager
             ctx.restart_coordinator = self.restart_coordinator

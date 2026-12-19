@@ -538,6 +538,38 @@ async def test_enqueue_turn_unattended_kind_uses_for_task(manager, config, monke
 
 
 @pytest.mark.asyncio
+async def test_enqueue_turn_workflow_kind_uses_for_task(manager, config, monkeypatch):
+    """#575: WORKFLOW turns join TASK_KINDS — they run on Context.for_task
+    semantics (skip_reflection/skip_vault_retrieval) instead of the USER
+    interactive path. The engine only needs ctx.config + ctx.conv_id, so the
+    skip flags keep reflection and vault retrieval out of workflow turns."""
+    seen_ctx = {}
+
+    async def fake_run_workflow_turn(ctx, manager_, *, workflow_name, resume):
+        seen_ctx["task_mode"] = ctx.task_mode
+        seen_ctx["skip_reflection"] = ctx.skip_reflection
+        seen_ctx["skip_vault_retrieval"] = ctx.skip_vault_retrieval
+        from decafclaw.media import ToolResult
+
+        return ToolResult(text="ok")
+
+    monkeypatch.setattr("decafclaw.workflow.resume.run_workflow_turn", fake_run_workflow_turn)
+
+    future = await manager.enqueue_turn(
+        conv_id="wf-T-0",
+        kind=TurnKind.WORKFLOW,
+        prompt="",
+        metadata={"workflow_name": "interview", "resume": False},
+    )
+    await future
+    assert seen_ctx["skip_reflection"] is True
+    assert seen_ctx["skip_vault_retrieval"] is True
+    # WORKFLOW keeps attended/watched INTERACTIVE mode: its suspend/resume
+    # confirmation must reach a human, and phases render on the user conv.
+    assert seen_ctx["task_mode"] is TaskMode.INTERACTIVE
+
+
+@pytest.mark.asyncio
 async def test_enqueue_turn_user_kind_has_empty_task_mode(manager, config, monkeypatch):
     seen_ctx = {}
 

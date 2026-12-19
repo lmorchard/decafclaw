@@ -56,9 +56,11 @@ class ComposerMode(enum.Enum):
 class TaskMode(enum.Enum):
     """Runtime classification of a turn for unattended/interactive behavior.
 
-    Distinct from ``TurnKind`` (the *origin* of a turn): USER and WORKFLOW
-    turns are ``INTERACTIVE``; each task kind maps to its mode via
-    ``TurnKind.task_mode_for()`` (conversation_manager.py). The values are the
+    Distinct from ``TurnKind`` (the *origin* of a turn): USER turns fall
+    back to ``INTERACTIVE``; each task kind maps to its mode via
+    ``TurnKind.task_mode_for()`` (conversation_manager.py). WORKFLOW is a
+    task kind (#575) that maps to ``INTERACTIVE`` — attended and watched,
+    but with ``Context.for_task``'s skip defaults. The values are the
     wire strings used at transport boundaries (inbox JSONL) — internally,
     always use members. Free-form strings are only parsed at the boundary (see
     ``conversation_manager.parse_task_mode``). See #1381.
