@@ -38,6 +38,8 @@ import type { ConversationSpawnResponse } from '../models/ConversationSpawnRespo
 import type { DeployWatchResponse } from '../models/DeployWatchResponse';
 import type { HostMetricsResponse } from '../models/HostMetricsResponse';
 import type { JsonValue } from '../models/JsonValue';
+import type { LinkdingSaveRequest } from '../models/LinkdingSaveRequest';
+import type { LinkdingSaveResponse } from '../models/LinkdingSaveResponse';
 import type { LoginResponse } from '../models/LoginResponse';
 import type { LogoutResponse } from '../models/LogoutResponse';
 import type { McpServerInfo } from '../models/McpServerInfo';
@@ -2855,6 +2857,26 @@ export class DefaultService {
             url: '/api/ops/deploy-watch',
             body: requestBody,
             mediaType: 'application/json',
+        });
+    }
+    /**
+     * Browser Linkding Save
+     * Create the Linkding bookmark and ingest the warm text into the vault.
+     * @param requestBody
+     * @returns LinkdingSaveResponse Successful Response
+     * @throws ApiError
+     */
+    public static browserLinkdingSaveApiBrowserLinkdingSavePost(
+        requestBody: LinkdingSaveRequest,
+    ): CancelablePromise<LinkdingSaveResponse> {
+        return __request(OpenAPI, {
+            method: 'POST',
+            url: '/api/browser/linkding/save',
+            body: requestBody,
+            mediaType: 'application/json',
+            errors: {
+                422: `Validation Error`,
+            },
         });
     }
     /**

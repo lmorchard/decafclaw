@@ -596,6 +596,19 @@ class ReflectionConfig:
 
 
 @dataclass
+class LinkdingConfig:
+    """Linkding bookmark-service connection (#2154).
+
+    Resolution: ``LINKDING_URL``/``LINKDING_TOKEN`` env vars (systematic
+    ``LINKDING_`` prefix) > ``config.json`` ``linkding`` block > defaults.
+    """
+
+    url: str = ""
+    token: str = field(default="", metadata={"secret": True})
+    timeout_sec: float = 10.0
+
+
+@dataclass
 class VaultConfig:
     vault_path: str = "workspace/vault/"
     agent_folder: str = "agent/"

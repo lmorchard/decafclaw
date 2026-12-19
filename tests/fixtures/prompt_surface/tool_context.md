@@ -16,6 +16,7 @@
 - conversation_search — Search the raw chat history of past conversations.
 - file_share — Share a workspace file as a conversation attachment.
 - get_attachment — Fetch a conversation attachment by filename.
+- linkding_save — Save a URL as a Linkding bookmark and ingest its text into the vault.
 - list_attachments — List files uploaded to this conversation.
 - llm_models — List configured models accepted by llm_query and delegate_task.
 - llm_query — Run a completion on a named model, with no tools.

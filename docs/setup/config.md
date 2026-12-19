@@ -123,6 +123,19 @@ Set `MATTERMOST_ENABLED=false` to run the web gateway without connecting to Matt
 | `enable_emoji_confirms` | bool | `true` | `MATTERMOST_ENABLE_EMOJI_CONFIRMS` | |
 | `stream_throttle_ms` | int | `200` | `MATTERMOST_STREAM_THROTTLE_MS` / `LLM_STREAM_THROTTLE_MS` | |
 
+### `linkding`
+
+Connection to the user's self-hosted [Linkding](https://linkding.link/)
+bookmark service, used by the `linkding_save` tool and the sidecar's
+`POST /api/browser/linkding/save` route. See
+[Linkding Save](../behavior/linkding-save.md).
+
+| Field | Type | Default | Env Var | Secret |
+|-------|------|---------|---------|--------|
+| `url` | str | `""` | `LINKDING_URL` | |
+| `token` | str | `""` | `LINKDING_TOKEN` | yes |
+| `timeout_sec` | float | `10.0` | `LINKDING_TIMEOUT_SEC` | |
+
 ### `http` & `terminal`
 
 | Group.Field | Type | Default | Env Var | Secret |
