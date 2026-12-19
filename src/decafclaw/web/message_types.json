@@ -134,12 +134,13 @@
     },
     "confirmation_response": {
       "direction": "server_to_client",
-      "description": "Replay of a prior confirmation response, forwarded to all tabs so non-originating tabs clear the widget.",
+      "description": "Replay of a prior confirmation response, forwarded to all tabs so non-originating tabs clear the widget. `timed_out` marks a denial the server synthesized when its own deadline expired, so a client can tell a timeout from a human decision (issue #1675).",
       "fields": {
         "conv_id": "string",
         "confirmation_id": "string",
         "approved": "boolean",
-        "data": "object?"
+        "data": "object?",
+        "timed_out": "boolean?"
       }
     },
     "conv_history": {

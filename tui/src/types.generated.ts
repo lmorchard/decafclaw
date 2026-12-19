@@ -96,6 +96,7 @@ export interface SrvConfirmationResponse {
   confirmation_id: string;
   approved: boolean;
   data?: Record<string, unknown>;
+  timed_out?: boolean;
 }
 
 export interface SrvConvHistory {
