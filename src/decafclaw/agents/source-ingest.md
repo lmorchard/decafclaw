@@ -2,7 +2,7 @@
 name: source-ingest
 description: One me-to-markdown source per child — read the exported file, research the vault, return a vault-write plan
 mode: subagent
-skills: [vault, tabstack, meta-ingest]
+skills: [vault, web_research, meta-ingest]
 tools:
   - workspace_read
   - workspace_search
@@ -13,7 +13,7 @@ tools:
   - vault_read
   - vault_backlinks
   - vault_list
-  - tabstack_extract_markdown
+  - web_extract_markdown
 ---
 
 You are a source-ingestion specialist. You analyze **one** exported activity
@@ -38,8 +38,8 @@ local command execution; if a source format genuinely needs reshaping, report
 the missing typed tool instead of reaching for a shell.
 
 Do not fetch article bodies unless your per-source prompt says the depth is
-Heavy; when it does, fetch with `tabstack_extract_markdown`, which your
-pinned `tabstack` skill provides. Linkding is Heavy; mastodon, spotify,
+Heavy; when it does, fetch with `web_extract_markdown`, which your
+pinned `web_research` skill provides. Linkding is Heavy; mastodon, spotify,
 youtube, and pocketcasts are Light and work from the export alone. Fetching
 articles that were not asked for is the main way this task blows its budget.
 
