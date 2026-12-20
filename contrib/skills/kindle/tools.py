@@ -4,9 +4,11 @@ import asyncio
 import http.cookiejar
 import logging
 import re
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import Any
 
 from bs4 import BeautifulSoup
 from curl_cffi.requests import AsyncSession
@@ -30,6 +32,8 @@ _skill_config: "SkillConfig | None" = None
 class SkillConfig:
     enabled: bool = field(default=False, metadata={"env_alias": "KINDLE_ENABLED"})
     cdp_url: str = field(default="", metadata={"env_alias": "KINDLE_CDP_URL"})
+    browser_restart_cmd: str = field(default="", metadata={"env_alias": "KINDLE_BROWSER_RESTART_CMD"})
+    browser_restart_wait_seconds: int = field(default=15, metadata={"env_alias": "KINDLE_BROWSER_RESTART_WAIT_SECONDS"})
     cookies_path: str = field(default="", metadata={"env_alias": "KINDLE_COOKIES_PATH"})
     amazon_domain: str = field(default="amazon.com", metadata={"env_alias": "KINDLE_AMAZON_DOMAIN"})
     vault_subfolder: str = field(
@@ -387,28 +391,121 @@ def _notebook_url(domain: str, asin: str | None = None) -> str:
     return f"{base}?asin={asin}&contentLimitState=&"
 
 
+class KindleAuthError(RuntimeError):
+    """Raised when Amazon redirects or responds with a sign-in challenge."""
+
+
 def _check_auth_response(url: str, html: str = "") -> None:
-    """Raise RuntimeError if response indicates an expired session or sign-in redirect."""
+    """Raise KindleAuthError if response indicates an expired session or sign-in redirect."""
     url_lower = url.lower()
     if "/ap/signin" in url_lower or "openid.assoc_handle" in url_lower or "signin" in url_lower:
-        raise RuntimeError(f"Kindle session expired or not authenticated: redirected to Amazon sign-in ({url})")
+        raise KindleAuthError(f"Kindle session expired or not authenticated: redirected to Amazon sign-in ({url})")
     if html and ('id="ap_signin_form"' in html or 'name="signIn"' in html):
-        raise RuntimeError("Kindle session expired or not authenticated: received Amazon sign-in page")
+        raise KindleAuthError("Kindle session expired or not authenticated: received Amazon sign-in page")
 
 
-async def _fetch_cdp_html(
+def _jar_from_playwright_cookies(cookies: Sequence[Mapping[str, Any]]) -> http.cookiejar.MozillaCookieJar:
+    """Convert Playwright ``context.cookies()`` dicts into an in-memory MozillaCookieJar."""
+    jar = http.cookiejar.MozillaCookieJar()
+    for raw in cookies:
+        name = str(raw.get("name") or "")
+        domain = str(raw.get("domain") or "")
+        if not name or not domain:
+            continue
+        value = str(raw.get("value") or "")
+        path = str(raw.get("path") or "/")
+        secure = bool(raw.get("secure", False))
+        raw_exp = raw.get("expires")
+        if isinstance(raw_exp, (int, float)) and raw_exp > 0:
+            expires: int | None = int(raw_exp)
+            discard = False
+        else:
+            expires = None
+            discard = True
+        rest: dict[str, str] = {"HttpOnly": ""} if raw.get("httpOnly") else {}
+        jar.set_cookie(
+            http.cookiejar.Cookie(
+                version=0,
+                name=name,
+                value=value,
+                port=None,
+                port_specified=False,
+                domain=domain,
+                domain_specified=True,
+                domain_initial_dot=domain.startswith("."),
+                path=path,
+                path_specified=bool(path),
+                secure=secure,
+                expires=expires,
+                discard=discard,
+                comment=None,
+                comment_url=None,
+                rest=rest,
+                rfc2109=False,
+            )
+        )
+    return jar
+
+
+async def _restart_cdp_browser(cdp_url: str, restart_cmd: str, wait_seconds: int = 15) -> None:
+    """Run ``restart_cmd`` to recover a wedged CDP browser and poll /json/version."""
+    import httpx
+
+    log.warning("Running Kindle CDP browser restart command: %s", restart_cmd)
+    proc = await asyncio.create_subprocess_shell(
+        restart_cmd,
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.PIPE,
+    )
+    try:
+        stdout_b, stderr_b = await asyncio.wait_for(proc.communicate(), timeout=30.0)
+    except asyncio.TimeoutError as exc:
+        try:
+            proc.kill()
+        except Exception:
+            pass
+        raise RuntimeError(f"Browser restart command timed out after 30s: {restart_cmd}") from exc
+
+    if proc.returncode != 0:
+        err = (stderr_b or stdout_b or b"").decode(errors="replace").strip()
+        raise RuntimeError(f"Browser restart command failed (exit {proc.returncode}): {err}")
+
+    if wait_seconds <= 0:
+        return
+
+    version_url = f"{cdp_url.rstrip('/')}/json/version"
+    deadline = asyncio.get_running_loop().time() + wait_seconds
+    async with httpx.AsyncClient(timeout=2.0) as client:
+        while asyncio.get_running_loop().time() < deadline:
+            try:
+                resp = await client.get(version_url)
+                if resp.status_code == 200 and "webSocketDebuggerUrl" in resp.text:
+                    log.info("CDP browser ready after restart (%s)", version_url)
+                    return
+            except Exception:
+                pass
+            await asyncio.sleep(1.0)
+    log.warning("CDP browser did not advertise /json/version within %ss after restart", wait_seconds)
+
+
+async def _fetch_cdp_session(
     cdp_url: str,
     url: str,
     wait_selector: str,
     timeout_ms: int = 45000,
     max_retries: int = 3,
     connect_timeout_ms: int = 45000,
-) -> str:
-    """Fetch HTML for a URL using Playwright over Chrome DevTools Protocol."""
+    browser_restart_cmd: str = "",
+    browser_restart_wait_seconds: int = 15,
+    extract_cookies: bool = False,
+) -> tuple[str, http.cookiejar.MozillaCookieJar | None]:
+    """Fetch HTML (and optionally browser cookies) using Playwright over CDP."""
     from playwright.async_api import async_playwright
 
     last_exc: Exception | None = None
-    for attempt in range(max_retries):
+    restarted = False
+    attempt = 0
+    while attempt < max_retries:
         try:
             async with async_playwright() as p:
                 browser = await p.chromium.connect_over_cdp(cdp_url, timeout=connect_timeout_ms)
@@ -421,7 +518,11 @@ async def _fetch_cdp_html(
                         await page.wait_for_selector(wait_selector, timeout=timeout_ms)
                         html = await page.content()
                         _check_auth_response(page.url, html)
-                        return html
+                        jar = None
+                        if extract_cookies:
+                            raw_cookies = await context.cookies()
+                            jar = _jar_from_playwright_cookies(raw_cookies)
+                        return html, jar
                     finally:
                         try:
                             await page.close()
@@ -432,9 +533,20 @@ async def _fetch_cdp_html(
                         await browser.close()
                     except Exception:
                         pass
+        except KindleAuthError:
+            raise
         except Exception as exc:
             last_exc = exc
+            if browser_restart_cmd and not restarted:
+                restarted = True
+                await _restart_cdp_browser(cdp_url, browser_restart_cmd, browser_restart_wait_seconds)
+                # Give the restarted browser a fresh attempt even if max_retries was 1.
+                if attempt >= max_retries - 1:
+                    attempt = max_retries - 2
+                attempt += 1
+                continue
             if attempt < max_retries - 1:
+                attempt += 1
                 await asyncio.sleep(2)
                 continue
             raise
@@ -443,10 +555,72 @@ async def _fetch_cdp_html(
     raise RuntimeError(f"Failed to fetch {url} via CDP")
 
 
-async def _fetch_books_list_html(session: AsyncSession | None, domain: str, cdp_url: str = "") -> str:
+async def _fetch_cdp_html(
+    cdp_url: str,
+    url: str,
+    wait_selector: str,
+    timeout_ms: int = 45000,
+    max_retries: int = 3,
+    connect_timeout_ms: int = 45000,
+    browser_restart_cmd: str = "",
+    browser_restart_wait_seconds: int = 15,
+) -> str:
+    """Fetch HTML for a URL using Playwright over Chrome DevTools Protocol."""
+    html, _ = await _fetch_cdp_session(
+        cdp_url,
+        url,
+        wait_selector,
+        timeout_ms=timeout_ms,
+        max_retries=max_retries,
+        connect_timeout_ms=connect_timeout_ms,
+        browser_restart_cmd=browser_restart_cmd,
+        browser_restart_wait_seconds=browser_restart_wait_seconds,
+        extract_cookies=False,
+    )
+    return html
+
+
+async def _fetch_cdp_html_and_cookies(
+    cdp_url: str,
+    url: str,
+    wait_selector: str,
+    timeout_ms: int = 45000,
+    max_retries: int = 3,
+    connect_timeout_ms: int = 45000,
+    browser_restart_cmd: str = "",
+    browser_restart_wait_seconds: int = 15,
+) -> tuple[str, http.cookiejar.MozillaCookieJar]:
+    """Fetch HTML and extract live context cookies in a single CDP connection."""
+    html, jar = await _fetch_cdp_session(
+        cdp_url,
+        url,
+        wait_selector,
+        timeout_ms=timeout_ms,
+        max_retries=max_retries,
+        connect_timeout_ms=connect_timeout_ms,
+        browser_restart_cmd=browser_restart_cmd,
+        browser_restart_wait_seconds=browser_restart_wait_seconds,
+        extract_cookies=True,
+    )
+    assert jar is not None
+    return html, jar
+
+
+async def _fetch_books_list_html(
+    session: AsyncSession | None,
+    domain: str,
+    cdp_url: str = "",
+    *,
+    browser_restart_cmd: str = "",
+    browser_restart_wait_seconds: int = 15,
+) -> str:
     url = _notebook_url(domain)
     if cdp_url:
-        return await _fetch_cdp_html(cdp_url, url, wait_selector=".kp-notebook-library-each-book")
+        kwargs: dict = {}
+        if browser_restart_cmd:
+            kwargs["browser_restart_cmd"] = browser_restart_cmd
+            kwargs["browser_restart_wait_seconds"] = browser_restart_wait_seconds
+        return await _fetch_cdp_html(cdp_url, url, wait_selector=".kp-notebook-library-each-book", **kwargs)
     if session is None:
         raise ValueError("Neither session nor cdp_url provided for _fetch_books_list_html")
     response = await session.get(url)
@@ -455,10 +629,22 @@ async def _fetch_books_list_html(session: AsyncSession | None, domain: str, cdp_
     return response.text
 
 
-async def _fetch_book_highlights_html(session: AsyncSession | None, asin: str, domain: str, cdp_url: str = "") -> str:
+async def _fetch_book_highlights_html(
+    session: AsyncSession | None,
+    asin: str,
+    domain: str,
+    cdp_url: str = "",
+    *,
+    browser_restart_cmd: str = "",
+    browser_restart_wait_seconds: int = 15,
+) -> str:
     url = _notebook_url(domain, asin)
     if cdp_url:
-        return await _fetch_cdp_html(cdp_url, url, wait_selector="#kp-notebook-annotations")
+        kwargs: dict = {}
+        if browser_restart_cmd:
+            kwargs["browser_restart_cmd"] = browser_restart_cmd
+            kwargs["browser_restart_wait_seconds"] = browser_restart_wait_seconds
+        return await _fetch_cdp_html(cdp_url, url, wait_selector="#kp-notebook-annotations", **kwargs)
     if session is None:
         raise ValueError("Neither session nor cdp_url provided for _fetch_book_highlights_html")
     response = await session.get(url)
@@ -503,7 +689,13 @@ async def kindle_list_books(ctx) -> ToolResult:
 
     if _skill_config.cdp_url:
         try:
-            html = await _fetch_books_list_html(None, _skill_config.amazon_domain, cdp_url=_skill_config.cdp_url)
+            html = await _fetch_books_list_html(
+                None,
+                _skill_config.amazon_domain,
+                cdp_url=_skill_config.cdp_url,
+                browser_restart_cmd=_skill_config.browser_restart_cmd,
+                browser_restart_wait_seconds=_skill_config.browser_restart_wait_seconds,
+            )
         except Exception as exc:  # noqa: BLE001 — network boundary
             return ToolResult(text=f"[error: failed to fetch books list via CDP: {exc}]")
         books = _parse_books_list(html)
@@ -545,15 +737,33 @@ async def kindle_list_books(ctx) -> ToolResult:
     )
 
 
-async def kindle_fetch_highlights(ctx, asin: str) -> ToolResult:
+async def kindle_fetch_highlights(ctx, asin: str, *, session: AsyncSession | None = None) -> ToolResult:
     """Fetch all highlights for a single book by ASIN."""
     if _skill_config is None:
         return ToolResult(text="[error: kindle skill not initialized]")
 
+    if session is not None:
+        try:
+            html = await _fetch_book_highlights_html(session, asin, _skill_config.amazon_domain)
+            entries = _parse_highlights(html)
+            return ToolResult(
+                text=f"Found {len(entries)} highlight(s) for {asin}.",
+                data={"highlights": [highlight_to_dict(h) for h in entries], "asin": asin, "source": "cdp-cookies"},
+            )
+        except Exception as exc:  # noqa: BLE001 — fall back to CDP when configured
+            if not _skill_config.cdp_url:
+                return ToolResult(text=f"[error: failed to fetch highlights for {asin}: {exc}]")
+            log.warning("CDP-cookie fetch for %s failed (%s); falling back to CDP", asin, exc)
+
     if _skill_config.cdp_url:
         try:
             html = await _fetch_book_highlights_html(
-                None, asin, _skill_config.amazon_domain, cdp_url=_skill_config.cdp_url
+                None,
+                asin,
+                _skill_config.amazon_domain,
+                cdp_url=_skill_config.cdp_url,
+                browser_restart_cmd=_skill_config.browser_restart_cmd,
+                browser_restart_wait_seconds=_skill_config.browser_restart_wait_seconds,
             )
         except Exception as exc:  # noqa: BLE001
             return ToolResult(text=f"[error: failed to fetch highlights for {asin} via CDP: {exc}]")
@@ -568,9 +778,9 @@ async def kindle_fetch_highlights(ctx, asin: str) -> ToolResult:
         jar = _load_cookie_jar(cookies_path)
     except FileNotFoundError as exc:
         return ToolResult(text=f"[error: {exc}]")
-    async with _make_session(jar, _skill_config.user_agent) as session:
+    async with _make_session(jar, _skill_config.user_agent) as local_session:
         try:
-            html = await _fetch_book_highlights_html(session, asin, _skill_config.amazon_domain)
+            html = await _fetch_book_highlights_html(local_session, asin, _skill_config.amazon_domain)
         except Exception as exc:  # noqa: BLE001
             return ToolResult(text=f"[error: failed to fetch highlights for {asin}: {exc}]")
     entries = _parse_highlights(html)
@@ -580,15 +790,21 @@ async def kindle_fetch_highlights(ctx, asin: str) -> ToolResult:
     )
 
 
-async def kindle_sync_book(ctx, asin: str, *, book: "BookSummary | None" = None) -> ToolResult:
+async def kindle_sync_book(
+    ctx,
+    asin: str,
+    *,
+    book: "BookSummary | None" = None,
+    session: AsyncSession | None = None,
+) -> ToolResult:
     """Fetch highlights for a single book and upsert into its vault page.
 
     Returns a summary of new/edited/archived counts.
 
-    The optional keyword-only ``book`` param accepts an already-fetched BookSummary.
-    When provided, the library-list fetch is skipped (used by kindle_sync_all to
-    avoid 2N+1 network calls).  Do NOT expose this in TOOL_DEFINITIONS — BookSummary
-    is not JSON-serializable for the LLM.
+    The optional keyword-only ``book`` and ``session`` params are used by
+    ``kindle_sync_all`` to skip redundant library-list fetches and reuse
+    in-memory cookies extracted from a single CDP connection.  Do NOT expose
+    them in TOOL_DEFINITIONS — they are not JSON-serializable for the LLM.
     """
     if _skill_config is None:
         return ToolResult(text="[error: kindle skill not initialized]")
@@ -607,7 +823,7 @@ async def kindle_sync_book(ctx, asin: str, *, book: "BookSummary | None" = None)
     matched = book
 
     # Fetch highlights
-    h_result = await kindle_fetch_highlights(ctx, asin)
+    h_result = await kindle_fetch_highlights(ctx, asin, session=session)
     if h_result.text.startswith("[error:"):
         return h_result
     h_data = h_result.data or {}
@@ -660,6 +876,10 @@ async def kindle_sync_book(ctx, asin: str, *, book: "BookSummary | None" = None)
 async def kindle_sync_all(ctx) -> ToolResult:
     """Sync all books in the Kindle library that have highlights. Rate-limited.
 
+    When ``cdp_url`` is configured, connects over CDP once to fetch the library
+    list and extract live browser cookies, then uses ``curl_cffi`` for per-book
+    highlight fetches (falling back to CDP per book if needed).
+
     Appends a journal entry summarizing new/edited/archived counts across the run.
     """
     if _skill_config is None:
@@ -670,34 +890,61 @@ async def kindle_sync_all(ctx) -> ToolResult:
     if ctx.task_mode is TaskMode.SCHEDULED and not _skill_config.enabled:
         return ToolResult(text="kindle skill disabled; skipping (set skills.kindle.enabled=true to opt in)")
 
-    list_result = await kindle_list_books(ctx)
-    if list_result.text.startswith("[error:"):
-        return list_result
-    list_data = list_result.data or {}
-    books = [BookSummary(**b) for b in list_data.get("books", [])]
+    cdp_jar: http.cookiejar.MozillaCookieJar | None = None
+    if _skill_config.cdp_url:
+        try:
+            kwargs: dict = {}
+            if _skill_config.browser_restart_cmd:
+                kwargs["browser_restart_cmd"] = _skill_config.browser_restart_cmd
+                kwargs["browser_restart_wait_seconds"] = _skill_config.browser_restart_wait_seconds
+            list_html, cdp_jar = await _fetch_cdp_html_and_cookies(
+                _skill_config.cdp_url,
+                _notebook_url(_skill_config.amazon_domain),
+                wait_selector=".kp-notebook-library-each-book",
+                **kwargs,
+            )
+        except Exception as exc:  # noqa: BLE001 — network boundary
+            return ToolResult(text=f"[error: failed to fetch books list via CDP: {exc}]")
+        books = _parse_books_list(list_html)
+    else:
+        list_result = await kindle_list_books(ctx)
+        if list_result.text.startswith("[error:"):
+            return list_result
+        list_data = list_result.data or {}
+        books = [BookSummary(**b) for b in list_data.get("books", [])]
 
     results: list[dict] = []
     new_total = 0
     archived_total = 0
     failures: list[tuple[str, str]] = []
-    for i, book in enumerate(books):
-        if i > 0:
-            await asyncio.sleep(_skill_config.sync_min_interval_seconds)
-        try:
-            # Pass the already-known BookSummary so kindle_sync_book skips the
-            # redundant library-list fetch (reduces 2N+1 requests to N+1).
-            r = await kindle_sync_book(ctx, asin=book.asin, book=book)
-        except Exception as exc:  # noqa: BLE001 — isolation boundary for partial-failure handling
-            log.warning("kindle_sync_book(%s) failed: %s", book.asin, exc)
-            failures.append((book.asin, str(exc)))
-            continue
-        if r.text.startswith("[error:"):
-            failures.append((book.asin, r.text))
-            continue
-        data = r.data or {}
-        results.append(data)
-        new_total += data.get("new_count", 0)
-        archived_total += data.get("archived_count", 0)
+
+    async def _run_books(shared_session: AsyncSession | None) -> None:
+        nonlocal new_total, archived_total
+        assert _skill_config is not None
+        for i, book in enumerate(books):
+            if i > 0:
+                await asyncio.sleep(_skill_config.sync_min_interval_seconds)
+            try:
+                # Pass the already-known BookSummary so kindle_sync_book skips the
+                # redundant library-list fetch (reduces 2N+1 requests to N+1).
+                r = await kindle_sync_book(ctx, asin=book.asin, book=book, session=shared_session)
+            except Exception as exc:  # noqa: BLE001 — isolation boundary for partial-failure handling
+                log.warning("kindle_sync_book(%s) failed: %s", book.asin, exc)
+                failures.append((book.asin, str(exc)))
+                continue
+            if r.text.startswith("[error:"):
+                failures.append((book.asin, r.text))
+                continue
+            data = r.data or {}
+            results.append(data)
+            new_total += data.get("new_count", 0)
+            archived_total += data.get("archived_count", 0)
+
+    if cdp_jar is not None and len(cdp_jar) > 0:
+        async with _make_session(cdp_jar, _skill_config.user_agent) as cdp_session:
+            await _run_books(cdp_session)
+    else:
+        await _run_books(None)
 
     body = (
         f"**Kindle sync run**\n\n"
