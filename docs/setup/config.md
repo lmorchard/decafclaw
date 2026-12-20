@@ -170,6 +170,7 @@ See [Context Composer](../architecture/context-composer.md), [Conversations](../
 | `compaction.max_tokens` | int | `100000` | `COMPACTION_MAX_TOKENS` | |
 | `compaction.llm_max_tokens` | int | `0` | `COMPACTION_LLM_MAX_TOKENS` | |
 | `compaction.threshold_ratio` | float \| null | `null` | `COMPACTION_THRESHOLD_RATIO` | |
+| `compaction.eager_threshold_ratio` | float \| null | `null` | `COMPACTION_EAGER_THRESHOLD_RATIO` | Eager background compaction watermark (#2662): when a turn settles above `ratio × threshold` (but below the hard threshold), a summary is staged out-of-band and adopted by the next over-threshold `maybe_compact` if the history prefix still matches. Valid range `(0, 1]`; `null` disables |
 | `compaction.preserve_turns` | int | `2` | `COMPACTION_PRESERVE_TURNS` | |
 | `compaction.memory_sweep_enabled` | bool | `true` | `COMPACTION_MEMORY_SWEEP_ENABLED` | |
 | `compaction.memory_sweep_timeout_sec` | float | `60.0` | `COMPACTION_MEMORY_SWEEP_TIMEOUT_SEC` | Bound on the awaited pre-compaction sweep (#2446); `<= 0` disables the bound, a timeout is logged and compaction proceeds |

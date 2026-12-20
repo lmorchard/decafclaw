@@ -92,6 +92,7 @@ On-demand skills in `ctx.skills.activated` render into one ephemeral `<activated
 - **Window size:** `ensure_model_context_window` resolves `model_configs.<name>.context_window_size` → provider discovery / Vertex defaults → `llm.context_window_size` → `compaction.max_tokens`. See [Context-window resolution](../setup/model-selection.md#context-window-resolution).
 - **Compaction threshold (`effective_compaction_threshold`):** lowered reactive threshold (on context-overflow retry) → per-conversation `compaction_threshold` → per-conversation `compaction_threshold_ratio` (or global `compaction.threshold_ratio`) × window → `compaction.max_tokens`.
 - **Gating (`_maybe_compact`):** pre-flight estimate check before each LLM call in `TurnRunner._run_iteration` (at most once per turn unless an earlier compaction brought usage below threshold, recomposing without re-archiving user/epilogue messages), plus turn-exit check against actual `prompt_tokens`. `compaction.preserve_turns` defaults to `2` (floored to `1` if fewer turns exist when budget is exceeded).
+- **Eager background compaction (#2662):** with `compaction.eager_threshold_ratio` set (or the identically named extension option), `CompactionExtension` also subscribes `ON_TURN_SETTLE`. A turn settling above `ratio × threshold` but below the hard threshold stages a summary out-of-band (`compaction/eager.py`, unawaited task, bounded by `EAGER_STAGE_TIMEOUT_SEC`): the candidate records the summarizer output plus the settled history snapshot (boundary index + strong references to the head message objects). The next `maybe_compact` over the hard threshold adopts a matching candidate — delta turns appended after the boundary are preserved verbatim and the summarizer does not run again — while a rewritten head (manual compact, fork, restore) cleanly invalidates it and falls back to synchronous `compact_history`. Staging never mutates live history or transcript files; every staging/adoption error is logged and swallowed. Default `null` (disabled).
 
 ### History accounting
 
@@ -239,7 +240,7 @@ For an active measurement, the `prefix_rent_probe` tool (`src/decafclaw/diag_pro
 - `src/decafclaw/context_pipeline.py`, `context_types.py`, `context_tools.py`, `context_messages.py`, `context_sidecars.py`, `context_diagnostics.py` — pipeline stages, types, tool assembly, diagnostics
 - `src/decafclaw/diag_probe.py` — bare-vs-configured prefix-rent probe (#2284)
 - `src/decafclaw/memory_context.py`, `image_budget.py`, `frontmatter.py` — retrieval, scoring, multimodal budget, frontmatter
-- `src/decafclaw/compaction/` (`__init__.py`, `cleanup.py`, `decisions.py`) — compaction, lightweight clearing, decision slice & ledger
+- `src/decafclaw/compaction/` (`__init__.py`, `cleanup.py`, `decisions.py`, `eager.py`) — compaction, lightweight clearing, decision slice & ledger, eager background staging (#2662)
 - `src/decafclaw/prompts/__init__.py` & `AGENT.md` — system prompt assembly
 
 ## Configuration

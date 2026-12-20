@@ -145,6 +145,15 @@ class CompactionConfig:
     # (``context_window_size > 0``), the effective threshold is
     # ``int(context_window_size * ratio)`` instead of the fixed cap.
     threshold_ratio: float | None = None
+    # Eager background compaction watermark (#2662). When set to a ratio in
+    # (0, 1], a turn that settles with prompt tokens above
+    # ``ratio * threshold`` (but below the hard threshold) stages a
+    # precomputed summary in memory via an out-of-band task; the next
+    # ``maybe_compact`` over the hard threshold adopts that summary — if
+    # the live history prefix still matches the snapshot — instead of
+    # stalling the turn on the summarizer LLM. ``None`` (default) disables
+    # eager staging. Env: ``COMPACTION_EAGER_THRESHOLD_RATIO``.
+    eager_threshold_ratio: float | None = None
     preserve_turns: int = 2
     memory_sweep_enabled: bool = True
     # Bound on the awaited pre-compaction memory sweep (#2446). The sweep
