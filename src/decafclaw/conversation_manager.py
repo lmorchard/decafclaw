@@ -190,6 +190,27 @@ def _build_message_complete(
     return payload
 
 
+def _peer_wake_attribution(kind: "TurnKind", metadata: dict | None) -> dict:
+    """Sender fields for a delivered wake's live ``message_complete`` (#2744).
+
+    A suppressed cross-session wake is normally dropped by the transport as a
+    silent end, so a handled delivery was indistinguishable, live, from one
+    that never arrived — the replay path rebuilt the row (#2286/#2342) but the
+    open tab saw nothing. These fields let the transport render the same
+    attributed row the reload builds. ``{}`` for any non-peer wake, so a plain
+    silent wake gains no fabricated sender.
+    """
+    meta = metadata or {}
+    source_conv_id = meta.get("source_conv_id")
+    if kind is not TurnKind.WAKE or not meta.get("session_message") or not source_conv_id:
+        return {}
+    return {
+        "source": "session_wake",
+        "source_conv_id": source_conv_id,
+        "source_title": meta.get("source_title") or "",
+    }
+
+
 def _flatten_side_question_history(raw_history: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Flatten archived conversation rows into provider-safe side-question messages.
 
@@ -803,6 +824,8 @@ class _TurnLifecycle:
                 provenance=dict(self.ctx.composer.last_provenance),
                 citations=getattr(result, "citations", None),
             )
+            # Live peer-wake attribution (#2744) — see _peer_wake_attribution.
+            msg_complete_payload.update(_peer_wake_attribution(self.kind, self.metadata))
             await self.manager.emit(conv_id, msg_complete_payload)
             if self.kind is TurnKind.WAKE and not suppress and not self.state.subscribers:
                 transport = getattr(self.ctx, "transport", "")

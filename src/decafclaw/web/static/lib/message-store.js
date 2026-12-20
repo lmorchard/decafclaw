@@ -261,6 +261,17 @@ export class MessageStore {
           };
           if (msg.citations?.length) complete.citations = msg.citations;
           if (thinking) complete.thinking = thinking;
+          // A suppressed cross-session wake is forwarded live so an open tab
+          // shows it without a reload (#2744). Stamp the same fields the
+          // replay path attaches (#2286) — the silent-wake flag plus sender
+          // attribution — so chat-message renders the identical
+          // "Message from <session>" row instead of nothing.
+          if (msg.suppress_user_message) {
+            complete.suppress_user_message = true;
+            if (msg.source) complete.source = msg.source;
+            if (msg.source_conv_id) complete.source_conv_id = msg.source_conv_id;
+            if (msg.source_title) complete.source_title = msg.source_title;
+          }
           for (const row of this.#splitThinking(complete)) {
             this.#currentMessages.push(row);
           }

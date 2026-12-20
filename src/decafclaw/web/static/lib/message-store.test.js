@@ -270,6 +270,47 @@ describe('MessageStore', () => {
             expect(store.currentMessages[1]).not.toHaveProperty('thinking');
         });
 
+        it('renders a suppressed peer wake from the live frame (#2744)', () => {
+            // The observable outcome: an open tab shows the delivered wake
+            // without a reload, attributed to the sender — the same row a
+            // replay builds (#2286). Without the live frame there was nothing.
+            const store = new MessageStore(() => {});
+            store.handleMessage({
+                type: MESSAGE_TYPES.MESSAGE_COMPLETE,
+                conv_id: '1',
+                role: 'assistant',
+                text: '',
+                final: true,
+                suppress_user_message: true,
+                source: 'session_wake',
+                source_conv_id: 'web-sender-abcdef',
+                source_title: 'Sender Session',
+            }, '1');
+
+            expect(store.currentMessages.length).toBe(1);
+            const row = store.currentMessages[0];
+            expect(row.suppress_user_message).toBe(true);
+            expect(row.source).toBe('session_wake');
+            expect(row.source_conv_id).toBe('web-sender-abcdef');
+            expect(row.source_title).toBe('Sender Session');
+        });
+
+        it('keeps a bare silent wake unattributed (#2744)', () => {
+            const store = new MessageStore(() => {});
+            store.handleMessage({
+                type: MESSAGE_TYPES.MESSAGE_COMPLETE,
+                conv_id: '1',
+                role: 'assistant',
+                text: '',
+                final: true,
+                suppress_user_message: true,
+            }, '1');
+
+            const row = store.currentMessages[0];
+            expect(row.suppress_user_message).toBe(true);
+            expect(row).not.toHaveProperty('source_conv_id');
+        });
+
         it('keeps a thinking-only tool-call segment on reload (#1627)', () => {
             const store = new MessageStore(() => {});
             store.handleMessage({

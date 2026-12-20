@@ -1575,7 +1575,17 @@ async def _forward_confirmation_response(conv_ctx: _ConvEventContext, event: dic
 
 
 async def _forward_message_complete(conv_ctx: _ConvEventContext, event: dict[str, Any]) -> None:
-    if event.get("suppress_user_message"):
+    suppressed = event.get("suppress_user_message")
+    # Live peer-wake visibility (#2744). A suppressed wake is normally a
+    # silent end with no frame — a heartbeat or background completion has
+    # nothing to show. But a suppressed *cross-session* wake carries sender
+    # attribution (:func:`deliver_session_message` stamps ``source_conv_id``),
+    # and dropping its frame made a correctly-handled delivery
+    # indistinguishable from one that never arrived until a history reload.
+    # Forward it, attributed, so the open tab renders the same
+    # "Message from <session>" row the replay path builds (#2286/#2342).
+    suppressed_peer = bool(suppressed) and bool(event.get("source_conv_id"))
+    if suppressed and not suppressed_peer:
         return  # WAKE turn ended with BACKGROUND_WAKE_OK — silent end
     thinking = event.get("thinking") or conv_ctx.stream.thinking or None
     if event.get("final"):
@@ -1591,6 +1601,11 @@ async def _forward_message_complete(conv_ctx: _ConvEventContext, event: dict[str
         msg_complete["role"] = event["role"]
     if "final" in event:
         msg_complete["final"] = event["final"]
+    if suppressed_peer:
+        msg_complete["suppress_user_message"] = True
+        msg_complete["source"] = event.get("source", "session_wake")
+        msg_complete["source_conv_id"] = event["source_conv_id"]
+        msg_complete["source_title"] = event.get("source_title", "")
     if "usage" in event:
         msg_complete["usage"] = event["usage"]
     if "context_usage" in event:

@@ -161,6 +161,10 @@ export interface SrvMessageComplete {
   provenance?: Record<string, unknown>;
   last_call?: Record<string, unknown>;
   citations?: Array<Record<string, unknown>>;
+  suppress_user_message?: boolean;
+  source?: string;
+  source_conv_id?: string;
+  source_title?: string;
 }
 
 export interface SrvModelChanged {
