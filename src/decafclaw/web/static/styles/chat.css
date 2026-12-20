@@ -11,6 +11,13 @@ chat-view {
   position: relative;
 }
 
+/* Windowed transcript spacers (#2711): stand in for the height of rows
+   outside the mounted window. `flex: none` keeps chat-view's flex column
+   from shrinking a spacer's explicit height away. */
+chat-view .transcript-spacer {
+  flex: none;
+}
+
 /* `>_` terminal-open button: monospace glyph treatment; inherits the
    .dc-floating-btn frame. Compact sizing lives in the control-bar context
    (chat-controls.css, issue #1190). */
