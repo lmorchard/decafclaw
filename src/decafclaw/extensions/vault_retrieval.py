@@ -37,6 +37,11 @@ manual ``vault_search`` / ``vault_read`` tools and no proactive injection.
 Fail-open: retrieval, scoring, formatting, telemetry, and the publish all log
 and degrade instead of failing the turn.
 
+Hard retraction (#2663): candidates whose page carries ``retracted: true``
+frontmatter are withdrawn from proactive injection (telemetry drop_reason
+``retracted``); claim-level forgetting lives in ``agent/retractions.jsonl``
+and is consulted by ``dream`` (see ``skills/vault/_retraction.py``).
+
 There is no in-memory retrieval cache: every turn queries ``embeddings.db``
 through the retrieval provider, so a vault write needs no cache invalidation
 hook (the issue's optional ``ON_VAULT_WRITE`` subscription).
@@ -44,12 +49,16 @@ hook (the issue's optional ``ON_VAULT_WRITE`` subscription).
 
 from __future__ import annotations
 
+import asyncio
 import logging
+from collections.abc import AbstractSet
 from datetime import datetime
+from pathlib import Path
 from typing import Any
 
 from decafclaw.config_types import RetrievalMode
 from decafclaw.events import EventBus, TurnLifecycle
+from decafclaw.frontmatter import parse_frontmatter
 from decafclaw.memory_context import (
     _trim_to_token_budget,
     format_memory_context,
@@ -133,6 +142,66 @@ def score_candidates(candidates: list[dict], config: Any) -> list[dict]:
         reverse=True,
     )
     return candidates
+
+
+def _is_retracted_page(config: Any, file_path: str) -> bool:
+    """True when a vault page is marked ``retracted: true`` in frontmatter.
+
+    Hard retraction / forget (#2663): a page a human or the agent has
+    withdrawn from knowledge is suppressed from proactive retrieval
+    injection. Fail-open — a missing, unreadable, or unparseable page is
+    treated as *not* retracted, so a transient error never silently hides a
+    healthy page; exclusion requires an explicit frontmatter marker.
+    """
+    if not file_path:
+        return False
+    vault_root = getattr(config, "vault_root", None)
+    if vault_root is None:
+        return False
+    try:
+        full_path = Path(vault_root) / file_path
+        if not full_path.is_file():
+            return False
+        text = full_path.read_text(encoding="utf-8")
+    except (OSError, UnicodeError):
+        log.debug("Retraction check failed for %s; treating as not retracted", file_path, exc_info=True)
+        return False
+    metadata, _ = parse_frontmatter(text)
+    value = metadata.get("retracted")
+    if isinstance(value, str):
+        return value.strip().lower() in ("true", "yes", "1")
+    return bool(value)
+
+
+def retracted_candidate_paths(config: Any, candidates: list[dict]) -> set[str]:
+    """Return the ``file_path`` values whose page is marked retracted.
+
+    Reads each candidate's frontmatter once (memoized per path) so the
+    per-turn retrieval cost stays bounded. Used by ``VaultRetrievalExtension``
+    to exclude hard-retracted pages from injection (#2663).
+    """
+    cache: dict[str, bool] = {}
+    retracted: set[str] = set()
+    for c in candidates:
+        path = c.get("file_path", "")
+        if not path:
+            continue
+        if path not in cache:
+            cache[path] = _is_retracted_page(config, path)
+        if cache[path]:
+            retracted.add(path)
+    return retracted
+
+
+def _empty_drop_reason(all_scored: list[dict], retracted_paths: set[str]) -> str:
+    """Coarse drop reason for the nothing-survived branch (#2663).
+
+    ``"retracted"`` when every scored candidate was withdrawn by hard
+    retraction, else the historical ``"already_injected"`` summary.
+    """
+    if all_scored and all(r.get("file_path", "") in retracted_paths for r in all_scored):
+        return "retracted"
+    return "already_injected"
 
 
 class VaultRetrievalExtension(BaseExtension):
@@ -230,10 +299,16 @@ class VaultRetrievalExtension(BaseExtension):
         composer_state = getattr(ctx, "composer", None)
         already_injected = get_already_retrieved_paths(history) if history is not None else set()
         already_injected |= set(getattr(composer_state, "injected_paths", set()))
-        results = [r for r in all_scored if r.get("file_path", "") not in already_injected]
+        # Hard retraction (#2663): pages whose frontmatter carries
+        # ``retracted: true`` are withdrawn from proactive injection. The
+        # frontmatter reads run off the event loop and fail open, so a
+        # transient error never hides a healthy page.
+        retracted_paths = await asyncio.to_thread(retracted_candidate_paths, config, all_scored)
+        blocked = already_injected | retracted_paths
+        results = [r for r in all_scored if r.get("file_path", "") not in blocked]
         suppressed = total_candidates - len(results)
         if suppressed:
-            log.debug("Memory context: suppressed %d already-injected candidates", suppressed)
+            log.debug("Memory context: suppressed %d already-injected/retracted candidates", suppressed)
 
         if not results:
             await self._publish_retrieval_telemetry(
@@ -242,6 +317,7 @@ class VaultRetrievalExtension(BaseExtension):
                 survived_paths=set(),
                 already_injected=already_injected,
                 score_threshold=score_threshold,
+                retracted_paths=retracted_paths,
             )
             return ContextContribution(
                 slot=ContextSlot.WORKING_MEMORY,
@@ -253,7 +329,7 @@ class VaultRetrievalExtension(BaseExtension):
                     details={
                         "mode": retrieval_mode,
                         "injection_skipped": True,
-                        "drop_reason": "already_injected",
+                        "drop_reason": _empty_drop_reason(all_scored, retracted_paths),
                         "suppressed": suppressed,
                         "candidates_considered": total_candidates,
                         "token_budget": budget,
@@ -281,6 +357,7 @@ class VaultRetrievalExtension(BaseExtension):
             survived_paths={r.get("file_path", "") for r in results},
             already_injected=already_injected,
             score_threshold=score_threshold,
+            retracted_paths=retracted_paths,
         )
 
         if not results:
@@ -405,6 +482,7 @@ class VaultRetrievalExtension(BaseExtension):
         survived_paths: set[str],
         already_injected: set[str],
         score_threshold: float,
+        retracted_paths: AbstractSet[str] = frozenset(),
     ) -> None:
         """Publish the full scored candidate list tagged with include/drop verdicts."""
         try:
@@ -414,6 +492,8 @@ class VaultRetrievalExtension(BaseExtension):
                 included = path in survived_paths
                 if included:
                     drop_reason = None
+                elif path in retracted_paths:
+                    drop_reason = "retracted"
                 elif path in already_injected:
                     drop_reason = "already_injected"
                 elif c.get("composite_score", 0) < score_threshold:

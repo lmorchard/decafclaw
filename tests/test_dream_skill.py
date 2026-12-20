@@ -134,3 +134,20 @@ async def test_dream_recent_runs_filtering(ctx, monkeypatch):
     res_1 = await dream_recent_runs(ctx, days=1)
     assert res_1.data["runs"] == []
     assert "No dream runs found" in res_1.text
+
+
+def test_dream_skill_md_consults_active_retractions():
+    """The bundled dream prompt must tell the agent to consult retraction
+    records while orienting and while pruning, so retracted claims are not
+    re-consolidated from historical journal/conversation hits (#2663)."""
+    from pathlib import Path
+
+    from decafclaw.skills.dream import tools as dream_tools
+
+    skill_md = (Path(dream_tools.__file__).parent / "SKILL.md").read_text(encoding="utf-8")
+    assert "## Phase 1: Orient" in skill_md
+    orient = skill_md.split("## Phase 2")[0]
+    prune = skill_md.split("## Phase 4: Prune")[1].split("## Standing Models")[0]
+    assert "vault_retract" in orient, "Orient phase must consult active retractions"
+    assert "vault_retract" in prune, "Prune phase must respect active retractions"
+    assert "list=true" in orient
