@@ -51,10 +51,9 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import AbstractSet
 from datetime import datetime
 from pathlib import Path
-from typing import Any
+from typing import AbstractSet, Any
 
 from decafclaw.config_types import RetrievalMode
 from decafclaw.events import EventBus, TurnLifecycle
