@@ -4,10 +4,10 @@ description: On-demand workflow (/blog-develop <idea>) that develops any blog-po
 effort: strong
 required-skills:
   - vault
-  - tabstack
+  - web_research
 user-invocable: true
 context: inline
-allowed-tools: delegate_task, vault_read, vault_write, vault_list, vault_search, current_time, tabstack_research, tabstack_extract_markdown, web_fetch
+allowed-tools: delegate_task, vault_read, vault_write, vault_list, vault_search, current_time, web_research, web_extract_markdown, web_search, web_fetch
 ---
 
 # Develop a blog idea
@@ -57,7 +57,7 @@ Scout task prompt (substitute `{idea}`):
 You are a research SCOUT. Do a SHALLOW first pass on this blog-post idea so the
 author can be interviewed well. Idea: "{idea}"
 
-Use tabstack_research (and tabstack_extract_markdown only if one source is
+Use web_research (and web_extract_markdown only if one source is
 clearly essential) for a quick survey — do NOT go deep. Also vault_search /
 vault_read to see if the author has already written about this.
 
@@ -109,10 +109,11 @@ tight digest of the angle, audience, scope, and voice the author chose):
 You are a DEEP RESEARCHER for a blog post. Idea: "{idea}"
 Author's direction from the interview: {interview_summary}
 
-Use tabstack_research for targeted searches and tabstack_extract_markdown /
-web_fetch to read the most relevant sources. Gather what's needed to write a
-credible, well-sourced post on the author's chosen angle. vault_read related
-pages the author has written for continuity of voice/claims.
+Use web_search for targeted queries and web_research for a cited deep
+pass, with web_extract_markdown / web_fetch to read the most relevant
+sources. Gather what's needed to write a credible, well-sourced post on the
+author's chosen angle. vault_read related pages the author has written for
+continuity of voice/claims.
 
 Return the structured JSON requested by return_schema: supporting claims/facts,
 sources with URLs and takeaways, counterpoints to address, and framing

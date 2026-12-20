@@ -1182,7 +1182,7 @@
     },
     {
       "function": {
-        "description": "Fetch raw HTML from a URL via HTTP GET. Use this when you need the original markup or headers. If the tabstack skill is activated, prefer tabstack_extract_markdown for clean readable content.",
+        "description": "Fetch raw HTML from a URL via HTTP GET. Use this when you need the original markup or headers. If the web_research skill is activated, prefer web_extract_markdown for clean readable content.",
         "name": "web_fetch",
         "parameters": {
           "properties": {

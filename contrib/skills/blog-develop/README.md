@@ -22,5 +22,6 @@ Add to your agent's `extra_skill_paths` in `data/{agent_id}/config.json`:
 }
 ```
 
-Requires the `tabstack` skill configured (web research) and a vault. No extra
-binaries or API keys beyond what `tabstack` needs.
+Requires the `web_research` skill (web search + local-first page reading)
+and a vault. No extra binaries; extraction needs no API key, and web search
+works once any backend is configured (SearXNG, Brave, or Exa).
