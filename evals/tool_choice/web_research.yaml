@@ -1,8 +1,11 @@
-# web_research skill tool-choice disambiguation (#2618).
-# The hosted tabstack tools claim primacy for web reading, so these cases
-# pin the local-first routing: when the user asks to keep reading/extraction
-# local (direct fetch + the built-in model), the web_research tools must win
-# over their tabstack counterparts.
+# web_research skill tool-choice disambiguation (#2618, extended #2626).
+# #2621 made web_research the primary web-reading path: its tools are wired
+# into the ingestion/writing skills and agents, and web_fetch now points
+# readable-page reading at web_extract_markdown. These cases pin the routing
+# inside the skill — quick search vs the deep-research pipeline vs
+# single-page reading vs structured extraction vs transformation — plus the
+# local-first constraints (#2618) that keep the hosted tabstack tools out
+# when the user asks to read locally.
 
 # -- web_research vs web_search / web_extract_markdown ------------------------
 
@@ -56,3 +59,45 @@
     services" excludes tabstack_generate; "not a raw fetch" excludes
     web_fetch; web_extract_json would extract existing data instead of
     creating new content.
+
+# -- web_search vs web_research / web_extract_markdown (#2626) ---------------
+
+- name: search-simple-lookup
+  scenario: "Find me some recent GitHub repos and documentation for the Rust async runtime tokio — just point me at the best starting places, no need for a full cited report."
+  expected: web_search
+  near_miss: [web_research, web_extract_markdown]
+  notes: |
+    A quick fact-finding lookup with no URL supplied: web_search returns a
+    ranked result list the model can synthesize from. web_research is the
+    multi-phase cited-report pipeline ("deep dive", "cited report") —
+    overkill for "point me at a few repos", and it spends several LLM
+    round-trips on the job. web_extract_markdown reads one known URL, and
+    none was given.
+
+# -- web_fetch vs web_extract_markdown (#2626) -------------------------------
+# Two sides of the same pair: raw inspection belongs to web_fetch, readable
+# single-page reading to web_extract_markdown.
+
+- name: fetch-raw-markup-and-status
+  scenario: "I'm debugging why https://example.com/api/widget renders wrong — GET it raw and show me the original HTML markup as served, plus the HTTP status and content type. I don't need a cleaned-up readable version."
+  expected: web_fetch
+  near_miss: [web_extract_markdown]
+  notes: |
+    "Original markup as served" plus status/content type is web_fetch's
+    contract — it returns the raw response body with status and
+    content-type metadata. web_extract_markdown converts pages to clean
+    Markdown and drops the markup, which is exactly what the user says
+    they don't want.
+
+- name: extract-markdown-single-url-plain
+  scenario: "Read the article at https://example.com/articles/web-scraping and tell me its main points in clean readable form."
+  expected: web_extract_markdown
+  near_miss: [web_fetch]
+  notes: |
+    Post-#2621, web_research is the primary web-reading path, so a plain
+    "read this article" needs no local/no-hosted constraint phrasing:
+    web_extract_markdown's contract (clean Markdown + title + outgoing
+    links) is the default for readable articles and documentation, and it
+    wins over web_fetch, which hands back the raw body. (The #2618 case
+    above still pins the hosted-vs-local boundary with its explicit
+    constraint.)
