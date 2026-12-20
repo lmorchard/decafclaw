@@ -1054,4 +1054,26 @@ describe('chat-view streamed-chunk update economy (#2707)', () => {
     expect(el._savedScrollHeight).toBe(0);
     expect(el._loadingMore).toBe(false);
   });
+
+  it('renders rows when _messages is assigned directly, without a store (#2707 regression)', async () => {
+    // Browser scenarios mount chat-view by assigning the reactive state
+    // properties directly instead of wiring a store. The streamed-chunk
+    // memoization must not strand rows in that path: the filtered list
+    // recomputes whenever the `_messages` reference changes, however the
+    // reference was assigned.
+    const el = /** @type {any} */ (document.createElement('chat-view'));
+    el._convId = 'conv-1';
+    el._messages = [
+      { role: 'user', content: 'hello' },
+      { role: 'wake_trigger', content: 'hidden metadata' },
+      { role: 'assistant', content: 'hi there' },
+    ];
+    document.body.appendChild(el);
+    await settle(el);
+
+    const rows = [...el.querySelectorAll('chat-message')];
+    expect(rows).toHaveLength(2);
+    expect(/** @type {any} */ (rows[0]).content).toBe('hello');
+    expect(/** @type {any} */ (rows[1]).content).toBe('hi there');
+  });
 });

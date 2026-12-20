@@ -68,11 +68,14 @@ export class ChatView extends LitElement {
     super();
     this.store = null;
     this._messages = [];
-    /** Memoized transcript rows: recomputed only when the store's message
-     * array reference changes, so streamed chunks skip the filter pass
-     * (#2707). Kept in lockstep with `_messages` in `_onStoreChange`.
+    /** Source array reference `_visibleMessages` was last computed from;
+     * the getter recomputes whenever `_messages` changes by reference
+     * (#2707). Null forces the first computation. */
+    this._visibleSource = null;
+    /** Memoized transcript rows: recomputed only when the message array
+     * reference changes, so streamed chunks skip the filter pass (#2707).
      * @type {import('../lib/conversation-store.js').ChatMessage[]} */
-    this._visibleMessages = [];
+    this._visibleFiltered = [];
     /** Per-message provenance bindings (WeakMap keyed by the message
      * object), so an unchanged row binds a stable object reference across
      * renders instead of a fresh allocation (#2707).
@@ -97,6 +100,25 @@ export class ChatView extends LitElement {
     this._subagents = [];
   }
 
+  /**
+   * Memoized transcript rows: the filtered view of `_messages`. The store
+   * replaces the array on every content change (append, prepend, in-place
+   * row replacement), so a changed reference is exactly "messages were
+   * added, removed, or replaced" and the filter recomputes; streamed
+   * chunks leave the reference alone and skip the filter pass (#2707).
+   * A getter — rather than state updated only in `_onStoreChange` — keeps
+   * every assignment path correct, including the direct `_messages`
+   * assignment that browser scenarios use to mount a view without a store.
+   * @returns {import('../lib/conversation-store.js').ChatMessage[]}
+   */
+  get _visibleMessages() {
+    if (this._visibleSource !== this._messages) {
+      this._visibleSource = this._messages;
+      this._visibleFiltered = this._messages.filter(isRenderableMessage);
+    }
+    return this._visibleFiltered;
+  }
+
   connectedCallback() {
     super.connectedCallback();
     // Re-scroll when images load (they change height after initial render).
@@ -115,10 +137,11 @@ export class ChatView extends LitElement {
       // exactly "messages were added, removed, or replaced". Streamed
       // chunks leave the reference alone: skip the filter and keep the
       // rendered rows untouched instead of re-rendering every row (#2707).
+      // The `_visibleMessages` getter recomputes the filter lazily when
+      // the reference changes, so no filter pass runs here.
       const nextMessages = this.store?.currentMessages || EMPTY_MESSAGES;
       if (this._messages !== nextMessages) {
         this._messages = nextMessages;
-        this._visibleMessages = nextMessages.filter(isRenderableMessage);
       }
       this._streamingText = this.store?.streamingText || '';
       this._streamingThinking = this.store?.streamingThinking || '';
