@@ -1,5 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { MAX_RETAINED_CONVS } from './bounded-map.js';
+
 let sticky;
 let fetchMock;
 let warn;
@@ -129,5 +131,43 @@ describe('sticky lookup through the generated client', () => {
     expect(await published).toMatchObject({ widgetType: 'markdown_document', data: payload });
     expect(fetchMock).toHaveBeenCalledTimes(2);
     expect(fetchMock.mock.calls[1][0]).toBe('/api/sticky/a');
+  });
+});
+
+/**
+ * #2708 — the per-conversation sticky cache is bounded: entries past the
+ * bound are evicted least-recently-used, and the active conversation is
+ * pinned so it never loses its widget to eviction.
+ */
+describe('per-conversation bound (#2708)', () => {
+  const setWidget = (convId) => sticky.applyEvent({
+    conv_id: convId, type: 'sticky_set', widget_type: 'markdown_document', data: payload,
+  });
+
+  it('retains at most MAX_RETAINED_CONVS conversations', () => {
+    for (let i = 0; i < MAX_RETAINED_CONVS + 20; i++) setWidget(`bound-${i}`);
+    expect(sticky.retainedConvIds().length).toBeLessThanOrEqual(MAX_RETAINED_CONVS);
+    expect(sticky.retainedConvIds()).toContain(`bound-${MAX_RETAINED_CONVS + 19}`);
+  });
+
+  it('never evicts the active conversation', async () => {
+    await sticky.setActiveConv('bound-active');
+    setWidget('bound-active');
+    for (let i = 0; i < MAX_RETAINED_CONVS + 10; i++) setWidget(`other-${i}`);
+    expect(sticky.retainedConvIds()).toContain('bound-active');
+    expect(sticky.currentSnapshot().widgetType).toBe('markdown_document');
+  });
+
+  it('switching away and back restores the state while the entry survives', async () => {
+    fetchMock.mockResolvedValue(new Response(null, { status: 404 }));
+    await sticky.setActiveConv('bound-a');
+    setWidget('bound-a');
+    await sticky.setActiveConv('bound-b');
+    // Churn stays under the bound, so bound-a's entry survives...
+    for (let i = 0; i < 5; i++) setWidget(`other-${i}`);
+    // ...and switching back restores it from the cache (the 404 stub means a
+    // refetch could not produce the widget).
+    await sticky.setActiveConv('bound-a');
+    expect(sticky.currentSnapshot()).toMatchObject({ widgetType: 'markdown_document', data: payload });
   });
 });
