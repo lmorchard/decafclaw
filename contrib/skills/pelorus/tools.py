@@ -7,16 +7,15 @@ each application reports its controls over the AT-SPI accessibility bus. Pelorus
 joins the two into an *outline* — one line per control with the screen point to
 click it at — so a model clicks by reference instead of guessing pixels.
 
-Why this skill rather than a bespoke computer-use server: Pelorus already ships
-the whole control surface (look/click/type/key/scroll/drag/window/launch/apps/
-shell/screenshot/wait) behind a documented HTTP API. These tools are a thin,
-typed wrapper over that API so the agent gets native tool calls and structured
-results without a second process to deploy.
+Argument names here are copied from the live ``GET /api/pelorus/tools`` schema,
+not invented. The API's spelling is inconsistent in ways that are easy to get
+wrong: ``key`` takes ``keys``, ``window`` takes ``action`` plus ``window``, and
+``apps`` takes ``action`` rather than ``list``. Tests in ``test_pelorus.py``
+assert against these exact names.
 
 Enablement on the container: ``-e PELORUS=true``. The routes 404 without it.
 
-Requires the Selkies desktop flavor, not a desktop that owns its own window
-manager. Measured on ``linuxserver/webtop``:
+Requires a Selkies-managed desktop flavor. Measured on ``linuxserver/webtop``:
 
     latest      -> /api/pelorus/desktop returns {"wm": true, ...}  usable
     ubuntu-xfce -> {"wm": false}  no geometry; outline degrades to pixels
@@ -51,8 +50,8 @@ if TYPE_CHECKING:
 DEFAULT_URL = "https://mandelbrot3:13083"
 DEFAULT_TIMEOUT = 45.0
 
-# Window-manager verbs accepted by POST /api/pelorus/window/{id}/{verb}.
-_WINDOW_VERBS = ("activate", "close", "minimize", "restore", "maximize", "unmaximize")
+# Window verbs accepted as the `action` of the `window` tool.
+_WINDOW_ACTIONS = ("activate", "close", "minimize", "restore", "maximize", "unmaximize")
 
 
 def _base_url() -> str:
@@ -147,6 +146,15 @@ def _describe_tool_payload(name: str, payload: dict) -> tuple[str, list[dict]]:
     return text or f"pelorus tool {name} returned no text", media
 
 
+async def _act(name: str, arguments: dict[str, Any]) -> ToolResult:
+    """Shared tail for the acting tools: post, unwrap, attach any image."""
+    payload, _ = await _post_tool(name, arguments)
+    if isinstance(payload, ToolResult):
+        return payload
+    text, media = _describe_tool_payload(name, payload)
+    return ToolResult(text=text, media=media)
+
+
 # ---------------------------------------------------------------------------
 # Observation
 # ---------------------------------------------------------------------------
@@ -188,7 +196,7 @@ async def pelorus_desktop(ctx: "Context" = None) -> ToolResult:
             suffix = f" [{' '.join(flags)}]" if flags else ""
             lines.append(
                 f"#{window.get('id')} {window.get('app_id', '?')} "
-                f'"{window.get("title", "")}" @{geometry} pid={window.get("pid")}{suffix}'
+                f"\"{window.get('title', '')}\" @{geometry} pid={window.get('pid')}{suffix}"
             )
         text = "\n".join(lines)
 
@@ -202,6 +210,9 @@ async def pelorus_look(ctx: "Context" = None, window_id: int = 0) -> ToolResult:
     as ``@950,552``. Pass the reference to ``pelorus_click``. Text-bearing
     controls (terminal panes, entry fields) include their current text, so this
     doubles as a text read of the window.
+
+    The REST route takes the window number in the path; the agent-facing tool
+    name is ``window``.
     """
     try:
         window = int(window_id)
@@ -221,18 +232,20 @@ async def pelorus_look(ctx: "Context" = None, window_id: int = 0) -> ToolResult:
     return ToolResult(text=outline)
 
 
-async def pelorus_screenshot(ctx: "Context" = None) -> ToolResult:
-    """Capture the desktop as an image and hand it back for the model to see.
+async def pelorus_screenshot(ctx: "Context" = None, window_id: int | None = None) -> ToolResult:
+    """Capture the desktop (or one window) as an image for a vision model.
 
     The image rides ``ToolResult.media``, which DecafClaw forwards to vision
     models. This is the fallback for content with no accessibility tree: games,
     canvases, and some Electron apps.
     """
-    payload, _ = await _post_tool("screenshot", {})
-    if isinstance(payload, ToolResult):
-        return payload
-    text, media = _describe_tool_payload("screenshot", payload)
-    return ToolResult(text=text, media=media)
+    arguments: dict[str, Any] = {}
+    if window_id is not None:
+        try:
+            arguments["window"] = int(window_id)
+        except (TypeError, ValueError):
+            return ToolResult(text="[error: window_id must be an integer]")
+    return await _act("screenshot", arguments)
 
 
 # ---------------------------------------------------------------------------
@@ -260,89 +273,149 @@ async def pelorus_click(
         arguments["at"] = list(at)
     else:
         return ToolResult(text="[error: pelorus_click needs either ref or at]")
-
-    payload, _ = await _post_tool("click", arguments)
-    if isinstance(payload, ToolResult):
-        return payload
-    text, media = _describe_tool_payload("click", payload)
-    return ToolResult(text=text, media=media)
+    return await _act("click", arguments)
 
 
-async def pelorus_type(ctx: "Context" = None, text: str = "", ref: str = "") -> ToolResult:
-    """Type text into the desktop, optionally focusing a control first.
+async def pelorus_type(
+    ctx: "Context" = None,
+    text: str = "",
+    ref: str = "",
+    enter: bool = False,
+    replace: bool = False,
+) -> ToolResult:
+    """Type text into the desktop, optionally focusing a control and pressing Enter.
 
     With ``ref`` Pelorus clicks that control before typing, which is the reliable
-    way to put text in a specific field. Without it, text goes to the focused
-    window. For long strings, prefer the clipboard route where the desktop has
-    one — typing is character-by-character.
+    way to put text in a specific field. ``replace`` selects the field's current
+    contents first, so the text overwrites rather than appends. ``enter`` presses
+    Return afterwards, which is usually what submits a form or runs a command.
     """
     if not text:
         return ToolResult(text="[error: pelorus_type needs text]")
-    arguments: dict[str, Any] = {"text": text}
+    arguments: dict[str, Any] = {"text": text, "enter": enter, "replace": replace}
     if ref:
         arguments["ref"] = ref
-    payload, _ = await _post_tool("type", arguments)
-    if isinstance(payload, ToolResult):
-        return payload
-    out, media = _describe_tool_payload("type", payload)
-    return ToolResult(text=out, media=media)
+    return await _act("type", arguments)
 
 
-async def pelorus_key(ctx: "Context" = None, key: str = "") -> ToolResult:
-    """Press a key or chord, such as ``Return``, ``Escape``, or ``ctrl+a``."""
-    if not key:
-        return ToolResult(text="[error: pelorus_key needs a key]")
-    payload, _ = await _post_tool("key", {"key": key})
-    if isinstance(payload, ToolResult):
-        return payload
-    text, media = _describe_tool_payload("key", payload)
-    return ToolResult(text=text, media=media)
+async def pelorus_key(ctx: "Context" = None, keys: str = "") -> ToolResult:
+    """Press a key or chord, such as ``Return``, ``Escape``, or ``ctrl+a``.
+
+    The Pelorus argument is ``keys`` (plural), not ``key``.
+    """
+    if not keys:
+        return ToolResult(text="[error: pelorus_key needs keys]")
+    return await _act("key", {"keys": keys})
+
+
+async def pelorus_scroll(
+    ctx: "Context" = None,
+    direction: str = "down",
+    amount: int = 3,
+    ref: str = "",
+    at: list[int] | None = None,
+) -> ToolResult:
+    """Scroll the desktop: direction is up, down, left, or right."""
+    if direction not in ("up", "down", "left", "right"):
+        return ToolResult(text="[error: direction must be up, down, left, or right]")
+    arguments: dict[str, Any] = {"direction": direction, "amount": amount}
+    if ref:
+        arguments["ref"] = ref
+    elif at:
+        arguments["at"] = list(at)
+    return await _act("scroll", arguments)
+
+
+async def pelorus_drag(
+    ctx: "Context" = None,
+    from_ref: str = "",
+    to_ref: str = "",
+    from_at: list[int] | None = None,
+    to_at: list[int] | None = None,
+) -> ToolResult:
+    """Drag from one control to another, or between two screen points.
+
+    References are preferred for the same reason as ``pelorus_click``.
+    """
+    arguments: dict[str, Any] = {}
+    if from_ref:
+        arguments["from_ref"] = from_ref
+    elif from_at:
+        arguments["from"] = list(from_at)
+    else:
+        return ToolResult(text="[error: pelorus_drag needs from_ref or from_at]")
+    if to_ref:
+        arguments["to_ref"] = to_ref
+    elif to_at:
+        arguments["to"] = list(to_at)
+    else:
+        return ToolResult(text="[error: pelorus_drag needs to_ref or to_at]")
+    return await _act("drag", arguments)
 
 
 async def pelorus_launch(ctx: "Context" = None, app: str = "") -> ToolResult:
-    """Launch an installed application by name, from the desktop's app catalog."""
+    """Launch an installed application by name, or part of its name."""
     if not app:
         return ToolResult(text="[error: pelorus_launch needs an app name]")
-    payload, _ = await _post_tool("launch", {"app": app})
-    if isinstance(payload, ToolResult):
-        return payload
-    text, media = _describe_tool_payload("launch", payload)
-    return ToolResult(text=text, media=media)
+    return await _act("launch", {"app": app})
 
 
-async def pelorus_window(ctx: "Context" = None, window_id: int = 0, verb: str = "activate") -> ToolResult:
-    """Manage a window: activate, close, minimize, restore, maximize, unmaximize."""
+async def pelorus_window(
+    ctx: "Context" = None,
+    window_id: int = 0,
+    action: str = "activate",
+) -> ToolResult:
+    """Act on a window: activate, close, minimize, restore, maximize, or unmaximize.
+
+    The Pelorus tool is named ``window`` and takes ``action`` plus ``window``.
+    """
     try:
         window = int(window_id)
     except (TypeError, ValueError):
         return ToolResult(text="[error: window_id must be an integer]")
-    if verb not in _WINDOW_VERBS:
-        return ToolResult(text=f"[error: verb must be one of {', '.join(_WINDOW_VERBS)}]")
+    if action not in _WINDOW_ACTIONS:
+        return ToolResult(text=f"[error: action must be one of {', '.join(_WINDOW_ACTIONS)}]")
+    result = await _act("window", {"action": action, "window": window})
+    if result.status is not None and result.text.startswith("[error"):
+        return result
+    return ToolResult(text=f"Window {window}: {action} requested.", data={"action": action, "window": window})
+
+
+async def pelorus_wait(ctx: "Context" = None, seconds: float = 1) -> ToolResult:
+    """Pause briefly for the desktop to catch up. The API caps this at 30 seconds."""
     try:
-        async with _client() as client:
-            response = await client.post(f"/api/pelorus/window/{window}/{verb}")
-    except httpx.HTTPError as exc:
-        return _error(f"window {window} {verb}", exc)
-    payload = _json_or_error(f"window {window} {verb}", response)
-    if isinstance(payload, ToolResult):
-        return payload
-    return ToolResult(text=f"Window {window}: {verb} requested.", data=payload)
+        delay = float(seconds)
+    except (TypeError, ValueError):
+        return ToolResult(text="[error: seconds must be a number]")
+    if delay <= 0 or delay > 30:
+        return ToolResult(text="[error: seconds must be greater than 0 and at most 30]")
+    return await _act("wait", {"seconds": delay})
+
+
+async def pelorus_apps(ctx: "Context" = None, action: str = "search", app: str = "") -> ToolResult:
+    """Query the desktop's application catalog.
+
+    ``action`` is one of search, install, update, remove, or status. ``search``
+    needs ``app`` as the words to look for; the others need an application name.
+    """
+    if action not in ("search", "install", "update", "remove", "status"):
+        return ToolResult(text="[error: action must be search, install, update, remove, or status]")
+    arguments: dict[str, Any] = {"action": action}
+    if app:
+        arguments["app"] = app
+    return await _act("apps", arguments)
 
 
 async def pelorus_tool(ctx: "Context" = None, name: str = "", arguments: dict | None = None) -> ToolResult:
     """Call any Pelorus agent tool directly — the escape hatch.
 
-    Covers what the typed tools above do not: ``scroll``, ``drag``, ``apps``,
-    ``wait``, and ``shell`` (where the image enables command messages). Pass the
-    tool name and its argument object exactly as Pelorus documents them.
+    Use this for a tool the typed wrappers do not cover, or when a newer Pelorus
+    has grown a tool this skill does not know about yet. Pass the tool name and
+    its argument object exactly as Pelorus documents them.
     """
     if not name:
         return ToolResult(text="[error: pelorus_tool needs a tool name]")
-    payload, _ = await _post_tool(name, arguments or {})
-    if isinstance(payload, ToolResult):
-        return payload
-    text, media = _describe_tool_payload(name, payload)
-    return ToolResult(text=text, media=media)
+    return await _act(name, arguments or {})
 
 
 TOOLS = {
@@ -352,8 +425,12 @@ TOOLS = {
     "pelorus_click": pelorus_click,
     "pelorus_type": pelorus_type,
     "pelorus_key": pelorus_key,
+    "pelorus_scroll": pelorus_scroll,
+    "pelorus_drag": pelorus_drag,
     "pelorus_launch": pelorus_launch,
     "pelorus_window": pelorus_window,
+    "pelorus_wait": pelorus_wait,
+    "pelorus_apps": pelorus_apps,
     "pelorus_tool": pelorus_tool,
 }
 
@@ -384,12 +461,7 @@ TOOL_DEFINITIONS = [
             ),
             "parameters": {
                 "type": "object",
-                "properties": {
-                    "window_id": {
-                        "type": "integer",
-                        "description": "Window id from pelorus_desktop.",
-                    },
-                },
+                "properties": {"window_id": {"type": "integer", "description": "Window id from pelorus_desktop."}},
                 "required": ["window_id"],
             },
         },
@@ -399,11 +471,17 @@ TOOL_DEFINITIONS = [
         "function": {
             "name": "pelorus_screenshot",
             "description": (
-                "Capture the whole desktop as an image for a vision model. Use it for content with "
-                "no accessibility tree (games, canvases, some Electron apps), or when pelorus_look "
-                "reports no controls."
+                "Capture the whole desktop, or one window, as an image for a vision model. Use it "
+                "for content with no accessibility tree (games, canvases, some Electron apps), or "
+                "when pelorus_look reports no controls."
             ),
-            "parameters": {"type": "object", "properties": {}, "required": []},
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "window_id": {"type": "integer", "description": "Optional window id to capture just that window."}
+                },
+                "required": [],
+            },
         },
     },
     {
@@ -426,16 +504,8 @@ TOOL_DEFINITIONS = [
                         "maxItems": 2,
                         "description": "Raw screen point [x, y], only where no reference exists.",
                     },
-                    "button": {
-                        "type": "string",
-                        "enum": ["left", "right", "middle"],
-                        "description": "Mouse button (default left).",
-                    },
-                    "count": {
-                        "type": "integer",
-                        "enum": [1, 2, 3],
-                        "description": "1 single, 2 double, 3 triple click (default 1).",
-                    },
+                    "button": {"type": "string", "enum": ["left", "right", "middle"], "description": "Mouse button."},
+                    "count": {"type": "integer", "enum": [1, 2, 3], "description": "1 single, 2 double, 3 triple."},
                 },
                 "required": [],
             },
@@ -446,17 +516,17 @@ TOOL_DEFINITIONS = [
         "function": {
             "name": "pelorus_type",
             "description": (
-                "Type text into the desktop. With ref, focuses that control first — the reliable way "
-                "to fill a specific field. Without it, text goes to the focused window."
+                "Type text into the desktop. With ref, focuses that control first. Set enter=true to "
+                "press Return afterwards (submits a form, runs a shell command). Set replace=true to "
+                "overwrite the field's current contents instead of appending."
             ),
             "parameters": {
                 "type": "object",
                 "properties": {
                     "text": {"type": "string", "description": "Text to type."},
-                    "ref": {
-                        "type": "string",
-                        "description": "Optional control reference to focus before typing.",
-                    },
+                    "ref": {"type": "string", "description": "Optional control reference to focus first."},
+                    "enter": {"type": "boolean", "description": "Press Return after typing (default false)."},
+                    "replace": {"type": "boolean", "description": "Select existing contents first (default false)."},
                 },
                 "required": ["text"],
             },
@@ -469,10 +539,60 @@ TOOL_DEFINITIONS = [
             "description": "Press a key or chord on the desktop, such as Return, Escape, or ctrl+a.",
             "parameters": {
                 "type": "object",
+                "properties": {"keys": {"type": "string", "description": "Key name or chord, e.g. Return or ctrl+a."}},
+                "required": ["keys"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "pelorus_scroll",
+            "description": "Scroll the desktop, optionally within a control or at a screen point.",
+            "parameters": {
+                "type": "object",
                 "properties": {
-                    "key": {"type": "string", "description": "Key name or chord."},
+                    "direction": {"type": "string", "enum": ["up", "down", "left", "right"]},
+                    "amount": {"type": "integer", "description": "Wheel steps (default 3)."},
+                    "ref": {"type": "string", "description": "Optional control inside the area to scroll."},
+                    "at": {
+                        "type": "array",
+                        "items": {"type": "integer"},
+                        "minItems": 2,
+                        "maxItems": 2,
+                        "description": "Optional raw screen point.",
+                    },
                 },
-                "required": ["key"],
+                "required": ["direction"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "pelorus_drag",
+            "description": "Drag from one control to another, or between two screen points.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "from_ref": {"type": "string", "description": "Control to press on."},
+                    "to_ref": {"type": "string", "description": "Control to release on."},
+                    "from_at": {
+                        "type": "array",
+                        "items": {"type": "integer"},
+                        "minItems": 2,
+                        "maxItems": 2,
+                        "description": "Raw screen point to press at.",
+                    },
+                    "to_at": {
+                        "type": "array",
+                        "items": {"type": "integer"},
+                        "minItems": 2,
+                        "maxItems": 2,
+                        "description": "Raw screen point to release at.",
+                    },
+                },
+                "required": [],
             },
         },
     },
@@ -480,12 +600,10 @@ TOOL_DEFINITIONS = [
         "type": "function",
         "function": {
             "name": "pelorus_launch",
-            "description": "Launch an installed application by name from the desktop's app catalog.",
+            "description": "Launch an installed application by name, or part of its name.",
             "parameters": {
                 "type": "object",
-                "properties": {
-                    "app": {"type": "string", "description": "Application name or id to launch."},
-                },
+                "properties": {"app": {"type": "string", "description": "Application name or part of it."}},
                 "required": ["app"],
             },
         },
@@ -499,9 +617,9 @@ TOOL_DEFINITIONS = [
                 "type": "object",
                 "properties": {
                     "window_id": {"type": "integer", "description": "Window id from pelorus_desktop."},
-                    "verb": {
+                    "action": {
                         "type": "string",
-                        "enum": list(_WINDOW_VERBS),
+                        "enum": list(_WINDOW_ACTIONS),
                         "description": "Action to apply (default activate).",
                     },
                 },
@@ -512,20 +630,51 @@ TOOL_DEFINITIONS = [
     {
         "type": "function",
         "function": {
-            "name": "pelorus_tool",
+            "name": "pelorus_wait",
+            "description": "Pause briefly for the desktop to catch up. The API caps this at 30 seconds.",
+            "parameters": {
+                "type": "object",
+                "properties": {"seconds": {"type": "number", "description": "Seconds to wait (max 30)."}},
+                "required": ["seconds"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "pelorus_apps",
             "description": (
-                "Call any Pelorus agent tool directly. Use this for what the typed tools do not cover: "
-                "scroll, drag, apps, wait, and shell where the image permits it. Pass the tool name and "
-                "its argument object exactly as Pelorus documents them."
+                "Query the desktop's application catalog. action is search, install, update, remove, "
+                "or status. search needs app as the words to look for; the others need an app name."
             ),
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "name": {"type": "string", "description": "Pelorus tool name, e.g. scroll."},
-                    "arguments": {
-                        "type": "object",
-                        "description": "Argument object for that tool.",
+                    "action": {
+                        "type": "string",
+                        "enum": ["search", "install", "update", "remove", "status"],
+                        "description": "Catalog operation (default search).",
                     },
+                    "app": {"type": "string", "description": "Search words, or the application name."},
+                },
+                "required": ["action"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "pelorus_tool",
+            "description": (
+                "Call any Pelorus agent tool directly, for a tool the typed wrappers do not cover or "
+                "one a newer Pelorus has added. Pass the tool name and its argument object exactly as "
+                "Pelorus documents them."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "name": {"type": "string", "description": "Pelorus tool name."},
+                    "arguments": {"type": "object", "description": "Argument object for that tool."},
                 },
                 "required": ["name"],
             },
