@@ -272,9 +272,9 @@ secret names (`.env`, `*.token`, `*.key`, `*.pem`, `.git/config`, `secrets/`,
 `keys/`, `identity.json`, ...) and `secret_policy.refuse_paths` still block
 reads inside an allowed root; mutating commands are not exempt from approval.
 
-### `reflection`, `loop_breaker`, `reminders`, `lifecycle`, `workflow`
+### `reflection`, `loop_breaker`, `reminders`, `lifecycle`, `workflow`, `resume`
 
-See [Self-Reflection](../behavior/reflection.md), [Loop Breaker](../behavior/loop-breaker.md), [Scoped Reminders](../behavior/reminders.md), [Extensions](../architecture/extensions.md), and [Workflow Replay Engine](../behavior/workflows.md).
+See [Self-Reflection](../behavior/reflection.md), [Loop Breaker](../behavior/loop-breaker.md), [Scoped Reminders](../behavior/reminders.md), [Extensions](../architecture/extensions.md), [Workflow Replay Engine](../behavior/workflows.md), and [Background Wake — interrupted-turn resume](../behavior/background-wake.md#interrupted-turn-resume-2664).
 
 Self-reflection is opt-in (#2580): `reflection.enabled` defaults to `false`, and the `reflection` extension is not seeded by default — add an `extensions.reflection` entry to mount the judge hook.
 
@@ -301,6 +301,9 @@ Self-reflection is opt-in (#2580): `reflection.enabled` defaults to `false`, and
 | `lifecycle.pre_compose_token_ceiling` | int | `300` | `LIFECYCLE_PRE_COMPOSE_TOKEN_CEILING` | |
 | `lifecycle.pre_compaction_timeout` | float | `2.0` | `LIFECYCLE_PRE_COMPACTION_TIMEOUT` | |
 | `workflow.max_resume_attempts` | int | `3` | `WORKFLOW_MAX_RESUME_ATTEMPTS` | |
+| `resume.enabled` | bool | `false` | `RESUME_ENABLED` | |
+| `resume.max_resume_attempts` | int | `3` | `RESUME_MAX_RESUME_ATTEMPTS` | |
+| `resume.max_age_hours` | int | `24` | `RESUME_MAX_AGE_HOURS` | |
 
 ### `schedules`, `pre_script`, `restart`, `background`, `file_watch`
 

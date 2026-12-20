@@ -1175,6 +1175,31 @@ class WorkflowConfig:
 
 
 @dataclass
+class ResumeConfig:
+    """Startup recovery of turns interrupted by a daemon restart (#2664).
+
+    Opt-in: while disabled, an in-flight turn killed by a restart is simply
+    lost (the archive keeps whatever rows were appended). When enabled, a
+    per-conversation ``turn_checkpoint.json`` marker written at turn start
+    lets ``ConversationManager.startup_scan`` detect the interruption,
+    reconcile dangling ``tool_calls`` with synthetic interrupted-tool
+    notices, and enqueue a resume turn.
+
+    ``max_resume_attempts`` bounds the crash-restart loop the same way
+    ``WorkflowConfig.max_resume_attempts`` bounds workflow replay: each
+    resume spends one attempt (persisted before the turn is enqueued), and
+    a checkpoint at the cap is cleared instead of resumed. ``0`` disables
+    auto-resume entirely. ``max_age_hours`` is the staleness window: a
+    checkpoint whose turn started longer ago than this is dropped, not
+    resumed (mirrors the confirmation scan's 24h window).
+    """
+
+    enabled: bool = False
+    max_resume_attempts: int = 3
+    max_age_hours: int = 24
+
+
+@dataclass
 class PreScriptConfig:
     """Pre-agent scripts for scheduled tasks (#450).
 

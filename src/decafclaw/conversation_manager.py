@@ -12,6 +12,7 @@ from dataclasses import dataclass, field
 from dataclasses import fields as dc_fields
 from datetime import datetime, timedelta, timezone
 from enum import Enum
+from pathlib import Path
 from typing import Any, Callable, Literal
 from uuid import uuid4
 
@@ -30,6 +31,16 @@ from .llm.history import without_provider_data
 from .media import TerminationReason, ToolResult
 from .model_catalog import effective_default_model, effective_turn_model
 from .sentinels import is_background_wake_ok
+from .turn_checkpoint import (
+    RESUME_TURN_PROMPT,
+    TURN_CHECKPOINT_FILENAME,
+    checkpoint_age,
+    clear_turn_checkpoint,
+    new_checkpoint_record,
+    read_turn_checkpoint,
+    reconcile_dangling_tool_calls,
+    write_turn_checkpoint,
+)
 from .workflow.journal import load_journal, save_journal
 from .workflow.paths import workflow_path
 
@@ -929,6 +940,11 @@ class _TurnLifecycle:
                 self.state.partial_assistant_thinking_chunks = []
                 self.state.current_iteration_assistant_chunks = []
                 self.state.current_iteration_thinking_chunks = []
+            # Clear the active-turn marker (#2664). Settle, cancellation,
+            # and handled errors all funnel through this finally block, so a
+            # marker surviving to the next startup means the process died
+            # mid-turn — exactly the case startup_scan resumes from.
+            clear_turn_checkpoint(self.manager.config, conv_id)
             await self.manager.emit(conv_id, {"type": "turn_complete", "reason": turn_reason})
 
             # Resolve the caller's future (if any) before draining pending
@@ -2570,6 +2586,12 @@ class ConversationManager:
             state.agent_task = None
             raise
 
+        # Active-turn marker (#2664): written once the busy transition is
+        # committed, so a crash mid-turn leaves startup_scan a record of the
+        # in-flight turn. Fail-open: a marker write error must not stop the
+        # turn.
+        self._write_turn_checkpoint(state, kind)
+
         built = await self._build_context(
             state,
             kind=kind,
@@ -3155,10 +3177,13 @@ class ConversationManager:
         (#1645).
 
         One enumeration covers pending confirmations (archive tail),
-        pending inbox turns, and — when ``recover_workflows`` — running
-        workflow journals. Archive tail reads are limited to archives
-        modified inside the confirmation staleness window, so cost tracks
-        recent activity rather than every conversation ever created.
+        pending inbox turns, running workflow journals (when
+        ``recover_workflows``), and un-cleared ``turn_checkpoint.json``
+        markers left by turns interrupted mid-loop (when
+        ``resume.enabled``, #2664). Archive tail reads are limited to
+        archives modified inside the confirmation staleness window, so
+        cost tracks recent activity rather than every conversation ever
+        created.
 
         Returns the number of recovered confirmations.
         """
@@ -3171,6 +3196,7 @@ class ConversationManager:
         inbox_resumed = 0
         scanned = 0
         workflow_candidates: list[str] = []
+        resume_candidates: list[tuple[str, dict]] = []
 
         from .inbox import _read_inbox
 
@@ -3211,6 +3237,18 @@ class ConversationManager:
 
                 if recover_workflows and (conv_dir / "workflow.json").exists():
                     workflow_candidates.append(conv_id)
+
+                # Interrupted-turn resume (#2664): opt-in. The decision runs
+                # under the recovery gate (direct reads/writes only); the
+                # enqueue happens after the gate opens, below.
+                if self.config.resume.enabled and (conv_dir / TURN_CHECKPOINT_FILENAME).exists():
+                    try:
+                        record = self._scan_turn_checkpoint(conv_id, conv_dir)
+                    except Exception as e:
+                        log.warning("Error scanning turn checkpoint for conv %s: %s", conv_id, e)
+                        record = None
+                    if record is not None:
+                        resume_candidates.append((conv_id, record))
         finally:
             # Recovery's direct reads are done. Turns and confirmation
             # responses can proceed even if a later step fails.
@@ -3221,6 +3259,11 @@ class ConversationManager:
         for conv_id in workflow_candidates:
             resumed_workflows += await self._recover_workflow(conv_id)
 
+        # Interrupted-turn resumes enqueue turns too (#2664), after the gate.
+        resumed_turns = 0
+        for conv_id, record in resume_candidates:
+            resumed_turns += await self._resume_interrupted_turn(conv_id, record)
+
         # Resume pending scheduled wakes (#1103), file watches (#1560), and
         # calendar events (#1896)
         await self.startup_scan_scheduled_wakes()
@@ -3228,12 +3271,13 @@ class ConversationManager:
         await self.startup_scan_calendar()
 
         log.info(
-            "Startup recovery: scanned %d conversation(s) in %.2fs (confirmations=%d, inbox=%d, workflows=%d)",
+            "Startup recovery: scanned %d conversation(s) in %.2fs (confirmations=%d, inbox=%d, workflows=%d, turns=%d)",
             scanned,
             time.monotonic() - started,
             recovered,
             inbox_resumed,
             resumed_workflows,
+            resumed_turns,
         )
         return recovered
 
@@ -3385,6 +3429,136 @@ class ConversationManager:
             # disk, so the crash-safety guarantee still holds.
             log.warning("Failed to enqueue workflow resume for %s: %s", conv_id, exc)
             return 0
+        return 1
+
+    def _write_turn_checkpoint(self, state: ConversationState, kind: TurnKind) -> None:
+        """Best-effort write of the active-turn marker (#2664).
+
+        Child and workflow turns own other durability mechanisms (child
+        turns are ephemeral by design; workflow runs replay from their
+        journal) and are excluded. The resume-attempt counter is carried
+        forward from any existing marker so a resumed turn that is
+        interrupted again cannot reset the scan's cap counter.
+        """
+        if kind in (TurnKind.CHILD_AGENT, TurnKind.WORKFLOW):
+            return
+        conv_id = state.conv_id
+        try:
+            existing = read_turn_checkpoint(self.config, conv_id) or {}
+            record = new_checkpoint_record(kind.value if hasattr(kind, "value") else str(kind))
+            try:
+                record["resume_attempts"] = int(existing.get("resume_attempts") or 0)
+            except (TypeError, ValueError):
+                log.warning("Ignoring non-numeric resume_attempts in checkpoint for conv %s", conv_id[:8])
+            write_turn_checkpoint(self.config, conv_id, record)
+        except Exception as exc:
+            log.warning("Failed to write turn checkpoint for conv %s: %s", conv_id[:8], exc)
+
+    def _workflow_journal_running(self, conv_id: str) -> bool:
+        """True when a workflow journal exists and is still running (#2664).
+
+        A corrupt or unreadable journal counts as not running: workflow
+        recovery fails open on its own, and a broken journal must not
+        permanently block interrupted-turn resume.
+        """
+        try:
+            journal = load_journal(self.config, conv_id)
+        except Exception as exc:
+            log.warning("Failed to load workflow journal for conv %s: %s", conv_id[:8], exc)
+            return False
+        return journal is not None and journal.status == "running"
+
+    def _scan_turn_checkpoint(self, conv_id: str, conv_dir: Path) -> dict | None:
+        """Decide whether an interrupted turn should resume (#2664).
+
+        Runs inside the startup-recovery gate: direct reads/writes only, no
+        turn dispatch (``enqueue_turn`` waits on the gate itself). Returns
+        the marker record to enqueue when the conversation qualifies;
+        otherwise returns None after clearing the marker (corrupt, stale,
+        or at the attempt cap) or deferring (busy, pending confirmation,
+        active workflow).
+        """
+        record = read_turn_checkpoint(self.config, conv_id)
+        if record is None:
+            # Corrupt marker: drop it so it cannot warn on every startup.
+            clear_turn_checkpoint(self.config, conv_id)
+            return None
+
+        state = self.get_state(conv_id)
+        if state is not None and (state.busy or state.pending_confirmation is not None):
+            # A live turn owns the marker and clears it on settle; a
+            # recovered confirmation resumes through its own handler.
+            return None
+
+        if (conv_dir / "workflow.json").exists() and self._workflow_journal_running(conv_id):
+            # Workflow-managed conversations resume through the journal.
+            return None
+
+        resume_cfg = self.config.resume
+        max_age = timedelta(hours=resume_cfg.max_age_hours) if resume_cfg.max_age_hours > 0 else None
+        started = checkpoint_age(record)
+        if max_age is not None and (started is None or started < datetime.now(timezone.utc) - max_age):
+            log.info("Dropping stale interrupted-turn checkpoint for conv %s", conv_id[:8])
+            clear_turn_checkpoint(self.config, conv_id)
+            return None
+
+        try:
+            attempts = int(record.get("resume_attempts") or 0)
+        except (TypeError, ValueError):
+            log.warning("Ignoring non-numeric resume_attempts in checkpoint for conv %s", conv_id[:8])
+            attempts = 0
+        cap = resume_cfg.max_resume_attempts
+        if attempts >= cap:
+            log.warning(
+                "Interrupted turn for conv %s reached the resume attempt cap (%d); not resuming",
+                conv_id[:8],
+                cap,
+            )
+            clear_turn_checkpoint(self.config, conv_id)
+            return None
+
+        # Spend the attempt before enqueueing (crash-safety, same contract
+        # as workflow resumes): a crash inside enqueue_turn cannot leak
+        # into a retry loop.
+        record = {**record, "resume_attempts": attempts + 1}
+        try:
+            write_turn_checkpoint(self.config, conv_id, record)
+        except Exception as exc:
+            log.warning("Failed to persist resume attempt for conv %s: %s", conv_id[:8], exc)
+
+        try:
+            reconcile_dangling_tool_calls(self.config, conv_id)
+        except Exception as exc:
+            log.warning("Failed to reconcile dangling tool calls for conv %s: %s", conv_id[:8], exc)
+        return record
+
+    async def _resume_interrupted_turn(self, conv_id: str, record: dict) -> int:
+        """Enqueue the resume turn for an interrupted turn (#2664).
+
+        Rides the WAKE kind — it fires on the user's real conversation,
+        loads archived history, and restores per-conv state — with an
+        explicit INTERACTIVE task mode so confirmations still reach a
+        human, and bypasses the wake rate limiter (a resume is not a
+        background nudge). Returns 1 when enqueued, 0 on a per-conversation
+        failure (the attempt is already spent on disk).
+        """
+        try:
+            await self.enqueue_turn(
+                conv_id,
+                kind=TurnKind.WAKE,
+                prompt=RESUME_TURN_PROMPT,
+                task_mode=TaskMode.INTERACTIVE,
+                bypass_wake_rate_limit=True,
+                metadata={"resumed_interrupted_turn": True, "resume_attempt": record.get("resume_attempts")},
+            )
+        except Exception as exc:
+            log.warning("Failed to enqueue interrupted-turn resume for conv %s: %s", conv_id[:8], exc)
+            return 0
+        log.info(
+            "Resumed interrupted turn for conv %s (attempt %s)",
+            conv_id[:8],
+            record.get("resume_attempts"),
+        )
         return 1
 
     def _scan_archive_for_pending(

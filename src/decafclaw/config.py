@@ -49,6 +49,7 @@ from .config_types import (
     ReflectionConfig,
     RelevanceConfig,
     RemindersConfig,
+    ResumeConfig,
     RestartConfig,
     SchedulesConfig,
     SecretPolicyConfig,
@@ -583,6 +584,7 @@ class Config:
     background: BackgroundConfig = field(default_factory=BackgroundConfig)
     file_watch: FileWatchConfig = field(default_factory=FileWatchConfig)
     workflow: WorkflowConfig = field(default_factory=WorkflowConfig)
+    resume: ResumeConfig = field(default_factory=ResumeConfig)
     loop_breaker: LoopBreakerConfig = field(default_factory=LoopBreakerConfig)
     lifecycle: LifecycleConfig = field(default_factory=LifecycleConfig)
     mise: MiseConfig = field(default_factory=MiseConfig)
@@ -963,6 +965,8 @@ def load_config() -> Config:
     file_watch = load_sub_config(FileWatchConfig, file_data.get("file_watch", {}), "FILE_WATCH")
 
     workflow = load_sub_config(WorkflowConfig, file_data.get("workflow", {}), "WORKFLOW")
+
+    resume = load_sub_config(ResumeConfig, file_data.get("resume", {}), "RESUME")
 
     loop_breaker = load_sub_config(LoopBreakerConfig, file_data.get("loop_breaker", {}), "LOOP_BREAKER")
 
