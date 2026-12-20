@@ -225,6 +225,49 @@ class CompactionExtension(BaseExtension):
             log.error("Compaction failed", exc_info=True)
             return False
 
+    @staticmethod
+    def _repeat_compaction_blocked(tokens: Any, threshold: int) -> bool:
+        """Per-turn limit (#2206): True when a repeat attempt this turn must skip.
+
+        Compaction cannot run repeatedly per tool-iteration within a single
+        turn unless an earlier run brought the estimate below threshold.
+        """
+        if tokens is None or tokens.compaction_count_this_turn == 0:
+            return False
+        last_est = (
+            tokens.post_compaction_estimate
+            if tokens.post_compaction_estimate is not None
+            else tokens.last_compaction_estimate
+        )
+        if last_est is not None:
+            blocked = last_est >= threshold
+        else:
+            blocked = not tokens.last_compaction_brought_below_threshold
+        if blocked:
+            log.info(
+                "Compaction already ran this turn and did not bring estimate below threshold; skipping repeat attempt"
+            )
+        return blocked
+
+    async def _adopt_staged(self, ctx: Any, config: Any, conv_id: str, history: list) -> bool:
+        """Adopt a matching staged eager candidate (#2662), or return False.
+
+        False covers all three non-adoption outcomes — no candidate, a
+        diverged history, or a failed apply — so the caller falls back to
+        the synchronous path.
+        """
+        staged = self._take_staged(conv_id, history)
+        if staged is None:
+            return False
+        log.info("Adopting staged eager compaction for %s (boundary=%d)", conv_id or "unknown", staged.boundary)
+        compacted = await compaction_eager.apply_staged_summary(ctx, config, conv_id, history, staged)
+        if not compacted:
+            log.warning(
+                "Staged eager compaction could not be applied for %s; falling back to synchronous compaction",
+                conv_id or "unknown",
+            )
+        return compacted
+
     async def maybe_compact(
         self,
         ctx: Any,
@@ -245,53 +288,20 @@ class CompactionExtension(BaseExtension):
             history_tokens,
             threshold,
         )
-        if prompt_tokens and prompt_tokens > threshold:
-            # Per-turn limit (#2206): compaction cannot run repeatedly per tool-iteration
-            # within a single turn unless an earlier run brought the estimate below threshold.
-            tokens = getattr(ctx, "tokens", None)
-            if tokens is not None and tokens.compaction_count_this_turn > 0:
-                last_est = (
-                    tokens.post_compaction_estimate
-                    if tokens.post_compaction_estimate is not None
-                    else tokens.last_compaction_estimate
-                )
-                if last_est is not None and last_est >= threshold:
-                    log.info(
-                        "Compaction already ran this turn and did not bring estimate below threshold (%s >= %s); skipping repeat attempt",
-                        last_est,
-                        threshold,
-                    )
-                    return False
-                if last_est is None and not tokens.last_compaction_brought_below_threshold:
-                    log.info(
-                        "Compaction already ran this turn and did not bring estimate below threshold; skipping repeat attempt",
-                    )
-                    return False
-            log.info("Token budget exceeded (%s > %s), triggering compaction", prompt_tokens, threshold)
-            # Eager adoption (#2662): a matching staged snapshot replaces the
-            # summarizer LLM call; anything else falls back to the sync path.
-            compacted = False
-            staged = self._take_staged(conv_id or ctx.key(), history)
-            if staged is not None:
-                log.info(
-                    "Adopting staged eager compaction for %s (boundary=%d)",
-                    conv_id or "unknown",
-                    staged.boundary,
-                )
-                compacted = await compaction_eager.apply_staged_summary(
-                    ctx, config, conv_id or ctx.key(), history, staged
-                )
-                if not compacted:
-                    log.warning(
-                        "Staged eager compaction could not be applied for %s; falling back to synchronous compaction",
-                        conv_id or "unknown",
-                    )
-            if not compacted:
-                compacted = await self.compact(ctx, history)
-            if compacted and tokens is not None:
-                self._note_compaction(tokens, threshold)
-            return compacted
-        return False
+        if not prompt_tokens or prompt_tokens <= threshold:
+            return False
+        tokens = getattr(ctx, "tokens", None)
+        if self._repeat_compaction_blocked(tokens, threshold):
+            return False
+        log.info("Token budget exceeded (%s > %s), triggering compaction", prompt_tokens, threshold)
+        # Eager adoption (#2662): a matching staged snapshot replaces the
+        # summarizer LLM call; anything else falls back to the sync path.
+        compacted = await self._adopt_staged(ctx, config, conv_id or ctx.key(), history)
+        if not compacted:
+            compacted = await self.compact(ctx, history)
+        if compacted and tokens is not None:
+            self._note_compaction(tokens, threshold)
+        return compacted
 
     @staticmethod
     def overflow_threshold(prompt_tokens: int, estimated_tokens: int) -> int:

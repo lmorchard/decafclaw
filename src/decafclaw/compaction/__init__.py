@@ -774,7 +774,7 @@ async def _emit_compaction_end(
     before_messages: int,
     after_messages: int,
     elapsed_sec: float,
-    estimated_tokens_before: int | None,
+    estimated_tokens_before: int,
     estimated_tokens_after: int | None,
     history_tokens_before: int | None,
     history_tokens_after: int | None,
