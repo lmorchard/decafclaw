@@ -291,6 +291,10 @@ class SrvMessageComplete(TypedDict):
     provenance: NotRequired[dict[str, object]]
     last_call: NotRequired[dict[str, object]]
     citations: NotRequired[list[dict[str, object]]]
+    suppress_user_message: NotRequired[bool]
+    source: NotRequired[str]
+    source_conv_id: NotRequired[str]
+    source_title: NotRequired[str]
 
 
 class SrvModelChanged(TypedDict):

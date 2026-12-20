@@ -76,9 +76,9 @@
       "cc": 24
     },
     "src/decafclaw/conversation_manager.py": {
-      "lines": 3508,
+      "lines": 3531,
       "cc": 36,
-      "_reason": "#2447: the memory-retention issue requires live conversation/cache counts in health and metrics output; that needs a 3-line public conversation_counts() accessor beside get_busy_conversations() (ruff format enforces the blank-line separator, so a method cannot fit the old budget). 3506 -> 3507. #1675: the server-side confirmation timeout emit gains a `timed_out: true` field so clients can tell a synthesized deadline denial from a human decision. 3507 -> 3508."
+      "_reason": "#2447: the memory-retention issue requires live conversation/cache counts in health and metrics output; that needs a 3-line public conversation_counts() accessor beside get_busy_conversations() (ruff format enforces the blank-line separator, so a method cannot fit the old budget). 3506 -> 3507. #1675: the server-side confirmation timeout emit gains a `timed_out: true` field so clients can tell a synthesized deadline denial from a human decision. 3507 -> 3508. #2744: `_peer_wake_attribution()` helper supplies the live peer-wake sender fields for a suppressed cross-session wake, plus a one-line call in `_TurnLifecycle.run`. 3508 -> 3531."
     },
     "src/decafclaw/eval/__main__.py": {
       "cc": 28
@@ -223,8 +223,9 @@
       "cc": 31
     },
     "src/decafclaw/web/websocket.py": {
-      "lines": 2206,
-      "cc": 69
+      "lines": 2219,
+      "cc": 69,
+      "_reason": "#2744: `_forward_message_complete` must stop dropping a suppressed cross-session wake (10 lines: the suppressed-peer check and the sender fields it forwards) so an open tab shows a handled delivery instead of nothing. 2206 -> 2219."
     },
     "src/decafclaw/widgets.py": {
       "cc": 32
