@@ -4,6 +4,7 @@ import { applyEvent, currentSnapshot as canvasSnapshot, dismiss, resummon, setAc
 import { showConfirm } from '../lib/confirm.js';
 import {
   closeFileTab, closeVaultTab, currentSnapshot, openFileTab, openVaultTab, requestEdit,
+  setActiveConv as setRightActiveConv,
 } from '../lib/right-tabs.js';
 import './canvas-panel.js';
 
@@ -15,7 +16,9 @@ vi.mock('../lib/confirm.js', () => ({ showConfirm: vi.fn(), showPrompt: vi.fn() 
  * The right column (#2514): one tabbed surface for canvas artifact tabs plus
  * client-owned Vault and File tabs. Every tab's content stays mounted and is
  * hidden when inactive, so widget connections, editor state, scroll positions,
- * and in-flight fetches survive tab switches.
+ * and in-flight fetches survive tab switches. The client tabs are per
+ * conversation (#2743): each conversation keeps its own list, and switching
+ * conversations swaps the strip for the selected conversation's tabs.
  *
  * `<wiki-page>` / `<file-page>` hosts are stubbed here: the real components
  * fetch from the server, while these tests only assert mounting, hiding,
@@ -86,13 +89,19 @@ describe('canvas-panel right column', () => {
     vi.stubGlobal('fetch', vi.fn(async () => new Response('{}', {
       status: 500, headers: { 'Content-Type': 'application/json' },
     })));
-    // Reset both module-level stores between cases.
-    const snap = currentSnapshot();
-    for (const page of snap.vaultTabs) closeVaultTab(page);
-    for (const t of snap.fileTabs) closeFileTab(t.path);
+    // Reset both module-level stores between cases. Client tabs are per
+    // conversation (#2743), so close the tabs the previous case opened in
+    // each conversation it may have touched, then select c1 in both stores.
+    for (const conv of ['c1', 'c2']) {
+      setRightActiveConv(conv);
+      const snap = currentSnapshot();
+      for (const page of snap.vaultTabs) closeVaultTab(page);
+      for (const t of snap.fileTabs) closeFileTab(t.path);
+    }
     vi.mocked(showConfirm).mockClear();
     await setActiveConv('c1');
     applyEvent({ conv_id: 'c1', kind: 'clear' });
+    setRightActiveConv('c1');
   });
 
   afterEach(() => {
@@ -230,6 +239,56 @@ describe('canvas-panel right column', () => {
     const host = /** @type {any} */ (el.querySelector('wiki-page'));
     expect(host.startEditingCalls).toBe(1);
     expect(currentSnapshot().editRequest).toBeNull();
+  });
+
+  // --- Per-conversation client tabs (#2743) ---------------------------------
+  // The client tab list belongs to the selected conversation: switching
+  // conversations swaps the merged strip for the new conversation's list and
+  // clears the previous conversation's active client tab.
+
+  it('swaps the client tab strip on conversation switch', async () => {
+    setRightActiveConv('c1');
+    openVaultTab('notes/Alpha');
+    openFileTab({ path: 'docs/a.md' });
+    await mount();
+    expect(labels()).toEqual(['Alpha', 'a.md']);
+
+    setRightActiveConv('c2');
+    await el.updateComplete;
+    // Conversation c2 has no client tabs: A's tabs do not leak into it and
+    // its active client tab is cleared.
+    expect(labels()).toEqual([]);
+    expect(currentSnapshot().active).toBeNull();
+
+    setRightActiveConv('c1');
+    await el.updateComplete;
+    // Switching back restores A's tabs and the active one.
+    expect(labels()).toEqual(['Alpha', 'a.md']);
+    expect(currentSnapshot().active).toEqual({ kind: 'file', id: 'docs/a.md' });
+  });
+
+  it('prunes the previous conversation client hosts on switch', async () => {
+    setRightActiveConv('c1');
+    openVaultTab('notes/Alpha');
+    await mount();
+    expect(el.querySelector('wiki-page')).not.toBeNull();
+    setRightActiveConv('c2');
+    await el.updateComplete;
+    expect(el.querySelector('wiki-page')).toBeNull();
+  });
+
+  it('the same path in two conversations gets independent hosts', async () => {
+    setRightActiveConv('c1');
+    openVaultTab('notes/Alpha');
+    await mount();
+    const hostA = el.querySelector('wiki-page');
+    setRightActiveConv('c2');
+    await el.updateComplete;
+    openVaultTab('notes/Alpha');
+    await el.updateComplete;
+    const hostB = el.querySelector('wiki-page');
+    expect(hostB).not.toBeNull();
+    expect(hostB).not.toBe(hostA);
   });
 
   // --- Collapse rail (#2571) -------------------------------------------------

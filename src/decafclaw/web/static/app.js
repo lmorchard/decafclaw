@@ -27,7 +27,7 @@ import {
 } from './lib/canvas-state.js';
 import {
   openVaultTab, openFileTab, closeVaultTab, closeFileTab, requestEdit,
-  restoreClientTabs,
+  restoreClientTabs, setActiveConv as rightSetActiveConv,
 } from './lib/right-tabs.js';
 import {
   setActiveConv as stickySetActiveConv,
@@ -152,6 +152,10 @@ store.addEventListener('change', () => {
     lastConvId = cur;
     setActiveConv(cur);
     stickySetActiveConv(cur);
+    // Client tabs are per conversation (#2743): select the new conversation's
+    // tab list so its tabs load and the previous conversation's leave the
+    // column.
+    rightSetActiveConv(cur);
   }
 });
 
@@ -233,11 +237,15 @@ document.addEventListener('keydown', (e) => {
 //
 // Vault pages and workspace files are client-owned tabs in the shared right
 // column (#canvas-main — see components/canvas-panel.js and
-// lib/right-tabs.js): workspace-wide, kept mounted when inactive, and never
-// closed by a left-sidebar section switch (#2514). The open list and active
-// tab persist in localStorage and are restored at init (#2572); saved width
-// is a separate child. #wiki-main remains the host for config, schedule, and
-// calendar only; those three stay mutually exclusive as before.
+// lib/right-tabs.js). The tabs are per conversation (#2743): each
+// conversation keeps its own open list and active tab, so switching
+// conversations swaps in that conversation's tabs. The open list and active
+// tab persist in localStorage under `right-panel-tabs.<convId>` and are
+// restored when the conversation is selected (#2572 persists them); saved
+// width is a separate child. Opening a tab is never undone by a
+// left-sidebar section switch (#2514). #wiki-main remains the host for
+// config, schedule, and calendar only; those three stay mutually exclusive
+// as before.
 
 const wikiMainEl = document.getElementById('wiki-main');
 const wikiResizeHandle = document.getElementById('wiki-resize-handle');
@@ -679,16 +687,32 @@ store.addEventListener('change', () => {
   }
 });
 
-function selectSavedConversation(savedConvId) {
+/** Open the panel named by the ?vault= / ?file= / ?schedule= params (#2572).
+ * Client tabs are per conversation (#2743), so a deep link must be applied
+ * after the conversation it names is selected — applying it earlier would
+ * land the tab in the no-conversation state instead of in that
+ * conversation's tab list. */
+function applyPanelDeepLink() {
+  const savedWiki = getPanel('wiki');
+  const savedFile = getPanel('file');
+  const savedSchedule = getPanel('schedule');
+  if (savedWiki) showWikiPage(savedWiki, { replace: true });
+  else if (savedFile) showFilePage({ path: savedFile }, { replace: true });
+  else if (savedSchedule) showSchedulePage(savedSchedule, { replace: true });
+}
+
+function selectSavedConversation(savedConvId, onSelected) {
   if (!savedConvId) return;
   const selectWhenReady = () => {
     if (store.conversations.length > 0) {
       store.selectConversation(savedConvId);
+      onSelected?.();
       return;
     }
     const onFirstChange = () => {
       store.removeEventListener('change', onFirstChange);
       store.selectConversation(savedConvId);
+      onSelected?.();
     };
     store.addEventListener('change', onFirstChange);
   };
@@ -718,19 +742,22 @@ async function init() {
   const username = await auth.checkSession();
   if (username) {
     showChat();
-    // Restore the open Vault/File tabs and the active tab from localStorage
-    // (#2572). The ?vault= / ?file= params read below win over the restored
-    // active tab: opening the named page/file re-activates it. Panel params
-    // open their side panel on startup as before, and the bookmarked
-    // conversation is selected once the WebSocket is connected.
+    // Restore the open Vault/File tabs for the selected conversation (#2743
+    // scopes the tabs per conversation; #2572 persists them). The
+    // ?vault= / ?file= params read below win over the restored active tab:
+    // opening the named page/file re-activates it. Because the tabs belong to
+    // a conversation, the deep link is applied after the bookmarked
+    // conversation is selected (once the WebSocket is connected), so the tab
+    // lands in that conversation's list; with no bookmarked conversation it
+    // applies immediately, to the no-conversation state. Panel params open
+    // their side panel on startup as before.
     restoreClientTabs();
-    const savedWiki = getPanel('wiki');
-    const savedFile = getPanel('file');
-    const savedSchedule = getPanel('schedule');
-    if (savedWiki) showWikiPage(savedWiki, { replace: true });
-    else if (savedFile) showFilePage({ path: savedFile }, { replace: true });
-    else if (savedSchedule) showSchedulePage(savedSchedule, { replace: true });
-    selectSavedConversation(getConvFromUrl());
+    const savedConv = getConvFromUrl();
+    if (savedConv) {
+      selectSavedConversation(savedConv, applyPanelDeepLink);
+    } else {
+      applyPanelDeepLink();
+    }
   } else {
     showLogin();
   }
