@@ -170,9 +170,13 @@ export class AsideTray extends LitElement {
     try {
       const result = await DefaultService.asideForkApiAsidesIdForkPost(id, {});
       if (result && result.target_conv_id) {
-        // The primary conversation stays put (#2150); the forked session
-        // appears in the sidebar for the user to open.
-        showToast(`Forked into a new session (${result.target_conv_id}).`);
+        // The primary conversation stays put (#2150); the toast offers a
+        // one-click conversation link into the forked session (#2668), so
+        // focus only moves when the user clicks it.
+        showToast('Forked into a new session.', 8000, {
+          label: 'Open it',
+          convId: result.target_conv_id,
+        });
       }
       if (result && result.error) showToast(`Fork issue: ${result.error}`);
     } catch (_e) {

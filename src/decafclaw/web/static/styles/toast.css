@@ -21,6 +21,16 @@
   word-break: break-word;
 }
 
+/* One-click conversation action inside a toast (#2668): styled as part of
+   the toast text, but a real anchor so the shared conversation-link
+   interceptor routes plain clicks and modified clicks keep the deep-link
+   href. */
+.toast .toast-action {
+  color: inherit;
+  text-decoration: underline;
+  cursor: pointer;
+}
+
 @keyframes toast-in {
   from { opacity: 0; transform: translateY(10px); }
   to { opacity: 1; transform: translateY(0); }

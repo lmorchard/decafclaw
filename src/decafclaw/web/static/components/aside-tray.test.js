@@ -85,7 +85,7 @@ it('answer submits the one-line micro-commit', async () => {
   );
 });
 
-it('fork creates a dedicated session and toasts the target', async () => {
+it('fork creates a dedicated session and offers a one-click navigation action', async () => {
   fetchMock = vi.fn((url) =>
     Promise.resolve(
       String(url).includes('/fork')
@@ -101,7 +101,15 @@ it('fork creates a dedicated session and toasts the target', async () => {
   const el = await mount();
   el.querySelector('.aside-btn-fork').click();
   await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledWith('/api/asides/asid_1/fork', expect.objectContaining({ method: 'POST' })));
-  await vi.waitFor(() => expect(document.querySelector('.toast')?.textContent).toContain('conv-new'));
+  await vi.waitFor(() => expect(document.querySelector('.toast')).not.toBeNull());
+  // The toast carries a clickable conversation link (#2668): app.js's shared
+  // conversation-link interceptor routes a plain click into the forked
+  // session, so the user can jump without focus being yanked away.
+  const action = document.querySelector('.toast a.conversation-link');
+  expect(action).not.toBeNull();
+  expect(action.textContent).toContain('Open');
+  expect(action.getAttribute('data-conv-id')).toBe('conv-new');
+  expect(action.getAttribute('href')).toBe('?conv=conv-new');
 });
 
 // -- Ambient connection embers (#2153) -------------------------------------------

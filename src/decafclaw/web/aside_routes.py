@@ -27,12 +27,13 @@ update ``workspace/asides.jsonl`` and publish ``aside_resolved``/
 
 import logging
 import time
+from typing import Any
 
 from fastapi import APIRouter, Request
 from pydantic import BaseModel
 from starlette.responses import JSONResponse
 
-from .. import aside_actions, asides, embers
+from .. import archive, aside_actions, asides, embers
 from .http_auth import _authenticated
 
 log = logging.getLogger(__name__)
@@ -96,6 +97,78 @@ class AsideForkResponse(BaseModel):
 
 
 # -- Helpers -------------------------------------------------------------------
+
+
+def _origin_context_excerpt(config: Any, conv_id: str, *, max_chars: int = 4000) -> str:
+    """Render a bounded tail of the origin conversation's user/assistant exchange.
+
+    The fork kickoff (#2668) needs a slice of what happened in the originating
+    turn so the new session is grounded in real context instead of the bare
+    aside line. The archive is read-only here — the origin conversation is
+    never written to. Fail-open: a missing or unreadable archive yields ""
+    so the fork still proceeds with topic + observation framing.
+    """
+    conv_id = (conv_id or "").strip()
+    if not conv_id:
+        return ""
+    try:
+        messages = archive.read_archive(config, conv_id)
+    except Exception as exc:  # noqa: BLE001 - context is best-effort, never blocks the fork
+        log.warning("aside fork origin context read failed for %s: %s", conv_id, exc)
+        return ""
+    lines: list[str] = []
+    for message in messages:
+        if not isinstance(message, dict):
+            continue
+        role = message.get("role")
+        if role not in ("user", "assistant"):
+            continue
+        content = message.get("content")
+        if isinstance(content, list):
+            blocks: list[str] = []
+            for block in content:
+                if isinstance(block, str):
+                    blocks.append(block)
+                elif isinstance(block, dict):
+                    text = block.get("text") or block.get("content")
+                    if isinstance(text, str):
+                        blocks.append(text)
+            content = "\n".join(blocks)
+        if not isinstance(content, str):
+            continue
+        text = content.strip()
+        if text:
+            lines.append(f"{role}: {text}")
+    rendered = "\n\n".join(lines)
+    if max_chars > 0 and len(rendered) > max_chars:
+        rendered = "…(earlier messages trimmed)…\n" + rendered[-max_chars:]
+    return rendered
+
+
+def _build_fork_kickoff(aside: dict[str, Any], *, override_prompt: str, origin_excerpt: str) -> str:
+    """Build the framed kickoff prompt for a forked aside session (#2668).
+
+    The aside's ``prompt`` is written *by the agent addressed to the user*, so
+    queueing it verbatim as a USER turn would make the new session see the
+    agent's own observation as if the user typed it. The frame states the
+    aside topic, attributes the observation as the agent's, and includes the
+    bounded origin excerpt. Returns "" when there is nothing substantive to
+    frame (no topic, no prompt, no excerpt), preserving the old behavior of
+    not queueing a kickoff turn.
+    """
+    topic = (aside.get("topic") or "").strip()
+    observation = (override_prompt or aside.get("prompt") or "").strip()
+    if not (topic or observation or origin_excerpt):
+        return ""
+    parts: list[str] = []
+    if topic:
+        parts.append(f'This session was forked to continue an aside about "{topic}".')
+    if observation:
+        parts.append(f'The agent\'s aside observation: "{observation}"')
+    if origin_excerpt:
+        parts.append("Recent exchange from the originating conversation:\n" + origin_excerpt)
+    parts.append("Continue the thread naturally from here; do not repeat the aside verbatim.")
+    return "\n\n".join(parts)
 
 
 def _to_response(record: dict) -> dict:
@@ -211,9 +284,13 @@ async def aside_fork(request: Request, username: str, id: str, body: AsideForkRe
     """Fork the aside topic into a fresh dedicated session.
 
     Creates the conversation through the shared :class:`ConversationIndex`
-    and queues the aside topic/prompt as its first user turn when a
-    ConversationManager is available. The primary conversation is untouched;
-    the response carries ``target_conv_id`` so the UI can offer navigation.
+    and queues a *framed kickoff* (#2668) as its first user turn when a
+    ConversationManager is available: the aside topic, the agent's
+    observation attributed as an aside (not verbatim as if the user typed
+    it), and a bounded excerpt of the recent exchange from the origin
+    conversation. The origin conversation and its ``origin_conv_id`` are
+    never modified; the response carries ``target_conv_id`` so the UI can
+    offer navigation.
     """
     config = request.app.state.config
     manager = getattr(request.app.state, "manager", None)
@@ -225,7 +302,12 @@ async def aside_fork(request: Request, username: str, id: str, body: AsideForkRe
 
     from ..web.conversations import ConversationIndex
 
-    kickoff = (body.prompt or existing.get("prompt") or "").strip()
+    origin_excerpt = _origin_context_excerpt(config, existing.get("origin_conv_id") or "")
+    kickoff = _build_fork_kickoff(
+        existing,
+        override_prompt=(body.prompt or "").strip(),
+        origin_excerpt=origin_excerpt,
+    )
     title = (body.title or existing.get("topic") or "").strip() or "Aside discussion"
     index = ConversationIndex(config)
     new_conv = index.create(username, title=title)
@@ -245,7 +327,11 @@ async def aside_fork(request: Request, username: str, id: str, body: AsideForkRe
                 prompt=kickoff,
                 user_id=username,
                 context_setup=context_setup,
-                metadata={"source_conv_id": existing.get("origin_conv_id"), "aside_fork": True},
+                # ``aside_origin_conv_id`` deliberately avoids the
+                # ``source_conv_id`` key, which the agent's session-wake
+                # attribution path reads off turn metadata and would stamp
+                # onto the forked session's replies as a peer message (#2668).
+                metadata={"aside_origin_conv_id": existing.get("origin_conv_id"), "aside_fork": True},
             )
         except Exception as exc:
             log.warning("aside fork kickoff turn failed for %s: %s", new_conv.conv_id, exc)
