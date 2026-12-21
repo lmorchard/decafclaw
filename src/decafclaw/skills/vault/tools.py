@@ -59,6 +59,7 @@ from decafclaw.skills.vault._search import (
     _tag_filter_search,
 )
 from decafclaw.skills.vault._sections import HEADING_RE
+from decafclaw.skills.vault._snapshots import SNAPSHOT_TOOL_DEFINITIONS, SNAPSHOT_TOOLS
 from decafclaw.tags import (
     collect_all_tags,
     extract_tags,  # noqa: F401 — re-exported for tests; _search.py resolves it via the tools namespace
@@ -2013,6 +2014,7 @@ TOOLS = {
     "vault_append": tool_vault_append,
     "vault_replace_lines": tool_vault_replace_lines,
     "vault_update_frontmatter": tool_vault_update_frontmatter,
+    **SNAPSHOT_TOOLS,
 }
 
 # Generated from the tool signatures by tools/schema_builder.py (step 9.7):
@@ -2478,4 +2480,5 @@ TOOL_DEFINITIONS = [
             ),
         },
     ),
+    *SNAPSHOT_TOOL_DEFINITIONS,
 ]
