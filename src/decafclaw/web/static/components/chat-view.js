@@ -1,4 +1,5 @@
 import { LitElement, html, nothing } from 'lit';
+import { repeat } from 'lit/directives/repeat.js';
 import './chat-message.js';
 import './confirm-view.js';
 import './subagent-tree.js';
@@ -8,6 +9,11 @@ import {
 } from '../lib/context-provenance-preference.js';
 import { parentConvIdOf } from '../lib/conversation-store.js';
 import { provenanceHasItems } from './turn-provenance-row.js';
+import {
+  ESTIMATED_ROW_HEIGHT,
+  buildRowKeys,
+  computeWindow,
+} from '../lib/transcript-window.js';
 
 /** Shared empty message list: a stable reference so "no store" never
  * allocates a fresh array on every change event (#2707). */
@@ -60,6 +66,9 @@ export class ChatView extends LitElement {
     /** Session's delegated children for the inline tree (#2574); [] unless
      * the viewed conversation is the session root with children. */
     _subagents: { type: Array, state: true },
+    /** Mounted row window for the transcript (#2711): half-open index range
+     * plus the spacer heights standing in for unmounted rows. */
+    _window: { type: Object, state: true },
   };
 
   createRenderRoot() { return this; }
@@ -98,7 +107,22 @@ export class ChatView extends LitElement {
     this._resumeFollowing = null;
     this._showContextProvenance = loadShowContextProvenance();
     this._subagents = [];
+    // Empty window until the first #syncWindow: updated() runs before the
+    // browser paints, so the first visible frame already mounts only the
+    // windowed slice (#2711).
+    this._window = { start: 0, end: 0, topHeight: 0, bottomHeight: 0 };
   }
+
+  /** Measured row heights in px, keyed by row key (#2711). */
+  #rowHeights = new Map();
+  /** Pending rAF handle for a scroll-driven window update (#2711). */
+  #windowRaf = null;
+  /** Observes mounted rows so height changes re-enter the cache (#2711). */
+  #rowObserver = null;
+  /** Set while a load-more prepend is translating the window: blocks
+   * #syncWindow from re-deriving it at the not-yet-adjusted scroll offset
+   * until the anchor rAF lands (#2711). */
+  #windowAnchorPending = false;
 
   /**
    * Memoized transcript rows: the filtered view of `_messages`. The store
@@ -160,6 +184,10 @@ export class ChatView extends LitElement {
         this._savedScrollHeight = 0;
         this._loadingMore = false;
         this._loadMoreGen = null;
+        // Heights are per-conversation: drop the old cache and re-window
+        // from the first render (#2711).
+        this.#rowHeights.clear();
+        this._window = { start: 0, end: 0, topHeight: 0, bottomHeight: 0 };
       }
 
       // Older messages were prepended (load more) — anchor scroll position.
@@ -188,8 +216,33 @@ export class ChatView extends LitElement {
           this._loadingMore = false;
           this._loadMoreGen = null;
           if (prepended) {
+            // Translate the window by the number of prepended rows so the
+            // render following this change still mounts the same content:
+            // repeat() then moves those elements (preserving their state)
+            // instead of recreating them (#2711). The anchor rAF below
+            // re-pins the scroll offset and recomputes the exact window;
+            // until it lands, #windowAnchorPending keeps #syncWindow from
+            // re-deriving the window at the not-yet-adjusted scroll offset.
+            const delta = this._messages.length - prevMsgCount;
+            const win = this._window;
+            if (delta > 0 && win) {
+              this._window = {
+                start: win.start + delta,
+                end: win.end + delta,
+                // Prepended rows are new: unknown heights, estimate stands in.
+                topHeight: win.topHeight + delta * ESTIMATED_ROW_HEIGHT,
+                bottomHeight: win.bottomHeight,
+              };
+              this.#windowAnchorPending = true;
+            }
             requestAnimationFrame(() => {
+              this.#windowAnchorPending = false;
               this.scrollTop = this.scrollHeight - saved;
+              // Re-window at the anchored position: the prepended rows are
+              // above the viewport (their height lives in the top spacer),
+              // and the rows the user was looking at shift by the prepended
+              // height (#2175 anchor; window math, #2711).
+              this.#syncWindow();
             });
             return;
           }
@@ -218,14 +271,24 @@ export class ChatView extends LitElement {
       if (this._hasMore && !this._loadingMore && this.scrollTop < 100) {
         this.#handleLoadMore();
       }
+      // Move the mounted window to the new scroll position (#2711).
+      this.#scheduleWindowUpdate();
     });
     if (typeof ResizeObserver !== 'undefined') {
       this._resizeObserver = new ResizeObserver(() => {
         if (!this._showScrollBtn) {
           this.#scrollToBottom();
         }
+        // A size change alters the visible slice: re-window at the current
+        // scroll position (also the path that windows a transcript that was
+        // mounted whole while its element was hidden) (#2711).
+        this.#scheduleWindowUpdate();
       });
       this._resizeObserver.observe(this);
+      // Row heights feed the window math: observe mounted rows so a height
+      // change (expanded tool result, image load) re-enters the cache
+      // without waiting for the next scroll (#2711).
+      this.#rowObserver = new ResizeObserver(() => this.#scheduleWindowUpdate());
     }
     // Mobile browsers move the scroll offset while the page is hidden or
     // unfocused — screen lock/unlock, app switch, tab restoration, bfcache,
@@ -274,6 +337,12 @@ export class ChatView extends LitElement {
     this.store?.removeEventListener('change', this._onStoreChange);
     this._resizeObserver?.disconnect();
     this._resizeObserver = null;
+    this.#rowObserver?.disconnect();
+    this.#rowObserver = null;
+    if (this.#windowRaf !== null) {
+      cancelAnimationFrame(this.#windowRaf);
+      this.#windowRaf = null;
+    }
     document.removeEventListener('visibilitychange', this._onVisibilityChange);
     window.removeEventListener('blur', this._onWindowBlur);
     window.removeEventListener('focus', this._onWindowFocus);
@@ -291,14 +360,82 @@ export class ChatView extends LitElement {
         this._onStoreChange();
       }
     }
+    // Keep the mounted window aligned with the current scroll geometry and
+    // feed measured row heights back into the cache (#2711). updated() runs
+    // before the browser paints, so setting _window here re-renders within
+    // the same frame — no flash of unwindowed rows.
+    this.#syncWindow();
+  }
+
+  /** The transcript rows to window over: the memoized visible-message
+   * filter (#2707) plus a stable key per row. The filter is recomputed only
+   * when the `_messages` reference changes, so streamed chunks skip the
+   * filter pass; keys are content-derived, so they stay stable across
+   * renders for the same messages.
+   * @returns {{list: any[], keys: string[]}}
+   */
+  #visible() {
+    const list = this._visibleMessages;
+    return { list, keys: buildRowKeys(list) };
+  }
+
+  /**
+   * Measure mounted rows, then point the window at the current scroll
+   * position (#2711). Setting _window to a changed value re-renders; when
+   * nothing moved, the state is left untouched so updates converge.
+   */
+  #syncWindow() {
+    // While a load-more prepend is translating the window, the scroll offset
+    // is momentarily stale; re-deriving now would unmount the anchored rows.
+    // The anchor rAF clears the flag and re-syncs at the pinned position.
+    if (this.#windowAnchorPending) return;
+    const { list, keys } = this.#visible();
+    // Feed measured heights into the cache. jsdom (and any not-yet-laid-out
+    // element) reports 0, which stays "unknown" — the estimate stands in.
+    // Margins count: chat-message rows carry margin-bottom, and a spacer
+    // must stand in for the full occupied height or the window math drifts.
+    for (const row of Array.from(this.querySelectorAll('chat-message[data-row-key]'))) {
+      const key = row.getAttribute('data-row-key');
+      if (!key) continue;
+      const rect = row.getBoundingClientRect();
+      if (!(rect.height > 0)) continue;
+      const style = getComputedStyle(row);
+      const marginY = (parseFloat(style.marginTop) || 0) + (parseFloat(style.marginBottom) || 0);
+      this.#rowHeights.set(key, rect.height + marginY);
+      if (this.#rowObserver) this.#rowObserver.observe(row);
+    }
+    const w = computeWindow({
+      count: list.length,
+      heightAt: (i) => this.#rowHeights.get(keys[i]) ?? 0,
+      scrollTop: this.scrollTop,
+      viewportHeight: this.clientHeight,
+    });
+    const cur = this._window;
+    if (!cur || cur.start !== w.start || cur.end !== w.end
+      || cur.topHeight !== w.topHeight || cur.bottomHeight !== w.bottomHeight) {
+      this._window = w;
+    }
+  }
+
+  /** Coalesce scroll-driven window updates to one per frame (#2711). */
+  #scheduleWindowUpdate() {
+    if (this.#windowRaf !== null) return;
+    this.#windowRaf = requestAnimationFrame(() => {
+      this.#windowRaf = null;
+      this.#syncWindow();
+    });
   }
 
   #scrollToBottom() {
     this.scrollTop = this.scrollHeight;
     this._showScrollBtn = false;
+    this.#syncWindow();
     requestAnimationFrame(() => {
       this.scrollTop = this.scrollHeight;
       this._showScrollBtn = false;
+      // The windowed DOM changed scrollHeight; re-pin and re-window once the
+      // new geometry settles (#2711).
+      this.#syncWindow();
     });
   }
 
@@ -384,13 +521,28 @@ export class ChatView extends LitElement {
       return html`<div class="empty-state">Select or create a conversation to start chatting.</div>`;
     }
 
+    // Windowed transcript (#2711): only rows near the viewport are mounted;
+    // spacers carry the height of everything else so scroll geometry (and
+    // the #2175 load-more anchor) stays correct. repeat() keys rows by a
+    // stable identity, so a row that stays in the window keeps its element —
+    // and its in-place state, e.g. an expanded tool result.
+    const { list, keys } = this.#visible();
+    const win = this._window || { start: 0, end: list.length, topHeight: 0, bottomHeight: 0 };
+    const start = Math.max(0, Math.min(win.start, list.length));
+    const end = Math.max(start, Math.min(win.end, list.length));
+
     return html`
       ${this._loadingMore ? html`
         <div class="load-more"><small>Loading...</small></div>
       ` : nothing}
 
-      ${this._visibleMessages.map(m => html`
+      ${win.topHeight > 0 ? html`
+        <div class="transcript-spacer" style="height:${win.topHeight}px" aria-hidden="true"></div>
+      ` : nothing}
+
+      ${repeat(list.slice(start, end), (_m, i) => keys[start + i], (m, i) => html`
         <chat-message
+          data-row-key=${keys[start + i]}
           .role=${m.role}
           .content=${m.content || ''}
           .provenance=${this.#provenanceFor(m)}
@@ -424,6 +576,10 @@ export class ChatView extends LitElement {
           .wakeToolCalls=${m.wake_tool_call_count ?? null}
         ></chat-message>
       `)}
+
+      ${win.bottomHeight > 0 ? html`
+        <div class="transcript-spacer" style="height:${win.bottomHeight}px" aria-hidden="true"></div>
+      ` : nothing}
 
       ${(() => {
         // Thinking and answer stream as separate transcript widgets (#1627).
