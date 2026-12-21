@@ -322,6 +322,16 @@ class _FakeManager:
 
 @pytest.mark.asyncio
 async def test_fork_creates_session_and_queues_framed_kickoff(http_config, bus):
+    from decafclaw import archive
+
+    # Seed the origin archive so the framed kickoff can carry a real excerpt (#2668).
+    archive.append_message(http_config, "origin-conv", {"role": "user", "content": "Why do foragers revisit patches?"})
+    archive.append_message(
+        http_config,
+        "origin-conv",
+        {"role": "assistant", "content": "Because marginal value resets — a good metaphor for your vault links."},
+    )
+
     manager = _FakeManager()
     app = create_app(http_config, bus, manager=manager)
     transport = ASGITransport(app=app)
@@ -352,8 +362,15 @@ async def test_fork_creates_session_and_queues_framed_kickoff(http_config, bus):
     assert "stochastic foraging" in prompt
     assert "File a page?" in prompt
     assert "aside observation" in prompt
+    # The bounded origin excerpt grounds the new session (#2668).
+    assert "Why do foragers revisit patches?" in prompt
+    assert "Because marginal value resets" in prompt
     assert kwargs["metadata"]["aside_fork"] is True
-    assert kwargs["metadata"]["source_conv_id"] == "origin-conv"
+    # The origin id is recorded under a non-colliding key: ``source_conv_id``
+    # would trip the agent's session-wake attribution path and mislabel the
+    # forked session's replies as a delivered peer message (#2668 review).
+    assert kwargs["metadata"]["aside_origin_conv_id"] == "origin-conv"
+    assert "source_conv_id" not in kwargs["metadata"]
 
 
 @pytest.mark.asyncio

@@ -122,7 +122,10 @@ margin-tray stack beside the chat, with the three resolution actions:
   attributed as an aside (never verbatim as if the user typed it), and a
   bounded excerpt of the recent user/assistant exchange from
   `origin_conv_id` — read-only; the origin conversation and its
-  `origin_conv_id` are untouched. Turn metadata records `source_conv_id`.
+  `origin_conv_id` are untouched. Turn metadata records the origin under
+  `aside_origin_conv_id` — deliberately not `source_conv_id`, which the
+  agent's session-wake attribution reads off turn metadata and would stamp
+  onto the forked session's replies as a delivered peer message.
   The response carries `target_conv_id`, and the UI toast offers a
   one-click conversation link (`Open it`) into the new thread, so focus
   only moves when the user clicks.

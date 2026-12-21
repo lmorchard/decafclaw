@@ -320,7 +320,11 @@ async def aside_fork(request: Request, username: str, id: str, body: AsideForkRe
                 prompt=kickoff,
                 user_id=username,
                 context_setup=context_setup,
-                metadata={"source_conv_id": existing.get("origin_conv_id"), "aside_fork": True},
+                # ``aside_origin_conv_id`` deliberately avoids the
+                # ``source_conv_id`` key, which the agent's session-wake
+                # attribution path reads off turn metadata and would stamp
+                # onto the forked session's replies as a peer message (#2668).
+                metadata={"aside_origin_conv_id": existing.get("origin_conv_id"), "aside_fork": True},
             )
         except Exception as exc:
             log.warning("aside fork kickoff turn failed for %s: %s", new_conv.conv_id, exc)
