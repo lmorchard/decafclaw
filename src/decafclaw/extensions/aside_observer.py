@@ -29,6 +29,14 @@ Strict governors (acceptance criterion 5): at most one aside per
 day (default 3), a manual snooze shared with the REST API, and suppression
 while a high-tempo tool run is in flight (a settled transcript whose tool
 messages exceed ``max_tool_messages`` is ignored).
+
+Ignored asides also stay ephemeral (#2669): each settled interactive turn in
+an aside's origin conversation increments its persisted ``ignored_turns``
+counter; past ``tuck_after_turns`` (default 2) — or ``tuck_after_seconds`` of
+wall-clock age (default 24 h) — the aside resolves to ``tucked`` and
+``aside_resolved`` is published, tucking it out of the margin tray while the
+record remains in ``asides.jsonl``. A manual snooze pauses retention, and
+``GET /api/asides`` runs an age-only fallback sweep.
 """
 
 from __future__ import annotations
@@ -42,6 +50,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from decafclaw import asides, llm, memory_context
+from decafclaw.context_types import TaskMode
 from decafclaw.events import EventBus, TurnLifecycle
 from decafclaw.extensions import BaseExtension, register_extension_type
 from decafclaw.extensions.vault_retrieval import retracted_candidate_paths
@@ -368,6 +377,19 @@ class AsideObserverExtension(BaseExtension):
             self.max_tool_messages = int(self.options.get("max_tool_messages", _DEFAULT_MAX_TOOL_MESSAGES))
         except (TypeError, ValueError):
             self.max_tool_messages = _DEFAULT_MAX_TOOL_MESSAGES
+        # Auto-tuck retention (#2669): an unclicked aside is tucked after
+        # this many settled interactive turns in its origin conversation, or
+        # after this many seconds of wall-clock age. ``0``/negative disables
+        # a rule. Defaults live in :mod:`decafclaw.asides` so the observer
+        # and the REST fallback sweep agree.
+        try:
+            self.tuck_after_turns = int(self.options.get("tuck_after_turns", asides.DEFAULT_TUCK_AFTER_TURNS))
+        except (TypeError, ValueError):
+            self.tuck_after_turns = asides.DEFAULT_TUCK_AFTER_TURNS
+        try:
+            self.tuck_after_seconds = float(self.options.get("tuck_after_seconds", asides.DEFAULT_TUCK_AFTER_SECONDS))
+        except (TypeError, ValueError):
+            self.tuck_after_seconds = asides.DEFAULT_TUCK_AFTER_SECONDS
         self._clock = clock
         self._event_bus: Any = None
         self.rate_gate = asides.RateGate(
@@ -384,6 +406,36 @@ class AsideObserverExtension(BaseExtension):
         self.subscription_ids = [bus.subscribe(TurnLifecycle.ON_TURN_SETTLE, self.on_turn_settle_hook)]
         return self.subscription_ids
 
+    async def _sweep_tucks(self, ctx: Any) -> None:
+        """Run the auto-tuck retention sweep for a settled turn (#2669).
+
+        Each settled interactive turn in ``ctx.conv_id`` counts as one
+        subsequent turn for every pending aside it raised:
+        ``asides.tuck_ignored_asides`` increments the record's persisted
+        ``ignored_turns`` counter, and past ``tuck_after_turns`` — or the
+        age rule — the aside resolves to ``tucked`` and ``aside_resolved`` is
+        published, so the margin tray clears it quietly while the record
+        stays in ``asides.jsonl``. A manual snooze pauses retention. Tucking
+        is independent of the emission governors below: it runs even during
+        high-tempo tool runs and rate-limited turns. Never raises — a tuck
+        failure must not disturb a settled turn or block emission.
+        """
+        conv_id = str(getattr(ctx, "conv_id", "") or "")
+        interactive = getattr(ctx, "task_mode", None) is TaskMode.INTERACTIVE
+        try:
+            transitioned = asides.tuck_ignored_asides(
+                self.config,
+                conv_id=conv_id,
+                interactive=interactive,
+                tuck_after_turns=self.tuck_after_turns,
+                tuck_after_seconds=self.tuck_after_seconds,
+            )
+        except Exception as e:  # noqa: BLE001 - auto-tuck must never disturb a settled turn
+            log.warning("Aside auto-tuck failed open for conv %s: %s", conv_id, e)
+            return
+        for record in transitioned:
+            await asides.publish_aside_event(self._event_bus, "aside_resolved", id=record.get("id"), status="tucked")
+
     async def on_turn_settle_hook(self, ctx: Any, transcript: list[dict[str, Any]]) -> None:
         """Evaluate one settled turn; never raise into the turn dispatch."""
         try:
@@ -392,6 +444,10 @@ class AsideObserverExtension(BaseExtension):
             log.warning("Aside observer failed to evaluate settled turn: %s", e)
 
     async def _handle(self, ctx: Any, transcript: list[dict[str, Any]]) -> None:
+        # Auto-tuck first (#2669): before every other gate, so quiet turns,
+        # high-tempo tool runs, and rate-limited turns still age stale pending
+        # asides. Independent of the emission governors below.
+        await self._sweep_tucks(ctx)
         if not self.is_enabled_for_turn(ctx):
             return
         # Suppress during high-tempo tool runs: a settled transcript dominated

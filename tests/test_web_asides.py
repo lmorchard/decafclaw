@@ -1,6 +1,8 @@
 """Tests for the asides REST endpoints (#2150)."""
 
 import json
+import time
+from datetime import datetime, timedelta, timezone
 
 import pytest
 from httpx import ASGITransport, AsyncClient
@@ -512,3 +514,83 @@ async def test_snooze_persists_and_publishes(authed_client, http_config, bus):
     assert data["snooze_until"] > 0
     assert any(e.get("type") == "aside_snoozed" for e in published)
     assert asides.read_snooze(http_config) == pytest.approx(data["snooze_until"])
+
+
+@pytest.mark.asyncio
+async def test_snooze_zero_ends_the_quiet_period(authed_client, http_config, bus):
+    """Unsnooze is the same endpoint with ``seconds: 0`` (#2669): the stored
+    state must read back as inactive, so every tab and reload converges."""
+    asides.write_snooze(http_config, 3600)
+    published = []
+
+    async def _record(event):
+        published.append(event)
+
+    bus.subscribe(_record)
+
+    resp = await authed_client.post("/api/asides/snooze", json={"seconds": 0})
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["ok"] is True
+    assert data["snooze_until"] <= time.time() + 5, "seconds: 0 must land in the past"
+    assert any(e.get("type") == "aside_snoozed" for e in published)
+
+    listing = await authed_client.get("/api/asides")
+    assert listing.json()["snoozed"] is False
+
+
+# -- Auto-tuck sweep on GET (#2669) -----------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_get_tucks_aged_aside_and_publishes(authed_client, http_config, bus):
+    """The age-only fallback sweep works when no further turns occur: the
+    GET tucks aged asides, pushes each transition, and keeps the record
+    reachable via ``?status=all``/``?status=tucked``."""
+    aged = _seed_aside(http_config, now=datetime.now(timezone.utc) - timedelta(hours=25))
+    published = []
+
+    async def _record(event):
+        published.append(event)
+
+    bus.subscribe(_record)
+
+    resp = await authed_client.get("/api/asides")
+    assert resp.status_code == 200
+    assert not any(a["id"] == aged["id"] for a in resp.json()["asides"])
+
+    aged_record = next(r for r in asides.read_asides(http_config) if r["id"] == aged["id"])
+    assert aged_record["status"] == "tucked"
+    assert aged_record["tuck_reason"] == "age"
+    assert any(
+        e.get("type") == "aside_resolved" and e.get("id") == aged["id"] and e.get("status") == "tucked"
+        for e in published
+    )
+
+    all_resp = await authed_client.get("/api/asides?status=all")
+    assert any(a["id"] == aged["id"] for a in all_resp.json()["asides"])
+    tucked_resp = await authed_client.get("/api/asides?status=tucked")
+    assert any(a["id"] == aged["id"] for a in tucked_resp.json()["asides"])
+
+    # A second GET publishes nothing new: the aside is no longer pending.
+    published.clear()
+    await authed_client.get("/api/asides")
+    assert published == []
+
+
+@pytest.mark.asyncio
+async def test_get_sweep_leaves_fresh_asides_pending(authed_client, http_config):
+    fresh = _seed_aside(http_config)
+    resp = await authed_client.get("/api/asides")
+    assert any(a["id"] == fresh["id"] for a in resp.json()["asides"])
+
+
+@pytest.mark.asyncio
+async def test_get_sweep_respects_snooze(authed_client, http_config):
+    """Snooze pauses retention: an aged aside survives the GET while snoozed."""
+    asides.write_snooze(http_config, 3600)
+    aged = _seed_aside(http_config, now=datetime.now(timezone.utc) - timedelta(hours=25))
+    resp = await authed_client.get("/api/asides")
+    assert resp.json()["snoozed"] is True
+    assert any(a["id"] == aged["id"] for a in resp.json()["asides"])
+    assert asides.get_aside(http_config, aged["id"])["status"] == "pending"

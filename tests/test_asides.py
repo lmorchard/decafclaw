@@ -3,6 +3,8 @@
 import asyncio
 import copy
 import json
+import time
+from datetime import datetime, timezone
 from pathlib import Path
 from unittest.mock import AsyncMock
 
@@ -847,3 +849,239 @@ async def test_run_micro_commit_vault_page_stays_outside_confirmation_gate(confi
     assert (config.vault_root / "agent" / "User Notes" / "Workbench Gravity.md").is_file()
     # Nothing landed at the vault root (the confirmation-gated location).
     assert not (config.vault_root / "User Notes").exists()
+
+
+# ---------------------------------------------------------------------------
+# Auto-tuck of ignored asides (#2669)
+# ---------------------------------------------------------------------------
+
+
+def _seed_pending_aside(config, conv_id="test-conv", **kwargs):
+    params = {"origin_conv_id": conv_id, "topic": "stochastic foraging", "prompt": "File a page?"}
+    params.update(kwargs)
+    aside = asides.new_aside(**params)
+    asides.append_aside(config, aside)
+    return aside
+
+
+def _capturing_bus():
+    bus = EventBus()
+    published = []
+
+    async def _record(event):
+        published.append(event)
+
+    bus.subscribe(_record)
+    return bus, published
+
+
+def test_tuck_sweep_counts_ignored_turns(config):
+    """The counter persists on the record: first turn counts, second tucks."""
+    seeded = _seed_pending_aside(config)
+    assert asides.tuck_ignored_asides(config, conv_id="test-conv", interactive=True) == []
+    record = asides.get_aside(config, seeded["id"])
+    assert record is not None and record["status"] == "pending"
+    assert record["ignored_turns"] == 1
+
+    transitioned = asides.tuck_ignored_asides(config, conv_id="test-conv", interactive=True)
+    assert [r["id"] for r in transitioned] == [seeded["id"]]
+    record = asides.get_aside(config, seeded["id"])
+    assert record["status"] == "tucked"
+    assert record["resolved_at"]
+    assert record["tuck_reason"] == "turns"
+
+
+def test_tuck_sweep_ignores_other_conversations_and_non_interactive(config):
+    seeded = _seed_pending_aside(config)
+    assert asides.tuck_ignored_asides(config, conv_id="other-conv", interactive=True) == []
+    assert asides.tuck_ignored_asides(config, conv_id="test-conv", interactive=False) == []
+    assert asides.tuck_ignored_asides(config, conv_id=None, interactive=True) == []
+    record = asides.get_aside(config, seeded["id"])
+    assert record["status"] == "pending"
+    assert record["ignored_turns"] == 0
+
+
+def test_tuck_sweep_age_rule(config):
+    """Age tucks with injected time, even without a conversation match."""
+    now = time.time()
+    aged = _seed_pending_aside(config, now=datetime.fromtimestamp(now - 25 * 3600, tz=timezone.utc))
+    fresh = _seed_pending_aside(
+        config, conv_id="other-conv", now=datetime.fromtimestamp(now - 23 * 3600, tz=timezone.utc)
+    )
+
+    transitioned = asides.tuck_ignored_asides(config, conv_id=None, interactive=False, now=now)
+    assert [r["id"] for r in transitioned] == [aged["id"]]
+    record = asides.get_aside(config, aged["id"])
+    assert record["status"] == "tucked"
+    assert record["resolved_at"]
+    assert record["tuck_reason"] == "age"
+    assert asides.get_aside(config, fresh["id"])["status"] == "pending"
+
+
+def test_tuck_snooze_pauses_retention(config):
+    """A snooze is an explicit "not now": deferred cards are not aged away."""
+    seeded = _seed_pending_aside(config)
+    asides.write_snooze(config, 3600)
+    assert asides.tuck_ignored_asides(config, conv_id="test-conv", interactive=True) == []
+    record = asides.get_aside(config, seeded["id"])
+    assert record["status"] == "pending"
+    assert record["ignored_turns"] == 0
+
+    # Once the deadline passes, retention resumes.
+    asides.write_snooze(config, 60, now=time.time() - 3660)
+    assert asides.tuck_ignored_asides(config, conv_id="test-conv", interactive=True) == []
+    record = asides.get_aside(config, seeded["id"])
+    assert record["ignored_turns"] == 1
+
+
+def test_tuck_sweep_preserves_legacy_terminal_and_malformed_lines(config):
+    path = asides.asides_path(config)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    legacy = asides.new_aside(origin_conv_id="test-conv", topic="legacy", prompt="p")
+    legacy.pop("ignored_turns", None)  # pre-#2669 record shape
+    bad_created = asides.new_aside(origin_conv_id="test-conv", topic="bad-date", prompt="p")
+    bad_created["created_at"] = "not-a-date"
+    gone = asides.new_aside(origin_conv_id="test-conv", topic="gone", prompt="p")
+    lines = [
+        "not json at all",
+        json.dumps(legacy),
+        json.dumps(bad_created),
+        json.dumps({**gone, "status": "dismissed"}),
+    ]
+    path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+    assert asides.tuck_ignored_asides(config, conv_id="test-conv", interactive=True) == []
+    records = {r["topic"]: r for r in asides.read_asides(config)}
+    assert records["legacy"]["ignored_turns"] == 1  # legacy missing counter reads as 0
+    assert records["bad-date"]["status"] == "pending"  # unparseable created_at skips only the age rule
+    assert records["gone"]["status"] == "dismissed"
+    raw = path.read_text(encoding="utf-8")
+    assert raw.splitlines()[0] == "not json at all"
+    assert '"topic": "gone"' in raw
+
+
+def test_resolve_aside_accepts_tucked_and_is_idempotent(config):
+    aside = _seed_pending_aside(config)
+    updated = asides.resolve_aside(config, aside["id"], "tucked")
+    assert updated is not None and updated["status"] == "tucked"
+    # A second resolution of a tucked record is a no-op (#2150 idempotence).
+    assert asides.resolve_aside(config, aside["id"], "tucked") is None
+    assert asides.get_aside(config, aside["id"])["status"] == "tucked"
+
+
+@pytest.mark.asyncio
+async def test_auto_tuck_expires_aside_after_configured_settled_turns(config, ctx, stub_llm):
+    seeded = _seed_pending_aside(config)
+    bus, published = _capturing_bus()
+    ext = _extension(config, tuck_after_turns=2)
+    ext.enable(bus)
+
+    # First settled turn after the aside: below the threshold — stays pending.
+    await ext.on_turn_settle_hook(ctx, _quiet_transcript())
+    record = asides.get_aside(config, seeded["id"])
+    assert record is not None and record["status"] == "pending"
+    assert record["ignored_turns"] == 1
+
+    # Second settled turn: the conversation moved on without a click — tuck it.
+    await ext.on_turn_settle_hook(ctx, _quiet_transcript())
+    record = asides.get_aside(config, seeded["id"])
+    assert record is not None, "a tucked aside stays in asides.jsonl"
+    assert record["status"] == "tucked"
+    assert record["tuck_reason"] == "turns"
+    assert record["resolved_at"]
+    pushes = [e for e in published if e.get("type") == "aside_resolved"]
+    assert len(pushes) == 1
+    assert pushes[0]["id"] == seeded["id"]
+    assert pushes[0]["status"] == "tucked"
+
+
+@pytest.mark.asyncio
+async def test_auto_tuck_threshold_one_tucks_on_next_turn(config, ctx, stub_llm):
+    seeded = _seed_pending_aside(config)
+    ext = _extension(config, tuck_after_turns=1)
+    await ext.on_turn_settle_hook(ctx, _quiet_transcript())
+    assert asides.get_aside(config, seeded["id"])["status"] == "tucked"
+
+
+@pytest.mark.asyncio
+async def test_auto_tuck_zero_disables_turn_rule(config, ctx, stub_llm):
+    seeded = _seed_pending_aside(config)
+    ext = _extension(config, tuck_after_turns=0)
+    for _ in range(5):
+        await ext.on_turn_settle_hook(ctx, _quiet_transcript())
+    record = asides.get_aside(config, seeded["id"])
+    assert record["status"] == "pending"
+    assert record["ignored_turns"] == 0
+
+
+@pytest.mark.asyncio
+async def test_auto_tuck_ignores_other_conversations(config, ctx, stub_llm):
+    seeded = _seed_pending_aside(config, conv_id="other-conv")
+    ext = _extension(config, tuck_after_turns=1)
+    for _ in range(3):
+        await ext.on_turn_settle_hook(ctx, _quiet_transcript())
+    assert asides.get_aside(config, seeded["id"])["status"] == "pending"
+
+
+@pytest.mark.asyncio
+async def test_auto_tuck_skips_unattended_turns(config, ctx, stub_llm):
+    """Scheduled, wake, and child turns must not consume a card while away."""
+    from decafclaw.context_types import TaskMode
+
+    seeded = _seed_pending_aside(config)
+    ext = _extension(config, tuck_after_turns=1)
+    ctx.task_mode = TaskMode.UNATTENDED
+    for _ in range(3):
+        await ext.on_turn_settle_hook(ctx, _quiet_transcript())
+    assert asides.get_aside(config, seeded["id"])["status"] == "pending"
+
+
+@pytest.mark.asyncio
+async def test_auto_tuck_runs_during_high_tempo_tool_runs(config, ctx, stub_llm):
+    """Tucking is independent of the emission governors: a settled transcript
+    dominated by tool chatter suppresses new asides but still counts as a
+    subsequent turn for pending ones."""
+    seeded = _seed_pending_aside(config)
+    ext = _extension(config, tuck_after_turns=1, max_tool_messages=2)
+    await ext.on_turn_settle_hook(ctx, _tool_run_transcript())
+    assert asides.get_aside(config, seeded["id"])["status"] == "tucked"
+
+
+@pytest.mark.asyncio
+async def test_auto_tuck_does_not_block_emission(config, ctx, stub_llm):
+    _llm_reply(stub_llm)
+    seeded = _seed_pending_aside(config)
+    ext = _extension(config, tuck_after_turns=1, min_interval_seconds=0.0)
+    await ext.on_turn_settle_hook(ctx, _concept_transcript())
+    records = {r["id"]: r for r in asides.read_asides(config)}
+    assert records[seeded["id"]]["status"] == "tucked"
+    assert len(records) == 2, "the new aside raised this turn is still appended"
+    fresh = [r for r in records.values() if r["id"] != seeded["id"]]
+    assert fresh[0]["status"] == "pending"
+
+
+@pytest.mark.asyncio
+async def test_auto_tuck_still_sweeps_when_evaluator_declines(config, ctx, stub_llm):
+    """The sweep runs before the emission governors, so a declining turn
+    still ages stale pending asides."""
+    _llm_reply(stub_llm, {"skip": True})
+    seeded = _seed_pending_aside(config)
+    ext = _extension(config, tuck_after_turns=1)
+    await ext.on_turn_settle_hook(ctx, _concept_transcript())
+    assert asides.get_aside(config, seeded["id"])["status"] == "tucked"
+    assert len(asides.read_asides(config)) == 1, "the declined turn raised no new aside"
+
+
+@pytest.mark.asyncio
+async def test_auto_tuck_fails_open(config, ctx, stub_llm, monkeypatch):
+    _llm_reply(stub_llm)
+    ext = _extension(config, tuck_after_turns=1)
+
+    def _boom(*args, **kwargs):
+        raise OSError("asides store unreadable")
+
+    monkeypatch.setattr(asides, "tuck_ignored_asides", _boom)
+    await ext.on_turn_settle_hook(ctx, _concept_transcript())  # must not raise
+    records = asides.read_asides(config)
+    assert len(records) == 1
+    assert records[0]["status"] == "pending"

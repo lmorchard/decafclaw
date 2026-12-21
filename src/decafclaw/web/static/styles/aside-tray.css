@@ -39,6 +39,14 @@
   line-height: 1.4;
 }
 
+/* Active snooze (#2669): the toggle reads as engaged while the quiet period
+   is in effect; clicking it ends the snooze early (seconds: 0). Tag-qualified
+   so Pico's button:not(...) specificity does not win. */
+button.aside-tray-snooze-on {
+  border-color: var(--pico-primary);
+  color: var(--pico-primary);
+}
+
 .aside-card {
   background: var(--pico-card-background-color);
   border: 1px solid var(--pico-muted-border-color);
