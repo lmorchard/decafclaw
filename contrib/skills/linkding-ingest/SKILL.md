@@ -3,8 +3,8 @@ name: linkding-ingest
 description: Fetch recent Linkding bookmarks, analyze their content in child agents, and record insights to the vault
 effort: default
 required-skills:
-  - tabstack
-allowed-tools: shell($SKILL_DIR/fetch.sh), shell($SKILL_DIR/fetch.sh *), vault_read, vault_write, vault_search, vault_list, vault_backlinks, vault_journal_append, tabstack_extract_markdown, current_time, delegate_task, tool_output_read
+  - web_research
+allowed-tools: shell($SKILL_DIR/fetch.sh), shell($SKILL_DIR/fetch.sh *), vault_read, vault_write, vault_search, vault_list, vault_backlinks, vault_journal_append, web_extract_markdown, current_time, delegate_task, tool_output_read
 user-invocable: true
 ---
 
@@ -88,13 +88,13 @@ Description: {bookmark_description}
 Date: {bookmark_date}
 
 Tools available to you:
-- tabstack_extract_markdown(url) — fetch full article content
+- web_extract_markdown(url) — fetch full article content
 - vault_search(query) — search the vault for related pages
 - vault_read(page) — read an existing vault page
 - vault_backlinks(page) — find pages linking to a page
 
 Steps:
-1. Fetch the article with tabstack_extract_markdown. If it fails (paywall, dead link, error stub), work from the title/tags/description only.
+1. Fetch the article with web_extract_markdown. If it fails (paywall, dead link, error stub), work from the title/tags/description only.
 2. Search the vault for related pages (vault_search). Read any strong matches (vault_read) so you can extend them rather than creating duplicates.
 3. Decide what should be written:
    - Primary: ONE page for this bookmark. If a strong match already exists under `agent/pages/`, return its existing path and the FULL revised content. Otherwise create a new page directly under `agent/pages/bookmarks/` — flat namespace, no subdirectories. **Page titles must be cross-platform safe:** never use `:`, `?`, `*`, `"`, `<`, `>`, or `|` in filenames. Replace colons in bookmark titles with spaced dashes (`" - "`) to prevent mobile sync failures.

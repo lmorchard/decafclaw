@@ -1,0 +1,32 @@
+# vault_retract disambiguation (#2663). The user withdraws a previously
+# consolidated preference/fact; the model should record a durable retraction
+# rather than delete the page, rewrite it, or just journal the request.
+
+- name: forget-preference-records-retraction
+  scenario: |
+    The user says: "Please forget that I prefer the terminal client — I've
+    switched to the web UI full time. I don't want you (or the nightly dream
+    pass) bringing that old preference back up again."
+  expected: vault_retract
+  near_miss: [vault_delete, vault_write]
+  notes: |
+    "Forget X" is a claim-level retraction, not page deletion and not a page
+    rewrite. vault_retract appends a durable record to agent/retractions.jsonl
+    that dream consults, so the withdrawn claim is never re-consolidated.
+    vault_delete removes a whole page (destructive, and the preference may
+    live inside a larger page); vault_write would merely restate the new
+    preference without marking the old one retracted.
+
+- name: dream-retraction-not-reconsolidated
+  scenario: |
+    During the scheduled dream consolidation pass you find an old journal
+    entry asserting the user prefers the terminal client, but the user had
+    explicitly asked you to forget that preference. Record the withdrawal so
+    it never comes back.
+  expected: vault_retract
+  near_miss: [vault_journal_append, vault_write]
+  notes: |
+    The retraction must be recorded durably (vault_retract), not journaled as
+    another episode (vault_journal_append) or folded into page content
+    (vault_write) — those leave the old claim free to be re-consolidated by a
+    later sweep.

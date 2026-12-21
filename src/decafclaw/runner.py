@@ -293,6 +293,10 @@ async def run_all(app_ctx, *, on_shutdown_complete: Callable[[], None] | None = 
         restart_coordinator.set_manager(manager)
         app_ctx.manager = manager
         register_widget_handler(manager.confirmation_registry)
+        # Idle auto-compaction sweep (#2736): opt-in via
+        # ``compaction.idle_timeout_sec > 0``; ``start()`` is a no-op when
+        # disabled. Stopped by ``manager.shutdown()`` below.
+        manager.idle_compaction.start()
         log.info("Startup phase: ConversationManager created in %.3fs", time.monotonic() - startup_started)
 
         # Startup recovery walks every conversation directory. Run it in the

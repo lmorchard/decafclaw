@@ -9,8 +9,8 @@ research sweep end-to-end, exercising all four Phase 1-6 primitives:
   * wf.pipeline    — per-source extract → summarize (structured output)
   * wf.subagent    — final synthesis as a child agent turn with a schema
 
-The chosen search tool is `tabstack_research`: it accepts a single `query`
-string and synthesizes a markdown report. The orchestrator's pipeline
+The chosen search tool is `web_research`: it accepts a single `query`
+string and synthesizes a cited markdown report. The orchestrator's pipeline
 extract stage simply pulls `text` out of the tool_call result dict, so
 swapping in a different fetch/search tool only requires changing the
 constant + the per-thunk `query=` keyword.
@@ -18,7 +18,7 @@ constant + the per-thunk `query=` keyword.
 
 from ..registry import workflow
 
-_SEARCH_TOOL = "tabstack_research"
+_SEARCH_TOOL = "web_research"
 
 _SYS_PLAN = (
     "You plan focused research sweeps. Given a topic and any scope notes, "
@@ -134,7 +134,7 @@ def _make_search_thunk(query: str):
     return _thunk
 
 
-@workflow("research", requires_skills=("tabstack",))
+@workflow("research", requires_skills=("web_research",))
 async def research(wf):
     topic = await wf.user_input("What topic should I research?")
     scope = await wf.user_input("Any specific angle, audience, or constraint? (Press enter for none.)")

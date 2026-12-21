@@ -142,6 +142,13 @@ describe('wiki-editor #reload', () => {
       expectedUrl: '/api/config/files/AGENT.md',
       payload: { content: 'config body', modified: 333 },
     },
+    {
+      host: 'file-page',
+      saveEndpoint: '/api/workspace/',
+      page: 'Some File.md',
+      expectedUrl: '/api/workspace-file/Some%20File.md',
+      payload: { content: 'workspace body', modified: 444 },
+    },
   ];
 
   for (const { host, saveEndpoint, page, expectedUrl, payload } of HOSTS) {

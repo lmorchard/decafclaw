@@ -411,7 +411,21 @@ def test_bundled_starter_profiles_encode_audit_candidates():
 
     research = parse_agent_md(bundled / "research-ingest.md")
     assert research is not None
-    assert {"tabstack_automate", "web_fetch", "vault_write", "vault_journal_append"} <= set(research.tools)
+    # #2621: research/ingest reads run through the web_research skill's
+    # local-first tools — no TABSTACK_API_KEY required. Browser interactions
+    # stay out of this profile (agent-browser / fx4a own those).
+    assert set(research.skills) == {"web_research", "youtube-ingest", "ingest"}
+    assert {
+        "web_search",
+        "web_research",
+        "web_extract_markdown",
+        "web_extract_json",
+        "web_generate",
+        "web_fetch",
+        "vault_write",
+        "vault_journal_append",
+    } <= set(research.tools)
+    assert not any(t.startswith("tabstack_") for t in research.tools)
     assert not (set(research.tools) & agents_mod.SHELL_TOOL_FAMILY)
 
     publishing = parse_agent_md(bundled / "publishing.md")
@@ -428,7 +442,7 @@ def test_bundled_starter_profiles_encode_audit_candidates():
     source = parse_agent_md(bundled / "source-ingest.md")
     assert source is not None
     assert source.mode == "subagent"
-    assert set(source.skills) == {"vault", "tabstack", "meta-ingest"}
+    assert set(source.skills) == {"vault", "web_research", "meta-ingest"}
     # The declared tools list is the definitive allowlist (#2522): core tools
     # plus the pinned skills' tool names, each resolved against core and the
     # pinned skills' implementations. Narrowing a large export is predictable
@@ -443,7 +457,7 @@ def test_bundled_starter_profiles_encode_audit_candidates():
         "vault_read",
         "vault_backlinks",
         "vault_list",
-        "tabstack_extract_markdown",
+        "web_extract_markdown",
     ]
     assert source.allow_shell is False
     assert not (set(source.tools) & agents_mod.SHELL_TOOL_FAMILY)

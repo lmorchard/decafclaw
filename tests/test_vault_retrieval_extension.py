@@ -625,3 +625,91 @@ class TestOptionsOverride:
 
         assert contribution.messages
         assert events == []
+
+
+class TestRetractionExclusion:
+    """Pages carrying ``retracted: true`` frontmatter are excluded from
+    proactive retrieval injection (#2663, hard retraction / forget)."""
+
+    @staticmethod
+    def _write_page(ctx, rel: str, retracted_value: str) -> None:
+        path = ctx.config.vault_root / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(f"---\nretracted: {retracted_value}\n---\n\n# Page\n\nBody text.\n", encoding="utf-8")
+
+    def _capture_retrieval_events(self, ctx):
+        events = []
+
+        async def capture(event):
+            if event.get("type") == "retrieval_event":
+                events.append(event)
+
+        ctx.event_bus.subscribe(capture)
+        return events
+
+    async def test_retracted_page_excluded_from_injection(self, ctx):
+        self._write_page(ctx, "agent/pages/Gone.md", "true")
+        ctx.config.relevance.min_composite_score = 0.0
+        candidates = [
+            _candidate("agent/pages/Gone.md", similarity=0.95),
+            _candidate("agent/pages/Kept.md", similarity=0.85),
+        ]
+        events = self._capture_retrieval_events(ctx)
+        with (
+            patch(RETRIEVE_PATCH, new_callable=AsyncMock, return_value=candidates),
+            patch(FORMAT_PATCH, return_value="formatted"),
+        ):
+            contribution = await _hook(ctx)
+
+        assert contribution.messages[0]["file_paths"] == ["agent/pages/Kept.md"]
+        assert "agent/pages/Gone.md" not in ctx.composer.injected_paths
+        assert events
+        verdicts = {c["file_path"]: c for c in events[0]["candidates"]}
+        assert verdicts["agent/pages/Gone.md"]["included"] is False
+        assert verdicts["agent/pages/Gone.md"]["drop_reason"] == "retracted"
+        assert verdicts["agent/pages/Kept.md"]["included"] is True
+
+    async def test_all_retracted_reports_drop_reason(self, ctx):
+        self._write_page(ctx, "agent/pages/Gone.md", "true")
+        with (
+            patch(RETRIEVE_PATCH, new_callable=AsyncMock, return_value=[_candidate("agent/pages/Gone.md")]),
+            patch(FORMAT_PATCH, return_value="formatted"),
+        ):
+            contribution = await _hook(ctx)
+
+        assert contribution.messages == []
+        assert contribution.source_entry.details["injection_skipped"] is True
+        assert contribution.source_entry.details["drop_reason"] == "retracted"
+
+    async def test_retracted_false_still_injected(self, ctx):
+        self._write_page(ctx, "agent/pages/Here.md", "false")
+        with (
+            patch(RETRIEVE_PATCH, new_callable=AsyncMock, return_value=[_candidate("agent/pages/Here.md")]),
+            patch(FORMAT_PATCH, return_value="formatted"),
+        ):
+            contribution = await _hook(ctx)
+
+        assert contribution.messages[0]["file_paths"] == ["agent/pages/Here.md"]
+
+    async def test_quoted_string_true_treated_as_retracted(self, ctx):
+        # Human-edited frontmatter may quote the value; YAML keeps it a string.
+        self._write_page(ctx, "agent/pages/Gone.md", '"true"')
+        with (
+            patch(RETRIEVE_PATCH, new_callable=AsyncMock, return_value=[_candidate("agent/pages/Gone.md")]),
+            patch(FORMAT_PATCH, return_value="formatted"),
+        ):
+            contribution = await _hook(ctx)
+
+        assert contribution.messages == []
+        assert contribution.source_entry.details["drop_reason"] == "retracted"
+
+    async def test_missing_page_fails_open(self, ctx):
+        # No file on disk (the situation in most retrieval tests) must not be
+        # treated as retracted — exclusion requires an explicit marker.
+        with (
+            patch(RETRIEVE_PATCH, new_callable=AsyncMock, return_value=[_candidate()]),
+            patch(FORMAT_PATCH, return_value="formatted"),
+        ):
+            contribution = await _hook(ctx)
+
+        assert contribution.messages[0]["file_paths"] == ["pages/first.md"]
