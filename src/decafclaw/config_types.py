@@ -317,6 +317,15 @@ class HttpConfig:
     # answer an on-demand query over the sensory bridge (``/ws/browser``).
     # Env: ``HTTP_BROWSER_BRIDGE_TIMEOUT_SEC``.
     browser_bridge_timeout_sec: float = 10.0
+    # Web-transport stream coalescing (#2710): streamed chunk deltas
+    # accumulate in the WebSocket forwarder and flush as one CHUNK frame
+    # every this many milliseconds, so one frame can carry many tokens.
+    # The client re-renders per frame, so a coalesced rate lowers its
+    # total work by the same factor. ``0`` disables coalescing (one frame
+    # per chunk, the legacy behavior). Turn boundaries (tool start,
+    # completion, cancel) always flush immediately. Env:
+    # ``HTTP_STREAM_FRAME_INTERVAL_MS``.
+    stream_frame_interval_ms: int = 50
 
 
 @dataclass
@@ -846,6 +855,12 @@ class ModelConfig:
     # [-2.0, 2.0], the sampler bound the wire API enforces.
     presence_penalty: float | None = None
     frequency_penalty: float | None = None
+    # Ordered fallback model names (#2737). When this model fails with a
+    # retry-exhausted, quota, or connection error before committing any
+    # output, the agent tries these models in order. Validated at config
+    # load/reload (``validate_fallback_chains``): unknown names and cycles
+    # warn clearly; chain resolution is cycle-safe regardless.
+    fallback_models: list[str] = field(default_factory=list)
 
     def __post_init__(self):
         if self.reasoning_effort is not None and self.reasoning_effort not in REASONING_EFFORT_LEVELS:
@@ -854,6 +869,14 @@ class ModelConfig:
             invalid = [lvl for lvl in self.thinking_levels if not isinstance(lvl, str) or not lvl]
             if invalid:
                 raise ValueError(f"Invalid thinking_levels entries: {invalid!r}")
+        # JSON null behaves like an absent key; anything that is not a list
+        # of non-empty strings fails loudly at config load (#2737).
+        if self.fallback_models is None:
+            self.fallback_models = []
+        elif not isinstance(self.fallback_models, list) or any(
+            not isinstance(entry, str) or not entry.strip() for entry in self.fallback_models
+        ):
+            raise ValueError(f"Invalid fallback_models: {self.fallback_models!r} (expected a list of model names)")
         for name, value in (("presence_penalty", self.presence_penalty), ("frequency_penalty", self.frequency_penalty)):
             if value is None:
                 continue
@@ -1185,6 +1208,31 @@ class WorkflowConfig:
     """
 
     max_resume_attempts: int = 3
+
+
+@dataclass
+class ResumeConfig:
+    """Startup recovery of turns interrupted by a daemon restart (#2664).
+
+    Opt-in: while disabled, an in-flight turn killed by a restart is simply
+    lost (the archive keeps whatever rows were appended). When enabled, a
+    per-conversation ``turn_checkpoint.json`` marker written at turn start
+    lets ``ConversationManager.startup_scan`` detect the interruption,
+    reconcile dangling ``tool_calls`` with synthetic interrupted-tool
+    notices, and enqueue a resume turn.
+
+    ``max_resume_attempts`` bounds the crash-restart loop the same way
+    ``WorkflowConfig.max_resume_attempts`` bounds workflow replay: each
+    resume spends one attempt (persisted before the turn is enqueued), and
+    a checkpoint at the cap is cleared instead of resumed. ``0`` disables
+    auto-resume entirely. ``max_age_hours`` is the staleness window: a
+    checkpoint whose turn started longer ago than this is dropped, not
+    resumed (mirrors the confirmation scan's 24h window).
+    """
+
+    enabled: bool = False
+    max_resume_attempts: int = 3
+    max_age_hours: int = 24
 
 
 @dataclass

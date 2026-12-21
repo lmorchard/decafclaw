@@ -3,19 +3,31 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   activateClientTab, clearActive, closeFileTab, closeVaultTab, consumeEditRequest,
   currentSnapshot, hasClientTabs, openFileTab, openVaultTab, requestEdit, restoreClientTabs,
-  subscribe,
+  setActiveConv, subscribe,
 } from './right-tabs.js';
 
 /**
  * The right-column client tab store (#2514): Vault pages and workspace files
- * open as tabs beside the canvas artifact tabs. The open list and the active
- * tab persist in localStorage under `right-panel-tabs` (#2572); the saved
- * column width is a separate child of #2514.
+ * open as tabs beside the canvas artifact tabs. The tabs are per conversation
+ * (#2743): each conversation keeps its own open list and active tab, persisted
+ * in localStorage under `right-panel-tabs.<convId>` (#2572 introduced
+ * persistence; #2743 scopes it per conversation). The saved column width is a
+ * separate child of #2514.
  */
+
+/** Unique conversation id per case: the store is module-level and survives
+ * between cases, so every case gets a fresh per-conversation slot instead of
+ * inheriting the previous case's state. */
+let convSeq = 0;
+function nextConvId() {
+  return `conv-${++convSeq}`;
+}
+
 describe('right-tabs store', () => {
   beforeEach(() => {
     // The store is module-level and survives between cases; close everything
-    // that a previous case opened so each test starts from an empty column.
+    // that a previous case opened in the active conversation so each test
+    // starts from an empty column.
     const snap = currentSnapshot();
     for (const page of snap.vaultTabs) closeVaultTab(page);
     for (const t of snap.fileTabs) closeFileTab(t.path);
@@ -157,9 +169,111 @@ describe('right-tabs store', () => {
 });
 
 /**
- * Persistence (#2572): the open client tab list and the active tab survive a
- * reload via localStorage `right-panel-tabs`. Malformed or dangling entries
- * are dropped; unavailable or corrupt storage starts clean.
+ * Per-conversation isolation (#2743): a tab opened in one conversation must
+ * never appear in another. `setActiveConv` selects the conversation whose tab
+ * list the store reads and mutates; switching conversations swaps the whole
+ * list (tabs, active tab, rev, edit requests) and back.
+ */
+describe('right-tabs per-conversation isolation (#2743)', () => {
+  beforeEach(() => {
+    // Same hygiene as the store describe above: close everything the previous
+    // case opened in the active conversation.
+    const snap = currentSnapshot();
+    for (const page of snap.vaultTabs) closeVaultTab(page);
+    for (const t of snap.fileTabs) closeFileTab(t.path);
+  });
+
+  it('tabs opened in one conversation are absent in another', () => {
+    const a = nextConvId();
+    const b = nextConvId();
+    setActiveConv(a);
+    openVaultTab('notes/Alpha');
+    openFileTab({ path: 'docs/a.md' });
+    setActiveConv(b);
+    const snap = currentSnapshot();
+    expect(snap.vaultTabs).toEqual([]);
+    expect(snap.fileTabs).toEqual([]);
+    expect(snap.active).toBeNull();
+    expect(hasClientTabs()).toBe(false);
+  });
+
+  it('switching back restores the conversation tabs and the active tab', () => {
+    const a = nextConvId();
+    const b = nextConvId();
+    setActiveConv(a);
+    openVaultTab('notes/Alpha');
+    openFileTab({ path: 'docs/a.md', kind: 'image' });
+    setActiveConv(b);
+    openVaultTab('notes/Beta'); // B has its own, unrelated tab
+    setActiveConv(a);
+    const snap = currentSnapshot();
+    expect(snap.vaultTabs).toEqual(['notes/Alpha']);
+    expect(snap.fileTabs).toEqual([{ path: 'docs/a.md', kind: 'image', readonly: false }]);
+    expect(snap.active).toEqual({ kind: 'file', id: 'docs/a.md' });
+  });
+
+  it('each conversation counts its own rev when re-opening a tab', () => {
+    const a = nextConvId();
+    const b = nextConvId();
+    setActiveConv(a);
+    openVaultTab('notes/Alpha');
+    const revA = currentSnapshot().rev;
+    setActiveConv(b);
+    openVaultTab('notes/Alpha'); // first open in B: no refresh bump
+    expect(currentSnapshot().rev).toBe(0);
+    setActiveConv(a);
+    openVaultTab('notes/Alpha'); // re-open in A: refresh bump on A's counter
+    expect(currentSnapshot().rev).toBe(revA + 1);
+    expect(currentSnapshot().vaultTabs).toEqual(['notes/Alpha']);
+  });
+
+  it('edit requests belong to the conversation that asked for them', () => {
+    const a = nextConvId();
+    const b = nextConvId();
+    setActiveConv(a);
+    requestEdit('notes/Alpha');
+    expect(currentSnapshot().editRequest).toBe('notes/Alpha');
+    setActiveConv(b);
+    expect(currentSnapshot().editRequest).toBeNull();
+    setActiveConv(a);
+    expect(currentSnapshot().editRequest).toBe('notes/Alpha');
+  });
+
+  it('closing a tab in one conversation leaves it open in another', () => {
+    const a = nextConvId();
+    const b = nextConvId();
+    setActiveConv(a);
+    openVaultTab('notes/Alpha');
+    setActiveConv(b);
+    openVaultTab('notes/Alpha');
+    setActiveConv(a);
+    closeVaultTab('notes/Alpha');
+    expect(currentSnapshot().vaultTabs).toEqual([]);
+    setActiveConv(b);
+    expect(currentSnapshot().vaultTabs).toEqual(['notes/Alpha']);
+  });
+
+  it('clearActive affects only the active conversation', () => {
+    const a = nextConvId();
+    const b = nextConvId();
+    setActiveConv(a);
+    openVaultTab('notes/Alpha');
+    setActiveConv(b);
+    openVaultTab('notes/Beta');
+    clearActive();
+    expect(currentSnapshot().active).toBeNull();
+    setActiveConv(a);
+    expect(currentSnapshot().active).toEqual({ kind: 'vault', id: 'notes/Alpha' });
+  });
+});
+
+/**
+ * Persistence (#2572, scoped per conversation by #2743): each conversation's
+ * open client tab list and active tab survive a reload via localStorage
+ * `right-panel-tabs.<convId>`. Malformed or dangling entries are dropped;
+ * unavailable or corrupt storage starts clean. The retired workspace-wide
+ * `right-panel-tabs` key is dropped, never migrated — migrating it would
+ * recreate the cross-conversation leak.
  */
 describe('right-tabs persistence', () => {
   beforeEach(() => {
@@ -191,56 +305,81 @@ describe('right-tabs persistence', () => {
   });
 
   it('openVaultTab and openFileTab persist the tab list and the active tab', () => {
+    const conv = nextConvId();
     const store = stubStorage();
+    setActiveConv(conv);
     openVaultTab('notes/Alpha');
     openFileTab({ path: 'docs/a.md', kind: 'image', readonly: true });
-    expect(JSON.parse(store['right-panel-tabs'])).toEqual({
+    expect(JSON.parse(store[`right-panel-tabs.${conv}`])).toEqual({
       vaultTabs: ['notes/Alpha'],
       fileTabs: [{ path: 'docs/a.md', kind: 'image', readonly: true }],
       active: { kind: 'file', id: 'docs/a.md' },
     });
   });
 
+  it('each conversation persists under its own key', () => {
+    const a = nextConvId();
+    const b = nextConvId();
+    const store = stubStorage();
+    setActiveConv(a);
+    openVaultTab('notes/Alpha');
+    setActiveConv(b);
+    openFileTab({ path: 'docs/b.md' });
+    expect(JSON.parse(store[`right-panel-tabs.${a}`]).vaultTabs).toEqual(['notes/Alpha']);
+    expect(JSON.parse(store[`right-panel-tabs.${b}`]).fileTabs).toEqual([
+      { path: 'docs/b.md', kind: 'text', readonly: false },
+    ]);
+    // The retired workspace-wide key is never written again.
+    expect(store['right-panel-tabs']).toBeUndefined();
+  });
+
   it('focusing a tab updates the stored active tab', () => {
+    const conv = nextConvId();
     stubStorage();
+    setActiveConv(conv);
     openVaultTab('notes/Alpha');
     openVaultTab('notes/Beta');
     activateClientTab('vault', 'notes/Alpha');
-    expect(JSON.parse(localStorage.getItem('right-panel-tabs')).active).toEqual({
+    expect(JSON.parse(localStorage.getItem(`right-panel-tabs.${conv}`)).active).toEqual({
       kind: 'vault',
       id: 'notes/Alpha',
     });
   });
 
   it('closing a tab updates the stored list and active tab', () => {
+    const conv = nextConvId();
     stubStorage();
+    setActiveConv(conv);
     openVaultTab('notes/Alpha');
     openFileTab({ path: 'docs/a.md' });
     closeFileTab('docs/a.md');
-    const data = JSON.parse(localStorage.getItem('right-panel-tabs'));
+    const data = JSON.parse(localStorage.getItem(`right-panel-tabs.${conv}`));
     expect(data.fileTabs).toEqual([]);
     // Closing the active file tab falls back to the remaining vault tab.
     expect(data.active).toEqual({ kind: 'vault', id: 'notes/Alpha' });
   });
 
   it('clearActive stores a null active tab and keeps the list', () => {
+    const conv = nextConvId();
     stubStorage();
+    setActiveConv(conv);
     openVaultTab('notes/Alpha');
     clearActive();
-    const data = JSON.parse(localStorage.getItem('right-panel-tabs'));
+    const data = JSON.parse(localStorage.getItem(`right-panel-tabs.${conv}`));
     expect(data.vaultTabs).toEqual(['notes/Alpha']);
     expect(data.active).toBeNull();
   });
 
-  it('restoreClientTabs restores the stored tabs and active tab', () => {
+  it('selecting a conversation restores its stored tabs and active tab', () => {
+    const conv = nextConvId();
     stubStorage({
-      'right-panel-tabs': JSON.stringify({
+      [`right-panel-tabs.${conv}`]: JSON.stringify({
         vaultTabs: ['notes/Alpha'],
         fileTabs: [{ path: 'docs/a.md', kind: 'image', readonly: true }],
         active: { kind: 'file', id: 'docs/a.md' },
       }),
     });
-    restoreClientTabs();
+    setActiveConv(conv);
     const snap = currentSnapshot();
     expect(snap.vaultTabs).toEqual(['notes/Alpha']);
     expect(snap.fileTabs).toEqual([{ path: 'docs/a.md', kind: 'image', readonly: true }]);
@@ -248,20 +387,67 @@ describe('right-tabs persistence', () => {
     expect(hasClientTabs()).toBe(true);
   });
 
-  it('restoreClientTabs notifies subscribers of the restored state', () => {
+  it('selecting a conversation notifies subscribers of the restored state', () => {
+    const conv = nextConvId();
     stubStorage({
-      'right-panel-tabs': JSON.stringify({ vaultTabs: ['notes/Alpha'], fileTabs: [], active: null }),
+      [`right-panel-tabs.${conv}`]: JSON.stringify({ vaultTabs: ['notes/Alpha'], fileTabs: [], active: null }),
     });
     const seen = [];
     const unsubscribe = subscribe((snap) => seen.push(snap.vaultTabs));
-    restoreClientTabs();
+    setActiveConv(conv);
     unsubscribe();
     expect(seen).toEqual([['notes/Alpha']]);
   });
 
-  it('restoreClientTabs drops malformed entries', () => {
+  it('restoreClientTabs restores the no-conversation state and drops the legacy key', () => {
+    const store = stubStorage({
+      // The retired workspace-wide blob (#2572) must not leak back in.
+      'right-panel-tabs': JSON.stringify({ vaultTabs: ['notes/Leaked'], fileTabs: [], active: null }),
+    });
+    setActiveConv(null); // start from the no-conversation state
+    restoreClientTabs();
+    expect(store['right-panel-tabs']).toBeUndefined();
+    expect(currentSnapshot().vaultTabs).toEqual([]);
+    expect(currentSnapshot().active).toBeNull();
+  });
+
+  it('tabs opened with no conversation join the first conversation selected', () => {
+    const store = stubStorage();
+    setActiveConv(null);
+    openVaultTab('notes/Alpha');
+    expect(store['right-panel-tabs.__none__']).toBeTruthy();
+    const conv = nextConvId();
+    setActiveConv(conv);
+    // The open followed the user into their session instead of vanishing.
+    expect(currentSnapshot().vaultTabs).toEqual(['notes/Alpha']);
+    expect(JSON.parse(store[`right-panel-tabs.${conv}`]).vaultTabs).toEqual(['notes/Alpha']);
+    expect(store['right-panel-tabs.__none__']).toBeUndefined();
+    // The no-conversation state starts clean again.
+    setActiveConv(null);
+    expect(currentSnapshot().vaultTabs).toEqual([]);
+  });
+
+  it('adoption never mixes into a conversation with its own tabs', () => {
+    const conv = nextConvId();
     stubStorage({
-      'right-panel-tabs': JSON.stringify({
+      [`right-panel-tabs.${conv}`]: JSON.stringify({
+        vaultTabs: ['notes/Mine'],
+        fileTabs: [],
+        active: null,
+      }),
+    });
+    setActiveConv(null);
+    openVaultTab('notes/Pending');
+    setActiveConv(conv);
+    // The conversation keeps its own list; the pending tabs stay in the
+    // no-conversation state rather than mixing in.
+    expect(currentSnapshot().vaultTabs).toEqual(['notes/Mine']);
+  });
+
+  it('restored state drops malformed entries', () => {
+    const conv = nextConvId();
+    stubStorage({
+      [`right-panel-tabs.${conv}`]: JSON.stringify({
         vaultTabs: ['notes/Alpha', '', 42, null, 'notes/Alpha'],
         fileTabs: [
           { path: 'docs/a.md', kind: 7, readonly: true },
@@ -272,7 +458,7 @@ describe('right-tabs persistence', () => {
         ],
       }),
     });
-    restoreClientTabs();
+    setActiveConv(conv);
     const snap = currentSnapshot();
     // Non-string, empty, and duplicate vault entries are dropped.
     expect(snap.vaultTabs).toEqual(['notes/Alpha']);
@@ -282,40 +468,44 @@ describe('right-tabs persistence', () => {
     expect(snap.active).toBeNull();
   });
 
-  it('restoreClientTabs drops an active tab that is not open', () => {
+  it('restored state drops an active tab that is not open', () => {
+    const conv = nextConvId();
     stubStorage({
-      'right-panel-tabs': JSON.stringify({
+      [`right-panel-tabs.${conv}`]: JSON.stringify({
         vaultTabs: ['notes/Alpha'],
         fileTabs: [],
         active: { kind: 'vault', id: 'notes/Ghost' },
       }),
     });
-    restoreClientTabs();
+    setActiveConv(conv);
     expect(currentSnapshot().active).toBeNull();
     expect(currentSnapshot().vaultTabs).toEqual(['notes/Alpha']);
   });
 
-  it('restoreClientTabs drops an active tab of an unknown kind', () => {
+  it('restored state drops an active tab of an unknown kind', () => {
+    const conv = nextConvId();
     stubStorage({
-      'right-panel-tabs': JSON.stringify({
+      [`right-panel-tabs.${conv}`]: JSON.stringify({
         vaultTabs: ['notes/Alpha'],
         fileTabs: [],
         active: { kind: 'canvas', id: 'notes/Alpha' },
       }),
     });
-    restoreClientTabs();
+    setActiveConv(conv);
     expect(currentSnapshot().active).toBeNull();
   });
 
   it('corrupt storage starts clean', () => {
-    stubStorage({ 'right-panel-tabs': '{{{ not json' });
-    restoreClientTabs();
+    const conv = nextConvId();
+    stubStorage({ [`right-panel-tabs.${conv}`]: '{{{ not json' });
+    setActiveConv(conv);
     expect(currentSnapshot().vaultTabs).toEqual([]);
     expect(currentSnapshot().fileTabs).toEqual([]);
     expect(currentSnapshot().active).toBeNull();
     // Valid JSON that is not an object record also starts clean.
-    stubStorage({ 'right-panel-tabs': '["not","an","object"]' });
-    restoreClientTabs();
+    const conv2 = nextConvId();
+    stubStorage({ [`right-panel-tabs.${conv2}`]: '["not","an","object"]' });
+    setActiveConv(conv2);
     expect(currentSnapshot().vaultTabs).toEqual([]);
     expect(currentSnapshot().active).toBeNull();
   });

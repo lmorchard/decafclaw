@@ -2,6 +2,7 @@ import { LitElement, html, nothing } from 'lit';
 import { unsafeHTML } from 'lit/directives/unsafe-html.js';
 import { renderMarkdown } from '../lib/markdown.js';
 import { DefaultService } from '../lib/api-client/index.js';
+import { BoundedMap } from '../lib/bounded-map.js';
 
 function sideQuestionUrl(convId) {
   return `/api/conversations/${encodeURIComponent(convId)}/side-question`;
@@ -44,8 +45,13 @@ export class SideQuestionDrawer extends LitElement {
     this._spawning = false;
     /** @type {AbortController|null} */
     this._abortController = null;
-    /** @type {Map<string, Array<{role: 'user'|'assistant', content: string}>>} */
-    this._threadsByConv = new Map();
+    /**
+     * Bounded (#2708): past MAX_RETAINED_CONVS conversations the
+     * least-recently-used thread is evicted; the active conversation is
+     * pinned so it never loses its exchange history.
+     * @type {BoundedMap}
+     */
+    this._threadsByConv = new BoundedMap();
     this._currentRequestId = 0;
     this._activeGeneratingConvId = '';
     /**
@@ -72,7 +78,11 @@ export class SideQuestionDrawer extends LitElement {
           this.stopGeneration();
         }
         this._threadsByConv.set(prev, this._thread);
+        // Switching away releases the pin (#2708); the conversation being
+        // entered is pinned below so eviction never takes its thread.
+        this._threadsByConv.unpin(prev);
       }
+      if (this.convId) this._threadsByConv.pin(this.convId);
       this._thread = this._threadsByConv.get(this.convId) || [];
       this._error = '';
       this._streamingText = '';
@@ -127,6 +137,10 @@ export class SideQuestionDrawer extends LitElement {
     }));
 
     const targetConvId = convId;
+    // Pin the conversation being answered (#2708): it is the active one even
+    // when reached through the #resolveActiveConvId fallback, and eviction
+    // must never take its thread mid-generation.
+    this._threadsByConv.pin(targetConvId);
     const reqId = ++this._currentRequestId;
     this._activeGeneratingConvId = targetConvId;
 

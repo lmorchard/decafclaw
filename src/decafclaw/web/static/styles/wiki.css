@@ -64,6 +64,7 @@ button.wiki-delete-btn,
 a.wiki-open-tab,
 button.wiki-close-btn,
 button.file-edit-btn,
+button.file-md-toggle-btn,
 button.file-delete-btn,
 button.file-close-btn,
 button.file-bookmark-btn,
@@ -85,6 +86,7 @@ button.wiki-delete-btn:hover,
 a.wiki-open-tab:hover,
 button.wiki-close-btn:hover,
 button.file-edit-btn:hover,
+button.file-md-toggle-btn:hover,
 button.file-delete-btn:hover,
 button.file-close-btn:hover,
 button.file-bookmark-btn:hover,
@@ -95,6 +97,12 @@ button.wiki-bookmark-btn:hover {
 /* Bookmarked state (#1086): filled star in the accent color. */
 button.file-bookmark-btn.active,
 button.wiki-bookmark-btn.active {
+  color: var(--pico-primary);
+}
+
+/* Markdown WYSIWYG mode active (#2699): accent tint so the mode switch is
+   visible without reading the tooltip. */
+button.file-md-toggle-btn.active {
   color: var(--pico-primary);
 }
 
