@@ -114,38 +114,46 @@ class TtyRedrawCollapser:
         elif state == "st":
             self._esc = None  # consumed whatever follows (usually "\\")
 
+    def _csi_number(self, index: int = 0) -> int | None:
+        """The index-th CSI parameter as an int, or None when absent/non-numeric."""
+        parts = self._csi_params.split(";")
+        if index >= len(parts):
+            return None
+        return int(parts[index]) if parts[index].isdigit() else None
+
     def _apply_csi(self, final: str) -> None:
-        params = [p for p in self._csi_params.split(";")]
         if "?" in self._csi_params or "<" in self._csi_params:
             return  # private mode (e.g. ?25l hide cursor): nothing to model
-        nums = [int(p) if p.isdigit() else None for p in params]
-
-        if final == "K":  # erase in line: 0 = to end, 1 = to start, 2 = all
-            mode = nums[0] if nums and nums[0] is not None else 0
-            if mode == 0:
-                del self._buf[self._col :]
-            elif mode == 1:
-                for _ in range(min(self._col, len(self._buf))):
-                    self._buf.pop(0)
-                self._col = 0
-            else:
-                self._buf = []
-                self._col = 0
+        if final == "K":  # erase in line
+            self._erase_line()
         elif final == "J":  # erase in display: model the settled row only
-            mode = nums[0] if nums and nums[0] is not None else 0
-            if mode == 1:
-                for _ in range(min(self._col, len(self._buf))):
-                    self._buf.pop(0)
-                self._col = 0
-            elif mode in (0, 2, 3):
-                self._buf = []
-                self._col = 0
+            self._erase_display()
         elif final in ("G", "H", "f"):  # cursor position (column matters here)
-            if final == "G":
-                col = nums[0] if nums and nums[0] is not None else 1
-            else:
-                col = nums[1] if len(nums) > 1 and nums[1] is not None else 1
-            self._col = max(0, col - 1)
+            self._set_cursor_column(second=final != "G")
+
+    def _erase_line(self) -> None:
+        mode = self._csi_number(0) or 0
+        if mode == 0:  # to end of line
+            del self._buf[self._col :]
+        elif mode == 1:  # to start of line
+            del self._buf[: min(self._col, len(self._buf))]
+            self._col = 0
+        else:  # 2: the whole line
+            self._buf = []
+            self._col = 0
+
+    def _erase_display(self) -> None:
+        mode = self._csi_number(0) or 0
+        if mode == 1:
+            del self._buf[: min(self._col, len(self._buf))]
+            self._col = 0
+        elif mode in (0, 2, 3):
+            self._buf = []
+            self._col = 0
+
+    def _set_cursor_column(self, second: bool = False) -> None:
+        col = self._csi_number(1 if second else 0) or 1
+        self._col = max(0, col - 1)
 
     def _write_char(self, ch: str) -> None:
         if self._col < len(self._buf):

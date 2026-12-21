@@ -13,7 +13,6 @@ import pytest
 from decafclaw.tools.shell_tools import _execute_command
 from decafclaw.tty_output import TtyRedrawCollapser
 
-
 # -- unit: the collapser itself ------------------------------------------------
 
 
