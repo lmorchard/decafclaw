@@ -592,6 +592,14 @@ chat-message .message .usage-info {
   opacity: 0.6;
 }
 
+/* Fallback attribution badge (#2737): the reply was produced by a model
+   other than the one selected for the conversation — label it visibly
+   instead of passing it off as the selected model's answer. */
+chat-message .message .usage-info .llm-fallback {
+  color: var(--pico-secondary);
+  font-weight: 600;
+}
+
 /* Grounded-answer sources (#2255). */
 chat-message .message.assistant .citations {
   margin-top: 0.5rem;

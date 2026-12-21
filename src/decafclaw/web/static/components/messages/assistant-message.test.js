@@ -119,6 +119,34 @@ describe('assistant-message', () => {
     expect(msg.querySelector('.usage-info').textContent).toContain('1 in / 2 out');
   });
 
+  it('labels a fallback reply in the footer (#2737)', async () => {
+    const msg = await mount({
+      content: 'Answer',
+      lastCall: { ttft_ms: 100, completion_tps: 20.0, model: 'backup-model', fallback: true },
+    });
+    const badge = msg.querySelector('.llm-fallback');
+    expect(badge).toBeTruthy();
+    expect(badge.textContent).toContain('backup-model');
+    expect(badge.getAttribute('title')).toContain('fallback model');
+  });
+
+  it('shows no fallback badge for a primary reply (#2737)', async () => {
+    const msg = await mount({
+      content: 'Answer',
+      lastCall: { ttft_ms: 100, completion_tps: 20.0, model: 'primary-model', fallback: false },
+    });
+    expect(msg.querySelector('.llm-fallback')).toBeNull();
+    expect(msg.querySelector('.llm-perf')).toBeTruthy();
+  });
+
+  it('shows no fallback badge when last_call omits the flag (#2737)', async () => {
+    const msg = await mount({
+      content: 'Answer',
+      lastCall: { ttft_ms: 100, completion_tps: 20.0, model: 'some-model' },
+    });
+    expect(msg.querySelector('.llm-fallback')).toBeNull();
+  });
+
   it('renders grounded sources as links (#2255)', async () => {
     const msg = await mount({
       content: 'Grounded answer',

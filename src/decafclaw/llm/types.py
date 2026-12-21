@@ -56,6 +56,31 @@ class LLMRetryExhaustedError(Exception):
         self.retry_after = retry_after
 
 
+class ModelFallbackExhaustedError(LLMRetryExhaustedError):
+    """Raised when every model in a configured fallback chain fails (#2737).
+
+    Subclasses :class:`LLMRetryExhaustedError` so the agent loop's recovery
+    policy settles the turn as an explicit error outcome (#1144) instead of
+    re-entering the retry path. ``chain`` names every model tried, in order,
+    so the turn's error record identifies the exhausted chain; ``last_error``
+    carries the final failure for log tracebacks (``raise ... from``).
+    """
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        chain: list[str],
+        last_error: Exception | None = None,
+        status: int | None = None,
+        body: str | None = None,
+        retry_after: str | None = None,
+    ):
+        super().__init__(message, status=status, body=body, retry_after=retry_after)
+        self.chain = list(chain)
+        self.last_error = last_error
+
+
 @dataclass
 class ModelInfo:
     """Normalized model metadata returned by a provider's ``get_model_info``.
