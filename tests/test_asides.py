@@ -419,6 +419,164 @@ async def test_unparseable_output_produces_no_aside(config, ctx, stub_llm):
 
 
 # ---------------------------------------------------------------------------
+# Pre-screen bypass and vault context (#2666)
+# ---------------------------------------------------------------------------
+
+
+def _vault_hit(path="agent/pages/stochastic-foraging.md", summary="A coined concept page for randomized foraging."):
+    return {"source_type": "page", "file_path": path, "entry_text": summary, "summary": summary, "similarity": 0.82}
+
+
+def _stub_vault_search(monkeypatch, results=None, *, error=None):
+    """Replace memory_context.search_vault_content with a recording fake."""
+    calls: list[dict] = []
+
+    async def fake_search(config_arg, query, *, limit=20, source_type=None):
+        calls.append({"query": query, "limit": limit, "source_type": source_type})
+        if error is not None:
+            raise error
+        return list(results or [])
+
+    monkeypatch.setattr("decafclaw.memory_context.search_vault_content", fake_search)
+    return calls
+
+
+def test_pre_screen_defaults_to_true(config):
+    assert _extension(config).pre_screen is True
+
+
+@pytest.mark.asyncio
+async def test_pre_screen_disabled_evaluates_quiet_turn(config, ctx, stub_llm, monkeypatch):
+    _llm_reply(stub_llm)
+    _stub_vault_search(monkeypatch, results=[])
+    ext = _extension(config, pre_screen=False)
+
+    await ext.on_turn_settle_hook(ctx, _quiet_transcript())
+
+    records = asides.read_asides(config)
+    assert len(records) == 1
+    assert records[0]["topic"] == _ASIDE["topic"]
+    assert stub_llm[0]["model_name"] == "test-model"
+    user_message = stub_llm[0]["messages"][1]["content"]
+    # The regex pre-screen never matched, so the evaluator is told the trigger
+    # was bypassed rather than a lexical one.
+    assert "Trigger: auto" in user_message
+    assert "run the tests" in user_message
+
+
+@pytest.mark.asyncio
+async def test_pre_screen_bypass_still_suppresses_high_tempo_tool_runs(config, ctx, stub_llm, monkeypatch):
+    _llm_reply(stub_llm)
+    _stub_vault_search(monkeypatch, results=[])
+    ext = _extension(config, pre_screen=False)
+
+    await ext.on_turn_settle_hook(ctx, _tool_run_transcript())
+
+    assert stub_llm == []
+    assert not asides.asides_path(config).exists()
+
+
+@pytest.mark.asyncio
+async def test_pre_screen_bypass_respects_rate_gate(config, ctx, stub_llm, monkeypatch):
+    _llm_reply(stub_llm)
+    _stub_vault_search(monkeypatch, results=[])
+    clock = [0.0]
+    ext = _extension(config, clock=lambda: clock[0], pre_screen=False)
+
+    await ext.on_turn_settle_hook(ctx, _quiet_transcript())
+    assert len(asides.read_asides(config)) == 1
+
+    # A second aside inside the cooldown window is suppressed with zero LLM cost.
+    await ext.on_turn_settle_hook(ctx, _quiet_transcript())
+    assert len(asides.read_asides(config)) == 1
+    assert len(stub_llm) == 1
+
+    clock[0] = 1801.0
+    await ext.on_turn_settle_hook(ctx, _quiet_transcript())
+    assert len(asides.read_asides(config)) == 2
+
+
+@pytest.mark.asyncio
+async def test_vault_context_injected_into_evaluator_prompt(config, ctx, stub_llm, monkeypatch):
+    _llm_reply(stub_llm)
+    calls = _stub_vault_search(monkeypatch, results=[_vault_hit()])
+    ext = _extension(config)
+
+    await ext.on_turn_settle_hook(ctx, _concept_transcript())
+
+    assert len(asides.read_asides(config)) == 1
+    assert len(calls) == 1
+    # The lookup query is built from the settled turn's salient text.
+    assert "stochastic foraging" in calls[0]["query"].lower()
+    user_message = stub_llm[0]["messages"][1]["content"]
+    assert "<vault_retrieval>" in user_message
+    assert "stochastic-foraging.md" in user_message
+    assert "randomized foraging" in user_message
+
+
+@pytest.mark.asyncio
+async def test_vault_context_omitted_when_no_hits(config, ctx, stub_llm, monkeypatch):
+    _llm_reply(stub_llm)
+    _stub_vault_search(monkeypatch, results=[])
+    ext = _extension(config)
+
+    await ext.on_turn_settle_hook(ctx, _concept_transcript())
+
+    assert len(asides.read_asides(config)) == 1
+    user_message = stub_llm[0]["messages"][1]["content"]
+    assert "<vault_retrieval>" not in user_message
+
+
+@pytest.mark.asyncio
+async def test_vault_lookup_failure_fails_open(config, ctx, stub_llm, monkeypatch, caplog):
+    _llm_reply(stub_llm)
+    _stub_vault_search(monkeypatch, error=RuntimeError("embeddings exploded"))
+    ext = _extension(config)
+
+    with caplog.at_level("WARNING", logger="decafclaw.extensions.aside_observer"):
+        await ext.on_turn_settle_hook(ctx, _concept_transcript())
+
+    assert len(asides.read_asides(config)) == 1
+    assert any("embeddings exploded" in record.message for record in caplog.records)
+    user_message = stub_llm[0]["messages"][1]["content"]
+    assert "<vault_retrieval>" not in user_message
+
+
+@pytest.mark.asyncio
+async def test_vault_context_respects_retrieval_disabled(config, ctx, stub_llm, monkeypatch):
+    _llm_reply(stub_llm)
+    calls = _stub_vault_search(monkeypatch, results=[_vault_hit()])
+    config.vault_retrieval.enabled = False
+    ext = _extension(config)
+
+    await ext.on_turn_settle_hook(ctx, _concept_transcript())
+
+    assert calls == []
+    assert len(asides.read_asides(config)) == 1
+    user_message = stub_llm[0]["messages"][1]["content"]
+    assert "<vault_retrieval>" not in user_message
+
+
+@pytest.mark.asyncio
+async def test_retracted_vault_pages_excluded_from_context(config, ctx, stub_llm, monkeypatch):
+    _llm_reply(stub_llm)
+    _stub_vault_search(monkeypatch, results=[_vault_hit()])
+    monkeypatch.setattr(
+        observer,
+        "retracted_candidate_paths",
+        lambda config_arg, results: {"agent/pages/stochastic-foraging.md"},
+    )
+    ext = _extension(config)
+
+    await ext.on_turn_settle_hook(ctx, _concept_transcript())
+
+    # The aside still fires, but the retracted page is not offered as context.
+    assert len(asides.read_asides(config)) == 1
+    user_message = stub_llm[0]["messages"][1]["content"]
+    assert "<vault_retrieval>" not in user_message
+
+
+# ---------------------------------------------------------------------------
 # Registration
 # ---------------------------------------------------------------------------
 
