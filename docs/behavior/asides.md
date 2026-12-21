@@ -48,7 +48,8 @@ Enable it per agent through `config.extensions`:
         "max_per_day": 3,
         "max_tool_messages": 8,
         "pre_screen": true,
-        "auto_expire_after_turns": 2
+        "tuck_after_turns": 2,
+        "tuck_after_seconds": 86400
       }
     }
   }
@@ -58,15 +59,24 @@ Enable it per agent through `config.extensions`:
 ### Auto-tuck of ignored asides (#2669)
 
 Unclicked asides stay ephemeral. Each settled **interactive** turn in an
-aside's `origin_conv_id` counts as one subsequent turn for that aside; after
-`auto_expire_after_turns` of them (default 2, `0` or less disables) the aside
-resolves to `evaporated` and `aside_resolved` is published, so the margin tray
-clears it quietly. The record stays in `asides.jsonl` — nothing is lost, and
-a user click racing the tuck wins (the resolver is idempotent). Tucking runs
-before the emission governors, so high-tempo tool runs and rate-limited turns
-still count. The per-aside turn counters are in-memory: a restart re-anchors
-each aside at its next settled turn (the fail-safe direction — it lives
-longer, never dies early).
+aside's `origin_conv_id` increments the record's persisted `ignored_turns`
+counter; after `tuck_after_turns` of them (default 2, `0` or less disables)
+— or after `tuck_after_seconds` of wall-clock age (default 86400 = 24 h,
+also `0`-disabled) — the aside resolves to the terminal `tucked` status and
+`aside_resolved` is published, so the margin tray clears it quietly. The
+record stays in `asides.jsonl` (reachable via `GET /api/asides?status=all`);
+nothing is lost, and a user click racing the tuck wins (the resolver is
+idempotent). Tucking runs before the emission governors, so high-tempo tool
+runs, rate-limited turns, and evaluator declines still count.
+
+Retention is paused while a manual snooze is active — a snooze is an
+explicit "not now", and deferred cards must survive to be acted on. The
+counters persist on the record (a legacy record missing `ignored_turns`
+reads as 0), so a restart cannot lose progress or tuck early. `GET
+/api/asides` runs an age-only sweep as the fallback that works when no
+further turns occur or the observer is disabled. Both retention defaults
+live in `asides.py` (`DEFAULT_TUCK_AFTER_TURNS`,
+`DEFAULT_TUCK_AFTER_SECONDS`) so the observer and the route agree.
 
 ### Strict governors
 
@@ -138,12 +148,14 @@ margin-tray stack beside the chat, with the three resolution actions:
   leaving the primary conversation untouched. The response carries
   `target_conv_id` so the UI can point at the new thread.
 
-REST endpoints: `GET /api/asides` (list newest-first plus snooze state) and
-the three actions above, all under `/api/asides` in `web/aside_routes.py`.
-The tray header's Snooze button toggles: while snoozed it reads **Snoozed**
-and a click posts `seconds: 0` to end the quiet period early; pushed
-`aside_snoozed` events carry `snooze_until`, so every tab and reload
-converges on the same state (#2669).
+REST endpoints: `GET /api/asides` (list newest-first plus snooze state, with
+an age-only auto-tuck sweep as the no-further-turns fallback) and the three
+actions above, all under `/api/asides` in `web/aside_routes.py`. The tray
+header's Snooze button toggles: while snoozed it reads **Unsnooze** and a
+click posts `seconds: 0` to end the quiet period early — reachable even with
+zero pending cards; pushed `aside_snoozed` events carry `snooze_until`, so
+every tab and reload converges on the same state, and an open tab clears the
+label when the deadline passes (#2669).
 
 ## Files
 
@@ -157,7 +169,7 @@ converges on the same state (#2669).
 
 ## Configuration
 
-Enabled per agent under `config.extensions.aside_observer` (options: `model`, `min_interval_seconds`, `max_per_day`, `max_tool_messages`, `pre_screen`, `auto_expire_after_turns`); see [Configuration — skills, extensions, env](../setup/config.md#skills-extensions-env).
+Enabled per agent under `config.extensions.aside_observer` (options: `model`, `min_interval_seconds`, `max_per_day`, `max_tool_messages`, `pre_screen`, `tuck_after_turns`, `tuck_after_seconds`); see [Configuration — skills, extensions, env](../setup/config.md#skills-extensions-env).
 
 ## See also
 

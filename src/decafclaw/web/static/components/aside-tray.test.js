@@ -231,7 +231,7 @@ it('snooze button toggles: an hour of quiet, then unsnooze with seconds 0', asyn
     '/api/asides/snooze',
     expect.objectContaining({ method: 'POST', body: JSON.stringify({ seconds: 3600 }) }),
   );
-  await vi.waitFor(() => expect(btn.textContent.trim()).toBe('Snoozed'));
+  await vi.waitFor(() => expect(btn.textContent.trim()).toBe('Unsnooze'));
   btn.click();
   await vi.waitFor(() => expect(el._snoozed).toBe(false));
   expect(fetchMock).toHaveBeenCalledWith(
@@ -246,7 +246,7 @@ it('reflects snooze state pushed from another tab, including unsnooze', async ()
   window.dispatchEvent(new CustomEvent('aside-snoozed', { detail: { snooze_until: Date.now() / 1000 + 3600 } }));
   await el.updateComplete;
   expect(el._snoozed).toBe(true);
-  expect(el.querySelector('.aside-tray-snooze').textContent.trim()).toBe('Snoozed');
+  expect(el.querySelector('.aside-tray-snooze').textContent.trim()).toBe('Unsnooze');
   // Unsnooze from another tab posts seconds: 0 — the past timestamp must win.
   window.dispatchEvent(new CustomEvent('aside-snoozed', { detail: { snooze_until: Date.now() / 1000 - 5 } }));
   await el.updateComplete;
@@ -265,5 +265,64 @@ it('shows the active snooze after a reload', async () => {
   vi.stubGlobal('fetch', fetchMock);
   const el = await mount();
   expect(el._snoozed).toBe(true);
-  expect(el.querySelector('.aside-tray-snooze').textContent.trim()).toBe('Snoozed');
+  expect(el.querySelector('.aside-tray-snooze').textContent.trim()).toBe('Unsnooze');
+});
+
+it('unsnooze is reachable with zero pending cards', async () => {
+  // The render guard keeps the header alive while snoozed, so the user can
+  // always end the quiet period early even when nothing is pending (#2669).
+  fetchMock = vi.fn((url) =>
+    Promise.resolve(
+      String(url).includes('/api/asides') && !String(url).includes('/asides/')
+        ? json({ asides: [], snoozed: true })
+        : json({ ok: true, snooze_until: Date.now() / 1000 }),
+    ),
+  );
+  vi.stubGlobal('fetch', fetchMock);
+  const el = document.createElement('aside-tray');
+  document.body.append(el);
+  await el.updateComplete;
+  await vi.waitFor(() => expect(el._snoozed).toBe(true));
+  const btn = el.querySelector('.aside-tray-snooze');
+  expect(btn).not.toBeNull();
+  expect(el.querySelector('.aside-card')).toBeNull();
+  expect(btn.textContent.trim()).toBe('Unsnooze');
+  btn.click();
+  await vi.waitFor(() =>
+    expect(fetchMock).toHaveBeenCalledWith(
+      '/api/asides/snooze',
+      expect.objectContaining({ method: 'POST', body: JSON.stringify({ seconds: 0 }) }),
+    ),
+  );
+  await vi.waitFor(() => expect(el._snoozed).toBe(false));
+  await el.updateComplete;
+  // Unsnoozed with zero cards: the guard collapses the tray entirely.
+  expect(el.querySelector('.aside-tray-snooze')).toBeNull();
+});
+
+it('clears the snooze label when the deadline passes while the tab stays open', async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  try {
+    snoozeMock();
+    const el = await mount();
+    expect(el._snoozed).toBe(false);
+    el.querySelector('.aside-tray-snooze').click();
+    await vi.waitFor(() => expect(el._snoozed).toBe(true));
+    expect(el.querySelector('.aside-tray-snooze').textContent.trim()).toBe('Unsnooze');
+    // The hour elapses with no push and no reload: the label flips back.
+    await vi.advanceTimersByTimeAsync(3600 * 1000);
+    await el.updateComplete;
+    expect(el._snoozed).toBe(false);
+    expect(el.querySelector('.aside-tray-snooze').textContent.trim()).toBe('Snooze');
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it('an aside-resolved push with status tucked removes the card', async () => {
+  const el = await mount();
+  window.dispatchEvent(new CustomEvent('aside-resolved', { detail: { id: aside.id, status: 'tucked' } }));
+  await el.updateComplete;
+  expect(el._asides).toEqual([]);
+  expect(el.querySelector('.aside-card')).toBeNull();
 });

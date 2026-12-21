@@ -127,6 +127,13 @@ def _to_response(record: dict) -> dict:
 async def list_asides(request: Request, username: str) -> JSONResponse:
     """Return aside records newest first, plus whether emission is snoozed."""
     config = request.app.state.config
+    # Age-only auto-tuck fallback (#2669): works when no further turns occur
+    # or the observer is disabled; a snooze pauses it. Each transition is
+    # pushed so open trays clear without a reload.
+    for record in asides.tuck_ignored_asides(config, conv_id=None, interactive=False):
+        await asides.publish_aside_event(
+            request.app.state.event_bus, "aside_resolved", id=record.get("id"), status="tucked"
+        )
     records = asides.read_asides(config)
     status_filter = request.query_params.get("status", "pending")
     if status_filter and status_filter != "all":

@@ -25,9 +25,10 @@ const EMBER_ICONS = { rhyme: '⚡', person: '👤', meme: '💡' };
  * Push-driven: app.js re-dispatches `aside-created` / `aside-resolved` /
  * `aside-snoozed` window events from the WebSocket, and `ws-connected`
  * re-seeds the list via REST after a reconnect. The header's Snooze button
- * toggles the quiet period: while snoozed it reads **Snoozed** and a click
- * posts `seconds: 0` to end it early (#2669); pushed `snooze_until`
- * timestamps keep every tab converging on one state.
+ * toggles the quiet period: while snoozed it reads **Unsnooze** and a click
+ * posts `seconds: 0` to end it early (#2669) — reachable even with zero
+ * pending cards. Pushed `snooze_until` timestamps keep every tab converging
+ * on one state, and an open tab clears the label when the deadline passes.
  */
 export class AsideTray extends LitElement {
   static properties = {
@@ -54,6 +55,8 @@ export class AsideTray extends LitElement {
     this._busyId = '';
     this._collapsed = false;
     this._openEmberId = '';
+    /** @type {number | null} */
+    this._snoozeTimer = null;
     this._onWsConnected = () => this.#refresh();
     this._onAsideCreated = (/** @type {Event} */ e) => this.#applyCreated(/** @type {CustomEvent} */ (e));
     this._onAsideResolved = (/** @type {Event} */ e) => this.#applyResolved(/** @type {CustomEvent} */ (e));
@@ -62,8 +65,9 @@ export class AsideTray extends LitElement {
       // Unsnooze posts ``seconds: 0`` (#2669), so compare the pushed
       // timestamp against the clock instead of assuming a push always means
       // snoozed — that keeps every tab and reload converging on one state.
-      const until = detail ? Number(detail.snooze_until) : Number.NaN;
-      this._snoozed = Number.isFinite(until) ? until > Date.now() / 1000 : true;
+      const until = Number(detail?.snooze_until || 0);
+      this._snoozed = until * 1000 > Date.now();
+      this.#scheduleSnoozeExpiry(until);
     };
   }
 
@@ -78,6 +82,10 @@ export class AsideTray extends LitElement {
 
   disconnectedCallback() {
     super.disconnectedCallback();
+    if (this._snoozeTimer !== null) {
+      clearTimeout(this._snoozeTimer);
+      this._snoozeTimer = null;
+    }
     window.removeEventListener('ws-connected', this._onWsConnected);
     window.removeEventListener('aside-created', this._onAsideCreated);
     window.removeEventListener('aside-resolved', this._onAsideResolved);
@@ -182,14 +190,38 @@ export class AsideTray extends LitElement {
     try {
       const result = await DefaultService.asideSnoozeApiAsidesSnoozePost({ seconds });
       const until = result ? Number(result.snooze_until) : Number.NaN;
-      this._snoozed = Number.isFinite(until) ? until > Date.now() / 1000 : !this._snoozed;
+      this._snoozed = Number.isFinite(until) ? until * 1000 > Date.now() : !this._snoozed;
+      this.#scheduleSnoozeExpiry(until);
     } catch (_e) {
       // Leave the state unchanged so the user can retry.
     }
   }
 
+  /**
+   * Keep an open tab converging when the quiet period ends: flip the label
+   * back when the snooze deadline passes, without waiting for a reload or
+   * another push (#2669). Re-armed on every snooze state change and cleared
+   * on disconnect.
+   *
+   * @param {number} until Snooze-until epoch seconds, or NaN when unknown.
+   */
+  #scheduleSnoozeExpiry(until) {
+    if (this._snoozeTimer !== null) {
+      clearTimeout(this._snoozeTimer);
+      this._snoozeTimer = null;
+    }
+    if (!Number.isFinite(until)) return;
+    const delayMs = Math.max(0, until * 1000 - Date.now());
+    this._snoozeTimer = setTimeout(() => {
+      this._snoozeTimer = null;
+      this._snoozed = false;
+    }, delayMs);
+  }
+
   render() {
-    if (!this._asides.length) return '';
+    // The unsnooze control must stay reachable with zero pending cards
+    // (#2669): render the header whenever a snooze is active.
+    if (!this._asides.length && !this._snoozed) return '';
     const embers = this._asides.filter((a) => /** @type {any} */ (a).kind === 'ember');
     const notes = this._asides.filter((a) => /** @type {any} */ (a).kind !== 'ember');
     const openEmber = embers.find((a) => a.id === this._openEmberId) || null;
@@ -199,7 +231,7 @@ export class AsideTray extends LitElement {
           <span class="aside-tray-title">Asides</span>
           <button type="button" class="aside-tray-snooze ${this._snoozed ? 'aside-tray-snooze-on' : ''}"
             title=${this._snoozed ? 'Asides are snoozed — click to resume them' : 'Snooze asides for an hour'}
-            @click=${() => this.#toggleSnooze()}>${this._snoozed ? 'Snoozed' : 'Snooze'}</button>
+            @click=${() => this.#toggleSnooze()}>${this._snoozed ? 'Unsnooze' : 'Snooze'}</button>
           <button type="button" class="aside-tray-collapse" @click=${() => { this._collapsed = !this._collapsed; }}>
             ${this._collapsed ? '+' : '–'}
           </button>
