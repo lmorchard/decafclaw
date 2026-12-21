@@ -4712,7 +4712,7 @@
     "/api/asides/{id}/fork": {
       "post": {
         "summary": "Aside Fork",
-        "description": "Fork the aside topic into a fresh dedicated session.\n\nCreates the conversation through the shared :class:`ConversationIndex`\nand queues the aside topic/prompt as its first user turn when a\nConversationManager is available. The primary conversation is untouched;\nthe response carries ``target_conv_id`` so the UI can offer navigation.",
+        "description": "Fork the aside topic into a fresh dedicated session.\n\nCreates the conversation through the shared :class:`ConversationIndex`\nand queues a *framed kickoff* (#2668) as its first user turn when a\nConversationManager is available: the aside topic, the agent's\nobservation attributed as an aside (not verbatim as if the user typed\nit), and a bounded excerpt of the recent exchange from the origin\nconversation. The origin conversation and its ``origin_conv_id`` are\nnever modified; the response carries ``target_conv_id`` so the UI can\noffer navigation.",
         "operationId": "aside_fork_api_asides__id__fork_post",
         "parameters": [
           {
