@@ -45,6 +45,17 @@ At LLM assembly, `ContextComposer` expands `background_event` records into synth
 - **Silent suppression:** Replies starting with `BACKGROUND_WAKE_OK` (first 300 chars, case-insensitive) set `suppress_user_message: true` and strip the marker on archive write; transports suppress chat output and reload renders `◇ wake · silent`. The chip's `<details>` expansion shows the turn's metadata when there is no delivered text: the trigger reason (joined from the hidden `wake_trigger` archive row onto the wake row by the websocket history join), the turn timestamp, and the tool-call count. With no metadata available (legacy rows) the interior stays empty as before (#2342).
 - **Rate limiting:** `background.wake_max_per_window` (20) per `background.wake_window_sec` (60s) per conversation drops excess wakes (archive record and unattended notifications still fire).
 
+## Interrupted-turn resume (#2664)
+
+An in-flight turn killed by a daemon restart (drain timeout, `TimeoutStopSec` SIGKILL, crash) is recoverable when `resume.enabled` is set:
+
+- **Marker:** `_start_turn` writes `turn_checkpoint.json` in the conversation dir (`turn_checkpoint.py`) once the busy transition commits; `_TurnLifecycle.run`'s finally block clears it on settle, cancellation, or handled error. Child and workflow turns are excluded — they own other durability mechanisms. A marker surviving to startup means the process died mid-turn.
+- **Scan:** `startup_scan` (opt-in via `resume.enabled`) detects un-cleared markers and skips conversations that are busy, hold a recovered `pending_confirmation`, or have a running `workflow.json` journal — those resume through their own paths. Bounded by `resume.max_resume_attempts` (attempt spent on disk before the enqueue, same crash-safety contract as workflow resumes; `0` disables) and `resume.max_age_hours` staleness (older checkpoints are dropped).
+- **Reconcile:** the trailing `assistant(tool_calls)` row in `archive.jsonl` is matched against the `tool` results that follow it; each call id without a result gets a synthetic `tool` row carrying `INTERRUPTED_TOOL_NOTICE` ("interrupted by a daemon restart, not re-run automatically — re-issue if needed"). The interrupted tool is never re-executed, so side-effecting calls cannot duplicate; provider pairing stays intact.
+- **Resume:** a `TurnKind.WAKE` turn is enqueued with an explicit `TaskMode.INTERACTIVE` override (confirmations still reach a human) and `bypass_wake_rate_limit=True`. It runs against the archived history, so the model continues from the checkpoint; its prompt archives as a normal user row.
+
+Config: see [Configuration — `resume`](../setup/config.md#reflection-loop_breaker-reminders-lifecycle-workflow-resume). Tests: [`tests/test_turn_checkpoint.py`](../../tests/test_turn_checkpoint.py).
+
 ## Unified turn orchestration (`TurnKind`)
 
 All turn types enter through `ConversationManager.enqueue_turn(kind=...)`:
