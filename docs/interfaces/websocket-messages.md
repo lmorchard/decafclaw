@@ -197,6 +197,15 @@ Activity status of a conversation changed (busy, waiting, finished, or idle).
 - `conv_id` — string
 - `status` — string
 
+### `conversation_truncated`
+
+The conversation archive was truncated in place by an edit-and-resend (#2735): the anchored user message and every later turn were removed, and the revised text was enqueued as a normal turn. Clients viewing this conversation should clear the transcript and reload history from the truncated archive; `notice` carries the safety notice that earlier tool/file side effects remain on disk.
+
+**Fields:**
+
+- `conv_id` — string
+- `notice` — string?
+
 ### `error`
 
 Generic error surfaced to the client (bad request, unknown conversation, internal error). `kind` discriminates the error class: `turn_error` marks a failed agent turn, which clients render as a persistent inline error in the conversation instead of a transient toast (#2188).
@@ -476,6 +485,16 @@ User's decision on a pending confirm_request.
 - `always` — boolean
 - `feedback` — string?
 - `data` — object?
+
+### `edit_message`
+
+Edit-and-resend a user message in place (#2735): the server truncates the archive back to before the anchored user message — allowed only when the conversation is idle, the anchor resolves to a user row, and the anchor sits outside any compaction boundary — then enqueues `text` as a normal turn, preserving the original message's attachment references. Refusals arrive as `error` frames with `kind: "edit_rejected"` and leave the archive unchanged.
+
+**Fields:**
+
+- `conv_id` — string
+- `message_timestamp` — string
+- `text` — string
 
 ### `list_commands`
 

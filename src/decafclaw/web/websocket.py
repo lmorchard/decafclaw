@@ -43,6 +43,7 @@ from decafclaw.web.message_types import (
     SrvConfirmRequest,
     SrvConvHistory,
     SrvConvSelected,
+    SrvConversationTruncated,
     SrvError,
     SrvMessageComplete,
     SrvSessionNote,
@@ -858,6 +859,51 @@ async def _handle_send(ws_send: WSSendCallable, index, username, msg, state) -> 
     index.touch(conv_id)
 
 
+async def _handle_edit_message(ws_send: WSSendCallable, index, username, msg, state) -> None:
+    """In-place edit-and-resend of a user message (#2735).
+
+    ``conversation_edit.edit_and_resend`` owns every guard (ownership, idle
+    turn, user-row anchor, compaction boundary) and the truncate → broadcast
+    → enqueue sequence; a refusal surfaces as an ``error`` frame tagged
+    ``kind: "edit_rejected"`` so clients can toast it, and the archive is
+    left byte-identical.
+    """
+    conv_id = msg.get("conv_id", "")
+    message_timestamp = msg.get("message_timestamp", "")
+    text = msg.get("text", "")
+    if not isinstance(message_timestamp, str) or not isinstance(text, str):
+        await ws_send(
+            {
+                "type": WSMessageType.ERROR,
+                "message": "message_timestamp and text must be strings",
+                "conv_id": conv_id,
+                "kind": "edit_rejected",
+            }
+        )
+        return
+    from . import conversation_edit
+
+    try:
+        await conversation_edit.edit_and_resend(
+            state["config"],
+            index,
+            state.get("manager"),
+            username,
+            conv_id,
+            message_timestamp,
+            text,
+        )
+    except conversation_edit.EditError as exc:
+        await ws_send(
+            {
+                "type": WSMessageType.ERROR,
+                "message": str(exc),
+                "conv_id": conv_id,
+                "kind": "edit_rejected",
+            }
+        )
+
+
 def _is_within(child: Path, parent: Path) -> bool:
     """True if `child` is `parent` or a descendant of it."""
     return parent == child or parent in child.parents
@@ -1394,6 +1440,18 @@ async def _forward_user_message(conv_ctx: _ConvEventContext, event: dict[str, An
     await conv_ctx.ws_send(frame)
 
 
+async def _forward_conversation_truncated(conv_ctx: _ConvEventContext, event: dict[str, Any]) -> None:
+    """In-place edit-and-resend (#2735): tell every subscriber the archive
+    was truncated so they clear the transcript and reload from it. The
+    notice says aloud what the truncation does not undo: side effects."""
+    frame: SrvConversationTruncated = {
+        "type": WSMessageType.CONVERSATION_TRUNCATED,
+        "conv_id": _event_conv_id(conv_ctx, event),
+        "notice": event.get("notice") or "",
+    }
+    await conv_ctx.ws_send(frame)
+
+
 async def _forward_session_note(conv_ctx: _ConvEventContext, event: dict[str, Any]) -> None:
     """Mirror a passive session note into the client transcript (#2213)."""
     frame: SrvSessionNote = {
@@ -1752,6 +1810,7 @@ _CONV_EVENT_FORWARDERS: dict[str, ConvEventForwarder] = {
     # "stream_done" needs no forwarder: llm_start or message_complete
     # finalizes the stream buffer.
     "user_message": _forward_user_message,
+    "conversation_truncated": _forward_conversation_truncated,
     "session_note": _forward_session_note,
     "chunk": _forward_chunk,
     "llm_start": _forward_llm_start,
@@ -1837,6 +1896,7 @@ _HANDLERS = {
     WSMessageType.SELECT_CONV: _handle_select_conv,
     WSMessageType.LOAD_HISTORY: _handle_load_history,
     WSMessageType.SEND: _handle_send,
+    WSMessageType.EDIT_MESSAGE: _handle_edit_message,
     WSMessageType.CANCEL_TURN: _handle_cancel_turn,
     WSMessageType.SET_EFFORT: _handle_set_model,  # backward compat for old web UI
     WSMessageType.SET_MODEL: _handle_set_model,
