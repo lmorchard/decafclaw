@@ -1,5 +1,7 @@
 """Tests for the asides REST endpoints (#2150)."""
 
+import json
+
 import pytest
 from httpx import ASGITransport, AsyncClient
 
@@ -207,6 +209,88 @@ async def test_answer_already_resolved_aside_is_conflict(authed_client, http_con
     # No vault entry should have been written
     journal_files = list(http_config.vault_agent_journal_dir.rglob("*.md"))
     assert not journal_files
+
+
+# -- Answer: micro-commit execution (#2667) -------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_answer_executes_vault_page_micro_commit(authed_client, http_config, bus, stub_llm):
+    http_config.default_model = "test-model"
+    stub_llm.response = {
+        "content": json.dumps(
+            {
+                "action": "vault_page",
+                "page": "Workbench Gravity",
+                "content": "A stub about workbench gravity.",
+                "frontmatter": {"tags": ["metaphor"]},
+            }
+        ),
+        "role": "assistant",
+        "tool_calls": None,
+        "usage": {},
+    }
+    aside = _seed_aside(http_config, topic="workbench gravity", prompt="File a stub tagged #metaphor?")
+
+    resp = await authed_client.post(
+        f"/api/asides/{aside['id']}/answer",
+        json={"answer": "Yes, file a stub tagged #metaphor"},
+    )
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["ok"] is True
+    assert data["aside"]["status"] == "answered"
+    assert data["aside"]["answer"] == "Yes, file a stub tagged #metaphor"
+
+    # The instruction was carried out: a vault stub page exists...
+    page = http_config.vault_root / "agent" / "Workbench Gravity.md"
+    assert page.is_file()
+    assert "workbench gravity" in page.read_text(encoding="utf-8").lower()
+    # ...instead of the literal instruction being journaled verbatim.
+    journal_files = list(http_config.vault_agent_journal_dir.rglob("*.md"))
+    assert not journal_files
+
+
+@pytest.mark.asyncio
+async def test_answer_without_model_journals_without_llm_call(authed_client, http_config, bus, stub_llm):
+    http_config.default_model = ""
+    aside = _seed_aside(http_config)
+
+    resp = await authed_client.post(f"/api/asides/{aside['id']}/answer", json={"answer": "Yes, file a stub."})
+    assert resp.status_code == 200
+    assert stub_llm == []
+    journal_files = list(http_config.vault_agent_journal_dir.rglob("*.md"))
+    assert len(journal_files) == 1
+    assert "Yes, file a stub." in journal_files[0].read_text(encoding="utf-8")
+
+
+@pytest.mark.asyncio
+async def test_answer_executor_failure_still_closes_and_journals(
+    authed_client, http_config, bus, stub_llm, monkeypatch
+):
+    http_config.default_model = "test-model"
+    stub_llm.response = {
+        "content": json.dumps({"action": "vault_page", "page": "P", "content": "body"}),
+        "role": "assistant",
+        "tool_calls": None,
+        "usage": {},
+    }
+
+    async def _boom(ctx, *args, **kwargs):
+        raise RuntimeError("vault exploded")
+
+    monkeypatch.setattr("decafclaw.aside_actions.tool_vault_write", _boom)
+    aside = _seed_aside(http_config)
+
+    resp = await authed_client.post(f"/api/asides/{aside['id']}/answer", json={"answer": "Yes, keep the CRT motif."})
+    assert resp.status_code == 200
+    assert resp.json()["aside"]["status"] == "answered"
+    # The answer survives in the aside record and in the journal fallback.
+    records = asides.read_asides(http_config)
+    assert records[0]["answer"] == "Yes, keep the CRT motif."
+    journal_files = list(http_config.vault_agent_journal_dir.rglob("*.md"))
+    assert len(journal_files) == 1
+    assert "Yes, keep the CRT motif." in journal_files[0].read_text(encoding="utf-8")
 
 
 @pytest.mark.asyncio

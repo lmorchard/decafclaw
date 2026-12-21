@@ -2375,7 +2375,15 @@ var DefaultService = class {
   }
   /**
    * Aside Answer
-   * Micro-commit: record a 1-line answer, journal it, and close the aside.
+   * Micro-commit: evaluate the answer, execute any vault/journal action,
+   * journal the note, and close the aside (#2667).
+   *
+   * The answer runs through the bounded 1-turn evaluator/executor in
+   * :mod:`decafclaw.aside_actions`: an instruction like *"Yes, file a stub
+   * tagged #metaphor"* creates or updates the appropriate vault page (via the
+   * standard vault helpers, so it is indexed), while a plain factual reply —
+   * or any execution failure — still journals cleanly. The primary
+   * conversation's history and ``archive.jsonl`` are never touched.
    * @param id
    * @param requestBody
    * @returns AsideResolveResponse Successful Response

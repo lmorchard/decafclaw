@@ -8,8 +8,12 @@ under ``workspace/asides.jsonl`` and are resolved by the user through the
 bounded 1-turn contract:
 
 - **Dismiss** — the aside quietly evaporates (``status="dismissed"``).
-- **Micro-commit** — a one-line answer is recorded (``status="answered"``),
-  written to the agent's daily vault journal, and the aside closes.
+- **Micro-commit** — a one-line answer is recorded (``status="answered"``).
+  The answer runs through the bounded 1-turn evaluator/executor in
+  :mod:`decafclaw.aside_actions` (#2667): an instruction carries out a
+  vault/journal action (indexed via the standard vault helpers), while a
+  plain factual reply — or any execution failure — journals cleanly into the
+  agent's daily vault journal. The aside closes either way.
 - **Fork** — a dedicated session is created (``status="forked"``) with the
   origin context as its kickoff topic, leaving the primary conversation
   untouched.
