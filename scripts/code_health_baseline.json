@@ -223,9 +223,9 @@
       "cc": 31
     },
     "src/decafclaw/web/websocket.py": {
-      "lines": 2219,
+      "lines": 2279,
       "cc": 69,
-      "_reason": "#2744: `_forward_message_complete` must stop dropping a suppressed cross-session wake (10 lines: the suppressed-peer check and the sender fields it forwards) so an open tab shows a handled delivery instead of nothing. 2206 -> 2219."
+      "_reason": "#2744: `_forward_message_complete` must stop dropping a suppressed cross-session wake (10 lines: the suppressed-peer check and the sender fields it forwards) so an open tab shows a handled delivery instead of nothing. 2206 -> 2219. #2735: in-place edit-and-resend needs the `_handle_edit_message` transport handler (guards, error frames) and the `conversation_truncated` forwarder (multi-tab reload) in the dispatch tables this file owns. 2219 -> 2279."
     },
     "src/decafclaw/widgets.py": {
       "cc": 32
