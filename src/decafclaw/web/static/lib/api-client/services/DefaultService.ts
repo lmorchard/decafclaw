@@ -62,6 +62,7 @@ import type { StickyResponse } from '../models/StickyResponse';
 import type { SystemConversationListingResponse } from '../models/SystemConversationListingResponse';
 import type { TabFingerprintRequest } from '../models/TabFingerprintRequest';
 import type { TabFingerprintResponse } from '../models/TabFingerprintResponse';
+import type { TriggerWebhookResponse } from '../models/TriggerWebhookResponse';
 import type { UserResponse } from '../models/UserResponse';
 import type { VaultCreateResponse } from '../models/VaultCreateResponse';
 import type { VaultDeleteResponse } from '../models/VaultDeleteResponse';
@@ -2884,6 +2885,39 @@ export class DefaultService {
             url: '/api/ops/deploy-watch',
             body: requestBody,
             mediaType: 'application/json',
+        });
+    }
+    /**
+     * Trigger Webhook
+     * POST /api/triggers/{trigger_id}/webhook — authenticated trigger delivery.
+     * @param triggerId
+     * @param requestBody
+     * @param authorization Bearer token from the trigger definition (or use the X-Webhook-Token header).
+     * @param xWebhookToken Alternative to Authorization: Bearer for hook runners that cannot set it.
+     * @returns TriggerWebhookResponse Successful Response
+     * @throws ApiError
+     */
+    public static triggerWebhookApiTriggersTriggerIdWebhookPost(
+        triggerId: string,
+        requestBody: any,
+        authorization?: string,
+        xWebhookToken?: string,
+    ): CancelablePromise<TriggerWebhookResponse> {
+        return __request(OpenAPI, {
+            method: 'POST',
+            url: '/api/triggers/{trigger_id}/webhook',
+            path: {
+                'trigger_id': triggerId,
+            },
+            headers: {
+                'Authorization': authorization,
+                'X-Webhook-Token': xWebhookToken,
+            },
+            body: requestBody,
+            mediaType: 'application/json',
+            errors: {
+                422: `Validation Error`,
+            },
         });
     }
     /**
