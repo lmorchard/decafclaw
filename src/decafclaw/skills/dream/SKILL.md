@@ -16,9 +16,10 @@ Review recent journal entries and conversations, then distill insights into cura
 
 1. Call `dream_recent_runs` to review what memory consolidation runs happened in the last 7 days, including the narrative summaries and vault pages touched. Note what has been consolidated recently. **Do not redo topics or rewrite pages touched in the last 7 days unless fresh journal entries provide new source material.**
 2. Use `current_time` to note the current date and time.
-3. Use `vault_list` with `folder=agent/pages` to see what pages exist in your knowledge base.
-4. For longer pages, read the tl;dr summaries to understand the current state of knowledge.
-5. Note what topics are already well-covered vs sparse.
+3. Call `vault_retract` with `list=true` to review the active retraction records — claims the user has withdrawn ("forget"). **Never re-consolidate a retracted claim**, even when older journal or conversation hits still assert it; when source material explicitly retracts a previously consolidated fact, record it with `vault_retract` (pass `superseded_by` when the fact was replaced rather than withdrawn) instead of rewriting pages to reassert the old claim.
+4. Use `vault_list` with `folder=agent/pages` to see what pages exist in your knowledge base.
+5. For longer pages, read the tl;dr summaries to understand the current state of knowledge.
+6. Note what topics are already well-covered vs sparse.
 
 ## Phase 2: Gather
 
@@ -60,7 +61,7 @@ For each finding from the gather phase:
 ## Phase 4: Prune
 
 1. Check for contradictions between new information and existing page content.
-2. Resolve contradictions in favor of newer, more authoritative information.
+2. Resolve contradictions in favor of newer, more authoritative information — but never in favor of resurrecting a retracted claim: before resolving any contradiction, check the active retraction records (`vault_retract` with `list=true`), and skip older source material that asserts a claim listed there instead of consolidating it into a page.
 3. Note corrections in the Sources section (e.g. "Updated 2026-03-23: corrected per conversation").
 4. Check for `[[wiki-links]]` that could be added between pages you've touched.
 

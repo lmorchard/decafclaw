@@ -55,7 +55,7 @@ This means:
 
 **CRITICAL — get this right or the tool will fail.** The `draft` argument is the prose the user wants edited. Examples of what `draft` SHOULD contain:
 
-- A blog post you just fetched with `tabstack_extract_markdown` — pass the article body verbatim.
+- A blog post you just fetched with `web_extract_markdown` — pass the article body verbatim.
 - A commit message or PR description the user drafted — pass it verbatim.
 - A reply or email body — pass the user's text verbatim.
 
@@ -67,7 +67,7 @@ Examples of what `draft` MUST NOT contain:
 - The tool's parameter descriptions
 - An explanation of what you want edited
 
-If the user says *"edit this blog post: <URL>"*, the workflow is: fetch the content first (e.g. with `tabstack_extract_markdown`), then pass the **fetched content** as `draft` — not the URL, not the user's request, not a summary.
+If the user says *"edit this blog post: <URL>"*, the workflow is: fetch the content first (e.g. with `web_extract_markdown`), then pass the **fetched content** as `draft` — not the URL, not the user's request, not a summary.
 
 If you have nothing to edit, do not call the tool — ask the user for the text first.
 

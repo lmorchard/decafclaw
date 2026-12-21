@@ -4,8 +4,8 @@ description: Fetch recent activity across all me-to-markdown sources (Mastodon, 
 effort: default
 auto-approve: true
 required-skills:
-  - tabstack
-allowed-tools: shell($SKILL_DIR/fetch.sh), shell($SKILL_DIR/fetch.sh *), workspace_read, vault_read, vault_write, vault_search, vault_list, vault_backlinks, vault_journal_append, tabstack_extract_markdown, current_time, delegate_task, tool_output_read
+  - web_research
+allowed-tools: shell($SKILL_DIR/fetch.sh), shell($SKILL_DIR/fetch.sh *), workspace_read, vault_read, vault_write, vault_search, vault_list, vault_backlinks, vault_journal_append, web_extract_markdown, current_time, delegate_task, tool_output_read
 user-invocable: true
 ---
 
@@ -108,7 +108,7 @@ Each source writes to its own flat folder and warrants a different analysis dept
 | Source slug | Output folder | What to capture | Depth |
 |-------------|---------------|-----------------|-------|
 | `mastodon` | `agent/pages/mastodon/` | Your own posts that reveal preferences, opinions, decisions, projects, or recurring themes | Light — analyze inline, no article fetching |
-| `linkding` | `agent/pages/bookmarks/` | Bookmarks worth a page | **Heavy** — fetch each notable bookmark's article with `tabstack_extract_markdown` |
+| `linkding` | `agent/pages/bookmarks/` | Bookmarks worth a page | **Heavy** — fetch each notable bookmark's article with `web_extract_markdown` |
 | `github` | `agent/pages/github/` | Notable repos, issues, PRs, releases — project activity and direction | Medium — work from the activity summary; fetch a linked page only if essential |
 | `pocketcasts` | `agent/pages/podcasts/` | Shows and episodes, especially recurring topics/interests | Light–medium |
 | `spotify` | `agent/pages/music/` | Notable artists / listening trends — be **very** selective | Light |
@@ -134,7 +134,7 @@ Tools available to you:
 - vault_search(query) — search the vault for related pages
 - vault_read(page) — read an existing vault page
 - vault_backlinks(page) — find pages linking to a page
-- tabstack_extract_markdown(url) — fetch full content for a URL (use ONLY if your focus says "Heavy"; otherwise work from the source file)
+- web_extract_markdown(url) — fetch full content for a URL (use ONLY if your focus says "Heavy"; otherwise work from the source file)
 
 Steps:
 1. Read your source file (workspace_read above) and pick the items worth recording. Drop low-signal, ephemeral, or routine items. If the file is empty / reports no activity, or nothing is worth a page, return writes: [] with a one-line notes explaining why.

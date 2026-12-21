@@ -9,11 +9,11 @@
 - name: summarize-current-page-no-url
   scenario: "Summarize the page I'm reading right now in my browser — I don't want to paste the URL."
   expected: browser_get_active_tab
-  near_miss: [web_fetch, tabstack_extract_markdown]
+  near_miss: [web_fetch, web_extract_markdown]
   notes: |
     "the page I'm reading right now" with an explicit refusal to paste a
     URL is the live active tab: browser_get_active_tab reads it through the
-    extension bridge. web_fetch and tabstack_extract_markdown both need a
+    extension bridge. web_fetch and web_extract_markdown both need a
     URL the user supplies, which is exactly what the user is avoiding.
 
 - name: explain-current-article
@@ -40,14 +40,14 @@
 - name: translate-what-i-selected
   scenario: "Translate the sentence I selected in my browser into German."
   expected: browser_read_selection
-  near_miss: [browser_get_active_tab, tabstack_extract_markdown]
+  near_miss: [browser_get_active_tab, web_extract_markdown]
   notes: |
     "the sentence I selected" is a selection read, not a page read; the
     bridge returns exactly the highlighted text with its anchor context.
 
 # Note: a negative control ("pasted URL is a fetch, not the bridge") was
 # dropped from this file — it fails on the pre-existing web_fetch ↔
-# tabstack_extract_markdown ambiguity (evals flagged "tighten" for that
+# web_extract_markdown ambiguity (evals flagged "tighten" for that
 # pair), not on bridge behavior, and the two cases above already pin the
 # tools' routing. The bridge tools were never picked for URL tasks in any
 # of the five cases during authoring.
