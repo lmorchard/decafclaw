@@ -7,6 +7,8 @@ disk: it survives daemon restarts and waits safely while the target
 conversation is busy, then runs as a `TurnKind.WAKE` turn under that
 conversation's existing policy.
 
+## How it works
+
 ```
 decafclaw trigger <id> [message]        POST /api/triggers/{id}/webhook
         │                                          │
