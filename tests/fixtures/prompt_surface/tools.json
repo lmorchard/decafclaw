@@ -1,6 +1,6 @@
 {
   "token_estimate": {
-    "active_tool_count": 40,
+    "active_tool_count": 42,
     "deferred_text_tokens": 1510,
     "deferred_tool_count": 137,
     "deferred_tools": [
@@ -144,8 +144,8 @@
     ],
     "guidance_text_tokens": 176,
     "system_prompt_tokens": 9236,
-    "tool_definitions_tokens": 12315,
-    "tool_surface_tokens": 14001
+    "tool_definitions_tokens": 12791,
+    "tool_surface_tokens": 14477
   },
   "tools": [
     {
@@ -1131,6 +1131,54 @@
       "priority": "critical",
       "type": "function",
       "writes": false
+    },
+    {
+      "function": {
+        "description": "List recent snapshots of the agent's vault folder (vault/agent/), recorded automatically before and after scheduled dream and garden runs. Without ref, returns the newest snapshots (sha, date, subject, run conv_id, changed pages). With ref (a sha or sha prefix from this list), returns that snapshot's unified diff — the exact pages and edits a consolidation or gardening pass made. Use this to inspect what a dream/garden run changed before deciding to roll it back.",
+        "name": "vault_snapshot_log",
+        "parameters": {
+          "properties": {
+            "limit": {
+              "description": "Maximum number of snapshots to list (default 20, newest first).",
+              "type": "integer"
+            },
+            "ref": {
+              "description": "Snapshot sha or sha prefix. When set, returns that snapshot's diff instead of the list.",
+              "type": "string"
+            }
+          },
+          "required": [],
+          "type": "object"
+        }
+      },
+      "priority": "normal",
+      "type": "function",
+      "writes": false
+    },
+    {
+      "function": {
+        "description": "Roll back the agent's vault folder (vault/agent/) to a previous snapshot recorded by a dream or garden run. Ref identifies the snapshot to restore (sha or prefix from vault_snapshot_log). Refuses when vault/agent has uncommitted manual edits or untracked manual files that would be overwritten, so hand-written work is never silently lost; the revert is recorded as a new restore commit and the embedding and backlink indexes are refreshed to match. Use when a consolidation or gardening pass merged the wrong concepts, dropped detail, or made unwanted edits.",
+        "name": "vault_snapshot_restore",
+        "parameters": {
+          "properties": {
+            "reason": {
+              "description": "Optional short note recorded with the restore commit (e.g. 'merged the wrong concepts').",
+              "type": "string"
+            },
+            "ref": {
+              "description": "Snapshot sha or sha prefix to restore (from vault_snapshot_log).",
+              "type": "string"
+            }
+          },
+          "required": [
+            "ref"
+          ],
+          "type": "object"
+        }
+      },
+      "priority": "normal",
+      "type": "function",
+      "writes": true
     },
     {
       "function": {

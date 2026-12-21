@@ -70,6 +70,10 @@ _VAULT_WRITE_TOOLS = frozenset(
         "vault_apply_link_plan",
         # Stamps `last_validated` frontmatter on sampled pages (#377).
         "vault_drift_check",
+        # Rolls vault/agent back to a git snapshot of a prior dream/garden
+        # state (#2738) — a child must not rewrite the vault it was asked to
+        # inspect.
+        "vault_snapshot_restore",
     }
 )
 

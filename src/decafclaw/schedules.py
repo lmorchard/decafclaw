@@ -17,6 +17,7 @@ from uuid import uuid4
 import yaml
 from croniter import croniter
 
+from . import vault_history
 from .mise import STATUS_OK, STATUS_RIPE, MiseSnapshot, collect_mise
 from .run_mode import (
     VALID_RUN_MODES,
@@ -1283,6 +1284,22 @@ async def _activate_required_skills(ctx: "Context", config, required_skills: lis
             ctx.skills.body_in_prompt.add(skill_name)
 
 
+_VAULT_SNAPSHOT_SKILLS = frozenset({"dream", "garden"})
+
+
+def _vault_snapshot_skill(task: ScheduleTask) -> str | None:
+    """Skill name when this task runs dream/garden and should snapshot the vault (#2738).
+
+    Matches the task's required skills first (the bundled schedules declare
+    them), then the task name, so a custom task named ``dream``/``garden``
+    still snapshots. Returns None for every other task.
+    """
+    for name in (*task.required_skills, task.name):
+        if name in _VAULT_SNAPSHOT_SKILLS:
+            return name
+    return None
+
+
 async def run_schedule_task(config, event_bus, manager, task: ScheduleTask, conv_id: str | None = None) -> dict:
     """Run a single scheduled task as an agent turn via ConversationManager.
 
@@ -1320,6 +1337,9 @@ async def run_schedule_task(config, event_bus, manager, task: ScheduleTask, conv
     skill_map = {s.name: s for s in config.discovered_skills}
     task_skills = [skill_map[name] for name in required_skills if name in skill_map]
     effective_run_mode = resolve_run_mode(config, task=task, skills=task_skills)
+
+    # Dream/garden runs snapshot vault/agent around the turn (#2738).
+    snap_skill = _vault_snapshot_skill(task)
 
     async def setup_schedule_ctx(ctx: "Context") -> None:
         """Apply per-task settings (model, tools, skills) to the context."""
@@ -1374,6 +1394,10 @@ async def run_schedule_task(config, event_bus, manager, task: ScheduleTask, conv
             + pre_block
             + body
         )
+        if snap_skill:
+            # Snapshot manual state before the run so a rollback can return to
+            # the exact pre-run vault (#2738). Fail-open inside vault_history.
+            await vault_history.snapshot_if_dirty(config, skill=snap_skill, conv_id=conv_id, phase="pre-run")
         future = await manager.enqueue_turn(
             conv_id=conv_id,
             kind=TurnKind.SCHEDULED_TASK,
@@ -1385,6 +1409,10 @@ async def run_schedule_task(config, event_bus, manager, task: ScheduleTask, conv
             metadata={"task_name": task.name, "channel": channel, "run_mode": effective_run_mode},
         )
         result = await future
+        if snap_skill:
+            # Capture everything the run wrote, including partial writes on a
+            # crash path (#2738). Fail-open inside vault_history.
+            await vault_history.snapshot_if_dirty(config, skill=snap_skill, conv_id=conv_id, phase="post-run")
         from .sentinels import is_heartbeat_ok, response_starts_with_sentinel
 
         ok = is_heartbeat_ok(result)
@@ -1419,6 +1447,10 @@ async def run_schedule_task(config, event_bus, manager, task: ScheduleTask, conv
         }
     except Exception as e:
         log.error(f"Scheduled task '{task.name}' failed: {e}", exc_info=True)
+        if snap_skill:
+            # A crashed run may have written partial vault state — capture it
+            # so the damage is inspectable and revertable (#2738).
+            await vault_history.snapshot_if_dirty(config, skill=snap_skill, conv_id=conv_id, phase="post-run")
         # A crashed run is not silence — it already alerts loudly via the
         # error notification below. Record it as non-quiet so it resets any
         # quiet streak / dead-man baseline (#958).
@@ -1472,6 +1504,10 @@ async def _run_stage_pipeline(config, event_bus, manager, task: ScheduleTask) ->
     skill_map = {s.name: s for s in config.discovered_skills}
     task_skills = [skill_map[name] for name in task.required_skills if name in skill_map]
     effective_run_mode = resolve_run_mode(config, task=task, skills=task_skills)
+
+    # Dream/garden pipelines snapshot vault/agent around the whole run (#2738).
+    snap_skill = _vault_snapshot_skill(task)
+    snap_conv_id = f"schedule-{task.name}-{timestamp}"
 
     try:
         if task.required_servers:
@@ -1567,7 +1603,13 @@ async def _run_stage_pipeline(config, event_bus, manager, task: ScheduleTask) ->
         except (TypeError, ValueError):
             log.warning("schedules.stage_concurrency is not a usable int; using %d", DEFAULT_STAGE_CONCURRENCY)
             stage_concurrency = DEFAULT_STAGE_CONCURRENCY
+        if snap_skill:
+            # Snapshot manual state before the pipeline runs (#2738).
+            await vault_history.snapshot_if_dirty(config, skill=snap_skill, conv_id=snap_conv_id, phase="pre-run")
         pipeline = await run_stage_pipeline(task.stages, _execute, concurrency=stage_concurrency)
+        if snap_skill:
+            # Capture everything the pipeline wrote (#2738).
+            await vault_history.snapshot_if_dirty(config, skill=snap_skill, conv_id=snap_conv_id, phase="post-run")
 
         if pipeline.ok:
             parts = [
@@ -1598,6 +1640,9 @@ async def _run_stage_pipeline(config, event_bus, manager, task: ScheduleTask) ->
         }
     except Exception as e:
         log.error(f"Scheduled task '{task.name}' failed: {e}", exc_info=True)
+        if snap_skill:
+            # A crashed pipeline may have written partial vault state (#2738).
+            await vault_history.snapshot_if_dirty(config, skill=snap_skill, conv_id=snap_conv_id, phase="post-run")
         # A crashed run is not silence — it already alerts loudly via the
         # error notification below. Record it as non-quiet so it resets any
         # quiet streak / dead-man baseline (#958).

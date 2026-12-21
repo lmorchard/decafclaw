@@ -155,9 +155,9 @@
       "cc": 23
     },
     "src/decafclaw/skills/vault/tools.py": {
-      "lines": 2481,
+      "lines": 2484,
       "cc": 30,
-      "_reason": "#2663: the new vault_retract tool (claim-level 'forget' record + list mode) adds its function and schema-builder definition, ~99 lines. The vault noun group is the canonical home for vault tools, so the line ratchet record rises by the addition; no function grew past its cc baseline."
+      "_reason": "#2663: the new vault_retract tool (claim-level 'forget' record + list mode) adds its function and schema-builder definition, ~99 lines. The vault noun group is the canonical home for vault tools, so the line ratchet record rises by the addition; no function grew past its cc baseline. #2738: the vault_snapshot_log/vault_snapshot_restore tools live in the new _snapshots.py; tools.py only pays 3 wiring lines (import + two registry splats), raising the record 2481 -> 2484."
     },
     "src/decafclaw/subprocess_limits.py": {
       "cc": 24
