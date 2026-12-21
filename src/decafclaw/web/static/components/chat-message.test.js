@@ -422,3 +422,91 @@ describe('chat-message branch affordance (#1581)', () => {
     host.remove();
   });
 });
+
+// #2735 — in-place edit and resend: user rows carry an Edit affordance while
+// the conversation is idle; submitting resends through the store, cancelling
+// leaves everything untouched.
+describe('chat-message in-place edit (#2735)', () => {
+  /** @param {string} role @param {HTMLElement} chatView @param {Record<string, unknown>} [props] */
+  function mount(role, chatView, props = {}) {
+    const el = document.createElement('chat-message');
+    el.role = role;
+    el.content = 'hello';
+    Object.assign(el, props);
+    chatView.append(el);
+    return el;
+  }
+
+  /** @param {Record<string, unknown>} [storeProps] */
+  function makeHost(storeProps = {}) {
+    const host = document.createElement('chat-view');
+    host.store = { forkConversation: vi.fn(), editMessage: vi.fn(), ...storeProps };
+    document.body.append(host);
+    return host;
+  }
+
+  const TS = '2026-11-20T03:31:22.123456';
+
+  it('shows the Edit button on idle user rows only', async () => {
+    const host = makeHost();
+    const user = mount('user', host, { timestamp: TS, canEdit: true });
+    const assistant = mount('assistant', host, { timestamp: TS, canEdit: true });
+    const busyUser = mount('user', host, { timestamp: TS, canEdit: false });
+    const noStamp = mount('user', host, { canEdit: true });
+    await Promise.all([user.updateComplete, assistant.updateComplete, busyUser.updateComplete, noStamp.updateComplete]);
+
+    expect(user.querySelector('button.edit-btn')).not.toBeNull();
+    expect(user.querySelector('button.edit-btn').textContent).toContain('Edit');
+    expect(assistant.querySelector('button.edit-btn')).toBeNull();
+    expect(busyUser.querySelector('button.edit-btn')).toBeNull();
+    expect(noStamp.querySelector('button.edit-btn')).toBeNull();
+    host.remove();
+  });
+
+  it('edit-and-cancel: the row exits edit mode without touching the store', async () => {
+    const host = makeHost();
+    const el = mount('user', host, { timestamp: TS, canEdit: true });
+    await el.updateComplete;
+
+    el.querySelector('button.edit-btn').click();
+    await el.updateComplete;
+    expect(el.querySelector('user-message').editing).toBe(true);
+
+    el.querySelector('user-message').dispatchEvent(new CustomEvent('message-edit-cancel', { bubbles: true }));
+    await el.updateComplete;
+    expect(el.querySelector('user-message').editing).toBe(false);
+    expect(el.querySelector('textarea')).toBeNull();
+    expect(host.store.editMessage).not.toHaveBeenCalled();
+    host.remove();
+  });
+
+  it('edit-and-resend: submits the revised text through store.editMessage', async () => {
+    const host = makeHost();
+    const el = mount('user', host, { timestamp: TS, canEdit: true });
+    await el.updateComplete;
+
+    el.querySelector('button.edit-btn').click();
+    await el.updateComplete;
+    expect(el.querySelector('textarea')).not.toBeNull();
+
+    el.querySelector('user-message').dispatchEvent(
+      new CustomEvent('message-edit-submit', { bubbles: true, detail: { text: 'revised text' } }),
+    );
+    await el.updateComplete;
+    expect(host.store.editMessage).toHaveBeenCalledWith(TS, 'revised text');
+    // The row leaves edit mode once the frame is on its way.
+    expect(el.querySelector('user-message').editing).toBe(false);
+    host.remove();
+  });
+
+  it('the edit button hides while the row is being edited', async () => {
+    const host = makeHost();
+    const el = mount('user', host, { timestamp: TS, canEdit: true });
+    await el.updateComplete;
+    el.querySelector('button.edit-btn').click();
+    await el.updateComplete;
+    expect(el.querySelector('button.edit-btn')).toBeNull();
+    expect(el.querySelector('textarea')).not.toBeNull();
+    host.remove();
+  });
+});

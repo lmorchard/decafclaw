@@ -49,6 +49,13 @@ export class ChatMessage extends LitElement {
     sourceTitle: { type: String, attribute: false },
     /** Parent conversation id for a side-question spawn provenance note (#2318). */
     parentConvId: { type: String, attribute: false },
+    /** Conversation is idle (no turn, no pending confirmation): user rows
+     * offer the in-place edit affordance (#2735). chat-view computes it from
+     * the store so the button hides the moment a turn starts. */
+    canEdit: { type: Boolean, attribute: false },
+    /** Internal: this user row is mid-edit (#2735); reactive so opening the
+     * editor swaps the bubble for the draft textarea. */
+    _editing: { state: true },
   };
 
   createRenderRoot() { return this; }
@@ -102,6 +109,9 @@ export class ChatMessage extends LitElement {
     this.sourceConvId = '';
     this.sourceTitle = '';
     this.parentConvId = '';
+    this.canEdit = false;
+    /** Internal: this user row is mid-edit (#2735). */
+    this._editing = false;
   }
 
   connectedCallback() {
@@ -117,6 +127,20 @@ export class ChatMessage extends LitElement {
       const host = /** @type {any} */ (this.closest('chat-view'));
       const store = host?.store;
       store?.respondToWidget?.(this.toolCallId, detail);
+    });
+    // In-place edit (#2735): user-message reports the draft decision through
+    // bubbling events; this row turns them into a store call (resend) or a
+    // plain exit from edit mode (cancel).
+    this.addEventListener('message-edit-submit', (ev) => {
+      if (this.role !== 'user') return;
+      const detail = /** @type {CustomEvent} */ (ev).detail || {};
+      const text = typeof detail.text === 'string' ? detail.text : '';
+      this._editing = false;
+      const host = /** @type {any} */ (this.closest('chat-view'));
+      host?.store?.editMessage?.(this.timestamp, text);
+    });
+    this.addEventListener('message-edit-cancel', () => {
+      this._editing = false;
     });
   }
 
@@ -334,8 +358,17 @@ export class ChatMessage extends LitElement {
     }
 
     return html`<div class="message-row user-row">
-      <user-message .content=${this.content} .timestamp=${this.timestamp} .attachments=${this.attachments} .failed=${this.failed}></user-message>
-      ${this.#branchButton()}
+      <user-message
+        .content=${this.content}
+        .timestamp=${this.timestamp}
+        .attachments=${this.attachments}
+        .failed=${this.failed}
+        .editing=${this._editing}
+      ></user-message>
+      <div class="row-actions">
+        ${this.#branchButton()}
+        ${this.#editButton()}
+      </div>
     </div>`;
   }
 
@@ -417,6 +450,34 @@ export class ChatMessage extends LitElement {
           host?.store?.forkConversation?.(this.timestamp);
         }}
       >\u2442 Branch</button>
+    `;
+  }
+
+  /**
+   * "Edit and resend" (#2735): revise this user message in place — the
+   * server truncates the archive back to before it and reruns the turn.
+   * Only idle user rows offer it: a running turn or a pending confirmation
+   * would be truncated out from under, and the server refuses both anyway.
+   * The store is reached through the chat-view ancestor (same pattern as
+   * Branch and widget responses).
+   * @returns {unknown}
+   */
+  #editButton() {
+    if (this.role !== 'user') return nothing;
+    if (!this.timestamp) return nothing;
+    if (!this.canEdit) return nothing;
+    if (this._editing) return nothing;
+    return html`
+      <button
+        class="edit-btn"
+        type="button"
+        title="Edit and resend this message in place"
+        @click=${(ev) => {
+          ev.preventDefault();
+          ev.stopPropagation();
+          this._editing = true;
+        }}
+      >✎ Edit</button>
     `;
   }
 }
