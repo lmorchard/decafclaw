@@ -234,6 +234,21 @@ export function dispatch(s: State, m: ServerMessage): State {
       // #1609 — client redirection; the TUI does not switch conversations via wire event yet
       return s;
 
+    case "conversation_truncated": {
+      // In-place edit-and-resend (#2735): the server truncated the archive
+      // back to before the edited user message. The wire contract says
+      // clients clear the transcript and reload from it; the TUI has no
+      // edit surface, so honor the clear (truncated turns must not linger)
+      // and surface the notice as a system line. The revised turn's events
+      // refill the transcript; pre-anchor history returns on the next
+      // conv_history push (connect / conversation switch).
+      const notice = m.notice ? ` ${m.notice}` : "";
+      return appendTranscript(
+        { ...s, transcript: [] },
+        { kind: "system", text: `[edited in web UI — transcript cleared.]${notice}` }
+      );
+    }
+
     default: {
       // Forward-compat: surface unknown types as unchanged. The assertNever
       // call below is a compile-time exhaustiveness check; at runtime we

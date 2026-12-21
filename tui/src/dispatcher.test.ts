@@ -1,5 +1,6 @@
 import { describe, it, expect } from "vitest";
 import { initialState, dispatch } from "./dispatcher.js";
+import type { TranscriptItem } from "./dispatcher.js";
 import type { ServerMessage } from "./types.generated.js";
 
 const CONV = "conv-abc";
@@ -171,6 +172,35 @@ describe("dispatcher", () => {
       thinking_level: "high",
     });
     expect(s1).toBe(s0); // referential equality — no copy
+  });
+
+  it("conversation_truncated clears the transcript and surfaces the notice (#2735)", () => {
+    const prior: TranscriptItem[] = [
+      { kind: "user", text: "old question" },
+      { kind: "assistant", text: "old answer" },
+    ];
+    const s0 = { ...initialState, conv_id: CONV, transcript: prior };
+    const s1 = dispatch(s0, {
+      type: "conversation_truncated",
+      conv_id: CONV,
+      notice: "Earlier side effects remain on disk.",
+    });
+    // Truncated turns must not linger; the notice rides the system line.
+    expect(s1.transcript).toEqual([
+      {
+        kind: "system",
+        text: "[edited in web UI — transcript cleared.] Earlier side effects remain on disk.",
+      },
+    ]);
+  });
+
+  it("conversation_truncated without a notice still clears the transcript (#2735)", () => {
+    const prior: TranscriptItem[] = [{ kind: "user", text: "old question" }];
+    const s0 = { ...initialState, conv_id: CONV, transcript: prior };
+    const s1 = dispatch(s0, { type: "conversation_truncated", conv_id: CONV });
+    expect(s1.transcript).toEqual([
+      { kind: "system", text: "[edited in web UI — transcript cleared.]" },
+    ]);
   });
 
   it("compaction_done appends a system line with before/after counts (#1005)", () => {
