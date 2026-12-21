@@ -94,6 +94,10 @@ def test_browser_upload_image_and_download_use_native_authenticated_routes(confi
                                 "dompurify": "/static/vendor/bundle/dompurify.js",
                                 "codemirror": "/static/vendor/bundle/codemirror.js",
                                 "diff": "/static/vendor/bundle/diff.js",
+                                # file-page.js pulls in wiki-editor.js (#2699),
+                                # whose bare @milkdown/kit specifier needs a
+                                # mapping or the whole module graph fails.
+                                "@milkdown/kit": "/static/vendor/bundle/milkdown.js",
                             }
                         }
                     ),
