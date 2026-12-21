@@ -116,6 +116,7 @@ You can configure multiple providers at the same time and switch between models 
 | `google_search` | bool | `false` | Vertex only: enable Google Search grounding and carry its citations to the transcript |
 | `presence_penalty` | float \| null | `null` | Sampler penalty forwarded by openai-compat providers; finite float in `[-2.0, 2.0]`. Mitigates token-repetition loops on local MoE models (#2436) |
 | `frequency_penalty` | float \| null | `null` | Sampler penalty forwarded by openai-compat providers; finite float in `[-2.0, 2.0]`. See `presence_penalty` (#2436) |
+| `fallback_models` | list[str] | `[]` | Ordered backup model names tried when this model fails with a retry-exhausted, quota, or connection error before committing output (#2737). See [Model selection](model-selection.md#fallback-chains) |
 
 ## How it works
 

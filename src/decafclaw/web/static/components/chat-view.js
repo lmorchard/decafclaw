@@ -1,4 +1,5 @@
 import { LitElement, html, nothing } from 'lit';
+import { repeat } from 'lit/directives/repeat.js';
 import './chat-message.js';
 import './confirm-view.js';
 import './subagent-tree.js';
@@ -8,6 +9,45 @@ import {
 } from '../lib/context-provenance-preference.js';
 import { parentConvIdOf } from '../lib/conversation-store.js';
 import { provenanceHasItems } from './turn-provenance-row.js';
+import {
+  ESTIMATED_ROW_HEIGHT,
+  buildRowKeys,
+  computeWindow,
+} from '../lib/transcript-window.js';
+
+/** Shared empty message list: a stable reference so "no store" never
+ * allocates a fresh array on every change event (#2707). */
+const EMPTY_MESSAGES = [];
+
+/** Shared empty provenance object. One frozen reference means a row without
+ * provenance binds the same object across renders, so a streamed chunk never
+ * registers as a provenance change on unchanged rows (#2707). */
+const NO_PROVENANCE = Object.freeze({});
+
+/**
+ * Whether a store message renders as its own transcript row. wake_trigger is
+ * hidden metadata joined onto the adjacent silent wake row by the server
+ * (#2342); it must never render as its own transcript row. Thinking renders
+ * as its own transcript row (#1627). Suppress empty assistant bubbles —
+ * happens when the LLM returns 0 output tokens with no tool calls (rare;
+ * Anthropic and Gemini both occasionally do this on confusing input). The
+ * agent loop logs a warning and records the empty turn for context fidelity,
+ * but there's nothing for the UI to show. A silent wake is a status row even
+ * when its body is empty (#1852). An error row is always rendered: the
+ * failure must never disappear just because the provider produced no text
+ * (#2336).
+ * @param {import('../lib/conversation-store.js').ChatMessage} m
+ * @returns {boolean}
+ */
+function isRenderableMessage(m) {
+  if (m.role === 'wake_trigger') return false;
+  if (m.role === 'thinking') return (m.content || '').trim().length > 0;
+  if (m.role !== 'assistant') return true;
+  const hasContent = (m.content || '').trim().length > 0;
+  const hasToolCalls = Array.isArray(m.tool_calls) && m.tool_calls.length > 0;
+  return hasContent || hasToolCalls || !!m.suppress_user_message || !!m.is_error
+    || (Array.isArray(m.citations) && m.citations.length > 0);
+}
 
 export class ChatView extends LitElement {
   static properties = {
@@ -26,6 +66,9 @@ export class ChatView extends LitElement {
     /** Session's delegated children for the inline tree (#2574); [] unless
      * the viewed conversation is the session root with children. */
     _subagents: { type: Array, state: true },
+    /** Mounted row window for the transcript (#2711): half-open index range
+     * plus the spacer heights standing in for unmounted rows. */
+    _window: { type: Object, state: true },
   };
 
   createRenderRoot() { return this; }
@@ -34,6 +77,19 @@ export class ChatView extends LitElement {
     super();
     this.store = null;
     this._messages = [];
+    /** Source array reference `_visibleMessages` was last computed from;
+     * the getter recomputes whenever `_messages` changes by reference
+     * (#2707). Null forces the first computation. */
+    this._visibleSource = null;
+    /** Memoized transcript rows: recomputed only when the message array
+     * reference changes, so streamed chunks skip the filter pass (#2707).
+     * @type {import('../lib/conversation-store.js').ChatMessage[]} */
+    this._visibleFiltered = [];
+    /** Per-message provenance bindings (WeakMap keyed by the message
+     * object), so an unchanged row binds a stable object reference across
+     * renders instead of a fresh allocation (#2707).
+     * @type {WeakMap<object, Record<string, object[]>>} */
+    this._provenanceCache = new WeakMap();
     this._streamingText = '';
     this._streamingThinking = '';
     this._streamingProvenance = {};
@@ -51,6 +107,40 @@ export class ChatView extends LitElement {
     this._resumeFollowing = null;
     this._showContextProvenance = loadShowContextProvenance();
     this._subagents = [];
+    // Empty window until the first #syncWindow: updated() runs before the
+    // browser paints, so the first visible frame already mounts only the
+    // windowed slice (#2711).
+    this._window = { start: 0, end: 0, topHeight: 0, bottomHeight: 0 };
+  }
+
+  /** Measured row heights in px, keyed by row key (#2711). */
+  #rowHeights = new Map();
+  /** Pending rAF handle for a scroll-driven window update (#2711). */
+  #windowRaf = null;
+  /** Observes mounted rows so height changes re-enter the cache (#2711). */
+  #rowObserver = null;
+  /** Set while a load-more prepend is translating the window: blocks
+   * #syncWindow from re-deriving it at the not-yet-adjusted scroll offset
+   * until the anchor rAF lands (#2711). */
+  #windowAnchorPending = false;
+
+  /**
+   * Memoized transcript rows: the filtered view of `_messages`. The store
+   * replaces the array on every content change (append, prepend, in-place
+   * row replacement), so a changed reference is exactly "messages were
+   * added, removed, or replaced" and the filter recomputes; streamed
+   * chunks leave the reference alone and skip the filter pass (#2707).
+   * A getter — rather than state updated only in `_onStoreChange` — keeps
+   * every assignment path correct, including the direct `_messages`
+   * assignment that browser scenarios use to mount a view without a store.
+   * @returns {import('../lib/conversation-store.js').ChatMessage[]}
+   */
+  get _visibleMessages() {
+    if (this._visibleSource !== this._messages) {
+      this._visibleSource = this._messages;
+      this._visibleFiltered = this._messages.filter(isRenderableMessage);
+    }
+    return this._visibleFiltered;
   }
 
   connectedCallback() {
@@ -66,10 +156,20 @@ export class ChatView extends LitElement {
       const prevConvId = this._convId;
       const prevMsgCount = this._messages.length;
       const prevFirstTimestamp = this._messages[0]?.timestamp;
-      this._messages = this.store?.currentMessages || [];
+      // The store replaces the array on every content change (append,
+      // prepend, in-place row replacement), so a changed reference is
+      // exactly "messages were added, removed, or replaced". Streamed
+      // chunks leave the reference alone: skip the filter and keep the
+      // rendered rows untouched instead of re-rendering every row (#2707).
+      // The `_visibleMessages` getter recomputes the filter lazily when
+      // the reference changes, so no filter pass runs here.
+      const nextMessages = this.store?.currentMessages || EMPTY_MESSAGES;
+      if (this._messages !== nextMessages) {
+        this._messages = nextMessages;
+      }
       this._streamingText = this.store?.streamingText || '';
       this._streamingThinking = this.store?.streamingThinking || '';
-      this._streamingProvenance = this.store?.streamingProvenance || {};
+      this._streamingProvenance = this.store?.streamingProvenance || NO_PROVENANCE;
       this._busy = this.store?.isBusy || false;
       this._toolStatus = this.store?.toolStatus;
       this._pendingConfirms = [...(this.store?.pendingConfirms || [])];
@@ -84,6 +184,10 @@ export class ChatView extends LitElement {
         this._savedScrollHeight = 0;
         this._loadingMore = false;
         this._loadMoreGen = null;
+        // Heights are per-conversation: drop the old cache and re-window
+        // from the first render (#2711).
+        this.#rowHeights.clear();
+        this._window = { start: 0, end: 0, topHeight: 0, bottomHeight: 0 };
       }
 
       // Older messages were prepended (load more) — anchor scroll position.
@@ -112,8 +216,33 @@ export class ChatView extends LitElement {
           this._loadingMore = false;
           this._loadMoreGen = null;
           if (prepended) {
+            // Translate the window by the number of prepended rows so the
+            // render following this change still mounts the same content:
+            // repeat() then moves those elements (preserving their state)
+            // instead of recreating them (#2711). The anchor rAF below
+            // re-pins the scroll offset and recomputes the exact window;
+            // until it lands, #windowAnchorPending keeps #syncWindow from
+            // re-deriving the window at the not-yet-adjusted scroll offset.
+            const delta = this._messages.length - prevMsgCount;
+            const win = this._window;
+            if (delta > 0 && win) {
+              this._window = {
+                start: win.start + delta,
+                end: win.end + delta,
+                // Prepended rows are new: unknown heights, estimate stands in.
+                topHeight: win.topHeight + delta * ESTIMATED_ROW_HEIGHT,
+                bottomHeight: win.bottomHeight,
+              };
+              this.#windowAnchorPending = true;
+            }
             requestAnimationFrame(() => {
+              this.#windowAnchorPending = false;
               this.scrollTop = this.scrollHeight - saved;
+              // Re-window at the anchored position: the prepended rows are
+              // above the viewport (their height lives in the top spacer),
+              // and the rows the user was looking at shift by the prepended
+              // height (#2175 anchor; window math, #2711).
+              this.#syncWindow();
             });
             return;
           }
@@ -142,14 +271,24 @@ export class ChatView extends LitElement {
       if (this._hasMore && !this._loadingMore && this.scrollTop < 100) {
         this.#handleLoadMore();
       }
+      // Move the mounted window to the new scroll position (#2711).
+      this.#scheduleWindowUpdate();
     });
     if (typeof ResizeObserver !== 'undefined') {
       this._resizeObserver = new ResizeObserver(() => {
         if (!this._showScrollBtn) {
           this.#scrollToBottom();
         }
+        // A size change alters the visible slice: re-window at the current
+        // scroll position (also the path that windows a transcript that was
+        // mounted whole while its element was hidden) (#2711).
+        this.#scheduleWindowUpdate();
       });
       this._resizeObserver.observe(this);
+      // Row heights feed the window math: observe mounted rows so a height
+      // change (expanded tool result, image load) re-enters the cache
+      // without waiting for the next scroll (#2711).
+      this.#rowObserver = new ResizeObserver(() => this.#scheduleWindowUpdate());
     }
     // Mobile browsers move the scroll offset while the page is hidden or
     // unfocused — screen lock/unlock, app switch, tab restoration, bfcache,
@@ -198,6 +337,12 @@ export class ChatView extends LitElement {
     this.store?.removeEventListener('change', this._onStoreChange);
     this._resizeObserver?.disconnect();
     this._resizeObserver = null;
+    this.#rowObserver?.disconnect();
+    this.#rowObserver = null;
+    if (this.#windowRaf !== null) {
+      cancelAnimationFrame(this.#windowRaf);
+      this.#windowRaf = null;
+    }
     document.removeEventListener('visibilitychange', this._onVisibilityChange);
     window.removeEventListener('blur', this._onWindowBlur);
     window.removeEventListener('focus', this._onWindowFocus);
@@ -215,14 +360,82 @@ export class ChatView extends LitElement {
         this._onStoreChange();
       }
     }
+    // Keep the mounted window aligned with the current scroll geometry and
+    // feed measured row heights back into the cache (#2711). updated() runs
+    // before the browser paints, so setting _window here re-renders within
+    // the same frame — no flash of unwindowed rows.
+    this.#syncWindow();
+  }
+
+  /** The transcript rows to window over: the memoized visible-message
+   * filter (#2707) plus a stable key per row. The filter is recomputed only
+   * when the `_messages` reference changes, so streamed chunks skip the
+   * filter pass; keys are content-derived, so they stay stable across
+   * renders for the same messages.
+   * @returns {{list: any[], keys: string[]}}
+   */
+  #visible() {
+    const list = this._visibleMessages;
+    return { list, keys: buildRowKeys(list) };
+  }
+
+  /**
+   * Measure mounted rows, then point the window at the current scroll
+   * position (#2711). Setting _window to a changed value re-renders; when
+   * nothing moved, the state is left untouched so updates converge.
+   */
+  #syncWindow() {
+    // While a load-more prepend is translating the window, the scroll offset
+    // is momentarily stale; re-deriving now would unmount the anchored rows.
+    // The anchor rAF clears the flag and re-syncs at the pinned position.
+    if (this.#windowAnchorPending) return;
+    const { list, keys } = this.#visible();
+    // Feed measured heights into the cache. jsdom (and any not-yet-laid-out
+    // element) reports 0, which stays "unknown" — the estimate stands in.
+    // Margins count: chat-message rows carry margin-bottom, and a spacer
+    // must stand in for the full occupied height or the window math drifts.
+    for (const row of Array.from(this.querySelectorAll('chat-message[data-row-key]'))) {
+      const key = row.getAttribute('data-row-key');
+      if (!key) continue;
+      const rect = row.getBoundingClientRect();
+      if (!(rect.height > 0)) continue;
+      const style = getComputedStyle(row);
+      const marginY = (parseFloat(style.marginTop) || 0) + (parseFloat(style.marginBottom) || 0);
+      this.#rowHeights.set(key, rect.height + marginY);
+      if (this.#rowObserver) this.#rowObserver.observe(row);
+    }
+    const w = computeWindow({
+      count: list.length,
+      heightAt: (i) => this.#rowHeights.get(keys[i]) ?? 0,
+      scrollTop: this.scrollTop,
+      viewportHeight: this.clientHeight,
+    });
+    const cur = this._window;
+    if (!cur || cur.start !== w.start || cur.end !== w.end
+      || cur.topHeight !== w.topHeight || cur.bottomHeight !== w.bottomHeight) {
+      this._window = w;
+    }
+  }
+
+  /** Coalesce scroll-driven window updates to one per frame (#2711). */
+  #scheduleWindowUpdate() {
+    if (this.#windowRaf !== null) return;
+    this.#windowRaf = requestAnimationFrame(() => {
+      this.#windowRaf = null;
+      this.#syncWindow();
+    });
   }
 
   #scrollToBottom() {
     this.scrollTop = this.scrollHeight;
     this._showScrollBtn = false;
+    this.#syncWindow();
     requestAnimationFrame(() => {
       this.scrollTop = this.scrollHeight;
       this._showScrollBtn = false;
+      // The windowed DOM changed scrollHeight; re-pin and re-window once the
+      // new geometry settles (#2711).
+      this.#syncWindow();
     });
   }
 
@@ -279,16 +492,28 @@ export class ChatView extends LitElement {
    * Provenance for one message, honoring the visibility preference.
    * Legacy rows archived before #1563 carry only `recalled_facts`; derive the
    * facts capsule from them so history reloads keep their disclosure.
+   *
+   * The result is cached per message object (#2707): a streamed chunk must
+   * not hand a row a fresh object, or every unchanged row registers a
+   * property change and re-renders (markdown re-parse) on every chunk.
    * @param {import('../lib/conversation-store.js').ChatMessage} m
    * @returns {Record<string, object[]>}
    */
   #provenanceFor(m) {
-    if (!this._showContextProvenance) return {};
+    if (!this._showContextProvenance) return NO_PROVENANCE;
+    const cached = this._provenanceCache.get(m);
+    if (cached !== undefined) return cached;
     const provenance = (m.provenance && typeof m.provenance === 'object') ? m.provenance : {};
-    if (provenanceHasItems(provenance)) return provenance;
-    const facts = Array.isArray(m.recalled_facts) ? m.recalled_facts : [];
-    if (!facts.length) return {};
-    return { facts: facts.map((fact) => ({ fact })) };
+    /** @type {Record<string, object[]>} */
+    let result;
+    if (provenanceHasItems(provenance)) {
+      result = provenance;
+    } else {
+      const facts = Array.isArray(m.recalled_facts) ? m.recalled_facts : [];
+      result = facts.length ? { facts: facts.map((fact) => ({ fact })) } : NO_PROVENANCE;
+    }
+    this._provenanceCache.set(m, result);
+    return result;
   }
 
   render() {
@@ -296,33 +521,28 @@ export class ChatView extends LitElement {
       return html`<div class="empty-state">Select or create a conversation to start chatting.</div>`;
     }
 
+    // Windowed transcript (#2711): only rows near the viewport are mounted;
+    // spacers carry the height of everything else so scroll geometry (and
+    // the #2175 load-more anchor) stays correct. repeat() keys rows by a
+    // stable identity, so a row that stays in the window keeps its element —
+    // and its in-place state, e.g. an expanded tool result.
+    const { list, keys } = this.#visible();
+    const win = this._window || { start: 0, end: list.length, topHeight: 0, bottomHeight: 0 };
+    const start = Math.max(0, Math.min(win.start, list.length));
+    const end = Math.max(start, Math.min(win.end, list.length));
+
     return html`
       ${this._loadingMore ? html`
         <div class="load-more"><small>Loading...</small></div>
       ` : nothing}
 
-      ${this._messages.filter(m => {
-        // wake_trigger is hidden metadata joined onto the adjacent silent
-        // wake row by the server (#2342); it must never render as its own
-        // transcript row.
-        if (m.role === 'wake_trigger') return false;
-        // Thinking renders as its own transcript row (#1627).
-        if (m.role === 'thinking') return (m.content || '').trim().length > 0;
-        // Suppress empty assistant bubbles — happens when the LLM returns
-        // 0 output tokens with no tool calls (rare; Anthropic and Gemini
-        // both occasionally do this on confusing input). The agent loop
-        // logs a warning and records the empty turn for context fidelity,
-        // but there's nothing for the UI to show.
-        if (m.role !== 'assistant') return true;
-        const hasContent = (m.content || '').trim().length > 0;
-        const hasToolCalls = Array.isArray(m.tool_calls) && m.tool_calls.length > 0;
-        // A silent wake is a status row even when its body is empty (#1852).
-        // An error row is always rendered: the failure must never disappear
-        // just because the provider produced no text (#2336).
-        return hasContent || hasToolCalls || !!m.suppress_user_message || !!m.is_error
-          || (Array.isArray(m.citations) && m.citations.length > 0);
-      }).map(m => html`
+      ${win.topHeight > 0 ? html`
+        <div class="transcript-spacer" style="height:${win.topHeight}px" aria-hidden="true"></div>
+      ` : nothing}
+
+      ${repeat(list.slice(start, end), (_m, i) => keys[start + i], (m, i) => html`
         <chat-message
+          data-row-key=${keys[start + i]}
           .role=${m.role}
           .content=${m.content || ''}
           .provenance=${this.#provenanceFor(m)}
@@ -357,10 +577,14 @@ export class ChatView extends LitElement {
         ></chat-message>
       `)}
 
+      ${win.bottomHeight > 0 ? html`
+        <div class="transcript-spacer" style="height:${win.bottomHeight}px" aria-hidden="true"></div>
+      ` : nothing}
+
       ${(() => {
         // Thinking and answer stream as separate transcript widgets (#1627).
         // Provenance rides the first element of the turn.
-        const streamingProvenance = this._showContextProvenance ? this._streamingProvenance : {};
+        const streamingProvenance = this._showContextProvenance ? this._streamingProvenance : NO_PROVENANCE;
         const hasThinking = Boolean(this._streamingThinking);
         const hasText = Boolean(this._streamingText);
         if (hasThinking || hasText) {
@@ -377,7 +601,7 @@ export class ChatView extends LitElement {
               <chat-message
                 .role=${'assistant'}
                 .content=${this._streamingText}
-                .provenance=${hasThinking ? {} : streamingProvenance}
+                .provenance=${hasThinking ? NO_PROVENANCE : streamingProvenance}
                 .streaming=${true}
               ></chat-message>
             ` : ''}

@@ -25,7 +25,8 @@ re-homed so the deferred imports that papered over the cycle can be removed.
 from __future__ import annotations
 
 import logging
-from typing import TYPE_CHECKING
+from collections import deque
+from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
     from .config import Config
@@ -128,3 +129,130 @@ def effective_context_window(config: "Config", model_name: str = "") -> int:
     if window and window > 0:
         return window
     return config.compaction.max_tokens
+
+
+# ---------------------------------------------------------------------------
+# Ordered provider fallback chains (#2737)
+# ---------------------------------------------------------------------------
+
+
+def fallback_chain(config: "Config", model_name: str = "") -> list[str]:
+    """Ordered, cycle-safe fallback chain for a named model (#2737).
+
+    Returns ``[requested, *fallbacks...]`` flattened breadth-first: each
+    fallback's own chain follows it, so ``a -> [b], b -> [c]`` resolves to
+    ``["a", "b", "c"]``. A visited set drops duplicates and cycle members
+    beyond the first visit, so circular references (``a -> b -> a``)
+    terminate instead of looping. Names that resolve to no ``model_configs``
+    entry are skipped (config-load validation warns about them). Returns
+    ``[]`` when the requested model names no configured model — the legacy
+    ``config.llm`` path has no chain.
+    """
+    start = model_name or effective_default_model(config)
+    if not start or start not in config.model_configs:
+        return []
+    chain: list[str] = []
+    seen: set[str] = set()
+    queue: deque[str] = deque([start])
+    while queue:
+        name = queue.popleft()
+        if name in seen:
+            continue
+        seen.add(name)
+        mc = config.model_configs.get(name)
+        if mc is None:
+            # Unvalidated configs (tests, partial reloads) degrade quietly
+            # here; load-time validation owns the warning.
+            log.debug("Fallback model %r names no model_configs entry; skipping", name)
+            continue
+        chain.append(name)
+        queue.extend(mc.fallback_models or [])
+    return chain
+
+
+def validate_fallback_chains(config: "Config") -> list[str]:
+    """Warn about broken fallback chains at config load/reload (#2737).
+
+    Checks every ``ModelConfig.fallback_models`` entry twice over:
+
+    - **Unknown names** — a fallback that names no ``model_configs`` entry
+      warns. A ``provider/model``-shaped name whose provider *is* configured
+      is accepted: that is the catalog-materialized key shape, and the
+      catalog adds those entries at runtime after this check runs.
+    - **Cycles** — a three-color DFS reports each cycle once (``a -> b ->
+      a`` warns; resolution stays safe regardless — the visited set in
+      :func:`fallback_chain` bounds every walk).
+
+    Returns the warning messages (also logged) so callers and tests can
+    assert on them without scraping log records.
+    """
+    messages: list[str] = []
+    known = set(config.model_configs)
+
+    def warn(message: str) -> None:
+        log.warning(message)
+        messages.append(message)
+
+    for model_name, mc in sorted(config.model_configs.items()):
+        for fallback in mc.fallback_models or []:
+            if fallback in known:
+                continue
+            prefix = fallback.split("/", 1)[0] if "/" in fallback else ""
+            if prefix and prefix in config.providers:
+                # Catalog-style key: materialized at runtime by apply_catalog.
+                continue
+            available = ", ".join(sorted(known)) or "(none)"
+            warn(
+                f"Model '{model_name}' fallback_models names unknown model '{fallback}'. Configured models: {available}"
+            )
+
+    messages.extend(_fallback_cycle_warnings(config))
+    return messages
+
+
+def _fallback_cycle_warnings(config: "Config") -> list[str]:
+    """Report fallback cycles with a three-color DFS (#2737).
+
+    Iterative over the fallback graph: each cycle is reported once (keyed
+    by its member set). Resolution stays safe regardless — the visited set
+    in :func:`fallback_chain` bounds every walk — so this is diagnostic,
+    not protective.
+    """
+    messages: list[str] = []
+    WHITE, GRAY, BLACK = 0, 1, 2
+    color: dict[str, int] = {name: WHITE for name in config.model_configs}
+    reported: set[frozenset[str]] = set()
+    for start in sorted(config.model_configs):
+        if color.get(start, WHITE) != WHITE:
+            continue
+        color[start] = GRAY
+        path: list[str] = [start]
+        # Iterators (not lists): a `break` into a descended child must
+        # resume where it left off, not restart the sibling scan.
+        stack: list[tuple[str, Any]] = [(start, iter(config.model_configs[start].fallback_models or []))]
+        while stack:
+            node, successors = stack[-1]
+            descended = False
+            for nxt in successors:
+                if nxt not in color:
+                    continue  # unknown name — reported by the caller
+                if color[nxt] == GRAY:
+                    cycle = path[path.index(nxt) :] + [nxt] if nxt in path else [nxt, node]
+                    key = frozenset(cycle)
+                    if key not in reported:
+                        reported.add(key)
+                        message = f"Model fallback cycle detected: {' -> '.join(cycle)}"
+                        log.warning(message)
+                        messages.append(message)
+                elif color[nxt] == WHITE:
+                    color[nxt] = GRAY
+                    path.append(nxt)
+                    stack.append((nxt, iter(config.model_configs[nxt].fallback_models or [])))
+                    descended = True
+                    break
+            if not descended:
+                color[node] = BLACK
+                stack.pop()
+                if path and path[-1] == node:
+                    path.pop()
+    return messages
