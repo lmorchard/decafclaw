@@ -67,6 +67,10 @@ def test_browser_file_editor_scroll_follow_and_overflow(config):
                                 "codemirror": "/static/vendor/bundle/codemirror.js",
                                 "dompurify": "/static/vendor/bundle/dompurify.js",
                                 "marked": "/static/vendor/bundle/marked.js",
+                                # file-page.js pulls in wiki-editor.js (#2699),
+                                # whose bare @milkdown/kit specifier needs a
+                                # mapping or the whole module graph fails.
+                                "@milkdown/kit": "/static/vendor/bundle/milkdown.js",
                             }
                         }
                     ),

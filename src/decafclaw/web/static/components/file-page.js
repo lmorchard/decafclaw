@@ -1,7 +1,8 @@
 /**
  * File page viewer/editor — renders a workspace file as either a text editor
- * (CodeMirror via <file-editor>), an inline image preview, or a binary
- * download link, depending on `kind`.
+ * (CodeMirror via <file-editor>), the WYSIWYG markdown editor (Milkdown via
+ * <wiki-editor> for `.md`/`.markdown` files, #2699), an inline image preview,
+ * or a binary download link, depending on `kind` and the editing mode.
  *
  * Mirrors the shape of <wiki-page> so styling is parallel (file-page-toolbar,
  * file-page-body, rename bar, breadcrumbs, close button).
@@ -15,6 +16,18 @@ import { showConfirm } from '../lib/confirm.js';
 import { showToast } from '../lib/toast.js';
 import { responseError } from '../lib/utils.js';
 import './file-editor.js';
+import './wiki-editor.js';
+
+/**
+ * True for markdown file paths (`.md`/`.markdown`) — the files that can be
+ * edited in the WYSIWYG markdown editor (#2699). Mirrors the extension
+ * detection file-editor.js uses for CodeMirror language selection.
+ * @param {string} path
+ */
+function isMarkdownPath(path) {
+  const lower = (path || '').toLowerCase();
+  return lower.endsWith('.md') || lower.endsWith('.markdown');
+}
 
 /**
  * @param {number} ts — Unix timestamp (seconds)
@@ -35,6 +48,7 @@ export class FilePage extends LitElement {
     _content: { state: true },
     _modified: { state: true },
     _editing: { state: true },
+    _markdownMode: { state: true },
     _loading: { state: true },
     _error: { state: true },
     _renaming: { state: true },
@@ -58,6 +72,8 @@ export class FilePage extends LitElement {
     /** @type {string} */ this._content = '';
     /** @type {number} */ this._modified = 0;
     this._editing = true;
+    /** Markdown WYSIWYG mode (#2699); only meaningful while `_editing`. */
+    this._markdownMode = false;
     this._loading = false;
     /** @type {string} */ this._error = '';
 
@@ -80,6 +96,7 @@ export class FilePage extends LitElement {
       this._saveStatus = '';
       this._saveError = '';
       this._conflict = false;
+      this._markdownMode = false;
       this._bookmarked = isBookmarked('files', this.path);
       if (this.kind === 'text') {
         this._editing = !this.readonly;
@@ -111,9 +128,15 @@ export class FilePage extends LitElement {
       if (this.kind !== 'text') return;
       if (this._editing) {
         /** @type {any} */
-        const editor = this.querySelector('file-editor');
-        if (editor && typeof editor.hasPendingChanges === 'function'
-            && editor.hasPendingChanges()) {
+        const fileEd = this.querySelector('file-editor');
+        if (fileEd && typeof fileEd.hasPendingChanges === 'function'
+            && fileEd.hasPendingChanges()) {
+          return;
+        }
+        /** @type {any} */
+        const wikiEd = this.querySelector('wiki-editor');
+        if (wikiEd && typeof wikiEd.hasPendingChanges === 'function'
+            && wikiEd.hasPendingChanges()) {
           return;
         }
       }
@@ -166,6 +189,19 @@ export class FilePage extends LitElement {
    * @param {import('../lib/api-client/index.js').WorkspaceTextResponse} data
    */
   async #applyFetchedData(data) {
+    // A mounted WYSIWYG editor adopts external changes in place: its document
+    // and the next save's mtime move together without a remount flash (#2699).
+    /** @type {import('./wiki-editor.js').WikiEditor | null} */
+    const wikiEd = this.querySelector('wiki-editor');
+    if (wikiEd && typeof wikiEd.applyExternalContent === 'function') {
+      wikiEd.applyExternalContent(data.content ?? '', data.modified ?? 0);
+      // Keep our mtime copy in step with the editor's, or the next raw-mode
+      // save (and the turn-complete probe) would compare against a stale value.
+      this._modified = data.modified ?? 0;
+      if (data.readonly === true) this.readonly = true;
+      this._conflict = false;
+      return;
+    }
     this._loading = true;
     this._error = '';
     this._content = '';
@@ -237,6 +273,17 @@ export class FilePage extends LitElement {
     }
   }
 
+  /**
+   * The WYSIWYG editor's conflict Reload refetched the file, so its mtime is
+   * fresh and ours is stale — the next save would 409 for no reason (#2699).
+   * @param {CustomEvent} e
+   */
+  #onReloaded(e) {
+    if (e.detail && typeof e.detail.modified === 'number') {
+      this._modified = e.detail.modified;
+    }
+  }
+
   /** @param {CustomEvent} _e */
   #onConflict(_e) {
     this._saveStatus = 'error';
@@ -284,9 +331,10 @@ export class FilePage extends LitElement {
       return;
     }
     try {
-      // Flush editor before moving the file
-      /** @type {import('./file-editor.js').FileEditor|null} */
-      const editor = this.querySelector('file-editor');
+      // Flush the mounted editor before moving the file, whichever editor is
+      // active (raw or WYSIWYG markdown, #2699).
+      /** @type {import('./file-editor.js').FileEditor | import('./wiki-editor.js').WikiEditor | null} */
+      const editor = this.querySelector('file-editor') ?? this.querySelector('wiki-editor');
       if (editor && typeof editor.flushSave === 'function') {
         await editor.flushSave();
       }
@@ -338,9 +386,54 @@ export class FilePage extends LitElement {
     }
   }
 
-  #toggleMode() {
+  async #toggleMode() {
     if (this.kind !== 'text' || this.readonly) return;
+    if (this._editing && this._markdownMode) {
+      // Carry the WYSIWYG text into `_content` before the editor unmounts,
+      // so view mode (and the next edit mount) shows what the user typed
+      // instead of the fetch-time bytes (#2699).
+      /** @type {import('./wiki-editor.js').WikiEditor | null} */
+      const editor = this.querySelector('wiki-editor');
+      if (editor) {
+        await editor.flushSave();
+        this._content = editor.getContent();
+        this._modified = editor.modified;
+      }
+    }
     this._editing = !this._editing;
+  }
+
+  /**
+   * Swap between the raw CodeMirror editor and the WYSIWYG markdown editor
+   * for `.md`/`.markdown` workspace files (#2699). Both editors debounce
+   * saves — and file-editor drops its debounce timer on unmount — so the
+   * outgoing editor is always flushed first and its latest text is carried
+   * into the incoming one. Entering markdown mode from view mode also
+   * enters edit mode.
+   */
+  async #toggleMarkdownMode() {
+    if (this.kind !== 'text' || this.readonly) return;
+    if (this._markdownMode) {
+      /** @type {import('./wiki-editor.js').WikiEditor | null} */
+      const editor = this.querySelector('wiki-editor');
+      if (editor) {
+        await editor.flushSave();
+        this._content = editor.getContent();
+        this._modified = editor.modified;
+      }
+      this._markdownMode = false;
+    } else {
+      /** @type {import('./file-editor.js').FileEditor | null} */
+      const editor = this.querySelector('file-editor');
+      if (editor) {
+        await editor.flushSave();
+        // Hand the live document to the WYSIWYG editor; `_content` alone is
+        // the fetch-time bytes and would drop pending edits (#2699).
+        this._content = editor.getContent();
+      }
+      this._editing = true;
+      this._markdownMode = true;
+    }
   }
 
   // ── Render helpers ─────────────────────────────────────────────────────
@@ -414,6 +507,15 @@ export class FilePage extends LitElement {
       ? html`<button class="file-edit-btn dc-icon-btn" @click=${() => this.#toggleMode()} title=${modeTitle} aria-label=${modeTitle}>${modeIcon}</button>`
       : nothing;
 
+    // Markdown WYSIWYG toggle (#2699): only for editable markdown files.
+    const canMarkdown = canToggle && isMarkdownPath(this.path);
+    const mdActive = this._markdownMode && this._editing;
+    const mdTitle = mdActive ? 'Switch to plain text editor' : 'Switch to markdown editor';
+    const markdownBtn = canMarkdown
+      ? html`<button class="file-md-toggle-btn dc-icon-btn ${mdActive ? 'active' : ''}"
+          @click=${() => void this.#toggleMarkdownMode()} title=${mdTitle} aria-label=${mdTitle}>M\u2193</button>`
+      : nothing;
+
     const canDelete = !this.readonly;
     const deleteBtn = canDelete
       ? html`<button class="file-delete-btn dc-icon-btn" @click=${() => this.#deleteFile()} title="Delete file" aria-label="Delete file">\u{1F5D1}</button>`
@@ -423,7 +525,7 @@ export class FilePage extends LitElement {
       ? nothing
       : html`<button class="file-close-btn dc-icon-btn" @click=${() => this._close()} title="Close file pane" aria-label="Close file pane">&times;</button>`;
 
-    return html`${toggleBtn}${deleteBtn}${this.#renderBookmarkBtn()}${closeBtn}`;
+    return html`${toggleBtn}${markdownBtn}${deleteBtn}${this.#renderBookmarkBtn()}${closeBtn}`;
   }
 
   #renderSaveStatus() {
@@ -506,6 +608,26 @@ export class FilePage extends LitElement {
       `;
     }
     if (!this.path) return nothing;
+
+    // Markdown WYSIWYG mode (#2699): <wiki-editor> owns the toolbar row, so
+    // the page renders one toolbar — breadcrumbs on the left (toolbarLeft),
+    // the file buttons on the right (toolbarExtra) — not two stacked ones.
+    if (this._markdownMode && this._editing) {
+      return html`
+        <div class="file-page">
+          <wiki-editor
+            .page=${this.path}
+            .content=${this._content}
+            .modified=${this._modified}
+            save-endpoint="/api/workspace/"
+            .toolbarLeft=${this.#renderBreadcrumbs()}
+            .toolbarExtra=${this.#renderRightButtons()}
+            @saved=${(/** @type {CustomEvent} */ e) => this.#onSaved(e)}
+            @reloaded=${(/** @type {CustomEvent} */ e) => this.#onReloaded(e)}
+          ></wiki-editor>
+        </div>
+      `;
+    }
 
     const body = this.kind === 'text'
       ? this.#renderTextBody()
