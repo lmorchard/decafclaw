@@ -29,6 +29,7 @@ class WSMessageType(StrEnum):
     CONV_RENAMED = "conv_renamed"
     CONV_SELECTED = "conv_selected"
     CONVERSATION_STATUS = "conversation_status"
+    CONVERSATION_TRUNCATED = "conversation_truncated"
     ERROR = "error"
     MESSAGE_COMPLETE = "message_complete"
     MODEL_CHANGED = "model_changed"
@@ -54,6 +55,7 @@ class WSMessageType(StrEnum):
     VAULT_CHANGED = "vault_changed"
     CANCEL_TURN = "cancel_turn"
     CONFIRM_RESPONSE = "confirm_response"
+    EDIT_MESSAGE = "edit_message"
     LIST_COMMANDS = "list_commands"
     LOAD_HISTORY = "load_history"
     SELECT_CONV = "select_conv"
@@ -84,6 +86,7 @@ S2C_MESSAGE_TYPES: frozenset[WSMessageType] = frozenset(
         WSMessageType.CONV_RENAMED,
         WSMessageType.CONV_SELECTED,
         WSMessageType.CONVERSATION_STATUS,
+        WSMessageType.CONVERSATION_TRUNCATED,
         WSMessageType.ERROR,
         WSMessageType.MESSAGE_COMPLETE,
         WSMessageType.MODEL_CHANGED,
@@ -114,6 +117,7 @@ C2S_MESSAGE_TYPES: frozenset[WSMessageType] = frozenset(
     {
         WSMessageType.CANCEL_TURN,
         WSMessageType.CONFIRM_RESPONSE,
+        WSMessageType.EDIT_MESSAGE,
         WSMessageType.LIST_COMMANDS,
         WSMessageType.LOAD_HISTORY,
         WSMessageType.SELECT_CONV,
@@ -269,6 +273,12 @@ class SrvConversationStatus(TypedDict):
     type: Literal[WSMessageType.CONVERSATION_STATUS]
     conv_id: str
     status: str
+
+
+class SrvConversationTruncated(TypedDict):
+    type: Literal[WSMessageType.CONVERSATION_TRUNCATED]
+    conv_id: str
+    notice: NotRequired[str]
 
 
 class SrvError(TypedDict):
@@ -474,6 +484,13 @@ class CliConfirmResponse(TypedDict):
     data: NotRequired[dict[str, object]]
 
 
+class CliEditMessage(TypedDict):
+    type: Literal[WSMessageType.EDIT_MESSAGE]
+    conv_id: str
+    message_timestamp: str
+    text: str
+
+
 class CliListCommands(TypedDict):
     type: Literal[WSMessageType.LIST_COMMANDS]
 
@@ -542,6 +559,7 @@ ServerMessage = (
     | SrvConvRenamed
     | SrvConvSelected
     | SrvConversationStatus
+    | SrvConversationTruncated
     | SrvError
     | SrvMessageComplete
     | SrvModelChanged
@@ -570,6 +588,7 @@ ServerMessage = (
 ClientMessage = (
     CliCancelTurn
     | CliConfirmResponse
+    | CliEditMessage
     | CliListCommands
     | CliLoadHistory
     | CliSelectConv

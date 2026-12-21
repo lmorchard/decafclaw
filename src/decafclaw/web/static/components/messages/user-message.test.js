@@ -52,3 +52,69 @@ describe('user-message attachments (#143)', () => {
     expect(msg.querySelector('video')).toBeNull();
   });
 });
+
+// #2735 — in-place edit: the row swaps its content for a draft textarea and
+// reports the user's decision through bubbling events; the store wiring
+// lives in chat-message.js.
+describe('user-message inline edit (#2735)', () => {
+  /** @type {HTMLElement | undefined} */
+  let el;
+
+  afterEach(() => {
+    el?.remove();
+    document.body.innerHTML = '';
+  });
+
+  /** @param {Record<string, unknown>} props */
+  async function mountEditing(props = {}) {
+    el = /** @type {HTMLElement} */ (document.createElement('user-message'));
+    Object.assign(/** @type {any} */ (el), { content: 'original text', timestamp: 't1', ...props });
+    document.body.appendChild(el);
+    await (/** @type {any} */ (el)).updateComplete;
+    return el;
+  }
+
+  it('renders the content as plain text when not editing', async () => {
+    const msg = await mountEditing();
+    expect(msg.querySelector('.content')?.textContent).toBe('original text');
+    expect(msg.querySelector('textarea')).toBeNull();
+  });
+
+  it('editing shows a textarea prefilled with the content', async () => {
+    const msg = await mountEditing({ editing: true });
+    const textarea = /** @type {HTMLTextAreaElement} */ (msg.querySelector('textarea'));
+    expect(textarea).toBeTruthy();
+    expect(textarea.value).toBe('original text');
+    expect(msg.querySelector('.content')).toBeNull();
+  });
+
+  it('Send dispatches message-edit-submit with the revised text', async () => {
+    const msg = await mountEditing({ editing: true });
+    const events = [];
+    msg.addEventListener('message-edit-submit', (ev) => events.push(/** @type {CustomEvent} */ (ev).detail));
+    const textarea = /** @type {HTMLTextAreaElement} */ (msg.querySelector('textarea'));
+    textarea.value = 'revised text';
+    textarea.dispatchEvent(new Event('input'));
+    await (/** @type {any} */ (msg)).updateComplete;
+    /** @type {HTMLButtonElement} */ (msg.querySelector('button.edit-send')).click();
+    expect(events).toHaveLength(1);
+    expect(events[0].text).toBe('revised text');
+  });
+
+  it('Cancel dispatches message-edit-cancel', async () => {
+    const msg = await mountEditing({ editing: true });
+    const events = [];
+    msg.addEventListener('message-edit-cancel', () => events.push(true));
+    /** @type {HTMLButtonElement} */ (msg.querySelector('button.edit-cancel')).click();
+    expect(events).toHaveLength(1);
+  });
+
+  it('keeps rendering attachments while editing', async () => {
+    const msg = await mountEditing({
+      editing: true,
+      attachments: [{ filename: 'pic.png', path: 'uploads/pic.png', mime_type: 'image/png' }],
+    });
+    expect(msg.querySelector('textarea')).toBeTruthy();
+    expect(msg.querySelector('img')).toBeTruthy();
+  });
+});
