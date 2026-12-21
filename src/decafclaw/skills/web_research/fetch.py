@@ -27,6 +27,9 @@ DEFAULT_USER_AGENT = "Mozilla/5.0 (compatible; DecafClaw web_research/1.0)"
 # Keys of a JSON browser-endpoint response, most-preferred first.
 _BROWSER_JSON_KEYS = ("markdown", "text", "html", "content", "body")
 
+# Cap on the Exa error-body snippet carried into FetchError messages (#2773).
+_EXA_ERROR_BODY_CHARS = 300
+
 
 class FetchError(Exception):
     """Every configured fetch tier failed (or none is available) for a URL."""
@@ -45,6 +48,9 @@ class FetchConfig:
     exa_max_age_hours: int = 24
     exa_livecrawl_timeout_sec: float = 20.0
     exa_include_links: bool = True
+    # Integer link count sent as ``extras.links`` when exa_include_links is on
+    # (Exa /contents rejects a boolean there, #2773).
+    exa_max_links: int = 10
     exa_subpages: int = 0
     exa_subpage_target: str = ""
     # Tier 3: remote browser / extraction endpoint.
@@ -143,11 +149,13 @@ def _exa_link_entries(result: dict) -> list[dict] | None:
 def _build_exa_payload(url: str, cfg: FetchConfig) -> dict:
     payload: dict = {
         "urls": [url],
+        "text": True,  # /contents only returns Markdown text when asked (#2773)
         "maxAgeHours": cfg.exa_max_age_hours,
         "livecrawlTimeout": int(cfg.exa_livecrawl_timeout_sec * 1000),
     }
     if cfg.exa_include_links:
-        payload["extras"] = {"links": True}
+        # Exa /contents expects an integer link count here; a boolean 400s (#2773).
+        payload["extras"] = {"links": cfg.exa_max_links}
     if cfg.exa_subpages:
         payload["subpages"] = cfg.exa_subpages
         if cfg.exa_subpage_target:
@@ -190,7 +198,15 @@ async def _fetch_exa(url: str, cfg: FetchConfig) -> FetchedPage | None:
             json=_build_exa_payload(url, cfg),
             headers={"x-api-key": cfg.exa_api_key, "Content-Type": "application/json"},
         )
-    resp.raise_for_status()
+    try:
+        resp.raise_for_status()
+    except httpx.HTTPStatusError as exc:
+        # Surface the API's error body (e.g. schema complaints) instead of
+        # httpx's generic message, which drops it (#2773).
+        detail = resp.text.strip()
+        if len(detail) > _EXA_ERROR_BODY_CHARS:
+            detail = detail[:_EXA_ERROR_BODY_CHARS] + "..."
+        raise FetchError(f"exa /contents returned HTTP {resp.status_code}: {detail or '(empty body)'}") from exc
     data = resp.json()
     if not isinstance(data, dict):
         raise FetchError("exa /contents returned a non-object JSON body")

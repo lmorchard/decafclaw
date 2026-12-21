@@ -181,6 +181,7 @@ Other knobs: `max_per_domain` (default 3), `max_results` (default 10),
 | `exa_max_age_hours` | `WEB_RESEARCH_EXA_MAX_AGE_HOURS` | `24` |
 | `exa_livecrawl_timeout_sec` | `WEB_RESEARCH_EXA_LIVECRAWL_TIMEOUT_SEC` | `20` |
 | `exa_include_links` | `WEB_RESEARCH_EXA_INCLUDE_LINKS` | `true` |
+| `exa_max_links` | `WEB_RESEARCH_EXA_MAX_LINKS` | `10` |
 | `exa_subpages` | `WEB_RESEARCH_EXA_SUBPAGES` | `0` |
 | `exa_subpage_target` | `WEB_RESEARCH_EXA_SUBPAGE_TARGET` | (none) |
 | `browser_endpoint_url` | `WEB_RESEARCH_BROWSER_URL` | (none — tier skipped) |

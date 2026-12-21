@@ -87,6 +87,7 @@ class SkillConfig:
         default=20.0, metadata={"env_alias": "WEB_RESEARCH_EXA_LIVECRAWL_TIMEOUT_SEC"}
     )
     exa_include_links: bool = field(default=True, metadata={"env_alias": "WEB_RESEARCH_EXA_INCLUDE_LINKS"})
+    exa_max_links: int = field(default=10, metadata={"env_alias": "WEB_RESEARCH_EXA_MAX_LINKS"})
     exa_subpages: int = field(default=0, metadata={"env_alias": "WEB_RESEARCH_EXA_SUBPAGES"})
     exa_subpage_target: str = field(default="", metadata={"env_alias": "WEB_RESEARCH_EXA_SUBPAGE_TARGET"})
     # Provider order: the first entry is primary; the rest are fallbacks.
@@ -320,6 +321,7 @@ def _fetch_config() -> FetchConfig:
         exa_max_age_hours=sc.exa_max_age_hours,
         exa_livecrawl_timeout_sec=sc.exa_livecrawl_timeout_sec,
         exa_include_links=sc.exa_include_links,
+        exa_max_links=sc.exa_max_links,
         exa_subpages=sc.exa_subpages,
         exa_subpage_target=sc.exa_subpage_target,
         browser_endpoint_url=sc.browser_endpoint_url,
