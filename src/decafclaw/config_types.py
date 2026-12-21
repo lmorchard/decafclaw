@@ -317,6 +317,15 @@ class HttpConfig:
     # answer an on-demand query over the sensory bridge (``/ws/browser``).
     # Env: ``HTTP_BROWSER_BRIDGE_TIMEOUT_SEC``.
     browser_bridge_timeout_sec: float = 10.0
+    # Web-transport stream coalescing (#2710): streamed chunk deltas
+    # accumulate in the WebSocket forwarder and flush as one CHUNK frame
+    # every this many milliseconds, so one frame can carry many tokens.
+    # The client re-renders per frame, so a coalesced rate lowers its
+    # total work by the same factor. ``0`` disables coalescing (one frame
+    # per chunk, the legacy behavior). Turn boundaries (tool start,
+    # completion, cancel) always flush immediately. Env:
+    # ``HTTP_STREAM_FRAME_INTERVAL_MS``.
+    stream_frame_interval_ms: int = 50
 
 
 @dataclass
