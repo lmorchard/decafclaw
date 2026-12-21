@@ -117,7 +117,7 @@ See [SSH Tools](ssh.md).
 
 ## Vault (`skills/vault/tools.py`, always-loaded)
 
-`vault_read` ✓, `vault_write` ✓, `vault_edit` ✓, `vault_append`, `vault_replace_lines`, `vault_delete`, `vault_rename`, `vault_grant_folder`, `vault_journal_append` ✓, `vault_search` ✓, `vault_list` ✓, `vault_tags`, `vault_backlinks`. See [Vault](../memory/vault.md).
+`vault_read` ✓, `vault_write` ✓, `vault_edit` ✓, `vault_append`, `vault_replace_lines`, `vault_delete`, `vault_rename`, `vault_grant_folder`, `vault_journal_append` ✓, `vault_retract`, `vault_search` ✓, `vault_list` ✓, `vault_tags`, `vault_backlinks`. See [Vault](../memory/vault.md).
 
 ## Notes & Checklist (`tools/notes_tools.py`, `tools/checklist_tools.py`)
 

@@ -76,9 +76,9 @@
       "cc": 24
     },
     "src/decafclaw/conversation_manager.py": {
-      "lines": 3531,
+      "lines": 3732,
       "cc": 36,
-      "_reason": "#2447: the memory-retention issue requires live conversation/cache counts in health and metrics output; that needs a 3-line public conversation_counts() accessor beside get_busy_conversations() (ruff format enforces the blank-line separator, so a method cannot fit the old budget). 3506 -> 3507. #1675: the server-side confirmation timeout emit gains a `timed_out: true` field so clients can tell a synthesized deadline denial from a human decision. 3507 -> 3508. #2744: `_peer_wake_attribution()` helper supplies the live peer-wake sender fields for a suppressed cross-session wake, plus a one-line call in `_TurnLifecycle.run`. 3508 -> 3531."
+      "_reason": "#2447: the memory-retention issue requires live conversation/cache counts in health and metrics output; that needs a 3-line public conversation_counts() accessor beside get_busy_conversations() (ruff format enforces the blank-line separator, so a method cannot fit the old budget). 3506 -> 3507. #1675: the server-side confirmation timeout emit gains a `timed_out: true` field so clients can tell a synthesized deadline denial from a human decision. 3507 -> 3508. #2744: `_peer_wake_attribution()` helper supplies the live peer-wake sender fields for a suppressed cross-session wake, plus a one-line call in `_TurnLifecycle.run`. 3508 -> 3531. #2664: resumable interrupted turns — the active-turn marker lifecycle (write in `_start_turn`, clear in `_TurnLifecycle.run`'s finally) plus the startup_scan resume path (`_write_turn_checkpoint`, `_scan_turn_checkpoint` guards/attempt budget, `_workflow_journal_running`, `_resume_interrupted_turn` enqueue and scan wiring); the decision logic lives in `turn_checkpoint.py`. 3531 -> 3705. #2736: idle auto-compaction stamps `last_settled_at` in `_TurnLifecycle.run`'s settle block and owns the `IdleCompactionSweeper` lifecycle (2 fields + start wiring + shutdown stop); the sweep logic itself lives in the new idle_compaction.py. 3531 -> 3558. Merge of origin/main: the #2664 (+174) and #2736 (+27) additions stack on the same 3531 base with no overlap, so the merged file measures 3732."
     },
     "src/decafclaw/eval/__main__.py": {
       "cc": 28
@@ -155,8 +155,9 @@
       "cc": 23
     },
     "src/decafclaw/skills/vault/tools.py": {
-      "lines": 2382,
-      "cc": 30
+      "lines": 2481,
+      "cc": 30,
+      "_reason": "#2663: the new vault_retract tool (claim-level 'forget' record + list mode) adds its function and schema-builder definition, ~99 lines. The vault noun group is the canonical home for vault tools, so the line ratchet record rises by the addition; no function grew past its cc baseline."
     },
     "src/decafclaw/subprocess_limits.py": {
       "cc": 24

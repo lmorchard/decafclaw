@@ -171,6 +171,20 @@ _EXPECTED_PARAMETERS = {
         "properties": {"page": {"type": "string"}, "fields": {"type": "object"}, "overwrite": {"type": "boolean"}},
         "required": ["page", "fields"],
     },
+    # #2663: claim-level retraction record (all params optional; claim is
+    # required at runtime unless list=true).
+    "vault_retract": {
+        "type": "object",
+        "properties": {
+            "claim": {"type": "string"},
+            "page": {"type": "string"},
+            "superseded_by": {"type": "string"},
+            "source_ref": {"type": "string"},
+            "reason": {"type": "string"},
+            "list": {"type": "boolean"},
+        },
+        "required": [],
+    },
 }
 
 
