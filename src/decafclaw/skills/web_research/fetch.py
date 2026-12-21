@@ -311,6 +311,149 @@ async def _fetch_browser(url: str, cfg: FetchConfig) -> FetchedPage | None:
     return FetchedPage(url=url, body=body, content_type=content_type, source="browser", status=resp.status_code)
 
 
+async def _cdp_step(
+    session: CdpTransport,
+    method: str,
+    params: dict | None,
+    *,
+    deadline: float,
+    what: str,
+    url: str,
+    session_id: str | None = None,
+) -> dict:
+    """Send one CDP command bounded by the fetch deadline.
+
+    The send coroutine is created here (after the deadline check) so an
+    expired deadline never orphans an un-awaited coroutine.
+    """
+    remaining = deadline - asyncio.get_running_loop().time()
+    if remaining <= 0:
+        raise CdpError(f"CDP fetch of {url} timed out before {what}")
+    try:
+        return await asyncio.wait_for(session.send(method, params, session_id=session_id), timeout=remaining)
+    except asyncio.TimeoutError as exc:
+        raise CdpError(f"CDP fetch of {url} timed out waiting for {what}") from exc
+
+
+async def _cdp_wait_for_event(
+    session: CdpTransport, method: str, *, deadline: float, what: str, url: str, session_id: str | None = None
+) -> dict:
+    """Await a CDP event bounded by the fetch deadline."""
+    remaining = deadline - asyncio.get_running_loop().time()
+    if remaining <= 0:
+        raise CdpError(f"CDP fetch of {url} timed out before {what}")
+    try:
+        return await asyncio.wait_for(session.wait_event(method, session_id=session_id), timeout=remaining)
+    except asyncio.TimeoutError as exc:
+        raise CdpError(f"CDP fetch of {url} timed out waiting for {what}") from exc
+
+
+async def _cdp_cleanup_step(session: CdpTransport, method: str, params: dict, *, deadline: float, what: str) -> None:
+    """Best-effort CDP cleanup (target close / context disposal); never raises."""
+    try:
+        await _cdp_step(session, method, params, deadline=deadline, what=what, url="")
+    except (CdpError, FetchError) as exc:
+        log.debug("web_research: CDP %s failed: %s", what, exc)
+
+
+def _parse_cdp_doc(doc: dict, cfg: FetchConfig, url: str) -> FetchedPage | None:
+    """Validate a Runtime.evaluate result and build the FetchedPage.
+
+    Raises :class:`CdpError` on evaluation failure or a malformed document
+    and :class:`FetchError` when the page exceeds the byte cap. Returns None
+    when the rendered page is empty or a JS shell / bot interstitial.
+    """
+    if doc.get("exceptionDetails"):
+        raise CdpError(f"page evaluation failed: {doc['exceptionDetails']}")
+    value = (doc.get("result") or {}).get("value")
+    if not isinstance(value, str):
+        raise CdpError("page evaluation returned no string value")
+    try:
+        data = json.loads(value)
+    except ValueError as exc:
+        raise CdpError("page evaluation did not return a JSON document object") from exc
+    if not isinstance(data, dict):
+        raise CdpError("page evaluation returned a non-object document")
+    html = data.get("html")
+    body = html.encode("utf-8") if isinstance(html, str) else b""
+    if len(body) > cfg.max_bytes:
+        raise FetchError(f"CDP-rendered page exceeded the {cfg.max_bytes}-byte limit")
+    if not body.strip():
+        return None
+    if _shell_check(body, "text/html"):
+        log.info("web_research: CDP browser rendered a JS shell / interstitial for %s", url)
+        return None
+    final_url = data.get("url")
+    title = data.get("title")
+    return FetchedPage(
+        url=final_url if isinstance(final_url, str) and final_url else url,
+        body=body,
+        content_type="text/html",
+        source="browser",
+        status=200,
+        title=title if isinstance(title, str) else "",
+    )
+
+
+async def _cdp_render_in_new_tab(
+    session: CdpTransport, url: str, cfg: FetchConfig, deadline: float, browser_context_id: str
+) -> FetchedPage | None:
+    """Open a tab in ``browser_context_id``, render ``url``, and read the document.
+
+    The tab is always closed in ``finally``; the caller owns the browser
+    context lifecycle.
+    """
+    target = await _cdp_step(
+        session,
+        "Target.createTarget",
+        {"url": "about:blank", "browserContextId": browser_context_id},
+        deadline=deadline,
+        what="tab creation",
+        url=url,
+    )
+    target_id = str(target.get("targetId") or "")
+    if not target_id:
+        raise CdpError("CDP createTarget returned no targetId")
+    try:
+        attach = await _cdp_step(
+            session,
+            "Target.attachToTarget",
+            {"targetId": target_id, "flatten": True},
+            deadline=deadline,
+            what="target attach",
+            url=url,
+        )
+        session_id = str(attach.get("sessionId") or "")
+        if not session_id:
+            raise CdpError("CDP attachToTarget returned no sessionId")
+        await _cdp_step(
+            session, "Page.enable", None, deadline=deadline, what="Page.enable", url=url, session_id=session_id
+        )
+        nav = await _cdp_step(
+            session, "Page.navigate", {"url": url}, deadline=deadline, what="navigation", url=url, session_id=session_id
+        )
+        error_text = nav.get("errorText")
+        if error_text:
+            raise CdpError(f"navigation failed: {error_text}")
+        await _cdp_wait_for_event(
+            session, "Page.loadEventFired", deadline=deadline, what="page load", url=url, session_id=session_id
+        )
+        doc = await _cdp_step(
+            session,
+            "Runtime.evaluate",
+            {"expression": _CDP_DOCUMENT_EXPRESSION, "returnByValue": True},
+            deadline=deadline,
+            what="document evaluation",
+            url=url,
+            session_id=session_id,
+        )
+        return _parse_cdp_doc(doc, cfg, url)
+    finally:
+        await _cdp_cleanup_step(
+            session, "Target.closeTarget", {"targetId": target_id}, deadline=deadline, what="target close"
+        )
+
+
 async def _fetch_cdp(url: str, cfg: FetchConfig) -> FetchedPage | None:
     """Tier 3 (CDP, #2775): render ``url`` in a remote Chrome's browser.
 
@@ -324,108 +467,30 @@ async def _fetch_cdp(url: str, cfg: FetchConfig) -> FetchedPage | None:
     empty or a JS shell / bot interstitial.
     """
     assert_url_allowed(url, resolver=cfg.ssrf_resolver)
-    loop = asyncio.get_running_loop()
-    deadline = loop.time() + cfg.timeout_sec
-
-    async def bounded(awaitable, what: str):
-        remaining = deadline - loop.time()
-        if remaining <= 0:
-            # The coroutine was created at the call site but will never run;
-            # close it so Python does not warn about an un-awaited coroutine.
-            awaitable.close()
-            raise CdpError(f"CDP fetch of {url} timed out before {what}")
-        try:
-            return await asyncio.wait_for(awaitable, timeout=remaining)
-        except asyncio.TimeoutError as exc:
-            raise CdpError(f"CDP fetch of {url} timed out waiting for {what}") from exc
+    deadline = asyncio.get_running_loop().time() + cfg.timeout_sec
 
     if cfg.cdp_connect is not None:
         session = await cfg.cdp_connect(cfg.browser_cdp_url)
     else:
         session = await open_cdp_session(cfg.browser_cdp_url, timeout=cfg.timeout_sec, transport=cfg.http_transport)
 
-    browser_context_id = ""
-    target_id = ""
     try:
+        ctx_result = await _cdp_step(
+            session, "Target.createBrowserContext", None, deadline=deadline, what="browser context creation", url=url
+        )
+        browser_context_id = str(ctx_result.get("browserContextId") or "")
+        if not browser_context_id:
+            raise CdpError("CDP createBrowserContext returned no browserContextId")
         try:
-            ctx_result = await bounded(session.send("Target.createBrowserContext"), "browser context creation")
-            browser_context_id = str(ctx_result.get("browserContextId") or "")
-            if not browser_context_id:
-                raise CdpError("CDP createBrowserContext returned no browserContextId")
-            try:
-                target = await bounded(
-                    session.send("Target.createTarget", {"url": "about:blank", "browserContextId": browser_context_id}),
-                    "tab creation",
-                )
-                target_id = str(target.get("targetId") or "")
-                if not target_id:
-                    raise CdpError("CDP createTarget returned no targetId")
-                attach = await bounded(
-                    session.send("Target.attachToTarget", {"targetId": target_id, "flatten": True}),
-                    "target attach",
-                )
-                session_id = str(attach.get("sessionId") or "")
-                if not session_id:
-                    raise CdpError("CDP attachToTarget returned no sessionId")
-                await bounded(session.send("Page.enable", session_id=session_id), "Page.enable")
-                nav = await bounded(session.send("Page.navigate", {"url": url}, session_id=session_id), "navigation")
-                error_text = nav.get("errorText")
-                if error_text:
-                    raise CdpError(f"navigation failed: {error_text}")
-                await bounded(session.wait_event("Page.loadEventFired", session_id=session_id), "page load")
-                doc = await bounded(
-                    session.send(
-                        "Runtime.evaluate",
-                        {"expression": _CDP_DOCUMENT_EXPRESSION, "returnByValue": True},
-                        session_id=session_id,
-                    ),
-                    "document evaluation",
-                )
-                if doc.get("exceptionDetails"):
-                    raise CdpError(f"page evaluation failed: {doc['exceptionDetails']}")
-                value = (doc.get("result") or {}).get("value")
-                if not isinstance(value, str):
-                    raise CdpError("page evaluation returned no string value")
-                try:
-                    data = json.loads(value)
-                except ValueError as exc:
-                    raise CdpError("page evaluation did not return a JSON document object") from exc
-                if not isinstance(data, dict):
-                    raise CdpError("page evaluation returned a non-object document")
-                html = data.get("html")
-                body = html.encode("utf-8") if isinstance(html, str) else b""
-                if len(body) > cfg.max_bytes:
-                    raise FetchError(f"CDP-rendered page exceeded the {cfg.max_bytes}-byte limit")
-                if not body.strip():
-                    return None
-                if _shell_check(body, "text/html"):
-                    log.info("web_research: CDP browser rendered a JS shell / interstitial for %s", url)
-                    return None
-                final_url = data.get("url")
-                title = data.get("title")
-                return FetchedPage(
-                    url=final_url if isinstance(final_url, str) and final_url else url,
-                    body=body,
-                    content_type="text/html",
-                    source="browser",
-                    status=200,
-                    title=title if isinstance(title, str) else "",
-                )
-            finally:
-                if target_id:
-                    try:
-                        await bounded(session.send("Target.closeTarget", {"targetId": target_id}), "target close")
-                    except (CdpError, FetchError) as exc:
-                        log.debug("web_research: CDP target close failed: %s", exc)
+            return await _cdp_render_in_new_tab(session, url, cfg, deadline, browser_context_id)
         finally:
-            if browser_context_id:
-                try:
-                    await bounded(
-                        session.send("Target.disposeBrowserContext", {"browserContextId": browser_context_id}),
-                        "browser context disposal",
-                    )
-                except (CdpError, FetchError) as exc:
-                    log.debug("web_research: CDP browser context disposal failed: %s", exc)
+            await _cdp_cleanup_step(
+                session,
+                "Target.disposeBrowserContext",
+                {"browserContextId": browser_context_id},
+                deadline=deadline,
+                what="browser context disposal",
+            )
     finally:
         try:
             await session.close()
