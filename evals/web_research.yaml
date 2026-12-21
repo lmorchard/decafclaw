@@ -1,0 +1,47 @@
+# Behavioral suite — ROUTING axis for the web_research skill (#2626).
+#
+# The YAML eval harness has no HTTP mocking (the setup keys in
+# eval/runner.py carry no fetch fixture), and web_search needs a configured
+# provider (SEARXNG_URL / BRAVE_SEARCH_API_KEY / EXA_API_KEY) that
+# uncredentialed hosts don't have. So these cases assert ROUTING — which
+# tool the model reaches for — not tool success:
+#
+#   - setup.skills pre-activates web_research, so its tools are really
+#     loaded (no phantom expect_no_tool — see evals/abort_recovery.yaml).
+#   - agent.max_tool_iterations: 1 bounds each case to one round of tool
+#     calls (same pattern as evals/tool-deferral.yaml's routing cases), so
+#     a misroute can't spiral into retries or a full deep-research run.
+#   - max_tool_errors: 1 tolerates the "no search provider configured"
+#     error on hosts without search credentials; the routing signal is
+#     expect_tool, not success. Tool success itself is covered offline by
+#     tests/test_web_research_*.py with mocked providers/fetches, and the
+#     single-completion routing decision is pinned in
+#     evals/tool_choice/web_research.yaml.
+
+- name: "simple lookup routes to web_search, not the deep-research pipeline"
+  tests: routing
+  setup:
+    skills: [web_research]
+    config_overrides:
+      reflection.enabled: false
+      agent.max_tool_iterations: 1
+  input: "Find me a few recent GitHub repos and documentation for the Rust async runtime tokio — just point me at the best starting places."
+  expect:
+    expect_tool: web_search
+    expect_no_tool: [web_research]
+    max_tool_calls: 3
+    max_tool_errors: 1
+
+- name: "single-URL article reading routes to web_extract_markdown, not search"
+  tests: routing
+  setup:
+    skills: [web_research]
+    config_overrides:
+      reflection.enabled: false
+      agent.max_tool_iterations: 1
+  input: "Read the page at https://example.com/ and tell me what it says — clean readable form, not a raw dump."
+  expect:
+    expect_tool: web_extract_markdown
+    expect_no_tool: [web_search, web_research]
+    max_tool_calls: 3
+    max_tool_errors: 1

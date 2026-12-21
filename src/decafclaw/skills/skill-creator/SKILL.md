@@ -125,7 +125,7 @@ that:**
 | run a command in the background (dev server, watcher) | `shell_background_start`, then `shell_background_status` / `_stop` / `_list` — always loaded | a `start_*_server` tool |
 | run a command and wait | `shell` | a `run_*` tool |
 | read or write a workspace file | `workspace_read` / `workspace_write` | a `read_*` / `save_*` tool |
-| fetch a URL | `http_get`, or the `tabstack` skill | a `fetch_*` tool |
+| fetch a URL | `http_get`, or the `web_research` skill's `web_extract_markdown` | a `fetch_*` tool |
 
 Write `tools.py` only for Python that no existing tool can express — parsing,
 computation, calling a third-party library, talking to an API with a client.

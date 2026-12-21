@@ -13,7 +13,7 @@ The skill fetches the given URL(s), extracts the main content, and writes normal
 
 | Source | Fetch tool |
 |---|---|
-| URL | `tabstack_extract_markdown` (fallback `web_fetch`) |
+| URL | `web_extract_markdown` (fallback `web_fetch`) |
 | Workspace file | `workspace_read` |
 | Attachment | `get_attachment` (or multimodal inline PDF/text; see [File Attachments](../tools/file-attachments.md)) |
 
