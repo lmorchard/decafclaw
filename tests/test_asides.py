@@ -3,10 +3,12 @@
 import asyncio
 import copy
 import json
+from pathlib import Path
+from unittest.mock import AsyncMock
 
 import pytest
 
-from decafclaw import asides
+from decafclaw import aside_actions, asides
 from decafclaw.asides import RateGate
 from decafclaw.config_types import ExtensionConfig
 from decafclaw.events import EventBus, TurnLifecycle
@@ -618,3 +620,230 @@ def test_extension_does_not_mutate_config(config):
     ext.enable(bus)
     ext.disable(bus)
     assert repr(config) == before
+
+
+# ---------------------------------------------------------------------------
+# Micro-commit evaluator/executor (#2667)
+# ---------------------------------------------------------------------------
+
+
+def _decision_reply(stub_llm, payload):
+    stub_llm.response = {
+        "content": json.dumps(payload),
+        "role": "assistant",
+        "tool_calls": None,
+        "usage": {},
+    }
+
+
+def _aside_record(**kwargs):
+    params = {"origin_conv_id": "origin-conv", "topic": "stochastic foraging", "prompt": "File a page?"}
+    params.update(kwargs)
+    return asides.new_aside(**params)
+
+
+@pytest.mark.asyncio
+async def test_evaluate_answer_without_model_returns_plain_note(config, stub_llm):
+    config.default_model = ""
+    aside = _aside_record()
+    decision = await aside_actions.evaluate_answer(config, aside, "Yes, keep the CRT motif.")
+    assert decision.action == "none"
+    assert stub_llm == []
+
+
+@pytest.mark.asyncio
+async def test_evaluate_answer_sends_aside_context_to_model(config, stub_llm):
+    config.default_model = "test-model"
+    _decision_reply(stub_llm, {"action": "none"})
+    aside = _aside_record(topic="workbench gravity", prompt="File a stub?")
+    decision = await aside_actions.evaluate_answer(config, aside, "Yes, file a stub tagged #metaphor")
+    assert decision.action == "none"
+    assert len(stub_llm) == 1
+    user_content = stub_llm[0]["messages"][-1]["content"]
+    assert "workbench gravity" in user_content
+    assert "File a stub?" in user_content
+    assert "origin-conv" in user_content
+    assert "Yes, file a stub tagged #metaphor" in user_content
+
+
+@pytest.mark.asyncio
+async def test_run_micro_commit_vault_page_action(config, stub_llm, monkeypatch):
+    config.default_model = "test-model"
+    _decision_reply(
+        stub_llm,
+        {
+            "action": "vault_page",
+            "page": "Workbench Gravity",
+            "content": "A stub about workbench gravity.",
+            "frontmatter": {"tags": ["metaphor"]},
+        },
+    )
+    indexed = []
+
+    async def _fake_index(cfg, rel_path, text, source_type="memory", **kwargs):
+        indexed.append((rel_path, source_type))
+
+    monkeypatch.setattr("decafclaw.embeddings.index_entry", _fake_index)
+    aside = _aside_record()
+    outcome = await aside_actions.run_micro_commit(config, aside, "Yes, file a stub tagged #metaphor")
+    assert outcome.ok is True
+    assert outcome.action == "vault_page"
+    page = config.vault_root / "agent" / "Workbench Gravity.md"
+    assert page.is_file()
+    assert "workbench gravity" in page.read_text(encoding="utf-8").lower()
+    # The write went through the standard vault helper, so it is indexed.
+    assert any("Workbench Gravity" in rel for rel, _ in indexed)
+
+
+@pytest.mark.asyncio
+async def test_run_micro_commit_journal_action(config, stub_llm, monkeypatch):
+    config.default_model = "test-model"
+    _decision_reply(stub_llm, {"action": "journal", "content": "The CRT motif stays.", "tags": ["#aesthetics"]})
+    indexed = []
+
+    async def _fake_index(cfg, rel_path, text, source_type="memory", **kwargs):
+        indexed.append((rel_path, source_type))
+
+    monkeypatch.setattr("decafclaw.embeddings.index_entry", _fake_index)
+    aside = _aside_record()
+    outcome = await aside_actions.run_micro_commit(config, aside, "Log that the CRT motif stays, tagged #aesthetics")
+    assert outcome.ok is True
+    assert outcome.action == "journal"
+    journal_files = list(config.vault_agent_journal_dir.rglob("*.md"))
+    assert len(journal_files) == 1
+    text = journal_files[0].read_text(encoding="utf-8")
+    assert "The CRT motif stays." in text
+    assert "aesthetics" in text
+    # Journal entries are indexed with the journal source type.
+    assert indexed and indexed[0][1] == "journal"
+
+
+@pytest.mark.asyncio
+async def test_run_micro_commit_plain_note_journals_via_fallback(config, stub_llm):
+    config.default_model = "test-model"
+    _decision_reply(stub_llm, {"action": "none"})
+    aside = _aside_record(topic="pen plotter on a CRT")
+    outcome = await aside_actions.run_micro_commit(config, aside, "All good, thanks.")
+    assert outcome.ok is True
+    assert outcome.action == "note"
+    journal_files = list(config.vault_agent_journal_dir.rglob("*.md"))
+    assert len(journal_files) == 1
+    text = journal_files[0].read_text(encoding="utf-8")
+    assert "All good, thanks." in text
+    assert "pen plotter on a CRT" in text
+
+
+@pytest.mark.asyncio
+async def test_run_micro_commit_executor_failure_falls_back_to_journal(config, stub_llm, monkeypatch):
+    config.default_model = "test-model"
+    _decision_reply(stub_llm, {"action": "vault_page", "page": "P", "content": "body"})
+
+    async def _boom(ctx, *args, **kwargs):
+        raise RuntimeError("vault exploded")
+
+    monkeypatch.setattr(aside_actions, "tool_vault_write", _boom)
+    aside = _aside_record(topic="pen plotter on a CRT")
+    outcome = await aside_actions.run_micro_commit(config, aside, "Yes, keep the CRT motif.")
+    assert outcome.ok is False
+    assert outcome.action == "note"
+    assert "vault exploded" in outcome.detail
+    # The answer is never lost: the plain journal append still ran.
+    journal_files = list(config.vault_agent_journal_dir.rglob("*.md"))
+    assert len(journal_files) == 1
+    text = journal_files[0].read_text(encoding="utf-8")
+    assert "Yes, keep the CRT motif." in text
+    assert "pen plotter on a CRT" in text
+
+
+@pytest.mark.asyncio
+async def test_run_micro_commit_tool_error_result_falls_back(config, stub_llm):
+    config.default_model = "test-model"
+    _decision_reply(stub_llm, {"action": "vault_page", "page": "../escape", "content": "body"})
+    aside = _aside_record()
+    outcome = await aside_actions.run_micro_commit(config, aside, "Yes, file a stub.")
+    # The invalid page name is refused by the vault tool (error ToolResult);
+    # the executor reports failure and the answer journals cleanly.
+    assert outcome.ok is False
+    assert outcome.action == "note"
+    journal_files = list(config.vault_agent_journal_dir.rglob("*.md"))
+    assert len(journal_files) == 1
+    assert "Yes, file a stub." in journal_files[0].read_text(encoding="utf-8")
+
+
+@pytest.mark.asyncio
+async def test_run_micro_commit_provider_error_falls_back(config, stub_llm, monkeypatch):
+    config.default_model = "test-model"
+
+    async def _boom(*args, **kwargs):
+        raise RuntimeError("provider exploded")
+
+    monkeypatch.setattr(aside_actions.llm, "call_llm", _boom)
+    aside = _aside_record()
+    outcome = await aside_actions.run_micro_commit(config, aside, "Yes, keep the CRT motif.")
+    # Evaluation failure degrades to the plain-note path by design: the
+    # answer still journals cleanly and the outcome reports success.
+    assert outcome.ok is True
+    assert outcome.action == "note"
+    journal_files = list(config.vault_agent_journal_dir.rglob("*.md"))
+    assert len(journal_files) == 1
+    assert "Yes, keep the CRT motif." in journal_files[0].read_text(encoding="utf-8")
+
+
+@pytest.mark.asyncio
+async def test_run_micro_commit_unparseable_output_falls_back(config, stub_llm):
+    config.default_model = "test-model"
+    stub_llm.response = {"content": "not json at all", "role": "assistant", "tool_calls": None, "usage": {}}
+    aside = _aside_record()
+    outcome = await aside_actions.run_micro_commit(config, aside, "Yes, keep the CRT motif.")
+    assert outcome.ok is True
+    assert outcome.action == "note"
+    journal_files = list(config.vault_agent_journal_dir.rglob("*.md"))
+    assert len(journal_files) == 1
+    assert "Yes, keep the CRT motif." in journal_files[0].read_text(encoding="utf-8")
+
+
+@pytest.mark.asyncio
+async def test_run_micro_commit_fenced_json_is_parsed(config, stub_llm, monkeypatch):
+    config.default_model = "test-model"
+    stub_llm.response = {
+        "content": "```json\n" + json.dumps({"action": "journal", "content": "Fenced.", "tags": ["x"]}) + "\n```",
+        "role": "assistant",
+        "tool_calls": None,
+        "usage": {},
+    }
+    monkeypatch.setattr("decafclaw.embeddings.index_entry", AsyncMock())
+    aside = _aside_record()
+    outcome = await aside_actions.run_micro_commit(config, aside, "Log the fenced decision.")
+    assert outcome.ok is True
+    assert outcome.action == "journal"
+    journal_files = list(config.vault_agent_journal_dir.rglob("*.md"))
+    assert "Fenced." in journal_files[0].read_text(encoding="utf-8")
+
+
+@pytest.mark.asyncio
+async def test_run_micro_commit_never_writes_conversation_archive(config, stub_llm, monkeypatch):
+    config.default_model = "test-model"
+    _decision_reply(stub_llm, {"action": "vault_page", "page": "P", "content": "body"})
+    monkeypatch.setattr("decafclaw.embeddings.index_entry", AsyncMock())
+    aside = _aside_record()
+    await aside_actions.run_micro_commit(config, aside, "Yes, file a stub.")
+    # The primary conversation (and any archive) is untouched: the executor
+    # runs in an isolated child context with skip_archive=True.
+    assert list(Path(config.agent.data_home).rglob("archive.jsonl")) == []
+
+
+@pytest.mark.asyncio
+async def test_run_micro_commit_vault_page_stays_outside_confirmation_gate(config, stub_llm, monkeypatch):
+    """A page name that would need interactive confirmation is relocated under
+    the agent's own vault folder, where the non-interactive write gate allows
+    it — the micro-commit must never stall on a confirmation nobody can answer."""
+    config.default_model = "test-model"
+    _decision_reply(stub_llm, {"action": "vault_page", "page": "User Notes/Workbench Gravity", "content": "body"})
+    monkeypatch.setattr("decafclaw.embeddings.index_entry", AsyncMock())
+    aside = _aside_record()
+    outcome = await aside_actions.run_micro_commit(config, aside, "Yes, file a stub.")
+    assert outcome.ok is True
+    assert outcome.action == "vault_page"
+    assert (config.vault_root / "agent" / "User Notes" / "Workbench Gravity.md").is_file()
+    # Nothing landed at the vault root (the confirmation-gated location).
+    assert not (config.vault_root / "User Notes").exists()

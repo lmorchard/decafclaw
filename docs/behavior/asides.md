@@ -67,6 +67,27 @@ Enable it per agent through `config.extensions`:
   `workspace/asides_snooze.json`, which the gate consults before every
   emission. The clock is injectable, so tests never sleep.
 
+### Micro-commit execution (#2667)
+
+`aside_actions.py` is the bounded evaluator/executor behind **Answer**:
+
+- **Evaluate** — exactly one `llm.call_llm` call (the agent's default model,
+  `effective_default_model`) receives the aside's `topic`, `prompt`,
+  `origin_conv_id`, and the user's `answer`, and returns a strict JSON
+  decision: `vault_page`, `journal`, or `none`. No model configured, a
+  provider error, or unparseable output all degrade to `none` — the answer
+  is never lost.
+- **Execute** — the decided write runs through the standard vault tools
+  (`tool_vault_write` / `tool_vault_journal_append`) inside an isolated
+  child Context (`skip_archive=True`), so the write is indexed for semantic
+  search and the primary conversation's history and `archive.jsonl` are
+  never touched. Because the child has no confirmation UI, a page name that
+  would require interactive confirmation is relocated under the agent's own
+  vault folder (`vault.agent_folder`), where the write gate allows it.
+- **Fail safe** — any execution failure falls back to the plain journal
+  append (`asides.record_aside_answer`); the aside still closes and the
+  answer survives in both the aside record and the journal.
+
 ### Storage
 
 Asides live in `workspace/asides.jsonl` — one JSON object per line, appended
@@ -86,8 +107,15 @@ margin-tray stack beside the chat, with the three resolution actions:
 
 - **Dismiss** — `POST /api/asides/{id}/dismiss`; the card evaporates.
 - **Answer** (micro-commit, the 1-turn rule) —
-  `POST /api/asides/{id}/answer` with a one-line `answer`; the answer is
-  journaled into today's vault journal entry and the aside closes.
+  `POST /api/asides/{id}/answer` with a one-line `answer`. The answer runs
+  through the bounded 1-turn evaluator/executor in `aside_actions.py`
+  (#2667): one LLM call classifies it as a vault-page action, a tagged
+  journal entry, or a plain note. An instruction like *"Yes, file a stub
+  tagged #metaphor"* creates or updates the vault page through the standard
+  vault helpers (so the write is indexed and immediately searchable); a
+  plain factual reply — or any execution failure — journals cleanly into
+  today's vault journal entry. The aside closes either way, and the primary
+  conversation's history and `archive.jsonl` are never touched.
 - **Fork** — `POST /api/asides/{id}/fork` creates a dedicated session
   through the shared `ConversationIndex` and queues the aside topic/prompt as
   its kickoff user turn (with `source_conv_id` recorded in turn metadata),
@@ -100,6 +128,7 @@ the three actions above, all under `/api/asides` in `web/aside_routes.py`.
 ## Files
 
 - `src/decafclaw/asides.py` — store, snooze state, `RateGate`, journal side effect.
+- `src/decafclaw/aside_actions.py` — bounded 1-turn micro-commit evaluator/executor for answers (#2667).
 - `src/decafclaw/extensions/aside_observer.py` — the `ON_TURN_SETTLE` observer.
 - `src/decafclaw/web/aside_routes.py` — REST resource.
 - `src/decafclaw/web/static/components/aside-tray.js` — margin tray UI.

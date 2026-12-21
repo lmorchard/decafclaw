@@ -12,7 +12,9 @@ turn settles. Endpoints under ``/api/asides`` implement the bounded
 - ``GET  /api/asides`` — list aside records (newest first) plus snooze state.
 - ``POST /api/asides/{id}/dismiss`` — the aside quietly evaporates.
 - ``POST /api/asides/{id}/answer`` — a one-line micro-commit answer is
-  recorded (and journaled); the aside closes.
+  evaluated and, when it carries an instruction, executed as a bounded
+  1-turn vault/journal action (``decafclaw.aside_actions``); the aside
+  closes either way.
 - ``POST /api/asides/{id}/fork`` — branch the topic into a fresh dedicated
   session via the conversation index (and the manager's turn queue), leaving
   the primary conversation untouched.
@@ -30,7 +32,7 @@ from fastapi import APIRouter, Request
 from pydantic import BaseModel
 from starlette.responses import JSONResponse
 
-from .. import asides, embers
+from .. import aside_actions, asides, embers
 from .http_auth import _authenticated
 
 log = logging.getLogger(__name__)
@@ -163,7 +165,16 @@ async def aside_dismiss(request: Request, username: str, id: str) -> JSONRespons
 
 @_authenticated
 async def aside_answer(request: Request, username: str, id: str, body: AsideAnswerRequest) -> JSONResponse:
-    """Micro-commit: record a 1-line answer, journal it, and close the aside."""
+    """Micro-commit: evaluate the answer, execute any vault/journal action,
+    journal the note, and close the aside (#2667).
+
+    The answer runs through the bounded 1-turn evaluator/executor in
+    :mod:`decafclaw.aside_actions`: an instruction like *"Yes, file a stub
+    tagged #metaphor"* creates or updates the appropriate vault page (via the
+    standard vault helpers, so it is indexed), while a plain factual reply —
+    or any execution failure — still journals cleanly. The primary
+    conversation's history and ``archive.jsonl`` are never touched.
+    """
     config = request.app.state.config
     answer = (body.answer or "").strip()
     if not answer:
@@ -173,7 +184,14 @@ async def aside_answer(request: Request, username: str, id: str, body: AsideAnsw
         return JSONResponse({"error": "aside not found"}, status_code=404)
     if existing.get("status") != "pending":
         return JSONResponse({"error": f"aside already {existing.get('status')}"}, status_code=409)
-    asides.record_aside_answer(config, existing, answer)
+    outcome = await aside_actions.run_micro_commit(
+        config,
+        existing,
+        answer,
+        event_bus=request.app.state.event_bus,
+    )
+    if not outcome.ok:
+        log.warning("Aside %s micro-commit fell back to plain journal: %s", id, outcome.detail)
     updated = asides.resolve_aside(config, id, "answered", extra={"answer": answer})
     if updated is None:
         return JSONResponse({"error": "aside not found or already resolved"}, status_code=404)
