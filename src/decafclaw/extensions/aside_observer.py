@@ -29,6 +29,12 @@ Strict governors (acceptance criterion 5): at most one aside per
 day (default 3), a manual snooze shared with the REST API, and suppression
 while a high-tempo tool run is in flight (a settled transcript whose tool
 messages exceed ``max_tool_messages`` is ignored).
+
+Ignored asides also stay ephemeral (#2669): each settled interactive turn in
+an aside's origin conversation counts toward ``auto_expire_after_turns``
+(default 2); past that the aside resolves to ``evaporated`` and
+``aside_resolved`` is published, tucking it out of the margin tray while the
+record remains in ``asides.jsonl``.
 """
 
 from __future__ import annotations
@@ -54,6 +60,10 @@ _DEFAULT_MIN_INTERVAL_SECONDS = 1800.0
 _DEFAULT_MAX_PER_DAY = 3
 _DEFAULT_MAX_TRANSCRIPT_CHARS = 12000
 _DEFAULT_MAX_TOOL_MESSAGES = 8
+
+# Auto-tuck (#2669): an unclicked aside evaporates after this many settled
+# interactive turns in its origin conversation. ``0`` (or less) disables it.
+_DEFAULT_AUTO_EXPIRE_AFTER_TURNS = 2
 
 # Bounds for the evaluator's vault context (#2666): top retrieval hits,
 # query length from the turn text, and per-page summary length.
@@ -368,8 +378,19 @@ class AsideObserverExtension(BaseExtension):
             self.max_tool_messages = int(self.options.get("max_tool_messages", _DEFAULT_MAX_TOOL_MESSAGES))
         except (TypeError, ValueError):
             self.max_tool_messages = _DEFAULT_MAX_TOOL_MESSAGES
+        try:
+            self.auto_expire_after_turns = int(
+                self.options.get("auto_expire_after_turns", _DEFAULT_AUTO_EXPIRE_AFTER_TURNS)
+            )
+        except (TypeError, ValueError):
+            self.auto_expire_after_turns = _DEFAULT_AUTO_EXPIRE_AFTER_TURNS
         self._clock = clock
         self._event_bus: Any = None
+        # aside_id -> settled turns counted since it was first seen pending
+        # (#2669 auto-tuck). In-memory: a restart re-anchors each aside at its
+        # next settled turn, the fail-safe direction (it lives longer, never
+        # dies early).
+        self._aside_settles: dict[str, int] = {}
         self.rate_gate = asides.RateGate(
             min_interval_seconds=self.min_interval_seconds,
             max_per_day=self.max_per_day,
@@ -384,6 +405,53 @@ class AsideObserverExtension(BaseExtension):
         self.subscription_ids = [bus.subscribe(TurnLifecycle.ON_TURN_SETTLE, self.on_turn_settle_hook)]
         return self.subscription_ids
 
+    async def _auto_tuck_pending(self, ctx: Any) -> None:
+        """Evaporate ignored asides whose origin conversation moved on (#2669).
+
+        Each settled interactive turn in ``ctx.conv_id`` counts as one
+        subsequent turn for every pending aside it raised. After
+        ``auto_expire_after_turns`` of them the aside resolves to
+        ``evaporated`` and ``aside_resolved`` is published, so the margin tray
+        clears it quietly while the record stays in ``asides.jsonl``. Tucking
+        is independent of the emission governors below: it runs even during
+        high-tempo tool runs and rate-limited turns. Never raises — a tuck
+        failure must not disturb a settled turn or block emission.
+        """
+        if self.auto_expire_after_turns <= 0:
+            return
+        conv_id = str(getattr(ctx, "conv_id", "") or "")
+        if not conv_id:
+            return
+        try:
+            records = asides.read_asides(self.config)
+            pending_ids = {str(r.get("id")) for r in records if r.get("status") == "pending" and r.get("id")}
+            expired: list[str] = []
+            for record in records:
+                if record.get("status") != "pending" or str(record.get("origin_conv_id") or "") != conv_id:
+                    continue
+                aside_id = str(record.get("id") or "")
+                if not aside_id:
+                    continue
+                settles = self._aside_settles.get(aside_id, 0) + 1
+                if settles < self.auto_expire_after_turns:
+                    self._aside_settles[aside_id] = settles
+                    continue
+                self._aside_settles.pop(aside_id, None)
+                updated = asides.resolve_aside(self.config, aside_id, "evaporated")
+                if updated is None:
+                    # Resolved by a click in the meantime — nothing to tuck.
+                    continue
+                expired.append(aside_id)
+                log.debug("Aside %s auto-evaporated after %d settled turns in %s", aside_id, settles, conv_id)
+            # Drop counters for asides that are no longer pending anywhere
+            # (e.g. the user answered or forked them through the REST API).
+            for aside_id in [a for a in self._aside_settles if a not in pending_ids]:
+                del self._aside_settles[aside_id]
+            for aside_id in expired:
+                await asides.publish_aside_event(self._event_bus, "aside_resolved", id=aside_id, status="evaporated")
+        except Exception as e:  # noqa: BLE001 - auto-tuck must never disturb a settled turn
+            log.warning("Aside auto-tuck failed open for conv %s: %s", conv_id, e)
+
     async def on_turn_settle_hook(self, ctx: Any, transcript: list[dict[str, Any]]) -> None:
         """Evaluate one settled turn; never raise into the turn dispatch."""
         try:
@@ -394,6 +462,9 @@ class AsideObserverExtension(BaseExtension):
     async def _handle(self, ctx: Any, transcript: list[dict[str, Any]]) -> None:
         if not self.is_enabled_for_turn(ctx):
             return
+        # Auto-tuck first (#2669): independent of the emission governors, so
+        # stale pending asides evaporate even when this turn raises no new one.
+        await self._auto_tuck_pending(ctx)
         # Suppress during high-tempo tool runs: a settled transcript dominated
         # by tool chatter means an active build/test/git loop.
         if self.max_tool_messages >= 0 and _count_tool_messages(transcript) > self.max_tool_messages:

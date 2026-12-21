@@ -50,7 +50,9 @@ EMISSIONS_FILENAME = "asides_emissions.json"
 
 #: Lifecycle states of an aside record. ``stashed`` and ``evaporated`` close
 #: ambient ember records (#2153): stashed journals the connection, evaporated
-#: means navigation moved on before the user clicked.
+#: means navigation moved on before the user clicked. Turn-settled asides also
+#: close as ``evaporated`` when their origin conversation takes enough
+#: subsequent turns without a click (#2669 auto-tuck).
 ASIDE_STATUSES = ("pending", "dismissed", "answered", "forked", "stashed", "evaporated")
 
 #: One process can run several conversation turns at once; this lock keeps

@@ -24,7 +24,10 @@ const EMBER_ICONS = { rhyme: '⚡', person: '👤', meme: '💡' };
  *
  * Push-driven: app.js re-dispatches `aside-created` / `aside-resolved` /
  * `aside-snoozed` window events from the WebSocket, and `ws-connected`
- * re-seeds the list via REST after a reconnect.
+ * re-seeds the list via REST after a reconnect. The header's Snooze button
+ * toggles the quiet period: while snoozed it reads **Snoozed** and a click
+ * posts `seconds: 0` to end it early (#2669); pushed `snooze_until`
+ * timestamps keep every tab converging on one state.
  */
 export class AsideTray extends LitElement {
   static properties = {
@@ -54,8 +57,13 @@ export class AsideTray extends LitElement {
     this._onWsConnected = () => this.#refresh();
     this._onAsideCreated = (/** @type {Event} */ e) => this.#applyCreated(/** @type {CustomEvent} */ (e));
     this._onAsideResolved = (/** @type {Event} */ e) => this.#applyResolved(/** @type {CustomEvent} */ (e));
-    this._onAsideSnoozed = () => {
-      this._snoozed = true;
+    this._onAsideSnoozed = (/** @type {Event} */ e) => {
+      const detail = /** @type {CustomEvent} */ (e).detail;
+      // Unsnooze posts ``seconds: 0`` (#2669), so compare the pushed
+      // timestamp against the clock instead of assuming a push always means
+      // snoozed — that keeps every tab and reload converging on one state.
+      const until = detail ? Number(detail.snooze_until) : Number.NaN;
+      this._snoozed = Number.isFinite(until) ? until > Date.now() / 1000 : true;
     };
   }
 
@@ -166,12 +174,17 @@ export class AsideTray extends LitElement {
     }
   }
 
-  async #snooze() {
+  async #toggleSnooze() {
+    // Unsnooze reuses the same endpoint with ``seconds: 0`` (#2669): the
+    // quiet period ends early and the server's ``snooze_until`` keeps this
+    // tab and every other tab in sync.
+    const seconds = this._snoozed ? 0 : 3600;
     try {
-      await DefaultService.asideSnoozeApiAsidesSnoozePost({ seconds: 3600 });
-      this._snoozed = true;
+      const result = await DefaultService.asideSnoozeApiAsidesSnoozePost({ seconds });
+      const until = result ? Number(result.snooze_until) : Number.NaN;
+      this._snoozed = Number.isFinite(until) ? until > Date.now() / 1000 : !this._snoozed;
     } catch (_e) {
-      // ignore
+      // Leave the state unchanged so the user can retry.
     }
   }
 
@@ -184,8 +197,9 @@ export class AsideTray extends LitElement {
       <aside class="aside-tray" aria-label="Agent asides">
         <div class="aside-tray-header">
           <span class="aside-tray-title">Asides</span>
-          <button type="button" class="aside-tray-snooze" title="Snooze asides for an hour"
-            @click=${this.#snooze}>${this._snoozed ? 'Snoozed' : 'Snooze'}</button>
+          <button type="button" class="aside-tray-snooze ${this._snoozed ? 'aside-tray-snooze-on' : ''}"
+            title=${this._snoozed ? 'Asides are snoozed — click to resume them' : 'Snooze asides for an hour'}
+            @click=${() => this.#toggleSnooze()}>${this._snoozed ? 'Snoozed' : 'Snooze'}</button>
           <button type="button" class="aside-tray-collapse" @click=${() => { this._collapsed = !this._collapsed; }}>
             ${this._collapsed ? '+' : '–'}
           </button>

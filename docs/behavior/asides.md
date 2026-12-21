@@ -47,12 +47,26 @@ Enable it per agent through `config.extensions`:
         "min_interval_seconds": 1800,
         "max_per_day": 3,
         "max_tool_messages": 8,
-        "pre_screen": true
+        "pre_screen": true,
+        "auto_expire_after_turns": 2
       }
     }
   }
 }
 ```
+
+### Auto-tuck of ignored asides (#2669)
+
+Unclicked asides stay ephemeral. Each settled **interactive** turn in an
+aside's `origin_conv_id` counts as one subsequent turn for that aside; after
+`auto_expire_after_turns` of them (default 2, `0` or less disables) the aside
+resolves to `evaporated` and `aside_resolved` is published, so the margin tray
+clears it quietly. The record stays in `asides.jsonl` — nothing is lost, and
+a user click racing the tuck wins (the resolver is idempotent). Tucking runs
+before the emission governors, so high-tempo tool runs and rate-limited turns
+still count. The per-aside turn counters are in-memory: a restart re-anchors
+each aside at its next settled turn (the fail-safe direction — it lives
+longer, never dies early).
 
 ### Strict governors
 
@@ -65,7 +79,9 @@ Enable it per agent through `config.extensions`:
   than `max_tool_messages` tool messages is ignored.
 - Manual snooze: `POST /api/asides/snooze` writes
   `workspace/asides_snooze.json`, which the gate consults before every
-  emission. The clock is injectable, so tests never sleep.
+  emission. The clock is injectable, so tests never sleep. Unsnooze is the
+  same endpoint with `seconds: 0` (#2669): the quiet period ends early and
+  the tray's Snooze button toggles between the two states.
 
 ### Micro-commit execution (#2667)
 
@@ -124,6 +140,10 @@ margin-tray stack beside the chat, with the three resolution actions:
 
 REST endpoints: `GET /api/asides` (list newest-first plus snooze state) and
 the three actions above, all under `/api/asides` in `web/aside_routes.py`.
+The tray header's Snooze button toggles: while snoozed it reads **Snoozed**
+and a click posts `seconds: 0` to end the quiet period early; pushed
+`aside_snoozed` events carry `snooze_until`, so every tab and reload
+converges on the same state (#2669).
 
 ## Files
 
@@ -137,7 +157,7 @@ the three actions above, all under `/api/asides` in `web/aside_routes.py`.
 
 ## Configuration
 
-Enabled per agent under `config.extensions.aside_observer` (options: `model`, `min_interval_seconds`, `max_per_day`, `max_tool_messages`, `pre_screen`); see [Configuration — skills, extensions, env](../setup/config.md#skills-extensions-env).
+Enabled per agent under `config.extensions.aside_observer` (options: `model`, `min_interval_seconds`, `max_per_day`, `max_tool_messages`, `pre_screen`, `auto_expire_after_turns`); see [Configuration — skills, extensions, env](../setup/config.md#skills-extensions-env).
 
 ## See also
 

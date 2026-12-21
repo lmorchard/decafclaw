@@ -1,6 +1,7 @@
 """Tests for the asides REST endpoints (#2150)."""
 
 import json
+import time
 
 import pytest
 from httpx import ASGITransport, AsyncClient
@@ -385,3 +386,26 @@ async def test_snooze_persists_and_publishes(authed_client, http_config, bus):
     assert data["snooze_until"] > 0
     assert any(e.get("type") == "aside_snoozed" for e in published)
     assert asides.read_snooze(http_config) == pytest.approx(data["snooze_until"])
+
+
+@pytest.mark.asyncio
+async def test_snooze_zero_ends_the_quiet_period(authed_client, http_config, bus):
+    """Unsnooze is the same endpoint with ``seconds: 0`` (#2669): the stored
+    state must read back as inactive, so every tab and reload converges."""
+    asides.write_snooze(http_config, 3600)
+    published = []
+
+    async def _record(event):
+        published.append(event)
+
+    bus.subscribe(_record)
+
+    resp = await authed_client.post("/api/asides/snooze", json={"seconds": 0})
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["ok"] is True
+    assert data["snooze_until"] <= time.time() + 5, "seconds: 0 must land in the past"
+    assert any(e.get("type") == "aside_snoozed" for e in published)
+
+    listing = await authed_client.get("/api/asides")
+    assert listing.json()["snoozed"] is False

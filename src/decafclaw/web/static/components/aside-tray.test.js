@@ -205,3 +205,65 @@ it('adds pushed embers without refetching', async () => {
   expect(el.querySelector('.ember-pill')?.textContent).toContain('Jane Doe');
   expect(fetchMock).toHaveBeenCalledTimes(1);
 });
+
+// -- Snooze toggle and state sync (#2669) ------------------------------------------
+
+function snoozeMock() {
+  fetchMock = vi.fn((url, opts) => {
+    if (String(url).includes('/snooze')) {
+      const body = JSON.parse(String(opts.body));
+      const until = body.seconds > 0 ? Date.now() / 1000 + body.seconds : Date.now() / 1000;
+      return Promise.resolve(json({ ok: true, snooze_until: until }));
+    }
+    return Promise.resolve(json({ asides: [aside], snoozed: false }));
+  });
+  vi.stubGlobal('fetch', fetchMock);
+}
+
+it('snooze button toggles: an hour of quiet, then unsnooze with seconds 0', async () => {
+  snoozeMock();
+  const el = await mount();
+  const btn = el.querySelector('.aside-tray-snooze');
+  expect(btn.textContent.trim()).toBe('Snooze');
+  btn.click();
+  await vi.waitFor(() => expect(el._snoozed).toBe(true));
+  expect(fetchMock).toHaveBeenCalledWith(
+    '/api/asides/snooze',
+    expect.objectContaining({ method: 'POST', body: JSON.stringify({ seconds: 3600 }) }),
+  );
+  await vi.waitFor(() => expect(btn.textContent.trim()).toBe('Snoozed'));
+  btn.click();
+  await vi.waitFor(() => expect(el._snoozed).toBe(false));
+  expect(fetchMock).toHaveBeenCalledWith(
+    '/api/asides/snooze',
+    expect.objectContaining({ method: 'POST', body: JSON.stringify({ seconds: 0 }) }),
+  );
+  await vi.waitFor(() => expect(btn.textContent.trim()).toBe('Snooze'));
+});
+
+it('reflects snooze state pushed from another tab, including unsnooze', async () => {
+  const el = await mount();
+  window.dispatchEvent(new CustomEvent('aside-snoozed', { detail: { snooze_until: Date.now() / 1000 + 3600 } }));
+  await el.updateComplete;
+  expect(el._snoozed).toBe(true);
+  expect(el.querySelector('.aside-tray-snooze').textContent.trim()).toBe('Snoozed');
+  // Unsnooze from another tab posts seconds: 0 — the past timestamp must win.
+  window.dispatchEvent(new CustomEvent('aside-snoozed', { detail: { snooze_until: Date.now() / 1000 - 5 } }));
+  await el.updateComplete;
+  expect(el._snoozed).toBe(false);
+  expect(el.querySelector('.aside-tray-snooze').textContent.trim()).toBe('Snooze');
+});
+
+it('shows the active snooze after a reload', async () => {
+  fetchMock = vi.fn((url) =>
+    Promise.resolve(
+      String(url).includes('/api/asides') && !String(url).includes('/asides/')
+        ? json({ asides: [aside], snoozed: true })
+        : json({ ok: true }),
+    ),
+  );
+  vi.stubGlobal('fetch', fetchMock);
+  const el = await mount();
+  expect(el._snoozed).toBe(true);
+  expect(el.querySelector('.aside-tray-snooze').textContent.trim()).toBe('Snoozed');
+});

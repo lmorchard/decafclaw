@@ -847,3 +847,117 @@ async def test_run_micro_commit_vault_page_stays_outside_confirmation_gate(confi
     assert (config.vault_root / "agent" / "User Notes" / "Workbench Gravity.md").is_file()
     # Nothing landed at the vault root (the confirmation-gated location).
     assert not (config.vault_root / "User Notes").exists()
+
+
+# ---------------------------------------------------------------------------
+# Auto-tuck of ignored asides (#2669)
+# ---------------------------------------------------------------------------
+
+
+def _seed_pending_aside(config, conv_id="test-conv", **kwargs):
+    params = {"origin_conv_id": conv_id, "topic": "stochastic foraging", "prompt": "File a page?"}
+    params.update(kwargs)
+    aside = asides.new_aside(**params)
+    asides.append_aside(config, aside)
+    return aside
+
+
+def _capturing_bus():
+    bus = EventBus()
+    published = []
+
+    async def _record(event):
+        published.append(event)
+
+    bus.subscribe(_record)
+    return bus, published
+
+
+@pytest.mark.asyncio
+async def test_auto_tuck_expires_aside_after_configured_settled_turns(config, ctx, stub_llm):
+    seeded = _seed_pending_aside(config)
+    bus, published = _capturing_bus()
+    ext = _extension(config, auto_expire_after_turns=2)
+    ext.enable(bus)
+
+    # First settled turn after the aside: below the threshold — stays pending.
+    await ext.on_turn_settle_hook(ctx, _quiet_transcript())
+    record = asides.get_aside(config, seeded["id"])
+    assert record is not None and record["status"] == "pending"
+
+    # Second settled turn: the conversation moved on without a click — tuck it.
+    await ext.on_turn_settle_hook(ctx, _quiet_transcript())
+    record = asides.get_aside(config, seeded["id"])
+    assert record is not None, "an auto-tucked aside stays in asides.jsonl"
+    assert record["status"] == "evaporated"
+    assert record["resolved_at"]
+    pushes = [e for e in published if e.get("type") == "aside_resolved"]
+    assert len(pushes) == 1
+    assert pushes[0]["id"] == seeded["id"]
+    assert pushes[0]["status"] == "evaporated"
+
+
+@pytest.mark.asyncio
+async def test_auto_tuck_threshold_one_evaporates_on_next_turn(config, ctx, stub_llm):
+    seeded = _seed_pending_aside(config)
+    ext = _extension(config, auto_expire_after_turns=1)
+    await ext.on_turn_settle_hook(ctx, _quiet_transcript())
+    assert asides.get_aside(config, seeded["id"])["status"] == "evaporated"
+
+
+@pytest.mark.asyncio
+async def test_auto_tuck_zero_disables(config, ctx, stub_llm):
+    seeded = _seed_pending_aside(config)
+    ext = _extension(config, auto_expire_after_turns=0)
+    for _ in range(5):
+        await ext.on_turn_settle_hook(ctx, _quiet_transcript())
+    assert asides.get_aside(config, seeded["id"])["status"] == "pending"
+
+
+@pytest.mark.asyncio
+async def test_auto_tuck_ignores_other_conversations(config, ctx, stub_llm):
+    seeded = _seed_pending_aside(config, conv_id="other-conv")
+    ext = _extension(config, auto_expire_after_turns=1)
+    for _ in range(3):
+        await ext.on_turn_settle_hook(ctx, _quiet_transcript())
+    assert asides.get_aside(config, seeded["id"])["status"] == "pending"
+
+
+@pytest.mark.asyncio
+async def test_auto_tuck_runs_during_high_tempo_tool_runs(config, ctx, stub_llm):
+    """Tucking is independent of the emission governors: a settled transcript
+    dominated by tool chatter suppresses new asides but still counts as a
+    subsequent turn for pending ones."""
+    seeded = _seed_pending_aside(config)
+    ext = _extension(config, auto_expire_after_turns=1, max_tool_messages=2)
+    await ext.on_turn_settle_hook(ctx, _tool_run_transcript())
+    assert asides.get_aside(config, seeded["id"])["status"] == "evaporated"
+
+
+@pytest.mark.asyncio
+async def test_auto_tuck_does_not_block_emission(config, ctx, stub_llm):
+    _llm_reply(stub_llm)
+    seeded = _seed_pending_aside(config)
+    ext = _extension(config, auto_expire_after_turns=1, min_interval_seconds=0.0)
+    await ext.on_turn_settle_hook(ctx, _concept_transcript())
+    records = {r["id"]: r for r in asides.read_asides(config)}
+    assert records[seeded["id"]]["status"] == "evaporated"
+    assert len(records) == 2, "the new aside raised this turn is still appended"
+    fresh = [r for r in records.values() if r["id"] != seeded["id"]]
+    assert fresh[0]["status"] == "pending"
+
+
+@pytest.mark.asyncio
+async def test_auto_tuck_fails_open(config, ctx, stub_llm, monkeypatch):
+    _llm_reply(stub_llm)
+    ext = _extension(config, auto_expire_after_turns=1)
+
+    def _boom(*args, **kwargs):
+        raise OSError("asides store unreadable")
+
+    monkeypatch.setattr(asides, "read_asides", _boom)
+    await ext.on_turn_settle_hook(ctx, _concept_transcript())  # must not raise
+    monkeypatch.undo()
+    records = asides.read_asides(config)
+    assert len(records) == 1
+    assert records[0]["status"] == "pending"
