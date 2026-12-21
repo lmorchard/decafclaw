@@ -197,4 +197,10 @@ def main():
 
         raise SystemExit(work_item_main(sys.argv[2:]))
 
+    # CLI subcommand: decafclaw trigger <id> [message...] | list | add | enable | disable | runs | status
+    if len(sys.argv) > 1 and sys.argv[1] == "trigger":
+        from .triggers import trigger_main
+
+        raise SystemExit(trigger_main(sys.argv[2:]))
+
     start_app()

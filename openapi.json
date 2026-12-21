@@ -5062,6 +5062,77 @@
         }
       }
     },
+    "/api/triggers/{trigger_id}/webhook": {
+      "post": {
+        "summary": "Trigger Webhook",
+        "description": "POST /api/triggers/{trigger_id}/webhook \u2014 authenticated trigger delivery.",
+        "operationId": "trigger_webhook_api_triggers__trigger_id__webhook_post",
+        "parameters": [
+          {
+            "name": "trigger_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Trigger Id"
+            }
+          },
+          {
+            "name": "Authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Bearer token from the trigger definition (or use the X-Webhook-Token header)."
+          },
+          {
+            "name": "X-Webhook-Token",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Alternative to Authorization: Bearer for hook runners that cannot set it."
+          }
+        ],
+        "responses": {
+          "202": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TriggerWebhookResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {}
+            },
+            "text/plain": {
+              "schema": {
+                "type": "string"
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/browser/tab": {
       "post": {
         "summary": "Browser Tab",
@@ -8358,6 +8429,29 @@
           "ok"
         ],
         "title": "TabFingerprintResponse"
+      },
+      "TriggerWebhookResponse": {
+        "properties": {
+          "trigger_id": {
+            "type": "string",
+            "title": "Trigger Id"
+          },
+          "delivery_id": {
+            "type": "string",
+            "title": "Delivery Id"
+          },
+          "conv_id": {
+            "type": "string",
+            "title": "Conv Id"
+          }
+        },
+        "type": "object",
+        "required": [
+          "trigger_id",
+          "delivery_id",
+          "conv_id"
+        ],
+        "title": "TriggerWebhookResponse"
       },
       "UserResponse": {
         "properties": {
