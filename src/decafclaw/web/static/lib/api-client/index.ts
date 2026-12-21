@@ -93,6 +93,7 @@ export type { SystemConversationListingItem } from './models/SystemConversationL
 export type { SystemConversationListingResponse } from './models/SystemConversationListingResponse';
 export type { TabFingerprintRequest } from './models/TabFingerprintRequest';
 export type { TabFingerprintResponse } from './models/TabFingerprintResponse';
+export type { TriggerWebhookResponse } from './models/TriggerWebhookResponse';
 export type { UserResponse } from './models/UserResponse';
 export type { ValidationError } from './models/ValidationError';
 export { VaultCompletion } from './models/VaultCompletion';

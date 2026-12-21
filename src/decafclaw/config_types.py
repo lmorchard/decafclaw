@@ -145,6 +145,15 @@ class CompactionConfig:
     # (``context_window_size > 0``), the effective threshold is
     # ``int(context_window_size * ratio)`` instead of the fixed cap.
     threshold_ratio: float | None = None
+    # Eager background compaction watermark (#2662). When set to a ratio in
+    # (0, 1], a turn that settles with prompt tokens above
+    # ``ratio * threshold`` (but below the hard threshold) stages a
+    # precomputed summary in memory via an out-of-band task; the next
+    # ``maybe_compact`` over the hard threshold adopts that summary — if
+    # the live history prefix still matches the snapshot — instead of
+    # stalling the turn on the summarizer LLM. ``None`` (default) disables
+    # eager staging. Env: ``COMPACTION_EAGER_THRESHOLD_RATIO``.
+    eager_threshold_ratio: float | None = None
     preserve_turns: int = 2
     memory_sweep_enabled: bool = True
     # Bound on the awaited pre-compaction memory sweep (#2446). The sweep
@@ -1181,6 +1190,26 @@ class FileWatchConfig:
     max_timeout_sec: int = 86400
     max_watches_per_conversation: int = 16
     notify_on_timeout: bool = False
+
+
+@dataclass
+class TriggerConfig:
+    """Configuration for external triggers (#2734). See docs/behavior/triggers.md.
+
+    ``poll_interval_sec`` bounds the latency between a CLI/webhook delivery
+    landing in the durable queue and the dispatcher claiming it.
+    ``max_payload_bytes`` caps webhook request bodies; a trigger definition
+    with a positive ``max_payload_bytes`` overrides this default.
+    ``max_attempts`` bounds delivery retries before a delivery is failed out
+    of the queue; ``max_concurrent_deliveries`` bounds how many trigger turns
+    may be in flight at once.
+    """
+
+    enabled: bool = True
+    poll_interval_sec: float = 1.0
+    max_payload_bytes: int = 65536
+    max_attempts: int = 3
+    max_concurrent_deliveries: int = 4
 
 
 @dataclass

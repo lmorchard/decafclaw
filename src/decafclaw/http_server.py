@@ -36,6 +36,7 @@ from .web.models_routes import models_router
 from .web.notification_routes import notification_router
 from .web.schedule_routes import schedule_router
 from .web.terminal_routes import terminal_router
+from .web.trigger_routes import trigger_router
 from .web.vault_routes import vault_router
 from .web.widget_routes import widget_router
 from .web.workspace_paths import (
@@ -1236,6 +1237,9 @@ def create_app(config, event_bus, app_ctx=None, manager=None) -> FastAPI:
         # The deploy-watch trigger's routes live in web/deploy_watch_routes.py (#2334).
         # Appended last so existing OpenAPI path order is undisturbed.
         *deploy_watch_router.routes,
+        # The external triggers' webhook route lives in web/trigger_routes.py (#2734).
+        # Appended last so existing OpenAPI path order is undisturbed.
+        *trigger_router.routes,
         # The browser ambient-ember ingest route lives in web/browser_routes.py
         # (#2153), and the Linkding save route for the browser sidecar lives in
         # web/linkding_routes.py (#2154). Both appended last so existing

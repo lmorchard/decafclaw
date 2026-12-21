@@ -765,6 +765,68 @@ def _determine_compaction_mode(
     )
 
 
+async def _emit_compaction_end(
+    ctx: "Context",
+    config,
+    conv_id: str,
+    *,
+    success: bool,
+    before_messages: int,
+    after_messages: int,
+    elapsed_sec: float,
+    estimated_tokens_before: int,
+    estimated_tokens_after: int | None,
+    history_tokens_before: int | None,
+    history_tokens_after: int | None,
+) -> None:
+    """Emit ``compaction_end`` and append the archive compaction record.
+
+    Shared by ``compact_history`` and the eager-adoption path
+    (:mod:`decafclaw.compaction.eager`) so both produce identical wire and
+    archive output. Both steps are fail-open: a subscriber error or an
+    archive-write failure is logged, never raised into the compaction.
+    """
+    await ctx.publish(
+        "compaction_end",
+        success=success,
+        before_messages=before_messages,
+        after_messages=after_messages,
+        elapsed_sec=elapsed_sec,
+        estimated_tokens_before=estimated_tokens_before,
+        estimated_tokens_after=estimated_tokens_after,
+        history_tokens_before=history_tokens_before,
+        history_tokens_after=history_tokens_after,
+    )
+    try:
+        from ..archive import append_message
+        from ..compaction_display import compaction_notice
+
+        notice_text = compaction_notice(
+            success,
+            before=before_messages,
+            after=after_messages,
+            elapsed=elapsed_sec,
+            est_tokens=estimated_tokens_before,
+        )
+        compaction_record = {
+            "role": "compaction",
+            "content": notice_text,
+            "data": {
+                "before_messages": before_messages,
+                "after_messages": after_messages,
+                "history_tokens_before": history_tokens_before,
+                "history_tokens_after": history_tokens_after,
+                "estimated_tokens_before": estimated_tokens_before,
+                "estimated_tokens_after": estimated_tokens_after,
+                "elapsed_sec": elapsed_sec,
+                "success": success,
+            },
+        }
+        append_message(config, conv_id, compaction_record)
+    except Exception as exc:
+        log.warning("Failed to record compaction to archive for %s: %s", conv_id, exc)
+
+
 def _rebuild_history(
     history: list,
     summary: str,
@@ -1002,44 +1064,17 @@ async def compact_history(ctx: "Context", history: list) -> bool:
         return False
     finally:
         elapsed = _time.monotonic() - compact_start_time
-        after_messages = len(history)
         succeeded = estimated_tokens_after is not None
-        await ctx.publish(
-            "compaction_end",
+        await _emit_compaction_end(
+            ctx,
+            config,
+            conv_id,
             success=succeeded,
             before_messages=before_messages,
-            after_messages=after_messages,
+            after_messages=len(history),
             elapsed_sec=round(elapsed, 1),
             estimated_tokens_before=estimated,
             estimated_tokens_after=estimated_tokens_after,
             history_tokens_before=history_tokens_before,
             history_tokens_after=estimated_tokens_after,
         )
-        try:
-            from ..archive import append_message
-            from ..compaction_display import compaction_notice
-
-            notice_text = compaction_notice(
-                succeeded,
-                before=before_messages,
-                after=after_messages,
-                elapsed=elapsed,
-                est_tokens=estimated,
-            )
-            compaction_record = {
-                "role": "compaction",
-                "content": notice_text,
-                "data": {
-                    "before_messages": before_messages,
-                    "after_messages": after_messages,
-                    "history_tokens_before": history_tokens_before,
-                    "history_tokens_after": estimated_tokens_after,
-                    "estimated_tokens_before": estimated,
-                    "estimated_tokens_after": estimated_tokens_after,
-                    "elapsed_sec": round(elapsed, 1),
-                    "success": succeeded,
-                },
-            }
-            append_message(config, conv_id, compaction_record)
-        except Exception as exc:
-            log.warning("Failed to record compaction to archive for %s: %s", conv_id, exc)
