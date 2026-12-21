@@ -51,7 +51,7 @@ Register factories via `register_extension_type(name, factory, *, default_enable
 
 | Extension | Hook / Mechanism | Role | Reference |
 |---|---|---|---|
-| `compaction` | Direct manager service | Proactive + overflow compaction gating (`max_tokens`, `threshold_ratio` options) | [Context Composer](context-composer.md#token-budget--compaction-gating) |
+| `compaction` | Direct manager service | Proactive + overflow compaction gating (`max_tokens`, `threshold_ratio` options); also the delegation target for the idle auto-compaction sweep (`idle_compaction.py`, #2736) | [Context Composer](context-composer.md#token-budget--compaction-gating) |
 | `diagnostics_and_telemetry` | `BEFORE_LLM_CALL`, `ON_TURN_SETTLE` | Writes `last_request.json` and Prometheus `llm_tokens_total` | [Context Composer](context-composer.md#context-inspection) |
 | `mentions` | `PRE_COMPOSE` (`TAIL`) | `@path` workspace files and `@mcp:server/resource` mentions | [Context Composer](context-composer.md#what-the-agent-sees) |
 | `output_guard` | `TOOL_RESULT` | Scans/redacts tool results for injection and credentials before context and archive | [Output Guard](#output-guard) |

@@ -18,9 +18,19 @@ The vault is a shared Markdown folder (Obsidian-compatible) that the agent curat
 - `vault_write`: create or overwrite a curated page
 - `vault_edit`: targeted search-and-replace on a page
 - `vault_journal_append`: append a timestamped entry to today's journal
+- `vault_retract`: record that a consolidated claim/preference/fact was withdrawn ("forget"), or list the active retractions
 - `vault_search`: hybrid semantic + keyword search
 - `vault_list`: list pages with pagination and summary mode
 - `vault_backlinks`: find pages linking to a given page
+
+## Retractions (forget)
+
+Consolidated facts can be withdrawn durably (#2663). Two complementary mechanisms:
+
+- **Claim-level retraction** — `vault_retract` appends an inspectable, editable record (claim, timestamp, optional `page`, `superseded_by`, `source_ref`, `reason`) to `agent/retractions.jsonl`. `dream` consults the active records during its Orient and Prune phases, so a retracted claim is never re-consolidated from older journal or conversation hits. Pass `list=true` to review the active retractions. The append-only archives (`archive.jsonl`, journal entries) and user-owned notes are never mutated.
+- **Page-level suppression** — a page whose frontmatter carries `retracted: true` (set via `vault_update_frontmatter` or by hand in Obsidian) is excluded from proactive `<vault_retrieval>` injection. The exclusion is fail-open: a page that cannot be read is treated as not retracted.
+
+The record file is plain JSONL, so a human can curate what has been forgotten by editing `agent/retractions.jsonl` in any text editor.
 
 ## Context integration
 
