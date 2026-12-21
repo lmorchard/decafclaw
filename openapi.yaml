@@ -3405,6 +3405,74 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/HTTPValidationError'
+  /api/browser/verbs:
+    get:
+      summary: List Capture Verbs
+      description: Return the pre-composed chip catalog for the framed Web UI.
+      operationId: list_capture_verbs_api_browser_verbs_get
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/VerbListResponse'
+  /api/browser/verbs/{verb}:
+    post:
+      summary: Trigger Capture Verb
+      description: Turn one chip tap into one agent turn on the framed conversation.
+      operationId: trigger_capture_verb_api_browser_verbs__verb__post
+      parameters:
+      - name: verb
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Verb
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CaptureVerbRequest'
+              description: 'A chip tap: the framed conversation plus the active tab''s
+                context.'
+              properties:
+                conversation_id:
+                  default: ''
+                  title: Conversation Id
+                  type: string
+                url:
+                  default: ''
+                  title: Url
+                  type: string
+                title:
+                  default: ''
+                  title: Title
+                  type: string
+                byline:
+                  default: ''
+                  title: Byline
+                  type: string
+                selection:
+                  default: ''
+                  title: Selection
+                  type: string
+              title: CaptureVerbRequest
+              type: object
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CaptureVerbResponse'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
   /:
     get:
       summary: Serve Index
@@ -3985,6 +4053,56 @@ components:
       - widget_type
       - data
       title: CanvasTabResponse
+    CaptureVerbRequest:
+      properties:
+        conversation_id:
+          type: string
+          title: Conversation Id
+          default: ''
+        url:
+          type: string
+          title: Url
+          default: ''
+        title:
+          type: string
+          title: Title
+          default: ''
+        byline:
+          type: string
+          title: Byline
+          default: ''
+        selection:
+          type: string
+          title: Selection
+          default: ''
+      type: object
+      title: CaptureVerbRequest
+      description: 'A chip tap: the framed conversation plus the active tab''s context.'
+    CaptureVerbResponse:
+      properties:
+        ok:
+          type: boolean
+          title: Ok
+        conv_id:
+          type: string
+          title: Conv Id
+          default: ''
+        queued:
+          type: boolean
+          title: Queued
+          default: false
+        rate_limited:
+          type: boolean
+          title: Rate Limited
+          default: false
+        error:
+          type: string
+          title: Error
+          default: ''
+      type: object
+      required:
+      - ok
+      title: CaptureVerbResponse
     CatalogModelEntry:
       properties:
         key:
@@ -5926,6 +6044,44 @@ components:
       - ok
       - modified
       title: VaultWriteResponse
+    VerbChip:
+      properties:
+        name:
+          type: string
+          title: Name
+        label:
+          type: string
+          title: Label
+        question:
+          type: string
+          title: Question
+        needs_tab:
+          type: boolean
+          title: Needs Tab
+      type: object
+      required:
+      - name
+      - label
+      - question
+      - needs_tab
+      title: VerbChip
+      description: 'One pre-composed chip rendered in the framed Web UI''s idle state.
+
+
+        ``needs_tab`` records whether the verb acts on the active tab, so the
+
+        chip row knows when a tap requires tab context relayed by the extension.'
+    VerbListResponse:
+      properties:
+        verbs:
+          items:
+            $ref: '#/components/schemas/VerbChip'
+          type: array
+          title: Verbs
+      type: object
+      required:
+      - verbs
+      title: VerbListResponse
     VirtualConversationFolderEntry:
       properties:
         name:
