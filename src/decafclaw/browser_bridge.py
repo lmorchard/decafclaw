@@ -31,7 +31,7 @@ from uuid import uuid4
 
 from starlette.websockets import WebSocket, WebSocketDisconnect
 
-from .web.auth import validate_token
+from .web.auth import extract_credential, validate_token
 
 log = logging.getLogger(__name__)
 
@@ -260,14 +260,17 @@ def get_browser_bridge() -> BrowserBridge | None:
 async def ws_browser_endpoint(websocket: WebSocket, config, bridge: BrowserBridge) -> None:
     """Authenticate and serve one ``/ws/browser`` connection.
 
-    Auth mirrors the web UI: the extension passes its ``dfc_`` token as a
-    ``?token=`` query parameter (service workers cannot set cookies on a WS
-    handshake), or a same-origin cookie is accepted for local testing. The
-    server binds loopback/LAN per ``http.host``; the token — not the network
-    position — is the boundary. Unauthenticated sockets are closed with 4001
-    before accept, like ``/ws/chat`` and ``/ws/terminal``.
+    Auth mirrors the web UI through the shared resolver
+    (:func:`decafclaw.web.auth.extract_credential`, #2781): the extension
+    passes its ``dfc_`` token as a ``?token=`` query parameter (service
+    workers cannot set cookies on a WS handshake), an ``Authorization:
+    Bearer`` header also resolves, and a same-origin cookie is accepted for
+    local testing. The server binds loopback/LAN per ``http.host``; the
+    token — not the network position — is the boundary. Unauthenticated
+    sockets are closed with 4001 before accept, like ``/ws/chat`` and
+    ``/ws/terminal``.
     """
-    token = websocket.query_params.get("token", "") or websocket.cookies.get("decafclaw_session", "")
+    token = extract_credential(websocket)
     username = validate_token(config, token)
     if not username:
         await websocket.close(code=4001, reason="Not authenticated")

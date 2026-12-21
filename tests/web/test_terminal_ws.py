@@ -214,6 +214,11 @@ async def test_ws_handler_serves_real_spawned_session(http_config):
         sent_bytes: list[bytes] = []
         sent_json: list[dict] = []
         ws = MagicMock()
+        # The shared resolver reads headers, query_params, and cookies in
+        # order (#2781); model the real WebSocket interface so the cookie
+        # below is what authenticates.
+        ws.headers = {}
+        ws.query_params = {}
         ws.cookies = {"decafclaw_session": create_token(http_config, "testuser")}
         ws.path_params = {"conv_id": "c1", "tab_id": "canvas_1"}
         ws.accept = AsyncMock()
