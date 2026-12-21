@@ -157,6 +157,19 @@ class CompactionConfig:
     # so high-signal facts don't decay across iterated summarization.
     decisions_enabled: bool = True
     decisions_max_per_category: int = 30  # FIFO cap per category; 0 = no cap
+    # Idle auto-compaction (#2736). Opt-in: ``idle_timeout_sec > 0`` starts a
+    # background sweep that compacts conversations whose last settled turn is
+    # older than the timeout and whose size exceeds the floors, so returning
+    # to an older thread starts fast instead of paying a compaction stall on
+    # the next prompt. 0 (default) disables the sweep.
+    idle_timeout_sec: float = 0.0
+    # Minimum estimated history tokens for idle compaction (0 = no token
+    # floor); tiny chats are never compacted just for sitting idle.
+    idle_min_tokens: int = 0
+    # Minimum message count for idle compaction (0 = no message floor).
+    idle_min_messages: int = 0
+    # How often the idle sweep scans tracked conversations.
+    idle_sweep_interval_sec: float = 60.0
 
     def resolved(self, config) -> CompactionConfig:
         """Return copy with empty fields filled from config.llm."""
@@ -304,6 +317,15 @@ class HttpConfig:
     # answer an on-demand query over the sensory bridge (``/ws/browser``).
     # Env: ``HTTP_BROWSER_BRIDGE_TIMEOUT_SEC``.
     browser_bridge_timeout_sec: float = 10.0
+    # Web-transport stream coalescing (#2710): streamed chunk deltas
+    # accumulate in the WebSocket forwarder and flush as one CHUNK frame
+    # every this many milliseconds, so one frame can carry many tokens.
+    # The client re-renders per frame, so a coalesced rate lowers its
+    # total work by the same factor. ``0`` disables coalescing (one frame
+    # per chunk, the legacy behavior). Turn boundaries (tool start,
+    # completion, cancel) always flush immediately. Env:
+    # ``HTTP_STREAM_FRAME_INTERVAL_MS``.
+    stream_frame_interval_ms: int = 50
 
 
 @dataclass
@@ -1186,6 +1208,31 @@ class WorkflowConfig:
     """
 
     max_resume_attempts: int = 3
+
+
+@dataclass
+class ResumeConfig:
+    """Startup recovery of turns interrupted by a daemon restart (#2664).
+
+    Opt-in: while disabled, an in-flight turn killed by a restart is simply
+    lost (the archive keeps whatever rows were appended). When enabled, a
+    per-conversation ``turn_checkpoint.json`` marker written at turn start
+    lets ``ConversationManager.startup_scan`` detect the interruption,
+    reconcile dangling ``tool_calls`` with synthetic interrupted-tool
+    notices, and enqueue a resume turn.
+
+    ``max_resume_attempts`` bounds the crash-restart loop the same way
+    ``WorkflowConfig.max_resume_attempts`` bounds workflow replay: each
+    resume spends one attempt (persisted before the turn is enqueued), and
+    a checkpoint at the cap is cleared instead of resumed. ``0`` disables
+    auto-resume entirely. ``max_age_hours`` is the staleness window: a
+    checkpoint whose turn started longer ago than this is dropped, not
+    resumed (mirrors the confirmation scan's 24h window).
+    """
+
+    enabled: bool = False
+    max_resume_attempts: int = 3
+    max_age_hours: int = 24
 
 
 @dataclass

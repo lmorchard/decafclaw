@@ -1,5 +1,13 @@
-import { afterEach, describe, expect, it } from 'vitest';
-import './assistant-message.js';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import hljs from 'hljs';
+import { AssistantMessage } from './assistant-message.js';
+
+const { copyToClipboard } = vi.hoisted(() => ({ copyToClipboard: vi.fn().mockResolvedValue(undefined) }));
+vi.mock('../../lib/utils.js', async (importOriginal) => {
+  /** @type {Record<string, unknown>} */
+  const actual = await importOriginal();
+  return { ...actual, copyToClipboard };
+});
 
 describe('assistant-message', () => {
   let el;
@@ -167,5 +175,96 @@ describe('assistant-message', () => {
     expect(info.textContent).toContain('120 ms ttft');
     expect(info.textContent).toContain('30.5 tok/s');
     expect(info.textContent).not.toContain('in /');
+  });
+});
+
+describe('streaming code-block highlighting (#2709)', () => {
+  /** @type {import('vitest').MockInstance} */
+  let highlightSpy;
+  /** @type {AssistantMessage|undefined} */
+  let el;
+
+  afterEach(() => {
+    highlightSpy?.mockRestore();
+    el?.remove();
+    document.body.innerHTML = '';
+  });
+
+  /**
+   * @param {Record<string, unknown>} props
+   * @returns {Promise<AssistantMessage>}
+   */
+  async function mount(props = {}) {
+    el = /** @type {AssistantMessage} */ (document.createElement('assistant-message'));
+    Object.assign(el, props);
+    document.body.appendChild(el);
+    await el.updateComplete;
+    return el;
+  }
+
+  it('highlights a code block once across chunks that do not change it', async () => {
+    highlightSpy = vi.spyOn(hljs, 'highlightElement');
+    const msg = await mount({ content: 'Intro\n```python\nx = 1\n```\nDone.' });
+    expect(highlightSpy).toHaveBeenCalledTimes(1);
+    const firstPre = msg.querySelector('pre');
+
+    // A later chunk appends prose after the block; the code is unchanged.
+    msg.content = 'Intro\n```python\nx = 1\n```\nDone. One more sentence.';
+    await msg.updateComplete;
+
+    // The block must not be re-highlighted, and the decorated node must
+    // survive the rewrite instead of being destroyed and rebuilt.
+    expect(highlightSpy).toHaveBeenCalledTimes(1);
+    expect(msg.querySelector('pre')).toBe(firstPre);
+    expect(firstPre.classList.contains('has-copy')).toBe(true);
+    expect(firstPre.querySelector('code')?.dataset.highlighted).toBe('yes');
+    expect(firstPre.querySelector('.code-lang-label')?.textContent).toBe('python');
+  });
+
+  it('re-highlights a block whose code changed', async () => {
+    highlightSpy = vi.spyOn(hljs, 'highlightElement');
+    const msg = await mount({ content: '```python\nx = 1\n```' });
+    expect(highlightSpy).toHaveBeenCalledTimes(1);
+
+    msg.content = '```python\nx = 2\n```';
+    await msg.updateComplete;
+
+    expect(highlightSpy).toHaveBeenCalledTimes(2);
+    const code = msg.querySelector('pre code');
+    expect(code?.dataset.highlighted).toBe('yes');
+    expect(code?.textContent).toContain('x = 2');
+    expect(msg.querySelectorAll('pre .copy-btn')).toHaveLength(1);
+  });
+
+  it('re-highlights when the declared language changes even if code is identical', async () => {
+    highlightSpy = vi.spyOn(hljs, 'highlightElement');
+    const msg = await mount({ content: '```python\nx = 1\n```' });
+    expect(highlightSpy).toHaveBeenCalledTimes(1);
+
+    msg.content = '```javascript\nx = 1\n```';
+    await msg.updateComplete;
+
+    // The grammar (and the label) belong to the language, so a language
+    // change is a change: the block must be highlighted again.
+    expect(highlightSpy).toHaveBeenCalledTimes(2);
+    expect(msg.querySelector('pre .code-lang-label')?.textContent).toBe('javascript');
+    expect(msg.querySelector('pre code')?.dataset.highlighted).toBe('yes');
+  });
+
+  it('keeps the copy button reading the code only after reuse', async () => {
+    const msg = await mount({ content: '```python\nx = 1\n```\nDone.' });
+    // A chunk that does not change the block: the decorated node is reused.
+    msg.content = '```python\nx = 1\n```\nDone. More.';
+    await msg.updateComplete;
+
+    const btn = msg.querySelector('pre .copy-btn');
+    expect(btn).toBeTruthy();
+    // jsdom has no innerText; give the code element (the copy source) a value
+    // the <pre> would not have, so a copy source that leaked the language
+    // label or the button text could not pass.
+    const code = msg.querySelector('pre code');
+    Object.defineProperty(code, 'innerText', { value: 'x = 1\n', configurable: true });
+    btn.click();
+    await vi.waitFor(() => expect(copyToClipboard).toHaveBeenCalledWith('x = 1\n'));
   });
 });

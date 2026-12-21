@@ -8,6 +8,7 @@ place that turns a pending segment into a MESSAGE_COMPLETE frame.
 
 import pytest
 
+from decafclaw.config import Config
 from decafclaw.web import websocket as ws_mod
 from decafclaw.web.message_types import WSMessageType
 
@@ -20,7 +21,7 @@ def _make_ctx(sent, conv_id="conv-1"):
         ws_send=ws_send,
         conv_id=conv_id,
         stream=ws_mod._StreamBuffer(),
-        config=None,
+        config=Config(),
         state={},
     )
 
@@ -217,12 +218,13 @@ class TestConvEventDispatch:
         sent = []
         ctx = _make_ctx(sent)
         await ws_mod._dispatch_conv_event(ctx, {"type": "chunk", "conv_id": "conv-1", "text": "partial"})
-
-        await ws_mod._dispatch_conv_event(ctx, {"type": "llm_start", "conv_id": "conv-1", "iteration": 1})
-        assert [frame["type"] for frame in sent] == [WSMessageType.CHUNK]
+        # #2710 — chunk deltas coalesce into timed frames, so a chunk
+        # event alone emits no frame; the stream buffer still accumulates.
+        assert sent == []
+        assert ctx.stream.pending() is True
 
         await ws_mod._dispatch_conv_event(ctx, {"type": "llm_start", "conv_id": "conv-1", "iteration": 2})
-        assert sent[1] == {
+        assert sent[0] == {
             "type": WSMessageType.MESSAGE_COMPLETE,
             "conv_id": "conv-1",
             "role": "assistant",

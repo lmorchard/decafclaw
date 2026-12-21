@@ -3,6 +3,7 @@ import { ApiError, DefaultService } from '../lib/api-client/index.js';
 import { uploadFileWithProgress } from '../lib/upload-client.js';
 import { deriveModifiedFiles } from '../lib/modified-files.js';
 import { subscribe as subscribeCanvas } from '../lib/canvas-state.js';
+import { BoundedMap } from '../lib/bounded-map.js';
 
 /** @typedef {import('../lib/api-client/index.js').AutocompleteResponse['results'][number]} Completion */
 /** @typedef {{filename: string, mime_type: string, file: File, previewUrl: string | null}} PendingAttachment */
@@ -119,6 +120,9 @@ export class ChatInput extends LitElement {
       if (prev !== undefined && prev !== this.convId) {
         this.#switchComposer(prev);
       }
+      // The selected conversation is pinned so eviction never takes its
+      // state (#2708); the initial mount assignment pins too.
+      if (this.convId) this._composerByConv.pin(this.convId);
       if (this.store) {
         // `app.js` sets `convId` inside its own store-change listener, whose
         // order relative to ours is not guaranteed; recompute here so the menu's
@@ -262,9 +266,15 @@ export class ChatInput extends LitElement {
      * the session they belong to. In-memory only — a page reload starts clean.
      * The live `_history`/`_historyIndex`/`_draft` fields above are the ACTIVE
      * session's state; this Map is consulted on every `convId` switch.
-     * @type {Map<string, {history: string[], historyIndex: number, draft: string, value: string}>}
+     * Bounded (#2708): past MAX_RETAINED_CONVS sessions the
+     * least-recently-used entry is evicted; the selected conversation (and
+     * the blank-chat `''` session) is pinned so it never loses its state.
+     * @type {BoundedMap}
      */
-    this._composerByConv = new Map();
+    this._composerByConv = new BoundedMap();
+    // The blank-chat session is a single fixed key, not per-conversation
+    // growth: pin it so eviction never resets an unselected-session's history.
+    this._composerByConv.pin('');
     this._lastFetchedQuery = '';
     this._fetchTimeout = null;
     this._subagentCount = 0;
@@ -451,6 +461,10 @@ export class ChatInput extends LitElement {
    */
   #switchComposer(prevId) {
     const textarea = /** @type {HTMLTextAreaElement|null} */ (this.querySelector('textarea'));
+    // Leaving a conversation releases its pin (#2708); the conversation being
+    // entered is pinned by the caller's convId handler. The blank-chat '' key
+    // is always pinned (constructor), so the `prevId &&` guard skips it.
+    if (prevId && prevId !== this.convId) this._composerByConv.unpin(prevId);
     if (this.#pendingFirstSend && prevId === '') {
       this.#pendingFirstSend = false;
       // The send that triggered this transition happened while no conversation

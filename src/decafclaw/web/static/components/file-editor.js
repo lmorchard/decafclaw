@@ -274,6 +274,17 @@ export class FileEditor extends LitElement {
     return this.#currentContent !== this.#lastSavedContent;
   }
 
+  /**
+   * Public: the current document text, including edits the save loop has not
+   * acknowledged yet. Hosts use this when handing content to another editor
+   * (e.g. file-page switching into markdown mode, #2699), where the stale
+   * `content` property would drop pending edits.
+   * @returns {string}
+   */
+  getContent() {
+    return this.#currentContent;
+  }
+
   async #save() {
     this.#saveTimer = null;
     if (this.#inFlight) {
