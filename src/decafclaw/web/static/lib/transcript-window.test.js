@@ -3,6 +3,7 @@ import {
   ESTIMATED_ROW_HEIGHT,
   OVERSCAN_ROWS,
   buildRowKeys,
+  computeTailWindow,
   computeWindow,
 } from './transcript-window.js';
 
@@ -85,6 +86,45 @@ describe('computeWindow', () => {
   it('handles an empty list', () => {
     expect(computeWindow({ count: 0, heightAt: () => 0, scrollTop: 0, viewportHeight: 600 }))
       .toEqual({ start: 0, end: 0, topHeight: 0, bottomHeight: 0 });
+  });
+});
+
+describe('computeTailWindow (#2774)', () => {
+  it('mounts everything when there is no measurable viewport', () => {
+    const w = computeTailWindow({ count: 100, heightAt: () => 0, viewportHeight: 0 });
+    expect(w).toEqual({ start: 0, end: 100, topHeight: 0, bottomHeight: 0 });
+  });
+
+  it('ends at the last row with no bottom spacer', () => {
+    const w = computeTailWindow({ count: 1000, heightAt: () => 0, viewportHeight: 600 });
+    expect(w.end).toBe(1000);
+    expect(w.bottomHeight).toBe(0);
+    expect(w.start).toBeGreaterThan(0);
+    // The mounted span covers the viewport plus one overscan pad, so the
+    // tail is fully measured before the pin lands.
+    expect((1000 - w.start) * ESTIMATED_ROW_HEIGHT).toBeGreaterThanOrEqual(600);
+    expect(w.topHeight).toBe(w.start * ESTIMATED_ROW_HEIGHT);
+  });
+
+  it('uses measured heights to shrink the mounted tail', () => {
+    // Rows 990..999 measure 400px; the rest are unknown (estimate). The tail
+    // only needs to cover viewport + pad, so few rows are mounted.
+    const heights = new Array(1000).fill(0).map((_, i) => (i >= 990 ? 400 : 0));
+    const w = computeTailWindow({ count: 1000, heightAt: (i) => heights[i], viewportHeight: 600, overscan: 0 });
+    expect(w.end).toBe(1000);
+    expect(w.bottomHeight).toBe(0);
+    // 600px viewport at 400px per row: 2 rows cover it (800 >= 600).
+    expect(w.start).toBe(998);
+  });
+
+  it('handles an empty list', () => {
+    expect(computeTailWindow({ count: 0, heightAt: () => 0, viewportHeight: 600 }))
+      .toEqual({ start: 0, end: 0, topHeight: 0, bottomHeight: 0 });
+  });
+
+  it('mounts everything when the list fits the viewport', () => {
+    const w = computeTailWindow({ count: 3, heightAt: () => 0, viewportHeight: 600 });
+    expect(w).toEqual({ start: 0, end: 3, topHeight: 0, bottomHeight: 0 });
   });
 });
 
