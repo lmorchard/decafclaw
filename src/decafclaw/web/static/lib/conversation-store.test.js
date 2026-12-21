@@ -5,10 +5,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 vi.mock('./toast.js', () => ({ showToast: vi.fn() }));
 
 import { ConversationStore, parentConvIdOf } from './conversation-store.js';
-import { MAX_RETAINED_CONVS } from './bounded-map.js';
 import { showToast } from './toast.js';
 import { CHILD_ID_SEPARATOR, SIDE_EFFECT_COMMANDS } from './constants.js';
 import { MESSAGE_TYPES } from './message-types.js';
+import { MAX_RETAINED_CONVS } from './bounded-map.js';
 // The wire-type manifest, not the generated JS constants: the manifest is the
 // only place `direction` is recorded, and reading it directly means a renamed
 // or removed type changes this set instead of silently shrinking it (a
@@ -2738,12 +2738,6 @@ describe('sendToHome — "Talk to Moka" dispatch (#2515)', () => {
 // the server's truncation broadcast, clears the transcript and reloads
 // history from the truncated archive so every tab converges on it.
 describe('ConversationStore in-place edit (#2735)', () => {
-/**
- * #2708 — the per-conversation status maps are bounded: entries past the
- * bound are evicted least-recently-used, the selected conversation is pinned,
- * and deleting a conversation releases its entries.
- */
-describe('ConversationStore per-conversation status bound (#2708)', () => {
   /** @type {FakeWS} */
   let ws;
   /** @type {ConversationStore} */
@@ -2839,6 +2833,20 @@ describe('ConversationStore per-conversation status bound (#2708)', () => {
     });
     expect(showToast).toHaveBeenCalledWith('Cannot edit while a turn is active');
     expect(store.isBusy).toBe(false);
+  });
+});
+
+describe('ConversationStore per-conversation status bound (#2708)', () => {
+  /** @type {FakeWS} */
+  let ws;
+  /** @type {ConversationStore} */
+  let store;
+
+  beforeEach(() => {
+    vi.stubGlobal('fetch', vi.fn(async () => ({
+      ok: true,
+      json: async () => ({ conversations: [], folders: [], folder: '' }),
+    })));
     ws = new FakeWS();
     store = makeStore(ws);
   });

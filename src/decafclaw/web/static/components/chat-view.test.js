@@ -884,42 +884,6 @@ describe('chat-view edit affordance gating (#2735)', () => {
     el.store = Object.assign(new EventTarget(), {
       currentConvId: 'conv-1',
       currentMessages: [{ role: 'user', content: 'hello', timestamp: '2026-11-20T03:31:22.123456' }],
-describe('chat-view bounded transcript window (#2711)', () => {
-  let fakeROCallbacks = [];
-
-  class TestResizeObserver {
-    constructor(callback) {
-      fakeROCallbacks.push(callback);
-    }
-    observe() {}
-    disconnect() {}
-  }
-
-  const originalRO = globalThis.ResizeObserver;
-
-  beforeEach(() => {
-    fakeROCallbacks = [];
-    globalThis.ResizeObserver = TestResizeObserver;
-  });
-
-  afterEach(() => {
-    globalThis.ResizeObserver = originalRO;
-    document.body.innerHTML = '';
-  });
-
-  function nextFrame() {
-    return new Promise((resolve) => requestAnimationFrame(resolve));
-  }
-
-  /** Store with `count` unique messages; timestamps t0..tN-1 so row keys are stable. */
-  function createHugeStore(count = 2000, overrides = {}) {
-    return Object.assign(new EventTarget(), {
-      currentConvId: 'conv-1',
-      currentMessages: Array.from({ length: count }, (_, i) => ({
-        role: i % 2 === 0 ? 'user' : 'assistant',
-        content: `message ${i}`,
-        timestamp: `t${i}`,
-      })),
       streamingText: '',
       streamingThinking: '',
       streamingProvenance: {},
@@ -954,146 +918,6 @@ describe('chat-view bounded transcript window (#2711)', () => {
       pendingConfirms: [{ confirmation_id: 'c1', message: 'approve?' }],
     });
     expect(el.querySelector('chat-message button.edit-btn')).toBeNull();
-      hasMore: true,
-      historyLoadCount: 0,
-      loadMoreCalls: 0,
-      loadMoreHistory() { this.loadMoreCalls++; },
-      ...overrides,
-    });
-  }
-
-  /**
-   * Mount a chat-view with geometry injected before the first render, so the
-   * window is computed from the start (jsdom performs no layout of its own).
-   * @param {any} store
-   * @param {{clientHeight?: number, scrollHeight?: number}} [geometry]
-   */
-  async function mountHuge(store, geometry = {}) {
-    const el = /** @type {any} */ (document.createElement('chat-view'));
-    el.store = store;
-    document.body.appendChild(el);
-    const { clientHeight = 600, scrollHeight } = geometry;
-    if (clientHeight) {
-      Object.defineProperty(el, 'clientHeight', { value: clientHeight, configurable: true });
-    }
-    if (scrollHeight !== undefined) {
-      Object.defineProperty(el, 'scrollHeight', { value: scrollHeight, configurable: true, writable: true });
-    }
-    await el.updateComplete;
-    await el.updateComplete;
-    // Let the initial conversation-switch scroll's deferred rAF re-application
-    // land before the test mutates scrollTop (same pattern as the #2175
-    // tests above), or it clobbers the test's position.
-    await nextFrame();
-    return el;
-  }
-
-  function mountedRows(el) {
-    return [...el.querySelectorAll('chat-message[data-row-key]')];
-  }
-
-  it('mounts a bounded number of rows for a 2,000-message transcript', async () => {
-    const el = await mountHuge(createHugeStore(2000));
-    const mounted = mountedRows(el);
-    // Bound: viewport 600px / 96px estimate ≈ 7 visible rows + 2×8 overscan.
-    // 40 leaves headroom for boundary rows without approaching the old
-    // mount-everything behavior.
-    expect(mounted.length).toBeGreaterThan(0);
-    expect(mounted.length).toBeLessThanOrEqual(40);
-  });
-
-  it('moves the mounted window with scroll and stays bounded', async () => {
-    const el = await mountHuge(createHugeStore(2000));
-    expect(mountedRows(el).some((m) => m.content === 'message 0')).toBe(true);
-
-    // Scroll deep into the transcript: row 1000 starts at 1000×96 = 96,000px.
-    el.scrollTop = 96 * 1000;
-    el.dispatchEvent(new Event('scroll'));
-    await nextFrame();
-    await el.updateComplete;
-
-    const mounted = mountedRows(el);
-    expect(mounted.length).toBeLessThanOrEqual(40);
-    expect(mounted.some((m) => m.content === 'message 1000')).toBe(true);
-    // Rows far above the viewport are no longer mounted.
-    expect(mounted.some((m) => m.content === 'message 0')).toBe(false);
-  });
-
-  it('still loads older messages at the top and keeps the anchored position (#2175)', async () => {
-    const store = createHugeStore(2000);
-    // Content height matches the estimate total (2000 × 96px) so the anchor
-    // math is deterministic in jsdom, which performs no layout.
-    const el = await mountHuge(store, { scrollHeight: 2000 * 96 });
-
-    // User sits at the top: a scroll event arms load-more.
-    el.scrollTop = 50;
-    el.dispatchEvent(new Event('scroll'));
-    expect(store.loadMoreCalls).toBe(1);
-    expect(el._savedScrollHeight).toBe(2000 * 96);
-    // The scroll-driven window update lands on the next frame.
-    await nextFrame();
-    await el.updateComplete;
-
-    const firstRowBefore = mountedRows(el).find((m) => m.content === 'message 0');
-    expect(firstRowBefore).toBeTruthy();
-
-    // The load-more response prepends 50 older rows; the browser reports the
-    // taller content (50 × 96px more).
-    el.scrollHeight = 2000 * 96 + 50 * 96;
-    store.currentMessages = [
-      ...Array.from({ length: 50 }, (_, i) => ({ role: 'user', content: `old ${i}`, timestamp: `old${i}` })),
-      ...store.currentMessages,
-    ];
-    store.historyLoadCount++;
-    store.dispatchEvent(new Event('change'));
-    await nextFrame();
-    await el.updateComplete;
-
-    // Anchored to the pre-prepend position, not yanked to the new top.
-    expect(el.scrollTop).toBe(50 * 96);
-    expect(el._savedScrollHeight).toBe(0);
-    // The same row element survives the window move (repeat moved it, did
-    // not recreate it), so its in-place state is preserved.
-    const firstRowAfter = mountedRows(el).find((m) => m.content === 'message 0');
-    expect(firstRowAfter).toBe(firstRowBefore);
-    expect(mountedRows(el).length).toBeLessThanOrEqual(40);
-  });
-
-  it('keeps an expanded tool result expanded while it stays in the window', async () => {
-    const store = createHugeStore(2000);
-    // Row 2 is an expandable tool result; the rest stay plain rows.
-    store.currentMessages[2] = {
-      role: 'tool',
-      tool: 'shell',
-      content: 'tool output for row 2',
-      timestamp: 't2',
-      tool_call_id: 'call-2',
-    };
-    const el = await mountHuge(store);
-
-    const rowEl = mountedRows(el).find((m) => m.toolCallId === 'call-2');
-    expect(rowEl).toBeTruthy();
-    const toolEl = /** @type {any} */ (rowEl.querySelector('tool-message'));
-    await toolEl.updateComplete;
-    const header = toolEl.querySelector('.tool-result-header');
-    expect(header).toBeTruthy();
-    header.click();
-    await toolEl.updateComplete;
-    expect(toolEl._expanded).toBe(true);
-
-    // Shift the window down three rows: row 2 stays in the window, rows
-    // beyond the old boundary enter it.
-    el.scrollTop = 96 * 3;
-    el.dispatchEvent(new Event('scroll'));
-    await nextFrame();
-    await el.updateComplete;
-
-    expect(el.contains(rowEl)).toBe(true);
-    const stillExpanded = /** @type {any} */ (rowEl.querySelector('tool-message'));
-    expect(stillExpanded).toBe(toolEl);
-    expect(stillExpanded._expanded).toBe(true);
-    expect(mountedRows(el).some((m) => m.content === 'message 17')).toBe(true);
-    expect(mountedRows(el).length).toBeLessThanOrEqual(40);
   });
 });
 
@@ -1306,5 +1130,190 @@ describe('chat-view streamed-chunk update economy (#2707)', () => {
     expect(rows).toHaveLength(2);
     expect(/** @type {any} */ (rows[0]).content).toBe('hello');
     expect(/** @type {any} */ (rows[1]).content).toBe('hi there');
+  });
+});
+
+describe('chat-view bounded transcript window (#2711)', () => {
+  let fakeROCallbacks = [];
+
+  class TestResizeObserver {
+    constructor(callback) {
+      fakeROCallbacks.push(callback);
+    }
+    observe() {}
+    disconnect() {}
+  }
+
+  const originalRO = globalThis.ResizeObserver;
+
+  beforeEach(() => {
+    fakeROCallbacks = [];
+    globalThis.ResizeObserver = TestResizeObserver;
+  });
+
+  afterEach(() => {
+    globalThis.ResizeObserver = originalRO;
+    document.body.innerHTML = '';
+  });
+
+  function nextFrame() {
+    return new Promise((resolve) => requestAnimationFrame(resolve));
+  }
+
+  /** Store with `count` unique messages; timestamps t0..tN-1 so row keys are stable. */
+  function createHugeStore(count = 2000, overrides = {}) {
+    return Object.assign(new EventTarget(), {
+      currentConvId: 'conv-1',
+      currentMessages: Array.from({ length: count }, (_, i) => ({
+        role: i % 2 === 0 ? 'user' : 'assistant',
+        content: `message ${i}`,
+        timestamp: `t${i}`,
+      })),
+      streamingText: '',
+      streamingThinking: '',
+      streamingProvenance: {},
+      isBusy: false,
+      toolStatus: null,
+      pendingConfirms: [],
+      hasMore: true,
+      historyLoadCount: 0,
+      loadMoreCalls: 0,
+      loadMoreHistory() { this.loadMoreCalls++; },
+      ...overrides,
+    });
+  }
+
+  /**
+   * Mount a chat-view with geometry injected before the first render, so the
+   * window is computed from the start (jsdom performs no layout of its own).
+   * @param {any} store
+   * @param {{clientHeight?: number, scrollHeight?: number}} [geometry]
+   */
+  async function mountHuge(store, geometry = {}) {
+    const el = /** @type {any} */ (document.createElement('chat-view'));
+    el.store = store;
+    document.body.appendChild(el);
+    const { clientHeight = 600, scrollHeight } = geometry;
+    if (clientHeight) {
+      Object.defineProperty(el, 'clientHeight', { value: clientHeight, configurable: true });
+    }
+    if (scrollHeight !== undefined) {
+      Object.defineProperty(el, 'scrollHeight', { value: scrollHeight, configurable: true, writable: true });
+    }
+    await el.updateComplete;
+    await el.updateComplete;
+    // Let the initial conversation-switch scroll's deferred rAF re-application
+    // land before the test mutates scrollTop (same pattern as the #2175
+    // tests above), or it clobbers the test's position.
+    await nextFrame();
+    return el;
+  }
+
+  function mountedRows(el) {
+    return [...el.querySelectorAll('chat-message[data-row-key]')];
+  }
+
+  it('mounts a bounded number of rows for a 2,000-message transcript', async () => {
+    const el = await mountHuge(createHugeStore(2000));
+    const mounted = mountedRows(el);
+    // Bound: viewport 600px / 96px estimate ≈ 7 visible rows + 2×8 overscan.
+    // 40 leaves headroom for boundary rows without approaching the old
+    // mount-everything behavior.
+    expect(mounted.length).toBeGreaterThan(0);
+    expect(mounted.length).toBeLessThanOrEqual(40);
+  });
+
+  it('moves the mounted window with scroll and stays bounded', async () => {
+    const el = await mountHuge(createHugeStore(2000));
+    expect(mountedRows(el).some((m) => m.content === 'message 0')).toBe(true);
+
+    // Scroll deep into the transcript: row 1000 starts at 1000×96 = 96,000px.
+    el.scrollTop = 96 * 1000;
+    el.dispatchEvent(new Event('scroll'));
+    await nextFrame();
+    await el.updateComplete;
+
+    const mounted = mountedRows(el);
+    expect(mounted.length).toBeLessThanOrEqual(40);
+    expect(mounted.some((m) => m.content === 'message 1000')).toBe(true);
+    // Rows far above the viewport are no longer mounted.
+    expect(mounted.some((m) => m.content === 'message 0')).toBe(false);
+  });
+
+  it('still loads older messages at the top and keeps the anchored position (#2175)', async () => {
+    const store = createHugeStore(2000);
+    // Content height matches the estimate total (2000 × 96px) so the anchor
+    // math is deterministic in jsdom, which performs no layout.
+    const el = await mountHuge(store, { scrollHeight: 2000 * 96 });
+
+    // User sits at the top: a scroll event arms load-more.
+    el.scrollTop = 50;
+    el.dispatchEvent(new Event('scroll'));
+    expect(store.loadMoreCalls).toBe(1);
+    expect(el._savedScrollHeight).toBe(2000 * 96);
+    // The scroll-driven window update lands on the next frame.
+    await nextFrame();
+    await el.updateComplete;
+
+    const firstRowBefore = mountedRows(el).find((m) => m.content === 'message 0');
+    expect(firstRowBefore).toBeTruthy();
+
+    // The load-more response prepends 50 older rows; the browser reports the
+    // taller content (50 × 96px more).
+    el.scrollHeight = 2000 * 96 + 50 * 96;
+    store.currentMessages = [
+      ...Array.from({ length: 50 }, (_, i) => ({ role: 'user', content: `old ${i}`, timestamp: `old${i}` })),
+      ...store.currentMessages,
+    ];
+    store.historyLoadCount++;
+    store.dispatchEvent(new Event('change'));
+    await nextFrame();
+    await el.updateComplete;
+
+    // Anchored to the pre-prepend position, not yanked to the new top.
+    expect(el.scrollTop).toBe(50 * 96);
+    expect(el._savedScrollHeight).toBe(0);
+    // The same row element survives the window move (repeat moved it, did
+    // not recreate it), so its in-place state is preserved.
+    const firstRowAfter = mountedRows(el).find((m) => m.content === 'message 0');
+    expect(firstRowAfter).toBe(firstRowBefore);
+    expect(mountedRows(el).length).toBeLessThanOrEqual(40);
+  });
+
+  it('keeps an expanded tool result expanded while it stays in the window', async () => {
+    const store = createHugeStore(2000);
+    // Row 2 is an expandable tool result; the rest stay plain rows.
+    store.currentMessages[2] = {
+      role: 'tool',
+      tool: 'shell',
+      content: 'tool output for row 2',
+      timestamp: 't2',
+      tool_call_id: 'call-2',
+    };
+    const el = await mountHuge(store);
+
+    const rowEl = mountedRows(el).find((m) => m.toolCallId === 'call-2');
+    expect(rowEl).toBeTruthy();
+    const toolEl = /** @type {any} */ (rowEl.querySelector('tool-message'));
+    await toolEl.updateComplete;
+    const header = toolEl.querySelector('.tool-result-header');
+    expect(header).toBeTruthy();
+    header.click();
+    await toolEl.updateComplete;
+    expect(toolEl._expanded).toBe(true);
+
+    // Shift the window down three rows: row 2 stays in the window, rows
+    // beyond the old boundary enter it.
+    el.scrollTop = 96 * 3;
+    el.dispatchEvent(new Event('scroll'));
+    await nextFrame();
+    await el.updateComplete;
+
+    expect(el.contains(rowEl)).toBe(true);
+    const stillExpanded = /** @type {any} */ (rowEl.querySelector('tool-message'));
+    expect(stillExpanded).toBe(toolEl);
+    expect(stillExpanded._expanded).toBe(true);
+    expect(mountedRows(el).some((m) => m.content === 'message 17')).toBe(true);
+    expect(mountedRows(el).length).toBeLessThanOrEqual(40);
   });
 });
