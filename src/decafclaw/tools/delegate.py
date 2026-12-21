@@ -52,6 +52,8 @@ _VAULT_WRITE_TOOLS = frozenset(
         "vault_delete",
         "vault_rename",
         "vault_journal_append",
+        # Appends a durable record to agent/retractions.jsonl (#2663).
+        "vault_retract",
         "vault_edit",
         "vault_append",
         "vault_replace_lines",

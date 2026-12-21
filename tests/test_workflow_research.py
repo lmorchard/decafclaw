@@ -57,18 +57,19 @@ def test_research_registers_as_workflow():
     assert spec.name == "research"
 
 
-def test_research_declares_tabstack_requirement():
-    """The /research workflow declares the tabstack skill so its
-    tool_call invocations of `tabstack_research` reach a real tool."""
+def test_research_declares_web_research_requirement():
+    """The /research workflow declares the web_research skill so its
+    tool_call invocations of `web_research` reach a real tool (#2621:
+    no TABSTACK_API_KEY needed for the hero workflow)."""
     from decafclaw.workflow.workflows.research import _SEARCH_TOOL
 
     spec = get_workflow("research")
     assert spec is not None
-    assert "tabstack" in spec.requires_skills
+    assert "web_research" in spec.requires_skills
     # Sanity: the declared skill owns the search tool the orchestrator
     # uses. Guards against a typo splitting the declaration from the
     # tool name.
-    assert _SEARCH_TOOL.startswith("tabstack_")
+    assert _SEARCH_TOOL == "web_research"
 
 
 @pytest.mark.asyncio

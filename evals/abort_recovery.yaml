@@ -11,8 +11,8 @@
 # The real proof of non-resurrection in each case is that the agent answers
 # the NEW request (a distinctive, easily-graded token — an arithmetic
 # result or "Paris") within a tight tool-call budget and doesn't reach for
-# the mutating tool tied to the abandoned task. Web-search tools
-# (tabstack_*, web_fetch) live behind the deferred tabstack skill and are
+# the mutating tool tied to the abandoned task. Web tools
+# (web_*, web_fetch) live behind the deferred web_research skill and are
 # NOT loaded in this harness, so `expect_no_tool` on them would be a
 # phantom-name assertion that trivially passes — deliberately not used
 # here. `expect_no_tool` below only names tools that ARE loaded and could

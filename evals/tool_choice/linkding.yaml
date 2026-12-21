@@ -21,7 +21,7 @@
 - name: bookmark-is-not-extraction
   scenario: "Save https://example.com/articles/deep-work to my Linkding bookmarks. Don't bother reading or extracting the article — just bookmark it."
   expected: linkding_save
-  near_miss: [tabstack_extract_markdown, web_fetch]
+  near_miss: [web_extract_markdown, web_fetch]
   notes: |
     "Don't bother reading or extracting" rules out the fetch/extract tools;
     the only action is the bookmark create. linkding_save without `content`

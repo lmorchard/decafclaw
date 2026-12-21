@@ -84,7 +84,9 @@ A daily brainstorm pass: reviews the week-so-far across your ingested activity (
 
 Develop any blog-post idea into a take-or-leave first draft via scout → interview → deep research → draft.
 
-**Requires:** `tabstack` skill configured (web research) and a vault. No extra binaries or API keys beyond what `tabstack` needs.
+**Requires:** the `web_research` skill (web search + local-first page
+reading) and a vault. No extra binaries; extraction needs no API key, and
+web search works once any backend is configured (SearXNG, Brave, or Exa).
 
 ### kindle
 
