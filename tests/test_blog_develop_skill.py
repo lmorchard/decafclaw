@@ -22,12 +22,14 @@ def test_blog_develop_frontmatter_contract():
     assert meta["user-invocable"] is True
     assert meta["context"] == "inline"
     assert "vault" in meta["required-skills"]
-    assert "tabstack" in meta["required-skills"]
+    # #2621: research runs through the web_research skill (no API key gate).
+    assert "web_research" in meta["required-skills"]
     # Every tool a worker needs must be in allowed-tools (it constrains
     # children too). delegate_task + research + vault read/write.
     allowed = meta["allowed-tools"]
-    for tool in ("delegate_task", "tabstack_research", "vault_write", "vault_read"):
+    for tool in ("delegate_task", "web_research", "web_extract_markdown", "vault_write", "vault_read"):
         assert tool in allowed, f"{tool} missing from allowed-tools"
+    assert not any(t.startswith("tabstack_") for t in allowed)
 
 
 def test_blog_develop_body_documents_contract():

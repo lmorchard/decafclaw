@@ -7,7 +7,8 @@
 1. Reads recent `journal/` entries that have not yet been consolidated.
 2. Extracts durable facts, decisions, and recurring themes.
 3. Updates or creates curated pages with `vault_write` / `vault_edit` and links them with `[[wikilinks]]`.
-4. Runs in an isolated scheduled turn (`TurnKind.SCHEDULED_TASK`).
+4. Consults the active retraction records (`vault_retract` with `list=true`, backed by `agent/retractions.jsonl`) during Orient and Prune, so a withdrawn claim is never re-consolidated from historical journal/conversation hits — see [Vault — Retractions](vault.md#retractions-forget).
+5. Runs in an isolated scheduled turn (`TurnKind.SCHEDULED_TASK`).
 
 See [Schedules](../behavior/schedules.md) for how `SCHEDULE.md` works and how to override or disable it.
 

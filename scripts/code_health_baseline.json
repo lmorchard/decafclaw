@@ -155,8 +155,9 @@
       "cc": 23
     },
     "src/decafclaw/skills/vault/tools.py": {
-      "lines": 2382,
-      "cc": 30
+      "lines": 2481,
+      "cc": 30,
+      "_reason": "#2663: the new vault_retract tool (claim-level 'forget' record + list mode) adds its function and schema-builder definition, ~99 lines. The vault noun group is the canonical home for vault tools, so the line ratchet record rises by the addition; no function grew past its cc baseline."
     },
     "src/decafclaw/subprocess_limits.py": {
       "cc": 24

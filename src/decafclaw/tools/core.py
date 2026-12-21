@@ -589,7 +589,7 @@ CORE_TOOL_DEFINITIONS = [
         "writes": False,
         "function": {
             "name": "web_fetch",
-            "description": "Fetch raw HTML from a URL via HTTP GET. Use this when you need the original markup or headers. If the tabstack skill is activated, prefer tabstack_extract_markdown for clean readable content.",
+            "description": "Fetch raw HTML from a URL via HTTP GET. Use this when you need the original markup or headers. If the web_research skill is activated, prefer web_extract_markdown for clean readable content.",
             "parameters": {
                 "type": "object",
                 "properties": {
