@@ -5,10 +5,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 vi.mock('./toast.js', () => ({ showToast: vi.fn() }));
 
 import { ConversationStore, parentConvIdOf } from './conversation-store.js';
-import { MAX_RETAINED_CONVS } from './bounded-map.js';
 import { showToast } from './toast.js';
 import { CHILD_ID_SEPARATOR, SIDE_EFFECT_COMMANDS } from './constants.js';
 import { MESSAGE_TYPES } from './message-types.js';
+import { MAX_RETAINED_CONVS } from './bounded-map.js';
 // The wire-type manifest, not the generated JS constants: the manifest is the
 // only place `direction` is recorded, and reading it directly means a renamed
 // or removed type changes this set instead of silently shrinking it (a
@@ -2734,11 +2734,108 @@ describe('sendToHome — "Talk to Moka" dispatch (#2515)', () => {
   });
 });
 
-/**
- * #2708 — the per-conversation status maps are bounded: entries past the
- * bound are evicted least-recently-used, the selected conversation is pinned,
- * and deleting a conversation releases its entries.
- */
+// #2735 — in-place edit and resend: the store sends the edit frame and, on
+// the server's truncation broadcast, clears the transcript and reloads
+// history from the truncated archive so every tab converges on it.
+describe('ConversationStore in-place edit (#2735)', () => {
+  /** @type {FakeWS} */
+  let ws;
+  /** @type {ConversationStore} */
+  let store;
+
+  beforeEach(() => {
+    ws = new FakeWS();
+    store = makeStore(ws);
+    vi.stubGlobal('fetch', vi.fn(async () => ({
+      ok: true,
+      json: async () => ({ conversations: [], folders: [], folder: '' }),
+    })));
+    vi.mocked(showToast).mockClear();
+  });
+
+  afterEach(() => { vi.unstubAllGlobals(); });
+
+  it('editMessage sends the anchor timestamp and revised text', () => {
+    store.selectConversation('c1');
+    ws.sent = [];
+    store.editMessage('2026-11-20T03:31:22.123456', 'revised text');
+    const frames = ws.sent.filter((m) => /** @type {any} */ (m).type === MESSAGE_TYPES.EDIT_MESSAGE);
+    expect(frames).toHaveLength(1);
+    expect(/** @type {any} */ (frames[0])).toEqual({
+      type: MESSAGE_TYPES.EDIT_MESSAGE,
+      conv_id: 'c1',
+      message_timestamp: '2026-11-20T03:31:22.123456',
+      text: 'revised text',
+    });
+  });
+
+  it('editMessage does nothing without a selection or an anchor', () => {
+    store.editMessage('t1', 'revised');
+    store.selectConversation('c1');
+    store.editMessage('', 'revised');
+    expect(ws.sent.filter((m) => /** @type {any} */ (m).type === MESSAGE_TYPES.EDIT_MESSAGE)).toEqual([]);
+  });
+
+  it('editMessage refuses read-only delegated children', () => {
+    store.selectConversation('web-testuser-c1--child-abcd1234');
+    store.editMessage('t1', 'revised');
+    expect(ws.sent.filter((m) => /** @type {any} */ (m).type === MESSAGE_TYPES.EDIT_MESSAGE)).toEqual([]);
+  });
+
+  it('conversation_truncated clears the transcript, reloads history, and toasts the notice', () => {
+    store.selectConversation('c1');
+    ws.fireMessage({
+      type: MESSAGE_TYPES.CONV_HISTORY,
+      conv_id: 'c1',
+      has_more: false,
+      messages: [{ role: 'user', content: 'old', timestamp: '2026-01-01T00:00:00Z' }],
+    });
+    expect(store.currentMessages.map((m) => m.content)).toEqual(['old']);
+
+    ws.sent = [];
+    ws.fireMessage({
+      type: MESSAGE_TYPES.CONVERSATION_TRUNCATED,
+      conv_id: 'c1',
+      notice: 'side effects remain on disk',
+    });
+
+    expect(store.currentMessages).toEqual([]);
+    const reloads = ws.sent.filter((m) => /** @type {any} */ (m).type === MESSAGE_TYPES.LOAD_HISTORY);
+    expect(reloads).toHaveLength(1);
+    expect(/** @type {any} */ (reloads[0]).conv_id).toBe('c1');
+    expect(showToast).toHaveBeenCalledWith('side effects remain on disk');
+  });
+
+  it('conversation_truncated for another conversation is ignored', () => {
+    store.selectConversation('c1');
+    ws.fireMessage({
+      type: MESSAGE_TYPES.CONV_HISTORY,
+      conv_id: 'c1',
+      has_more: false,
+      messages: [{ role: 'user', content: 'old', timestamp: '2026-01-01T00:00:00Z' }],
+    });
+    ws.sent = [];
+    ws.fireMessage({ type: MESSAGE_TYPES.CONVERSATION_TRUNCATED, conv_id: 'other', notice: 'x' });
+    expect(store.currentMessages.map((m) => m.content)).toEqual(['old']);
+    expect(ws.sent).toEqual([]);
+    expect(showToast).not.toHaveBeenCalled();
+  });
+
+  it('an edit_rejected error toasts the refusal and unwinds busy state', () => {
+    store.selectConversation('c1');
+    ws.fireMessage({ type: MESSAGE_TYPES.TURN_START, conv_id: 'c1' });
+    expect(store.isBusy).toBe(true);
+    ws.fireMessage({
+      type: MESSAGE_TYPES.ERROR,
+      conv_id: 'c1',
+      kind: 'edit_rejected',
+      message: 'Cannot edit while a turn is active',
+    });
+    expect(showToast).toHaveBeenCalledWith('Cannot edit while a turn is active');
+    expect(store.isBusy).toBe(false);
+  });
+});
+
 describe('ConversationStore per-conversation status bound (#2708)', () => {
   /** @type {FakeWS} */
   let ws;
