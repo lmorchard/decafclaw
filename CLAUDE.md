@@ -170,7 +170,7 @@ Python modules below are under `src/decafclaw/`. Use [docs/index.md](docs/index.
 | Context | `context_composer.py` (orchestrator), `context_pipeline.py`, `context_types.py`, `context_tools.py`, `context_messages.py`, `context_sidecars.py`, `context_diagnostics.py`, `compaction/` (`__init__.py`, `decisions.py`, `cleanup.py`), `memory_context.py` |
 | Tools | `tool_definitions.py`, `tool_execution.py`, `tools/tool_registry.py`, `tools/search_tools.py`, `preempt_search.py` |
 | Configuration/models | `config.py`, `config_types.py`, `config_watcher.py`, `model_catalog.py`, `llm/` |
-| Persistence | `archive.py`, `conversation_paths.py`, `persistence.py`, `attachments.py`, `embeddings.py`, `frontmatter.py` |
+| Persistence | `archive.py`, `conversation_paths.py`, `persistence.py`, `attachments.py`, `embeddings.py`, `frontmatter.py`, `turn_checkpoint.py` |
 | UI/transports | `mattermost*.py`, `http_server.py`, `web/`, `terminals.py`, `canvas.py`, `sticky.py`, `widgets.py` |
 | Skills | `skills/` (vault/background/mcp always-loaded); opt-in skills under `contrib/skills/`; `agents/` (`agents/<name>.md` specialist profiles, #2299; `agent_review.py` run reviewer, #2304) |
 | Other subsystems | `notifications.py`, `notification_channels/`, `mail.py`, `schedules.py`, `scheduled_wakes.py`, `polling.py`, `mise.py`, `mise_review.py` (morning triage pass, #2652), `event_buffer.py`, `triggers.py` (external CLI/webhook wakes, #2734), `idle_compaction.py` (idle auto-compaction sweep, #2736), `extensions/` (see [docs/architecture/extensions.md](docs/architecture/extensions.md)) |

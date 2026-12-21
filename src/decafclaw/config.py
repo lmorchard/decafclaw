@@ -50,6 +50,7 @@ from .config_types import (
     RelevanceConfig,
     RemindersConfig,
     RestartConfig,
+    ResumeConfig,
     SchedulesConfig,
     SecretPolicyConfig,
     ShellConfig,
@@ -75,6 +76,7 @@ from .model_resolution import (
     effective_context_window,
     effective_default_model,
     resolve_model,  # noqa: F401  (re-exported for `from decafclaw.config import resolve_model`)
+    validate_fallback_chains,
 )
 from .run_mode import DEFAULT_RUN_MODE, RunMode, parse_run_mode
 from .secrets import is_secret_ref, resolve_secret
@@ -585,6 +587,7 @@ class Config:
     file_watch: FileWatchConfig = field(default_factory=FileWatchConfig)
     triggers: TriggerConfig = field(default_factory=TriggerConfig)
     workflow: WorkflowConfig = field(default_factory=WorkflowConfig)
+    resume: ResumeConfig = field(default_factory=ResumeConfig)
     loop_breaker: LoopBreakerConfig = field(default_factory=LoopBreakerConfig)
     lifecycle: LifecycleConfig = field(default_factory=LifecycleConfig)
     mise: MiseConfig = field(default_factory=MiseConfig)
@@ -968,6 +971,8 @@ def load_config() -> Config:
 
     workflow = load_sub_config(WorkflowConfig, file_data.get("workflow", {}), "WORKFLOW")
 
+    resume = load_sub_config(ResumeConfig, file_data.get("resume", {}), "RESUME")
+
     loop_breaker = load_sub_config(LoopBreakerConfig, file_data.get("loop_breaker", {}), "LOOP_BREAKER")
 
     lifecycle = load_sub_config(LifecycleConfig, file_data.get("lifecycle", {}), "LIFECYCLE")
@@ -1138,6 +1143,10 @@ def load_config() -> Config:
         config.shell = dataclasses.replace(config.shell, read_only_allowed_roots=[])
 
     _validate_notification_delivery(config)
+
+    # Fallback-chain hygiene (#2737): warn once per load/reload about
+    # unknown fallback names and cycles instead of failing a turn later.
+    validate_fallback_chains(config)
 
     return config
 

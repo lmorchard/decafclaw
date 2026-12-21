@@ -89,6 +89,49 @@ def _rail_label(page):
     return page.evaluate("() => document.querySelector('button.canvas-rail .canvas-rail-label')?.textContent")
 
 
+def _clear_client_tab_storage(page):
+    """Drop every client-tab persistence key: the retired workspace-wide
+    ``right-panel-tabs`` blob and each conversation's ``right-panel-tabs.<convId>``
+    key, so the navigation starts from the clean state a first-ever visit
+    would have."""
+    page.evaluate(
+        """() => {
+            for (const key of Object.keys(localStorage)) {
+                if (key === 'right-panel-tabs' || key.startsWith('right-panel-tabs.')) {
+                    localStorage.removeItem(key);
+                }
+            }
+        }"""
+    )
+
+
+def _store_active_conv(page):
+    """The conversation the right-tabs store currently scopes to (#2743)."""
+    return page.evaluate(
+        """async () => {
+            const rt = await import('/static/lib/right-tabs.js');
+            return rt.currentSnapshot().convKey;
+        }"""
+    )
+
+
+def _wait_store_conv(page, conv_id):
+    """Wait until the right-tabs store has scoped to `conv_id` (#2743).
+
+    Client tabs are per conversation, so tabs opened before the selected
+    conversation arrives would land in the no-conversation state; tests that
+    open tabs programmatically wait for the scoping first. The module is
+    preloaded via evaluate (which awaits) so the wait itself stays a plain
+    synchronous expression — wait_for_function does not pass `arg` to async
+    expressions.
+    """
+    page.evaluate("async () => { if (!window.__rt) window.__rt = await import('/static/lib/right-tabs.js'); }")
+    page.wait_for_function(
+        "(convId) => !!(window.__rt && window.__rt.currentSnapshot().convKey === convId)",
+        arg=conv_id,
+    )
+
+
 def _dismiss_column(page):
     page.evaluate("async () => { (await import('/static/lib/canvas-state.js')).dismiss(); }")
     page.wait_for_selector("button.canvas-rail", state="visible")
@@ -100,8 +143,10 @@ def test_browser_right_column_client_tabs(built_static, chromium, config):
     The right-hand column is one tabbed surface: canvas artifact tabs plus
     client-owned Vault and File tabs. Opening a page or file must never show
     a separate ``#wiki-main`` view; every tab stays mounted when inactive so
-    scroll position, editor state, and in-flight fetches survive tab,
-    conversation, and sidebar-section switches.
+    scroll position, editor state, and in-flight fetches survive tab and
+    sidebar-section switches. The tabs are per conversation (#2743): the
+    deep-link tests below verify a ``?vault=`` / ``?file=`` tab lands in the
+    selected conversation's tab list.
     """
     seed_vault_page(config)
     conv_id = seed_conversation(config, "Right column")
@@ -137,6 +182,12 @@ def test_browser_right_column_client_tabs(built_static, chromium, config):
         assert (
             page.evaluate("() => document.querySelectorAll('#wiki-main wiki-page, #wiki-main file-page').length") == 0
         )
+
+        # Client tabs are per conversation (#2743): wait until the store has
+        # scoped to the selected conversation before opening tabs, so the
+        # opens land in that conversation's list instead of the
+        # no-conversation state.
+        _wait_store_conv(page, conv_id)
 
         # 1. Opening a vault page creates a tab in the right column, not a
         #    separate #wiki-main view.
@@ -231,32 +282,40 @@ def test_browser_right_column_client_tabs(built_static, chromium, config):
         #    holds the step-3 tab) out of the deep-link assertions, and the
         #    stored client-tab list is cleared so the navigation starts from
         #    the clean state a first-ever visit would have (#2572 persists
-        #    the tabs; the restore interaction has its own test below).
+        #    the tabs; the restore interaction has its own test below). The
+        #    tab belongs to the selected conversation (#2743): the store
+        #    scopes to it, not to the previous conversation or the
+        #    no-conversation state.
         conv_file = seed_conversation(config, "Deep link file")
-        page.evaluate("() => localStorage.removeItem('right-panel-tabs')")
+        _clear_client_tab_storage(page)
         page.goto(scenario.base + f"/?conv={conv_file}&file={quote(workspace_rel_path)}")
         page.wait_for_function(
             "() => document.querySelector('canvas-panel file-page')?._content === 'right column content'"
         )
         assert page.evaluate("() => document.querySelectorAll('#canvas-main .canvas-tab').length") == 1
+        assert _store_active_conv(page) == conv_file
 
-        # 9. A ?vault= deep link opens the matching vault tab.
+        # 9. A ?vault= deep link opens the matching vault tab, scoped to the
+        #    selected conversation just like the file deep link.
         conv_vault = seed_conversation(config, "Deep link vault")
-        page.evaluate("() => localStorage.removeItem('right-panel-tabs')")
+        _clear_client_tab_storage(page)
         page.goto(scenario.base + f"/?conv={conv_vault}&vault={quote(VAULT_PAGE_NAME)}")
         page.wait_for_function("() => document.querySelector('canvas-panel wiki-page')?._loaded === true")
         assert page.evaluate("() => document.querySelectorAll('#canvas-main .canvas-tab').length") == 1
+        assert _store_active_conv(page) == conv_vault
 
 
 def test_browser_right_column_persistence(built_static, chromium, config):
     """Open Vault/File tabs and the active tab survive reload and history (#2572).
 
-    The client tab list persists in localStorage ``right-panel-tabs``: a
-    reload restores every open tab plus the active one; ``?vault=`` /
-    ``?file=`` deep links win over the stored active tab; back/forward focus
-    the tab named by the URL param; a history entry without either param
-    leaves the tab list mounted; corrupt storage starts clean; and the
-    workspace-wide tabs survive a conversation switch.
+    Each conversation's client tab list persists in localStorage under
+    ``right-panel-tabs.<convId>``: a reload restores every open tab plus the
+    active one; ``?vault=`` / ``?file=`` deep links win over the stored
+    active tab; back/forward focus the tab named by the URL param; a history
+    entry without either param leaves the tab list mounted; corrupt storage
+    starts clean; and the tabs are per conversation (#2743): switching
+    conversations swaps in the new conversation's (empty) list, and switching
+    back restores the previous conversation's tabs.
     """
     seed_vault_page(config)
     conv_a = seed_conversation(config, "Persist A")
@@ -271,6 +330,8 @@ def test_browser_right_column_persistence(built_static, chromium, config):
 
     vault_key = f"vault:{VAULT_PAGE_NAME}"
     file_key = f"file:{workspace_rel_path}"
+    # Conversation A's per-conversation persistence key (#2743).
+    stored_key = f"right-panel-tabs.{conv_a}"
 
     with browser_scenario(built_static, chromium, config, viewport={"width": 1280, "height": 800}) as scenario:
         page = scenario.page
@@ -280,6 +341,9 @@ def test_browser_right_column_persistence(built_static, chromium, config):
         page.wait_for_selector("#chat-layout:not(.hidden)", timeout=15000)
         assert _client_tab_keys(page) == []
         assert _active_tab_key(page) is None
+        # Per-conversation client tabs (#2743): open tabs only after the
+        # store has scoped to the selected conversation.
+        _wait_store_conv(page, conv_a)
 
         # 2. Opening a vault tab then a file tab makes the file tab active and
         #    writes the list + active tab to localStorage.
@@ -297,7 +361,7 @@ def test_browser_right_column_persistence(built_static, chromium, config):
             "() => document.querySelector('canvas-panel file-page')?._content === 'persist column content'"
         )
         _wait_active_tab(page, file_key)
-        stored = json.loads(page.evaluate("() => localStorage.getItem('right-panel-tabs')"))
+        stored = json.loads(page.evaluate("(key) => localStorage.getItem(key)", arg=stored_key))
         assert stored["vaultTabs"] == [VAULT_PAGE_NAME]
         assert stored["fileTabs"] == [{"path": workspace_rel_path, "kind": "text", "readonly": False}]
         assert stored["active"] == {"kind": "file", "id": workspace_rel_path}
@@ -342,32 +406,65 @@ def test_browser_right_column_persistence(built_static, chromium, config):
         assert page.evaluate("() => document.querySelector('canvas-panel file-page') === null") is False
 
         # 7. Corrupt storage starts clean: navigating to a bare URL with the
-        #    corrupt value stored restores no tabs, the app still works, and
-        #    the next persist heals the stored value.
-        page.evaluate("() => localStorage.setItem('right-panel-tabs', '{{{ not json')")
+        #    corrupt value stored under the conversation's key restores no
+        #    tabs, the app still works, and the next persist heals the stored
+        #    value.
+        page.evaluate("(key) => localStorage.setItem(key, '{{{ not json')", arg=stored_key)
         page.goto(scenario.base + f"/?conv={conv_a}")
         page.wait_for_selector("#chat-layout:not(.hidden)", timeout=15000)
         page.wait_for_function(
-            """() => { try { JSON.parse(localStorage.getItem('right-panel-tabs')); return true; } catch { return false; } }"""
+            """(key) => { try { JSON.parse(localStorage.getItem(key)); return true; } catch { return false; } }""",
+            arg=stored_key,
         )
         assert _client_tab_keys(page) == []
         assert _active_tab_key(page) is None
+        # Tabs opened below must land in conversation A's list, so wait for
+        # the store to scope to A after this navigation (#2743).
+        _wait_store_conv(page, conv_a)
 
-        # 8. Client tabs are workspace-wide: they survive a conversation
-        #    switch made through the real sidebar UI.
+        # 8. Client tabs are per-conversation (#2743): a conversation switch
+        #    made through the real sidebar UI swaps in the new conversation's
+        #    (empty) tab list — the previous conversation's tabs do not leak
+        #    into it — and switching back restores them.
         page.evaluate(
             """(pageName) => document.dispatchEvent(new CustomEvent('wiki-open', {detail: {page: pageName}}))""",
             VAULT_PAGE_NAME,
         )
         page.wait_for_function("() => document.querySelector('canvas-panel wiki-page')?._loaded === true")
+        page.evaluate(
+            """(path) => document.dispatchEvent(new CustomEvent('file-open', {detail: {path, kind: 'text'}}))""",
+            workspace_rel_path,
+        )
+        page.wait_for_function(
+            "() => document.querySelector('canvas-panel file-page')?._content === 'persist column content'"
+        )
         # Opening the vault page switched the sidebar to the Vault section;
         # switch it back to Chats through the real section dropdown, then pick
         # the other conversation by its row.
         page.locator("conversation-sidebar .sidebar-section-select").select_option("conversations")
         page.locator("conversation-sidebar .conv-item", has_text="Persist B").first.click()
         page.wait_for_function("() => document.title.includes('Persist B')", timeout=15000)
-        _wait_active_tab(page, vault_key)
-        assert _client_tab_keys(page) == [vault_key]
+        # Conversation B shows no client tabs: A's tabs do not leak into it,
+        # and the store scopes to B, not A.
+        page.wait_for_function(
+            """() => ![...document.querySelectorAll('#canvas-main .canvas-tab')]
+                .some(tab => ['vault:', 'file:'].some(
+                    prefix => (tab.dataset.tabKey || '').startsWith(prefix)))"""
+        )
+        assert _client_tab_keys(page) == []
+        assert _active_tab_key(page) is None
+        assert page.evaluate("() => document.querySelector('canvas-panel wiki-page') === null")
+        assert _store_active_conv(page) != conv_a
+        # Switching back to A restores A's tabs and the active tab.
+        page.locator("conversation-sidebar .conv-item", has_text="Persist A").first.click()
+        page.wait_for_function("() => document.title.includes('Persist A')", timeout=15000)
+        assert _store_active_conv(page) == conv_a
+        page.wait_for_function(
+            """() => document.querySelector('canvas-panel wiki-page')?._loaded === true
+                && document.querySelector('canvas-panel file-page')?._content === 'persist column content'"""
+        )
+        assert _client_tab_keys(page) == [vault_key, file_key]
+        assert _active_tab_key(page) == file_key
         assert page.evaluate("() => document.querySelector('canvas-panel wiki-page').page") == VAULT_PAGE_NAME
 
 
@@ -384,6 +481,9 @@ def test_browser_right_column_mobile(built_static, chromium, config):
         page = scenario.page
         page.goto(scenario.base + f"/?conv={conv_id}")
         page.wait_for_selector("#chat-layout:not(.hidden)", timeout=15000)
+        # Per-conversation client tabs (#2743): open tabs only after the
+        # store has scoped to the selected conversation.
+        _wait_store_conv(page, conv_id)
 
         # Open a vault page, a file, and a canvas artifact together.
         page.evaluate(
@@ -468,6 +568,9 @@ def test_browser_right_column_collapse_rail(built_static, chromium, config):
         page.evaluate("() => localStorage.setItem('canvas-width', '520')")
         page.goto(scenario.base + f"/?conv={conv_id}")
         page.wait_for_selector("#chat-layout:not(.hidden)", timeout=15000)
+        # Per-conversation client tabs (#2743): open tabs only after the
+        # store has scoped to the selected conversation.
+        _wait_store_conv(page, conv_id)
 
         # 1. Opening a vault page shows the column at the persisted width.
         page.evaluate(
@@ -563,6 +666,9 @@ def test_browser_right_column_mobile_rail_handle(built_static, chromium, config)
         page = scenario.page
         page.goto(scenario.base + f"/?conv={conv_id}")
         page.wait_for_selector("#chat-layout:not(.hidden)", timeout=15000)
+        # Per-conversation client tabs (#2743): open tabs only after the
+        # store has scoped to the selected conversation.
+        _wait_store_conv(page, conv_id)
 
         page.evaluate(
             """(pageName) => document.dispatchEvent(new CustomEvent('wiki-open', {detail: {page: pageName}}))""",

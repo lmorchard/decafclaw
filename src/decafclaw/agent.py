@@ -41,10 +41,16 @@ from .loop_breaker import (
     LoopBreaker,
     LoopVerdict,
     extract_call_signatures,
-    summarize_error,
 )
 from .media import EndTurnConfirm, TerminationReason, ToolResult, WidgetInputPause, extract_workspace_media
 from .model_catalog import effective_turn_model
+from .model_fallback import (
+    attempt_models,
+    completion_tokens_per_second,
+    fallback_models_for_call,
+    llm_failure_summary,
+    run_fallback_chain,
+)
 from .persistence import (
     read_agent_profile_binding,
     read_skill_data,
@@ -112,27 +118,6 @@ def _is_context_length_exceeded(exc: Exception) -> bool:
         return True
 
     return False
-
-
-def _llm_failure_summary(exc: Exception) -> str:
-    """Render a concise, one-line cause for a terminal LLM failure (#2336).
-
-    Provider errors can be generic exception text or an
-    ``LLMRetryExhaustedError`` whose structured ``status``/``body`` carry the
-    useful HTTP detail. Include whichever pieces the message does not already
-    name, then flatten and length-cap the result so it is safe to archive and
-    show in the transcript.
-    """
-    detail = summarize_error(str(exc)) or type(exc).__name__
-    status = getattr(exc, "status", None)
-    if status is not None and f"status {status}" not in detail.lower() and f"http {status}" not in detail.lower():
-        detail = f"HTTP {status}: {detail}"
-    body = getattr(exc, "body", None)
-    if body:
-        body_text = summarize_error(str(body))
-        if body_text and body_text not in detail:
-            detail = f"{detail}: {body_text}"
-    return summarize_error(detail)
 
 
 def _archive(ctx: "Context", msg) -> None:
@@ -374,52 +359,20 @@ async def _handle_end_turn_confirm(ctx: "Context", action: EndTurnConfirm) -> bo
     return result.get("approved", False)
 
 
-def _completion_tokens_per_second(response: dict, duration_ms: float, ttft_ms: float | None) -> float | None:
-    """Decode-phase completion rate for one LLM call (#2189).
-
-    Streaming calls divide completion tokens by the decode window
-    (``duration_ms - ttft_ms``) so prefill cost lands in ``ttft_ms`` instead of
-    dragging the rate down; non-streaming calls (and streaming calls that
-    never showed a content chunk) fall back to the full call duration. Returns
-    None when there is no meaningful rate: no usage tokens reported, or no
-    positive time window to divide by.
-    """
-    usage = response.get("usage") or {}
-    completion_tokens = usage.get("completion_tokens")
-    if not completion_tokens:
-        return None
-    window_ms = duration_ms
-    if ttft_ms is not None:
-        decode_ms = duration_ms - ttft_ms
-        if decode_ms > 0:
-            window_ms = decode_ms
-    if window_ms <= 0:
-        return None
-    return completion_tokens / (window_ms / 1000.0)
-
-
 async def _call_llm_with_events(
     ctx: "Context", config, messages, tools, model_name=None, llm_url=None, llm_model=None, llm_api_key=None
 ) -> dict:
     """Call the LLM with event publishing for progress tracking.
 
     Accepts model_name (new path) or llm_url/llm_model/llm_api_key (legacy).
+
+    Ordered provider fallback chains (#2737): when the requested model
+    fails with a retry-exhausted, quota, or connection error before
+    committing any output, the next model in ``ModelConfig.fallback_models``
+    answers instead, and the reply is attributed to the model that actually
+    responded (``last_call.model`` / ``last_call.fallback``).
     """
     from .model_catalog import effective_default_model
-
-    llm_kwargs: dict = {}
-    if model_name:
-        llm_kwargs["model_name"] = model_name
-    if llm_url:
-        llm_kwargs["llm_url"] = llm_url
-    if llm_model:
-        llm_kwargs["llm_model"] = llm_model
-    if llm_api_key:
-        llm_kwargs["llm_api_key"] = llm_api_key
-    if ctx.thinking_level:
-        # Per-conversation override restored from PersistedTurnState (#2319);
-        # wins over ModelConfig.reasoning_effort inside _resolve.
-        llm_kwargs["thinking_level"] = ctx.thinking_level
 
     conv_id = ctx.conv_id or ctx.channel_id
     iteration = ctx._current_iteration
@@ -431,7 +384,9 @@ async def _call_llm_with_events(
     # streaming call. The wrapper is always passed (even when the transport
     # set no chunk callback) so TTFT is recorded for callbacks-less streams
     # too; delivery behavior is unchanged — the base callback, if any, still
-    # receives every chunk, awaitable or not.
+    # receives every chunk, awaitable or not. It doubles as the
+    # committed-output guard for fallback failover (#2737): once a text
+    # chunk has reached the stream, the call may not fail over.
     first_chunk_at: float | None = None
 
     # Repetition guard (#2436): local MoE models can enter token-repetition
@@ -443,21 +398,34 @@ async def _call_llm_with_events(
         if first_chunk_at is None:
             first_chunk_at = time.monotonic()
 
-    if resolve_streaming(config, ctx.active_model):
-        response = await call_llm_streaming_guarded(
-            config,
-            messages,
-            tools=tools,
-            base_on_chunk=ctx.on_stream_chunk,
-            cancel_event=ctx.cancelled,
-            llm_kwargs=llm_kwargs,
-            on_text=mark_first_chunk,
-            conv_id=conv_id,
-        )
-    else:
+    async def _invoke(name: str | None) -> dict:
+        kwargs: dict = {}
+        if name:
+            kwargs["model_name"] = name
+        if llm_url:
+            kwargs["llm_url"] = llm_url
+        if llm_model:
+            kwargs["llm_model"] = llm_model
+        if llm_api_key:
+            kwargs["llm_api_key"] = llm_api_key
+        if ctx.thinking_level:
+            # Per-conversation override restored from PersistedTurnState (#2319);
+            # wins over ModelConfig.reasoning_effort inside _resolve.
+            kwargs["thinking_level"] = ctx.thinking_level
+        if resolve_streaming(config, name or ctx.active_model):
+            return await call_llm_streaming_guarded(
+                config,
+                messages,
+                tools=tools,
+                base_on_chunk=ctx.on_stream_chunk,
+                cancel_event=ctx.cancelled,
+                llm_kwargs=kwargs,
+                on_text=mark_first_chunk,
+                conv_id=conv_id,
+            )
         cancel_event = ctx.cancelled
         if cancel_event:
-            llm_task = asyncio.create_task(call_llm(config, messages, tools=tools, **llm_kwargs))
+            llm_task = asyncio.create_task(call_llm(config, messages, tools=tools, **kwargs))
             cancel_task = asyncio.create_task(cancel_event.wait())
             done, _ = await asyncio.wait([llm_task, cancel_task], return_when=asyncio.FIRST_COMPLETED)
             cancel_task.cancel()
@@ -474,34 +442,47 @@ async def _call_llm_with_events(
                     # cancellation — log it with a full traceback instead
                     # of hiding it (#164).
                     log.error("LLM task failed while being cancelled (conv=%s)", conv_id, exc_info=True)
-                response = {
+                return {
                     "content": "",
                     "tool_calls": None,
                     "role": "assistant",
                     "usage": {},
                     "finish_reason": "cancelled",
                 }
-            else:
-                # #2436 — a completed response dominated by repetition is
-                # replaced with the notice before history sees it.
-                response = settle_guarded_response(llm_task.result(), None, conv_id=conv_id)
-        else:
-            response = settle_guarded_response(
-                await call_llm(config, messages, tools=tools, **llm_kwargs), None, conv_id=conv_id
-            )
+            # #2436 — a completed response dominated by repetition is
+            # replaced with the notice before history sees it.
+            return settle_guarded_response(llm_task.result(), None, conv_id=conv_id)
+        # #2436 — a completed response dominated by repetition is
+        # replaced with the notice before history sees it.
+        return settle_guarded_response(await call_llm(config, messages, tools=tools, **kwargs), None, conv_id=conv_id)
+
+    requested_model = model_name or ctx.active_model or effective_default_model(config)
+    chain = fallback_models_for_call(ctx, config, model_name, legacy_override=bool(llm_url or llm_api_key))
+    response, answered_by = await run_fallback_chain(
+        attempt_models(model_name, chain),
+        _invoke,
+        committed=lambda: first_chunk_at is not None,
+        config=config,
+        messages=messages,
+        tools=tools,
+    )
 
     duration_ms = (time.monotonic() - start_time) * 1000
     ttft_ms = (first_chunk_at - start_time) * 1000 if first_chunk_at is not None else None
-    completion_tps = _completion_tokens_per_second(response, duration_ms, ttft_ms)
-    model = model_name or ctx.active_model or effective_default_model(config)
-    # #2253 — remember this call's performance so the turn's final
-    # assistant row persists it for the web client's reload path. The
-    # last call of the turn wins; the websocket forwarder reads the same
-    # shape off the llm_end event for the live footer.
+    completion_tps = completion_tokens_per_second(response, duration_ms, ttft_ms)
+    # #2253/#2737 — remember this call's performance so the turn's final
+    # assistant row persists it for the web client's reload path. The last
+    # call of the turn wins; the websocket forwarder reads the same shape
+    # off the llm_end event for the live footer. ``model`` is the model
+    # that actually answered; ``fallback`` marks a reply produced by a
+    # model other than the requested one.
+    model = answered_by or requested_model
+    fallback_used = bool(answered_by and answered_by != requested_model)
     ctx.last_llm_call = {
         "ttft_ms": ttft_ms,
         "completion_tps": completion_tps,
         "model": model,
+        "fallback": fallback_used,
     }
     # #2283 — carry the call's usage on the event so metrics consumers can
     # split prompt tokens into cached vs uncached per call. None when the
@@ -518,6 +499,7 @@ async def _call_llm_with_events(
         completion_tps=completion_tps,
         prompt_tokens=call_usage.get("prompt_tokens"),
         cached_tokens=call_usage.get("cached_tokens"),
+        fallback=fallback_used,
     )
     return response
 
@@ -1106,7 +1088,7 @@ class TurnRunner:
                 cancelled = _check_cancelled(self.ctx, self.history)
                 if cancelled is not None:
                     return _Final(result=cancelled)
-                summary = _llm_failure_summary(exc)
+                summary = llm_failure_summary(exc)
                 log.warning("Agent recovery stopping after LLM failure: %s", exc)
                 note = f"[error: agent recovery stopped after LLM failure: {summary}]"
                 return _Final(
@@ -1121,7 +1103,7 @@ class TurnRunner:
                 # (bounded continuation; never a blind replay of a request whose
                 # output may already be committed).
                 if self.recovery_continuations >= MAX_RECOVERY_CONTINUATIONS:
-                    summary = _llm_failure_summary(exc)
+                    summary = llm_failure_summary(exc)
                     log.warning(
                         "Agent recovery continuation budget exhausted (%d) after LLM failure: %s",
                         self.recovery_continuations,
