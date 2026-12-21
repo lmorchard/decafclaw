@@ -9,9 +9,9 @@ registered tool name.
 "Registered" means defined in the codebase: a core/built-in tool, or a tool
 exported by a trusted skill's ``tools.py``. The set is built from every skill
 directory — not just discovered skills — so env-gated skills (whose tools are
-defined but not active without their API key) still count; a skill's
-``allowed-tools`` may name a tool owned by such a skill (e.g. ``ingest`` ->
-``tabstack_extract_markdown``, where ``tabstack`` needs ``TABSTACK_API_KEY``).
+defined but not active without their API key, e.g. ``tabstack`` needing
+``TABSTACK_API_KEY``) still count; a skill's ``allowed-tools`` may name a tool
+owned by such a skill.
 
 Workspace-tier skills are excluded from the set, matching
 ``build_skill_tool_owners``: their ``tools.py`` is agent-authored and importing

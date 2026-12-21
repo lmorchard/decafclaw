@@ -15,6 +15,40 @@ import {
   computeWindow,
 } from '../lib/transcript-window.js';
 
+/** Shared empty message list: a stable reference so "no store" never
+ * allocates a fresh array on every change event (#2707). */
+const EMPTY_MESSAGES = [];
+
+/** Shared empty provenance object. One frozen reference means a row without
+ * provenance binds the same object across renders, so a streamed chunk never
+ * registers as a provenance change on unchanged rows (#2707). */
+const NO_PROVENANCE = Object.freeze({});
+
+/**
+ * Whether a store message renders as its own transcript row. wake_trigger is
+ * hidden metadata joined onto the adjacent silent wake row by the server
+ * (#2342); it must never render as its own transcript row. Thinking renders
+ * as its own transcript row (#1627). Suppress empty assistant bubbles —
+ * happens when the LLM returns 0 output tokens with no tool calls (rare;
+ * Anthropic and Gemini both occasionally do this on confusing input). The
+ * agent loop logs a warning and records the empty turn for context fidelity,
+ * but there's nothing for the UI to show. A silent wake is a status row even
+ * when its body is empty (#1852). An error row is always rendered: the
+ * failure must never disappear just because the provider produced no text
+ * (#2336).
+ * @param {import('../lib/conversation-store.js').ChatMessage} m
+ * @returns {boolean}
+ */
+function isRenderableMessage(m) {
+  if (m.role === 'wake_trigger') return false;
+  if (m.role === 'thinking') return (m.content || '').trim().length > 0;
+  if (m.role !== 'assistant') return true;
+  const hasContent = (m.content || '').trim().length > 0;
+  const hasToolCalls = Array.isArray(m.tool_calls) && m.tool_calls.length > 0;
+  return hasContent || hasToolCalls || !!m.suppress_user_message || !!m.is_error
+    || (Array.isArray(m.citations) && m.citations.length > 0);
+}
+
 export class ChatView extends LitElement {
   static properties = {
     store: { type: Object, attribute: false },
@@ -43,6 +77,19 @@ export class ChatView extends LitElement {
     super();
     this.store = null;
     this._messages = [];
+    /** Source array reference `_visibleMessages` was last computed from;
+     * the getter recomputes whenever `_messages` changes by reference
+     * (#2707). Null forces the first computation. */
+    this._visibleSource = null;
+    /** Memoized transcript rows: recomputed only when the message array
+     * reference changes, so streamed chunks skip the filter pass (#2707).
+     * @type {import('../lib/conversation-store.js').ChatMessage[]} */
+    this._visibleFiltered = [];
+    /** Per-message provenance bindings (WeakMap keyed by the message
+     * object), so an unchanged row binds a stable object reference across
+     * renders instead of a fresh allocation (#2707).
+     * @type {WeakMap<object, Record<string, object[]>>} */
+    this._provenanceCache = new WeakMap();
     this._streamingText = '';
     this._streamingThinking = '';
     this._streamingProvenance = {};
@@ -77,6 +124,25 @@ export class ChatView extends LitElement {
    * until the anchor rAF lands (#2711). */
   #windowAnchorPending = false;
 
+  /**
+   * Memoized transcript rows: the filtered view of `_messages`. The store
+   * replaces the array on every content change (append, prepend, in-place
+   * row replacement), so a changed reference is exactly "messages were
+   * added, removed, or replaced" and the filter recomputes; streamed
+   * chunks leave the reference alone and skip the filter pass (#2707).
+   * A getter — rather than state updated only in `_onStoreChange` — keeps
+   * every assignment path correct, including the direct `_messages`
+   * assignment that browser scenarios use to mount a view without a store.
+   * @returns {import('../lib/conversation-store.js').ChatMessage[]}
+   */
+  get _visibleMessages() {
+    if (this._visibleSource !== this._messages) {
+      this._visibleSource = this._messages;
+      this._visibleFiltered = this._messages.filter(isRenderableMessage);
+    }
+    return this._visibleFiltered;
+  }
+
   connectedCallback() {
     super.connectedCallback();
     // Re-scroll when images load (they change height after initial render).
@@ -90,10 +156,20 @@ export class ChatView extends LitElement {
       const prevConvId = this._convId;
       const prevMsgCount = this._messages.length;
       const prevFirstTimestamp = this._messages[0]?.timestamp;
-      this._messages = this.store?.currentMessages || [];
+      // The store replaces the array on every content change (append,
+      // prepend, in-place row replacement), so a changed reference is
+      // exactly "messages were added, removed, or replaced". Streamed
+      // chunks leave the reference alone: skip the filter and keep the
+      // rendered rows untouched instead of re-rendering every row (#2707).
+      // The `_visibleMessages` getter recomputes the filter lazily when
+      // the reference changes, so no filter pass runs here.
+      const nextMessages = this.store?.currentMessages || EMPTY_MESSAGES;
+      if (this._messages !== nextMessages) {
+        this._messages = nextMessages;
+      }
       this._streamingText = this.store?.streamingText || '';
       this._streamingThinking = this.store?.streamingThinking || '';
-      this._streamingProvenance = this.store?.streamingProvenance || {};
+      this._streamingProvenance = this.store?.streamingProvenance || NO_PROVENANCE;
       this._busy = this.store?.isBusy || false;
       this._toolStatus = this.store?.toolStatus;
       this._pendingConfirms = [...(this.store?.pendingConfirms || [])];
@@ -291,34 +367,15 @@ export class ChatView extends LitElement {
     this.#syncWindow();
   }
 
-  /** The transcript rows to window over: the visible-message filter plus a
-   * stable key per row. Computed fresh on every use — the store may push
-   * messages into the same array (pushMessage mutates in place), so an
-   * identity-keyed memo would go stale.
+  /** The transcript rows to window over: the memoized visible-message
+   * filter (#2707) plus a stable key per row. The filter is recomputed only
+   * when the `_messages` reference changes, so streamed chunks skip the
+   * filter pass; keys are content-derived, so they stay stable across
+   * renders for the same messages.
    * @returns {{list: any[], keys: string[]}}
    */
   #visible() {
-    const list = this._messages.filter((m) => {
-      // wake_trigger is hidden metadata joined onto the adjacent silent
-      // wake row by the server (#2342); it must never render as its own
-      // transcript row.
-      if (m.role === 'wake_trigger') return false;
-      // Thinking renders as its own transcript row (#1627).
-      if (m.role === 'thinking') return (m.content || '').trim().length > 0;
-      // Suppress empty assistant bubbles — happens when the LLM returns
-      // 0 output tokens with no tool calls (rare; Anthropic and Gemini
-      // both occasionally do this on confusing input). The agent loop
-      // logs a warning and records the empty turn for context fidelity,
-      // but there's nothing for the UI to show.
-      if (m.role !== 'assistant') return true;
-      const hasContent = (m.content || '').trim().length > 0;
-      const hasToolCalls = Array.isArray(m.tool_calls) && m.tool_calls.length > 0;
-      // A silent wake is a status row even when its body is empty (#1852).
-      // An error row is always rendered: the failure must never disappear
-      // just because the provider produced no text (#2336).
-      return hasContent || hasToolCalls || !!m.suppress_user_message || !!m.is_error
-        || (Array.isArray(m.citations) && m.citations.length > 0);
-    });
+    const list = this._visibleMessages;
     return { list, keys: buildRowKeys(list) };
   }
 
@@ -435,16 +492,28 @@ export class ChatView extends LitElement {
    * Provenance for one message, honoring the visibility preference.
    * Legacy rows archived before #1563 carry only `recalled_facts`; derive the
    * facts capsule from them so history reloads keep their disclosure.
+   *
+   * The result is cached per message object (#2707): a streamed chunk must
+   * not hand a row a fresh object, or every unchanged row registers a
+   * property change and re-renders (markdown re-parse) on every chunk.
    * @param {import('../lib/conversation-store.js').ChatMessage} m
    * @returns {Record<string, object[]>}
    */
   #provenanceFor(m) {
-    if (!this._showContextProvenance) return {};
+    if (!this._showContextProvenance) return NO_PROVENANCE;
+    const cached = this._provenanceCache.get(m);
+    if (cached !== undefined) return cached;
     const provenance = (m.provenance && typeof m.provenance === 'object') ? m.provenance : {};
-    if (provenanceHasItems(provenance)) return provenance;
-    const facts = Array.isArray(m.recalled_facts) ? m.recalled_facts : [];
-    if (!facts.length) return {};
-    return { facts: facts.map((fact) => ({ fact })) };
+    /** @type {Record<string, object[]>} */
+    let result;
+    if (provenanceHasItems(provenance)) {
+      result = provenance;
+    } else {
+      const facts = Array.isArray(m.recalled_facts) ? m.recalled_facts : [];
+      result = facts.length ? { facts: facts.map((fact) => ({ fact })) } : NO_PROVENANCE;
+    }
+    this._provenanceCache.set(m, result);
+    return result;
   }
 
   render() {
@@ -515,7 +584,7 @@ export class ChatView extends LitElement {
       ${(() => {
         // Thinking and answer stream as separate transcript widgets (#1627).
         // Provenance rides the first element of the turn.
-        const streamingProvenance = this._showContextProvenance ? this._streamingProvenance : {};
+        const streamingProvenance = this._showContextProvenance ? this._streamingProvenance : NO_PROVENANCE;
         const hasThinking = Boolean(this._streamingThinking);
         const hasText = Boolean(this._streamingText);
         if (hasThinking || hasText) {
@@ -532,7 +601,7 @@ export class ChatView extends LitElement {
               <chat-message
                 .role=${'assistant'}
                 .content=${this._streamingText}
-                .provenance=${hasThinking ? {} : streamingProvenance}
+                .provenance=${hasThinking ? NO_PROVENANCE : streamingProvenance}
                 .streaming=${true}
               ></chat-message>
             ` : ''}

@@ -1050,3 +1050,215 @@ describe('chat-view bounded transcript window (#2711)', () => {
     expect(mountedRows(el).length).toBeLessThanOrEqual(40);
   });
 });
+
+describe('chat-view streamed-chunk update economy (#2707)', () => {
+  afterEach(() => {
+    document.body.innerHTML = '';
+  });
+
+  /** Fake store with `count` archived rows the test can mutate between changes. */
+  function makeStore(count, overrides = {}) {
+    const currentMessages = [];
+    for (let i = 0; i < count; i++) {
+      currentMessages.push(i % 2 === 0
+        ? { role: 'user', content: `user ${i}`, timestamp: `t${i}` }
+        : { role: 'assistant', content: `assistant ${i}`, timestamp: `t${i}` });
+    }
+    return Object.assign(new EventTarget(), {
+      currentConvId: 'conv-1',
+      currentMessages,
+      streamingText: '',
+      streamingThinking: '',
+      streamingProvenance: {},
+      isBusy: true,
+      toolStatus: null,
+      pendingConfirms: [],
+      hasMore: false,
+      historyLoadCount: 0,
+      loadMoreCalls: 0,
+      loadMoreHistory() { this.loadMoreCalls++; },
+      ...overrides,
+    });
+  }
+
+  /** Mount, then drain update cycles until every chat-message has settled. */
+  async function settle(el) {
+    for (let i = 0; i < 3; i++) {
+      await el.updateComplete;
+      await Promise.all(
+        [...el.querySelectorAll('chat-message')].map((row) => row.updateComplete),
+      );
+    }
+  }
+
+  async function mountStore(store) {
+    const el = /** @type {any} */ (document.createElement('chat-view'));
+    el.store = store;
+    document.body.appendChild(el);
+    await settle(el);
+    return el;
+  }
+
+  /**
+   * Count reactive updates per mounted chat-message by shadowing `updated`
+   * on each instance. Returns a Map keyed by the row element.
+   * @param {Element} el
+   * @returns {Map<Element, () => number>}
+   */
+  function wrapRowUpdates(el) {
+    const counters = new Map();
+    for (const row of el.querySelectorAll('chat-message')) {
+      let count = 0;
+      const original = /** @type {any} */ (row).updated;
+      /** @type {any} */ (row).updated = function (changed) {
+        count++;
+        return original.call(this, changed);
+      };
+      counters.set(row, () => count);
+    }
+    return counters;
+  }
+
+  it('performs no property update on an unchanged row when a chunk lands', async () => {
+    const store = makeStore(20);
+    const el = await mountStore(store);
+    const counters = wrapRowUpdates(el);
+
+    store.streamingText = 'partial answer…';
+    store.dispatchEvent(new Event('change'));
+    await settle(el);
+
+    for (const [row, count] of counters) {
+      expect(count(), `row ${row.content} re-rendered`).toBe(0);
+    }
+  });
+
+  it('updates only the streaming row as chunks accumulate', async () => {
+    const store = makeStore(5);
+    const el = await mountStore(store);
+
+    store.streamingText = 'hello';
+    store.dispatchEvent(new Event('change'));
+    await settle(el);
+
+    const rows = [...el.querySelectorAll('chat-message')];
+    expect(rows).toHaveLength(6); // 5 archived + the streaming row
+    const streaming = /** @type {any} */ (rows[5]);
+    expect(streaming.content).toBe('hello');
+
+    const counters = wrapRowUpdates(el);
+    store.streamingText = 'hello world';
+    store.dispatchEvent(new Event('change'));
+    await settle(el);
+
+    for (const [row, count] of counters) {
+      if (row === rows[5]) {
+        expect(count()).toBe(1); // the streaming row is the only updater
+      } else {
+        expect(count(), `row ${(/** @type {any} */ (row)).content} re-rendered`).toBe(0);
+      }
+    }
+    expect(streaming.content).toBe('hello world');
+  });
+
+  it('renders an appended message without re-rendering existing rows', async () => {
+    const store = makeStore(5);
+    const el = await mountStore(store);
+    const counters = wrapRowUpdates(el);
+
+    store.currentMessages = [
+      ...store.currentMessages,
+      { role: 'user', content: 'new echo', timestamp: 't-new' },
+    ];
+    store.dispatchEvent(new Event('change'));
+    await settle(el);
+
+    const rows = [...el.querySelectorAll('chat-message')];
+    expect(rows).toHaveLength(6);
+    expect(/** @type {any} */ (rows[5]).content).toBe('new echo');
+    for (const [row, count] of counters) {
+      expect(count(), `row ${(/** @type {any} */ (row)).content} re-rendered`).toBe(0);
+    }
+  });
+
+  it('re-renders exactly the row whose message object was replaced', async () => {
+    const store = makeStore(5);
+    const el = await mountStore(store);
+    const rows = [...el.querySelectorAll('chat-message')];
+    const counters = wrapRowUpdates(el);
+
+    // The store replaces the last message object (copy-on-write, as
+    // markUserMessageFailed/replaceToolCall do) instead of mutating it.
+    store.currentMessages = store.currentMessages.map((m, i) =>
+      i === 4 ? { ...m, content: 'updated content' } : m);
+    store.dispatchEvent(new Event('change'));
+    await settle(el);
+
+    expect(/** @type {any} */ (rows[4]).content).toBe('updated content');
+    expect(counters.get(rows[4])()).toBe(1);
+    for (const [row, count] of counters) {
+      if (row !== rows[4]) {
+        expect(count(), `row ${(/** @type {any} */ (row)).content} re-rendered`).toBe(0);
+      }
+    }
+  });
+
+  it('anchors the load-more prepend after a burst of streaming chunks (#2175)', async () => {
+    const store = makeStore(2, { hasMore: true });
+    const el = await mountStore(store);
+    Object.defineProperty(el, 'clientHeight', { value: 500, configurable: true });
+    Object.defineProperty(el, 'scrollHeight', { value: 1000, configurable: true, writable: true });
+    await new Promise((resolve) => requestAnimationFrame(resolve));
+
+    // User sits at the top: load-more arms.
+    el.scrollTop = 0;
+    el.dispatchEvent(new Event('scroll'));
+    expect(store.loadMoreCalls).toBe(1);
+    expect(el._savedScrollHeight).toBe(1000);
+
+    // A burst of chunks must not eat the armed anchor.
+    for (const text of ['a', 'ab', 'abc', 'abcd', 'abcde']) {
+      store.streamingText = text;
+      store.dispatchEvent(new Event('change'));
+    }
+    await settle(el);
+    expect(el._savedScrollHeight).toBe(1000);
+    expect(el._loadingMore).toBe(true);
+
+    // The genuine load-more prepend that follows is still anchored.
+    el.scrollHeight = 1800;
+    store.currentMessages = [
+      { role: 'user', content: 'm0', timestamp: 't-before' },
+      ...store.currentMessages,
+    ];
+    store.dispatchEvent(new Event('change'));
+    await new Promise((resolve) => requestAnimationFrame(resolve));
+
+    // Anchored to the pre-prepend position: 1800 - 1000 saved height.
+    expect(el.scrollTop).toBe(800);
+    expect(el._savedScrollHeight).toBe(0);
+    expect(el._loadingMore).toBe(false);
+  });
+
+  it('renders rows when _messages is assigned directly, without a store (#2707 regression)', async () => {
+    // Browser scenarios mount chat-view by assigning the reactive state
+    // properties directly instead of wiring a store. The streamed-chunk
+    // memoization must not strand rows in that path: the filtered list
+    // recomputes whenever the `_messages` reference changes, however the
+    // reference was assigned.
+    const el = /** @type {any} */ (document.createElement('chat-view'));
+    el._convId = 'conv-1';
+    el._messages = [
+      { role: 'user', content: 'hello' },
+      { role: 'wake_trigger', content: 'hidden metadata' },
+      { role: 'assistant', content: 'hi there' },
+    ];
+    document.body.appendChild(el);
+    await settle(el);
+
+    const rows = [...el.querySelectorAll('chat-message')];
+    expect(rows).toHaveLength(2);
+    expect(/** @type {any} */ (rows[0]).content).toBe('hello');
+    expect(/** @type {any} */ (rows[1]).content).toBe('hi there');
+  });
+});

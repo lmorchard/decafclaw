@@ -51,6 +51,7 @@ import { apiCall, apiErrorMessage } from './api.js';
  * @property {string} [source] runtime provenance, e.g. 'session_note' (#2213)
  * @property {string} [source_conv_id] sender conversation for a session note (#2213)
  * @property {string} [source_title] sender title for a session note (#2213)
+ * @property {string} [parent_conv_id] parent conversation for a side-question spawn provenance note (#2318)
  * @property {boolean} [cross_session] note dispatched outside this session tree (#2213)
  * @property {AttachmentResponse[]} [attachments]
  */

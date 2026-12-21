@@ -112,8 +112,9 @@ Other knobs:
 | `research_failfast_analyze_rate` | — | `0.5` | Iteration-1 fetch/analysis failure rate that aborts |
 | `research_outline_budget_chars` | — | `20000` | Summary budget fitted into the outline prompt |
 
-For web reading and extraction (specific URLs), pair `web_search` with
-`web_fetch` or the `tabstack` skill tools.
+For web reading and extraction (specific URLs), use the skill's own
+`web_extract_markdown` / `web_extract_json` / `web_generate` tools, or pair
+`web_search` with `web_fetch` for the raw response body.
 
 ## See also
 

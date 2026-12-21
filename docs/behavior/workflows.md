@@ -77,7 +77,7 @@ Example orchestrators: `src/decafclaw/workflow/workflows/interview.py` (`/interv
 ```python
 from decafclaw.workflow.registry import workflow
 
-@workflow("research", model="vertex-gemini-flash", requires_skills=("tabstack",))
+@workflow("research", model="vertex-gemini-flash", requires_skills=("web_research",))
 async def research(wf):
     ...
 ```
