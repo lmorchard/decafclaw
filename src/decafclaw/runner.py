@@ -52,6 +52,30 @@ async def _run_startup_recovery(manager) -> None:
         manager.finish_startup_recovery()
 
 
+async def _start_trigger_dispatcher(config, manager):
+    """Start the external trigger dispatcher (#2734), or no-op when disabled.
+
+    Returns ``(task, dispatcher)`` or ``(None, None)``. Kept out of ``run_all``
+    so its branch count stays at the code-health baseline.
+    """
+    if not config.triggers.enabled:
+        log.info("Trigger dispatcher disabled (triggers.enabled=false)")
+        return None, None
+    from .triggers import TriggerDispatcher
+
+    dispatcher = TriggerDispatcher(config, manager)
+    await dispatcher.startup()
+    task = asyncio.create_task(dispatcher.run())
+    log.info("Trigger dispatcher started")
+    return task, dispatcher
+
+
+async def _stop_trigger_dispatcher(dispatcher) -> None:
+    """Finish trigger delivery tasks at shutdown; None is a no-op."""
+    if dispatcher is not None:
+        await dispatcher.shutdown()
+
+
 def _thread_stack_dump() -> str:
     """Format the Python stack of every live thread (diagnostics only)."""
     frames = sys._current_frames()
@@ -276,6 +300,8 @@ async def run_all(app_ctx, *, on_shutdown_complete: Callable[[], None] | None = 
     config_watcher_task = None
     discovery_task = None
     recovery_task = None
+    trigger_task = None
+    trigger_dispatcher = None
 
     try:
         startup_started = time.monotonic()
@@ -365,6 +391,12 @@ async def run_all(app_ctx, *, on_shutdown_complete: Callable[[], None] | None = 
         else:
             log.info("Schedule timer disabled (schedules.enabled=false)")
 
+        # Start the external trigger dispatcher (#2734): claims durable
+        # queue deliveries (CLI/webhook) and enqueues WAKE turns. Off switch:
+        # config.triggers.enabled. Deliveries left inflight at shutdown stay
+        # on disk and recover on the next startup.
+        trigger_task, trigger_dispatcher = await _start_trigger_dispatcher(config, manager)
+
         # Start config change watcher (#149): apply safe sections in place,
         # restart for unsafe ones.
         from .config_watcher import config_change_watcher
@@ -405,6 +437,7 @@ async def run_all(app_ctx, *, on_shutdown_complete: Callable[[], None] | None = 
         await _cancel_task(discovery_task, "model discovery")
         await _cancel_task(config_watcher_task, "config watcher")
         await _cancel_task(schedule_task, "schedule timer")
+        await _cancel_task(trigger_task, "trigger dispatcher")
 
         # Give startup recovery a moment to finish its in-flight drain; a
         # cancel between popping an inbox turn and starting it would lose
@@ -446,6 +479,11 @@ async def run_all(app_ctx, *, on_shutdown_complete: Callable[[], None] | None = 
 
         # Wait for in-flight agent turns managed by the conversation manager
         await manager.shutdown()
+
+        # Trigger delivery tasks resolve with the turns they enqueue; give
+        # them a moment to finish, then cancel. Cancelled deliveries stay
+        # inflight on disk and recover on next startup (#2734).
+        await _stop_trigger_dispatcher(trigger_dispatcher)
 
         # Shut down skill-owned resources (e.g. background jobs) now that no
         # turn can be running, and before MCP disconnects so skills that talk

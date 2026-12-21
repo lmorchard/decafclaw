@@ -1148,6 +1148,26 @@ class FileWatchConfig:
 
 
 @dataclass
+class TriggerConfig:
+    """Configuration for external triggers (#2734). See docs/behavior/triggers.md.
+
+    ``poll_interval_sec`` bounds the latency between a CLI/webhook delivery
+    landing in the durable queue and the dispatcher claiming it.
+    ``max_payload_bytes`` caps webhook request bodies; a trigger definition
+    with a positive ``max_payload_bytes`` overrides this default.
+    ``max_attempts`` bounds delivery retries before a delivery is failed out
+    of the queue; ``max_concurrent_deliveries`` bounds how many trigger turns
+    may be in flight at once.
+    """
+
+    enabled: bool = True
+    poll_interval_sec: float = 1.0
+    max_payload_bytes: int = 65536
+    max_attempts: int = 3
+    max_concurrent_deliveries: int = 4
+
+
+@dataclass
 class BackgroundConfig:
     """Configuration for background-process tool behavior."""
 

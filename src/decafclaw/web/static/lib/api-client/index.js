@@ -2545,6 +2545,34 @@ var DefaultService = class {
     });
   }
   /**
+   * Trigger Webhook
+   * POST /api/triggers/{trigger_id}/webhook — authenticated trigger delivery.
+   * @param triggerId
+   * @param requestBody
+   * @param authorization Bearer token from the trigger definition (or use the X-Webhook-Token header).
+   * @param xWebhookToken Alternative to Authorization: Bearer for hook runners that cannot set it.
+   * @returns TriggerWebhookResponse Successful Response
+   * @throws ApiError
+   */
+  static triggerWebhookApiTriggersTriggerIdWebhookPost(triggerId, requestBody, authorization, xWebhookToken) {
+    return request2(OpenAPI, {
+      method: "POST",
+      url: "/api/triggers/{trigger_id}/webhook",
+      path: {
+        "trigger_id": triggerId
+      },
+      headers: {
+        "Authorization": authorization,
+        "X-Webhook-Token": xWebhookToken
+      },
+      body: requestBody,
+      mediaType: "application/json",
+      errors: {
+        422: `Validation Error`
+      }
+    });
+  }
+  /**
    * Browser Tab
    * Ingest one tab fingerprint; emit an ember when the page resonates.
    * @param requestBody

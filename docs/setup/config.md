@@ -324,6 +324,18 @@ See [Scheduled Tasks](../behavior/schedules.md), [Deployment](deployment.md), an
 | `file_watch.max_watches_per_conversation` | int | `16` | `FILE_WATCH_MAX_WATCHES_PER_CONVERSATION` |
 | `file_watch.notify_on_timeout` | bool | `false` | `FILE_WATCH_NOTIFY_ON_TIMEOUT` |
 
+### `triggers`
+
+See [External Triggers](../behavior/triggers.md).
+
+| Group.Field | Type | Default | Env Var |
+|-------------|------|---------|---------|
+| `triggers.enabled` | bool | `true` | `TRIGGERS_ENABLED` |
+| `triggers.poll_interval_sec` | float | `1.0` | `TRIGGERS_POLL_INTERVAL_SEC` |
+| `triggers.max_payload_bytes` | int | `65536` | `TRIGGERS_MAX_PAYLOAD_BYTES` |
+| `triggers.max_attempts` | int | `3` | `TRIGGERS_MAX_ATTEMPTS` |
+| `triggers.max_concurrent_deliveries` | int | `4` | `TRIGGERS_MAX_CONCURRENT_DELIVERIES` |
+
 ### `mise` & `work_items`
 
 See [Mise en Place](../behavior/mise.md) and [Work Items](../behavior/work-items.md).
