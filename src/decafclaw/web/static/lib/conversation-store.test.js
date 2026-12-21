@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 vi.mock('./toast.js', () => ({ showToast: vi.fn() }));
 
 import { ConversationStore, parentConvIdOf } from './conversation-store.js';
+import { MAX_RETAINED_CONVS } from './bounded-map.js';
 import { showToast } from './toast.js';
 import { CHILD_ID_SEPARATOR, SIDE_EFFECT_COMMANDS } from './constants.js';
 import { MESSAGE_TYPES } from './message-types.js';
@@ -2737,6 +2738,12 @@ describe('sendToHome — "Talk to Moka" dispatch (#2515)', () => {
 // the server's truncation broadcast, clears the transcript and reloads
 // history from the truncated archive so every tab converges on it.
 describe('ConversationStore in-place edit (#2735)', () => {
+/**
+ * #2708 — the per-conversation status maps are bounded: entries past the
+ * bound are evicted least-recently-used, the selected conversation is pinned,
+ * and deleting a conversation releases its entries.
+ */
+describe('ConversationStore per-conversation status bound (#2708)', () => {
   /** @type {FakeWS} */
   let ws;
   /** @type {ConversationStore} */
@@ -2832,5 +2839,36 @@ describe('ConversationStore in-place edit (#2735)', () => {
     });
     expect(showToast).toHaveBeenCalledWith('Cannot edit while a turn is active');
     expect(store.isBusy).toBe(false);
+    ws = new FakeWS();
+    store = makeStore(ws);
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  const pushStatus = (convId, status) =>
+    ws.fireMessage({ type: MESSAGE_TYPES.CONVERSATION_STATUS, conv_id: convId, status });
+
+  it('retains at most MAX_RETAINED_CONVS conversation statuses', () => {
+    for (let i = 0; i < MAX_RETAINED_CONVS + 20; i++) pushStatus(`bound-${i}`, 'busy');
+    expect(store.retainedStatusConvIds().length).toBeLessThanOrEqual(MAX_RETAINED_CONVS);
+    expect(store.retainedStatusConvIds()).toContain(`bound-${MAX_RETAINED_CONVS + 19}`);
+  });
+
+  it('never evicts the selected conversation', () => {
+    store.selectConversation('bound-active');
+    pushStatus('bound-active', 'busy');
+    for (let i = 0; i < MAX_RETAINED_CONVS + 10; i++) pushStatus(`other-${i}`, 'busy');
+    expect(store.retainedStatusConvIds()).toContain('bound-active');
+    expect(store.getConversationStatus('bound-active')).toBe('busy');
+  });
+
+  it('releases the conversation state when the conversation is deleted', async () => {
+    store.selectConversation('bound-gone');
+    pushStatus('bound-gone', 'busy');
+    await store.deleteConversation('bound-gone');
+    expect(store.retainedStatusConvIds()).not.toContain('bound-gone');
+    expect(store.getConversationStatus('bound-gone')).toBe('idle');
   });
 });

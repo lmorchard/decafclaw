@@ -150,6 +150,7 @@ bookmark service, used by the `linkding_save` tool and the sidecar's
 | `http.max_image_embed_bytes` | int | `5242880` | `HTTP_MAX_IMAGE_EMBED_BYTES` | |
 | `http.image_embed_max_dimension` | int | `2048` | `HTTP_IMAGE_EMBED_MAX_DIMENSION` | |
 | `http.browser_bridge_timeout_sec` | float | `10.0` | `HTTP_BROWSER_BRIDGE_TIMEOUT_SEC` | |
+| `http.stream_frame_interval_ms` | int | `50` | `HTTP_STREAM_FRAME_INTERVAL_MS` | |
 | `terminal.enabled` | bool | `true` | `TERMINAL_ENABLED` | |
 | `terminal.buffer_bytes` | int | `10485760` | `TERMINAL_BUFFER_BYTES` | |
 | `terminal.default_cwd` | str \| null | `null` | `TERMINAL_DEFAULT_CWD` | |

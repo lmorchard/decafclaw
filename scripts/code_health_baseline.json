@@ -224,9 +224,9 @@
       "cc": 31
     },
     "src/decafclaw/web/websocket.py": {
-      "lines": 2279,
+      "lines": 2307,
       "cc": 69,
-      "_reason": "#2744: `_forward_message_complete` must stop dropping a suppressed cross-session wake (10 lines: the suppressed-peer check and the sender fields it forwards) so an open tab shows a handled delivery instead of nothing. 2206 -> 2219. #2735: in-place edit-and-resend needs the `_handle_edit_message` transport handler (guards, error frames) and the `conversation_truncated` forwarder (multi-tab reload) in the dispatch tables this file owns. 2219 -> 2279."
+      "_reason": "#2744: `_forward_message_complete` must stop dropping a suppressed cross-session wake (10 lines: the suppressed-peer check and the sender fields it forwards) so an open tab shows a handled delivery instead of nothing. 2206 -> 2219. #2710: streamed chunk deltas coalesce into timed frames (chunk delta state on _ConvEventContext plus the cancel/flush/drop/timer helpers and the boundary calls that resolve them), 2219 -> 2307."
     },
     "src/decafclaw/widgets.py": {
       "cc": 32

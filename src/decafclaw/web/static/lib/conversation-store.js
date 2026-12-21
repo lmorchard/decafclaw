@@ -7,6 +7,7 @@ import {
 
 import { ApiError, DefaultService } from './api-client/index.js';
 import { apiCall, apiErrorMessage } from './api.js';
+import { BoundedMap } from './bounded-map.js';
 
 /** @typedef {import('./api-client/index.js').ConversationListingItem} ConversationMeta */
 /** @typedef {import('./api-client/index.js').SystemConversationListingItem} SystemConversationMeta */
@@ -34,7 +35,7 @@ import { apiCall, apiErrorMessage } from './api.js';
  * @property {boolean} [_merged]
  * @property {Array<{text: string, timestamp: string}>} [statusHistory]
  * @property {{prompt_tokens: number, completion_tokens: number, total_tokens: number}|null} [usage]
- * @property {{ttft_ms: number|null, completion_tps: number|null, model: string}|null} [last_call] last LLM call performance for the turn (#2253)
+ * @property {{ttft_ms: number|null, completion_tps: number|null, model: string, fallback?: boolean}|null} [last_call] last LLM call performance for the turn (#2253); `fallback` marks a reply produced by a fallback model (#2737)
  * @property {Array<{uri: string, title: string}>} [citations] grounded-answer sources (#2255)
  * @property {object} [record]
  * @property {object} [data]
@@ -198,10 +199,14 @@ export class ConversationStore extends EventTarget {
   #systemLoading = false;
 
   // -- Activity status state --
-  /** @type {Map<string, 'idle' | 'busy' | 'waiting' | 'finished'>} */
-  #conversationStatuses = new Map();
-  /** @type {Map<string, number>} monotonic revision counter per conversation */
-  #statusRevisions = new Map();
+  // Both maps are bounded (#2708): past MAX_RETAINED_CONVS conversations the
+  // least-recently-used entry is evicted; the selected conversation is pinned
+  // and deleting a conversation releases its entries. Every subagent id the
+  // client ever sees no longer adds a permanent entry.
+  /** @type {BoundedMap} */
+  #conversationStatuses = new BoundedMap();
+  /** @type {BoundedMap} monotonic revision counter per conversation */
+  #statusRevisions = new BoundedMap();
   #statusSequence = 0;
   // -- Current conversation state --
   /** @type {string|null} */
@@ -385,6 +390,15 @@ export class ConversationStore extends EventTarget {
    */
   getConversationStatus(convId, fallback = 'idle') {
     return this.#conversationStatuses.get(convId) ?? fallback;
+  }
+
+  /**
+   * Conversation ids with retained status state. The observation point for
+   * the #2708 bound tests; not part of the UI surface.
+   * @returns {string[]}
+   */
+  retainedStatusConvIds() {
+    return this.#conversationStatuses.keys();
   }
 
   /**
@@ -1019,6 +1033,11 @@ export class ConversationStore extends EventTarget {
       console.error('Failed to delete conversation:', apiErrorMessage(result.error));
       return;
     }
+    // Release the deleted conversation's retained state (#2708): a closed
+    // conversation must not keep occupying a bounded cache slot, and the
+    // pin dies with the entry (delete() releases it).
+    this.#conversationStatuses.delete(convId);
+    this.#statusRevisions.delete(convId);
     // If we're viewing the deleted conversation, deselect it
     if (this.#currentConvId === convId) {
       this.#currentConvId = null;
@@ -1088,6 +1107,15 @@ export class ConversationStore extends EventTarget {
    * @param {string} [title]
    */
   selectConversation(convId, title = '') {
+    // Pin the selected conversation so eviction never takes its status
+    // (#2708); switching away releases the previous conversation's pins.
+    const prevConvId = this.#currentConvId;
+    if (prevConvId && prevConvId !== convId) {
+      this.#conversationStatuses.unpin(prevConvId);
+      this.#statusRevisions.unpin(prevConvId);
+    }
+    this.#conversationStatuses.pin(convId);
+    this.#statusRevisions.pin(convId);
     this.#currentConvId = convId;
     // Never carry the previous conversation's name into the new tab title.
     this.#currentConvTitle = title || this.getConversationTitle(convId);
