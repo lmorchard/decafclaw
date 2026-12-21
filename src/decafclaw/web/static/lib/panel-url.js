@@ -1,9 +1,10 @@
 /**
  * Side-panel URL state for the web gateway.
  *
- * ?vault= and ?file= name the active tab of the shared right-hand column
- * (canvas-panel.js + right-tabs.js — Vault pages and workspace files are
- * client-owned tabs there, #2514). ?schedule= opens the schedule page in
+ * ?vault= and ?file= name the active client tab of the selected
+ * conversation in the shared right-hand column (canvas-panel.js +
+ * right-tabs.js — Vault pages and workspace files are client-owned tabs
+ * there, per conversation #2743, #2514). ?schedule= opens the schedule page in
  * #wiki-main, which hosts config, schedule, and calendar with mutual
  * exclusion; opening the schedule drops ?vault= / ?file= and vice versa.
  * Each open panel is bookmarkable via its query param. This module owns

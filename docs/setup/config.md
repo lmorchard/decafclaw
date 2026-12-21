@@ -150,6 +150,7 @@ bookmark service, used by the `linkding_save` tool and the sidecar's
 | `http.max_image_embed_bytes` | int | `5242880` | `HTTP_MAX_IMAGE_EMBED_BYTES` | |
 | `http.image_embed_max_dimension` | int | `2048` | `HTTP_IMAGE_EMBED_MAX_DIMENSION` | |
 | `http.browser_bridge_timeout_sec` | float | `10.0` | `HTTP_BROWSER_BRIDGE_TIMEOUT_SEC` | |
+| `http.stream_frame_interval_ms` | int | `50` | `HTTP_STREAM_FRAME_INTERVAL_MS` | |
 | `terminal.enabled` | bool | `true` | `TERMINAL_ENABLED` | |
 | `terminal.buffer_bytes` | int | `10485760` | `TERMINAL_BUFFER_BYTES` | |
 | `terminal.default_cwd` | str \| null | `null` | `TERMINAL_DEFAULT_CWD` | |
@@ -170,6 +171,7 @@ See [Context Composer](../architecture/context-composer.md), [Conversations](../
 | `compaction.max_tokens` | int | `100000` | `COMPACTION_MAX_TOKENS` | |
 | `compaction.llm_max_tokens` | int | `0` | `COMPACTION_LLM_MAX_TOKENS` | |
 | `compaction.threshold_ratio` | float \| null | `null` | `COMPACTION_THRESHOLD_RATIO` | |
+| `compaction.eager_threshold_ratio` | float \| null | `null` | `COMPACTION_EAGER_THRESHOLD_RATIO` | Eager background compaction watermark (#2662): when a turn settles above `ratio × threshold` (but below the hard threshold), a summary is staged out-of-band and adopted by the next over-threshold `maybe_compact` if the history prefix still matches. Valid range `(0, 1]`; `null` disables |
 | `compaction.preserve_turns` | int | `2` | `COMPACTION_PRESERVE_TURNS` | |
 | `compaction.memory_sweep_enabled` | bool | `true` | `COMPACTION_MEMORY_SWEEP_ENABLED` | |
 | `compaction.memory_sweep_timeout_sec` | float | `60.0` | `COMPACTION_MEMORY_SWEEP_TIMEOUT_SEC` | Bound on the awaited pre-compaction sweep (#2446); `<= 0` disables the bound, a timeout is logged and compaction proceeds |
@@ -330,6 +332,18 @@ See [Scheduled Tasks](../behavior/schedules.md), [Deployment](deployment.md), an
 | `file_watch.max_timeout_sec` | int | `86400` | `FILE_WATCH_MAX_TIMEOUT_SEC` |
 | `file_watch.max_watches_per_conversation` | int | `16` | `FILE_WATCH_MAX_WATCHES_PER_CONVERSATION` |
 | `file_watch.notify_on_timeout` | bool | `false` | `FILE_WATCH_NOTIFY_ON_TIMEOUT` |
+
+### `triggers`
+
+See [External Triggers](../behavior/triggers.md).
+
+| Group.Field | Type | Default | Env Var |
+|-------------|------|---------|---------|
+| `triggers.enabled` | bool | `true` | `TRIGGERS_ENABLED` |
+| `triggers.poll_interval_sec` | float | `1.0` | `TRIGGERS_POLL_INTERVAL_SEC` |
+| `triggers.max_payload_bytes` | int | `65536` | `TRIGGERS_MAX_PAYLOAD_BYTES` |
+| `triggers.max_attempts` | int | `3` | `TRIGGERS_MAX_ATTEMPTS` |
+| `triggers.max_concurrent_deliveries` | int | `4` | `TRIGGERS_MAX_CONCURRENT_DELIVERIES` |
 
 ### `mise` & `work_items`
 

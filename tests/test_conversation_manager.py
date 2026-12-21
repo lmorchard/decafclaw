@@ -1154,6 +1154,42 @@ def test_flatten_side_question_history_converts_tool_results_to_user():
     ]
 
 
+def test_flatten_side_question_history_preserves_tool_media_rows():
+    """#2742 — tool rows carrying a ``media`` descriptor keep their ``tool``
+    role and the media list through the snapshot, so ``resolve_tool_media``
+    and the tool-result image retention can see them; ``run_side_question``
+    converts them back to user rows before the provider call. Rows without
+    media keep the #1354 user-row shape."""
+    media = [
+        {
+            "type": "image",
+            "filename": "shot-1.png",
+            "content_type": "image/png",
+            "path": "sessions/test-conv/uploads/shot-1.png",
+        }
+    ]
+    out = _flatten_side_question_history(
+        [
+            {
+                "role": "tool",
+                "name": "screenshot",
+                "tool_call_id": "call-1",
+                "content": "Screenshot taken.",
+                "media": media,
+            },
+            {"role": "tool", "name": "lookup", "tool_call_id": "call-2", "content": "plain result"},
+        ]
+    )
+    assert out == [
+        {
+            "role": "tool",
+            "content": "[Tool result: screenshot]: Screenshot taken.",
+            "media": media,
+        },
+        {"role": "user", "content": "[Tool result: lookup]: plain result"},
+    ]
+
+
 def test_flatten_side_question_history_remaps_internal_roles_via_role_remap():
     """#1354 — internal injection roles remap to "user" through the shared
     ROLE_REMAP instead of a private role list; empty rows are dropped."""

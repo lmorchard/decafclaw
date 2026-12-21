@@ -602,6 +602,47 @@ def test_semicolon_suggested_rewrite_is_valid_shell():
     assert proc.returncode == 0, f"suggested rewrite is not valid shell: {suggestion!r}\n{proc.stderr}"
 
 
+@pytest.mark.parametrize(
+    ("command", "corrupt", "named"),
+    [
+        # Mixed chain: the && rewrite must come out clean and complete (#2776).
+        ("echo a && echo b; echo c", "&& &", "`echo c`"),
+        # The same chain with no spaces around the operators.
+        ("echo a&&echo b; echo c", "&& &", "`echo c`"),
+        # Observed friction: a ||-chain rewritten into a stray ``|| |`` pipe.
+        ('ls -d /nope 2>/dev/null || echo "no build dir"; echo done', "|| |", "`echo done`"),
+        (
+            "ls blog.lmorchard.com/.gitattributes 2>/dev/null && cat blog.lmorchard.com/.gitattributes 2>/dev/null | head -; echo end",
+            "&& &",
+            "`echo end`",
+        ),
+    ],
+)
+def test_semicolon_suggestion_after_two_char_separator_is_clean(command, corrupt, named):
+    """A chain mixing ``;`` with two-character operators must not corrupt them
+    in the rewrite (#2776): the segment cursor assumed one-character
+    separators, so after ``&&``/``||`` it landed on the operator's last
+    character. The next segment then absorbed a stray ``&``/``|`` and the
+    suggestion emitted unparseable ``&& &`` / ``|| |`` with a truncated tail."""
+    import re
+    import subprocess
+
+    from decafclaw.tools.shell_tools import _check_semicolon_rejection
+
+    message = _check_semicolon_rejection(command)
+    assert message is not None
+    assert corrupt not in message
+    assert "| |" not in message
+    # The segment after the top-level ';' is named in full, not truncated.
+    assert named in message
+    # Every suggested fragment parses under a real shell.
+    for fragment in re.findall(r"`([^`]+)`", message):
+        if fragment == "';'":
+            continue
+        proc = subprocess.run(["sh", "-n"], input=fragment, capture_output=True, text=True)
+        assert proc.returncode == 0, f"suggested rewrite is not valid shell: {fragment!r}\n{proc.stderr}"
+
+
 @pytest.mark.asyncio
 async def test_tool_shell_semicolon_suggestion_keeps_compound_intact(ctx):
     """A chain that follows a compound command names the chained segment and

@@ -1,4 +1,5 @@
 import { LitElement, html, nothing } from 'lit';
+import { repeat } from 'lit/directives/repeat.js';
 import './chat-message.js';
 import './confirm-view.js';
 import './subagent-tree.js';
@@ -8,10 +9,23 @@ import {
 } from '../lib/context-provenance-preference.js';
 import { parentConvIdOf } from '../lib/conversation-store.js';
 import { provenanceHasItems } from './turn-provenance-row.js';
+import {
+  ESTIMATED_ROW_HEIGHT,
+  buildRowKeys,
+  computeTailWindow,
+  computeWindow,
+} from '../lib/transcript-window.js';
 
 /** Shared empty message list: a stable reference so "no store" never
  * allocates a fresh array on every change event (#2707). */
 const EMPTY_MESSAGES = [];
+
+/**
+ * Bound on the mount→measure→pin passes #scrollToBottom takes (#2774).
+ * Each pass mounts the tail rows, lets them measure, and re-pins; the loop
+ * always ends because the budget is finite even if geometry never settles.
+ */
+const BOTTOM_PIN_PASSES = 3;
 
 /** Shared empty provenance object. One frozen reference means a row without
  * provenance binds the same object across renders, so a streamed chunk never
@@ -60,6 +74,9 @@ export class ChatView extends LitElement {
     /** Session's delegated children for the inline tree (#2574); [] unless
      * the viewed conversation is the session root with children. */
     _subagents: { type: Array, state: true },
+    /** Mounted row window for the transcript (#2711): half-open index range
+     * plus the spacer heights standing in for unmounted rows. */
+    _window: { type: Object, state: true },
   };
 
   createRenderRoot() { return this; }
@@ -98,7 +115,37 @@ export class ChatView extends LitElement {
     this._resumeFollowing = null;
     this._showContextProvenance = loadShowContextProvenance();
     this._subagents = [];
+    // Empty window until the first #syncWindow: updated() runs before the
+    // browser paints, so the first visible frame already mounts only the
+    // windowed slice (#2711).
+    this._window = { start: 0, end: 0, topHeight: 0, bottomHeight: 0 };
   }
+
+  /** Measured row heights in px, keyed by row key (#2711). */
+  #rowHeights = new Map();
+  /** Pending rAF handle for a scroll-driven window update (#2711). */
+  #windowRaf = null;
+  /** Observes mounted rows so height changes re-enter the cache (#2711). */
+  #rowObserver = null;
+  /** Set while a load-more prepend is translating the window: blocks
+   * #syncWindow from re-deriving it at the not-yet-adjusted scroll offset
+   * until the anchor rAF lands (#2711). */
+  #windowAnchorPending = false;
+  /** True while a bottom-pin chain is converging (#2774): the scroll listener
+   * must not flip the button from geometry that is mid-change. */
+  #pinning = false;
+  /** Depth of active bottom-pin chains (#2774): while > 0, #syncWindow must
+   * not re-derive the window at the stale scrollTop the convergence is
+   * working around. Mirrors #windowAnchorPending's guard for the load-more
+   * translation; a depth (not a flag) so overlapping chains cannot un-guard
+   * each other. */
+  #tailPinDepth = 0;
+  /** scrollHeight at the last pin, so the next pass knows whether the
+   * geometry moved under the pin (#2774). */
+  #lastPinScrollHeight = 0;
+  /** scrollTop at the last pin, so a pass can tell "the user moved the view"
+   * (stand down) from "the geometry moved under us" (re-pin) (#2774). */
+  #lastPinnedScrollTop = 0;
 
   /**
    * Memoized transcript rows: the filtered view of `_messages`. The store
@@ -160,6 +207,10 @@ export class ChatView extends LitElement {
         this._savedScrollHeight = 0;
         this._loadingMore = false;
         this._loadMoreGen = null;
+        // Heights are per-conversation: drop the old cache and re-window
+        // from the first render (#2711).
+        this.#rowHeights.clear();
+        this._window = { start: 0, end: 0, topHeight: 0, bottomHeight: 0 };
       }
 
       // Older messages were prepended (load more) — anchor scroll position.
@@ -188,8 +239,33 @@ export class ChatView extends LitElement {
           this._loadingMore = false;
           this._loadMoreGen = null;
           if (prepended) {
+            // Translate the window by the number of prepended rows so the
+            // render following this change still mounts the same content:
+            // repeat() then moves those elements (preserving their state)
+            // instead of recreating them (#2711). The anchor rAF below
+            // re-pins the scroll offset and recomputes the exact window;
+            // until it lands, #windowAnchorPending keeps #syncWindow from
+            // re-deriving the window at the not-yet-adjusted scroll offset.
+            const delta = this._messages.length - prevMsgCount;
+            const win = this._window;
+            if (delta > 0 && win) {
+              this._window = {
+                start: win.start + delta,
+                end: win.end + delta,
+                // Prepended rows are new: unknown heights, estimate stands in.
+                topHeight: win.topHeight + delta * ESTIMATED_ROW_HEIGHT,
+                bottomHeight: win.bottomHeight,
+              };
+              this.#windowAnchorPending = true;
+            }
             requestAnimationFrame(() => {
+              this.#windowAnchorPending = false;
               this.scrollTop = this.scrollHeight - saved;
+              // Re-window at the anchored position: the prepended rows are
+              // above the viewport (their height lives in the top spacer),
+              // and the rows the user was looking at shift by the prepended
+              // height (#2175 anchor; window math, #2711).
+              this.#syncWindow();
             });
             return;
           }
@@ -212,20 +288,33 @@ export class ChatView extends LitElement {
     this.addEventListener('scroll', () => {
       // A scroll event while suspended is the browser moving the offset, not
       // the user: keep the captured follow intent from being overwritten.
-      if (this._resumeFollowing === null) {
+      // While a bottom-pin chain is converging (#2774) the geometry is
+      // mid-change; the chain owns the button state instead of letting a
+      // transient distance flicker it back on.
+      if (this._resumeFollowing === null && !this.#pinning) {
         this._showScrollBtn = !this.#isNearBottom();
       }
       if (this._hasMore && !this._loadingMore && this.scrollTop < 100) {
         this.#handleLoadMore();
       }
+      // Move the mounted window to the new scroll position (#2711).
+      this.#scheduleWindowUpdate();
     });
     if (typeof ResizeObserver !== 'undefined') {
       this._resizeObserver = new ResizeObserver(() => {
         if (!this._showScrollBtn) {
           this.#scrollToBottom();
         }
+        // A size change alters the visible slice: re-window at the current
+        // scroll position (also the path that windows a transcript that was
+        // mounted whole while its element was hidden) (#2711).
+        this.#scheduleWindowUpdate();
       });
       this._resizeObserver.observe(this);
+      // Row heights feed the window math: observe mounted rows so a height
+      // change (expanded tool result, image load) re-enters the cache
+      // without waiting for the next scroll (#2711).
+      this.#rowObserver = new ResizeObserver(() => this.#scheduleWindowUpdate());
     }
     // Mobile browsers move the scroll offset while the page is hidden or
     // unfocused — screen lock/unlock, app switch, tab restoration, bfcache,
@@ -274,6 +363,12 @@ export class ChatView extends LitElement {
     this.store?.removeEventListener('change', this._onStoreChange);
     this._resizeObserver?.disconnect();
     this._resizeObserver = null;
+    this.#rowObserver?.disconnect();
+    this.#rowObserver = null;
+    if (this.#windowRaf !== null) {
+      cancelAnimationFrame(this.#windowRaf);
+      this.#windowRaf = null;
+    }
     document.removeEventListener('visibilitychange', this._onVisibilityChange);
     window.removeEventListener('blur', this._onWindowBlur);
     window.removeEventListener('focus', this._onWindowFocus);
@@ -291,15 +386,162 @@ export class ChatView extends LitElement {
         this._onStoreChange();
       }
     }
+    // Keep the mounted window aligned with the current scroll geometry and
+    // feed measured row heights back into the cache (#2711). updated() runs
+    // before the browser paints, so setting _window here re-renders within
+    // the same frame — no flash of unwindowed rows.
+    this.#syncWindow();
+  }
+
+  /** The transcript rows to window over: the memoized visible-message
+   * filter (#2707) plus a stable key per row. The filter is recomputed only
+   * when the `_messages` reference changes, so streamed chunks skip the
+   * filter pass; keys are content-derived, so they stay stable across
+   * renders for the same messages.
+   * @returns {{list: any[], keys: string[]}}
+   */
+  #visible() {
+    const list = this._visibleMessages;
+    return { list, keys: buildRowKeys(list) };
+  }
+
+  /**
+   * Measure every mounted row into the height cache (#2711). jsdom (and any
+   * not-yet-laid-out element) reports 0, which stays "unknown" — the
+   * estimate stands in. Margins count: chat-message rows carry margin-bottom,
+   * and a spacer must stand in for the full occupied height or the window
+   * math drifts.
+   */
+  #measureMountedRows() {
+    for (const row of Array.from(this.querySelectorAll('chat-message[data-row-key]'))) {
+      const key = row.getAttribute('data-row-key');
+      if (!key) continue;
+      const rect = row.getBoundingClientRect();
+      if (!(rect.height > 0)) continue;
+      const style = getComputedStyle(row);
+      const marginY = (parseFloat(style.marginTop) || 0) + (parseFloat(style.marginBottom) || 0);
+      this.#rowHeights.set(key, rect.height + marginY);
+      if (this.#rowObserver) this.#rowObserver.observe(row);
+    }
+  }
+
+  /** Adopt a computed window only when it differs, so updates converge
+   * (#2711). */
+  #applyWindow(w) {
+    const cur = this._window;
+    if (!cur || cur.start !== w.start || cur.end !== w.end
+      || cur.topHeight !== w.topHeight || cur.bottomHeight !== w.bottomHeight) {
+      this._window = w;
+    }
+  }
+
+  /**
+   * Measure mounted rows, then point the window at the current scroll
+   * position (#2711). Setting _window to a changed value re-renders; when
+   * nothing moved, the state is left untouched so updates converge.
+   */
+  #syncWindow() {
+    // While a load-more prepend is translating the window, the scroll offset
+    // is momentarily stale; re-deriving now would unmount the anchored rows.
+    // The anchor rAF clears the flag and re-syncs at the pinned position.
+    // While a bottom-pin chain converges (#2774), the same staleness applies:
+    // the chain owns the window until it settles.
+    if (this.#windowAnchorPending || this.#tailPinDepth > 0) return;
+    const { list, keys } = this.#visible();
+    // Feed measured heights into the cache (#2711).
+    this.#measureMountedRows();
+    const w = computeWindow({
+      count: list.length,
+      heightAt: (i) => this.#rowHeights.get(keys[i]) ?? 0,
+      scrollTop: this.scrollTop,
+      viewportHeight: this.clientHeight,
+    });
+    this.#applyWindow(w);
+  }
+
+  /**
+   * Mount the tail rows so their real heights enter the cache and the bottom
+   * spacer disappears (#2774). The caller measures the mounted rows and pins
+   * scrollTop; repeating until scrollHeight stabilizes converges on the true
+   * geometry, because unmounted rows only stand in at ESTIMATED_ROW_HEIGHT.
+   */
+  #mountTail() {
+    const { list, keys } = this.#visible();
+    if (list.length === 0) return;
+    this.#applyWindow(computeTailWindow({
+      count: list.length,
+      heightAt: (i) => this.#rowHeights.get(keys[i]) ?? 0,
+      viewportHeight: this.clientHeight,
+    }));
+  }
+
+  /** Coalesce scroll-driven window updates to one per frame (#2711). */
+  #scheduleWindowUpdate() {
+    if (this.#windowRaf !== null) return;
+    this.#windowRaf = requestAnimationFrame(() => {
+      this.#windowRaf = null;
+      this.#syncWindow();
+    });
   }
 
   #scrollToBottom() {
+    // First pin is synchronous, matching the historical timing: callers
+    // (resize handler, resume paths, tests) that read scrollTop immediately
+    // after this call see the pin land. The convergence passes that follow
+    // refine it as the tail rows measure (#2774).
     this.scrollTop = this.scrollHeight;
     this._showScrollBtn = false;
-    requestAnimationFrame(() => {
-      this.scrollTop = this.scrollHeight;
-      this._showScrollBtn = false;
-    });
+    this.#lastPinnedScrollTop = this.scrollTop;
+    this.#lastPinScrollHeight = this.scrollHeight;
+    this.#syncWindow();
+    this.#pinToBottom(BOTTOM_PIN_PASSES);
+  }
+
+  /**
+   * Converge the bottom pin (#2774).
+   *
+   * With windowing, scrollHeight only reflects mounted rows: unmounted rows
+   * stand in at ESTIMATED_ROW_HEIGHT, and real rows are often taller. A
+   * single `scrollTop = scrollHeight` therefore lands above the true bottom —
+   * the reported "scrolling resets back into history". Each pass mounts the
+   * tail rows, waits for them to render, measures them, and re-pins; the loop
+   * ends when scrollHeight stops changing, when BOTTOM_PIN_PASSES runs out,
+   * or when the user moves the view (their position wins).
+   * @param {number} passesLeft Remaining mount→measure→pin passes.
+   */
+  async #pinToBottom(passesLeft) {
+    this.#pinning = true;
+    this.#tailPinDepth++;
+    try {
+      while (passesLeft > 0) {
+        // The user moved the view while we were converging: stand down and
+        // let their position (and the scroll listener's button state) rule.
+        if (this.scrollTop !== this.#lastPinnedScrollTop) return;
+        // Only chase the tail when there is scrollable overflow to pin
+        // through; with none, the scroll-driven windowing rules as before
+        // (#2711).
+        if (this.scrollHeight <= this.clientHeight) return;
+        this.#mountTail();
+        // Let the mounted rows render before measuring them: reading a rect
+        // forces layout in a browser, and in jsdom the rows exist by the time
+        // updateComplete settles.
+        await this.updateComplete;
+        this.#measureMountedRows();
+        const previous = this.#lastPinScrollHeight;
+        this.scrollTop = this.scrollHeight;
+        this._showScrollBtn = false;
+        this.#lastPinnedScrollTop = this.scrollTop;
+        this.#lastPinScrollHeight = this.scrollHeight;
+        if (this.scrollHeight === previous) {
+          // Geometry settled at the pinned position: converged.
+          return;
+        }
+        passesLeft--;
+      }
+    } finally {
+      this.#tailPinDepth--;
+      this.#pinning = this.#tailPinDepth > 0;
+    }
   }
 
   #isNearBottom() {
@@ -384,13 +626,28 @@ export class ChatView extends LitElement {
       return html`<div class="empty-state">Select or create a conversation to start chatting.</div>`;
     }
 
+    // Windowed transcript (#2711): only rows near the viewport are mounted;
+    // spacers carry the height of everything else so scroll geometry (and
+    // the #2175 load-more anchor) stays correct. repeat() keys rows by a
+    // stable identity, so a row that stays in the window keeps its element —
+    // and its in-place state, e.g. an expanded tool result.
+    const { list, keys } = this.#visible();
+    const win = this._window || { start: 0, end: list.length, topHeight: 0, bottomHeight: 0 };
+    const start = Math.max(0, Math.min(win.start, list.length));
+    const end = Math.max(start, Math.min(win.end, list.length));
+
     return html`
       ${this._loadingMore ? html`
         <div class="load-more"><small>Loading...</small></div>
       ` : nothing}
 
-      ${this._visibleMessages.map(m => html`
+      ${win.topHeight > 0 ? html`
+        <div class="transcript-spacer" style="height:${win.topHeight}px" aria-hidden="true"></div>
+      ` : nothing}
+
+      ${repeat(list.slice(start, end), (_m, i) => keys[start + i], (m, i) => html`
         <chat-message
+          data-row-key=${keys[start + i]}
           .role=${m.role}
           .content=${m.content || ''}
           .provenance=${this.#provenanceFor(m)}
@@ -422,8 +679,13 @@ export class ChatView extends LitElement {
           .suppressUserMessage=${!!m.suppress_user_message}
           .wakeTriggerText=${m.wake_trigger_text || ''}
           .wakeToolCalls=${m.wake_tool_call_count ?? null}
+          .canEdit=${!this._busy && this._pendingConfirms.length === 0}
         ></chat-message>
       `)}
+
+      ${win.bottomHeight > 0 ? html`
+        <div class="transcript-spacer" style="height:${win.bottomHeight}px" aria-hidden="true"></div>
+      ` : nothing}
 
       ${(() => {
         // Thinking and answer stream as separate transcript widgets (#1627).

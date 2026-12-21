@@ -57,6 +57,7 @@ from .config_types import (
     StandingModelsConfig,
     TelemetryConfig,
     TerminalConfig,
+    TriggerConfig,
     VaultConfig,
     VaultGuideConfig,
     VaultRetrievalConfig,
@@ -75,6 +76,7 @@ from .model_resolution import (
     effective_context_window,
     effective_default_model,
     resolve_model,  # noqa: F401  (re-exported for `from decafclaw.config import resolve_model`)
+    validate_fallback_chains,
 )
 from .run_mode import DEFAULT_RUN_MODE, RunMode, parse_run_mode
 from .secrets import is_secret_ref, resolve_secret
@@ -583,6 +585,7 @@ class Config:
     email: EmailConfig = field(default_factory=EmailConfig)
     background: BackgroundConfig = field(default_factory=BackgroundConfig)
     file_watch: FileWatchConfig = field(default_factory=FileWatchConfig)
+    triggers: TriggerConfig = field(default_factory=TriggerConfig)
     workflow: WorkflowConfig = field(default_factory=WorkflowConfig)
     resume: ResumeConfig = field(default_factory=ResumeConfig)
     loop_breaker: LoopBreakerConfig = field(default_factory=LoopBreakerConfig)
@@ -964,6 +967,8 @@ def load_config() -> Config:
 
     file_watch = load_sub_config(FileWatchConfig, file_data.get("file_watch", {}), "FILE_WATCH")
 
+    triggers = load_sub_config(TriggerConfig, file_data.get("triggers", {}), "TRIGGERS")
+
     workflow = load_sub_config(WorkflowConfig, file_data.get("workflow", {}), "WORKFLOW")
 
     resume = load_sub_config(ResumeConfig, file_data.get("resume", {}), "RESUME")
@@ -1138,6 +1143,10 @@ def load_config() -> Config:
         config.shell = dataclasses.replace(config.shell, read_only_allowed_roots=[])
 
     _validate_notification_delivery(config)
+
+    # Fallback-chain hygiene (#2737): warn once per load/reload about
+    # unknown fallback names and cycles instead of failing a turn later.
+    validate_fallback_chains(config)
 
     return config
 

@@ -145,6 +145,15 @@ class CompactionConfig:
     # (``context_window_size > 0``), the effective threshold is
     # ``int(context_window_size * ratio)`` instead of the fixed cap.
     threshold_ratio: float | None = None
+    # Eager background compaction watermark (#2662). When set to a ratio in
+    # (0, 1], a turn that settles with prompt tokens above
+    # ``ratio * threshold`` (but below the hard threshold) stages a
+    # precomputed summary in memory via an out-of-band task; the next
+    # ``maybe_compact`` over the hard threshold adopts that summary — if
+    # the live history prefix still matches the snapshot — instead of
+    # stalling the turn on the summarizer LLM. ``None`` (default) disables
+    # eager staging. Env: ``COMPACTION_EAGER_THRESHOLD_RATIO``.
+    eager_threshold_ratio: float | None = None
     preserve_turns: int = 2
     memory_sweep_enabled: bool = True
     # Bound on the awaited pre-compaction memory sweep (#2446). The sweep
@@ -317,6 +326,15 @@ class HttpConfig:
     # answer an on-demand query over the sensory bridge (``/ws/browser``).
     # Env: ``HTTP_BROWSER_BRIDGE_TIMEOUT_SEC``.
     browser_bridge_timeout_sec: float = 10.0
+    # Web-transport stream coalescing (#2710): streamed chunk deltas
+    # accumulate in the WebSocket forwarder and flush as one CHUNK frame
+    # every this many milliseconds, so one frame can carry many tokens.
+    # The client re-renders per frame, so a coalesced rate lowers its
+    # total work by the same factor. ``0`` disables coalescing (one frame
+    # per chunk, the legacy behavior). Turn boundaries (tool start,
+    # completion, cancel) always flush immediately. Env:
+    # ``HTTP_STREAM_FRAME_INTERVAL_MS``.
+    stream_frame_interval_ms: int = 50
 
 
 @dataclass
@@ -846,6 +864,12 @@ class ModelConfig:
     # [-2.0, 2.0], the sampler bound the wire API enforces.
     presence_penalty: float | None = None
     frequency_penalty: float | None = None
+    # Ordered fallback model names (#2737). When this model fails with a
+    # retry-exhausted, quota, or connection error before committing any
+    # output, the agent tries these models in order. Validated at config
+    # load/reload (``validate_fallback_chains``): unknown names and cycles
+    # warn clearly; chain resolution is cycle-safe regardless.
+    fallback_models: list[str] = field(default_factory=list)
 
     def __post_init__(self):
         if self.reasoning_effort is not None and self.reasoning_effort not in REASONING_EFFORT_LEVELS:
@@ -854,6 +878,14 @@ class ModelConfig:
             invalid = [lvl for lvl in self.thinking_levels if not isinstance(lvl, str) or not lvl]
             if invalid:
                 raise ValueError(f"Invalid thinking_levels entries: {invalid!r}")
+        # JSON null behaves like an absent key; anything that is not a list
+        # of non-empty strings fails loudly at config load (#2737).
+        if self.fallback_models is None:
+            self.fallback_models = []
+        elif not isinstance(self.fallback_models, list) or any(
+            not isinstance(entry, str) or not entry.strip() for entry in self.fallback_models
+        ):
+            raise ValueError(f"Invalid fallback_models: {self.fallback_models!r} (expected a list of model names)")
         for name, value in (("presence_penalty", self.presence_penalty), ("frequency_penalty", self.frequency_penalty)):
             if value is None:
                 continue
@@ -1158,6 +1190,26 @@ class FileWatchConfig:
     max_timeout_sec: int = 86400
     max_watches_per_conversation: int = 16
     notify_on_timeout: bool = False
+
+
+@dataclass
+class TriggerConfig:
+    """Configuration for external triggers (#2734). See docs/behavior/triggers.md.
+
+    ``poll_interval_sec`` bounds the latency between a CLI/webhook delivery
+    landing in the durable queue and the dispatcher claiming it.
+    ``max_payload_bytes`` caps webhook request bodies; a trigger definition
+    with a positive ``max_payload_bytes`` overrides this default.
+    ``max_attempts`` bounds delivery retries before a delivery is failed out
+    of the queue; ``max_concurrent_deliveries`` bounds how many trigger turns
+    may be in flight at once.
+    """
+
+    enabled: bool = True
+    poll_interval_sec: float = 1.0
+    max_payload_bytes: int = 65536
+    max_attempts: int = 3
+    max_concurrent_deliveries: int = 4
 
 
 @dataclass

@@ -1,6 +1,7 @@
 """Tests for ephemeral explanation-only side questions (issue #1141)."""
 
 import asyncio
+import base64
 import json
 from unittest.mock import AsyncMock, patch
 
@@ -8,6 +9,7 @@ import pytest
 from httpx import ASGITransport, AsyncClient
 
 from decafclaw.archive import append_message, read_archive
+from decafclaw.config_types import ModelConfig, ProviderConfig
 from decafclaw.conversation_manager import (
     SIDE_QUESTION_SYSTEM_PROMPT,
     ConversationManager,
@@ -734,3 +736,168 @@ async def test_spawn_side_question_auth_and_validation(client, http_config):
         json={"question": 42},
     )
     assert resp.status_code == 400
+
+
+# ---------------------------------------------------------------------------
+# Tool-result images on side questions (#2742)
+# ---------------------------------------------------------------------------
+
+PNG_HEADER = b"\x89PNG\r\n\x1a\n"
+PNG_DATA = PNG_HEADER + b"fake screenshot bytes"
+
+
+def _vision_config(config, *, supports_vision: bool = True):
+    """Give the test config a vision (or non-vision) model so ``apply_image_budget``
+    resolves provider limits and ``supports_vision`` instead of failing open."""
+    config.providers = {"v": ProviderConfig(type="vertex", project="p")}
+    config.model_configs = {
+        "m": ModelConfig(provider="v", model="gemini-2.5-flash", supports_vision=supports_vision),
+    }
+    config.default_model = "m"
+    return config
+
+
+def _write_tool_png(config, name: str) -> str:
+    """Write a PNG into the agent workspace and return its relative path."""
+    rel = f"sessions/test-conv/uploads/{name}"
+    path = config.workspace_path / rel
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(PNG_DATA)
+    return rel
+
+
+def _tool_image_row(call_id: str, name: str, text: str, rel: str, filename: str) -> dict:
+    return {
+        "role": "tool",
+        "tool_call_id": call_id,
+        "name": name,
+        "content": text,
+        "media": [
+            {
+                "type": "image",
+                "filename": filename,
+                "content_type": "image/png",
+                "path": rel,
+                "size": len(PNG_DATA),
+            }
+        ],
+    }
+
+
+def _image_parts(message: dict) -> list[dict]:
+    content = message.get("content")
+    if not isinstance(content, list):
+        return []
+    return [p for p in content if isinstance(p, dict) and p.get("type") == "image_url"]
+
+
+def _notice_texts(message: dict) -> list[str]:
+    content = message.get("content")
+    if not isinstance(content, list):
+        return []
+    return [
+        p["text"]
+        for p in content
+        if isinstance(p, dict) and p.get("type") == "text" and p.get("text", "").startswith("[image omitted:")
+    ]
+
+
+async def _capture_side_question(manager, conv_id: str, question: str) -> list[dict]:
+    """Run a side question with the LLM call stubbed; return the outbound messages."""
+    captured: list[dict] = []
+
+    async def fake_streaming(cfg, messages, **kwargs):
+        captured.extend(messages)
+        return {"role": "assistant", "content": "I see the screenshot."}
+
+    with patch("decafclaw.conversation_manager.call_llm_streaming", side_effect=fake_streaming):
+        await manager.run_side_question(conv_id, question)
+    return captured
+
+
+@pytest.mark.asyncio
+async def test_side_question_forwards_tool_result_image(manager, config):
+    """#2742 — a tool-result image archived on ``media`` reaches the model on a
+    side question as inline image bytes, on a provider-safe user row."""
+    _vision_config(config)
+    conv_id = "test-conv-tool-image"
+    state = manager._get_or_create(conv_id)
+    rel = _write_tool_png(config, "shot-1.png")
+    state.history = [
+        {"role": "user", "content": "Take a screenshot"},
+        {
+            "role": "assistant",
+            "content": "",
+            "tool_calls": [{"id": "call_1", "type": "function", "function": {"name": "screenshot", "arguments": "{}"}}],
+        },
+        _tool_image_row("call_1", "screenshot", "Screenshot taken.", rel, "shot-1.png"),
+    ]
+
+    captured = await _capture_side_question(manager, conv_id, "What do you see?")
+
+    # No orphan tool rows or archive-only keys reach the provider.
+    for msg in captured:
+        assert msg["role"] in ("system", "user", "assistant")
+        assert "media" not in msg
+        assert "tool_call_id" not in msg
+
+    # The tool result becomes a user row carrying the image inline.
+    multimodal = [m for m in captured if m["role"] == "user" and isinstance(m.get("content"), list)]
+    assert len(multimodal) == 1
+    parts = multimodal[0]["content"]
+    assert any(p.get("type") == "text" and p["text"] == "[Tool result: screenshot]: Screenshot taken." for p in parts)
+    images = _image_parts(multimodal[0])
+    assert len(images) == 1
+    url = images[0]["image_url"]["url"]
+    assert url.startswith("data:image/png;base64,")
+    assert base64.b64decode(url.split(",", 1)[1]) == PNG_DATA
+
+
+@pytest.mark.asyncio
+async def test_side_question_tool_image_vision_unsupported_becomes_notice(manager, config):
+    """#2742 — a model without vision support gets an omission notice, not image bytes."""
+    _vision_config(config, supports_vision=False)
+    conv_id = "test-conv-tool-image-novision"
+    state = manager._get_or_create(conv_id)
+    rel = _write_tool_png(config, "shot-1.png")
+    state.history = [
+        {"role": "user", "content": "Take a screenshot"},
+        _tool_image_row("call_1", "screenshot", "Screenshot taken.", rel, "shot-1.png"),
+    ]
+
+    captured = await _capture_side_question(manager, conv_id, "What do you see?")
+
+    multimodal = [m for m in captured if m["role"] == "user" and isinstance(m.get("content"), list)]
+    assert len(multimodal) == 1
+    assert _image_parts(multimodal[0]) == []
+    notices = _notice_texts(multimodal[0])
+    assert len(notices) == 1
+    assert notices[0].startswith("[image omitted:")
+
+
+@pytest.mark.asyncio
+async def test_side_question_tool_image_retention_applies(manager, config):
+    """#2742 — ``image_budget.tool_result_max_images`` retention applies to side
+    questions: only the newest tool frame is inlined, older ones become notices."""
+    _vision_config(config)
+    config.image_budget.tool_result_max_images = 1
+    conv_id = "test-conv-tool-image-retention"
+    state = manager._get_or_create(conv_id)
+    rel0 = _write_tool_png(config, "shot-0.png")
+    rel1 = _write_tool_png(config, "shot-1.png")
+    state.history = [
+        {"role": "user", "content": "Take two screenshots"},
+        _tool_image_row("call_0", "screenshot", "Screenshot 0.", rel0, "shot-0.png"),
+        _tool_image_row("call_1", "screenshot", "Screenshot 1.", rel1, "shot-1.png"),
+    ]
+
+    captured = await _capture_side_question(manager, conv_id, "What do you see?")
+
+    multimodal = [m for m in captured if m["role"] == "user" and isinstance(m.get("content"), list)]
+    assert len(multimodal) == 2
+    # Oldest frame evicted with the retention notice; newest frame kept.
+    assert _notice_texts(multimodal[0]) == ["[image omitted: tool-result retention (shot-0.png)]"]
+    assert _image_parts(multimodal[0]) == []
+    images = _image_parts(multimodal[1])
+    assert len(images) == 1
+    assert images[0]["image_url"]["url"].startswith("data:image/png;base64,")

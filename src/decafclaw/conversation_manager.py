@@ -234,6 +234,13 @@ def _flatten_side_question_history(raw_history: list[dict[str, Any]]) -> list[di
     through, internal injection roles remap to "user" via ``ROLE_REMAP``, and
     metadata-only archive rows (compaction, model, mode, decision_slice, ...)
     are skipped. (#1354)
+
+    Tool rows carrying a ``media`` descriptor keep their ``tool`` role and the
+    media list through the snapshot: ``resolve_tool_media`` and the
+    tool-result image retention (``image_budget.tool_result_max_images``) key
+    off ``role == "tool"``, so side questions forward tool-result images the
+    same way the main loop does (#2742). ``run_side_question`` converts those
+    rows back to user rows after budgeting, before the provider call.
     """
     snapshot_messages: list[dict[str, Any]] = []
     for m in raw_history:
@@ -260,7 +267,16 @@ def _flatten_side_question_history(raw_history: list[dict[str, Any]]) -> list[di
             prefix = (
                 f"[Tool result: {name}]" if name else (f"[Tool result ({tool_id})]" if tool_id else "[Tool result]")
             )
-            snapshot_messages.append({"role": "user", "content": f"{prefix}: {m.get('content') or ''}"})
+            media = m.get("media")
+            if media:
+                # Keep the tool identity + media for resolve_tool_media and the
+                # image budget (#2742); the wire conversion in run_side_question
+                # turns the row back into a user message afterward.
+                snapshot_messages.append(
+                    {"role": "tool", "content": f"{prefix}: {m.get('content') or ''}", "media": media}
+                )
+            else:
+                snapshot_messages.append({"role": "user", "content": f"{prefix}: {m.get('content') or ''}"})
         elif role in LLM_ROLES:
             content = m.get("content") or ""
             msg_entry: dict[str, Any] = {"role": role, "content": content}
@@ -275,6 +291,39 @@ def _flatten_side_question_history(raw_history: list[dict[str, Any]]) -> list[di
         # Metadata-only archive rows are skipped.
 
     return snapshot_messages
+
+
+def _resolve_side_question_media(config, messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """``resolve_attachments`` + ``resolve_tool_media`` over a message list.
+
+    Mirrors the main loop's resolution order (``assemble_provider_history``,
+    context_pipeline): user attachments inline first, then tool-result ``media``
+    descriptors, so side questions forward tool-result images the same way
+    (#2742). Runs in a worker thread via ``asyncio.to_thread`` because
+    resolving an over-cap image downscales it with Pillow (#1011).
+    """
+    from .attachments import resolve_attachments_all, resolve_tool_media
+
+    resolved = resolve_attachments_all(config, messages)
+    return [resolve_tool_media(config, m) for m in resolved]
+
+
+def _tool_rows_to_user(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Convert tool-role rows into user rows for the side-question wire (#2742).
+
+    Tool rows keep their ``tool`` role through the image budget so the
+    tool-result retention (``image_budget.tool_result_max_images``) applies;
+    this runs afterwards so the provider never sees an orphan tool row or the
+    archive-only ``media`` descriptor. Multimodal content built by
+    ``resolve_tool_media`` (text + image parts) rides along on the user row.
+    """
+    out: list[dict[str, Any]] = []
+    for m in messages:
+        if m.get("role") != "tool":
+            out.append(m)
+            continue
+        out.append({k: v for k, v in m.items() if k not in ("tool_call_id", "name", "media")} | {"role": "user"})
+    return out
 
 
 class TurnKind(Enum):
@@ -1847,15 +1896,19 @@ class ConversationManager:
 
         snapshot_messages = _flatten_side_question_history(raw_history)
 
-        from .attachments import resolve_attachments_all
-
         # Keep the pre-resolve list so the image budget can attribute filenames
-        # to omission notices; to_thread keeps the Pillow downscale (#1011) off the loop.
+        # to omission notices; to_thread keeps the Pillow downscale (#1011) off
+        # the loop. Resolution mirrors the main loop's order: user attachments
+        # first, then tool-result media, so side questions forward tool-result
+        # images the same way (#2742).
         snapshot_originals = snapshot_messages
-        snapshot_messages = await asyncio.to_thread(resolve_attachments_all, self.config, snapshot_messages)
+        snapshot_messages = await asyncio.to_thread(_resolve_side_question_media, self.config, snapshot_messages)
 
         # Image / payload budget (#1143): clamp the history's images to the
-        # active provider's count/byte limits. Side questions strip all tools, so
+        # active provider's count/byte limits. Tool-result images still carry
+        # their tool role here, so the rolling retention
+        # (``image_budget.tool_result_max_images``) applies to side questions
+        # just as it does to the main loop. Side questions strip all tools, so
         # none are counted toward the byte budget. Fails open on resolution.
         from .image_budget import apply_image_budget
 
@@ -1865,6 +1918,11 @@ class ConversationManager:
         snapshot_messages, _image_report = apply_image_budget(
             self.config, effective_model, snapshot_messages, originals=snapshot_originals
         )
+
+        # Side questions strip all tools: after budgeting, convert the tool
+        # rows into plain user rows so no orphan tool row or archive-only key
+        # (``media``, ``tool_call_id``, ``name``) reaches the provider (#2742).
+        snapshot_messages = _tool_rows_to_user(snapshot_messages)
 
         messages: list[dict[str, Any]] = [{"role": "system", "content": SIDE_QUESTION_SYSTEM_PROMPT}]
         messages.extend(without_provider_data(snapshot_messages))

@@ -41,6 +41,7 @@ from decafclaw.web.message_types import (
     SrvCompactionDone,
     SrvConfirmationResponse,
     SrvConfirmRequest,
+    SrvConversationTruncated,
     SrvConvHistory,
     SrvConvSelected,
     SrvError,
@@ -858,6 +859,51 @@ async def _handle_send(ws_send: WSSendCallable, index, username, msg, state) -> 
     index.touch(conv_id)
 
 
+async def _handle_edit_message(ws_send: WSSendCallable, index, username, msg, state) -> None:
+    """In-place edit-and-resend of a user message (#2735).
+
+    ``conversation_edit.edit_and_resend`` owns every guard (ownership, idle
+    turn, user-row anchor, compaction boundary) and the truncate → broadcast
+    → enqueue sequence; a refusal surfaces as an ``error`` frame tagged
+    ``kind: "edit_rejected"`` so clients can toast it, and the archive is
+    left byte-identical.
+    """
+    conv_id = msg.get("conv_id", "")
+    message_timestamp = msg.get("message_timestamp", "")
+    text = msg.get("text", "")
+    if not isinstance(message_timestamp, str) or not isinstance(text, str):
+        await ws_send(
+            {
+                "type": WSMessageType.ERROR,
+                "message": "message_timestamp and text must be strings",
+                "conv_id": conv_id,
+                "kind": "edit_rejected",
+            }
+        )
+        return
+    from . import conversation_edit
+
+    try:
+        await conversation_edit.edit_and_resend(
+            state["config"],
+            index,
+            state.get("manager"),
+            username,
+            conv_id,
+            message_timestamp,
+            text,
+        )
+    except conversation_edit.EditError as exc:
+        await ws_send(
+            {
+                "type": WSMessageType.ERROR,
+                "message": str(exc),
+                "conv_id": conv_id,
+                "kind": "edit_rejected",
+            }
+        )
+
+
 def _is_within(child: Path, parent: Path) -> bool:
     """True if `child` is `parent` or a descendant of it."""
     return parent == child or parent in child.parents
@@ -1369,9 +1415,69 @@ class _ConvEventContext:
     # Reset on turn_start so a new turn never inherits the prior turn's
     # numbers.
     last_llm_call: dict[str, Any] | None = None
+    # Streamed chunk deltas waiting for the next timed frame (#2710).
+    # _forward_chunk accumulates here instead of sending per token; a
+    # timer task flushes the pair as one CHUNK frame every
+    # config.http.stream_frame_interval_ms. Turn boundaries drop the
+    # pending pair (their own frame supersedes it) and cancel the timer.
+    chunk_text: str = ""
+    chunk_thinking: str = ""
+    chunk_task: asyncio.Task[None] | None = None
 
 
 ConvEventForwarder = Callable[[_ConvEventContext, dict[str, Any]], Awaitable[None]]
+
+
+def _cancel_chunk_timer(conv_ctx: _ConvEventContext) -> None:
+    """Stop the pending chunk-flush timer, if any (#2710)."""
+    task = conv_ctx.chunk_task
+    if task is not None and not task.done():
+        task.cancel()
+    conv_ctx.chunk_task = None
+
+
+async def _flush_chunk_deltas(conv_ctx: _ConvEventContext) -> bool:
+    """Emit the pending chunk deltas as one CHUNK frame, then reset them.
+
+    One frame can carry many tokens (#2710): the client appends frame
+    text to its streaming bubble, so a coalesced frame needs no client
+    change. Returns whether a frame was sent.
+    """
+    _cancel_chunk_timer(conv_ctx)
+    text, thinking = conv_ctx.chunk_text, conv_ctx.chunk_thinking
+    conv_ctx.chunk_text = ""
+    conv_ctx.chunk_thinking = ""
+    if not (text or thinking):
+        return False
+    frame: SrvChunk = {
+        "type": WSMessageType.CHUNK,
+        "conv_id": conv_ctx.conv_id,
+    }
+    if text:
+        frame["text"] = text
+    if thinking:
+        frame["thinking"] = thinking
+    await conv_ctx.ws_send(frame)
+    return True
+
+
+def _drop_chunk_deltas(conv_ctx: _ConvEventContext) -> None:
+    """Discard pending chunk deltas without sending them (#2710).
+
+    Boundary frames (MESSAGE_COMPLETE from the existing flush helper,
+    the final message, turn end) carry the segment's full text, so the
+    unsent deltas are superseded — sending them too would only add a
+    stray frame after the boundary.
+    """
+    _cancel_chunk_timer(conv_ctx)
+    conv_ctx.chunk_text = ""
+    conv_ctx.chunk_thinking = ""
+
+
+async def _chunk_flush_timer(conv_ctx: _ConvEventContext, interval_sec: float) -> None:
+    """Sleep one coalescing interval, then flush the pending deltas."""
+    await asyncio.sleep(interval_sec)
+    await _flush_chunk_deltas(conv_ctx)
 
 
 def _event_conv_id(conv_ctx: _ConvEventContext, event: dict[str, Any]) -> str:
@@ -1394,6 +1500,18 @@ async def _forward_user_message(conv_ctx: _ConvEventContext, event: dict[str, An
     await conv_ctx.ws_send(frame)
 
 
+async def _forward_conversation_truncated(conv_ctx: _ConvEventContext, event: dict[str, Any]) -> None:
+    """In-place edit-and-resend (#2735): tell every subscriber the archive
+    was truncated so they clear the transcript and reload from it. The
+    notice says aloud what the truncation does not undo: side effects."""
+    frame: SrvConversationTruncated = {
+        "type": WSMessageType.CONVERSATION_TRUNCATED,
+        "conv_id": _event_conv_id(conv_ctx, event),
+        "notice": event.get("notice") or "",
+    }
+    await conv_ctx.ws_send(frame)
+
+
 async def _forward_session_note(conv_ctx: _ConvEventContext, event: dict[str, Any]) -> None:
     """Mirror a passive session note into the client transcript (#2213)."""
     frame: SrvSessionNote = {
@@ -1412,38 +1530,57 @@ async def _forward_chunk(conv_ctx: _ConvEventContext, event: dict[str, Any]) -> 
     text = event.get("text", "")
     thinking = event.get("thinking", "")
     conv_ctx.stream.append(text, thinking)
-    frame: SrvChunk = {
-        "type": WSMessageType.CHUNK,
-        "conv_id": _event_conv_id(conv_ctx, event),
-    }
-    if text:
-        frame["text"] = text
-    if thinking:
-        frame["thinking"] = thinking
-    await conv_ctx.ws_send(frame)
+    # #2710 — coalesce streamed deltas into timed frames. The per-chunk
+    # frame rate multiplied client-side render cost (one re-render per
+    # token); buffering the deltas and flushing on an interval lowers it
+    # by the same factor. The frame shape is unchanged, so the client
+    # reads a coalesced frame without any change.
+    interval_ms = conv_ctx.config.http.stream_frame_interval_ms
+    if interval_ms <= 0:
+        # Coalescing disabled: legacy behavior, one frame per chunk.
+        frame: SrvChunk = {
+            "type": WSMessageType.CHUNK,
+            "conv_id": _event_conv_id(conv_ctx, event),
+        }
+        if text:
+            frame["text"] = text
+        if thinking:
+            frame["thinking"] = thinking
+        await conv_ctx.ws_send(frame)
+        return
+    conv_ctx.chunk_text += text
+    conv_ctx.chunk_thinking += thinking
+    if conv_ctx.chunk_task is None or conv_ctx.chunk_task.done():
+        conv_ctx.chunk_task = asyncio.create_task(_chunk_flush_timer(conv_ctx, interval_ms / 1000))
 
 
 async def _forward_llm_start(conv_ctx: _ConvEventContext, event: dict[str, Any]) -> None:
     # A second iteration means the previous segment is complete.
     if event.get("iteration", 1) > 1:
+        # #2710 — the MESSAGE_COMPLETE below carries the segment's full
+        # text, so any unsent chunk deltas are superseded by it.
+        _drop_chunk_deltas(conv_ctx)
         await _flush_stream_buffer(conv_ctx.stream, conv_ctx.ws_send, _event_conv_id(conv_ctx, event))
 
 
 async def _forward_llm_end(conv_ctx: _ConvEventContext, event: dict[str, Any]) -> None:
     """Record the call's performance payload (#2253); no frame is sent.
 
-    ``llm_end`` has no client-facing frame of its own — the performance
-    numbers ride the turn's final ``message_complete`` instead, so the
-    footer settles exactly once per turn. The latest call of the turn wins.
+    The numbers ride the turn's final ``message_complete`` (latest call wins),
+    so the footer settles exactly once per turn.
     """
     conv_ctx.last_llm_call = {
         "ttft_ms": event.get("ttft_ms"),
         "completion_tps": event.get("completion_tps"),
         "model": event.get("model", ""),
+        "fallback": bool(event.get("fallback", False)),  # #2737: fallback-model reply
     }
 
 
 async def _forward_text_before_tools(conv_ctx: _ConvEventContext, event: dict[str, Any]) -> None:
+    # #2710 — flush (as MESSAGE_COMPLETE, before the tool frames) and
+    # supersede any unsent chunk deltas.
+    _drop_chunk_deltas(conv_ctx)
     await _flush_stream_buffer(
         conv_ctx.stream,
         conv_ctx.ws_send,
@@ -1538,6 +1675,8 @@ async def _forward_turn_provenance(conv_ctx: _ConvEventContext, event: dict[str,
 async def _forward_confirmation_request(conv_ctx: _ConvEventContext, event: dict[str, Any]) -> None:
     conv_id = _event_conv_id(conv_ctx, event)
     # Flush any pending streamed text or thinking before the prompt.
+    # #2710 — the MESSAGE_COMPLETE supersedes unsent chunk deltas.
+    _drop_chunk_deltas(conv_ctx)
     await _flush_stream_buffer(conv_ctx.stream, conv_ctx.ws_send, conv_id)
     action_type = event.get("action_type", "")
     log.info("Forwarding confirm request to web UI: %s", action_type)
@@ -1590,6 +1729,10 @@ async def _forward_message_complete(conv_ctx: _ConvEventContext, event: dict[str
     thinking = event.get("thinking") or conv_ctx.stream.thinking or None
     if event.get("final"):
         conv_ctx.stream.clear()
+        # #2710 — the final frame carries the whole turn's text; unsent
+        # chunk deltas are superseded by it and must not arrive late as
+        # a stray frame (which would resurrect a ghost streaming bubble).
+        _drop_chunk_deltas(conv_ctx)
     msg_complete: SrvMessageComplete = {
         "type": WSMessageType.MESSAGE_COMPLETE,
         "conv_id": _event_conv_id(conv_ctx, event),
@@ -1637,6 +1780,9 @@ async def _forward_turn_start(conv_ctx: _ConvEventContext, event: dict[str, Any]
 
 async def _forward_turn_complete(conv_ctx: _ConvEventContext, event: dict[str, Any]) -> None:
     conv_ctx.stream.clear()
+    # #2710 — a finished turn leaves no pending chunk deltas: the timer
+    # is cancelled so no stray CHUNK frame can arrive after the turn.
+    _drop_chunk_deltas(conv_ctx)
     conv_id = _event_conv_id(conv_ctx, event)
     turn_complete: SrvTurnComplete = {
         "type": WSMessageType.TURN_COMPLETE,
@@ -1752,6 +1898,7 @@ _CONV_EVENT_FORWARDERS: dict[str, ConvEventForwarder] = {
     # "stream_done" needs no forwarder: llm_start or message_complete
     # finalizes the stream buffer.
     "user_message": _forward_user_message,
+    "conversation_truncated": _forward_conversation_truncated,
     "session_note": _forward_session_note,
     "chunk": _forward_chunk,
     "llm_start": _forward_llm_start,
@@ -1837,6 +1984,7 @@ _HANDLERS = {
     WSMessageType.SELECT_CONV: _handle_select_conv,
     WSMessageType.LOAD_HISTORY: _handle_load_history,
     WSMessageType.SEND: _handle_send,
+    WSMessageType.EDIT_MESSAGE: _handle_edit_message,
     WSMessageType.CANCEL_TURN: _handle_cancel_turn,
     WSMessageType.SET_EFFORT: _handle_set_model,  # backward compat for old web UI
     WSMessageType.SET_MODEL: _handle_set_model,

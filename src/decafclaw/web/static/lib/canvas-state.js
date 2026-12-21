@@ -15,6 +15,7 @@
 
 import { ApiError, DefaultService } from './api-client/index.js';
 import { apiCall, apiErrorMessage } from './api.js';
+import { BoundedMap } from './bounded-map.js';
 import { showConfirm } from './confirm.js';
 
 /** @typedef {import('./api-client/index.js').CanvasTabResponse} CanvasTab */
@@ -26,8 +27,13 @@ const DISMISS_KEY_PREFIX = 'canvas-dismissed.';
 const NO_CONV_SENTINEL = '__none__';
 
 const _state = {
-  /** @type {Map<string, CanvasConversationState>} */
-  byConv: new Map(),  // convId -> { tabs, activeTabId, dismissed, unreadDot }
+  /**
+   * Bounded (#2708): past MAX_RETAINED_CONVS conversations the
+   * least-recently-used entry is evicted; the active conversation is pinned
+   * so it never loses its tabs.
+   * @type {BoundedMap}
+   */
+  byConv: new BoundedMap(),  // convId -> { tabs, activeTabId, dismissed, unreadDot }
   /** @type {string|null} */
   active: null,
   /** @type {Set<(snapshot: ReturnType<typeof currentSnapshot>) => void>} */
@@ -88,10 +94,22 @@ export function subscribe(callback) {
 
 export function getActiveConvId() { return _state.active; }
 
+/**
+ * Conversation ids currently retained in the per-conversation cache. The
+ * observation point for the #2708 bound tests; not part of the UI surface.
+ * @returns {string[]}
+ */
+export function retainedConvIds() { return _state.byConv.keys(); }
+
 /** @param {string|null} convId */
 export async function setActiveConv(convId) {
+  const prev = _state.active;
+  // The active conversation is pinned so eviction never takes its state
+  // (#2708); switching away releases the previous conversation's pin.
+  if (prev && prev !== convId) _state.byConv.unpin(prev);
   _state.active = convId;
   if (!convId) { _publish(); return; }
+  _state.byConv.pin(convId);
   const s = _ensure(convId);
   s.unreadDot = false;
   const result = await apiCall(() => DefaultService.getCanvasStateApiCanvasConvIdGet(convId));

@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import './side-question-drawer.js';
 import './chat-input.js';
 import { DefaultService } from '../lib/api-client/index.js';
+import { MAX_RETAINED_CONVS } from '../lib/bounded-map.js';
 
 describe('SideQuestionDrawer (#1141)', () => {
   /** @type {any} */
@@ -501,5 +502,52 @@ describe('side-question-drawer IME composition (issue #2567)', () => {
 
     expect(sendSpy).toHaveBeenCalledTimes(1);
     expect(sendSpy).toHaveBeenCalledWith('hello there');
+  });
+});
+
+/**
+ * #2708 — the per-conversation side-question threads are bounded: entries
+ * past the bound are evicted least-recently-used, the active conversation is
+ * pinned so it never loses its thread, and switching back restores it.
+ */
+describe('SideQuestionDrawer per-conversation thread bound (#2708)', () => {
+  /** @type {any} */
+  let drawer;
+
+  beforeEach(() => {
+    drawer = document.createElement('side-question-drawer');
+    document.body.appendChild(drawer);
+  });
+
+  afterEach(() => {
+    drawer.remove();
+  });
+
+  it('retains at most MAX_RETAINED_CONVS side-question threads', async () => {
+    for (let i = 0; i < MAX_RETAINED_CONVS + 20; i++) {
+      drawer.convId = `bound-${i}`;
+      await drawer.updateComplete;
+    }
+    // Every switch away from a conversation stores its thread, so the churn
+    // fills the cache exactly to the bound — no more.
+    expect(drawer._threadsByConv.size).toBe(MAX_RETAINED_CONVS);
+  });
+
+  it('never evicts the active conversation and restores it on switch back', async () => {
+    drawer.convId = 'bound-a';
+    await drawer.updateComplete;
+    const thread = [{ role: 'user', content: 'q' }, { role: 'assistant', content: 'a' }];
+    // The live thread is the stored thread: mirror the field onto the entry.
+    drawer._threadsByConv.set('bound-a', thread);
+    drawer._thread = thread;
+    for (let i = 0; i < MAX_RETAINED_CONVS + 10; i++) {
+      drawer._threadsByConv.set(`c-${i}`, [{ role: 'user', content: 'x' }]);
+    }
+    expect(drawer._threadsByConv.has('bound-a')).toBe(true);
+    drawer.convId = 'bound-b';
+    await drawer.updateComplete;
+    drawer.convId = 'bound-a';
+    await drawer.updateComplete;
+    expect(drawer._thread).toBe(thread);
   });
 });
