@@ -2635,13 +2635,22 @@ export class DefaultService {
     /**
      * List Asides
      * Return aside records newest first, plus whether emission is snoozed.
+     * @param status
+     * @param limit
      * @returns AsideListResponse Successful Response
      * @throws ApiError
      */
-    public static listAsidesApiAsidesGet(): CancelablePromise<AsideListResponse> {
+    public static listAsidesApiAsidesGet(
+        status?: string,
+        limit?: number,
+    ): CancelablePromise<AsideListResponse> {
         return __request(OpenAPI, {
             method: 'GET',
             url: '/api/asides',
+            query: {
+                'status': status,
+                'limit': limit,
+            },
         });
     }
     /**

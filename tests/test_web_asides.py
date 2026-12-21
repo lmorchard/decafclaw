@@ -116,6 +116,44 @@ async def test_list_reports_snooze_state(authed_client, http_config):
     assert resp.json()["snoozed"] is True
 
 
+@pytest.mark.asyncio
+async def test_list_status_filter_returns_only_matching_records(authed_client, http_config):
+    """The history view (#2670) filters server-side: ``?status=<state>``."""
+    _pending = _seed_aside(http_config, topic="pending one")
+    dismissed = _seed_aside(http_config, topic="dismissed one")
+    tucked = _seed_aside(http_config, topic="tucked one")
+    asides.resolve_aside(http_config, dismissed["id"], "dismissed")
+    asides.resolve_aside(http_config, tucked["id"], "tucked")
+
+    dismissed_resp = await authed_client.get("/api/asides?status=dismissed")
+    assert dismissed_resp.status_code == 200
+    assert [a["id"] for a in dismissed_resp.json()["asides"]] == [dismissed["id"]]
+
+    tucked_resp = await authed_client.get("/api/asides?status=tucked")
+    assert [a["id"] for a in tucked_resp.json()["asides"]] == [tucked["id"]]
+
+    answered_resp = await authed_client.get("/api/asides?status=answered")
+    assert answered_resp.json()["asides"] == []
+
+
+@pytest.mark.asyncio
+async def test_list_limit_returns_newest_records_only(authed_client, http_config):
+    a1 = _seed_aside(http_config, topic="first")
+    a2 = _seed_aside(http_config, topic="second")
+    a3 = _seed_aside(http_config, topic="third")
+
+    resp = await authed_client.get("/api/asides?status=all&limit=2")
+    assert resp.status_code == 200
+    ids = [a["id"] for a in resp.json()["asides"]]
+    assert ids == [a3["id"], a2["id"]]
+    assert a1["id"] not in ids
+
+    bad = await authed_client.get("/api/asides?status=all&limit=0")
+    assert bad.status_code == 400
+    big = await authed_client.get("/api/asides?status=all&limit=9999")
+    assert big.status_code == 400
+
+
 # -- Dismiss -------------------------------------------------------------------
 
 
@@ -200,17 +238,49 @@ async def test_answer_unknown_aside_is_404(authed_client):
 
 
 @pytest.mark.asyncio
-async def test_answer_already_resolved_aside_is_conflict(authed_client, http_config):
+async def test_answer_dismissed_aside_is_retroactive(authed_client, http_config):
+    """History-view revisit (#2670): a dismissed aside can still be answered."""
     aside = _seed_aside(http_config)
     resp = await authed_client.post(f"/api/asides/{aside['id']}/dismiss")
     assert resp.status_code == 200
 
-    resp = await authed_client.post(f"/api/asides/{aside['id']}/answer", json={"answer": "too late"})
+    resp = await authed_client.post(f"/api/asides/{aside['id']}/answer", json={"answer": "On reflection, yes."})
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["ok"] is True
+    assert data["aside"]["status"] == "answered"
+    assert data["aside"]["answer"] == "On reflection, yes."
+    # The retroactive answer journals exactly like a live one.
+    journal_files = list(http_config.vault_agent_journal_dir.rglob("*.md"))
+    assert len(journal_files) == 1
+    assert "On reflection, yes." in journal_files[0].read_text(encoding="utf-8")
+
+
+@pytest.mark.asyncio
+async def test_answer_tucked_aside_is_retroactive(authed_client, http_config):
+    """Auto-tucked (#2669) asides stay actionable from the history view."""
+    aside = _seed_aside(http_config)
+    asides.resolve_aside(http_config, aside["id"], "tucked")
+
+    resp = await authed_client.post(f"/api/asides/{aside['id']}/answer", json={"answer": "Worth a page."})
+    assert resp.status_code == 200
+    assert resp.json()["aside"]["status"] == "answered"
+
+
+@pytest.mark.asyncio
+async def test_answer_already_answered_aside_is_conflict(authed_client, http_config):
+    aside = _seed_aside(http_config)
+    resp = await authed_client.post(f"/api/asides/{aside['id']}/answer", json={"answer": "first"})
+    assert resp.status_code == 200
+
+    resp = await authed_client.post(f"/api/asides/{aside['id']}/answer", json={"answer": "second"})
     assert resp.status_code == 409
     assert "already" in resp.json()["error"].lower()
-    # No vault entry should have been written
+    # The refused second answer writes nothing: the journal holds only the
+    # first answer from the successful call.
     journal_files = list(http_config.vault_agent_journal_dir.rglob("*.md"))
-    assert not journal_files
+    assert len(journal_files) == 1
+    assert "second" not in journal_files[0].read_text(encoding="utf-8")
 
 
 # -- Answer: micro-commit execution (#2667) -------------------------------------
@@ -296,9 +366,45 @@ async def test_answer_executor_failure_still_closes_and_journals(
 
 
 @pytest.mark.asyncio
-async def test_fork_already_resolved_aside_is_conflict(authed_client, http_config):
+async def test_fork_dismissed_aside_is_retroactive(http_config, bus):
+    """History-view revisit (#2670): a dismissed aside can still be forked."""
+    manager = _FakeManager()
+    app = create_app(http_config, bus, manager=manager)
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as c:
+        token = create_token(http_config, "testuser")
+        login = await c.post("/api/auth/login", json={"token": token})
+        c.cookies.update(login.cookies)
+
+        aside = _seed_aside(http_config)
+        dismiss = await c.post(f"/api/asides/{aside['id']}/dismiss")
+        assert dismiss.status_code == 200
+
+        resp = await c.post(f"/api/asides/{aside['id']}/fork", json={})
+        assert resp.status_code == 200
+        data = resp.json()
+        assert data["ok"] is True
+        assert data["aside"]["status"] == "forked"
+        assert data["target_conv_id"]
+    assert len(manager.turns) == 1
+
+
+@pytest.mark.asyncio
+async def test_fork_tucked_aside_is_retroactive(authed_client, http_config):
+    """Auto-tucked (#2669) asides stay forkable from the history view."""
     aside = _seed_aside(http_config)
-    resp = await authed_client.post(f"/api/asides/{aside['id']}/dismiss")
+    asides.resolve_aside(http_config, aside["id"], "tucked")
+
+    resp = await authed_client.post(f"/api/asides/{aside['id']}/fork", json={})
+    assert resp.status_code == 200
+    assert resp.json()["aside"]["status"] == "forked"
+    assert resp.json()["target_conv_id"]
+
+
+@pytest.mark.asyncio
+async def test_fork_already_forked_aside_is_conflict(authed_client, http_config):
+    aside = _seed_aside(http_config)
+    resp = await authed_client.post(f"/api/asides/{aside['id']}/fork", json={})
     assert resp.status_code == 200
 
     resp = await authed_client.post(f"/api/asides/{aside['id']}/fork", json={})

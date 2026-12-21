@@ -2327,13 +2327,19 @@ var DefaultService = class {
   /**
    * List Asides
    * Return aside records newest first, plus whether emission is snoozed.
+   * @param status
+   * @param limit
    * @returns AsideListResponse Successful Response
    * @throws ApiError
    */
-  static listAsidesApiAsidesGet() {
+  static listAsidesApiAsidesGet(status, limit) {
     return request2(OpenAPI, {
       method: "GET",
-      url: "/api/asides"
+      url: "/api/asides",
+      query: {
+        "status": status,
+        "limit": limit
+      }
     });
   }
   /**
