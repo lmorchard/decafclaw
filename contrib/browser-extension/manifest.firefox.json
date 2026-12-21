@@ -1,0 +1,26 @@
+{
+  "manifest_version": 3,
+  "name": "DecafClaw",
+  "version": "0.1.0",
+  "description": "Dock the DecafClaw Web UI beside your tabs, with a background that bridges the daemon's browser endpoints.",
+  "permissions": ["storage", "tabs"],
+  "host_permissions": ["http://127.0.0.1/*", "http://localhost/*"],
+  "action": {
+    "default_title": "Open DecafClaw"
+  },
+  "sidebar_action": {
+    "default_title": "DecafClaw",
+    "default_panel": "panel.html",
+    "open_at_install": false
+  },
+  "background": {
+    "scripts": ["background.js"]
+  },
+  "options_page": "options.html",
+  "browser_specific_settings": {
+    "gecko": {
+      "id": "decafclaw-extension@decafclaw.invalid",
+      "strict_min_version": "128.0"
+    }
+  }
+}
