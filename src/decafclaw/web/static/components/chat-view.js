@@ -679,6 +679,7 @@ export class ChatView extends LitElement {
           .suppressUserMessage=${!!m.suppress_user_message}
           .wakeTriggerText=${m.wake_trigger_text || ''}
           .wakeToolCalls=${m.wake_tool_call_count ?? null}
+          .canEdit=${!this._busy && this._pendingConfirms.length === 0}
         ></chat-message>
       `)}
 

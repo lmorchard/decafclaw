@@ -141,6 +141,12 @@ export interface SrvConversationStatus {
   status: string;
 }
 
+export interface SrvConversationTruncated {
+  type: "conversation_truncated";
+  conv_id: string;
+  notice?: string;
+}
+
 export interface SrvError {
   type: "error";
   message: string;
@@ -344,6 +350,13 @@ export interface CliConfirmResponse {
   data?: Record<string, unknown>;
 }
 
+export interface CliEditMessage {
+  type: "edit_message";
+  conv_id: string;
+  message_timestamp: string;
+  text: string;
+}
+
 export interface CliListCommands {
   type: "list_commands";
 }
@@ -410,6 +423,7 @@ export type ServerMessage =
   | SrvConvRenamed
   | SrvConvSelected
   | SrvConversationStatus
+  | SrvConversationTruncated
   | SrvError
   | SrvMessageComplete
   | SrvModelChanged
@@ -437,6 +451,7 @@ export type ServerMessage =
 export type ClientMessage =
   | CliCancelTurn
   | CliConfirmResponse
+  | CliEditMessage
   | CliListCommands
   | CliLoadHistory
   | CliSelectConv
