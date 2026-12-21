@@ -152,14 +152,25 @@ the schema's shape instead of pulling existing fields.
    `WEB_RESEARCH_EXA_MAX_AGE_HOURS`, `WEB_RESEARCH_EXA_LIVECRAWL_TIMEOUT_SEC`,
    `WEB_RESEARCH_EXA_INCLUDE_LINKS`, `WEB_RESEARCH_EXA_SUBPAGES`,
    `WEB_RESEARCH_EXA_SUBPAGE_TARGET`.
-3. **Remote browser** — a configurable external CDP / WebDriver BiDi /
-   extraction endpoint (`WEB_RESEARCH_BROWSER_URL`) that keeps browser
-   execution off this host. The endpoint receives `POST {"url": ...}` and
-   may answer with raw HTML or JSON carrying the page under `markdown`,
-   `text`, `html`, `content`, or `body`.
+3. **Remote browser** — browser execution stays off this host. Two flavors:
+   - **Native CDP** (`WEB_RESEARCH_BROWSER_CDP_URL`, `browser_cdp_url`):
+     point the tier at a real Chrome DevTools Protocol endpoint such as
+     `http://mandelbrot3:9222` or `ws://host:9222/devtools/browser/<id>`.
+     Each fetch renders the URL in a **disposable incognito browser
+     context** (never the persistent profile's cookies, never a
+     human-opened tab), waits for load bounded by `fetch_timeout_sec`, reads
+     the rendered document, and always disposes the tab/context. The URL
+     passes the SSRF guard (`decafclaw.web_research.ssrf`) before it is sent
+     to the remote browser. No extra runtime dependency: the client speaks
+     CDP over `websockets` directly.
+   - **HTTP wrapper** (`WEB_RESEARCH_BROWSER_URL`, `browser_endpoint_url`):
+     an external CDP / WebDriver BiDi / extraction service that receives
+     `POST {"url": ...}` and may answer with raw HTML or JSON carrying the
+     page under `markdown`, `text`, `html`, `content`, or `body`.
 
-If every configured tier fails, the tool reports each tier's failure reason
-in one `[error: ...]` result.
+   When both are set, the native CDP endpoint wins. If every configured tier
+   fails, the tool reports each tier's failure reason in one `[error: ...]`
+   result.
 
 ## Configuration
 
@@ -185,6 +196,7 @@ Other knobs: `max_per_domain` (default 3), `max_results` (default 10),
 | `exa_subpages` | `WEB_RESEARCH_EXA_SUBPAGES` | `0` |
 | `exa_subpage_target` | `WEB_RESEARCH_EXA_SUBPAGE_TARGET` | (none) |
 | `browser_endpoint_url` | `WEB_RESEARCH_BROWSER_URL` | (none — tier skipped) |
+| `browser_cdp_url` | `WEB_RESEARCH_BROWSER_CDP_URL` | (none — tier skipped) |
 | `model_name` | `WEB_RESEARCH_MODEL` | (agent default model) |
 | `analyst_model_name` | `WEB_RESEARCH_ANALYST_MODEL` | (agent default model) |
 | `synth_model_name` | `WEB_RESEARCH_SYNTH_MODEL` | (agent default model) |

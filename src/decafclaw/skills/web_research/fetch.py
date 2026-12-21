@@ -7,18 +7,28 @@ API key is configured. Per-URL ``statuses[]`` entries are inspected because an
 HTTP 200 can still carry per-URL crawl errors.
 Tier 3 — optional remote-browser fallback: an external CDP / WebDriver BiDi /
 extraction endpoint URL in SkillConfig. Browser execution stays off this host.
+Two Tier-3 flavors: a legacy HTTP wrapper endpoint (``browser_endpoint_url``,
+``POST {"url": ...}``) and a native Chrome DevTools Protocol endpoint
+(``browser_cdp_url``, e.g. ``http://mandelbrot3:9222``) driven through the
+minimal client in :mod:`decafclaw.skills.web_research.cdp` (#2775).
 
 A tier is attempted only when configured. Any tier that yields a usable page
 wins; when every configured tier fails (or none is configured),
 :class:`FetchError` lists each tier's failure reason.
 """
 
+import asyncio
+import json
 import logging
+from collections.abc import Callable, Coroutine
 from dataclasses import dataclass, field
+from typing import Any
 
 import httpx
 
+from decafclaw.skills.web_research.cdp import CdpError, CdpTransport, open_cdp_session
 from decafclaw.skills.web_research.convert import extract_visible_text, is_pdf, looks_like_js_shell
+from decafclaw.web_research.ssrf import Resolver, assert_url_allowed
 
 log = logging.getLogger(__name__)
 
@@ -29,6 +39,17 @@ _BROWSER_JSON_KEYS = ("markdown", "text", "html", "content", "body")
 
 # Cap on the Exa error-body snippet carried into FetchError messages (#2773).
 _EXA_ERROR_BODY_CHARS = 300
+
+# Expression evaluated (returnByValue) in the rendered page by the CDP tier:
+# a JSON string carrying the document HTML plus final URL and title.
+_CDP_DOCUMENT_EXPRESSION = (
+    "JSON.stringify({"
+    "html: document.documentElement ? document.documentElement.outerHTML"
+    " : (document.body ? document.body.outerHTML : ''),"
+    "url: location.href,"
+    "title: document.title"
+    "})"
+)
 
 
 class FetchError(Exception):
@@ -53,10 +74,20 @@ class FetchConfig:
     exa_max_links: int = 10
     exa_subpages: int = 0
     exa_subpage_target: str = ""
-    # Tier 3: remote browser / extraction endpoint.
+    # Tier 3: remote browser / extraction endpoint (HTTP wrapper, POST {"url": ...}).
     browser_endpoint_url: str = ""
+    # Tier 3 (CDP, #2775): native Chrome DevTools Protocol endpoint, e.g.
+    # ``http://mandelbrot3:9222`` or ``ws://host:9222/devtools/browser/<id>``.
+    # Takes precedence over browser_endpoint_url when both are set.
+    browser_cdp_url: str = ""
     # Test injection: when set, every httpx client in this module uses it.
     http_transport: httpx.AsyncBaseTransport | None = field(default=None, repr=False)
+    # Test injection: when set, the CDP tier opens sessions through this async
+    # factory (cdp_url -> session) instead of a real WebSocket connection.
+    cdp_connect: Callable[[str], Coroutine[Any, Any, CdpTransport]] | None = field(default=None, repr=False)
+    # Injection for the CDP tier's SSRF guard DNS strategy (see
+    # decafclaw.web_research.ssrf.assert_url_allowed).
+    ssrf_resolver: Resolver | None = field(default=None, repr=False)
 
 
 @dataclass
@@ -280,16 +311,141 @@ async def _fetch_browser(url: str, cfg: FetchConfig) -> FetchedPage | None:
     return FetchedPage(url=url, body=body, content_type=content_type, source="browser", status=resp.status_code)
 
 
+async def _fetch_cdp(url: str, cfg: FetchConfig) -> FetchedPage | None:
+    """Tier 3 (CDP, #2775): render ``url`` in a remote Chrome's browser.
+
+    Connects to the CDP endpoint in :attr:`FetchConfig.browser_cdp_url`,
+    creates a **disposable incognito browser context** (so logged-in cookies
+    in the persistent profile are never exposed and human-opened tabs are
+    never disturbed), opens a tab in it, navigates, waits for load bounded by
+    :attr:`FetchConfig.timeout_sec`, reads the document HTML, and always
+    disposes the tab/context in ``finally``. The SSRF guard runs before the
+    URL is sent to the remote browser. Returns None when the rendered page is
+    empty or a JS shell / bot interstitial.
+    """
+    assert_url_allowed(url, resolver=cfg.ssrf_resolver)
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + cfg.timeout_sec
+
+    async def bounded(awaitable, what: str):
+        remaining = deadline - loop.time()
+        if remaining <= 0:
+            # The coroutine was created at the call site but will never run;
+            # close it so Python does not warn about an un-awaited coroutine.
+            awaitable.close()
+            raise CdpError(f"CDP fetch of {url} timed out before {what}")
+        try:
+            return await asyncio.wait_for(awaitable, timeout=remaining)
+        except asyncio.TimeoutError as exc:
+            raise CdpError(f"CDP fetch of {url} timed out waiting for {what}") from exc
+
+    if cfg.cdp_connect is not None:
+        session = await cfg.cdp_connect(cfg.browser_cdp_url)
+    else:
+        session = await open_cdp_session(cfg.browser_cdp_url, timeout=cfg.timeout_sec, transport=cfg.http_transport)
+
+    browser_context_id = ""
+    target_id = ""
+    try:
+        try:
+            ctx_result = await bounded(session.send("Target.createBrowserContext"), "browser context creation")
+            browser_context_id = str(ctx_result.get("browserContextId") or "")
+            if not browser_context_id:
+                raise CdpError("CDP createBrowserContext returned no browserContextId")
+            try:
+                target = await bounded(
+                    session.send("Target.createTarget", {"url": "about:blank", "browserContextId": browser_context_id}),
+                    "tab creation",
+                )
+                target_id = str(target.get("targetId") or "")
+                if not target_id:
+                    raise CdpError("CDP createTarget returned no targetId")
+                attach = await bounded(
+                    session.send("Target.attachToTarget", {"targetId": target_id, "flatten": True}),
+                    "target attach",
+                )
+                session_id = str(attach.get("sessionId") or "")
+                if not session_id:
+                    raise CdpError("CDP attachToTarget returned no sessionId")
+                await bounded(session.send("Page.enable", session_id=session_id), "Page.enable")
+                nav = await bounded(session.send("Page.navigate", {"url": url}, session_id=session_id), "navigation")
+                error_text = nav.get("errorText")
+                if error_text:
+                    raise CdpError(f"navigation failed: {error_text}")
+                await bounded(session.wait_event("Page.loadEventFired", session_id=session_id), "page load")
+                doc = await bounded(
+                    session.send(
+                        "Runtime.evaluate",
+                        {"expression": _CDP_DOCUMENT_EXPRESSION, "returnByValue": True},
+                        session_id=session_id,
+                    ),
+                    "document evaluation",
+                )
+                if doc.get("exceptionDetails"):
+                    raise CdpError(f"page evaluation failed: {doc['exceptionDetails']}")
+                value = (doc.get("result") or {}).get("value")
+                if not isinstance(value, str):
+                    raise CdpError("page evaluation returned no string value")
+                try:
+                    data = json.loads(value)
+                except ValueError as exc:
+                    raise CdpError("page evaluation did not return a JSON document object") from exc
+                if not isinstance(data, dict):
+                    raise CdpError("page evaluation returned a non-object document")
+                html = data.get("html")
+                body = html.encode("utf-8") if isinstance(html, str) else b""
+                if len(body) > cfg.max_bytes:
+                    raise FetchError(f"CDP-rendered page exceeded the {cfg.max_bytes}-byte limit")
+                if not body.strip():
+                    return None
+                if _shell_check(body, "text/html"):
+                    log.info("web_research: CDP browser rendered a JS shell / interstitial for %s", url)
+                    return None
+                final_url = data.get("url")
+                title = data.get("title")
+                return FetchedPage(
+                    url=final_url if isinstance(final_url, str) and final_url else url,
+                    body=body,
+                    content_type="text/html",
+                    source="browser",
+                    status=200,
+                    title=title if isinstance(title, str) else "",
+                )
+            finally:
+                if target_id:
+                    try:
+                        await bounded(session.send("Target.closeTarget", {"targetId": target_id}), "target close")
+                    except (CdpError, FetchError) as exc:
+                        log.debug("web_research: CDP target close failed: %s", exc)
+        finally:
+            if browser_context_id:
+                try:
+                    await bounded(
+                        session.send("Target.disposeBrowserContext", {"browserContextId": browser_context_id}),
+                        "browser context disposal",
+                    )
+                except (CdpError, FetchError) as exc:
+                    log.debug("web_research: CDP browser context disposal failed: %s", exc)
+    finally:
+        try:
+            await session.close()
+        except Exception as exc:
+            log.debug("web_research: CDP session close failed: %s", exc)
+
+
 async def fetch_page(url: str, cfg: FetchConfig, *, use_browser: bool = False) -> FetchedPage:
     """Fetch ``url`` through the configured tiers.
 
     Order with ``use_browser=False``: direct -> exa (when configured) ->
     browser (when configured). ``use_browser=True`` prefers the browser tier
-    when an endpoint is configured, then falls back to direct -> exa. Tiers
-    that are not configured are skipped; each failure reason is recorded and
-    surfaced in the final :class:`FetchError`.
+    when an endpoint is configured, then falls back to direct -> exa. The
+    browser tier uses the native CDP endpoint (:attr:`FetchConfig.browser_cdp_url`)
+    when set, otherwise the HTTP wrapper endpoint. Tiers that are not
+    configured are skipped; each failure reason is recorded and surfaced in
+    the final :class:`FetchError`.
     """
-    if use_browser and cfg.browser_endpoint_url:
+    browser_configured = bool(cfg.browser_cdp_url or cfg.browser_endpoint_url)
+    if use_browser and browser_configured:
         order = ["browser", "direct", "exa"]
     else:
         order = ["direct", "exa", "browser"]
@@ -298,15 +454,19 @@ async def fetch_page(url: str, cfg: FetchConfig, *, use_browser: bool = False) -
     for tier in order:
         if tier == "exa" and not cfg.exa_api_key:
             continue
-        if tier == "browser" and not cfg.browser_endpoint_url:
-            continue
-        try:
-            if tier == "direct":
-                page = await _fetch_direct(url, cfg)
-            elif tier == "exa":
-                page = await _fetch_exa(url, cfg)
+        if tier == "browser":
+            if cfg.browser_cdp_url:
+                fetch_coro = _fetch_cdp(url, cfg)
+            elif cfg.browser_endpoint_url:
+                fetch_coro = _fetch_browser(url, cfg)
             else:
-                page = await _fetch_browser(url, cfg)
+                continue
+        elif tier == "direct":
+            fetch_coro = _fetch_direct(url, cfg)
+        else:
+            fetch_coro = _fetch_exa(url, cfg)
+        try:
+            page = await fetch_coro
         except FetchError as exc:
             attempts.append(f"{tier}: {exc}")
             log.warning("web_research fetch tier %s failed for %s: %s", tier, url, exc)
@@ -321,6 +481,7 @@ async def fetch_page(url: str, cfg: FetchConfig, *, use_browser: bool = False) -
 
     if not attempts:
         raise FetchError(
-            f"no fetch tier available for {url} (set EXA_API_KEY or WEB_RESEARCH_BROWSER_URL for fallbacks)"
+            f"no fetch tier available for {url} "
+            "(set EXA_API_KEY, WEB_RESEARCH_BROWSER_URL, or WEB_RESEARCH_BROWSER_CDP_URL for fallbacks)"
         )
     raise FetchError(f"all fetch tiers failed for {url}: " + "; ".join(attempts))
