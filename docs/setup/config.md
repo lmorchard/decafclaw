@@ -175,6 +175,10 @@ See [Context Composer](../architecture/context-composer.md), [Conversations](../
 | `compaction.memory_sweep_timeout_sec` | float | `60.0` | `COMPACTION_MEMORY_SWEEP_TIMEOUT_SEC` | Bound on the awaited pre-compaction sweep (#2446); `<= 0` disables the bound, a timeout is logged and compaction proceeds |
 | `compaction.decisions_enabled` | bool | `true` | `COMPACTION_DECISIONS_ENABLED` | |
 | `compaction.decisions_max_per_category` | int | `30` | `COMPACTION_DECISIONS_MAX_PER_CATEGORY` | |
+| `compaction.idle_timeout_sec` | float | `0.0` | `COMPACTION_IDLE_TIMEOUT_SEC` | Opt-in idle auto-compaction (#2736): when `> 0`, a background sweep compacts conversations whose last settled turn is older than this and whose size exceeds the floors. `0` disables |
+| `compaction.idle_min_tokens` | int | `0` | `COMPACTION_IDLE_MIN_TOKENS` | Minimum estimated history tokens for idle compaction (`0` = no floor); tiny chats are never compacted just for sitting idle |
+| `compaction.idle_min_messages` | int | `0` | `COMPACTION_IDLE_MIN_MESSAGES` | Minimum message count for idle compaction (`0` = no floor) |
+| `compaction.idle_sweep_interval_sec` | float | `60.0` | `COMPACTION_IDLE_SWEEP_INTERVAL_SEC` | How often the idle sweep scans tracked conversations (clamped to `>= 1`) |
 | `cleanup.enabled` | bool | `true` | `CLEANUP_ENABLED` | |
 | `cleanup.preserve_prompt_cache` | bool | `true` | `CLEANUP_PRESERVE_PROMPT_CACHE` | |
 | `cleanup.min_turn_age` | int | `2` | `CLEANUP_MIN_TURN_AGE` | |

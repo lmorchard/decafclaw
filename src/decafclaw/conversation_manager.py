@@ -689,6 +689,18 @@ class ConversationState:
     turn_times: list = field(default_factory=list)
     paused_until: float = 0
 
+    # Idle auto-compaction (#2736): monotonic timestamp of the last settled
+    # turn (any kind that runs through _TurnLifecycle). 0.0 = no turn has
+    # settled since process start; such conversations are never
+    # idle-compacted until one settles.
+    last_settled_at: float = 0.0
+    # The ``last_settled_at`` generation already consumed by an idle
+    # compaction. A new turn settles and advances ``last_settled_at`` past
+    # this, making the conversation eligible again after the next idle
+    # timeout; without it, every sweep tick would re-attempt an
+    # already-compacted transcript.
+    idle_compacted_settled_at: float = -1.0
+
     # Wake rate limiter state (per-conv, prevents wake-storms)
     wake_times: list = field(default_factory=list)
 
@@ -915,6 +927,11 @@ class _TurnLifecycle:
             if turn_reason == "completed" and not suppress:
                 self.manager._record_turn_recency(conv_id)
             async with self.state.lock:
+                # Idle auto-compaction clock (#2736): every settled turn
+                # (completed, cancelled, or failed) restarts the idle timer,
+                # so a conversation only becomes idle-compaction eligible
+                # once it has genuinely been quiet for the full timeout.
+                self.state.last_settled_at = time.monotonic()
                 # Circuit breaker tracking is USER-only (task turns are
                 # externally rate-limited by the scheduler).
                 if self.kind is TurnKind.USER:
@@ -1021,6 +1038,13 @@ class ConversationManager:
         from .calendar_manager import CalendarManager
 
         self.calendar = CalendarManager(self.config, self)
+
+        from .idle_compaction import IdleCompactionSweeper
+
+        # Idle auto-compaction sweep (#2736): opt-in via
+        # ``compaction.idle_timeout_sec > 0``. The runner calls ``start()``;
+        # ``shutdown()`` stops it so the task cannot outlive the server.
+        self.idle_compaction = IdleCompactionSweeper(config, self)
 
     def get_busy_conversations(self) -> list[str]:
         """Return IDs of all conversations with an active turn."""
@@ -1895,6 +1919,9 @@ class ConversationManager:
         await self.scheduled_wakes.shutdown()
         await self.file_watches.shutdown()
         await self.calendar.shutdown()
+        # Stop the idle compaction sweep so it cannot start a background
+        # summarization mid-shutdown (#2736).
+        await self.idle_compaction.stop()
 
         tasks = [s.agent_task for s in self._conversations.values() if s.agent_task and not s.agent_task.done()]
         if tasks:

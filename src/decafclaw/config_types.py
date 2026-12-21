@@ -157,6 +157,19 @@ class CompactionConfig:
     # so high-signal facts don't decay across iterated summarization.
     decisions_enabled: bool = True
     decisions_max_per_category: int = 30  # FIFO cap per category; 0 = no cap
+    # Idle auto-compaction (#2736). Opt-in: ``idle_timeout_sec > 0`` starts a
+    # background sweep that compacts conversations whose last settled turn is
+    # older than the timeout and whose size exceeds the floors, so returning
+    # to an older thread starts fast instead of paying a compaction stall on
+    # the next prompt. 0 (default) disables the sweep.
+    idle_timeout_sec: float = 0.0
+    # Minimum estimated history tokens for idle compaction (0 = no token
+    # floor); tiny chats are never compacted just for sitting idle.
+    idle_min_tokens: int = 0
+    # Minimum message count for idle compaction (0 = no message floor).
+    idle_min_messages: int = 0
+    # How often the idle sweep scans tracked conversations.
+    idle_sweep_interval_sec: float = 60.0
 
     def resolved(self, config) -> CompactionConfig:
         """Return copy with empty fields filled from config.llm."""
