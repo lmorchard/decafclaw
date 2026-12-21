@@ -12,12 +12,20 @@ import { provenanceHasItems } from './turn-provenance-row.js';
 import {
   ESTIMATED_ROW_HEIGHT,
   buildRowKeys,
+  computeTailWindow,
   computeWindow,
 } from '../lib/transcript-window.js';
 
 /** Shared empty message list: a stable reference so "no store" never
  * allocates a fresh array on every change event (#2707). */
 const EMPTY_MESSAGES = [];
+
+/**
+ * Bound on the mount→measure→pin passes #scrollToBottom takes (#2774).
+ * Each pass mounts the tail rows, lets them measure, and re-pins; the loop
+ * always ends because the budget is finite even if geometry never settles.
+ */
+const BOTTOM_PIN_PASSES = 3;
 
 /** Shared empty provenance object. One frozen reference means a row without
  * provenance binds the same object across renders, so a streamed chunk never
@@ -123,6 +131,21 @@ export class ChatView extends LitElement {
    * #syncWindow from re-deriving it at the not-yet-adjusted scroll offset
    * until the anchor rAF lands (#2711). */
   #windowAnchorPending = false;
+  /** True while a bottom-pin chain is converging (#2774): the scroll listener
+   * must not flip the button from geometry that is mid-change. */
+  #pinning = false;
+  /** Depth of active bottom-pin chains (#2774): while > 0, #syncWindow must
+   * not re-derive the window at the stale scrollTop the convergence is
+   * working around. Mirrors #windowAnchorPending's guard for the load-more
+   * translation; a depth (not a flag) so overlapping chains cannot un-guard
+   * each other. */
+  #tailPinDepth = 0;
+  /** scrollHeight at the last pin, so the next pass knows whether the
+   * geometry moved under the pin (#2774). */
+  #lastPinScrollHeight = 0;
+  /** scrollTop at the last pin, so a pass can tell "the user moved the view"
+   * (stand down) from "the geometry moved under us" (re-pin) (#2774). */
+  #lastPinnedScrollTop = 0;
 
   /**
    * Memoized transcript rows: the filtered view of `_messages`. The store
@@ -265,7 +288,10 @@ export class ChatView extends LitElement {
     this.addEventListener('scroll', () => {
       // A scroll event while suspended is the browser moving the offset, not
       // the user: keep the captured follow intent from being overwritten.
-      if (this._resumeFollowing === null) {
+      // While a bottom-pin chain is converging (#2774) the geometry is
+      // mid-change; the chain owns the button state instead of letting a
+      // transient distance flicker it back on.
+      if (this._resumeFollowing === null && !this.#pinning) {
         this._showScrollBtn = !this.#isNearBottom();
       }
       if (this._hasMore && !this._loadingMore && this.scrollTop < 100) {
@@ -380,20 +406,13 @@ export class ChatView extends LitElement {
   }
 
   /**
-   * Measure mounted rows, then point the window at the current scroll
-   * position (#2711). Setting _window to a changed value re-renders; when
-   * nothing moved, the state is left untouched so updates converge.
+   * Measure every mounted row into the height cache (#2711). jsdom (and any
+   * not-yet-laid-out element) reports 0, which stays "unknown" — the
+   * estimate stands in. Margins count: chat-message rows carry margin-bottom,
+   * and a spacer must stand in for the full occupied height or the window
+   * math drifts.
    */
-  #syncWindow() {
-    // While a load-more prepend is translating the window, the scroll offset
-    // is momentarily stale; re-deriving now would unmount the anchored rows.
-    // The anchor rAF clears the flag and re-syncs at the pinned position.
-    if (this.#windowAnchorPending) return;
-    const { list, keys } = this.#visible();
-    // Feed measured heights into the cache. jsdom (and any not-yet-laid-out
-    // element) reports 0, which stays "unknown" — the estimate stands in.
-    // Margins count: chat-message rows carry margin-bottom, and a spacer
-    // must stand in for the full occupied height or the window math drifts.
+  #measureMountedRows() {
     for (const row of Array.from(this.querySelectorAll('chat-message[data-row-key]'))) {
       const key = row.getAttribute('data-row-key');
       if (!key) continue;
@@ -404,17 +423,56 @@ export class ChatView extends LitElement {
       this.#rowHeights.set(key, rect.height + marginY);
       if (this.#rowObserver) this.#rowObserver.observe(row);
     }
+  }
+
+  /** Adopt a computed window only when it differs, so updates converge
+   * (#2711). */
+  #applyWindow(w) {
+    const cur = this._window;
+    if (!cur || cur.start !== w.start || cur.end !== w.end
+      || cur.topHeight !== w.topHeight || cur.bottomHeight !== w.bottomHeight) {
+      this._window = w;
+    }
+  }
+
+  /**
+   * Measure mounted rows, then point the window at the current scroll
+   * position (#2711). Setting _window to a changed value re-renders; when
+   * nothing moved, the state is left untouched so updates converge.
+   */
+  #syncWindow() {
+    // While a load-more prepend is translating the window, the scroll offset
+    // is momentarily stale; re-deriving now would unmount the anchored rows.
+    // The anchor rAF clears the flag and re-syncs at the pinned position.
+    // While a bottom-pin chain converges (#2774), the same staleness applies:
+    // the chain owns the window until it settles.
+    if (this.#windowAnchorPending || this.#tailPinDepth > 0) return;
+    const { list, keys } = this.#visible();
+    // Feed measured heights into the cache (#2711).
+    this.#measureMountedRows();
     const w = computeWindow({
       count: list.length,
       heightAt: (i) => this.#rowHeights.get(keys[i]) ?? 0,
       scrollTop: this.scrollTop,
       viewportHeight: this.clientHeight,
     });
-    const cur = this._window;
-    if (!cur || cur.start !== w.start || cur.end !== w.end
-      || cur.topHeight !== w.topHeight || cur.bottomHeight !== w.bottomHeight) {
-      this._window = w;
-    }
+    this.#applyWindow(w);
+  }
+
+  /**
+   * Mount the tail rows so their real heights enter the cache and the bottom
+   * spacer disappears (#2774). The caller measures the mounted rows and pins
+   * scrollTop; repeating until scrollHeight stabilizes converges on the true
+   * geometry, because unmounted rows only stand in at ESTIMATED_ROW_HEIGHT.
+   */
+  #mountTail() {
+    const { list, keys } = this.#visible();
+    if (list.length === 0) return;
+    this.#applyWindow(computeTailWindow({
+      count: list.length,
+      heightAt: (i) => this.#rowHeights.get(keys[i]) ?? 0,
+      viewportHeight: this.clientHeight,
+    }));
   }
 
   /** Coalesce scroll-driven window updates to one per frame (#2711). */
@@ -427,16 +485,63 @@ export class ChatView extends LitElement {
   }
 
   #scrollToBottom() {
+    // First pin is synchronous, matching the historical timing: callers
+    // (resize handler, resume paths, tests) that read scrollTop immediately
+    // after this call see the pin land. The convergence passes that follow
+    // refine it as the tail rows measure (#2774).
     this.scrollTop = this.scrollHeight;
     this._showScrollBtn = false;
+    this.#lastPinnedScrollTop = this.scrollTop;
+    this.#lastPinScrollHeight = this.scrollHeight;
     this.#syncWindow();
-    requestAnimationFrame(() => {
-      this.scrollTop = this.scrollHeight;
-      this._showScrollBtn = false;
-      // The windowed DOM changed scrollHeight; re-pin and re-window once the
-      // new geometry settles (#2711).
-      this.#syncWindow();
-    });
+    this.#pinToBottom(BOTTOM_PIN_PASSES);
+  }
+
+  /**
+   * Converge the bottom pin (#2774).
+   *
+   * With windowing, scrollHeight only reflects mounted rows: unmounted rows
+   * stand in at ESTIMATED_ROW_HEIGHT, and real rows are often taller. A
+   * single `scrollTop = scrollHeight` therefore lands above the true bottom —
+   * the reported "scrolling resets back into history". Each pass mounts the
+   * tail rows, waits for them to render, measures them, and re-pins; the loop
+   * ends when scrollHeight stops changing, when BOTTOM_PIN_PASSES runs out,
+   * or when the user moves the view (their position wins).
+   * @param {number} passesLeft Remaining mount→measure→pin passes.
+   */
+  async #pinToBottom(passesLeft) {
+    this.#pinning = true;
+    this.#tailPinDepth++;
+    try {
+      while (passesLeft > 0) {
+        // The user moved the view while we were converging: stand down and
+        // let their position (and the scroll listener's button state) rule.
+        if (this.scrollTop !== this.#lastPinnedScrollTop) return;
+        // Only chase the tail when there is scrollable overflow to pin
+        // through; with none, the scroll-driven windowing rules as before
+        // (#2711).
+        if (this.scrollHeight <= this.clientHeight) return;
+        this.#mountTail();
+        // Let the mounted rows render before measuring them: reading a rect
+        // forces layout in a browser, and in jsdom the rows exist by the time
+        // updateComplete settles.
+        await this.updateComplete;
+        this.#measureMountedRows();
+        const previous = this.#lastPinScrollHeight;
+        this.scrollTop = this.scrollHeight;
+        this._showScrollBtn = false;
+        this.#lastPinnedScrollTop = this.scrollTop;
+        this.#lastPinScrollHeight = this.scrollHeight;
+        if (this.scrollHeight === previous) {
+          // Geometry settled at the pinned position: converged.
+          return;
+        }
+        passesLeft--;
+      }
+    } finally {
+      this.#tailPinDepth--;
+      this.#pinning = this.#tailPinDepth > 0;
+    }
   }
 
   #isNearBottom() {

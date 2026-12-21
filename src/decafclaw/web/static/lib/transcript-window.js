@@ -87,6 +87,67 @@ export function computeWindow({ count, heightAt, scrollTop, viewportHeight, over
 }
 
 /**
+ * Tail-anchored window for pinning to the true bottom (#2774).
+ *
+ * `computeWindow` derives the window from the current scrollTop, which is
+ * only as accurate as the geometry behind it: unmounted rows stand in at
+ * `estimate`, and real rows (assistant answers, tool results) are often much
+ * taller. Pinning `scrollTop = scrollHeight` to that geometry lands above
+ * the true bottom — the "resets back into history" report. This function
+ * instead mounts the last rows, so their real heights enter the measurement
+ * cache and the bottom spacer disappears (`end === count`,
+ * `bottomHeight: 0`). The caller measures the mounted rows and pins;
+ * repeating until scrollHeight stabilizes converges on the real geometry.
+ *
+ * @param {object} opts
+ * @param {number} opts.count Number of rows in the list.
+ * @param {(index: number) => number} opts.heightAt Measured height in px; 0 when unknown.
+ * @param {number} opts.viewportHeight Container client height; ≤0 disables windowing.
+ * @param {number} [opts.overscan] Rows of estimated height to mount above the viewport.
+ * @param {number} [opts.estimate] Height assumed for unknown rows.
+ * @returns {{start: number, end: number, topHeight: number, bottomHeight: number}}
+ *   Window ending at the last row (`end === count`, `bottomHeight: 0`).
+ */
+export function computeTailWindow({ count, heightAt, viewportHeight, overscan = OVERSCAN_ROWS, estimate = ESTIMATED_ROW_HEIGHT }) {
+  if (count <= 0) return { start: 0, end: 0, topHeight: 0, bottomHeight: 0 };
+
+  /** Height of row i, estimate standing in for unknown rows. @param {number} i */
+  const hOf = (i) => {
+    const h = heightAt(i);
+    return h > 0 ? h : estimate;
+  };
+
+  /** @type {number[]} */
+  const offsets = new Array(count + 1);
+  let total = 0;
+  for (let i = 0; i < count; i++) {
+    offsets[i] = total;
+    total += hOf(i);
+  }
+  offsets[count] = total;
+
+  // No measurable viewport (hidden element, jsdom): mount everything,
+  // exactly the pre-windowing behavior.
+  if (viewportHeight <= 0) {
+    return { start: 0, end: count, topHeight: 0, bottomHeight: 0 };
+  }
+
+  // Mount from the tail until the mounted span covers the viewport plus one
+  // overscan pad. Measured heights replace estimates as they land, so later
+  // passes mount fewer (taller) or more (shorter) rows and converge.
+  const target = viewportHeight + overscan * estimate;
+  let start = count - 1;
+  while (start > 0 && total - offsets[start] < target) start--;
+
+  return {
+    start,
+    end: count,
+    topHeight: offsets[start],
+    bottomHeight: 0,
+  };
+}
+
+/**
  * Stable per-row identity for the windowed list, used as Lit `repeat` keys.
  *
  * The key combines the fields that make a transcript row: timestamp, role,
