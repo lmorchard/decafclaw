@@ -8,7 +8,7 @@ The frontend is a zero-build-step ES module application (`src/decafclaw/web/stat
 
 ## Key Features
 
-- **Chat & Streaming**: real-time token streaming over `/ws/chat`, thinking blocks, tool-call accordions, and markdown rendering.
+- **Chat & Streaming**: real-time token streaming over `/ws/chat`, thinking blocks, tool-call accordions, and markdown rendering. Streamed deltas are coalesced into timed frames (`http.stream_frame_interval_ms`, #2710) so one frame can carry many tokens; turn boundaries flush immediately.
 - **Model & Mode Controls**: per-conversation model selector, task mode (`auto`, `inline`, `subagent`), and context window meter above the chat input.
 - **Vault Editor**: WYSIWYG/raw markdown editor (`milkdown` / `codemirror`) in the canvas pane with `[[wikilink]]` navigation, backlinks, and search.
 - **Files Tab**: browse, preview, edit, and download files in `workspace/`. Markdown files (`.md`/`.markdown`) can be edited in the raw CodeMirror editor or flipped to the Milkdown WYSIWYG markdown editor used by Vault pages, via a toolbar toggle (#2699). See [Files Tab](files-tab.md).
