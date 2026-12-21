@@ -321,7 +321,7 @@ class _FakeManager:
 
 
 @pytest.mark.asyncio
-async def test_fork_creates_session_and_queues_kickoff(http_config, bus):
+async def test_fork_creates_session_and_queues_framed_kickoff(http_config, bus):
     manager = _FakeManager()
     app = create_app(http_config, bus, manager=manager)
     transport = ASGITransport(app=app)
@@ -340,12 +340,122 @@ async def test_fork_creates_session_and_queues_kickoff(http_config, bus):
         assert target
         assert data["aside"]["status"] == "forked"
         assert data["aside"]["fork_conv_id"] == target
+        # The origin conversation id survives on the record (#2668).
+        assert data["aside"]["origin_conv_id"] == "origin-conv"
 
     assert len(manager.turns) == 1
     conv_id, kwargs = manager.turns[0]
     assert conv_id == target
-    assert kwargs["prompt"] == "File a page?"
+    prompt = kwargs["prompt"]
+    # The kickoff is framed (#2668): the agent's line is attributed as an
+    # aside observation, not queued verbatim as if the user typed it.
+    assert "stochastic foraging" in prompt
+    assert "File a page?" in prompt
+    assert "aside observation" in prompt
     assert kwargs["metadata"]["aside_fork"] is True
+    assert kwargs["metadata"]["source_conv_id"] == "origin-conv"
+
+
+@pytest.mark.asyncio
+async def test_fork_kickoff_includes_bounded_origin_context(http_config, bus):
+    from decafclaw import archive
+
+    archive.append_message(http_config, "origin-conv", {"role": "user", "content": "Why do foragers revisit patches?"})
+    archive.append_message(
+        http_config,
+        "origin-conv",
+        {"role": "assistant", "content": "Because marginal value resets — a good metaphor for your vault links."},
+    )
+    # Non-dialogue rows never enter the excerpt.
+    archive.append_message(http_config, "origin-conv", {"role": "tool", "content": "secret tool noise"})
+
+    manager = _FakeManager()
+    app = create_app(http_config, bus, manager=manager)
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as c:
+        token = create_token(http_config, "testuser")
+        login = await c.post("/api/auth/login", json={"token": token})
+        c.cookies.update(login.cookies)
+
+        aside = _seed_aside(http_config)
+        resp = await c.post(f"/api/asides/{aside['id']}/fork", json={})
+        assert resp.status_code == 200
+
+    assert len(manager.turns) == 1
+    prompt = manager.turns[0][1]["prompt"]
+    assert "originating conversation" in prompt
+    assert "Why do foragers revisit patches?" in prompt
+    assert "Because marginal value resets" in prompt
+    assert "secret tool noise" not in prompt
+
+
+@pytest.mark.asyncio
+async def test_fork_kickoff_excerpt_is_bounded(http_config, bus):
+    from decafclaw import archive
+
+    archive.append_message(http_config, "origin-conv", {"role": "assistant", "content": "x" * 9000})
+
+    manager = _FakeManager()
+    app = create_app(http_config, bus, manager=manager)
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as c:
+        token = create_token(http_config, "testuser")
+        login = await c.post("/api/auth/login", json={"token": token})
+        c.cookies.update(login.cookies)
+
+        aside = _seed_aside(http_config)
+        resp = await c.post(f"/api/asides/{aside['id']}/fork", json={})
+        assert resp.status_code == 200
+
+    prompt = manager.turns[0][1]["prompt"]
+    assert "trimmed" in prompt
+    assert len(prompt) < 5000
+
+
+@pytest.mark.asyncio
+async def test_fork_honors_body_prompt_override_in_framed_kickoff(http_config, bus):
+    manager = _FakeManager()
+    app = create_app(http_config, bus, manager=manager)
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as c:
+        token = create_token(http_config, "testuser")
+        login = await c.post("/api/auth/login", json={"token": token})
+        c.cookies.update(login.cookies)
+
+        aside = _seed_aside(http_config)
+        resp = await c.post(f"/api/asides/{aside['id']}/fork", json={"prompt": "Tell me more about vault links."})
+        assert resp.status_code == 200
+
+    prompt = manager.turns[0][1]["prompt"]
+    assert "Tell me more about vault links." in prompt
+    assert "stochastic foraging" in prompt
+    # The override replaces the aside observation; the raw line is not used.
+    assert "File a page?" not in prompt
+
+
+@pytest.mark.asyncio
+async def test_fork_leaves_origin_conversation_untouched(http_config, bus):
+    from decafclaw import archive
+
+    archive.append_message(http_config, "origin-conv", {"role": "user", "content": "original text"})
+    before = archive.read_archive(http_config, "origin-conv")
+
+    manager = _FakeManager()
+    app = create_app(http_config, bus, manager=manager)
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as c:
+        token = create_token(http_config, "testuser")
+        login = await c.post("/api/auth/login", json={"token": token})
+        c.cookies.update(login.cookies)
+
+        aside = _seed_aside(http_config)
+        resp = await c.post(f"/api/asides/{aside['id']}/fork", json={})
+        assert resp.status_code == 200
+
+    after = archive.read_archive(http_config, "origin-conv")
+    assert after == before
+    records = asides.read_asides(http_config)
+    assert records[0]["origin_conv_id"] == "origin-conv"
 
 
 @pytest.mark.asyncio

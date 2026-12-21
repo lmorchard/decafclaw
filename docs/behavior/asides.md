@@ -117,10 +117,15 @@ margin-tray stack beside the chat, with the three resolution actions:
   today's vault journal entry. The aside closes either way, and the primary
   conversation's history and `archive.jsonl` are never touched.
 - **Fork** — `POST /api/asides/{id}/fork` creates a dedicated session
-  through the shared `ConversationIndex` and queues the aside topic/prompt as
-  its kickoff user turn (with `source_conv_id` recorded in turn metadata),
-  leaving the primary conversation untouched. The response carries
-  `target_conv_id` so the UI can point at the new thread.
+  through the shared `ConversationIndex` and queues a *framed kickoff*
+  (#2668) as its first user turn: the aside topic, the agent's observation
+  attributed as an aside (never verbatim as if the user typed it), and a
+  bounded excerpt of the recent user/assistant exchange from
+  `origin_conv_id` — read-only; the origin conversation and its
+  `origin_conv_id` are untouched. Turn metadata records `source_conv_id`.
+  The response carries `target_conv_id`, and the UI toast offers a
+  one-click conversation link (`Open it`) into the new thread, so focus
+  only moves when the user clicks.
 
 REST endpoints: `GET /api/asides` (list newest-first plus snooze state) and
 the three actions above, all under `/api/asides` in `web/aside_routes.py`.
