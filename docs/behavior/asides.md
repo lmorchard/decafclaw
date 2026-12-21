@@ -20,6 +20,20 @@ evaluator model, which returns `{"skip": true}` for the vast majority of
 turns or a structured `{"topic", "prompt"}` aside. Every failure path is
 logged and swallowed — the observer fails open.
 
+With `"pre_screen": false` (#2666) the regex screen is skipped entirely and
+every settled turn that survives the governors reaches the evaluator — the
+right mode for a fast/cheap evaluator model, where the lexical screen's
+false positives cost little and its misses would silently drop coined
+concepts. The `max_tool_messages` and `RateGate` governors still apply.
+
+Either way the evaluator receives bounded vault context (#2666): a
+`<vault_retrieval>` block holding the top retrieval hits for the turn's
+salient text (`memory_context.search_vault_content`, retracted pages
+excluded), so the model can tell whether a concept already has a vault page
+and ground apparent rhymes in real notes. The lookup respects
+`vault_retrieval.enabled` and fails open: errors are logged and the
+evaluation proceeds without vault context.
+
 Enable it per agent through `config.extensions`:
 
 ```json
@@ -32,7 +46,8 @@ Enable it per agent through `config.extensions`:
         "model": "optional-evaluator-model",
         "min_interval_seconds": 1800,
         "max_per_day": 3,
-        "max_tool_messages": 8
+        "max_tool_messages": 8,
+        "pre_screen": true
       }
     }
   }
@@ -93,7 +108,7 @@ the three actions above, all under `/api/asides` in `web/aside_routes.py`.
 
 ## Configuration
 
-Enabled per agent under `config.extensions.aside_observer` (options: `model`, `min_interval_seconds`, `max_per_day`, `max_tool_messages`); see [Configuration — skills, extensions, env](../setup/config.md#skills-extensions-env).
+Enabled per agent under `config.extensions.aside_observer` (options: `model`, `min_interval_seconds`, `max_per_day`, `max_tool_messages`, `pre_screen`); see [Configuration — skills, extensions, env](../setup/config.md#skills-extensions-env).
 
 ## See also
 
