@@ -535,6 +535,10 @@ class ConversationCreateRequest(BaseModel):
     #: Specialist profile name (``agents/<name>.md``, ``mode: session|all``)
     #: the new session boots pinned to (#2339); "" for an ordinary session.
     agent: str = ""
+    #: Temporary chat (#2739): the conversation lives in process memory
+    #: only — no archive, no index entry, no mining/vault trace. Cleaned
+    #: up on close, after ``ephemeral.ttl_sec`` of idleness, or on restart.
+    ephemeral: bool = False
 
 
 class ConversationCreateResponse(TypedDict):
@@ -545,6 +549,7 @@ class ConversationCreateResponse(TypedDict):
     folder: NotRequired[str]
     model: NotRequired[str]
     agent_profile: NotRequired[str]
+    ephemeral: NotRequired[bool]
 
 
 class AgentProfileEntry(BaseModel):
@@ -664,6 +669,45 @@ async def create_conversation(request: Request, username: str) -> JSONResponse:
         folder_index = ConversationFolderIndex(config, username)
         if not await folder_index.folder_exists(folder):
             return JSONResponse({"error": "Folder does not exist"}, status_code=400)
+
+    # Temporary chat (#2739): register in the process-lifetime registry and
+    # skip every persisted path — no index entry, no folder assignment, no
+    # specialist binding sidecar, no model archive row.
+    if bool(body.get("ephemeral", False)):
+        if agent_name:
+            return JSONResponse(
+                {"error": "Temporary chats cannot use specialist profiles; their binding persists to disk."},
+                status_code=400,
+            )
+        if folder:
+            return JSONResponse(
+                {"error": "Temporary chats cannot live in folders; they leave no index entry to organize."},
+                status_code=400,
+            )
+        from .. import ephemeral
+        from ..ephemeral import mint_conv_id
+
+        conv_id = mint_conv_id(username)
+        manager = getattr(request.app.state, "manager", None)
+        if manager is not None:
+            entry = manager.create_ephemeral_conversation(conv_id, username, title=str(body.get("title", "")))
+            if model_name:
+                # The model row would normally be archived; ephemeral chats
+                # keep the choice in persisted state instead.
+                manager.set_flag(conv_id, "active_model", model_name)
+        else:
+            entry = ephemeral.mark_ephemeral(conv_id, username, title=str(body.get("title", "")))
+        result = {
+            "conv_id": conv_id,
+            "title": entry.title or "Temporary chat",
+            "created_at": entry.created_at,
+            "updated_at": entry.created_at,
+            "ephemeral": True,
+        }
+        if model_name:
+            result["model"] = model_name
+        return JSONResponse(result, status_code=201)
+
     from .conversations import ConversationIndex
 
     index = ConversationIndex(config)
@@ -726,6 +770,15 @@ async def fork_conversation(request: Request, username: str, id: str) -> JSONRes
     index = ConversationIndex(config)
     if not can_read_conversation(config, index, id, username):
         return JSONResponse({"error": "not found"}, status_code=404)
+    from .. import ephemeral
+
+    if ephemeral.is_ephemeral(id):
+        # A fork seeds a persisted conversation from an archive slice; an
+        # ephemeral chat has no archive to seed from (#2739).
+        return JSONResponse(
+            {"error": "Temporary chats cannot be forked; their history is not persisted."},
+            status_code=409,
+        )
     try:
         body = await request.json()
     except Exception:
@@ -779,15 +832,29 @@ async def fork_conversation(request: Request, username: str, id: str) -> JSONRes
 @_authenticated
 async def get_conversation(request: Request, username: str) -> JSONResponse:
     """Get conversation metadata."""
-    from .conversations import ConversationIndex
+    from .. import ephemeral
+    from .conversations import ConversationMeta, ConversationIndex
 
     config = request.app.state.config
     conv_id = request.path_params["id"]
     index = ConversationIndex(config)
     conv = index.get(conv_id)
+    if conv is None and ephemeral.is_ephemeral(conv_id):
+        entry = ephemeral.entry_of(conv_id)
+        if entry is not None and entry.user_id == username:
+            conv = ConversationMeta(
+                conv_id=entry.conv_id,
+                user_id=entry.user_id,
+                title=entry.title or "Temporary chat",
+                created_at=entry.created_at,
+                updated_at=entry.created_at,
+            )
     if not conv or conv.user_id != username:
         return JSONResponse({"error": "not found"}, status_code=404)
-    return JSONResponse(conv.to_dict())
+    result = conv.to_dict()
+    if ephemeral.is_ephemeral(conv_id):
+        result["ephemeral"] = True
+    return JSONResponse(result)
 
 
 class ConversationPatchRequest(BaseModel):
@@ -859,6 +926,7 @@ async def rename_conversation(request: Request, username: str, id: str) -> JSONR
 @_authenticated
 async def get_conversation_history(request: Request, username: str) -> JSONResponse:
     """Load paginated conversation history."""
+    from ..llm.history import without_provider_data
     from .conversations import ConversationIndex, can_read_conversation
 
     config = request.app.state.config
@@ -868,6 +936,17 @@ async def get_conversation_history(request: Request, username: str) -> JSONRespo
         return JSONResponse({"error": "not found"}, status_code=404)
     limit = int(request.query_params.get("limit", "50"))
     before = request.query_params.get("before", "")
+    manager = getattr(request.app.state, "manager", None)
+    if manager is not None and manager.is_ephemeral(conv_id):
+        # Temporary chats (#2739) have no archive: serve the in-memory
+        # history the manager holds for the live conversation.
+        state = manager.get_state(conv_id)
+        all_messages = list(state.history) if state is not None else []
+        if before:
+            all_messages = [m for m in all_messages if m.get("timestamp", "") < before]
+        has_more = len(all_messages) > limit
+        messages = all_messages[-limit:] if has_more else all_messages
+        return JSONResponse({"messages": without_provider_data(messages), "has_more": has_more})
     messages, has_more = index.load_history(conv_id, limit=limit, before=before)
     return JSONResponse({"messages": messages, "has_more": has_more})
 
@@ -1233,7 +1312,12 @@ async def unarchive_conversation(request: Request, username: str, id: str) -> JS
 
 @_authenticated
 async def delete_conversation(request: Request, username: str, id: str) -> JSONResponse:
-    """Permanently delete a conversation and all associated files."""
+    """Permanently delete a conversation and all associated files.
+
+    Temporary chats (#2739) have no files: deleting one drops its registry
+    entry, in-memory queued-turn backlog, and manager state instead.
+    """
+    from .. import ephemeral
     from ..conversation_paths import delete_conversation_files
     from .conversation_folders import ConversationFolderIndex
     from .conversations import ConversationIndex
@@ -1241,8 +1325,13 @@ async def delete_conversation(request: Request, username: str, id: str) -> JSONR
     config = request.app.state.config
     conv_id = id
     index = ConversationIndex(config)
+    is_ephemeral = ephemeral.is_ephemeral(conv_id)
     conv = index.get(conv_id)
-    if not conv or conv.user_id != username:
+    if is_ephemeral:
+        owner = ephemeral.owner_of(conv_id)
+    else:
+        owner = conv.user_id if conv else None
+    if owner != username:
         return JSONResponse({"error": "not found"}, status_code=404)
 
     # Kill any live terminal sessions before removing files out from under
@@ -1258,6 +1347,14 @@ async def delete_conversation(request: Request, username: str, id: str) -> JSONR
         await manager.file_watches.cancel_all_for_conversation(conv_id)
     if manager and hasattr(manager, "calendar"):
         await manager.calendar.cancel_all_for_conversation(conv_id)
+
+    if is_ephemeral:
+        # Nothing on disk to remove — drop the in-memory state (#2739).
+        if manager is not None:
+            manager.drop_ephemeral_conversation(conv_id)
+        else:
+            ephemeral.drop_ephemeral(conv_id)
+        return JSONResponse({"ok": True})
 
     # Remove the {id}/ dir (archive, sidecars, uploads, workflow.json) and
     # any leftover flat legacy sidecar files.

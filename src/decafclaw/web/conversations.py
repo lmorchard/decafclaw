@@ -224,22 +224,45 @@ def can_read_conversation(config, index: "ConversationIndex", conv_id: str, user
 
     Web conversations (those tracked in ``web_conversations.json``) are
     gated by ``user_id``; another user's web conversation is rejected
-    even if its archive happens to exist on disk. System conversations
-    (schedule, delegated children) live only as archive
-    files — they're readable by any authenticated user as long as the
-    archive exists, mirroring the on-disk discovery model used by
+    even if its archive happens to exist on disk. Ephemeral (temporary)
+    chats (#2739) are gated the same way, from the in-memory registry.
+    System conversations (schedule, delegated children) live only as
+    archive files — they're readable by any authenticated user as long as
+    the archive exists, mirroring the on-disk discovery model used by
     ``list_system_conversations``.
     """
+    from .. import ephemeral
     from ..archive import archive_path
 
     conv = index.get(conv_id)
     if conv and conv.user_id == username:
         return True
+    # Ephemeral chats (#2739): owner-only, in-memory, no archive on disk.
+    if ephemeral.is_ephemeral(conv_id):
+        return ephemeral.owner_of(conv_id) == username
     # A `web-` prefix without `--child-` is a top-level web conversation
     # owned by some other user — never fall through to the on-disk check.
     if conv_id.startswith("web-") and "--child-" not in conv_id:
         return False
     return archive_path(config, conv_id).exists()
+
+
+def owns_conversation(index: "ConversationIndex", conv_id: str, username: str) -> bool:
+    """Whether ``username`` owns ``conv_id``.
+
+    Ownership is the persisted index entry (``user_id`` match) or an
+    ephemeral registration owned by the user (#2739). Used by handlers
+    that only need the ownership answer, without the archive-existence
+    fall-through of :func:`can_read_conversation`.
+    """
+    from .. import ephemeral
+
+    conv = index.get(conv_id)
+    if conv is not None:
+        return conv.user_id == username
+    if ephemeral.is_ephemeral(conv_id):
+        return ephemeral.owner_of(conv_id) == username
+    return False
 
 
 @dataclass

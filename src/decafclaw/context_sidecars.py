@@ -24,7 +24,15 @@ def _context_sidecar_path(config, conv_id: str) -> Path:
 
 
 def write_context_sidecar(config, conv_id: str, diagnostics: dict) -> None:
-    """Write context diagnostics to the sidecar file. Fail-open."""
+    """Write context diagnostics to the sidecar file. Fail-open.
+
+    Dropped for ephemeral chats (#2739): diagnostics are a disk artifact,
+    and a temporary conversation leaves none.
+    """
+    from .ephemeral import is_ephemeral
+
+    if is_ephemeral(conv_id):
+        return
     try:
         path = _context_sidecar_path(config, conv_id)
         path.parent.mkdir(parents=True, exist_ok=True)

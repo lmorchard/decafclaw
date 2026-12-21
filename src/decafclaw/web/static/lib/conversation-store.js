@@ -115,6 +115,14 @@ export class ConversationStore extends EventTarget {
   // -- Active conversations state --
   /** @type {ConversationMeta[]} */
   #conversations = [];
+  /**
+   * Ephemeral (temporary) chat ids created in this browser session
+   * (#2739). The server keeps no index entry for them, so the sidebar
+   * never lists them; this set only tracks which live chats are temporary
+   * so the UI can badge them and forget them on close.
+   * @type {Set<string>}
+   */
+  #ephemeralConvIds = new Set();
   /** @type {FolderEntry[]} */
   #folders = [];
   /** @type {string} */
@@ -302,6 +310,14 @@ export class ConversationStore extends EventTarget {
   get currentFolder() { return this.#currentFolder; }
   /** @returns {string|null} */
   get currentConvId() { return this.#currentConvId; }
+  /**
+   * Whether ``convId`` is an ephemeral (temporary) chat created in this
+   * browser session (#2739): held in server memory only, absent from the
+   * sidebar listings.
+   * @param {string} convId
+   * @returns {boolean}
+   */
+  isEphemeral(convId) { return !!convId && this.#ephemeralConvIds.has(convId); }
   /** @returns {ChatMessage[]} */
   get currentMessages() { return this.#messageStore.currentMessages; }
   /** @returns {string} */
@@ -807,17 +823,22 @@ export class ConversationStore extends EventTarget {
    * current ones, so ⌘K matches the new-session menu's Chat item (#1443).
    * `agent` names a specialist profile (``agents/<name>.md``) the new session
    * boots pinned to (#2339); '' keeps the ordinary primary-agent conversation.
+   * `ephemeral=true` opens a temporary chat (#2739): the server holds it in
+   * memory only — no archive, no sidebar entry — and it is cleaned up on
+   * close, after an idle TTL, or on server restart.
    * Resolves with the created conversation (null on failure) so a caller can
    * act on the new conversation once it exists and is selected (#2520).
    * @param {string} [title]
    * @param {string} [model]
    * @param {string} [folder]
    * @param {string} [agent]
+   * @param {boolean} [ephemeral]
    * @returns {Promise<ConversationMeta|null>}
    */
-  async createConversation(title = '', model = this.#activeModel || this.#defaultModel, folder = this.#currentFolder, agent = '') {
+  async createConversation(title = '', model = this.#activeModel || this.#defaultModel, folder = this.#currentFolder, agent = '', ephemeral = false) {
     const result = await apiCall(() => DefaultService.createConversationApiConversationsPost({
       title, ...(model ? { model } : {}), ...(folder ? { folder } : {}), ...(agent ? { agent } : {}),
+      ...(ephemeral ? { ephemeral: true } : {}),
     }));
     if (!result.ok) {
       // A failed create used to vanish silently: the new-session menu's Chat
@@ -832,6 +853,22 @@ export class ConversationStore extends EventTarget {
       // state rather than inserting an undefined row.
       console.error('Failed to create conversation:', new Error('response body missing'));
       return null;
+    }
+    if (conv.ephemeral) {
+      // Temporary chats (#2739) leave no trace in the sidebar: track the id
+      // locally for badging/close, but never insert it into the listings.
+      this.#ephemeralConvIds.add(conv.conv_id);
+      if (conv.model) this.#activeModel = conv.model;
+      this.selectConversation(conv.conv_id);
+      if (this.#pendingMessage) {
+        const text = this.#pendingMessage;
+        const atts = this.#pendingAttachments;
+        this.#pendingMessage = null;
+        this.#pendingAttachments = [];
+        this.#uploadAndSend(conv.conv_id, text, atts);
+      }
+      this.#emitChange();
+      return conv;
     }
     // Insert into local list and select
     this.#conversations.unshift(conv);
@@ -1038,10 +1075,17 @@ export class ConversationStore extends EventTarget {
     // pin dies with the entry (delete() releases it).
     this.#conversationStatuses.delete(convId);
     this.#statusRevisions.delete(convId);
+    const wasEphemeral = this.#ephemeralConvIds.delete(convId);
     // If we're viewing the deleted conversation, deselect it
     if (this.#currentConvId === convId) {
       this.#currentConvId = null;
       this.#messageStore.clear();
+    }
+    if (wasEphemeral) {
+      // A temporary chat (#2739) was never in a server listing, so there is
+      // nothing to refetch — forgetting it locally is the whole cleanup.
+      this.#emitChange();
+      return;
     }
     // Re-fetch archived listing to update folder counts. This is the only
     // refresh delete needs: a deleted conversation was already out of the

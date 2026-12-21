@@ -34,6 +34,14 @@ def tool_notes_append(ctx: "Context", text: str) -> ToolResult:
     if not ctx.config.notes.enabled:
         return ToolResult(text="[error: notes are disabled in this config]")
     conv_id = _resolve_conv_id(ctx)
+    # Temporary chats (#2739) leave no memory trace: a note would write
+    # notes.md under sessions/ for a conversation that must not persist.
+    from ..ephemeral import is_ephemeral
+
+    if is_ephemeral(conv_id):
+        return ToolResult(
+            text="[error: temporary chats do not keep scratchpad notes; this conversation is not persisted]"
+        )
     try:
         note = notes_core.append_note(
             ctx.config,

@@ -35,6 +35,17 @@ def _guard(ctx: "Context") -> ToolResult | None:
             text="[error: calendar tools are only available in interactive user conversations]",
             data={"error": "unattended_or_child_not_permitted"},
         )
+    # Temporary chats (#2739) leave no persistent state, so they own no
+    # calendar events: refuse clearly instead of writing a per-conversation
+    # calendar file for a conversation that is about to stop existing.
+    from ..ephemeral import is_ephemeral
+
+    conv_id = getattr(ctx, "conv_id", "") or ""
+    if conv_id and is_ephemeral(conv_id):
+        return ToolResult(
+            text="[error: temporary chats cannot create or modify calendar events; this conversation is not persisted]",
+            data={"error": "ephemeral_chat_not_permitted"},
+        )
     return None
 
 

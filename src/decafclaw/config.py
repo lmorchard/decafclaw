@@ -26,6 +26,7 @@ from .config_types import (
     CompactionConfig,
     EmailConfig,
     EmbeddingConfig,
+    EphemeralConfig,
     ExtensionConfig,
     FileWatchConfig,
     HttpConfig,
@@ -509,6 +510,7 @@ class Config:
     mattermost: MattermostConfig = field(default_factory=MattermostConfig)
     linkding: LinkdingConfig = field(default_factory=LinkdingConfig)
     compaction: CompactionConfig = field(default_factory=CompactionConfig)
+    ephemeral: EphemeralConfig = field(default_factory=EphemeralConfig)
     cleanup: CleanupConfig = field(default_factory=CleanupConfig)
     image_budget: ImageBudgetConfig = field(default_factory=ImageBudgetConfig)
     notes: NotesConfig = field(default_factory=NotesConfig)
@@ -809,6 +811,8 @@ def load_config() -> Config:
     )
 
     cleanup = load_sub_config(CleanupConfig, file_data.get("cleanup", {}), "CLEANUP")
+
+    ephemeral = load_sub_config(EphemeralConfig, file_data.get("ephemeral", {}), "EPHEMERAL")
 
     image_budget = load_sub_config(ImageBudgetConfig, file_data.get("image_budget", {}), "IMAGE_BUDGET")
 

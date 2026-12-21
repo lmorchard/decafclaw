@@ -230,12 +230,40 @@ async def _conv_sidebar_home(index, config, username: str, conv_id: str) -> dict
     return None
 
 
+def _conv_meta(index, conv_id: str):
+    """``ConversationMeta`` for an owned conversation — the persisted index
+    entry, or an in-memory shim for a temporary chat (#2739, which has no
+    index file). None when neither exists.
+
+    Ownership gates in the websocket handlers compare ``user_id`` on the
+    result, so ephemeral chats pass the same checks as persisted ones.
+    """
+    from .conversations import ConversationMeta
+
+    conv = index.get(conv_id)
+    if conv is not None:
+        return conv
+    from .. import ephemeral
+
+    if ephemeral.is_ephemeral(conv_id):
+        entry = ephemeral.entry_of(conv_id)
+        if entry is not None:
+            return ConversationMeta(
+                conv_id=entry.conv_id,
+                user_id=entry.user_id,
+                title=entry.title or "Temporary chat",
+                created_at=entry.created_at,
+                updated_at=entry.created_at,
+            )
+    return None
+
+
 async def _handle_select_conv(ws_send: WSSendCallable, index, username, msg, state) -> None:
     conv_id = msg.get("conv_id", "")
     if not _is_safe_conv_id(conv_id):
         await ws_send({"type": WSMessageType.ERROR, "message": "Invalid conversation ID"})
         return
-    conv = index.get(conv_id)
+    conv = _conv_meta(index, conv_id)
     if conv and conv.user_id == username:
         response: SrvConvSelected = {"type": WSMessageType.CONV_SELECTED, "conv_id": conv_id}
         # The tab title (#1503) needs the conversation's name even when the
@@ -394,7 +422,7 @@ async def _handle_load_history(ws_send: WSSendCallable, index, username, msg, st
         return
     from .conversations import can_read_conversation
 
-    conv = index.get(conv_id)
+    conv = _conv_meta(index, conv_id)
     is_owner = bool(conv and conv.user_id == username)
     if not can_read_conversation(config, index, conv_id, username):
         await ws_send({"type": WSMessageType.ERROR, "message": "Conversation not found"})
@@ -443,14 +471,22 @@ async def _handle_load_history(ws_send: WSSendCallable, index, username, msg, st
     # Off the loop (#2326): the archive read and the compaction sidecar read
     # both touch disk. Inline they stalled the whole server (the /ping
     # canary went deaf) while a long conversation loaded.
-    all_msgs = await asyncio.to_thread(_read_archive, config, conv_id)
+    manager = state.get("manager")
+    if manager is not None and manager.is_ephemeral(conv_id):
+        # Temporary chats (#2739) have no archive: serve the in-memory
+        # history the manager holds for the live conversation.
+        conv_state = manager.get_state(conv_id)
+        all_msgs = list(conv_state.history) if conv_state is not None else []
+        compacted = None
+    else:
+        all_msgs = await asyncio.to_thread(_read_archive, config, conv_id)
 
-    # Serve the compacted working history, not the raw append-only archive
-    # (#1823). Summarized content must not reappear as ghosts when the user
-    # pages back. Newer archive rows appended after the last compaction are
-    # still included; the summary row itself is prompt plumbing (the
-    # compaction notice is shown separately).
-    compacted = await asyncio.to_thread(read_compacted_history, config, conv_id)
+        # Serve the compacted working history, not the raw append-only archive
+        # (#1823). Summarized content must not reappear as ghosts when the user
+        # pages back. Newer archive rows appended after the last compaction are
+        # still included; the summary row itself is prompt plumbing (the
+        # compaction notice is shown separately).
+        compacted = await asyncio.to_thread(read_compacted_history, config, conv_id)
     working = all_msgs
     display_msgs = all_msgs
     if compacted:
@@ -680,7 +716,7 @@ async def _handle_send(ws_send: WSSendCallable, index, username, msg, state) -> 
     if not conv_id or (not text and not attachments):
         await ws_send({"type": WSMessageType.ERROR, "message": "conv_id and text (or attachments) required"})
         return
-    conv = index.get(conv_id)
+    conv = _conv_meta(index, conv_id)
     if not conv or conv.user_id != username:
         await ws_send({"type": WSMessageType.ERROR, "message": "Conversation not found"})
         return
@@ -1101,7 +1137,7 @@ async def _handle_cancel_turn(ws_send: WSSendCallable, index, username, msg, sta
 async def _handle_set_model(ws_send: WSSendCallable, index, username, msg, state) -> None:
     conv_id = msg.get("conv_id", "")
     model_name = msg.get("model", msg.get("level", ""))
-    conv = index.get(conv_id)
+    conv = _conv_meta(index, conv_id)
     if not conv or conv.user_id != username:
         await ws_send({"type": WSMessageType.ERROR, "message": "Conversation not found"})
         return
@@ -1181,7 +1217,7 @@ async def _handle_set_thinking_level(ws_send: WSSendCallable, index, username, m
     ``ctx.thinking_level`` each turn.
     """
     conv_id = msg.get("conv_id", "")
-    conv = index.get(conv_id)
+    conv = _conv_meta(index, conv_id)
     if not conv or conv.user_id != username:
         await ws_send({"type": WSMessageType.ERROR, "message": "Conversation not found"})
         return

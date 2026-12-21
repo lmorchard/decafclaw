@@ -52,6 +52,17 @@ async def tool_schedule_turn(
             data={"error": "missing_conv_id"},
         )
 
+    # Temporary chats (#2739) leave no persistent state, so they cannot own
+    # a scheduled wake: refuse clearly instead of scheduling into a
+    # conversation that is about to stop existing.
+    from ..ephemeral import is_ephemeral
+
+    if is_ephemeral(conv_id):
+        return ToolResult(
+            text="[error: temporary chats cannot create scheduled tasks; this conversation is not persisted]",
+            data={"error": "ephemeral_chat_not_permitted"},
+        )
+
     if not isinstance(delay_seconds, (int, float)) or int(delay_seconds) < 1:
         return ToolResult(
             text=f"[error: delay_seconds must be a positive integer >= 1 (got {delay_seconds})]",

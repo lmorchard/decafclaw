@@ -299,6 +299,18 @@ export class ConversationList extends LitElement {
   }
 
   /**
+   * Start a temporary chat (#2739): the server holds the conversation in
+   * memory only — no archive, no sidebar entry, no mining/vault trace —
+   * and drops it on close, after an idle TTL, or on server restart. No
+   * folder (temporary chats leave no index entry to organize) and no
+   * specialist profile (its binding persists to disk).
+   */
+  #handleNewEphemeral() {
+    const model = this.store?.activeModel || this.store?.defaultModel || '';
+    this.store?.createConversation('', model, '', '', true);
+  }
+
+  /**
    * Launch a standalone specialist session (#2339). Mirrors #handleNew's
    * folder/model parity: create in the folder being viewed, on the current
    * model, pinned to the chosen profile (the server persists the binding
@@ -725,6 +737,20 @@ export class ConversationList extends LitElement {
         >
           <span class="new-session-menu-item-name">Chat</span>
           <span class="new-session-menu-item-desc">A new ordinary chat</span>
+        </button>
+        <button
+          type="button"
+          role="menuitem"
+          class="new-session-menu-item"
+          title="Start a temporary chat that is not saved"
+          @click=${(/** @type {MouseEvent} */ e) => {
+            e.stopPropagation();
+            this._newSessionMenuOpen = false;
+            this.#handleNewEphemeral();
+          }}
+        >
+          <span class="new-session-menu-item-name">Temporary chat</span>
+          <span class="new-session-menu-item-desc">In memory only — no history, no mining</span>
         </button>
         ${agents.length ? html`
           <button

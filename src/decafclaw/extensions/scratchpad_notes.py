@@ -84,6 +84,12 @@ class ScratchpadNotesExtension(BaseExtension):
         limit = self.options.get("context_max_entries", getattr(notes_cfg, "context_max_entries", None))
         max_chars = self.options.get("context_max_chars", getattr(notes_cfg, "context_max_chars", None))
         conv_id = getattr(ctx, "conv_id", "") or getattr(ctx, "channel_id", "") or "default"
+        # Ephemeral chats (#2739) run without scratchpad injection: the
+        # conversation leaves no memory trace, notes included.
+        from decafclaw import ephemeral as _ephemeral
+
+        if _ephemeral.is_ephemeral(conv_id):
+            return None
         items = await asyncio.to_thread(read_notes, config, conv_id, limit=limit, max_chars=max_chars)
         if not items:
             return None

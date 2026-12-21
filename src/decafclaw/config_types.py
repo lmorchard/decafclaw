@@ -182,6 +182,21 @@ class CompactionConfig:
 
 
 @dataclass
+class EphemeralConfig:
+    """Ephemeral (temporary) chats (#2739).
+
+    Temporary chats hold their conversation in process memory only — no
+    ``archive.jsonl``, no ``ConversationIndex`` entry, no vault/memory or
+    mining trace. ``ttl_sec`` bounds how long an idle temporary chat
+    survives before the sweep drops it; ``<= 0`` disables the TTL sweep
+    (close and restart still clean up).
+    """
+
+    ttl_sec: float = 1800.0
+    sweep_interval_sec: float = 60.0
+
+
+@dataclass
 class CleanupConfig:
     """Tool-result clearing — a lightweight tier that runs before
     full compaction. Replaces large old tool-message bodies with a

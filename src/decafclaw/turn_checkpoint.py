@@ -62,7 +62,14 @@ def write_turn_checkpoint(config, conv_id: str, record: dict) -> None:
     Staged to a temp file in the same directory and ``os.replace``d into
     place, so a crash mid-write can never leave a truncated marker for the
     startup scan to misread (same shape as the archive writer).
+
+    Dropped for ephemeral chats (#2739): they have no disk state to
+    checkpoint, and a restart clears them by construction.
     """
+    from .ephemeral import is_ephemeral
+
+    if is_ephemeral(conv_id):
+        return
     path = checkpoint_path(config, conv_id)
     path.parent.mkdir(parents=True, exist_ok=True)
     fd, tmp_name = tempfile.mkstemp(dir=str(path.parent), prefix=f".{path.name}.", suffix=".tmp")

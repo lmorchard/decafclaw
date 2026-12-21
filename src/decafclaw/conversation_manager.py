@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import Any, Callable, Literal
 from uuid import uuid4
 
+from . import ephemeral as _ephemeral
 from .archive import LLM_ROLES, append_message
 from .confirmations import (
     ConfirmationAction,
@@ -593,6 +594,12 @@ class ConversationState:
     conv_id: str = ""
     history: list = field(default_factory=list)
     busy: bool = False
+    # Ephemeral (temporary) chat (#2739): the conversation lives in memory
+    # only — archive/index/sidecar writes are dropped, vault retrieval and
+    # reflection are skipped for its turns, and closing the chat (or a
+    # restart) removes it entirely. Set from the ephemeral registry in
+    # ``_get_or_create``; see ``decafclaw.ephemeral``.
+    ephemeral: bool = False
     # Kind of the turn currently in flight, or None when idle. Only used to
     # decide whether queued WAKEs may be merged into one turn: merging while a
     # WAKE is already running would discard the content the interrupting path
@@ -1062,6 +1069,13 @@ class ConversationManager:
         # ``shutdown()`` stops it so the task cannot outlive the server.
         self.idle_compaction = IdleCompactionSweeper(config, self)
 
+        from .ephemeral_sweep import EphemeralSweeper
+
+        # Ephemeral TTL sweep (#2739): drops idle temporary chats. Opt-out
+        # via ``ephemeral.ttl_sec <= 0``. The runner calls ``start()``;
+        # ``shutdown()`` stops it so the task cannot outlive the server.
+        self.ephemeral_sweep = EphemeralSweeper(config, self)
+
     def get_busy_conversations(self) -> list[str]:
         """Return IDs of all conversations with an active turn."""
         busy = []
@@ -1080,12 +1094,50 @@ class ConversationManager:
         """Get existing conversation state or create a new one."""
         if conv_id not in self._conversations:
             state = ConversationState(conv_id=conv_id)
+            # Ephemeral chats (#2739) are flagged from the process-lifetime
+            # registry so every state-creation path sees the same truth.
+            state.ephemeral = _ephemeral.is_ephemeral(conv_id)
             self._conversations[conv_id] = state
         return self._conversations[conv_id]
 
     def ensure_state(self, conv_id: str) -> ConversationState:
         """Get conversation state, creating it if needed."""
         return self._get_or_create(conv_id)
+
+    # -- Ephemeral (temporary) chats (#2739) ----------------------------------
+
+    def create_ephemeral_conversation(self, conv_id: str, user_id: str, title: str = ""):
+        """Register a temporary chat owned by ``user_id``.
+
+        The conversation exists only in this process: no index entry, no
+        archive, no sidecars. See :mod:`decafclaw.ephemeral` for the
+        registry and :mod:`decafclaw.ephemeral_sweep` for TTL cleanup.
+        Returns the registry entry.
+        """
+        entry = _ephemeral.mark_ephemeral(conv_id, user_id, title=title)
+        self._get_or_create(conv_id).ephemeral = True
+        return entry
+
+    def is_ephemeral(self, conv_id: str) -> bool:
+        """True when ``conv_id`` is a registered temporary chat."""
+        return _ephemeral.is_ephemeral(conv_id)
+
+    def drop_ephemeral_conversation(self, conv_id: str) -> bool:
+        """Close a temporary chat: drop registry entry, queued-turn backlog,
+        and manager state. True when anything was dropped.
+
+        A running turn is cancelled best-effort first so its settle path
+        cannot write anywhere (archive writes are registry-gated) or leave
+        tracked state behind.
+        """
+        state = self._conversations.pop(conv_id, None)
+        if state is not None:
+            if state.cancel_event is not None:
+                state.cancel_event.set()
+            if state.agent_task is not None and not state.agent_task.done():
+                state.agent_task.cancel()
+        dropped = _ephemeral.drop_ephemeral(conv_id)
+        return dropped or state is not None
 
     # -- Startup recovery gate (#1645) -----------------------------------------
 
@@ -1207,6 +1259,9 @@ class ConversationManager:
                     log.warning("Dropping message for paused conversation %s", conv_id[:8])
                     future.set_result(None)
                     return future
+                # Refresh the idle clock for temporary chats (#2739) so the
+                # TTL sweep only evicts genuinely idle ones.
+                _ephemeral.touch_ephemeral(conv_id)
                 await self.emit(
                     conv_id,
                     {
@@ -1938,6 +1993,9 @@ class ConversationManager:
         # Stop the idle compaction sweep so it cannot start a background
         # summarization mid-shutdown (#2736).
         await self.idle_compaction.stop()
+        # Stop the ephemeral TTL sweep (#2739); ephemeral state is
+        # process-lifetime and disappears with the process either way.
+        await self.ephemeral_sweep.stop()
 
         tasks = [s.agent_task for s in self._conversations.values() if s.agent_task and not s.agent_task.done()]
         if tasks:
@@ -2768,6 +2826,15 @@ class ConversationManager:
 
             # Restore per-conversation state from previous turns
             self._restore_per_conv_state(state, ctx)
+
+        # Ephemeral chats (#2739): everything stays in memory. No archive
+        # writes (the agent loop, tool results, cancel markers, and
+        # confirmations all honor skip_archive), no reflection judge, and no
+        # vault-memory retrieval injection.
+        if state.ephemeral:
+            ctx.skip_archive = True
+            ctx.skip_reflection = True
+            ctx.skip_vault_retrieval = True
 
         state.active_context = ctx
         # Per-turn routing metadata (#2286). Set on BOTH branches above so a

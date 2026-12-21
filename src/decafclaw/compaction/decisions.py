@@ -114,7 +114,16 @@ def load_slice(config, conv_id: str) -> DecisionSlice:
 
 
 def save_slice(config, conv_id: str, slice_: DecisionSlice) -> None:
-    """Write the slice atomically. Fail-open on errors."""
+    """Write the slice atomically. Fail-open on errors.
+
+    Dropped for ephemeral chats (#2739): the slice is a disk artifact and
+    a temporary conversation leaves none. In-session compaction of a
+    temporary chat simply carries no decision slice forward.
+    """
+    from ..ephemeral import is_ephemeral
+
+    if is_ephemeral(conv_id):
+        return
     try:
         path = _slice_path(config, conv_id)
         path.parent.mkdir(parents=True, exist_ok=True)

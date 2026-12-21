@@ -964,6 +964,17 @@ async def tool_delegate_task(
     else:
         batch = None
 
+    # Temporary chats (#2739) cannot spawn persistent children: a child
+    # conversation writes its own archive, which ephemeral mode forbids.
+    from ..ephemeral import is_ephemeral
+
+    _parent_conv = ctx.conv_id or ctx.channel_id or ""
+    if _parent_conv and is_ephemeral(_parent_conv):
+        return ToolResult(
+            text="[error: temporary chats cannot spawn persistent child agents; this conversation is not persisted]",
+            data={"error": "ephemeral_chat_not_permitted"},
+        )
+
     if strict and return_schema is None:
         # Strict mode validates the child's structured return; without a
         # schema there is nothing to validate against (#1123).
@@ -1183,6 +1194,17 @@ async def tool_delegate_tasks(
     ``ok``, and either ``text``/``data`` (success) or ``error``
     (failure). Results are ordered by input index.
     """
+    # Temporary chats (#2739) cannot spawn persistent children: each child
+    # writes its own archive, which ephemeral mode forbids.
+    from ..ephemeral import is_ephemeral
+
+    _parent_conv = ctx.conv_id or ctx.channel_id or ""
+    if _parent_conv and is_ephemeral(_parent_conv):
+        return ToolResult(
+            text="[error: temporary chats cannot spawn persistent child agents; this conversation is not persisted]",
+            data={"error": "ephemeral_chat_not_permitted"},
+        )
+
     config = ctx.config
     cap_count = config.agent.max_tasks_per_delegate_call
     cap_parallel = config.agent.max_parallel_delegates
