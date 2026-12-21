@@ -134,7 +134,8 @@ async def test_trigger_unknown_verb_is_404(client):
 
 @pytest.mark.asyncio
 async def test_trigger_requires_conversation_id(client, http_config):
-    conv = _seed_conversation(http_config)
+    # The point of this test is a payload lacking conversation_id, so no
+    # conversation needs to exist (and none is seeded).
     resp = await client.post("/api/browser/verbs/spark", json={"url": "https://example.test/"})
     # AC2: a payload lacking a required field is a validation error, never a 500.
     assert resp.status_code == 400
