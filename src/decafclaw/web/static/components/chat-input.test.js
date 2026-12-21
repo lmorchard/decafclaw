@@ -25,6 +25,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import './chat-input.js';
 import { uploadFileWithProgress } from '../lib/upload-client.js';
+import { MAX_RETAINED_CONVS } from '../lib/bounded-map.js';
 
 // Uploads are in-flight UI state in the composer; stub the transport so tests
 // control progress and completion without touching the network.
@@ -1169,5 +1170,59 @@ describe('chat-input IME composition (issue #2567)', () => {
     await el.updateComplete;
     expect(el.querySelector(MENU)).not.toBeNull();
     expect(suggested(el)).toEqual(['mcp__demo__summarize']);
+  });
+});
+
+/**
+ * #2708 — the per-conversation composer cache (#2282) is bounded: entries
+ * past the bound are evicted least-recently-used, the selected conversation
+ * is pinned so it never loses its draft/history, and switching back within
+ * the bound restores the composer state.
+ */
+describe('per-conversation composer bound (#2708)', () => {
+  it('retains at most MAX_RETAINED_CONVS composer sessions', async () => {
+    const el = await mount();
+    for (let i = 0; i < MAX_RETAINED_CONVS + 20; i++) {
+      el.convId = `bound-${i}`;
+      await el.updateComplete;
+    }
+    // Every switch away from a conversation stores its entry, so the churn
+    // fills the cache exactly to the bound — no more.
+    expect(el._composerByConv.size).toBe(MAX_RETAINED_CONVS);
+  });
+
+  it('never evicts the active conversation', async () => {
+    const el = await mount();
+    el.convId = 'bound-active';
+    await el.updateComplete;
+    el._composerByConv.set('bound-active', { history: ['hi'], historyIndex: -1, draft: '', value: '' });
+    for (let i = 0; i < MAX_RETAINED_CONVS + 10; i++) {
+      el._composerByConv.set(`c-${i}`, { history: [], historyIndex: -1, draft: '', value: '' });
+    }
+    expect(el._composerByConv.has('bound-active')).toBe(true);
+  });
+
+  it('switching away and back within the bound restores the composer state', async () => {
+    const el = await mount();
+    el.convId = 'bound-a';
+    await el.updateComplete;
+    // Live state as the user would leave it: a sent message, a draft, and
+    // unsubmitted textarea text.
+    el._history = ['sent once'];
+    el._draft = 'my draft';
+    el.querySelector('textarea').value = 'typed text';
+    el.convId = 'bound-b';
+    await el.updateComplete;
+    // Churn stays under the bound, so bound-a's entry survives...
+    for (let i = 0; i < 5; i++) {
+      el.convId = `other-${i}`;
+      await el.updateComplete;
+    }
+    // ...and switching back restores it.
+    el.convId = 'bound-a';
+    await el.updateComplete;
+    expect(el._draft).toBe('my draft');
+    expect(el._history).toEqual(['sent once']);
+    expect(el.querySelector('textarea').value).toBe('typed text');
   });
 });

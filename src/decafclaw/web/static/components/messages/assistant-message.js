@@ -7,6 +7,18 @@ import '../turn-provenance-row.js';
 
 /** Assistant message — markdown-rendered, with optional streaming indicator and usage info. */
 export class AssistantMessage extends LitElement {
+  /**
+   * Decorated code blocks from prior renders, as `{key, node}` entries
+   * (#2709). `unsafeHTML` rebuilds the content's DOM on every chunk, which
+   * detaches the decorated `<pre>` nodes; remembering them lets `updated()`
+   * reattach a block whose code did not change instead of re-highlighting
+   * it and re-adding its copy button. The key is the block's declared
+   * language plus its code source, so a block that did change never reuses
+   * a stale decoration.
+   * @type {Array<{key: string, node: HTMLElement}>}
+   */
+  #decoratedBlocks = [];
+
   static properties = {
     content: { type: String },
     provenance: { type: Object, attribute: false },
@@ -39,6 +51,19 @@ export class AssistantMessage extends LitElement {
     this.isError = false;
   }
 
+  /**
+   * Cache key for a code block: its declared language plus code source. Two
+   * blocks may share a decoration only when both parts match, so a language
+   * change re-highlights even when the code is identical.
+   * @param {HTMLElement} pre
+   * @returns {string}
+   */
+  #codeKey(pre) {
+    const code = pre.querySelector('code');
+    const language = code ? code.className.match(/language-(\S+)/)?.[1] ?? '' : '';
+    return `${language}\u0000${(code ?? pre).textContent}`;
+  }
+
   /** @param {object} usage */
   #formatUsage(usage) {
     if (!usage) return '';
@@ -52,7 +77,9 @@ export class AssistantMessage extends LitElement {
    * `· <ttft> ms ttft · <tok/s> tok/s`. Missing values render `—`:
    * non-streaming calls have no TTFT, and a call that reported no
    * completion tokens has no rate. Returns nothing when the turn has no
-   * recorded performance.
+   * recorded performance. A `fallback` flag (#2737) appends a visible
+   * label naming the model that actually answered, so a reply produced
+   * by a fallback model is never mistaken for the selected model's.
    * @param {object|null} lastCall
    */
   #formatLastCall(lastCall) {
@@ -63,11 +90,32 @@ export class AssistantMessage extends LitElement {
     const tps = typeof lastCall.completion_tps === 'number' && Number.isFinite(lastCall.completion_tps)
       ? `${lastCall.completion_tps.toFixed(1)} tok/s`
       : '— tok/s';
-    return html`<span class="llm-perf">· ${ttft} · ${tps}</span>`;
+    const model = typeof lastCall.model === 'string' ? lastCall.model : '';
+    const fallback = lastCall.fallback && model
+      ? html`<span class="llm-fallback" title="This reply was produced by a fallback model, not the one selected for the conversation">· fallback: ${model}</span>`
+      : nothing;
+    return html`<span class="llm-perf">· ${ttft} · ${tps}</span>${fallback}`;
   }
 
   updated() {
-    this.querySelectorAll('pre:not(.has-copy)').forEach(pre => {
+    this.querySelectorAll('pre:not(.has-copy)').forEach((node) => {
+      // The `:not()` selector defeats the tag-name overload, so re-narrow to
+      // HTMLElement once here instead of casting at each use.
+      const pre = /** @type {HTMLElement} */ (node);
+      // Reuse the decoration for a block whose code did not change (#2709):
+      // swap the rebuilt <pre> for the decorated node, which keeps has-copy,
+      // hljs's data-highlighted marker, the language label, and the copy
+      // button alive across chunks. A node already in the DOM is left alone,
+      // so duplicate blocks each get their own decoration.
+      const key = this.#codeKey(pre);
+      const cached = this.#decoratedBlocks.find(
+        (entry) => !entry.node.isConnected && entry.key === key,
+      );
+      if (cached) {
+        pre.replaceWith(cached.node);
+        return;
+      }
+
       pre.classList.add('has-copy');
 
       // Add language label if the code block specifies a language
@@ -112,7 +160,11 @@ export class AssistantMessage extends LitElement {
         });
       });
       pre.appendChild(btn);
+      this.#decoratedBlocks.push({ key, node: pre });
     });
+    // Drop parked entries: a block whose code changed away no longer needs
+    // its detached node, and holding it would leak the subtree.
+    this.#decoratedBlocks = this.#decoratedBlocks.filter((entry) => entry.node.isConnected);
   }
 
   /**

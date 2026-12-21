@@ -11,11 +11,22 @@
 
 import { ApiError, DefaultService } from './api-client/index.js';
 import { apiCall, apiErrorMessage } from './api.js';
+import { BoundedMap } from './bounded-map.js';
 
 const COLLAPSE_KEY_PREFIX = 'sticky-collapsed.';
 const MOBILE_MAX = 639;
 
-const _state = { byConv: new Map(), active: null, subscribers: new Set() };
+const _state = {
+  /**
+   * Bounded (#2708): past MAX_RETAINED_CONVS conversations the
+   * least-recently-used entry is evicted; the active conversation is pinned
+   * so it never loses its widget.
+   * @type {BoundedMap}
+   */
+  byConv: new BoundedMap(),
+  active: null,
+  subscribers: new Set(),
+};
 
 function _collapseKey(convId) { return COLLAPSE_KEY_PREFIX + convId; }
 
@@ -68,10 +79,22 @@ export function subscribe(callback) {
   return () => _state.subscribers.delete(callback);
 }
 
+/**
+ * Conversation ids currently retained in the per-conversation cache. The
+ * observation point for the #2708 bound tests; not part of the UI surface.
+ * @returns {string[]}
+ */
+export function retainedConvIds() { return _state.byConv.keys(); }
+
 /** @param {string|null} convId */
 export async function setActiveConv(convId) {
+  const prev = _state.active;
+  // The active conversation is pinned so eviction never takes its state
+  // (#2708); switching away releases the previous conversation's pin.
+  if (prev && prev !== convId) _state.byConv.unpin(prev);
   _state.active = convId;
   if (!convId) { _publish(); return; }
+  _state.byConv.pin(convId);
   const s = _ensure(convId);
   const result = await apiCall(() => DefaultService.getStickyStateApiStickyConvIdGet(convId));
   if (result.ok) {

@@ -11,6 +11,13 @@ chat-view {
   position: relative;
 }
 
+/* Windowed transcript spacers (#2711): stand in for the height of rows
+   outside the mounted window. `flex: none` keeps chat-view's flex column
+   from shrinking a spacer's explicit height away. */
+chat-view .transcript-spacer {
+  flex: none;
+}
+
 /* `>_` terminal-open button: monospace glyph treatment; inherits the
    .dc-floating-btn frame. Compact sizing lives in the control-bar context
    (chat-controls.css, issue #1190). */
@@ -583,6 +590,14 @@ chat-message .message .usage-info {
   color: var(--pico-muted-color);
   margin-top: 0.35rem;
   opacity: 0.6;
+}
+
+/* Fallback attribution badge (#2737): the reply was produced by a model
+   other than the one selected for the conversation — label it visibly
+   instead of passing it off as the selected model's answer. */
+chat-message .message .usage-info .llm-fallback {
+  color: var(--pico-secondary);
+  font-weight: 600;
 }
 
 /* Grounded-answer sources (#2255). */

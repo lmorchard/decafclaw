@@ -1,8 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
-  applyEvent, closeTabById, closeTabFromUi, currentSnapshot, deleteArtifact, dismiss, resummon, setActiveConv, switchToTab,
+  applyEvent, closeTabById, closeTabFromUi, currentSnapshot, deleteArtifact, dismiss, retainedConvIds, resummon, setActiveConv, switchToTab,
 } from './canvas-state.js';
+import { MAX_RETAINED_CONVS } from './bounded-map.js';
 
 /**
  * `closeTabById` must remove the tab from local state on its own.
@@ -351,5 +352,61 @@ describe('deleteArtifact', () => {
     expect(currentSnapshot().tabs.map(t => t.id)).toEqual(['t1', 't2']);
     const calls = /** @type {any} */ (globalThis.fetch).mock.calls;
     expect(calls.some((/** @type {any[]} */ c) => String(c[0]).includes('delete_artifact'))).toBe(false);
+  });
+});
+
+/**
+ * #2708 — the per-conversation canvas cache is bounded: entries past the
+ * bound are evicted least-recently-used, and the active conversation is
+ * pinned so it never loses its tabs to eviction.
+ */
+describe('per-conversation bound (#2708)', () => {
+  const tab = (id, label) => ({ id, label, widget_type: 'terminal', data: {} });
+  const newTab = (convId, id, label) => ({
+    conv_id: convId, kind: 'new_tab', active_tab: id, background: false, tab: tab(id, label),
+  });
+
+  beforeEach(() => {
+    // setActiveConv fetches; a failing stub keeps the cache as the only
+    // source of state, so "restored" below can only mean "survived".
+    vi.stubGlobal('fetch', vi.fn(async () => new Response('{}', {
+      status: 500, headers: { 'Content-Type': 'application/json' },
+    })));
+    vi.spyOn(console, 'debug').mockImplementation(() => {});
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+  });
+
+  it('retains at most MAX_RETAINED_CONVS conversations', () => {
+    for (let i = 0; i < MAX_RETAINED_CONVS + 20; i++) {
+      applyEvent(newTab(`bound-${i}`, 't1', 'One'));
+    }
+    expect(retainedConvIds().length).toBeLessThanOrEqual(MAX_RETAINED_CONVS);
+    expect(retainedConvIds()).toContain(`bound-${MAX_RETAINED_CONVS + 19}`);
+  });
+
+  it('never evicts the active conversation', async () => {
+    await setActiveConv('bound-active');
+    applyEvent(newTab('bound-active', 't1', 'One'));
+    for (let i = 0; i < MAX_RETAINED_CONVS + 10; i++) {
+      applyEvent(newTab(`other-${i}`, 't1', 'One'));
+    }
+    expect(retainedConvIds()).toContain('bound-active');
+    expect(currentSnapshot().tabs.map(t => t.id)).toEqual(['t1']);
+  });
+
+  it('switching away and back restores the state while the entry survives', async () => {
+    await setActiveConv('bound-a');
+    applyEvent(newTab('bound-a', 't1', 'One'));
+    await setActiveConv('bound-b');
+    // Churn stays under the bound, so bound-a's entry survives...
+    for (let i = 0; i < 5; i++) applyEvent(newTab(`other-${i}`, 't1', 'One'));
+    // ...and switching back restores it from the cache (the failing fetch
+    // stub above means a refetch could not produce these tabs).
+    await setActiveConv('bound-a');
+    expect(currentSnapshot().tabs.map(t => t.id)).toEqual(['t1']);
   });
 });

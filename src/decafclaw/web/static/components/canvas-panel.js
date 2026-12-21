@@ -22,10 +22,12 @@ function basename(path) {
  * workspace files (#2514).
  *
  * Subscribes to canvas-state (server-driven, per-conversation artifact tabs)
- * and right-tabs (client-owned Vault/File tabs) and merges both lists into
- * one tab strip. Every tab's content stays mounted and is hidden when
- * inactive, so scroll position, editor state, and in-flight fetches survive
- * tab switches, conversation switches, and sidebar section changes.
+ * and right-tabs (client-owned Vault/File tabs, also per conversation —
+ * #2743) and merges both lists into one tab strip. Every tab's content stays
+ * mounted and is hidden when inactive, so scroll position, editor state, and
+ * in-flight fetches survive tab switches and sidebar section changes; a
+ * conversation switch swaps in the selected conversation's own tab list
+ * (#2743), so its hosts are keyed per conversation.
  *
  * Visibility: the column shows whenever any tab exists and the conversation's
  * dismiss flag is clear. Dismissing (the close button) collapses the column
@@ -68,15 +70,20 @@ export class CanvasPanel extends LitElement {
     this._hosts = new Map();
     /**
      * One `<wiki-page>` / `<file-page>` per client tab, keyed by
-     * `vault:<page>` / `file:<path>`, kept mounted the same way as the canvas
-     * hosts above.
+     * `vault:<convKey>:<page>` / `file:<convKey>:<path>` — the conversation
+     * scope is part of the key (#2743) so the same path open in two
+     * conversations gets independent hosts, and a conversation switch prunes
+     * the previous conversation's hosts. Kept mounted across tab switches
+     * the same way as the canvas hosts above.
      * @type {Map<string, HTMLElement & {page?: string, path?: string, kind?: string, readonly?: boolean, reload?: () => void, startEditing?: () => void}>}
      */
     this._clientHosts = new Map();
     /**
      * Last `rev` seen per client host. right-tabs bumps `rev` only when an
      * already-open tab is re-focused; a bump against a mounted host means
-     * "refresh it" (re-open semantics), not "remount".
+     * "refresh it" (re-open semantics), not "remount". Each conversation
+     * counts its own rev, and the host keys carry the conversation scope,
+     * so the counters never mix.
      * @type {Map<string, number>}
      */
     this._clientRev = new Map();
@@ -487,15 +494,19 @@ export class CanvasPanel extends LitElement {
   }
 
   /**
-   * Keep exactly one `<wiki-page>` / `<file-page>` per client tab, mounted
-   * and hidden like the canvas hosts above. A `rev` bump against a mounted
-   * host (re-opening an already-open tab) calls its public `reload()`
-   * instead of remounting, so editor state and scroll position survive.
+   * Keep exactly one `<wiki-page>` / `<file-page>` per client tab of the
+   * selected conversation, mounted and hidden like the canvas hosts above.
+   * Host keys carry the conversation scope (`convKey` from the snapshot), so
+   * a conversation switch prunes the previous conversation's hosts and the
+   * same path in two conversations gets independent hosts (#2743). A `rev`
+   * bump against a mounted host (re-opening an already-open tab) calls its
+   * public `reload()` instead of remounting, so editor state and scroll
+   * position survive.
    */
   _syncClientHosts() {
     const container = this.querySelector('#canvas-client-body');
     if (!container) return;
-    const { vaultTabs, fileTabs, active, rev, editRequest } = this._client;
+    const { vaultTabs, fileTabs, active, rev, editRequest, convKey } = this._client;
     const seen = new Set();
     /** @param {string} key @param {string} tag */
     const hostFor = (key, tag) => {
@@ -515,7 +526,7 @@ export class CanvasPanel extends LitElement {
       }
     };
     for (const page of vaultTabs) {
-      const key = `vault:${page}`;
+      const key = `vault:${convKey}:${page}`;
       seen.add(key);
       const el = /** @type {any} */ (hostFor(key, 'wiki-page'));
       refreshIfNeeded(key, el);
@@ -524,7 +535,7 @@ export class CanvasPanel extends LitElement {
       el.hidden = !(active && active.kind === 'vault' && active.id === page);
     }
     for (const t of fileTabs) {
-      const key = `file:${t.path}`;
+      const key = `file:${convKey}:${t.path}`;
       seen.add(key);
       const el = /** @type {any} */ (hostFor(key, 'file-page'));
       refreshIfNeeded(key, el);
@@ -542,7 +553,7 @@ export class CanvasPanel extends LitElement {
       }
     }
     if (editRequest) {
-      const el = this._clientHosts.get(`vault:${editRequest}`);
+      const el = this._clientHosts.get(`vault:${convKey}:${editRequest}`);
       if (el && typeof el.startEditing === 'function') {
         el.startEditing();
         consumeEditRequest(editRequest);
