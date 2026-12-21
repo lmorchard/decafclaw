@@ -3432,6 +3432,10 @@ async def _execute_command(
                 pass  # expected for cancelled readers; the stream is released below
             except Exception as exc:  # noqa: BLE001 - reader errors are logged in _read
                 log.debug(f"[tool:shell] output reader ended with error: {exc}")
+        # Flush any partially-redrawn trailing line (#2777): a cancelled or
+        # timed-out reader never reached its own finish() call.
+        stdout_collector.finish()
+        stderr_collector.finish()
         stdout_collector.close()
         stderr_collector.close()
         _close_transport(process)
