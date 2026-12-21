@@ -1298,6 +1298,32 @@ export class ConversationStore extends EventTarget {
     this.#ws.send({ type: MESSAGE_TYPES.CANCEL_TURN, conv_id: this.#currentConvId });
   }
 
+  /**
+   * In-place edit and resend (#2735): replace a user message — and every
+   * turn after it — with `text`, inside this conversation. The server owns
+   * the guards (idle turn, user-row anchor, compaction boundary) and the
+   * truncate → broadcast → enqueue sequence; a refusal comes back as an
+   * `error` frame tagged `edit_rejected`, and the accepted edit arrives as
+   * a `conversation_truncated` broadcast that reloads every tab from the
+   * truncated archive. No optimistic edit here: the reload is the single
+   * source of truth, so nothing local can drift from the server's decision.
+   * Attachment references ride along server-side from the archived row.
+   * @param {string} timestamp archive timestamp of the user message to edit
+   * @param {string} text revised message text
+   */
+  editMessage(timestamp, text) {
+    if (!this.#currentConvId || !timestamp) return;
+    // Delegated children are read-only (#1115), same guard as sendMessage
+    // and forkConversation: the transcript is inspectable, not promptable.
+    if (parentConvIdOf(this.#currentConvId)) return;
+    this.#ws.send({
+      type: MESSAGE_TYPES.EDIT_MESSAGE,
+      conv_id: this.#currentConvId,
+      message_timestamp: timestamp,
+      text,
+    });
+  }
+
   /** @param {string} [before] timestamp cursor */
   loadMoreHistory(before = '') {
     if (!this.#currentConvId) return;
@@ -1516,6 +1542,20 @@ export class ConversationStore extends EventTarget {
         }
         break;
 
+      case MESSAGE_TYPES.CONVERSATION_TRUNCATED:
+        // In-place edit and resend (#2735): the server truncated the
+        // archive. Clear the transcript and reload from it so this tab —
+        // and every other tab subscribed to the conversation — converges
+        // on the truncated history before the new turn's events land. The
+        // notice says aloud what truncation does not undo: side effects.
+        if (msg.conv_id === this.#currentConvId) {
+          this.#messageStore.clear();
+          this.#toolStatusStore.clearToolStatus();
+          this.#ws.send({ type: MESSAGE_TYPES.LOAD_HISTORY, conv_id: this.#currentConvId, limit: 50 });
+          if (msg.notice) showToast(msg.notice);
+        }
+        break;
+
       case MESSAGE_TYPES.MODEL_CHANGED:
         if (msg.conv_id === this.#currentConvId) {
           this.#activeModel = msg.model || '';
@@ -1549,6 +1589,11 @@ export class ConversationStore extends EventTarget {
 
       case MESSAGE_TYPES.ERROR:
         console.error('Server error:', msg.message);
+        // #2735 — an in-place edit refusal is user-facing: toast the
+        // server's reason instead of leaving it in the console only.
+        if (msg.kind === 'edit_rejected' && (!msg.conv_id || msg.conv_id === this.#currentConvId)) {
+          showToast(msg.message);
+        }
         if (msg.conv_id) {
           this.#setConversationStatus(msg.conv_id, 'idle');
         } else if (this.#currentConvId) {

@@ -296,6 +296,69 @@ chat-message button.branch-btn:focus-visible {
   opacity: 1;
 }
 
+/* In-place edit affordance (#2735): user rows carry Branch and Edit as one
+   hover-revealed cluster in the gutter opposite the bubble. The cluster is
+   the positioned element so the two buttons sit side by side without magic
+   offsets; the buttons themselves keep the branch pill's quiet styling. */
+chat-message .user-row .row-actions {
+  position: absolute;
+  bottom: 0;
+  left: 0;
+  display: flex;
+  gap: 0.25rem;
+}
+
+chat-message .user-row .row-actions button {
+  position: static;
+}
+
+chat-message button.edit-btn {
+  width: auto;
+  padding: 0.05rem 0.45rem;
+  margin: 0;
+  font-size: 0.7rem;
+  line-height: 1.5;
+  color: var(--pico-muted-color);
+  background: var(--pico-card-background-color);
+  border: 1px solid var(--pico-muted-border-color);
+  border-radius: 999px;
+  opacity: 0;
+  transition: opacity 0.12s ease;
+}
+
+chat-message:hover button.edit-btn,
+chat-message button.edit-btn:focus-visible {
+  opacity: 1;
+}
+
+/* The inline draft editor (#2735): the bubble becomes a textarea plus the
+   two decision buttons. Attachments keep rendering below it because the
+   resent turn preserves their references. */
+chat-message .message.user.msg-editing {
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
+}
+
+chat-message .msg-editing .edit-textarea {
+  width: 100%;
+  min-height: 4rem;
+  margin: 0;
+  resize: vertical;
+}
+
+chat-message .msg-editing .edit-actions {
+  display: flex;
+  gap: 0.4rem;
+  justify-content: flex-end;
+}
+
+chat-message .msg-editing .edit-actions button {
+  width: auto;
+  margin: 0;
+  padding: 0.2rem 0.75rem;
+}
+
 /* Passive session note (#2213): a peer session's message lands in this
    transcript as a user-role row. The badge names its origin so it is never
    mistaken for something the user typed. */
@@ -313,6 +376,7 @@ chat-message .session-note-badge {
 
 @media (hover: none) {
   chat-message button.branch-btn { opacity: 0.55; }
+  chat-message button.edit-btn { opacity: 0.55; }
 }
 
 /* Loud failure affordances (#1569): a timed-out or errored tool must not read

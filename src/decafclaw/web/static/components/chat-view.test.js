@@ -865,3 +865,58 @@ describe('chat-view inline subagent tree (#2574)', () => {
     expect(el.querySelector('subagent-tree')).toBeNull();
   });
 });
+
+// #2735 — the edit affordance is a conversation-level gate: chat-view feeds
+// every row the store's idle state, so the Edit button disappears the moment
+// a turn starts or a confirmation is pending.
+describe('chat-view edit affordance gating (#2735)', () => {
+  /** @type {any} */
+  let el;
+
+  afterEach(() => {
+    el?.remove();
+    el = null;
+  });
+
+  /** @param {Record<string, unknown>} [overrides] */
+  async function mountStore(overrides = {}) {
+    el = /** @type {any} */ (document.createElement('chat-view'));
+    el.store = Object.assign(new EventTarget(), {
+      currentConvId: 'conv-1',
+      currentMessages: [{ role: 'user', content: 'hello', timestamp: '2026-11-20T03:31:22.123456' }],
+      streamingText: '',
+      streamingThinking: '',
+      streamingProvenance: {},
+      isBusy: false,
+      toolStatus: null,
+      pendingConfirms: [],
+      hasMore: false,
+      getSubagents: () => [],
+      getConversationStatus: (/** @type {string} */ id, /** @type {string} */ fallback) => fallback,
+      selectConversation: () => {},
+      ...overrides,
+    });
+    document.body.appendChild(el);
+    await el.updateComplete;
+    const msg = el.querySelector('chat-message');
+    await msg?.updateComplete;
+    return el;
+  }
+
+  it('offers Edit on user rows while the conversation is idle', async () => {
+    el = await mountStore();
+    expect(el.querySelector('chat-message button.edit-btn')).not.toBeNull();
+  });
+
+  it('hides Edit while a turn is busy', async () => {
+    el = await mountStore({ isBusy: true });
+    expect(el.querySelector('chat-message button.edit-btn')).toBeNull();
+  });
+
+  it('hides Edit while a confirmation is pending', async () => {
+    el = await mountStore({
+      pendingConfirms: [{ confirmation_id: 'c1', message: 'approve?' }],
+    });
+    expect(el.querySelector('chat-message button.edit-btn')).toBeNull();
+  });
+});
