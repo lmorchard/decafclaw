@@ -921,6 +921,174 @@ describe('chat-view edit affordance gating (#2735)', () => {
   });
 });
 
+describe('chat-view bottom follow reaches the true bottom (#2774)', () => {
+  let fakeROCallbacks = [];
+  /** Height every mounted row reports: taller than ESTIMATED_ROW_HEIGHT, the
+   * geometry that broke the single-pass pin (assistant answers, tool results). */
+  const REAL_ROW_HEIGHT = 200;
+
+  class TestResizeObserver {
+    constructor(callback) {
+      fakeROCallbacks.push(callback);
+    }
+    observe() {}
+    disconnect() {}
+  }
+
+  const originalRO = globalThis.ResizeObserver;
+
+  beforeEach(() => {
+    fakeROCallbacks = [];
+    globalThis.ResizeObserver = TestResizeObserver;
+    // jsdom performs no layout: every element's rect is 0 unless mocked.
+    // Mounted transcript rows report REAL_ROW_HEIGHT so #syncWindow's
+    // measurement cache fills the way it does in a real browser.
+    vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(
+      /** @this {Element} */ function () {
+        const zero = { x: 0, y: 0, width: 0, height: 0, top: 0, right: 0, bottom: 0, left: 0 };
+        if (this.matches('chat-message[data-row-key]')) {
+          return { ...zero, height: REAL_ROW_HEIGHT };
+        }
+        return zero;
+      },
+    );
+  });
+
+  afterEach(() => {
+    globalThis.ResizeObserver = originalRO;
+    document.body.innerHTML = '';
+    vi.restoreAllMocks();
+  });
+
+  function nextFrame() {
+    return new Promise((resolve) => requestAnimationFrame(resolve));
+  }
+
+  /** Store with `count` unique messages; timestamps t0..tN-1 so row keys
+   * identify rows deterministically. */
+  function createFollowStore(count = 200) {
+    return Object.assign(new EventTarget(), {
+      currentConvId: 'conv-1',
+      currentMessages: Array.from({ length: count }, (_, i) => ({
+        role: i % 2 === 0 ? 'user' : 'assistant',
+        content: `message ${i}`,
+        timestamp: `t${i}`,
+      })),
+      streamingText: '',
+      streamingThinking: '',
+      streamingProvenance: {},
+      isBusy: false,
+      toolStatus: null,
+      pendingConfirms: [],
+      hasMore: false,
+      historyLoadCount: 0,
+      loadMoreHistory() {},
+    });
+  }
+
+  /**
+   * Emulate browser scroll geometry on the element, because jsdom performs
+   * no layout: scrollHeight is the windowed DOM's real composition (top
+   * spacer + mounted rows + bottom spacer), and setting scrollTop clamps to
+   * the content end exactly like a browser. Without this, any pin trivially
+   * "reaches the bottom" and the #2774 defect cannot appear.
+   * @param {any} el
+   */
+  function emulateScrollGeometry(el) {
+    Object.defineProperty(el, 'clientHeight', { value: 600, configurable: true });
+    /** @type {number} */
+    let rawScrollTop = 0;
+    Object.defineProperty(el, 'scrollTop', {
+      configurable: true,
+      get: () => rawScrollTop,
+      set: (v) => {
+        rawScrollTop = Math.max(0, Math.min(v, el.scrollHeight - el.clientHeight));
+      },
+    });
+    Object.defineProperty(el, 'scrollHeight', {
+      configurable: true,
+      get: () => {
+        const w = el._window || { topHeight: 0, bottomHeight: 0 };
+        let mounted = 0;
+        for (const _row of el.querySelectorAll('chat-message[data-row-key]')) {
+          mounted += REAL_ROW_HEIGHT;
+        }
+        return w.topHeight + mounted + w.bottomHeight;
+      },
+    });
+  }
+
+  /** Mount a chat-view with emulated geometry and a store attached. */
+  function mountFollow(store) {
+    const el = /** @type {any} */ (document.createElement('chat-view'));
+    emulateScrollGeometry(el);
+    el.store = store;
+    document.body.appendChild(el);
+    return el;
+  }
+
+  function mountedRowKeys(el) {
+    return [...el.querySelectorAll('chat-message[data-row-key]')]
+      .map((row) => /** @type {any} */ (row).getAttribute('data-row-key'));
+  }
+
+  /** Bottom distance in px: 0 means the view sits at the content end. */
+  function bottomDistance(el) {
+    return el.scrollHeight - el.scrollTop - el.clientHeight;
+  }
+
+  it('lands the initial follow at the true bottom when rows exceed the estimate', async () => {
+    const el = mountFollow(createFollowStore(200));
+    // The conversation-switch follow and its pin passes settle within the
+    // frame budget; drain a few frames before asserting.
+    await el.updateComplete;
+    await nextFrame();
+    await el.updateComplete;
+    await nextFrame();
+
+    expect(bottomDistance(el)).toBeLessThanOrEqual(1);
+    const keys = mountedRowKeys(el);
+    expect(keys[keys.length - 1]).toMatch(/^t199\|/);
+  });
+
+  it('stays at the true bottom when a tall message is appended while following', async () => {
+    const store = createFollowStore(200);
+    const el = mountFollow(store);
+    await el.updateComplete;
+    await nextFrame();
+    await el.updateComplete;
+    await nextFrame();
+    expect(bottomDistance(el)).toBeLessThanOrEqual(1);
+
+    // A completed turn appends a tall answer; the estimate stands in for the
+    // new row until the pin mounts and measures it.
+    store.currentMessages = [
+      ...store.currentMessages,
+      { role: 'assistant', content: 'message 200', timestamp: 't200' },
+    ];
+    store.dispatchEvent(new Event('change'));
+    await el.updateComplete;
+    await nextFrame();
+    await el.updateComplete;
+    await nextFrame();
+
+    expect(bottomDistance(el)).toBeLessThanOrEqual(1);
+    const keys = mountedRowKeys(el);
+    expect(keys[keys.length - 1]).toMatch(/^t200\|/);
+  });
+
+  it('keeps the mounted row count bounded while pinned to the bottom', async () => {
+    const el = mountFollow(createFollowStore(2000));
+    await el.updateComplete;
+    await nextFrame();
+    await el.updateComplete;
+    await nextFrame();
+
+    expect(bottomDistance(el)).toBeLessThanOrEqual(1);
+    expect(mountedRowKeys(el).length).toBeLessThanOrEqual(40);
+  });
+});
+
 describe('chat-view streamed-chunk update economy (#2707)', () => {
   afterEach(() => {
     document.body.innerHTML = '';
