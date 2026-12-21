@@ -79,8 +79,21 @@ Selecting a reflection judge equal to the active conversation model is allowed w
 
 Resolved values are cached on the in-memory `ModelConfig`. Failed lookups are negatively cached until the next configuration reload. `context_diagnostics.get_context_window_size` reads the same ladder synchronously.
 
+## Fallback chains
+
+A `model_configs` entry can declare `fallback_models: ["backup-a", "backup-b"]` (#2737). When the active model fails with a retry-exhausted (`LLMRetryExhaustedError`), connection-refused, or quota/billing error **before committing any output** to the stream, the agent tries each fallback in order; the first healthy model completes the turn. Limits:
+
+- Failover applies only while nothing has been streamed to the user for that call. Partial streams keep the existing partial-error handling.
+- Each fallback's context window is re-checked before sending; a model whose window cannot hold the request is skipped.
+- When every model in the chain fails, the turn settles with an error naming the exhausted chain.
+- Circular references (`a → b → a`) terminate: chains flatten breadth-first with a visited set, and config load/reload warns about cycles and unknown names (`validate_fallback_chains`).
+- Specialist profiles with explicit `model` preferences only fall back within those preferences; unallowed fallbacks are skipped.
+- Model selection stays operator-configured — the agent cannot edit its own fallback chain at runtime.
+
+The reply is attributed to the model that actually answered: `message_complete.last_call` records `model` and `fallback: true`, the archived assistant row carries the same metadata, and the Web UI labels the reply with a fallback badge.
+
 ## See also
 
 - [Providers](providers.md)
 - [Architecture Overview](../architecture/overview.md)
-- Tests: [`tests/test_model.py`](../../tests/test_model.py), [`tests/test_model_catalog.py`](../../tests/test_model_catalog.py)
+- Tests: [`tests/test_model.py`](../../tests/test_model.py), [`tests/test_model_catalog.py`](../../tests/test_model_catalog.py), [`tests/test_model_fallback.py`](../../tests/test_model_fallback.py)

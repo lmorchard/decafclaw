@@ -74,6 +74,7 @@ from .model_resolution import (
     effective_context_window,
     effective_default_model,
     resolve_model,  # noqa: F401  (re-exported for `from decafclaw.config import resolve_model`)
+    validate_fallback_chains,
 )
 from .run_mode import DEFAULT_RUN_MODE, RunMode, parse_run_mode
 from .secrets import is_secret_ref, resolve_secret
@@ -1134,6 +1135,10 @@ def load_config() -> Config:
         config.shell = dataclasses.replace(config.shell, read_only_allowed_roots=[])
 
     _validate_notification_delivery(config)
+
+    # Fallback-chain hygiene (#2737): warn once per load/reload about
+    # unknown fallback names and cycles instead of failing a turn later.
+    validate_fallback_chains(config)
 
     return config
 

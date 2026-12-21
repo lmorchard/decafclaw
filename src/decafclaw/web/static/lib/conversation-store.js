@@ -34,7 +34,7 @@ import { apiCall, apiErrorMessage } from './api.js';
  * @property {boolean} [_merged]
  * @property {Array<{text: string, timestamp: string}>} [statusHistory]
  * @property {{prompt_tokens: number, completion_tokens: number, total_tokens: number}|null} [usage]
- * @property {{ttft_ms: number|null, completion_tps: number|null, model: string}|null} [last_call] last LLM call performance for the turn (#2253)
+ * @property {{ttft_ms: number|null, completion_tps: number|null, model: string, fallback?: boolean}|null} [last_call] last LLM call performance for the turn (#2253); `fallback` marks a reply produced by a fallback model (#2737)
  * @property {Array<{uri: string, title: string}>} [citations] grounded-answer sources (#2255)
  * @property {object} [record]
  * @property {object} [data]

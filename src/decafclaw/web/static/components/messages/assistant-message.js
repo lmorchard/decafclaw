@@ -52,7 +52,9 @@ export class AssistantMessage extends LitElement {
    * `· <ttft> ms ttft · <tok/s> tok/s`. Missing values render `—`:
    * non-streaming calls have no TTFT, and a call that reported no
    * completion tokens has no rate. Returns nothing when the turn has no
-   * recorded performance.
+   * recorded performance. A `fallback` flag (#2737) appends a visible
+   * label naming the model that actually answered, so a reply produced
+   * by a fallback model is never mistaken for the selected model's.
    * @param {object|null} lastCall
    */
   #formatLastCall(lastCall) {
@@ -63,7 +65,11 @@ export class AssistantMessage extends LitElement {
     const tps = typeof lastCall.completion_tps === 'number' && Number.isFinite(lastCall.completion_tps)
       ? `${lastCall.completion_tps.toFixed(1)} tok/s`
       : '— tok/s';
-    return html`<span class="llm-perf">· ${ttft} · ${tps}</span>`;
+    const model = typeof lastCall.model === 'string' ? lastCall.model : '';
+    const fallback = lastCall.fallback && model
+      ? html`<span class="llm-fallback" title="This reply was produced by a fallback model, not the one selected for the conversation">· fallback: ${model}</span>`
+      : nothing;
+    return html`<span class="llm-perf">· ${ttft} · ${tps}</span>${fallback}`;
   }
 
   updated() {

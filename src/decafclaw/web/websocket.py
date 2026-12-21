@@ -1432,14 +1432,14 @@ async def _forward_llm_start(conv_ctx: _ConvEventContext, event: dict[str, Any])
 async def _forward_llm_end(conv_ctx: _ConvEventContext, event: dict[str, Any]) -> None:
     """Record the call's performance payload (#2253); no frame is sent.
 
-    ``llm_end`` has no client-facing frame of its own — the performance
-    numbers ride the turn's final ``message_complete`` instead, so the
-    footer settles exactly once per turn. The latest call of the turn wins.
+    The numbers ride the turn's final ``message_complete`` (latest call wins),
+    so the footer settles exactly once per turn.
     """
     conv_ctx.last_llm_call = {
         "ttft_ms": event.get("ttft_ms"),
         "completion_tps": event.get("completion_tps"),
         "model": event.get("model", ""),
+        "fallback": bool(event.get("fallback", False)),  # #2737: fallback-model reply
     }
 
 

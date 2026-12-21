@@ -833,6 +833,12 @@ class ModelConfig:
     # [-2.0, 2.0], the sampler bound the wire API enforces.
     presence_penalty: float | None = None
     frequency_penalty: float | None = None
+    # Ordered fallback model names (#2737). When this model fails with a
+    # retry-exhausted, quota, or connection error before committing any
+    # output, the agent tries these models in order. Validated at config
+    # load/reload (``validate_fallback_chains``): unknown names and cycles
+    # warn clearly; chain resolution is cycle-safe regardless.
+    fallback_models: list[str] = field(default_factory=list)
 
     def __post_init__(self):
         if self.reasoning_effort is not None and self.reasoning_effort not in REASONING_EFFORT_LEVELS:
@@ -841,6 +847,14 @@ class ModelConfig:
             invalid = [lvl for lvl in self.thinking_levels if not isinstance(lvl, str) or not lvl]
             if invalid:
                 raise ValueError(f"Invalid thinking_levels entries: {invalid!r}")
+        # JSON null behaves like an absent key; anything that is not a list
+        # of non-empty strings fails loudly at config load (#2737).
+        if self.fallback_models is None:
+            self.fallback_models = []
+        elif not isinstance(self.fallback_models, list) or any(
+            not isinstance(entry, str) or not entry.strip() for entry in self.fallback_models
+        ):
+            raise ValueError(f"Invalid fallback_models: {self.fallback_models!r} (expected a list of model names)")
         for name, value in (("presence_penalty", self.presence_penalty), ("frequency_penalty", self.frequency_penalty)):
             if value is None:
                 continue

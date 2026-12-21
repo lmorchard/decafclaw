@@ -120,7 +120,7 @@ class TestLastCallPerformance:
         await ws_mod._dispatch_conv_event(ctx, {"type": "message_complete", "conv_id": "conv-1", "text": "hi"})
 
         assert sent[-1]["type"] == WSMessageType.MESSAGE_COMPLETE
-        assert sent[-1]["last_call"] == {"ttft_ms": 320.0, "completion_tps": 45.0, "model": "m"}
+        assert sent[-1]["last_call"] == {"ttft_ms": 320.0, "completion_tps": 45.0, "model": "m", "fallback": False}
 
     @pytest.mark.asyncio
     async def test_the_last_llm_end_of_the_turn_wins(self):
@@ -135,7 +135,29 @@ class TestLastCallPerformance:
         )
         await ws_mod._dispatch_conv_event(ctx, {"type": "message_complete", "conv_id": "conv-1", "text": "hi"})
 
-        assert sent[-1]["last_call"] == {"ttft_ms": 320.0, "completion_tps": 45.0, "model": "late"}
+        assert sent[-1]["last_call"] == {"ttft_ms": 320.0, "completion_tps": 45.0, "model": "late", "fallback": False}
+
+    @pytest.mark.asyncio
+    async def test_fallback_flag_rides_the_message_complete_frame(self):
+        # #2737 — a reply produced by a fallback model is labeled so the
+        # client never presents it as the selected model's answer.
+        sent = []
+        ctx = _make_ctx(sent)
+
+        await ws_mod._dispatch_conv_event(
+            ctx,
+            {
+                "type": "llm_end",
+                "conv_id": "conv-1",
+                "ttft_ms": 320.0,
+                "completion_tps": 45.0,
+                "model": "backup",
+                "fallback": True,
+            },
+        )
+        await ws_mod._dispatch_conv_event(ctx, {"type": "message_complete", "conv_id": "conv-1", "text": "hi"})
+
+        assert sent[-1]["last_call"] == {"ttft_ms": 320.0, "completion_tps": 45.0, "model": "backup", "fallback": True}
 
     @pytest.mark.asyncio
     async def test_turn_start_resets_the_tracker(self):
