@@ -1,4 +1,57 @@
-import { ApiError } from './api-client/index.js';
+import { ApiError, OpenAPI } from './api-client/index.js';
+
+/**
+ * sessionStorage key for the framed-UI bearer token (#2781). The extension
+ * panel embeds the Web UI in an iframe, where the ``SameSite=Lax`` session
+ * cookie is not sent; the panel's URL carries ``#token=dfc_…`` instead and
+ * {@link bootstrapFragmentToken} (auth-client.js) parks it here for the
+ * iframe origin. sessionStorage — not localStorage — so the token dies with
+ * the tab and never lands on disk.
+ */
+const FRAME_TOKEN_KEY = 'decafclaw_frame_token';
+
+/**
+ * The framed-UI bearer token, or null when none is stored.
+ * @returns {string|null}
+ */
+export function getSessionToken() {
+  try {
+    return window.sessionStorage.getItem(FRAME_TOKEN_KEY);
+  } catch {
+    /* sessionStorage unavailable (private mode, sandboxed iframe) */
+    return null;
+  }
+}
+
+/**
+ * Store the framed-UI bearer token for this tab's iframe origin.
+ * @param {string} token
+ */
+export function storeSessionToken(token) {
+  try {
+    window.sessionStorage.setItem(FRAME_TOKEN_KEY, token);
+  } catch {
+    /* sessionStorage unavailable — the frame falls back to its cookie/login */
+  }
+}
+
+/**
+ * Clear the stored framed-UI bearer token (logout).
+ */
+export function clearSessionToken() {
+  try {
+    window.sessionStorage.removeItem(FRAME_TOKEN_KEY);
+  } catch {
+    /* sessionStorage unavailable */
+  }
+}
+
+// Every generated client call resolves its auth through the OpenAPI config:
+// when a framed token is stored, each request carries it as
+// `Authorization: Bearer dfc_…` (#2781). With nothing stored the resolver
+// yields undefined and ordinary cookie-based tabs are untouched. (The
+// generated `Resolver` type is Promise-shaped, so the resolver is async.)
+OpenAPI.TOKEN = async () => getSessionToken() ?? undefined;
 
 /**
  * Shared REST result wrapper (#1415).

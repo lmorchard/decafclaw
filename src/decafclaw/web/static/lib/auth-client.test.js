@@ -1,7 +1,18 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { AuthClient } from './auth-client.js';
+import { AuthClient, bootstrapFragmentToken } from './auth-client.js';
+import { getSessionToken } from './api.js';
 
-afterEach(() => vi.unstubAllGlobals());
+afterEach(() => {
+  vi.unstubAllGlobals();
+  window.sessionStorage.clear();
+  // Restore top-level window identity after framed-context simulations.
+  Object.defineProperty(window, 'top', { value: window, configurable: true });
+});
+
+/** Pretend this page runs inside an extension panel iframe. */
+function simulateFrame() {
+  Object.defineProperty(window, 'top', { value: { panel: true }, configurable: true });
+}
 
 describe('session lookup', () => {
   it('returns the authenticated username and stores it', async () => {
@@ -105,5 +116,86 @@ describe('logout', () => {
     await expect(client.logout()).rejects.toBe(error);
     expect(client.currentUser).toBe('alice');
     expect(listener).not.toHaveBeenCalled();
+  });
+});
+
+describe('frame token bootstrap (#2781)', () => {
+  it('stores the fragment token and strips it when framed', () => {
+    simulateFrame();
+    window.location.hash = '#token=dfc_secret123';
+    bootstrapFragmentToken();
+    expect(getSessionToken()).toBe('dfc_secret123');
+    expect(window.location.hash).toBe('');
+  });
+
+  it('ignores the fragment token at top level but still strips it', () => {
+    // jsdom default: window.top === window.self (top-level page).
+    window.location.hash = '#token=dfc_secret123';
+    bootstrapFragmentToken();
+    expect(getSessionToken()).toBeNull();
+    expect(window.location.hash).toBe('');
+  });
+
+  it('keeps other hash params when stripping the token', () => {
+    simulateFrame();
+    window.location.hash = '#conv=abc&token=dfc_x';
+    bootstrapFragmentToken();
+    expect(window.location.hash).toBe('#conv=abc');
+    expect(getSessionToken()).toBe('dfc_x');
+  });
+
+  it('does nothing without a token fragment', () => {
+    window.location.hash = '#conv=abc';
+    bootstrapFragmentToken();
+    expect(window.location.hash).toBe('#conv=abc');
+    expect(getSessionToken()).toBeNull();
+  });
+
+  it('strips an empty token fragment and stores nothing', () => {
+    simulateFrame();
+    window.location.hash = '#token=';
+    bootstrapFragmentToken();
+    expect(window.location.hash).toBe('');
+    expect(getSessionToken()).toBeNull();
+  });
+});
+
+describe('bearer token on API requests (#2781)', () => {
+  function okFetch() {
+    return vi.fn().mockResolvedValue(
+      new Response(JSON.stringify({ username: 'alice' }), { headers: { 'Content-Type': 'application/json' } }),
+    );
+  }
+
+  it('attaches the stored token as Authorization: Bearer', async () => {
+    simulateFrame();
+    window.location.hash = '#token=dfc_secret123';
+    bootstrapFragmentToken();
+    const fetchMock = okFetch();
+    vi.stubGlobal('fetch', fetchMock);
+    const client = new AuthClient();
+    expect(await client.checkSession()).toBe('alice');
+    const [, options] = fetchMock.mock.calls[0];
+    expect(options.headers.get('Authorization')).toBe('Bearer dfc_secret123');
+  });
+
+  it('sends no Authorization header without a stored token', async () => {
+    const fetchMock = okFetch();
+    vi.stubGlobal('fetch', fetchMock);
+    const client = new AuthClient();
+    expect(await client.checkSession()).toBe('alice');
+    const [, options] = fetchMock.mock.calls[0];
+    expect(options.headers.get('Authorization')).toBeNull();
+  });
+
+  it('clears the stored frame token on logout', async () => {
+    simulateFrame();
+    window.location.hash = '#token=dfc_secret123';
+    bootstrapFragmentToken();
+    expect(getSessionToken()).toBe('dfc_secret123');
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response('{"ok":true}')));
+    const client = new AuthClient();
+    await client.logout();
+    expect(getSessionToken()).toBeNull();
   });
 });

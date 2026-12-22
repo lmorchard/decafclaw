@@ -139,6 +139,25 @@ def test_ws_browser_accepts_cookie(app, http_config):
         assert ws.receive_json() == {"type": "pong"}
 
 
+def test_ws_browser_accepts_bearer_header(app, http_config):
+    """The shared resolver (#2781) also accepts ``Authorization: Bearer``
+    on /ws/browser — the extension convention is one credential path, not
+    a second convention per surface."""
+    client = TestClient(app)
+    token = create_token(http_config, "les")
+    with client.websocket_connect("/ws/browser", headers={"Authorization": f"Bearer {token}"}) as ws:
+        ws.send_json({"type": "ping"})
+        assert ws.receive_json() == {"type": "pong"}
+
+
+def test_ws_browser_rejects_bad_bearer_header(app):
+    client = TestClient(app)
+    with pytest.raises(WebSocketDisconnect) as exc_info:
+        with client.websocket_connect("/ws/browser", headers={"Authorization": "Bearer dfc_not_a_real_token"}):
+            pass
+    assert exc_info.value.code == 4001
+
+
 # ---------------------------------------------------------------------------
 # BrowserBridge RPC (fake WebSocket, one event loop)
 # ---------------------------------------------------------------------------

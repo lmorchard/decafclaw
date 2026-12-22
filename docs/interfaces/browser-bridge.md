@@ -25,11 +25,28 @@ protocol below, plus tab fingerprints and the Linkding-save POST. See
 `GET /ws/browser` (WebSocket upgrade) on the daemon's HTTP server
 (`http.host` / `http.port`, default `127.0.0.1:18880`).
 
-Authentication mirrors the web UI: the `dfc_` token is accepted as a
-`?token=` query parameter (service workers cannot set cookies on a WS
-handshake) or as the `decafclaw_session` cookie. Unauthenticated sockets are
-closed with code `4001` before accept. The token — not network position — is
-the boundary; the extension's `host_permissions` are loopback-only.
+Authentication goes through one shared resolver
+([`decafclaw.web.auth.extract_credential`](../../src/decafclaw/web/auth.py),
+#2781) that serves every session-authenticated surface: the `dfc_` token is
+accepted as an `Authorization: Bearer` header (the framed Web UI's `/api`
+calls), as a `?token=` query parameter (`/ws/browser` and `/ws/chat` —
+service workers and browser WebSocket clients cannot set cookies on a WS
+handshake), or as the `decafclaw_session` cookie for ordinary tabs.
+Unauthenticated sockets are closed with code `4001` before accept. The token
+— not network position — is the boundary; the extension's `host_permissions`
+are loopback-only.
+
+### Threat model
+
+A stolen `dfc_` token **equals a stolen session**: it authenticates exactly
+like the session cookie on every surface, for as long as it lives. The token
+is only as safe as its storage — the framed Web UI keeps it in
+`sessionStorage` for the iframe origin (per-tab, never written to disk), and
+the extension holds its own copy. There is no expiry and no automatic
+rotation: rotation is **manual**, by creating a replacement with
+`decafclaw-token create <username>` and revoking the old one with
+`decafclaw-token revoke <token>`. Revocation takes effect on the next
+request; sockets already accepted stay open.
 
 ### Wire protocol
 
