@@ -10,6 +10,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from .conversation_paths import sidecar_path
+from .ephemeral import is_ephemeral
 from .wake_replay import normalize_suppressed_wakes
 
 log = logging.getLogger(__name__)
@@ -65,7 +66,17 @@ def archive_path(config, conv_id: str) -> Path:
 
 
 def append_message(config, conv_id: str, message: dict):
-    """Append a message to the conversation archive with timestamp."""
+    """Append a message to the conversation archive with timestamp.
+
+    No-op for ephemeral conversations (#2798): their history lives only in
+    ``ConversationManager`` state, so no archive row, session directory, or
+    other on-disk trace may be created. This is the single choke point every
+    archive writer funnels through (agent loop, tool results, websocket user
+    rows, model rows, confirmations, compaction records), which is what makes
+    the "zero disk writes" contract hold for every entry point at once.
+    """
+    if is_ephemeral(conv_id):
+        return
     path = archive_path(config, conv_id)
     path.parent.mkdir(parents=True, exist_ok=True)
     # Add timestamp if not already present
@@ -100,7 +111,14 @@ def _write_jsonl_atomic(path: Path, messages: list[dict]):
 
 
 def write_compacted_history(config, conv_id: str, messages: list[dict]):
-    """Write compacted working history to a sidecar file (archive is unchanged)."""
+    """Write compacted working history to a sidecar file (archive is unchanged).
+
+    No-op for ephemeral conversations (#2798): the compacted rebuild stays
+    in the manager's in-memory history; there is no crash-recovery contract
+    to restore from disk.
+    """
+    if is_ephemeral(conv_id):
+        return
     _write_jsonl_atomic(_compacted_path(config, conv_id), messages)
 
 

@@ -10,6 +10,7 @@ from pathlib import Path
 from uuid import uuid4
 
 from ..conversation_paths import iter_conversation_archives
+from ..ephemeral import get_record, is_ephemeral, mark_ephemeral, note_activity, unmark_ephemeral
 from ..llm.history import without_provider_data
 from ..session_messaging import is_child_conv_id, parent_conv_id_of
 
@@ -258,6 +259,13 @@ class ConversationMeta:
     #: (#2301); "" for ordinary sessions. Badge/metadata only — the binding
     #: that restores the profile lives in the per-conversation sidecar.
     agent_profile: str = ""
+    #: Ephemeral conversation flag (#2798): True when the conversation lives
+    #: only in memory — no archive.jsonl, no session directory, no entry in
+    #: the on-disk index. Ephemeral records are held by the process-lifetime
+    #: registry (``decafclaw.ephemeral``), never written to
+    #: ``web_conversations.json``; this field exists so the record itself
+    #: carries the flag everywhere it is constructed or copied.
+    ephemeral: bool = False
 
     def to_dict(self) -> dict:
         """Serialize to dict for API/websocket responses (excludes internal fields)."""
@@ -321,11 +329,17 @@ class ConversationIndex:
         convs.sort(key=lambda c: c.updated_at, reverse=True)
         return convs
 
-    def create(self, user_id: str, title: str = "", agent_profile: str = "") -> ConversationMeta:
+    def create(self, user_id: str, title: str = "", agent_profile: str = "", ephemeral: bool = False) -> ConversationMeta:
         """Create a new conversation. Returns the metadata.
 
         ``agent_profile`` records the specialist badge for standalone
         workbenches launched via ``session_create(agent=...)`` (#2301).
+
+        ``ephemeral=True`` (#2798) creates an in-memory-only conversation:
+        the id is minted and registered with the process-lifetime registry
+        (``decafclaw.ephemeral``) but never written to the on-disk index, so
+        it never appears in sidebar history. The registry dies with the
+        process — the restart behavior the lifecycle requires.
         """
         now = datetime.now(timezone.utc).isoformat()
         conv = ConversationMeta(
@@ -335,7 +349,12 @@ class ConversationIndex:
             created_at=now,
             updated_at=now,
             agent_profile=agent_profile,
+            ephemeral=ephemeral,
         )
+        if ephemeral:
+            mark_ephemeral(conv.conv_id, asdict(conv))
+            log.info(f"Created ephemeral web conversation {conv.conv_id} for {user_id}")
+            return conv
         data = self._load()
         data.append(asdict(conv))
         self._save(data)
@@ -393,7 +412,15 @@ class ConversationIndex:
         return conv
 
     def get(self, conv_id: str) -> ConversationMeta | None:
-        """Get conversation metadata by ID."""
+        """Get conversation metadata by ID.
+
+        Ephemeral conversations (#2798) have no on-disk index entry: their
+        record lives in the process-lifetime registry, resolved here so the
+        websocket ownership gates keep working without a disk record.
+        """
+        rec = get_record(conv_id)
+        if rec is not None:
+            return ConversationMeta(**{k: v for k, v in rec.items() if k in ConversationMeta.__dataclass_fields__})
         data = self._load()
         for d in data:
             if d.get("conv_id") == conv_id:
@@ -433,6 +460,21 @@ class ConversationIndex:
                     d.pop("custom_title", None)
                 self._save(data)
                 return ConversationMeta(**d)
+        # Ephemeral conversations (#2798): rename the in-memory record.
+        if is_ephemeral(conv_id):
+            rec = get_record(conv_id)
+            if rec is None:
+                return None
+            if not manual and not clear_custom and rec.get("custom_title"):
+                return None
+            rec["title"] = title
+            rec["updated_at"] = datetime.now(timezone.utc).isoformat()
+            if manual:
+                rec["custom_title"] = True
+            elif clear_custom:
+                rec.pop("custom_title", None)
+            mark_ephemeral(conv_id, rec)
+            return ConversationMeta(**{k: v for k, v in rec.items() if k in ConversationMeta.__dataclass_fields__})
         return None
 
     def archive(self, conv_id: str) -> bool:
@@ -460,7 +502,17 @@ class ConversationIndex:
         return False
 
     def delete(self, conv_id: str) -> bool:
-        """Remove a conversation from the index entirely."""
+        """Remove a conversation from the index entirely.
+
+        For ephemeral conversations (#2798) this drops the in-memory
+        registry record; the manager state is dropped by the caller via
+        ``ConversationManager.discard_conversation`` (which also purges the
+        in-memory queued turns).
+        """
+        if is_ephemeral(conv_id):
+            unmark_ephemeral(conv_id)
+            log.info(f"Deleted ephemeral web conversation {conv_id}")
+            return True
         data = self._load()
         new_data = [d for d in data if d.get("conv_id") != conv_id]
         if len(new_data) == len(data):
@@ -470,7 +522,14 @@ class ConversationIndex:
         return True
 
     def touch(self, conv_id: str) -> None:
-        """Update the updated_at timestamp."""
+        """Update the updated_at timestamp.
+
+        For ephemeral conversations (#2798) this refreshes the idle-TTL
+        activity clock instead — there is no index entry to update.
+        """
+        if is_ephemeral(conv_id):
+            note_activity(conv_id)
+            return
         data = self._load()
         for d in data:
             if d.get("conv_id") == conv_id:

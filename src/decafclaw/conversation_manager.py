@@ -26,6 +26,7 @@ from .confirmations import (
 from .context import Context, TaskMode, TokenUsage
 from .context_types import ROLE_REMAP, InjectionCursors
 from .conversation_paths import iter_conversation_archives, iter_conversation_dirs
+from .ephemeral import ephemeral_conv_ids, is_ephemeral, last_activity, note_activity, unmark_ephemeral
 from .llm import call_llm_streaming, ensure_model_context_window
 from .llm.history import without_provider_data
 from .media import TerminationReason, ToolResult
@@ -53,6 +54,17 @@ log = logging.getLogger(__name__)
 # clock skew between the writer and this process.
 _CONFIRMATION_MAX_AGE = timedelta(hours=24)
 _CONFIRMATION_MTIME_MARGIN = timedelta(hours=2)
+
+# Ephemeral conversation lifecycle (#2798). An ephemeral conversation lives
+# only in memory; it is dropped when closed, when the process restarts (the
+# registry dies with the process), and when it has seen no activity for
+# EPHEMERAL_IDLE_TTL_SEC. The TTL is named here, beside the other
+# conversation-lifetime limits, so no use site inlines the number.
+EPHEMERAL_IDLE_TTL_SEC = 30 * 60
+# Cadence of the background sweep that proactively drops idle ephemeral
+# conversations (the runner starts it; lazy access-point checks also enforce
+# the TTL for callers that never start the sweep).
+EPHEMERAL_SWEEP_INTERVAL_SEC = 60
 
 
 # Canonical archive text written when a user cancels an in-progress agent
@@ -1081,6 +1093,14 @@ class ConversationManager:
         self._recovery_complete = asyncio.Event()
         self._recovery_complete.set()
 
+        # Ephemeral conversation idle-TTL sweep (#2798). The runner starts
+        # the loop with start_ephemeral_sweep(); shutdown() stops it. Lazy
+        # access-point checks (_check_ephemeral_expiry) enforce the same TTL
+        # even when no loop is running (tests, one-off managers).
+        self._ephemeral_sweep_task: asyncio.Task | None = None
+        self._ephemeral_sweep_stopping = asyncio.Event()
+        self._ephemeral_sweep_interval = float(EPHEMERAL_SWEEP_INTERVAL_SEC)
+
         # Circuit breaker config (from Mattermost config for now —
         # these should move to a transport-agnostic config section)
         self._cb_max_turns = getattr(config.mattermost, "circuit_breaker_max", 10)
@@ -1127,6 +1147,7 @@ class ConversationManager:
 
     def _get_or_create(self, conv_id: str) -> ConversationState:
         """Get existing conversation state or create a new one."""
+        self._check_ephemeral_expiry(conv_id)
         if conv_id not in self._conversations:
             state = ConversationState(conv_id=conv_id)
             self._conversations[conv_id] = state
@@ -1135,6 +1156,114 @@ class ConversationManager:
     def ensure_state(self, conv_id: str) -> ConversationState:
         """Get conversation state, creating it if needed."""
         return self._get_or_create(conv_id)
+
+    # -- Ephemeral conversation lifecycle (#2798) ------------------------------
+
+    def is_ephemeral(self, conv_id: str) -> bool:
+        """True when ``conv_id`` is an ephemeral conversation of this process."""
+        return is_ephemeral(conv_id)
+
+    def _check_ephemeral_expiry(self, conv_id: str) -> None:
+        """Drop an ephemeral conversation whose idle TTL has elapsed.
+
+        Lazy enforcement at access points: every manager entry point that
+        resolves conversation state passes through here, so an idle-expired
+        ephemeral conversation reports "unknown" instead of resurrecting.
+        Busy conversations are never dropped (activity is happening); the
+        background sweep (:meth:`sweep_ephemeral`) applies the same rule.
+        """
+        if not is_ephemeral(conv_id):
+            return
+        last = last_activity(conv_id)
+        if last is None or time.monotonic() - last < EPHEMERAL_IDLE_TTL_SEC:
+            return
+        state = self._conversations.get(conv_id)
+        if state is not None and state.busy:
+            return
+        log.info("Ephemeral conversation %s idle past TTL (%ss); dropping", conv_id[:8], EPHEMERAL_IDLE_TTL_SEC)
+        self.discard_conversation(conv_id)
+
+    def discard_conversation(self, conv_id: str) -> bool:
+        """Drop an ephemeral conversation's in-memory state (close or TTL).
+
+        Removes the registry entry, the conversation state, and any
+        in-memory queued turns. Returns False for non-ephemeral
+        conversations — those persist through the normal archive/index
+        delete path and must not be dropped here.
+        """
+        if not is_ephemeral(conv_id):
+            return False
+        self._conversations.pop(conv_id, None)
+        unmark_ephemeral(conv_id)
+        from .inbox import purge_inbox_memory
+
+        purge_inbox_memory(conv_id)
+        log.info("Discarded ephemeral conversation %s", conv_id[:8])
+        return True
+
+    def sweep_ephemeral(self) -> list[str]:
+        """Drop every ephemeral conversation idle past the TTL. One pass.
+
+        Returns the dropped conv_ids. Busy conversations are skipped (their
+        activity clock refreshes when the turn settles).
+        """
+        dropped: list[str] = []
+        now = time.monotonic()
+        for conv_id in ephemeral_conv_ids():
+            last = last_activity(conv_id)
+            if last is not None and now - last < EPHEMERAL_IDLE_TTL_SEC:
+                continue
+            state = self._conversations.get(conv_id)
+            if state is not None and state.busy:
+                continue
+            self.discard_conversation(conv_id)
+            dropped.append(conv_id)
+        return dropped
+
+    def start_ephemeral_sweep(self, interval_sec: float = EPHEMERAL_SWEEP_INTERVAL_SEC) -> None:
+        """Start the background idle-TTL sweep for ephemeral conversations.
+
+        Called by the runner beside ``idle_compaction.start()``; stopped by
+        :meth:`shutdown`. A no-op when a sweep is already running or no
+        event loop is available (test contexts that never start one).
+        """
+        if self._ephemeral_sweep_task is not None and not self._ephemeral_sweep_task.done():
+            return
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            log.debug("No running loop; ephemeral sweep not started (lazy TTL checks still apply)")
+            return
+        self._ephemeral_sweep_stopping.clear()
+        self._ephemeral_sweep_interval = max(1.0, float(interval_sec))
+        self._ephemeral_sweep_task = loop.create_task(self._ephemeral_sweep_loop(), name="ephemeral-ttl-sweep")
+
+    async def stop_ephemeral_sweep(self) -> None:
+        """Cancel the background sweep and wait for it to finish."""
+        self._ephemeral_sweep_stopping.set()
+        task = self._ephemeral_sweep_task
+        if task is not None and not task.done():
+            task.cancel()
+            try:
+                await task
+            except asyncio.CancelledError:
+                pass
+        self._ephemeral_sweep_task = None
+
+    async def _ephemeral_sweep_loop(self) -> None:
+        while not self._ephemeral_sweep_stopping.is_set():
+            try:
+                self.sweep_ephemeral()
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                # Fail-open: one bad sweep must not kill the loop.
+                log.exception("Ephemeral TTL sweep tick failed")
+            try:
+                await asyncio.wait_for(self._ephemeral_sweep_stopping.wait(), timeout=self._ephemeral_sweep_interval)
+                return  # stop() was requested while waiting
+            except asyncio.TimeoutError:
+                continue
 
     # -- Startup recovery gate (#1645) -----------------------------------------
 
@@ -1216,6 +1345,12 @@ class ConversationManager:
         # starts mid-scan could race those reads (#1645). Transports are
         # already listening, so requests wait here instead of blocking boot.
         await self.wait_for_startup_recovery()
+        # Ephemeral TTL (#2798): check expiry before refreshing the activity
+        # clock, so an idle-expired conversation is dropped instead of
+        # resurrected by this turn. note_activity is a no-op for ids that
+        # are not ephemeral.
+        self._check_ephemeral_expiry(conv_id)
+        note_activity(conv_id)
         state = self._get_or_create(conv_id)
         future = TurnFuture()
 
@@ -1996,6 +2131,9 @@ class ConversationManager:
         # Stop the idle compaction sweep so it cannot start a background
         # summarization mid-shutdown (#2736).
         await self.idle_compaction.stop()
+        # Stop the ephemeral idle-TTL sweep (#2798) so its task cannot
+        # outlive the server.
+        await self.stop_ephemeral_sweep()
 
         tasks = [s.agent_task for s in self._conversations.values() if s.agent_task and not s.agent_task.done()]
         if tasks:
@@ -2009,6 +2147,7 @@ class ConversationManager:
 
     def get_state(self, conv_id: str) -> ConversationState | None:
         """Get current conversation state, or None if not tracked."""
+        self._check_ephemeral_expiry(conv_id)
         return self._conversations.get(conv_id)
 
     def set_subagent_task(self, conv_id: str, task: str) -> None:
@@ -2024,6 +2163,7 @@ class ConversationManager:
 
     def get_activity_status(self, conv_id: str) -> str:
         """Get current activity status of a conversation ('idle', 'busy', or 'waiting')."""
+        self._check_ephemeral_expiry(conv_id)
         state = self._conversations.get(conv_id)
         if not state:
             return "idle"
@@ -2067,6 +2207,7 @@ class ConversationManager:
         state = self._conversations.get(conv_id)
         if state is None or not state.history:
             return
+        note_activity(conv_id)
         async with state.lock:
             state.history.append(message)
 
@@ -2106,6 +2247,7 @@ class ConversationManager:
         "nobody is" — e.g. the decision-request notification (#2341) fires
         only when the target has no live subscriber.
         """
+        self._check_ephemeral_expiry(conv_id)
         state = self._conversations.get(conv_id)
         return bool(state and state.subscribers)
 
@@ -2139,7 +2281,11 @@ class ConversationManager:
         """Load conversation history from archive.
 
         Returns in-memory history if available, otherwise loads from disk.
+        For ephemeral conversations (#2798) there is no disk archive: the
+        in-memory ``state.history`` is the only source, and an idle-expired
+        conversation reports empty (its state was dropped).
         """
+        self._check_ephemeral_expiry(conv_id)
         state = self._conversations.get(conv_id)
         if state and state.history:
             return state.history
@@ -2937,6 +3083,15 @@ class ConversationManager:
         else:
             ctx.terminal_registry = None
 
+        # Ephemeral conversation wiring (#2798): record the flag on the turn
+        # so the tool layer refuses persistent side effects (scheduling,
+        # calendar events, background subagents) and the composer mirrors it
+        # onto ComposerState. Vault retrieval and scratchpad notes are not
+        # injected into ephemeral conversations — the default for this mode.
+        if is_ephemeral(conv_id):
+            ctx.ephemeral = True
+            ctx.skip_vault_retrieval = True
+
         # Load history — use caller-supplied history if provided, otherwise
         # load from archive for USER/WAKE, default to [] for other task kinds.
         if history is None:
@@ -3528,6 +3683,11 @@ class ConversationManager:
         if kind in (TurnKind.CHILD_AGENT, TurnKind.WORKFLOW):
             return
         conv_id = state.conv_id
+        if is_ephemeral(conv_id):
+            # Ephemeral conversations have no crash-recovery contract (#2798):
+            # a restart drops them by design, so an active-turn marker would
+            # only promise durability that never comes.
+            return
         try:
             existing = read_turn_checkpoint(self.config, conv_id) or {}
             record = new_checkpoint_record(kind.value if hasattr(kind, "value") else str(kind))

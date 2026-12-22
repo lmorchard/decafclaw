@@ -6,6 +6,7 @@ from dataclasses import asdict, dataclass, field, fields
 from pathlib import Path
 
 from .conversation_paths import sidecar_path
+from .ephemeral import is_ephemeral
 
 log = logging.getLogger(__name__)
 
@@ -15,7 +16,13 @@ def _skills_path(config, conv_id: str) -> Path:
 
 
 def write_skills_state(config, conv_id: str, skills: dict[str, str]) -> None:
-    """Persist activated skill names and hashes for a conversation to a sidecar file."""
+    """Persist activated skill names and hashes for a conversation to a sidecar file.
+
+    No-op for ephemeral conversations (#2798): this mode keeps no persistent
+    state, so activated skills live only for the process lifetime.
+    """
+    if is_ephemeral(conv_id):
+        return
     path = _skills_path(config, conv_id)
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(skills, indent=2) + "\n")
@@ -42,7 +49,12 @@ def _skill_data_path(config, conv_id: str) -> Path:
 
 
 def write_skill_data(config, conv_id: str, data: dict) -> None:
-    """Persist skill_data dict for a conversation to a sidecar file."""
+    """Persist skill_data dict for a conversation to a sidecar file.
+
+    No-op for ephemeral conversations (#2798) — see ``write_skills_state``.
+    """
+    if is_ephemeral(conv_id):
+        return
     path = _skill_data_path(config, conv_id)
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(data) + "\n")
@@ -102,7 +114,13 @@ def _agent_profile_path(config, conv_id: str) -> Path:
 
 
 def write_agent_profile_binding(config, conv_id: str, binding: AgentProfileBinding) -> None:
-    """Persist a conversation's agent-profile binding to its sidecar file."""
+    """Persist a conversation's agent-profile binding to its sidecar file.
+
+    No-op for ephemeral conversations (#2798): the binding is persistent
+    state, and this mode survives only for the process lifetime.
+    """
+    if is_ephemeral(conv_id):
+        return
     path = _agent_profile_path(config, conv_id)
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(asdict(binding), indent=2) + "\n")

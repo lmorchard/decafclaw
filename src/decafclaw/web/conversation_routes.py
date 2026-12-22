@@ -632,6 +632,7 @@ async def create_conversation(request: Request, username: str) -> JSONResponse:
     body = await request.json()
     folder = str(body.get("folder", "")).strip()
     model_name = str(body.get("model", body.get("effort", ""))).strip()
+    ephemeral = bool(body.get("ephemeral", False))
     from ..model_catalog import picker_models
 
     if model_name and model_name not in config.model_configs and model_name not in picker_models(config):
@@ -667,13 +668,18 @@ async def create_conversation(request: Request, username: str) -> JSONResponse:
     from .conversations import ConversationIndex
 
     index = ConversationIndex(config)
-    conv = index.create(username, title=body.get("title", ""), agent_profile=profile.name if profile else "")
-    if folder:
+    conv = index.create(username, title=body.get("title", ""), agent_profile=profile.name if profile else "", ephemeral=ephemeral)
+    if folder and not ephemeral:
+        # Folders organize the persistent sidebar; an ephemeral conversation
+        # has no sidebar entry (#2798), so the assignment would be dead
+        # metadata.
         await folder_index.set_folder(conv.conv_id, folder)
-    if profile is not None:
+    if profile is not None and not ephemeral:
         # Persist the specialist identity BEFORE the first turn, via the
         # same #2301 helper session_create uses: binding sidecar, pinned
-        # skills' state, and the resolved model's archive row.
+        # skills' state, and the resolved model's archive row. Ephemeral
+        # conversations skip it — the binding sidecar is a persistent
+        # write, and #2798 forbids disk state for this mode.
         from ..tools.session_tools import _persist_specialist_binding
 
         manager = getattr(request.app.state, "manager", None)
@@ -687,6 +693,8 @@ async def create_conversation(request: Request, username: str) -> JSONResponse:
     if model_name:
         from ..archive import append_message
 
+        # No-op for ephemeral conversations: append_message consults the
+        # ephemeral registry (#2798), so the model row never reaches disk.
         append_message(config, conv.conv_id, {"role": "model", "content": model_name})
     result = conv.to_dict()
     if folder:
@@ -1258,6 +1266,13 @@ async def delete_conversation(request: Request, username: str, id: str) -> JSONR
         await manager.file_watches.cancel_all_for_conversation(conv_id)
     if manager and hasattr(manager, "calendar"):
         await manager.calendar.cancel_all_for_conversation(conv_id)
+
+    # Ephemeral conversations (#2798): "close" means dropping the in-memory
+    # state — registry entry, conversation state, and queued turns. There are
+    # no files to delete and no index entry to remove, but index.delete still
+    # clears the registry record below.
+    if manager is not None and hasattr(manager, "is_ephemeral") and manager.is_ephemeral(conv_id):
+        manager.discard_conversation(conv_id)
 
     # Remove the {id}/ dir (archive, sidecars, uploads, workflow.json) and
     # any leftover flat legacy sidecar files.
