@@ -18,16 +18,25 @@ The frontend is a zero-build-step ES module application (`src/decafclaw/web/stat
 - **In-place edit & resend** (#2735): idle user messages carry an ✎ Edit affordance beside ⎇ Branch. Editing swaps the bubble for a draft textarea (attachments stay visible); Send truncates `archive.jsonl` back to before that turn — the message and every later turn are removed — and reruns the turn with the revised text as a normal turn, preserving the original attachment references. Every tab subscribed to the conversation reloads from the truncated archive on the `conversation_truncated` broadcast, and a toast carries the safety notice that earlier tool/file side effects remain on disk. The server refuses edits while a turn is active or a confirmation is pending, for non-user anchors, and for anchors inside an already-compacted history (all refusals leave the archive byte-identical). Truncation is final; Fork (#1581) remains the non-destructive branch path for retries.
 - **Bounded per-conversation client state**: the in-memory per-conversation caches — canvas tabs (`lib/canvas-state.js`), the sticky widget (`lib/sticky-state.js`), side-question threads (`components/side-question-drawer.js`), composer history/draft (`components/chat-input.js`), and conversation statuses (`lib/conversation-store.js`) — go through `BoundedMap` (`lib/bounded-map.js`): past `MAX_RETAINED_CONVS` (50) conversations the least-recently-used entry is evicted, so a long session no longer accumulates them without bound (#2708). The selected conversation is pinned and never loses its state to eviction; deleting a conversation releases its entries; switching away and back within the bound restores the state.
 - **New-session menu**: the Chats action row carries exactly two create
-  controls (#2519): the `+ New` menu — ordinary Chat first, then a single
+  controls (#2519): the `+ New` menu — ordinary Chat first, then **Temporary
+  chat** (#2799), then a single
   **Specialist** row (#2622) whose nested flyout lists the standalone-capable
   specialist profiles (`GET /api/agents`, `mode: session|all` only) — and
   `+ Folder`. The flyout opens on hover (150 ms intent, with a safe-travel
   corridor so a diagonal move into it never dismisses), click, or keyboard
   (ArrowRight/Enter); Escape closes only the flyout and returns focus to the
-  Specialist row. With no profiles the popup holds Chat alone. Picking an
-  item creates the session through `POST /api/conversations` in the folder
-  being viewed on the current model, with `agent=<name>` for specialist
-  profiles; specialist rows carry an `agent_profile` badge (#2339). Home is
+  Specialist row. With no profiles the popup holds Chat and Temporary chat.
+  Picking an item creates the session through `POST /api/conversations` in the
+  folder being viewed on the current model, with `agent=<name>` for specialist
+  profiles; specialist rows carry an `agent_profile` badge (#2339).
+  **Temporary chat** sends `ephemeral: true` on the same create path and never
+  takes a folder: the store tracks the conversation in memory (`ephemeral`
+  set in `lib/conversation-store.js`), the sidebar lists it in a **Temporary**
+  group above the pinned section while the tab is open, and the sidebar header
+  carries a `Temporary` badge so it is never mistaken for a saved chat. A
+  reload drops the row — there is no "restore" affordance; the backend
+  lifecycle (#2798) keeps the conversation in memory only: no archive, no
+  index entry, dropped on close, idle TTL, or restart. Home is
   not a button: the first Chats render of a page load ensures the store's
   listing includes the Home conversation (`GET /api/conversations/home`), so
   it lists as an ordinary row. See

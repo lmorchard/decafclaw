@@ -161,6 +161,17 @@ export class ConversationStore extends EventTarget {
    */
   #agents = [];
 
+  // -- Temporary (ephemeral) chats (#2799) --
+  /**
+   * Conversations created through the "+ New → Temporary chat" entry: the
+   * client tracks them in memory only, so the sidebar lists them while the
+   * tab is open and drops them on close or reload — matching the backend's
+   * ephemeral lifecycle (sibling #2798). Never persisted client-side, and
+   * there is no "restore" affordance.
+   * @type {Map<string, ConversationMeta>}
+   */
+  #ephemeralConversations = new Map();
+
   // -- Listing request ordering (#1443) --
   // Each listing can have several requests in flight (folder clicks, mutation
   // refreshes, reconnect). Only the newest request may apply its response.
@@ -361,6 +372,21 @@ export class ConversationStore extends EventTarget {
   get pinnedSessions() { return this.#pinnedSessions; }
   /** @returns {AgentProfileEntry[]} specialist profiles for standalone sessions (#2339) */
   get agents() { return this.#agents; }
+
+  /**
+   * Temporary (ephemeral) conversations created in this tab, in creation
+   * order (#2799). In-memory only: a reload builds a fresh store and lists
+   * nothing, which is the client half of the ephemeral lifecycle.
+   * @returns {ConversationMeta[]}
+   */
+  get ephemeralConversations() { return [...this.#ephemeralConversations.values()]; }
+
+  /**
+   * Whether a conversation was created as temporary (#2799).
+   * @param {string} convId
+   * @returns {boolean}
+   */
+  isEphemeral(convId) { return this.#ephemeralConversations.has(convId); }
   /** @returns {string} last active-listing failure text ('' when healthy) */
   get conversationsError() { return this.#conversationsError; }
   /** @returns {string} last archived-listing failure text ('' when healthy) */
@@ -588,6 +614,13 @@ export class ConversationStore extends EventTarget {
     this.#conversations = data.conversations || [];
     this.#folders = data.folders || [];
     this.#currentFolder = data.folder || '';
+    // Keep Temporary-chat rows fresh (#2799): the in-memory set stores the
+    // creation-time metadata; when a listing carries one of those
+    // conversations (auto-titling, renames), replace its entry so the row
+    // tracks the server instead of freezing the old title.
+    for (const c of this.#conversations) {
+      if (this.#ephemeralConversations.has(c.conv_id)) this.#ephemeralConversations.set(c.conv_id, c);
+    }
     this.#syncConversationStatuses(this.#conversations, reqSeq);
     this.#emitChange();
   }
@@ -807,17 +840,22 @@ export class ConversationStore extends EventTarget {
    * current ones, so ⌘K matches the new-session menu's Chat item (#1443).
    * `agent` names a specialist profile (``agents/<name>.md``) the new session
    * boots pinned to (#2339); '' keeps the ordinary primary-agent conversation.
-   * Resolves with the created conversation (null on failure) so a caller can
-   * act on the new conversation once it exists and is selected (#2520).
+   * `ephemeral` asks for a Temporary chat (#2799): the flag rides the same
+   * create request, and the conversation is additionally tracked in this
+   * tab's in-memory Temporary set so the sidebar lists it while the tab is
+   * open. Resolves with the created conversation (null on failure) so a caller
+   * can act on the new conversation once it exists and is selected (#2520).
    * @param {string} [title]
    * @param {string} [model]
    * @param {string} [folder]
    * @param {string} [agent]
+   * @param {boolean} [ephemeral]
    * @returns {Promise<ConversationMeta|null>}
    */
-  async createConversation(title = '', model = this.#activeModel || this.#defaultModel, folder = this.#currentFolder, agent = '') {
+  async createConversation(title = '', model = this.#activeModel || this.#defaultModel, folder = this.#currentFolder, agent = '', ephemeral = false) {
     const result = await apiCall(() => DefaultService.createConversationApiConversationsPost({
       title, ...(model ? { model } : {}), ...(folder ? { folder } : {}), ...(agent ? { agent } : {}),
+      ...(ephemeral ? { ephemeral: true } : {}),
     }));
     if (!result.ok) {
       // A failed create used to vanish silently: the new-session menu's Chat
@@ -835,6 +873,9 @@ export class ConversationStore extends EventTarget {
     }
     // Insert into local list and select
     this.#conversations.unshift(conv);
+    // Temporary chats join the in-memory set before the selection emits its
+    // change, so the first render already lists the row (#2799).
+    if (ephemeral) this.#ephemeralConversations.set(conv.conv_id, conv);
     if (conv.model) this.#activeModel = conv.model;
     this.selectConversation(conv.conv_id);
     // Flush any message queued while the conversation was being created
@@ -1038,6 +1079,8 @@ export class ConversationStore extends EventTarget {
     // pin dies with the entry (delete() releases it).
     this.#conversationStatuses.delete(convId);
     this.#statusRevisions.delete(convId);
+    // A deleted Temporary chat leaves the in-memory set with it (#2799).
+    this.#ephemeralConversations.delete(convId);
     // If we're viewing the deleted conversation, deselect it
     if (this.#currentConvId === convId) {
       this.#currentConvId = null;

@@ -535,6 +535,12 @@ class ConversationCreateRequest(BaseModel):
     #: Specialist profile name (``agents/<name>.md``, ``mode: session|all``)
     #: the new session boots pinned to (#2339); "" for an ordinary session.
     agent: str = ""
+    #: ``true`` asks for a Temporary chat (#2799): the "+ New" menu's
+    #: "Temporary chat" entry sends it through this same create path. The
+    #: handler honours the flag through the process-lifetime registry
+    #: (#2798): an ephemeral conversation lives in memory only — no
+    #: archive, no index entry — and dies with the process.
+    ephemeral: bool = False
 
 
 class ConversationCreateResponse(TypedDict):
