@@ -25,6 +25,15 @@ Configuration (environment):
     PELORUS_URL      Base URL, default ``https://mandelbrot3:13083``.
     PELORUS_TIMEOUT  Per-request timeout in seconds, default 45.
 
+The status overlay (``pelorus_overlay``, decafclaw #2698) talks to a separate
+small daemon (``overlay.py``, shipped beside this skill) that draws a status
+pill and brief target highlights on the desktop, click-through:
+
+    PELORUS_OVERLAY_URL              Overlay base URL,
+                                     default ``http://mandelbrot3:13084``.
+    PELORUS_OVERLAY_TIMEOUT          Explicit overlay call timeout, default 5.
+    PELORUS_OVERLAY_ANNOTATE_TIMEOUT Best-effort annotation timeout, default 2.
+
 TLS verification is disabled because the container serves a self-signed
 certificate and the endpoint is expected to be LAN-only. Do not point this at
 an internet-reachable host.
@@ -37,7 +46,9 @@ Whoever reaches the port can drive the desktop, read every application's UI text
 
 import base64
 import json
+import logging
 import os
+import re
 from typing import TYPE_CHECKING, Any
 
 import httpx
@@ -47,11 +58,28 @@ from decafclaw.media import ToolResult
 if TYPE_CHECKING:
     from decafclaw.context import Context
 
+_log = logging.getLogger(__name__)
+
 DEFAULT_URL = "https://mandelbrot3:13083"
 DEFAULT_TIMEOUT = 45.0
 
+DEFAULT_OVERLAY_URL = "http://mandelbrot3:13084"
+OVERLAY_TIMEOUT = 5.0
+OVERLAY_ANNOTATE_TIMEOUT = 2.0
+
+# Overlay status values the daemon accepts (its STATUS_TEXT keys).
+_OVERLAY_STATUSES = ("steering", "human")
+
+# Set by ``pelorus_overlay(off=True)``: suppresses best-effort auto-annotation
+# until an explicit overlay call re-enables it. Off must mean off, and the
+# daemon cannot tell auto-annotation from an explicit call, so the gate lives
+# here. Best-effort UX state, never a security boundary.
+_overlay_disabled = False
+
 # Window verbs accepted as the `action` of the `window` tool.
 _WINDOW_ACTIONS = ("activate", "close", "minimize", "restore", "maximize", "unmaximize")
+
+_FOCUSED_POINT_RE = re.compile(r"@\s*(\d+)\s*,\s*(\d+)")
 
 
 def _base_url() -> str:
@@ -69,6 +97,89 @@ def _timeout() -> float:
     except (TypeError, ValueError):
         return DEFAULT_TIMEOUT
     return value if value > 0 else DEFAULT_TIMEOUT
+
+
+def _overlay_url() -> str:
+    """Configured overlay base URL, without a trailing slash."""
+    return (os.environ.get("PELORUS_OVERLAY_URL") or DEFAULT_OVERLAY_URL).rstrip("/")
+
+
+def _overlay_timeout() -> float:
+    """Timeout for explicit overlay calls (``pelorus_overlay``)."""
+    raw = os.environ.get("PELORUS_OVERLAY_TIMEOUT")
+    if not raw:
+        return OVERLAY_TIMEOUT
+    try:
+        value = float(raw)
+    except (TypeError, ValueError):
+        return OVERLAY_TIMEOUT
+    return value if value > 0 else OVERLAY_TIMEOUT
+
+
+def _overlay_annotate_timeout() -> float:
+    """Timeout for best-effort annotation posted ahead of an action.
+
+    Short on purpose: a hung overlay must not stall the desktop action it
+    was meant to illustrate. Connection-refused fails faster than any
+    timeout; this only bounds a black hole.
+    """
+    raw = os.environ.get("PELORUS_OVERLAY_ANNOTATE_TIMEOUT")
+    if not raw:
+        return OVERLAY_ANNOTATE_TIMEOUT
+    try:
+        value = float(raw)
+    except (TypeError, ValueError):
+        return OVERLAY_ANNOTATE_TIMEOUT
+    return value if value > 0 else OVERLAY_ANNOTATE_TIMEOUT
+
+
+def _overlay_client(timeout: float | None = None) -> httpx.AsyncClient:
+    """HTTP client for the overlay daemon. Same LAN-only, self-signed stance
+    as the Pelorus client (see the module docstring)."""
+    return httpx.AsyncClient(base_url=_overlay_url(), verify=False, timeout=timeout if timeout else _overlay_timeout())
+
+
+def _highlight_payload(ref: str = "", at: list[int] | None = None) -> dict | None:
+    """Overlay ``highlight`` body for a click target, or None when there is none."""
+    if ref:
+        return {"ref": ref}
+    if at and len(at) >= 2:
+        try:
+            return {"at": [int(at[0]), int(at[1])]}
+        except (TypeError, ValueError):
+            return None
+    return None
+
+
+async def _annotate_overlay(payload: dict) -> None:
+    """Best-effort overlay annotation ahead of an action (#2698).
+
+    Never raises and never blocks the action for long: the overlay is shared
+    situational awareness, not a gate on acting. Suppressed entirely while
+    the overlay is off (``pelorus_overlay(off=True)``).
+    """
+    if _overlay_disabled:
+        return
+    try:
+        async with _overlay_client(timeout=_overlay_annotate_timeout()) as client:
+            await client.post("/overlay", json=payload)
+    except Exception as exc:
+        _log.debug("overlay annotation skipped: %s", exc)
+
+
+def _focused_point(outline: str) -> list[int] | None:
+    """The ``[x, y]`` point of the focused control in a pelorus_look outline.
+
+    Lets ``pelorus_look`` show the person where the agent's attention is:
+    the line marked ``[focused]`` carries an ``@x,y`` point.
+    """
+    for line in outline.splitlines():
+        if "focused" in line:
+            matches = _FOCUSED_POINT_RE.findall(line)
+            if matches:
+                x, y = matches[-1]
+                return [int(x), int(y)]
+    return None
 
 
 def _client() -> httpx.AsyncClient:
@@ -229,6 +340,10 @@ async def pelorus_look(ctx: "Context | None" = None, window_id: int = 0) -> Tool
     outline = (response.text or "").strip()
     if not outline:
         return ToolResult(text=f"Window {window} has no accessible controls. Use pelorus_screenshot instead.")
+    point = _focused_point(outline)
+    if point:
+        # Show the person where the agent's attention is before it acts (#2698).
+        await _annotate_overlay({"highlight": {"at": point}})
     return ToolResult(text=outline)
 
 
@@ -273,6 +388,11 @@ async def pelorus_click(
         arguments["at"] = list(at)
     else:
         return ToolResult(text="[error: pelorus_click needs either ref or at]")
+    highlight = _highlight_payload(ref, at)
+    if highlight:
+        # Announce intent before acting: the person sees the target marked
+        # within about a second, not inferred from cursor motion (#2698).
+        await _annotate_overlay({"status": "steering", "highlight": highlight})
     return await _act("click", arguments)
 
 
@@ -295,6 +415,9 @@ async def pelorus_type(
     arguments: dict[str, Any] = {"text": text, "enter": enter, "replace": replace}
     if ref:
         arguments["ref"] = ref
+        highlight = _highlight_payload(ref=ref)
+        if highlight:
+            await _annotate_overlay({"status": "steering", "highlight": highlight})
     return await _act("type", arguments)
 
 
@@ -323,6 +446,9 @@ async def pelorus_scroll(
         arguments["ref"] = ref
     elif at:
         arguments["at"] = list(at)
+    highlight = _highlight_payload(ref, at)
+    if highlight:
+        await _annotate_overlay({"status": "steering", "highlight": highlight})
     return await _act("scroll", arguments)
 
 
@@ -350,6 +476,10 @@ async def pelorus_drag(
         arguments["to"] = list(to_at)
     else:
         return ToolResult(text="[error: pelorus_drag needs to_ref or to_at]")
+    highlight = _highlight_payload(from_ref, from_at)
+    if highlight:
+        # Mark the press end; the release end is implied by the motion.
+        await _annotate_overlay({"status": "steering", "highlight": highlight})
     return await _act("drag", arguments)
 
 
@@ -406,6 +536,71 @@ async def pelorus_apps(ctx: "Context | None" = None, action: str = "search", app
     return await _act("apps", arguments)
 
 
+async def pelorus_overlay(
+    ctx: "Context | None" = None,
+    status: str = "",
+    highlight_ref: str = "",
+    highlight_at: list[int] | None = None,
+    label: str = "",
+    hold_ms: int = 1500,
+    off: bool = False,
+) -> ToolResult:
+    """Control the shared desktop's status overlay: a pill saying who is
+    steering, and a brief box on the control about to be acted on.
+
+    The overlay is click-through and sits above every window. Acting tools
+    (``pelorus_click``, ``pelorus_type``, ...) annotate their target
+    automatically; use this tool to announce a handoff (``status="human"``),
+    to mark a control without acting on it, or to turn the overlay off
+    (``off=True``) if it misbehaves — off does not depend on the overlay
+    itself, and the desktop stays fully usable either way.
+    """
+    global _overlay_disabled
+    if status and status not in _OVERLAY_STATUSES:
+        return ToolResult(text=f"[error: status must be one of {', '.join(_OVERLAY_STATUSES)}]")
+    highlight = _highlight_payload(highlight_ref, highlight_at)
+    if not off and not status and not highlight:
+        return ToolResult(text="[error: pelorus_overlay needs status, a highlight, or off=true]")
+    if off:
+        _overlay_disabled = True
+    else:
+        _overlay_disabled = False
+
+    body: dict[str, Any] = {"off": off, "hold_ms": hold_ms}
+    if status:
+        body["status"] = status
+    if highlight:
+        body["highlight"] = highlight
+        if label:
+            body["label"] = label
+    try:
+        async with _overlay_client() as client:
+            response = await client.post("/overlay", json=body)
+    except httpx.HTTPError as exc:
+        return _error("overlay", exc)
+    if response.status_code >= 400:
+        detail = (response.text or "").strip()[:300]
+        return ToolResult(text=f"[error: pelorus overlay returned HTTP {response.status_code}: {detail}]")
+    try:
+        payload = response.json()
+    except (json.JSONDecodeError, ValueError):
+        payload = {}
+    if isinstance(payload, dict) and payload.get("ok") is False:
+        return ToolResult(text=f"[error: pelorus overlay: {payload.get('error') or 'unknown error'}]")
+
+    if off:
+        text = "Overlay disabled. It stays off until you call pelorus_overlay again with status or a highlight."
+    else:
+        bits = []
+        if status:
+            bits.append(f"status={status}")
+        if highlight:
+            target = f"ref {highlight_ref}" if highlight_ref else f"point {highlight.get('at')}"
+            bits.append(f"highlight {target}")
+        text = f"Overlay: {', '.join(bits)} (held up to {hold_ms}ms)."
+    return ToolResult(text=text, data=payload if isinstance(payload, dict) else {})
+
+
 async def pelorus_tool(ctx: "Context | None" = None, name: str = "", arguments: dict | None = None) -> ToolResult:
     """Call any Pelorus agent tool directly — the escape hatch.
 
@@ -431,6 +626,7 @@ TOOLS = {
     "pelorus_window": pelorus_window,
     "pelorus_wait": pelorus_wait,
     "pelorus_apps": pelorus_apps,
+    "pelorus_overlay": pelorus_overlay,
     "pelorus_tool": pelorus_tool,
 }
 
@@ -658,6 +854,50 @@ TOOL_DEFINITIONS = [
                     "app": {"type": "string", "description": "Search words, or the application name."},
                 },
                 "required": ["action"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "pelorus_overlay",
+            "description": (
+                "Control the shared desktop's status overlay: a click-through pill saying who is steering "
+                "('Agent steering' vs 'Human active') plus a brief box on the control being acted on. "
+                "Acting tools annotate their target automatically. Use this to announce handing control to "
+                "a person (status='human'), to mark a control without acting on it, or to turn the overlay "
+                "off (off=true) if it misbehaves."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "status": {
+                        "type": "string",
+                        "enum": list(_OVERLAY_STATUSES),
+                        "description": "Pill state: 'steering' (agent driving) or 'human' (person driving).",
+                    },
+                    "highlight_ref": {
+                        "type": "string",
+                        "description": "Control reference (e.g. e41) to mark briefly; resolved via the accessibility tree.",
+                    },
+                    "highlight_at": {
+                        "type": "array",
+                        "items": {"type": "integer"},
+                        "minItems": 2,
+                        "maxItems": 2,
+                        "description": "Raw screen point [x, y] to mark briefly.",
+                    },
+                    "label": {"type": "string", "description": "Optional short text drawn with the highlight."},
+                    "hold_ms": {
+                        "type": "integer",
+                        "description": "How long the highlight stays up (default 1500, max 30000).",
+                    },
+                    "off": {
+                        "type": "boolean",
+                        "description": "Hide the overlay entirely until the next overlay call (default false).",
+                    },
+                },
+                "required": [],
             },
         },
     },
