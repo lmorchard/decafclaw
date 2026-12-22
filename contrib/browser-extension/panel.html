@@ -1,0 +1,74 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>DecafClaw</title>
+    <style>
+      html,
+      body {
+        margin: 0;
+        height: 100%;
+      }
+      body {
+        display: flex;
+        flex-direction: column;
+        font-family: system-ui, sans-serif;
+        background: var(--dc-panel-bg, #fff);
+      }
+      #toolbar {
+        display: flex;
+        align-items: center;
+        gap: 0.5rem;
+        padding: 0.35rem 0.5rem;
+        border-bottom: 1px solid rgba(128, 128, 128, 0.3);
+      }
+      #toolbar button {
+        padding: 0.25rem 0.75rem;
+        font-size: 0.85rem;
+        cursor: pointer;
+      }
+      #linkding-status {
+        font-size: 0.8rem;
+        color: #555;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+      iframe {
+        flex: 1;
+        width: 100%;
+        border: 0;
+      }
+      #setup {
+        flex: 1;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        gap: 0.75rem;
+        padding: 1rem;
+        text-align: center;
+      }
+      #setup p {
+        margin: 0;
+        max-width: 28rem;
+        line-height: 1.4;
+      }
+      .hidden {
+        display: none !important;
+      }
+    </style>
+  </head>
+  <body>
+    <div id="toolbar">
+      <button id="linkding-save" type="button" title="Bookmark the active tab in Linkding">Save to Linkding</button>
+      <span id="linkding-status" role="status"></span>
+    </div>
+    <div id="setup" class="hidden">
+      <p id="setup-message"></p>
+      <button id="setup-open" type="button">Open settings</button>
+    </div>
+    <iframe id="ui" title="DecafClaw Web UI"></iframe>
+    <script type="module" src="panel.js"></script>
+  </body>
+</html>

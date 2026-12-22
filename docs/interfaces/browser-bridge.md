@@ -11,9 +11,12 @@ chain, and the extension only speaks when a tool call asks it to.
 It lives in [`src/decafclaw/browser_bridge.py`](../../src/decafclaw/browser_bridge.py)
 (daemon side: route + RPC) and
 [`src/decafclaw/tools/browser_tools.py`](../../src/decafclaw/tools/browser_tools.py)
-(the two tools). The extension side is `contrib/browser-extension/`
-(side-panel skeleton, #2151); its service worker implements the client half
-of the protocol below.
+(the two tools). The extension side is
+[`contrib/browser-extension/`](../../contrib/browser-extension/) — a
+per-platform MV3 manifest pair (Chrome `sidePanel` / Firefox
+`sidebar_action`); its `background.js` implements the client half of the
+protocol below, plus tab fingerprints and the Linkding-save POST. See
+[Browser Extension](browser-extension.md).
 
 ## How it works
 
