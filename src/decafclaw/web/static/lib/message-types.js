@@ -27,6 +27,7 @@ export const MESSAGE_TYPES = Object.freeze({
   NOTIFICATION_READ: 'notification_read',
   RECOVERY_DECISION: 'recovery_decision',
   REFLECTION_RESULT: 'reflection_result',
+  REPLY_STYLE_CHANGED: 'reply_style_changed',
   SESSION_NOTE: 'session_note',
   SHELL_APPROVAL: 'shell_approval',
   STICKY_CLEAR: 'sticky_clear',
@@ -51,6 +52,7 @@ export const MESSAGE_TYPES = Object.freeze({
   SEND: 'send',
   SET_EFFORT: 'set_effort',
   SET_MODEL: 'set_model',
+  SET_REPLY_STYLE: 'set_reply_style',
   SET_THINKING_LEVEL: 'set_thinking_level',
   WIDGET_RESPONSE: 'widget_response',
 });

@@ -313,6 +313,14 @@
         "error": "string"
       }
     },
+    "reply_style_changed": {
+      "direction": "server_to_client",
+      "description": "The per-conversation reply style preference changed (#1284). `reply_style` is '' for Default (no style shaping) or 'voice' for the spoken profile (concise replies, verbal tool cover). Persisted across turns; restored onto the turn context for USER/WAKE turns.",
+      "fields": {
+        "conv_id": "string",
+        "reply_style": "string"
+      }
+    },
     "select_conv": {
       "direction": "client_to_server",
       "description": "Subscribe this socket to a conversation's event stream.",
@@ -356,6 +364,14 @@
       "fields": {
         "conv_id": "string",
         "model": "string"
+      }
+    },
+    "set_reply_style": {
+      "direction": "client_to_server",
+      "description": "Set (or clear, with an empty `reply_style` or `default`) the per-conversation reply style preference (#1284). 'voice' asks for concise spoken replies and verbal cover during slow tool calls; the `voice_style` extension injects the guidance as a HEAD system message. Persisted across turns; restored onto the turn context for USER/WAKE turns.",
+      "fields": {
+        "conv_id": "string",
+        "reply_style": "string"
       }
     },
     "set_thinking_level": {

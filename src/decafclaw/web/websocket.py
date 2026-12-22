@@ -1264,6 +1264,46 @@ async def _handle_set_thinking_level(ws_send: WSSendCallable, index, username, m
     )
 
 
+# Accepted ``reply_style`` values (#1284). "default" is an alias for the
+# empty value: both clear the preference back to no style shaping.
+_REPLY_STYLES = frozenset({"", "default", "voice"})
+
+
+async def _handle_set_reply_style(ws_send: WSSendCallable, index, username, msg, state) -> None:
+    """Set or clear the per-conversation reply style preference (#1284).
+
+    An empty ``reply_style`` (or ``"default"``) clears the preference;
+    ``"voice"`` turns on the spoken profile, which the ``voice_style``
+    extension shapes into concise replies and verbal tool cover. The
+    preference is persisted through ``PersistedTurnState`` and restored
+    onto ``ctx.reply_style`` for USER/WAKE turns.
+    """
+    conv_id = msg.get("conv_id", "")
+    conv = index.get(conv_id)
+    if not conv or conv.user_id != username:
+        await ws_send({"type": WSMessageType.ERROR, "message": "Conversation not found"})
+        return
+
+    style = (msg.get("reply_style") or "").strip().lower()
+    if style == "default":
+        style = ""
+    if style not in _REPLY_STYLES:
+        await ws_send({"type": WSMessageType.ERROR, "message": f"Unknown reply style: {style}"})
+        return
+
+    manager = state.get("manager")
+    if manager:
+        manager.set_flag(conv_id, "reply_style", style or None)
+
+    await ws_send(
+        {
+            "type": WSMessageType.REPLY_STYLE_CHANGED,
+            "conv_id": conv_id,
+            "reply_style": style,
+        }
+    )
+
+
 async def _handle_list_commands(ws_send: WSSendCallable, index, username, msg, state) -> None:
     """Reply with every user-invokable command, for the composer's autocomplete.
 
@@ -1989,6 +2029,7 @@ _HANDLERS = {
     WSMessageType.SET_EFFORT: _handle_set_model,  # backward compat for old web UI
     WSMessageType.SET_MODEL: _handle_set_model,
     WSMessageType.SET_THINKING_LEVEL: _handle_set_thinking_level,
+    WSMessageType.SET_REPLY_STYLE: _handle_set_reply_style,
     WSMessageType.CONFIRM_RESPONSE: _handle_confirm_response,
     WSMessageType.WIDGET_RESPONSE: _handle_widget_response,
     WSMessageType.LIST_COMMANDS: _handle_list_commands,

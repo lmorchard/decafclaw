@@ -62,6 +62,7 @@ Register factories via `register_extension_type(name, factory, *, default_enable
 | `vault_guide` | `PRE_COMPOSE` (`HEAD`) | Vault root `AGENTS.md` instructions | [Context Composer](context-composer.md#vault-guide-standing-models-and-recent-journal) |
 | `vault_references` | `PRE_COMPOSE` (`TAIL`) | Explicit `@[[Page]]` mentions and open UI wiki page | [Vault](../memory/vault.md) |
 | `vault_retrieval` | `PRE_COMPOSE` (`WORKING_MEMORY`, wave 2) | Hybrid dense + FTS5 proactive vault retrieval | [Context Composer](context-composer.md#vault-retrieval--scoring) |
+| `voice_style` | `PRE_COMPOSE` (`HEAD`) | Spoken-reply guidance (concise answers, verbal tool cover) when the conversation's `reply_style` preference is `"voice"` (#1284) | [Context Composer](context-composer.md#vault-guide-standing-models-and-recent-journal) |
 
 ### Output Guard
 

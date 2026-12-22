@@ -468,6 +468,12 @@ class PersistedTurnState:
     # the LLM (per-call override over ``ModelConfig.reasoning_effort``).
     # Empty/None = "Default" (model config or provider native default).
     thinking_level: str | None = None
+    # Per-conversation reply style preference (#1284). Externally driven:
+    # the web ``set_reply_style`` handler sets it via ``ConversationManager.
+    # set_flag``; the ``voice_style`` extension reads ``ctx.reply_style``
+    # each turn to decide whether to inject spoken-reply guidance.
+    # Empty/None = default (no style shaping); "voice" = spoken profile.
+    reply_style: str | None = None
 
 
 # Per-field reader/writer bindings between PersistedTurnState and the
@@ -525,6 +531,14 @@ _PERSISTED_BINDINGS: dict[str, tuple[Callable[[Any], Any], Callable[[Any, Any], 
     "thinking_level": (
         lambda ctx: ctx.thinking_level,
         lambda ctx, v: setattr(ctx, "thinking_level", v),
+    ),
+    # #1284 — per-conversation reply style preference. Externally driven
+    # (not ctx-driven): save never writes it; restore lands it on ctx so the
+    # voice_style extension sees it each turn. Declared on Context, so the
+    # binding reads/writes the attribute directly.
+    "reply_style": (
+        lambda ctx: ctx.reply_style,
+        lambda ctx, v: setattr(ctx, "reply_style", v),
     ),
 }
 

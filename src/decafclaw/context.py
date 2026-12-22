@@ -321,6 +321,12 @@ class Context:
         # reasoning_effort``. None/empty = "Default" (config or provider
         # native default). Restored from PersistedTurnState each turn.
         self.thinking_level: str | None = None
+        # Per-conversation reply style preference (#1284). Set externally
+        # (WebSocket ``set_reply_style`` via ``set_flag``); "" / None =
+        # default (no style shaping), "voice" = concise spoken replies with
+        # verbal tool cover (the ``voice_style`` extension injects the
+        # guidance). Restored from PersistedTurnState each turn.
+        self.reply_style: str = ""
         # From TurnKind.task_mode_for() (conversation_manager.py): one of the
         # TaskMode members, or INTERACTIVE for an attended user/workflow turn.
         # The canonical partitions are derived from context_types'

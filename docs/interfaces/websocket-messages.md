@@ -303,6 +303,15 @@ Output of the post-turn reflection step for a conversation.
 - `raw_response` — string
 - `error` — string
 
+### `reply_style_changed`
+
+The per-conversation reply style preference changed (#1284). `reply_style` is '' for Default (no style shaping) or 'voice' for the spoken profile (concise replies, verbal tool cover). Persisted across turns; restored onto the turn context for USER/WAKE turns.
+
+**Fields:**
+
+- `conv_id` — string
+- `reply_style` — string
+
 ### `session_note`
 
 A passive session note landed in this conversation's transcript without a wake turn (#2213). Emitted only by session_send(mode="note") so a subscribed tab can show the peer message immediately instead of waiting for a history reload; the note is already archived and appears as a session_note-sourced row.
@@ -548,6 +557,15 @@ Change the active model for a conversation.
 
 - `conv_id` — string
 - `model` — string
+
+### `set_reply_style`
+
+Set (or clear, with an empty `reply_style` or `default`) the per-conversation reply style preference (#1284). 'voice' asks for concise spoken replies and verbal cover during slow tool calls; the `voice_style` extension injects the guidance as a HEAD system message. Persisted across turns; restored onto the turn context for USER/WAKE turns.
+
+**Fields:**
+
+- `conv_id` — string
+- `reply_style` — string
 
 ### `set_thinking_level`
 

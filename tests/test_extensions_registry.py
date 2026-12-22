@@ -273,6 +273,7 @@ def test_legacy_memory_without_mem0_provider_creates_no_extension(tmp_path, monk
         "vault_guide",
         "vault_references",
         "vault_retrieval",
+        "voice_style",
     }
 
 
@@ -340,6 +341,7 @@ def test_clean_config_seeds_default_enabled_type(tmp_path, monkeypatch):
         "vault_guide",
         "vault_references",
         "vault_retrieval",
+        "voice_style",
     }
     entry = extensions["diagnostics_and_telemetry"]
     assert entry.enabled is True
@@ -412,6 +414,7 @@ def test_explicit_disabled_entry_yanks_default(tmp_path, monkeypatch):
         "vault_guide",
         "vault_references",
         "vault_retrieval",
+        "voice_style",
     }
     assert extensions["diagnostics_and_telemetry"].enabled is False
     assert extensions["scratchpad_notes"].enabled is True
@@ -444,6 +447,7 @@ def test_aliased_binding_suppresses_default_seed(tmp_path, monkeypatch):
         "vault_guide",
         "vault_references",
         "vault_retrieval",
+        "voice_style",
     }
     assert extensions["my_diag"].enabled is True
     assert extensions["my_diag"].type == "diagnostics_and_telemetry"

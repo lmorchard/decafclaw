@@ -167,6 +167,7 @@ def ensure_builtin_extension_types() -> None:
     from . import vault_guide as _vault_guide
     from . import vault_references as _vault_references
     from . import vault_retrieval as _vault_retrieval
+    from . import voice_style as _voice_style
 
     if get_extension_type("diagnostics_and_telemetry") is None:
         register_extension_type(
@@ -212,6 +213,7 @@ def ensure_builtin_extension_types() -> None:
         ("vault_guide", _vault_guide.VaultGuideExtension),
         ("recent_journal", _recent_journal.RecentJournalExtension),
         ("preempt_hints", _preempt_hints.PreemptHintsExtension),
+        ("voice_style", _voice_style.VoiceStyleExtension),
     ):
         if get_extension_type(_name) is None:
             register_extension_type(_name, _cls, default_enabled=True)

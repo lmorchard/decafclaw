@@ -38,6 +38,7 @@ class WSMessageType(StrEnum):
     NOTIFICATION_READ = "notification_read"
     RECOVERY_DECISION = "recovery_decision"
     REFLECTION_RESULT = "reflection_result"
+    REPLY_STYLE_CHANGED = "reply_style_changed"
     SESSION_NOTE = "session_note"
     SHELL_APPROVAL = "shell_approval"
     STICKY_CLEAR = "sticky_clear"
@@ -62,6 +63,7 @@ class WSMessageType(StrEnum):
     SEND = "send"
     SET_EFFORT = "set_effort"
     SET_MODEL = "set_model"
+    SET_REPLY_STYLE = "set_reply_style"
     SET_THINKING_LEVEL = "set_thinking_level"
     WIDGET_RESPONSE = "widget_response"
 
@@ -95,6 +97,7 @@ S2C_MESSAGE_TYPES: frozenset[WSMessageType] = frozenset(
         WSMessageType.NOTIFICATION_READ,
         WSMessageType.RECOVERY_DECISION,
         WSMessageType.REFLECTION_RESULT,
+        WSMessageType.REPLY_STYLE_CHANGED,
         WSMessageType.SESSION_NOTE,
         WSMessageType.SHELL_APPROVAL,
         WSMessageType.STICKY_CLEAR,
@@ -124,6 +127,7 @@ C2S_MESSAGE_TYPES: frozenset[WSMessageType] = frozenset(
         WSMessageType.SEND,
         WSMessageType.SET_EFFORT,
         WSMessageType.SET_MODEL,
+        WSMessageType.SET_REPLY_STYLE,
         WSMessageType.SET_THINKING_LEVEL,
         WSMessageType.WIDGET_RESPONSE,
     }
@@ -354,6 +358,12 @@ class SrvReflectionResult(TypedDict):
     error: str
 
 
+class SrvReplyStyleChanged(TypedDict):
+    type: Literal[WSMessageType.REPLY_STYLE_CHANGED]
+    conv_id: str
+    reply_style: str
+
+
 class SrvSessionNote(TypedDict):
     type: Literal[WSMessageType.SESSION_NOTE]
     conv_id: str
@@ -527,6 +537,12 @@ class CliSetModel(TypedDict):
     model: str
 
 
+class CliSetReplyStyle(TypedDict):
+    type: Literal[WSMessageType.SET_REPLY_STYLE]
+    conv_id: str
+    reply_style: str
+
+
 class CliSetThinkingLevel(TypedDict):
     type: Literal[WSMessageType.SET_THINKING_LEVEL]
     conv_id: str
@@ -568,6 +584,7 @@ ServerMessage = (
     | SrvNotificationRead
     | SrvRecoveryDecision
     | SrvReflectionResult
+    | SrvReplyStyleChanged
     | SrvSessionNote
     | SrvShellApproval
     | SrvStickyClear
@@ -595,6 +612,7 @@ ClientMessage = (
     | CliSend
     | CliSetEffort
     | CliSetModel
+    | CliSetReplyStyle
     | CliSetThinkingLevel
     | CliWidgetResponse
 )

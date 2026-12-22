@@ -220,6 +220,12 @@ export interface SrvReflectionResult {
   error: string;
 }
 
+export interface SrvReplyStyleChanged {
+  type: "reply_style_changed";
+  conv_id: string;
+  reply_style: string;
+}
+
 export interface SrvSessionNote {
   type: "session_note";
   conv_id: string;
@@ -393,6 +399,12 @@ export interface CliSetModel {
   model: string;
 }
 
+export interface CliSetReplyStyle {
+  type: "set_reply_style";
+  conv_id: string;
+  reply_style: string;
+}
+
 export interface CliSetThinkingLevel {
   type: "set_thinking_level";
   conv_id: string;
@@ -432,6 +444,7 @@ export type ServerMessage =
   | SrvNotificationRead
   | SrvRecoveryDecision
   | SrvReflectionResult
+  | SrvReplyStyleChanged
   | SrvSessionNote
   | SrvShellApproval
   | SrvStickyClear
@@ -458,5 +471,6 @@ export type ClientMessage =
   | CliSend
   | CliSetEffort
   | CliSetModel
+  | CliSetReplyStyle
   | CliSetThinkingLevel
   | CliWidgetResponse;

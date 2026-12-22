@@ -49,8 +49,8 @@ Auxiliary prompt surfaces (`REFLECTION.md`, memory sweep, compaction full/increm
 │ - AGENT.md, USER.md, CUSTOM.md          │
 │ - Skill catalog + always-loaded bodies  │
 │ - Deferred tools, tool guidance         │
-│ - HEAD slots: vault guide, standing     │
-│   models (replayed, not archived)       │
+│ - HEAD slots: vault guide, standing,    │
+│   voice style (replayed, not archived)  │
 ├─────────────────────────────────────────┤
 │ TOOL DEFINITIONS (`tools` param)        │
 ├─────────────────────────────────────────┤
@@ -179,6 +179,7 @@ Diagnostics sidecars (`context.json`) record `cached_prompt_tokens` and `cache_h
 
 - **Vault guide (`VaultGuideExtension`):** injects `<vault_root>/<vault_guide.path>` (default `AGENTS.md`) as a `HEAD` `<vault_guide>` system message (`vault_guide.max_tokens: 2000`), skipped in non-interactive modes.
 - **Standing models (`StandingModelsExtension`):** injects L1 abstracts of `memory.standing_models` vault paths/globs as a `HEAD` `<standing_models>` system message within `memory.standing_models_max_tokens` (default 400), skipped in non-interactive modes.
+- **Voice style (`VoiceStyleExtension`, #1284):** injects the spoken-reply guidance (module constant in `extensions/voice_style.py`: 1–3 sentence replies, no visual-only markdown, a spoken preamble before slow tools) as a `HEAD` `<voice_style>` system message when the per-conversation `reply_style` preference is `"voice"` (set via the `set_reply_style` WebSocket message, persisted through `PersistedTurnState`); skipped in non-interactive modes.
 - **Recent journal (`RecentJournalExtension`):** injects unseen journal entries within `recent_journal.max_hours` (24) / `max_entries` (5) / `max_tokens` (1024) as `WORKING_MEMORY`, using `ComposerState.injection_cursors` (persisted via `PersistedTurnState`, reset on compaction).
 
 ## Tool-result clearing (lightweight tier)
