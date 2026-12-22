@@ -391,6 +391,83 @@ describe('conversation creation transport', () => {
     expect(fetchMock.mock.calls[1][0]).toBe('/api/sessions?folder=Work');
   });
 
+  it('Temporary chat sends the ephemeral flag and tracks the conversation in memory (#2799)', async () => {
+    fetchMock.mockResolvedValueOnce(new Response(JSON.stringify(metadata), { status: 201 }));
+    fetchMock.mockResolvedValueOnce(new Response(
+      JSON.stringify({ folder: '', sessions: [] }),
+      { headers: { 'Content-Type': 'application/json' } },
+    ));
+    await store.createConversation('', 'chosen', '', '', true);
+    // The flag rides the existing create path's body; the folder stays empty
+    // so a throwaway chat never touches folder state.
+    expect(JSON.parse(fetchMock.mock.calls[0][1].body)).toEqual({ title: '', model: 'chosen', ephemeral: true });
+    expect(store.isEphemeral('created')).toBe(true);
+    expect(store.isEphemeral('other')).toBe(false);
+    expect(store.ephemeralConversations).toEqual([metadata]);
+    // The conversation is still selected and listed like any other.
+    expect(store.currentConvId).toBe('created');
+    expect(store.conversations).toEqual([metadata]);
+  });
+
+  it('an ordinary create carries no ephemeral flag and tracks nothing', async () => {
+    fetchMock.mockResolvedValueOnce(new Response(JSON.stringify(metadata), { status: 201 }));
+    fetchMock.mockResolvedValueOnce(new Response(
+      JSON.stringify({ folder: '', sessions: [] }),
+      { headers: { 'Content-Type': 'application/json' } },
+    ));
+    await store.createConversation();
+    expect(JSON.parse(fetchMock.mock.calls[0][1].body)).toEqual({ title: '' });
+    expect(store.isEphemeral('created')).toBe(false);
+    expect(store.ephemeralConversations).toEqual([]);
+  });
+
+  it('a fresh store knows no ephemeral conversations — the reload drops them (#2799)', async () => {
+    // The ephemeral set is per page load: a new store (what a reload builds)
+    // starts empty, so the sidebar lists nothing until the tab creates one.
+    fetchMock.mockResolvedValueOnce(new Response(JSON.stringify(metadata), { status: 201 }));
+    fetchMock.mockResolvedValueOnce(new Response(
+      JSON.stringify({ folder: '', sessions: [] }),
+      { headers: { 'Content-Type': 'application/json' } },
+    ));
+    await store.createConversation('', '', '', '', true);
+    expect(store.isEphemeral('created')).toBe(true);
+    const reloaded = makeStore(new FakeWS());
+    expect(reloaded.isEphemeral('created')).toBe(false);
+    expect(reloaded.ephemeralConversations).toEqual([]);
+  });
+
+  it('keeps ephemeral row metadata fresh when a listing carries an update (#2799)', async () => {
+    fetchMock.mockResolvedValueOnce(new Response(JSON.stringify(metadata), { status: 201 }));
+    fetchMock.mockResolvedValueOnce(new Response(
+      JSON.stringify({ folder: '', sessions: [] }),
+      { headers: { 'Content-Type': 'application/json' } },
+    ));
+    await store.createConversation('', '', '', '', true);
+    expect(store.ephemeralConversations).toEqual([metadata]);
+    // Auto-titling renames the conversation server-side; the next flat-list
+    // refresh must update the Temporary row instead of freezing the old meta.
+    fetchMock.mockResolvedValueOnce(new Response(JSON.stringify({
+      folder: '', folders: [], conversations: [{ ...metadata, title: 'Renamed scratch' }],
+    })));
+    await store.listConversations();
+    expect(store.ephemeralConversations).toEqual([{ ...metadata, title: 'Renamed scratch' }]);
+  });
+
+  it('deleting an ephemeral conversation drops it from the Temporary set (#2799)', async () => {
+    fetchMock.mockResolvedValueOnce(new Response(JSON.stringify(metadata), { status: 201 }));
+    fetchMock.mockResolvedValueOnce(new Response(
+      JSON.stringify({ folder: '', sessions: [] }),
+      { headers: { 'Content-Type': 'application/json' } },
+    ));
+    await store.createConversation('', '', '', '', true);
+    expect(store.isEphemeral('created')).toBe(true);
+    fetchMock.mockResolvedValueOnce(new Response(JSON.stringify({ ok: true }), { status: 200 }));
+    fetchMock.mockResolvedValueOnce(new Response(JSON.stringify({ folder: '', folders: [], conversations: [] })));
+    await store.deleteConversation('created');
+    expect(store.isEphemeral('created')).toBe(false);
+    expect(store.ephemeralConversations).toEqual([]);
+  });
+
   it('flushes queued text and uploads attachments after selection, exactly once', async () => {
     store.setModel('chosen');
     const file = new File(['data'], 'note.txt', { type: 'text/plain' });

@@ -24,6 +24,7 @@ from .mattermost_ui import get_token_registry
 from .web.aside_routes import aside_router
 from .web.bookmarks import KINDS_BY_TARGET, BookmarkStore, validate_bookmark_path
 from .web.browser_routes import browser_router
+from .web.browser_verb_routes import browser_verb_router
 from .web.calendar_routes import calendar_router
 from .web.config_routes import config_router
 from .web.conversation_routes import conversation_router
@@ -1246,6 +1247,11 @@ def create_app(config, event_bus, app_ctx=None, manager=None) -> FastAPI:
         # OpenAPI path order is undisturbed.
         *browser_router.routes,
         *linkding_router.routes,
+        # The browser sidecar capture-verb routes live in web/browser_verb_routes.py
+        # (#2155, #2783): the chip catalog and chip-trigger endpoints the framed
+        # Web UI's verb-chip row consumes. Appended last so existing OpenAPI path
+        # order is undisturbed.
+        *browser_verb_router.routes,
     ]
 
     # Static file serving for web UI

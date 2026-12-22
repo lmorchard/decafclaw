@@ -163,6 +163,37 @@ conversation-sidebar .conv-pinned-heading {
   text-transform: uppercase;
 }
 
+/* Temporary chats (#2799): the group atop the Chats list carries the
+   ephemeral conversations created in this tab while the tab is open, so the
+   heading mirrors the Pinned label. The sidebar-header badge keeps marking
+   the active ephemeral conversation, so a person never mistakes it for a
+   saved chat. */
+conversation-sidebar .conv-ephemeral {
+  margin-bottom: 0.5rem;
+  padding-bottom: 0.35rem;
+  border-bottom: 1px solid var(--pico-muted-border-color);
+}
+
+conversation-sidebar .conv-ephemeral-heading {
+  padding: 0.15rem 0.75rem 0.3rem;
+  color: var(--pico-muted-color);
+  font-size: 0.72rem;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+
+conversation-sidebar .sidebar-header .ephemeral-badge {
+  flex-shrink: 0;
+  font-size: 0.65rem;
+  padding: 0.1rem 0.3rem;
+  border-radius: 3px;
+  background: var(--pico-muted-border-color);
+  color: var(--pico-muted-color);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
 conversation-sidebar .conv-item {
   padding: 0.5rem 0.75rem;
   border-radius: 4px;

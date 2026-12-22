@@ -21,6 +21,8 @@ import type { CanvasDeleteArtifactResponse } from '../models/CanvasDeleteArtifac
 import type { CanvasMutationResponse } from '../models/CanvasMutationResponse';
 import type { CanvasNewTabResponse } from '../models/CanvasNewTabResponse';
 import type { CanvasStateResponse } from '../models/CanvasStateResponse';
+import type { CaptureVerbRequest } from '../models/CaptureVerbRequest';
+import type { CaptureVerbResponse } from '../models/CaptureVerbResponse';
 import type { ConfigFileEntry } from '../models/ConfigFileEntry';
 import type { ConfigFileResponse } from '../models/ConfigFileResponse';
 import type { ConfigWriteResponse } from '../models/ConfigWriteResponse';
@@ -73,6 +75,7 @@ import type { VaultRecentResponse } from '../models/VaultRecentResponse';
 import type { VaultSearchResponse } from '../models/VaultSearchResponse';
 import type { VaultTagsResponse } from '../models/VaultTagsResponse';
 import type { VaultWriteResponse } from '../models/VaultWriteResponse';
+import type { VerbListResponse } from '../models/VerbListResponse';
 import type { WidgetCatalogResponse } from '../models/WidgetCatalogResponse';
 import type { WorkspaceDeleteResponse } from '../models/WorkspaceDeleteResponse';
 import type { WorkspaceListingResponse } from '../models/WorkspaceListingResponse';
@@ -360,6 +363,7 @@ export class DefaultService {
             folder?: string;
             effort?: string;
             agent?: string;
+            ephemeral?: boolean;
         },
     ): CancelablePromise<ConversationCreateResponse> {
         return __request(OpenAPI, {
@@ -2974,6 +2978,43 @@ export class DefaultService {
         return __request(OpenAPI, {
             method: 'POST',
             url: '/api/browser/linkding/save',
+            body: requestBody,
+            mediaType: 'application/json',
+            errors: {
+                422: `Validation Error`,
+            },
+        });
+    }
+    /**
+     * List Capture Verbs
+     * Return the pre-composed chip catalog for the framed Web UI.
+     * @returns VerbListResponse Successful Response
+     * @throws ApiError
+     */
+    public static listCaptureVerbsApiBrowserVerbsGet(): CancelablePromise<VerbListResponse> {
+        return __request(OpenAPI, {
+            method: 'GET',
+            url: '/api/browser/verbs',
+        });
+    }
+    /**
+     * Trigger Capture Verb
+     * Turn one chip tap into one agent turn on the framed conversation.
+     * @param verb
+     * @param requestBody
+     * @returns CaptureVerbResponse Successful Response
+     * @throws ApiError
+     */
+    public static triggerCaptureVerbApiBrowserVerbsVerbPost(
+        verb: string,
+        requestBody: CaptureVerbRequest,
+    ): CancelablePromise<CaptureVerbResponse> {
+        return __request(OpenAPI, {
+            method: 'POST',
+            url: '/api/browser/verbs/{verb}',
+            path: {
+                'verb': verb,
+            },
             body: requestBody,
             mediaType: 'application/json',
             errors: {

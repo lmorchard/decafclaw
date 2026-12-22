@@ -643,6 +643,12 @@ export class ConversationSidebar extends LitElement {
       ${sectionShown && this._sidebarSection === 'system' ? this.#renderSystemPane() : nothing}
       ${mobileSheet ? nothing : html`
         <div class="sidebar-header dc-overlay-header">
+          ${this.store?.isEphemeral?.(this.#activeId) ? html`
+            <span
+              class="ephemeral-badge"
+              title="Temporary chat — this conversation is not saved to history"
+            >Temporary</span>
+          ` : nothing}
           <select
             class="sidebar-section-select"
             aria-label="Sidebar section"

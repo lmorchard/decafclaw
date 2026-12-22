@@ -4,7 +4,8 @@
  * Instantiates services, wires up components, manages auth state.
  */
 
-import { AuthClient } from './lib/auth-client.js';
+import { AuthClient, bootstrapFragmentToken } from './lib/auth-client.js';
+import { getSessionToken } from './lib/api.js';
 import { WebSocketClient } from './lib/websocket-client.js';
 import { ConnectionOverlay } from './lib/connection-overlay.js';
 import { ConversationStore } from './lib/conversation-store.js';
@@ -55,12 +56,21 @@ import './components/visor-terminal.js';
 
 // -- Services -----------------------------------------------------------------
 
+// Frame-token bootstrap runs before any request or WebSocket connect (#2781):
+// the extension panel passes its dfc_ token as a #token= fragment, which is
+// parked in sessionStorage (framed contexts only) and stripped from the URL.
+bootstrapFragmentToken();
+
 const auth = new AuthClient();
 
 /** @returns {string} */
 function getWsUrl() {
   const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
-  return `${proto}//${location.host}/ws/chat`;
+  // Browsers cannot set headers on a WebSocket handshake, so the framed UI's
+  // token rides as ?token= — the same convention /ws/browser uses (#2781).
+  const token = getSessionToken();
+  const query = token ? `?token=${encodeURIComponent(token)}` : '';
+  return `${proto}//${location.host}/ws/chat${query}`;
 }
 
 const ws = new WebSocketClient(getWsUrl());

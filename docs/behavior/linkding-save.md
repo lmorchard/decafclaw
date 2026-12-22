@@ -83,8 +83,10 @@ configured …]` tool result, not a crash.
 - The tool does not fetch or extract page content itself; it bookmarks
   and ingests text the caller already has. Fetch first with the web tools
   when extraction is needed.
-- The sidecar button itself lives in the browser extension (epic #2143);
-  this repo provides the endpoint it posts to.
+- The save button itself lives in the browser extension's panel
+  (`contrib/browser-extension/`, #2782): the button posts a `linkding_save`
+  runtime message and the extension's `background.js` performs this POST;
+  this repo provides the endpoint.
 
 ## See also
 

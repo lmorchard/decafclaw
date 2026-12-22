@@ -300,6 +300,16 @@ class Context:
         self.skip_vault_retrieval: bool = False
         self.skip_memory_extension: bool = False
         self.skip_archive: bool = False
+        # Ephemeral conversation flag (#2798): True when this turn runs on a
+        # conversation that lives only in memory — no archive, no session
+        # directory, no index entry. Set by ConversationManager._build_context
+        # from the ephemeral registry; the tool layer reads it to refuse
+        # persistent side effects (scheduling, calendar events, background
+        # subagents), and the composer mirrors it onto ComposerState so the
+        # turn's record carries it without re-reading the conversation.
+        # Propagates to tool-call forks automatically (fork_for_tool_call
+        # shallow-copies flat fields).
+        self.ephemeral: bool = False
         # Explicit per-turn facility overrides (extension/feature name -> bool),
         # applied on top of turn mode and specialist profile policy (#2299).
         self.facility_overrides: dict[str, bool] = {}

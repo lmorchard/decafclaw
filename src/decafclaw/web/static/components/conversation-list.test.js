@@ -1618,20 +1618,21 @@ describe('new-session menu (#2519)', () => {
     // With no agents the menu still opens — Chat is always offered.
     const menu = await openMenu();
     expect(menu).toBeTruthy();
-    expect(menuItems()).toEqual(['Chat']);
+    // Chat first, then Temporary chat (#2799); the order is the contract.
+    expect(menuItems()).toEqual(['Chat', 'Temporary chat']);
     // With no profiles there is no Specialist row and no flyout (#2622).
     expect(specialistRow()).toBeNull();
     expect(document.querySelector('.new-session-submenu')).toBeNull();
   });
 
-  it('lists Chat and a Specialist row at the top level, profiles in the flyout', async () => {
+  it('lists Chat, Temporary chat, and a Specialist row at the top level, profiles in the flyout', async () => {
     const mounted = await mountSessionList({ agents });
     list = mounted.list;
     const menu = await openMenu();
     expect(menu).toBeTruthy();
-    // The top level holds Chat and the single Specialist entry — the flat
-    // per-profile list is gone (#2622).
-    expect(menuItems()).toEqual(['Chat', 'Specialist']);
+    // The top level holds Chat, Temporary chat (#2799), and the single
+    // Specialist entry — the flat per-profile list is gone (#2622).
+    expect(menuItems()).toEqual(['Chat', 'Temporary chat', 'Specialist']);
     expect(document.querySelector('.new-session-submenu')).toBeNull();
     // Descriptions render when present and stay out of the way when empty.
     expect(menu.querySelector('.new-session-menu-item')?.querySelector('.new-session-menu-item-desc')?.textContent)
@@ -1682,6 +1683,23 @@ describe('new-session menu (#2519)', () => {
     // Exactly the ordinary-chat signature: no agent argument at all.
     expect(createConversation).toHaveBeenCalledWith('', 'm1', '');
     expect(createConversation.mock.calls[0]).toHaveLength(3);
+    expect(document.querySelector('.new-session-menu-mount .new-session-menu')).toBeNull();
+  });
+
+  it('selecting Temporary chat creates an ephemeral session (#2799)', async () => {
+    const createConversation = vi.fn();
+    const mounted = await mountSessionList({ agents, createConversation, activeModel: 'm1', defaultModel: '' });
+    list = mounted.list;
+    const menu = await openMenu();
+    const item = [...menu.querySelectorAll('.new-session-menu-item')]
+      .find((b) => b.querySelector('.new-session-menu-item-name')?.textContent === 'Temporary chat');
+    /** @type {HTMLElement} */ (item).click();
+    await list.updateComplete;
+    // The ephemeral flag rides the existing create path: no agent, no folder
+    // (a throwaway chat must not touch folder state), current model.
+    expect(createConversation).toHaveBeenCalledWith('', 'm1', '', '', true);
+    expect(createConversation.mock.calls[0]).toHaveLength(5);
+    // Choosing the item closes the menu, like every other entry.
     expect(document.querySelector('.new-session-menu-mount .new-session-menu')).toBeNull();
   });
 
@@ -2228,5 +2246,81 @@ describe('conversation-list Home row (#2519)', () => {
     await mountList(store);
     expect(list.querySelector('.home-lobby-btn')).toBeFalsy();
     expect(list.textContent).not.toContain('⌂ Home');
+  });
+});
+
+// Temporary chat (#2799): an ephemeral conversation created in this tab is
+// tracked client-side in memory only. The sidebar lists it in its own group
+// while the tab is open, excludes it from the ordinary session groups (it
+// must never render twice), and drops it on close or reload — a fresh store
+// starts empty, which is the reload half of the lifecycle.
+describe('temporary chat section (#2799)', () => {
+  /** @type {any} */
+  let list;
+
+  afterEach(() => {
+    list?.remove();
+    document.body.replaceChildren();
+    vi.clearAllMocks();
+  });
+
+  const tempMeta = { conv_id: 'web-alice-temp1', title: 'Scratch question', updated_at: '2026-01-03T00:00:00+00:00' };
+
+  it('lists active ephemeral conversations in their own group', async () => {
+    const mounted = await mountSessionList({ ephemeralConversations: [tempMeta] });
+    list = mounted.list;
+    const group = list.querySelector('.conv-ephemeral');
+    expect(group).toBeTruthy();
+    expect(group?.querySelector('.conv-ephemeral-heading')?.textContent).toBe('Temporary');
+    const row = group?.querySelector('.conv-item');
+    expect(row?.querySelector('.conv-title')?.textContent).toBe('Scratch question');
+    // No per-row kebab: an ephemeral conversation is not persisted, so its
+    // row offers no archive/pin/move/rename action — and no "restore"
+    // affordance (#2799).
+    expect(row?.querySelector('details.conv-menu')).toBeFalsy();
+  });
+
+  it('marks the active ephemeral row', async () => {
+    const mounted = await mountSessionList({
+      ephemeralConversations: [tempMeta],
+      currentConvId: tempMeta.conv_id,
+    });
+    list = mounted.list;
+    const row = list.querySelector('.conv-ephemeral .conv-item');
+    expect(row?.classList.contains('active')).toBe(true);
+  });
+
+  it('excludes ephemeral conversations from the ordinary session groups', async () => {
+    // The server listing still carries the created conversation (the backend
+    // lifecycle is sibling #2798), so the sidebar must render it exactly
+    // once — inside the Temporary group, never duplicated in the hierarchy.
+    const mounted = await mountSessionList({
+      ephemeralConversations: [tempMeta],
+      sessions: [{
+        session_id: tempMeta.conv_id,
+        title: tempMeta.title,
+        updated_at: tempMeta.updated_at,
+        status: 'idle',
+        conversations: [{ ...tempMeta, kind: 'parent' }],
+      }],
+    });
+    list = mounted.list;
+    const rows = [...list.querySelectorAll('.conv-item')]
+      .filter((el) => el.querySelector('.conv-title')?.textContent === 'Scratch question');
+    expect(rows).toHaveLength(1);
+    expect(rows[0].closest('.conv-ephemeral')).toBeTruthy();
+  });
+
+  it('keeps the listing usable when only a temporary chat exists', async () => {
+    // With no ordinary rows, the Temporary group replaces the empty-state
+    // placeholder: "No conversations" must not render above it.
+    const mounted = await mountSessionList({
+      ephemeralConversations: [tempMeta],
+      conversations: [],
+      sessions: [],
+    });
+    list = mounted.list;
+    expect(list.querySelector('.conv-ephemeral .conv-item')).toBeTruthy();
+    expect(list.textContent).not.toContain('No conversations');
   });
 });

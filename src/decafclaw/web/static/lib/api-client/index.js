@@ -2627,6 +2627,40 @@ var DefaultService = class {
     });
   }
   /**
+   * List Capture Verbs
+   * Return the pre-composed chip catalog for the framed Web UI.
+   * @returns VerbListResponse Successful Response
+   * @throws ApiError
+   */
+  static listCaptureVerbsApiBrowserVerbsGet() {
+    return request2(OpenAPI, {
+      method: "GET",
+      url: "/api/browser/verbs"
+    });
+  }
+  /**
+   * Trigger Capture Verb
+   * Turn one chip tap into one agent turn on the framed conversation.
+   * @param verb
+   * @param requestBody
+   * @returns CaptureVerbResponse Successful Response
+   * @throws ApiError
+   */
+  static triggerCaptureVerbApiBrowserVerbsVerbPost(verb, requestBody) {
+    return request2(OpenAPI, {
+      method: "POST",
+      url: "/api/browser/verbs/{verb}",
+      path: {
+        "verb": verb
+      },
+      body: requestBody,
+      mediaType: "application/json",
+      errors: {
+        422: `Validation Error`
+      }
+    });
+  }
+  /**
    * Serve Index
    * @returns any Successful Response
    * @throws ApiError
