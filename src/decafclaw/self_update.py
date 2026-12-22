@@ -146,7 +146,7 @@ async def perform_self_update(
         )
     ret, _, _ = await runner(["git", "rev-parse", "--verify", "--quiet", "origin/production"], target_repo, None)
     candidate_ref = "origin/production" if ret == 0 else "@{u}"
-    ret, stdout, stderr = await runner(
+    ret, resolved, _ = await runner(
         ["git", "rev-parse", "--abbrev-ref", "--symbolic-full-name", candidate_ref], target_repo, None
     )
     if ret != 0:
@@ -154,13 +154,16 @@ async def perform_self_update(
             ok=False,
             message="Cannot update: no deploy branch (origin/production) or upstream tracking branch.",
         )
+    # Show the resolved branch name (e.g. origin/main) in user-facing messages
+    # instead of the raw @{u} placeholder (#2806).
+    display_ref = resolved.strip() or candidate_ref
 
     # 5. Check if fast-forwardable
     ret, stdout, stderr = await runner(["git", "merge-base", "--is-ancestor", "HEAD", candidate_ref], target_repo, None)
     if ret != 0:
         return UpdateResult(
             ok=False,
-            message=f"Cannot update: HEAD has diverged from {candidate_ref} and cannot be fast-forwarded.",
+            message=f"Cannot update: HEAD has diverged from {display_ref} and cannot be fast-forwarded.",
         )
 
     # 6. Check incoming commits
@@ -175,7 +178,7 @@ async def perform_self_update(
     if not incoming:
         return UpdateResult(
             ok=True,
-            message=f"DecafClaw is already up to date with {candidate_ref}.",
+            message=f"DecafClaw is already up to date with {display_ref}.",
         )
 
     # If not confirmed, display incoming commits and ask for confirmation
@@ -183,7 +186,7 @@ async def perform_self_update(
         return UpdateResult(
             ok=True,
             message=(
-                f"Incoming commits from {candidate_ref}:\n{incoming}\n\n"
+                f"Incoming commits from {display_ref}:\n{incoming}\n\n"
                 "To start the deploy now, run `/update confirm`. The automated deploy "
                 "timer will pick these up on its own within one interval."
             ),
