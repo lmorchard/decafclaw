@@ -85,25 +85,6 @@ def _wait_column_width(page, expected, tol=2):
     )
 
 
-def _wait_column_settled(page):
-    """Wait until #canvas-main's rendered box stops changing.
-
-    Collapse/expand animates over 0.25s — width on desktop, transform on
-    mobile — so geometry assertions must wait for the transition to finish
-    instead of racing it. Samples the box once per animation frame and
-    requires consecutive identical readings before returning.
-    """
-    page.wait_for_function(
-        """() => {
-            const r = document.getElementById('canvas-main').getBoundingClientRect();
-            const key = r.left + ':' + r.width;
-            window.__colStable = window.__colKey === key ? (window.__colStable || 0) + 1 : 0;
-            window.__colKey = key;
-            return window.__colStable >= 2;
-        }"""
-    )
-
-
 def _rail_label(page):
     return page.evaluate("() => document.querySelector('button.canvas-rail .canvas-rail-label')?.textContent")
 
@@ -154,6 +135,24 @@ def _wait_store_conv(page, conv_id):
 def _dismiss_column(page):
     page.evaluate("async () => { (await import('/static/lib/canvas-state.js')).dismiss(); }")
     page.wait_for_selector("button.canvas-rail", state="visible")
+
+
+def _dismiss_column_offscreen(page):
+    """Collapse the column and wait until it has slid fully off-screen (#2807).
+
+    Mobile collapse keeps the full width and hides the column behind
+    ``transform: translateX(100%)`` over 0.25s. The rail renders the instant
+    the collapsed class lands, so a rail-visibility wait observes the
+    pre-slide geometry under parallel browser-test load — and a
+    two-identical-readings stability check can settle on it too when the
+    first animation frame lags. Waiting on the same condition the assertion
+    checks (``left >= innerWidth``) is race-free: the slide is monotonic, so
+    once it holds the geometry is settled at its final position. A tolerance
+    here would let the rect be read mid-slide (the final width is ~390.00003px,
+    so the exact condition still fires at completion).
+    """
+    page.evaluate("async () => { (await import('/static/lib/canvas-state.js')).dismiss(); }")
+    page.wait_for_function("() => document.getElementById('canvas-main').getBoundingClientRect().left >= innerWidth")
 
 
 def test_browser_right_column_client_tabs(built_static, chromium, config):
@@ -701,8 +700,7 @@ def test_browser_right_column_mobile_collapsed_offscreen(built_static, chromium,
 
         # Collapse: the column slides fully off-screen instead of staying as
         # an on-screen rail (#2807).
-        _dismiss_column(page)
-        _wait_column_settled(page)
+        _dismiss_column_offscreen(page)
         rect = page.evaluate(
             """() => {
                 const r = document.getElementById('canvas-main').getBoundingClientRect();
