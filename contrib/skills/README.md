@@ -175,3 +175,11 @@ Structured read-only Git probes for a workspace checkout: `git_status(path)` ret
 **Requires:** Nothing beyond a Git checkout at the workspace path. Read-only: no commit, checkout, rebase, or config writes.
 
 **Tests:** `uv run pytest contrib/skills/git-essentials/test_git_essentials.py`
+
+### computer-use
+
+Collaborative control of a shared `linuxserver/webtop` desktop: `computer_use_open_desktop` opens the live Selkies desktop in a Canvas `web_frame` tab so the user watches alongside the chat and can take over with real mouse and keyboard, while the agent drives the desktop through whatever control surface the conversation has (the pelorus skill's tools, or a Computer-Use MCP server). The skill carries an observe-act-verify loop and a handoff protocol: pause before credentials, 2FA, captchas, and destructive steps; yield when a human is steering; resume from a fresh screenshot.
+
+**Requires:** A running webtop desktop (default `https://mandelbrot3:13083`, override with `COMPUTER_USE_WEBTOP_URL` or `skills.computer-use.webtop_url`) plus a control surface (pelorus tools or a Computer-Use MCP server). The desktop's origin must be in `widgets.web_frame.allowed_origins` when accessed by Tailscale MagicDNS hostname — see [Computer Use docs](../../docs/skills/computer-use.md).
+
+**Tests:** `uv run pytest contrib/skills/computer-use/test_computer_use.py`
