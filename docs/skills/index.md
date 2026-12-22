@@ -8,6 +8,7 @@
 - [Meditate Skill](meditate.md): `!meditate` and `/meditate` supervised skill audit — friction records cross-referenced against SKILL.md definitions, proposed as reviewable diffs.
 - [Ingest Skill](ingest.md): `!ingest` and `/ingest` one-shot URL, file, and attachment synthesis into vault pages.
 - [Kindle Skill](kindle.md): contrib skill for syncing Kindle highlights into per-book vault pages.
+- [Computer Use](computer-use.md): contrib skill for collaborative desktop control — opens the shared webtop in a Canvas `web_frame` tab so the user watches and can take over, with an observe-act-verify loop and handoff protocol.
 - [Toolsmith](toolsmith.md): reusable CLI helper catalog (`workspace/tools/CATALOG.md`) and `toolsmith_scan`.
 - [Web Research](web-research.md): `web_search` with pluggable backends (SearXNG, Brave, Exa), RRF merging, per-domain diversity caps, and the `web_research` iterative cited deep-research pipeline.
 
