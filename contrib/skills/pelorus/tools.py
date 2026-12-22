@@ -536,6 +536,56 @@ async def pelorus_apps(ctx: "Context | None" = None, action: str = "search", app
     return await _act("apps", arguments)
 
 
+def _overlay_body(status: str, highlight: dict | None, label: str, hold_ms: int, off: bool) -> dict:
+    """The overlay daemon's command body for one explicit call."""
+    body: dict[str, Any] = {"off": off, "hold_ms": hold_ms}
+    if status:
+        body["status"] = status
+    if highlight:
+        body["highlight"] = highlight
+        if label:
+            body["label"] = label
+    return body
+
+
+def _overlay_text(off: bool, status: str, highlight_ref: str, highlight: dict | None, hold_ms: int) -> str:
+    """Human-readable summary of what an overlay call did."""
+    if off:
+        return "Overlay disabled. It stays off until you call pelorus_overlay again with status or a highlight."
+    bits = []
+    if status:
+        bits.append(f"status={status}")
+    if highlight:
+        target = f"ref {highlight_ref}" if highlight_ref else f"point {highlight.get('at')}"
+        bits.append(f"highlight {target}")
+    return f"Overlay: {', '.join(bits)} (held up to {hold_ms}ms)."
+
+
+async def _overlay_post(body: dict) -> tuple[dict, ToolResult | None]:
+    """POST one command to the overlay daemon.
+
+    Returns ``(payload, None)`` on success or ``({}, error_result)`` — the
+    caller's job is only to decide whether to return the error or the text.
+    """
+    try:
+        async with _overlay_client() as client:
+            response = await client.post("/overlay", json=body)
+    except httpx.HTTPError as exc:
+        return {}, _error("overlay", exc)
+    if response.status_code >= 400:
+        detail = (response.text or "").strip()[:300]
+        return {}, ToolResult(text=f"[error: pelorus overlay returned HTTP {response.status_code}: {detail}]")
+    try:
+        payload = response.json()
+    except (json.JSONDecodeError, ValueError):
+        payload = {}
+    if not isinstance(payload, dict):
+        payload = {}
+    if payload.get("ok") is False:
+        return payload, ToolResult(text=f"[error: pelorus overlay: {payload.get('error') or 'unknown error'}]")
+    return payload, None
+
+
 async def pelorus_overlay(
     ctx: "Context | None" = None,
     status: str = "",
@@ -561,44 +611,11 @@ async def pelorus_overlay(
     highlight = _highlight_payload(highlight_ref, highlight_at)
     if not off and not status and not highlight:
         return ToolResult(text="[error: pelorus_overlay needs status, a highlight, or off=true]")
-    if off:
-        _overlay_disabled = True
-    else:
-        _overlay_disabled = False
-
-    body: dict[str, Any] = {"off": off, "hold_ms": hold_ms}
-    if status:
-        body["status"] = status
-    if highlight:
-        body["highlight"] = highlight
-        if label:
-            body["label"] = label
-    try:
-        async with _overlay_client() as client:
-            response = await client.post("/overlay", json=body)
-    except httpx.HTTPError as exc:
-        return _error("overlay", exc)
-    if response.status_code >= 400:
-        detail = (response.text or "").strip()[:300]
-        return ToolResult(text=f"[error: pelorus overlay returned HTTP {response.status_code}: {detail}]")
-    try:
-        payload = response.json()
-    except (json.JSONDecodeError, ValueError):
-        payload = {}
-    if isinstance(payload, dict) and payload.get("ok") is False:
-        return ToolResult(text=f"[error: pelorus overlay: {payload.get('error') or 'unknown error'}]")
-
-    if off:
-        text = "Overlay disabled. It stays off until you call pelorus_overlay again with status or a highlight."
-    else:
-        bits = []
-        if status:
-            bits.append(f"status={status}")
-        if highlight:
-            target = f"ref {highlight_ref}" if highlight_ref else f"point {highlight.get('at')}"
-            bits.append(f"highlight {target}")
-        text = f"Overlay: {', '.join(bits)} (held up to {hold_ms}ms)."
-    return ToolResult(text=text, data=payload if isinstance(payload, dict) else {})
+    _overlay_disabled = bool(off)
+    payload, error = await _overlay_post(_overlay_body(status, highlight, label, hold_ms, off))
+    if error is not None:
+        return error
+    return ToolResult(text=_overlay_text(off, status, highlight_ref, highlight, hold_ms), data=payload)
 
 
 async def pelorus_tool(ctx: "Context | None" = None, name: str = "", arguments: dict | None = None) -> ToolResult:
