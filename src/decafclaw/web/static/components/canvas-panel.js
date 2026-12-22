@@ -35,8 +35,9 @@ function basename(path) {
  * vertically plus a status dot carrying the unread indicator (moved from the
  * retired chat-controls resummon pill). Clicking the rail, or opening a page
  * or file, expands the column back to its persisted width. On mobile the
- * column is a slide-over; collapsed it stays on-screen as the 2rem rail
- * handle instead of translating off-screen.
+ * column is a slide-over; collapsed it translates fully off-screen (#2807)
+ * so it can never cover the composer — the Canvas tile on the thumb deck
+ * reopens it.
  *
  * On mobile (≤639px), opening the column auto-closes #wiki-main — see
  * canvas.css and canvas-panel._reflectVisibility.

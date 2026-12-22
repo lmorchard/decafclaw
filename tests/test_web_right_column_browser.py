@@ -137,6 +137,24 @@ def _dismiss_column(page):
     page.wait_for_selector("button.canvas-rail", state="visible")
 
 
+def _dismiss_column_offscreen(page):
+    """Collapse the column and wait until it has slid fully off-screen (#2807).
+
+    Mobile collapse keeps the full width and hides the column behind
+    ``transform: translateX(100%)`` over 0.25s. The rail renders the instant
+    the collapsed class lands, so a rail-visibility wait observes the
+    pre-slide geometry under parallel browser-test load — and a
+    two-identical-readings stability check can settle on it too when the
+    first animation frame lags. Waiting on the same condition the assertion
+    checks (``left >= innerWidth``) is race-free: the slide is monotonic, so
+    once it holds the geometry is settled at its final position. A tolerance
+    here would let the rect be read mid-slide (the final width is ~390.00003px,
+    so the exact condition still fires at completion).
+    """
+    page.evaluate("async () => { (await import('/static/lib/canvas-state.js')).dismiss(); }")
+    page.wait_for_function("() => document.getElementById('canvas-main').getBoundingClientRect().left >= innerWidth")
+
+
 def test_browser_right_column_client_tabs(built_static, chromium, config):
     """Vault pages and workspace files open as tabs in the canvas right column (#2514).
 
@@ -534,15 +552,15 @@ def test_browser_right_column_mobile(built_static, chromium, config):
         assert page.evaluate("() => document.querySelectorAll('.canvas-mobile-tab').length") == 3
         assert page.evaluate("() => document.querySelector('canvas-panel wiki-page').page") == VAULT_PAGE_NAME
 
-        # #2571: collapsed keeps the column on-screen as the ~2rem rail —
-        # the slide-over's collapsed handle (the off-screen translate and
-        # the chat-controls resummon pill are retired). Tapping the rail
-        # expands the slide-over back (asserted in
-        # test_browser_right_column_mobile_rail_handle below).
+        # #2807: collapsed slides the mobile column fully off-screen — the
+        # old on-screen 2rem rail covered the send button. The thumb deck
+        # owns the mobile reopen path (asserted in
+        # test_browser_right_column_mobile_collapsed_offscreen below).
         page.click("#canvas-main .canvas-close")
-        page.wait_for_selector("button.canvas-rail", state="visible")
-        collapsed_width = page.evaluate("() => document.getElementById('canvas-main').getBoundingClientRect().width")
-        assert 24 <= collapsed_width <= 40, f"collapsed mobile canvas should be the ~2rem rail, got {collapsed_width}"
+        page.wait_for_function(
+            "() => document.getElementById('canvas-main').getBoundingClientRect().left >= innerWidth - 1"
+        )
+        assert page.evaluate("() => document.querySelector('.canvas-resummon-pill') === null")
 
 
 def test_browser_right_column_collapse_rail(built_static, chromium, config):
@@ -652,15 +670,17 @@ def test_browser_right_column_collapse_rail(built_static, chromium, config):
         assert page.evaluate("() => document.querySelector('button.canvas-rail') === null")
 
 
-def test_browser_right_column_mobile_rail_handle(built_static, chromium, config):
-    """Mobile keeps the slide-over presentation with the rail as its collapsed handle (#2571).
+def test_browser_right_column_mobile_collapsed_offscreen(built_static, chromium, config):
+    """Collapsed on mobile slides the column off-screen, clear of the composer (#2807).
 
-    Collapsed, the mobile column stays on-screen as a ~2rem rail at the
-    right edge — tappable, with no resummon pill anywhere. Tapping the rail
-    expands the slide-over back.
+    Desktop keeps the ~2rem collapse rail (#2571), but on mobile the thumb
+    deck already offers the Canvas entry: an on-screen collapsed rail
+    (fixed, z-index 100) covered the send button's right side. Collapsed on
+    mobile, the column keeps its full width and translates fully
+    off-screen; the deck's Canvas tile reopens it.
     """
     seed_vault_page(config)
-    conv_id = seed_conversation(config, "Mobile rail handle")
+    conv_id = seed_conversation(config, "Mobile collapsed offscreen")
 
     with browser_scenario(built_static, chromium, config, viewport={"width": 390, "height": 844}) as scenario:
         page = scenario.page
@@ -675,34 +695,52 @@ def test_browser_right_column_mobile_rail_handle(built_static, chromium, config)
             VAULT_PAGE_NAME,
         )
         page.wait_for_function("() => document.querySelector('canvas-panel wiki-page')?._loaded === true")
-        # Expanded slide-over: the column covers most of the mobile viewport.
-        _wait_column_width(page, 390, tol=2)  # full viewport width (#2610)
+        # Expanded slide-over: the column covers the full mobile viewport (#2610).
+        _wait_column_width(page, 390, tol=2)
 
-        # Collapse: the column stays on-screen as the rail handle.
-        _dismiss_column(page)
+        # Collapse: the column slides fully off-screen instead of staying as
+        # an on-screen rail (#2807).
+        _dismiss_column_offscreen(page)
         rect = page.evaluate(
             """() => {
                 const r = document.getElementById('canvas-main').getBoundingClientRect();
                 return {left: r.left, right: r.right, width: r.width};
             }"""
         )
-        assert 24 <= rect["width"] <= 40, f"collapsed mobile column should be a ~2rem rail, got {rect}"
-        assert rect["right"] <= 391, f"the rail must stay on-screen at the right edge, got {rect}"
-        assert page.evaluate("() => document.querySelector('.canvas-resummon-pill') === null")
+        viewport_width = page.evaluate("() => innerWidth")
+        assert rect["left"] >= viewport_width, (
+            f"collapsed mobile column must slide off-screen, got {rect} in a {viewport_width}px viewport"
+        )
 
-        # The rail is the tap target: the topmost element at its center is
-        # the rail itself (or a descendant of it).
+        # The send button is topmost where the old on-screen rail used to
+        # sit: the rail covered the button's right edge (8px from the
+        # viewport edge), so probe a point 4px inside that edge.
         assert page.evaluate(
             """() => {
-                const rail = document.querySelector('button.canvas-rail');
-                const r = rail.getBoundingClientRect();
-                const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
-                return rail === hit || rail.contains(hit);
+                const btn = document.querySelector('chat-input .composer-primary-btn');
+                const r = btn.getBoundingClientRect();
+                const hit = document.elementFromPoint(r.right - 4, r.top + r.height / 2);
+                return btn === hit || btn.contains(hit);
             }"""
-        ), "the collapsed rail must be tappable"
+        ), "the collapsed column must not cover the send button"
 
-        # Tapping the rail expands the slide-over back.
-        page.click("button.canvas-rail")
-        _wait_column_width(page, 390, tol=2)
-        assert page.evaluate("() => document.querySelector('button.canvas-rail') === null")
+        # The thumb deck reopens the column: the composer's conversation
+        # actions trigger opens the sheet, and the Canvas deck tile fires
+        # the same conversation-action the rail tap used to own.
+        page.evaluate("() => document.querySelector('chat-input .conversation-actions-btn').click()")
+        page.wait_for_function("() => document.querySelector('conversation-sidebar').hasAttribute('mobile-open')")
+        page.evaluate(
+            """() => {
+                const tile = [...document.querySelectorAll('conversation-sidebar .deck-tile')]
+                    .find((b) => b.textContent.includes('Canvas'));
+                tile.click();
+            }"""
+        )
+        page.wait_for_function(
+            """() => {
+                const r = document.getElementById('canvas-main').getBoundingClientRect();
+                return r.left <= 1 && r.width >= 388;
+            }"""
+        )
+        assert page.evaluate("() => !document.querySelector('conversation-sidebar').hasAttribute('mobile-open')")
         assert page.evaluate("() => document.querySelector('canvas-panel wiki-page')?._loaded === true")

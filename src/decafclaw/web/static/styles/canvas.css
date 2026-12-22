@@ -16,7 +16,8 @@
    active tab's label and status dot (#2571). The chat-controls resummon
    pill is retired; clicking the rail (or opening a page/file) expands the
    column back to its persisted width. Mobile @media below keeps the
-   slide-over presentation with the rail as the collapsed handle. */
+   slide-over presentation and collapses it fully off-screen (#2807) —
+   there the thumb deck owns the Canvas entry. */
 #canvas-main.canvas-collapsed {
   width: 2rem;
   min-width: 2rem;
@@ -203,14 +204,17 @@ canvas-panel {
     transition: width 0.25s ease, transform 0.25s ease;
     box-shadow: -2px 0 12px rgba(0, 0, 0, 0.2);
   }
-  /* Mobile: collapsed stays on-screen as the ~2rem rail — the slide-over's
-     collapsed handle (#2571). Tapping it expands back to the full-width
-     slide-over (#2610) instead of the old off-screen translateX. */
+  /* Mobile: slide off-screen to the right (#2807). The collapsed column
+     keeps the full width (#2610) — the transform, not a narrower box, is
+     what hides it — so it can never cover the composer's send button. The
+     thumb deck's Canvas tile is the mobile reopen path. Overrides the
+     desktop width-collapse so the slide animates instead. */
   #canvas-main.canvas-collapsed {
-    width: 2rem;
-    min-width: 2rem;
-    max-width: 2rem;
-    transform: translateX(0);
+    width: 100%;
+    min-width: 0;
+    max-width: 100vw;
+    transform: translateX(100%);
+    pointer-events: none;
   }
   #canvas-resize-handle { display: none !important; }
   .canvas-btn { min-width: 44px; min-height: 44px; }
