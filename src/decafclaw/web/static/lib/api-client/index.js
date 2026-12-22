@@ -2375,7 +2375,15 @@ var DefaultService = class {
   }
   /**
    * Aside Answer
-   * Micro-commit: record a 1-line answer, journal it, and close the aside.
+   * Micro-commit: evaluate the answer, execute any vault/journal action,
+   * journal the note, and close the aside (#2667).
+   *
+   * The answer runs through the bounded 1-turn evaluator/executor in
+   * :mod:`decafclaw.aside_actions`: an instruction like *"Yes, file a stub
+   * tagged #metaphor"* creates or updates the appropriate vault page (via the
+   * standard vault helpers, so it is indexed), while a plain factual reply —
+   * or any execution failure — still journals cleanly. The primary
+   * conversation's history and ``archive.jsonl`` are never touched.
    * @param id
    * @param requestBody
    * @returns AsideResolveResponse Successful Response
@@ -2400,9 +2408,13 @@ var DefaultService = class {
    * Fork the aside topic into a fresh dedicated session.
    *
    * Creates the conversation through the shared :class:`ConversationIndex`
-   * and queues the aside topic/prompt as its first user turn when a
-   * ConversationManager is available. The primary conversation is untouched;
-   * the response carries ``target_conv_id`` so the UI can offer navigation.
+   * and queues a *framed kickoff* (#2668) as its first user turn when a
+   * ConversationManager is available: the aside topic, the agent's
+   * observation attributed as an aside (not verbatim as if the user typed
+   * it), and a bounded excerpt of the recent exchange from the origin
+   * conversation. The origin conversation and its ``origin_conv_id`` are
+   * never modified; the response carries ``target_conv_id`` so the UI can
+   * offer navigation.
    * @param id
    * @param requestBody
    * @returns AsideForkResponse Successful Response

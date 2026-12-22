@@ -20,6 +20,20 @@ evaluator model, which returns `{"skip": true}` for the vast majority of
 turns or a structured `{"topic", "prompt"}` aside. Every failure path is
 logged and swallowed — the observer fails open.
 
+With `"pre_screen": false` (#2666) the regex screen is skipped entirely and
+every settled turn that survives the governors reaches the evaluator — the
+right mode for a fast/cheap evaluator model, where the lexical screen's
+false positives cost little and its misses would silently drop coined
+concepts. The `max_tool_messages` and `RateGate` governors still apply.
+
+Either way the evaluator receives bounded vault context (#2666): a
+`<vault_retrieval>` block holding the top retrieval hits for the turn's
+salient text (`memory_context.search_vault_content`, retracted pages
+excluded), so the model can tell whether a concept already has a vault page
+and ground apparent rhymes in real notes. The lookup respects
+`vault_retrieval.enabled` and fails open: errors are logged and the
+evaluation proceeds without vault context.
+
 Enable it per agent through `config.extensions`:
 
 ```json
@@ -32,12 +46,37 @@ Enable it per agent through `config.extensions`:
         "model": "optional-evaluator-model",
         "min_interval_seconds": 1800,
         "max_per_day": 3,
-        "max_tool_messages": 8
+        "max_tool_messages": 8,
+        "pre_screen": true,
+        "tuck_after_turns": 2,
+        "tuck_after_seconds": 86400
       }
     }
   }
 }
 ```
+
+### Auto-tuck of ignored asides (#2669)
+
+Unclicked asides stay ephemeral. Each settled **interactive** turn in an
+aside's `origin_conv_id` increments the record's persisted `ignored_turns`
+counter; after `tuck_after_turns` of them (default 2, `0` or less disables)
+— or after `tuck_after_seconds` of wall-clock age (default 86400 = 24 h,
+also `0`-disabled) — the aside resolves to the terminal `tucked` status and
+`aside_resolved` is published, so the margin tray clears it quietly. The
+record stays in `asides.jsonl` (reachable via `GET /api/asides?status=all`);
+nothing is lost, and a user click racing the tuck wins (the resolver is
+idempotent). Tucking runs before the emission governors, so high-tempo tool
+runs, rate-limited turns, and evaluator declines still count.
+
+Retention is paused while a manual snooze is active — a snooze is an
+explicit "not now", and deferred cards must survive to be acted on. The
+counters persist on the record (a legacy record missing `ignored_turns`
+reads as 0), so a restart cannot lose progress or tuck early. `GET
+/api/asides` runs an age-only sweep as the fallback that works when no
+further turns occur or the observer is disabled. Both retention defaults
+live in `asides.py` (`DEFAULT_TUCK_AFTER_TURNS`,
+`DEFAULT_TUCK_AFTER_SECONDS`) so the observer and the route agree.
 
 ### Strict governors
 
@@ -50,7 +89,30 @@ Enable it per agent through `config.extensions`:
   than `max_tool_messages` tool messages is ignored.
 - Manual snooze: `POST /api/asides/snooze` writes
   `workspace/asides_snooze.json`, which the gate consults before every
-  emission. The clock is injectable, so tests never sleep.
+  emission. The clock is injectable, so tests never sleep. Unsnooze is the
+  same endpoint with `seconds: 0` (#2669): the quiet period ends early and
+  the tray's Snooze button toggles between the two states.
+
+### Micro-commit execution (#2667)
+
+`aside_actions.py` is the bounded evaluator/executor behind **Answer**:
+
+- **Evaluate** — exactly one `llm.call_llm` call (the agent's default model,
+  `effective_default_model`) receives the aside's `topic`, `prompt`,
+  `origin_conv_id`, and the user's `answer`, and returns a strict JSON
+  decision: `vault_page`, `journal`, or `none`. No model configured, a
+  provider error, or unparseable output all degrade to `none` — the answer
+  is never lost.
+- **Execute** — the decided write runs through the standard vault tools
+  (`tool_vault_write` / `tool_vault_journal_append`) inside an isolated
+  child Context (`skip_archive=True`), so the write is indexed for semantic
+  search and the primary conversation's history and `archive.jsonl` are
+  never touched. Because the child has no confirmation UI, a page name that
+  would require interactive confirmation is relocated under the agent's own
+  vault folder (`vault.agent_folder`), where the write gate allows it.
+- **Fail safe** — any execution failure falls back to the plain journal
+  append (`asides.record_aside_answer`); the aside still closes and the
+  answer survives in both the aside record and the journal.
 
 ### Storage
 
@@ -71,20 +133,42 @@ margin-tray stack beside the chat, with the three resolution actions:
 
 - **Dismiss** — `POST /api/asides/{id}/dismiss`; the card evaporates.
 - **Answer** (micro-commit, the 1-turn rule) —
-  `POST /api/asides/{id}/answer` with a one-line `answer`; the answer is
-  journaled into today's vault journal entry and the aside closes.
+  `POST /api/asides/{id}/answer` with a one-line `answer`. The answer runs
+  through the bounded 1-turn evaluator/executor in `aside_actions.py`
+  (#2667): one LLM call classifies it as a vault-page action, a tagged
+  journal entry, or a plain note. An instruction like *"Yes, file a stub
+  tagged #metaphor"* creates or updates the vault page through the standard
+  vault helpers (so the write is indexed and immediately searchable); a
+  plain factual reply — or any execution failure — journals cleanly into
+  today's vault journal entry. The aside closes either way, and the primary
+  conversation's history and `archive.jsonl` are never touched.
 - **Fork** — `POST /api/asides/{id}/fork` creates a dedicated session
-  through the shared `ConversationIndex` and queues the aside topic/prompt as
-  its kickoff user turn (with `source_conv_id` recorded in turn metadata),
-  leaving the primary conversation untouched. The response carries
-  `target_conv_id` so the UI can point at the new thread.
+  through the shared `ConversationIndex` and queues a *framed kickoff*
+  (#2668) as its first user turn: the aside topic, the agent's observation
+  attributed as an aside (never verbatim as if the user typed it), and a
+  bounded excerpt of the recent user/assistant exchange from
+  `origin_conv_id` — read-only; the origin conversation and its
+  `origin_conv_id` are untouched. Turn metadata records the origin under
+  `aside_origin_conv_id` — deliberately not `source_conv_id`, which the
+  agent's session-wake attribution reads off turn metadata and would stamp
+  onto the forked session's replies as a delivered peer message.
+  The response carries `target_conv_id`, and the UI toast offers a
+  one-click conversation link (`Open it`) into the new thread, so focus
+  only moves when the user clicks.
 
-REST endpoints: `GET /api/asides` (list newest-first plus snooze state) and
-the three actions above, all under `/api/asides` in `web/aside_routes.py`.
+REST endpoints: `GET /api/asides` (list newest-first plus snooze state, with
+an age-only auto-tuck sweep as the no-further-turns fallback) and the three
+actions above, all under `/api/asides` in `web/aside_routes.py`. The tray
+header's Snooze button toggles: while snoozed it reads **Unsnooze** and a
+click posts `seconds: 0` to end the quiet period early — reachable even with
+zero pending cards; pushed `aside_snoozed` events carry `snooze_until`, so
+every tab and reload converges on the same state, and an open tab clears the
+label when the deadline passes (#2669).
 
 ## Files
 
 - `src/decafclaw/asides.py` — store, snooze state, `RateGate`, journal side effect.
+- `src/decafclaw/aside_actions.py` — bounded 1-turn micro-commit evaluator/executor for answers (#2667).
 - `src/decafclaw/extensions/aside_observer.py` — the `ON_TURN_SETTLE` observer.
 - `src/decafclaw/web/aside_routes.py` — REST resource.
 - `src/decafclaw/web/static/components/aside-tray.js` — margin tray UI.
@@ -93,7 +177,7 @@ the three actions above, all under `/api/asides` in `web/aside_routes.py`.
 
 ## Configuration
 
-Enabled per agent under `config.extensions.aside_observer` (options: `model`, `min_interval_seconds`, `max_per_day`, `max_tool_messages`); see [Configuration — skills, extensions, env](../setup/config.md#skills-extensions-env).
+Enabled per agent under `config.extensions.aside_observer` (options: `model`, `min_interval_seconds`, `max_per_day`, `max_tool_messages`, `pre_screen`, `tuck_after_turns`, `tuck_after_seconds`); see [Configuration — skills, extensions, env](../setup/config.md#skills-extensions-env).
 
 ## See also
 

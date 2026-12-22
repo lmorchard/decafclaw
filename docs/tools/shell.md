@@ -56,6 +56,18 @@ When the auxiliary judge declines with a concrete risk category and actionable `
 - `security_monitor.evaluate_command` and the read-only classifier check a character budget (`parser_budget.DEFAULT_MAX_COMMAND_CHARS`, 64 KiB) *before* any regex or lexer pass. Oversized or deeply nested commands fail closed in bounded time: `evaluate_command` returns an ASK naming the budget, and the read-only classifier refuses to prove them read-only.
 - Tool results, saved `tool_outputs` artifacts, and shell stdout/stderr spill artifacts are scrubbed for high-confidence secrets by `output_redaction` (URL userinfo credentials, HTTP Authorization headers, runtime-configured secret values — credential-shaped `env` keys plus operator corrections via `secret_policy.env_secret_keys`/`env_non_secret_keys` (#2607) — partial-prefix-safe whole-token matching). Like `secret_policy`, this is harm reduction, not a watertight secret boundary.
 
+## TTY redraw collapsing (#2777)
+
+Captured stdout/stderr is normalized by `TtyRedrawCollapser` (`src/decafclaw/tty_output.py`) before it is counted, spilled, or previewed:
+
+- Carriage returns overwrite the current line buffer like a terminal, so a progress bar or status tree that repaints one line keeps only its settled frame (a shorter final frame keeps the older frame's tail unless the command erases it with `\x1b[K`/`\x1b[2K`, which is applied).
+- ANSI escape sequences are consumed: erase (`K`/`J`) and cursor-position (`G`/`H`/`f`) sequences update the line model; colors, cursor movement, and mode switches are stripped.
+- Consecutive identical finished lines collapse (`uniq`-style), so a watcher that prints the same status block repeatedly keeps one copy.
+
+The full (collapsed) output still spills to the `tool_outputs` artifact when limits are exceeded. Note the collapsing is unconditional: a command that legitimately prints the same line many times in a row will show it once per run.
+
+Guidance for long-running CI commands: prefer non-interactive bounded queries over TUI watchers. For GitHub Actions, `gh run view <id> --json status,conclusion` (or `gh run list`) returns one settled result, while `gh run watch` repaints a full status tree on every poll; even with collapsing, a watch command spends its runtime polling instead of returning.
+
 ## Foreground time budget and auto-backgrounding
 
 By default `shell` blocks up to `shell.max_runtime_sec` (30s). When `shell.foreground_wait_budget_sec` is greater than 0, commands start via the shared background runner and await up to that budget:
@@ -71,4 +83,4 @@ Commands run in transient systemd scopes (`MemoryMax=40%`, `MemorySwapMax=0`, `C
 - [Deployment](../setup/deployment.md)
 - [Configuration Reference](../setup/config.md)
 - [Tool Reference](reference.md)
-- Tests: [`tests/test_shell_approval.py`](../../tests/test_shell_approval.py), [`tests/test_shell_dialect.py`](../../tests/test_shell_dialect.py)
+- Tests: [`tests/test_shell_approval.py`](../../tests/test_shell_approval.py), [`tests/test_shell_dialect.py`](../../tests/test_shell_dialect.py), [`tests/test_shell_tty_output.py`](../../tests/test_shell_tty_output.py)
