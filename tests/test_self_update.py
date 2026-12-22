@@ -180,7 +180,9 @@ async def test_shows_incoming_commits_when_unconfirmed(tmp_path):
         if cmd[:3] == ["git", "status", "--porcelain"]:
             return 0, "", ""
         if cmd[:2] == ["git", "rev-parse"]:
-            return 0, "origin/main", ""
+            if cmd[2] == "--verify":
+                return 0, "", ""
+            return 0, "origin/production\n", ""
         if cmd[:2] == ["git", "fetch"]:
             return 0, "", ""
         if cmd[:3] == ["git", "merge-base", "--is-ancestor"]:
@@ -200,6 +202,72 @@ async def test_shows_incoming_commits_when_unconfirmed(tmp_path):
     assert incoming in res.message
     assert "automated deploy" in res.message
     assert "/update confirm" in res.message
+
+
+def _upstream_fallback_runner(overrides=None):
+    """Fake runner for a checkout without origin/production (#2806).
+
+    ``git rev-parse --verify origin/production`` fails, so the candidate falls
+    back to ``@{u}``, which resolves to ``origin/main``.
+    """
+    overrides = overrides or {}
+
+    async def fake_runner(cmd, cwd=None, env=None):
+        if cmd[:3] == ["git", "status", "--porcelain"]:
+            return 0, "", ""
+        if cmd[:2] == ["git", "fetch"]:
+            return 0, "", ""
+        if cmd[:3] == ["git", "rev-parse", "--verify"]:
+            return 1, "", ""  # origin/production absent
+        if cmd[:2] == ["git", "rev-parse"]:
+            assert cmd[2:] == ["--abbrev-ref", "--symbolic-full-name", "@{u}"], cmd
+            return 0, "origin/main\n", ""
+        if cmd[:3] == ["git", "merge-base", "--is-ancestor"]:
+            return overrides.get("merge_base", (0, "", ""))
+        if cmd[:2] == ["git", "log"]:
+            return overrides.get("log", (0, "abc1234 feat: something\n", ""))
+        return 0, "", ""
+
+    return fake_runner
+
+
+@pytest.mark.asyncio
+async def test_incoming_message_shows_resolved_upstream_not_placeholder(tmp_path):
+    """#2806: the preview must name the resolved upstream branch, not @{u}."""
+    res = await perform_self_update(
+        confirmed=False,
+        repo_dir=tmp_path,
+        cmd_runner=_upstream_fallback_runner(),
+    )
+    assert res.ok
+    assert "Incoming commits from origin/main:" in res.message
+    assert "@{u}" not in res.message
+
+
+@pytest.mark.asyncio
+async def test_up_to_date_message_shows_resolved_upstream_not_placeholder(tmp_path):
+    """#2806: 'already up to date' must name the resolved upstream branch."""
+    res = await perform_self_update(
+        repo_dir=tmp_path,
+        cmd_runner=_upstream_fallback_runner(overrides={"log": (0, "", "")}),
+    )
+    assert res.ok
+    assert "already up to date with origin/main" in res.message.lower()
+    assert "@{u}" not in res.message
+
+
+@pytest.mark.asyncio
+async def test_diverged_message_shows_resolved_upstream_not_placeholder(tmp_path):
+    """#2806: the diverged error must name the resolved upstream branch."""
+    res = await perform_self_update(
+        repo_dir=tmp_path,
+        cmd_runner=_upstream_fallback_runner(
+            overrides={"merge_base": (1, "", ""), "log": (0, "abc1234 feat: something\n", "")}
+        ),
+    )
+    assert not res.ok
+    assert "diverged from origin/main" in res.message
+    assert "@{u}" not in res.message
 
 
 @pytest.mark.asyncio
