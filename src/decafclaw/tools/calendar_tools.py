@@ -110,6 +110,14 @@ async def tool_calendar_create(
     error = _require_conv_id(ctx)
     if error is not None:
         return error
+    if getattr(ctx, "ephemeral", False):
+        # Ephemeral conversations (#2798) do not survive a restart, so a
+        # calendar event would fire on a conversation that may no longer
+        # exist. Refuse explicitly rather than silently no-op.
+        return ToolResult(
+            text="[error: ephemeral conversations cannot create calendar events — this conversation is not persisted and will not survive a restart]",
+            data={"error": "ephemeral_not_permitted"},
+        )
 
     title_text = str(title or "").strip()
     reason_text = str(reason or "").strip()

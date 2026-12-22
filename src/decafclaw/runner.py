@@ -323,6 +323,10 @@ async def run_all(app_ctx, *, on_shutdown_complete: Callable[[], None] | None = 
         # ``compaction.idle_timeout_sec > 0``; ``start()`` is a no-op when
         # disabled. Stopped by ``manager.shutdown()`` below.
         manager.idle_compaction.start()
+        # Ephemeral idle-TTL sweep (#2798): drops ephemeral conversations
+        # that have seen no activity for EPHEMERAL_IDLE_TTL_SEC. Stopped by
+        # ``manager.shutdown()`` below.
+        manager.start_ephemeral_sweep()
         log.info("Startup phase: ConversationManager created in %.3fs", time.monotonic() - startup_started)
 
         # Startup recovery walks every conversation directory. Run it in the

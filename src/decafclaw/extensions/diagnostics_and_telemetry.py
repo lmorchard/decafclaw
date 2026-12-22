@@ -93,9 +93,16 @@ def _prefix_rent(ctx: Any, messages: list[dict], tools: list[dict]) -> dict[str,
 
 
 def _write_snapshot(config: Any, conv_id: str, snapshot: dict[str, Any]) -> None:
-    """Write one conversation's last request payload. Raises on failure."""
-    from decafclaw.conversation_paths import last_request_path
+    """Write one conversation's last request payload. Raises on failure.
 
+    No-op for ephemeral conversations (#2798): the last-request sidecar is
+    persistent state, and this mode keeps nothing on disk.
+    """
+    from decafclaw.conversation_paths import last_request_path
+    from decafclaw.ephemeral import is_ephemeral
+
+    if is_ephemeral(conv_id):
+        return
     path = last_request_path(config, conv_id)
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(snapshot, indent=2, default=str), encoding="utf-8")
