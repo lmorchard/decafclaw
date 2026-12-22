@@ -11,19 +11,22 @@ Desktop *control* is not part of this skill — it comes from whatever control s
 
 The skill adds the **handoff**: `computer_use_open_desktop` opens the Selkies webtop URL in a Canvas `web_frame` tab, so the user sees the live desktop alongside the chat. The URL passes the existing web_frame allowlist (`decafclaw.widgets.is_allowed_web_frame_url`) before a tab is created, and the skill's `SKILL.md` carries the behavioral protocol: an observe-act-verify loop (screenshot → act → verify), clipboard-first text entry for long strings, and handoff rules — pause before credentials, 2FA, captchas, and destructive or externally-visible actions; yield when the surface reports human input; resume from a fresh screenshot after the user says they are done.
 
-## Installation & Setup
+## Configuration
+
+### Installation
 
 1. Add `$CONTRIB/skills/computer-use` to `extra_skill_paths` in `data/{agent_id}/config.json` (see [Contrib Skills README](../../contrib/skills/README.md)).
-2. Point the skill at your desktop (optional — the default is the mandelbrot3 webtop):
+2. Point the skill at your desktop (optional — the default is the mandelbrot3 webtop).
+3. Allow the desktop's origin in the `web_frame` widget (below).
 
-   | Key | Default | Description |
-   |---|---|---|
-   | `skills.computer-use.webtop_url` | `https://mandelbrot3:13083` | Selkies web UI URL of the shared desktop |
-   | `COMPUTER_USE_WEBTOP_URL` (env) | — | Same value via environment; `SKILLS_COMPUTER_USE_WEBTOP_URL` also works |
+### Settings
 
-3. Allow the desktop's origin in the `web_frame` widget (next section).
+| Key | Default | Description |
+|---|---|---|
+| `skills.computer-use.webtop_url` | `https://mandelbrot3:13083` | Selkies web UI URL of the shared desktop |
+| `COMPUTER_USE_WEBTOP_URL` (env) | — | Same value via environment; `SKILLS_COMPUTER_USE_WEBTOP_URL` also works |
 
-## Allowing the desktop origin
+### Allowing the desktop origin
 
 The `web_frame` widget only embeds origins that `is_allowed_web_frame_url` accepts: loopback, private IPs, the Tailscale `100.64.0.0/10` range, `decafclaw`, and `*.local` / `*.lan` / `*.internal` / `*.home.arpa` names. Tailscale **MagicDNS hostnames** (such as bare `mandelbrot3`) are *not* covered — add the origin explicitly to `widgets.web_frame.allowed_origins`:
 
@@ -39,7 +42,7 @@ The `web_frame` widget only embeds origins that `is_allowed_web_frame_url` accep
 
 A bare netloc entry (`"mandelbrot3:13083"`) matches too. Using a `100.64.0.0/10` IP instead needs no entry at all — `allow_lan_and_tailnet` (default `true`) covers it. If an origin is refused, `computer_use_open_desktop` returns the refusal plus this hint. The full key table lives in [Configuration](../setup/config.md).
 
-## Optional: Computer-Use MCP server
+### Optional: Computer-Use MCP server
 
 If your deployment runs a standalone Computer-Use MCP server instead of (or alongside) the pelorus skill, register it in `data/{agent_id}/mcp_servers.json` with `"mode": "on_demand"` so its tools stay out of every conversation's active payload — the compact `<mcp_catalog>` still advertises the capability, and the conversation pulls tools in on demand:
 
