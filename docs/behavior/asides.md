@@ -157,13 +157,41 @@ margin-tray stack beside the chat, with the three resolution actions:
   only moves when the user clicks.
 
 REST endpoints: `GET /api/asides` (list newest-first plus snooze state, with
-an age-only auto-tuck sweep as the no-further-turns fallback) and the three
-actions above, all under `/api/asides` in `web/aside_routes.py`. The tray
-header's Snooze button toggles: while snoozed it reads **Unsnooze** and a
-click posts `seconds: 0` to end the quiet period early — reachable even with
-zero pending cards; pushed `aside_snoozed` events carry `snooze_until`, so
-every tab and reload converges on the same state, and an open tab clears the
-label when the deadline passes (#2669).
+an age-only auto-tuck sweep as the no-further-turns fallback; optional
+`status` filter — `all` returns every record — and optional `limit` in
+[1, 200], #2670) and the three actions above, all under `/api/asides` in
+`web/aside_routes.py`. The tray header's Snooze button toggles: while snoozed
+it reads **Unsnooze** and a click posts `seconds: 0` to end the quiet period
+early — reachable even with zero pending cards; pushed `aside_snoozed` events
+carry `snooze_until`, so every tab and reload converges on the same state,
+and an open tab clears the label when the deadline passes (#2669).
+
+### History view (#2670)
+
+The margin tray is intentionally ephemeral: it shows only *pending* asides
+and drops them once resolved. The `<aside-history>` panel
+(`web/static/components/aside-history.js`) is the browsable counterpart: a
+button beside the notification bell in the sidebar (desktop footer and the
+mobile deck header) opens a portal panel on demand, seeded from
+`GET /api/asides?status=all` with a status filter (All / Pending / Tucked /
+Dismissed / Answered / Forked / Stashed / Evaporated).
+
+- **Entry contents** — topic, prompt, relative `created_at` (absolute on
+  hover), current `status` badge, the recorded `answer` or a
+  `forked → <fork_conv_id>` link, and a clickable `origin_conv_id` link that
+  jumps back to the source conversation through app.js's shared
+  conversation-link interceptor.
+- **Retroactive actions** — `pending`, `tucked`, and `dismissed` asides keep
+  **Answer** and **Fork** buttons in the history view; the answer/fork
+  endpoints accept those three statuses (`_RESOLVABLE_STATUSES` in
+  `web/aside_routes.py`, via `resolve_aside(from_statuses=...)`), while
+  terminal states (`answered`, `forked`, `stashed`, `evaporated`) keep the
+  #2150 re-answer / re-fork 409 guard. Forking offers the same one-click
+  "Open it" toast as the tray.
+- **Live sync** — while open, `aside-created` prepends and `aside-resolved`
+  updates the entry's status in place (history keeps resolved entries —
+  that is the point of the view); `ws-connected` re-seeds after a reconnect.
+  The tray's empty-by-default behavior is untouched.
 
 ## Files
 
@@ -172,8 +200,10 @@ label when the deadline passes (#2669).
 - `src/decafclaw/extensions/aside_observer.py` — the `ON_TURN_SETTLE` observer.
 - `src/decafclaw/web/aside_routes.py` — REST resource.
 - `src/decafclaw/web/static/components/aside-tray.js` — margin tray UI.
+- `src/decafclaw/web/static/components/aside-history.js` — history panel UI (#2670).
 - Tests: `tests/test_asides.py`, `tests/test_web_asides.py`,
-  `src/decafclaw/web/static/components/aside-tray.test.js`.
+  `src/decafclaw/web/static/components/aside-tray.test.js`,
+  `src/decafclaw/web/static/components/aside-history.test.js`.
 
 ## Configuration
 

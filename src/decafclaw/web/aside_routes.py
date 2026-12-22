@@ -9,7 +9,9 @@ The asides resource serves the web UI's margin tray: the out-of-band
 turn settles. Endpoints under ``/api/asides`` implement the bounded
 1-turn resolution contract:
 
-- ``GET  /api/asides`` — list aside records (newest first) plus snooze state.
+- ``GET  /api/asides`` — list aside records (newest first) plus snooze state;
+  optional ``status`` filter (``all`` returns everything) and ``limit``
+  (#2670 history view).
 - ``POST /api/asides/{id}/dismiss`` — the aside quietly evaporates.
 - ``POST /api/asides/{id}/answer`` — a one-line micro-commit answer is
   evaluated and, when it carries an instruction, executed as a bounded
@@ -193,6 +195,24 @@ def _to_response(record: dict) -> dict:
     }
 
 
+# Statuses a record may be answered or forked from (#2670): pending asides
+# are the live margin-tray path; tucked (auto-tucked by #2669) and dismissed
+# asides stay retroactively actionable from the web history view. Terminal
+# resolution states (answered/forked/stashed/evaporated) keep the #2150
+# re-answer / re-fork conflict guard.
+_RESOLVABLE_STATUSES = ("pending", "tucked", "dismissed")
+
+
+def _parse_limit(raw: str | None) -> int | None:
+    """Parse an optional ``limit`` query param; raises ``ValueError`` when invalid."""
+    if raw is None or raw == "":
+        return None
+    limit = int(raw)
+    if limit <= 0 or limit > 200:
+        raise ValueError("limit must be in [1, 200]")
+    return limit
+
+
 # -- Handlers ------------------------------------------------------------------
 
 
@@ -211,7 +231,13 @@ async def list_asides(request: Request, username: str) -> JSONResponse:
     status_filter = request.query_params.get("status", "pending")
     if status_filter and status_filter != "all":
         records = [r for r in records if r.get("status") == status_filter]
+    try:
+        limit = _parse_limit(request.query_params.get("limit"))
+    except (TypeError, ValueError):
+        return JSONResponse({"error": "limit must be an integer in [1, 200]"}, status_code=400)
     records.reverse()
+    if limit is not None:
+        records = records[:limit]
     snoozed = asides.read_snooze(config) > time.time()
     return JSONResponse({"asides": [_to_response(r) for r in records], "snoozed": snoozed})
 
@@ -262,7 +288,7 @@ async def aside_answer(request: Request, username: str, id: str, body: AsideAnsw
     existing = asides.get_aside(config, id)
     if existing is None:
         return JSONResponse({"error": "aside not found"}, status_code=404)
-    if existing.get("status") != "pending":
+    if existing.get("status") not in _RESOLVABLE_STATUSES:
         return JSONResponse({"error": f"aside already {existing.get('status')}"}, status_code=409)
     outcome = await aside_actions.run_micro_commit(
         config,
@@ -272,7 +298,7 @@ async def aside_answer(request: Request, username: str, id: str, body: AsideAnsw
     )
     if not outcome.ok:
         log.warning("Aside %s micro-commit fell back to plain journal: %s", id, outcome.detail)
-    updated = asides.resolve_aside(config, id, "answered", extra={"answer": answer})
+    updated = asides.resolve_aside(config, id, "answered", extra={"answer": answer}, from_statuses=_RESOLVABLE_STATUSES)
     if updated is None:
         return JSONResponse({"error": "aside not found or already resolved"}, status_code=404)
     await asides.publish_aside_event(request.app.state.event_bus, "aside_resolved", id=id, status="answered")
@@ -297,7 +323,7 @@ async def aside_fork(request: Request, username: str, id: str, body: AsideForkRe
     existing = asides.get_aside(config, id)
     if existing is None:
         return JSONResponse({"error": "aside not found"}, status_code=404)
-    if existing.get("status") != "pending":
+    if existing.get("status") not in _RESOLVABLE_STATUSES:
         return JSONResponse({"error": f"aside already {existing.get('status')}"}, status_code=409)
 
     from ..web.conversations import ConversationIndex
@@ -339,7 +365,9 @@ async def aside_fork(request: Request, username: str, id: str, body: AsideForkRe
     elif kickoff and manager is None:
         error = "no ConversationManager available to submit the fork's initial prompt"
 
-    updated = asides.resolve_aside(config, id, "forked", extra={"fork_conv_id": new_conv.conv_id})
+    updated = asides.resolve_aside(
+        config, id, "forked", extra={"fork_conv_id": new_conv.conv_id}, from_statuses=_RESOLVABLE_STATUSES
+    )
     await asides.publish_aside_event(request.app.state.event_bus, "aside_resolved", id=id, status="forked")
     return JSONResponse(
         {
@@ -384,6 +412,26 @@ aside_router.add_api_route(
     list_asides,
     methods=["GET"],
     response_model=AsideListResponse,
+    # Schema-only queries: the handler keeps its own parsing (and 400 for a
+    # bad limit), but the OpenAPI spec exposes ``status``/``limit`` so the
+    # generated client can pass them — the history view (#2670) lists with
+    # ``status=all`` plus an optional status filter and limit.
+    openapi_extra={
+        "parameters": [
+            {
+                "name": "status",
+                "in": "query",
+                "required": False,
+                "schema": {"type": "string", "description": "Aside status to filter by; 'all' (default 'pending')."},
+            },
+            {
+                "name": "limit",
+                "in": "query",
+                "required": False,
+                "schema": {"type": "integer", "minimum": 1, "maximum": 200},
+            },
+        ]
+    },
 )
 aside_router.add_api_route(
     "/api/asides/snooze",

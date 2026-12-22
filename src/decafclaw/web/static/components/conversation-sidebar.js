@@ -11,6 +11,7 @@ import {
 import './host-gauges.js';
 import './model-picker.js';
 import './notification-inbox.js';
+import './aside-history.js';
 import './mise-inspector.js';
 import './vault-sidebar.js';
 import './files-sidebar.js';
@@ -570,6 +571,7 @@ export class ConversationSidebar extends LitElement {
         @navigate-conversation=${(e) => this.#onNavigateConversation(e)}
         @navigate-vault=${(e) => this.#onNotificationNavigateVault(e)}
       ></notification-inbox>
+      <aside-history></aside-history>
       <theme-toggle></theme-toggle>
       <button type="button" class="deck-util-btn" @click=${() => { this.#openConfig(); this.closeMobile(); }} title="Agent Config" aria-label="Agent Config">&#9881;</button>
       <button type="button" class="mobile-close-btn dc-overlay-close-x" @click=${() => this.closeMobile()} title="Close sidebar" aria-label="Close sidebar">&times;</button>
@@ -698,6 +700,7 @@ export class ConversationSidebar extends LitElement {
               @navigate-conversation=${(e) => this.#onNavigateConversation(e)}
               @navigate-vault=${(e) => this.#onNotificationNavigateVault(e)}
             ></notification-inbox>
+            <aside-history></aside-history>
             <mise-inspector
               @wiki-open=${(e) => this.#handleWikiOpen(e)}
               @file-open=${(e) => this.#handleFileOpen(e)}

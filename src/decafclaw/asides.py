@@ -206,11 +206,19 @@ def resolve_aside(
     extra: dict[str, Any] | None = None,
     now: datetime | None = None,
     path: Path | None = None,
+    from_statuses: tuple[str, ...] = ("pending",),
 ) -> dict[str, Any] | None:
     """Close an aside by setting ``status`` plus resolution fields.
 
     Returns the updated record, or ``None`` when no record carries
     ``aside_id``. Unrelated and malformed lines are written back verbatim.
+
+    ``from_statuses`` lists the statuses the record may transition from
+    (default: only ``pending``). The web history view (#2670) passes
+    ``("pending", "tucked", "dismissed")`` so tucked/dismissed asides stay
+    actionable retroactively; terminal statuses (``answered``, ``forked``,
+    ``stashed``, ``evaporated``) are never revisitable, keeping the
+    re-answer / re-fork idempotence guard of #2150 intact.
     """
     if status not in ASIDE_STATUSES:
         raise ValueError(f"unknown aside status: {status}")
@@ -233,8 +241,8 @@ def resolve_aside(
             if not isinstance(record, dict) or record.get("id") != aside_id:
                 out_lines.append(line)
                 continue
-            if record.get("status") != "pending":
-                # Already in a terminal status — ignore to remain idempotent and
+            if record.get("status") not in from_statuses:
+                # Not an openable state — ignore to remain idempotent and
                 # prevent re-answering / re-forking (#2150 review).
                 return None
             record["status"] = status
