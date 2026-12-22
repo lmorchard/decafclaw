@@ -20,7 +20,8 @@ from collections.abc import Sequence
 from pathlib import Path
 
 from . import output_redaction
-from .output_truncation import format_size, tail_cut_to_bytes
+from .output_truncation import format_size, head_cut_to_bytes, tail_cut_to_bytes
+from .tty_output import TtyRedrawCollapser
 
 log = logging.getLogger(__name__)
 
@@ -49,6 +50,10 @@ class StreamCollector:
         self._max_lines = max_lines
         self._secret_values = tuple(secret_values)
         self._decoder = codecs.getincrementaldecoder("utf-8")("replace")
+        # #2777: CR-driven TTY redraws (progress bars, status trees) are
+        # collapsed to their settled frames before anything is counted,
+        # spilled, or previewed.
+        self._collapser = TtyRedrawCollapser()
         self._tail = ""  # rolling tail (decoded), bounded to max_bytes
         self._newline_count = 0
         self._open_line = False  # decoded so far doesn't end with a newline
@@ -58,6 +63,7 @@ class StreamCollector:
         self.spilled = False  # spill file opened (stays true after close)
         self._spill_failed = False
         self._disk_capped = False
+        self._finished = False
 
     @property
     def tail(self) -> str:
@@ -86,11 +92,18 @@ class StreamCollector:
 
     def finish(self) -> None:
         """Flush the incremental decoder at EOF (a partial multibyte character
-        at the end of the stream decodes to U+FFFD — valid, never a crash)."""
+        at the end of the stream decodes to U+FFFD — valid, never a crash),
+        then flush the collapser's trailing open line. Idempotent: callers on
+        every exit path (including cancelled readers) may call it."""
+        if self._finished:
+            return
+        self._finished = True
+        self._feed_text(self._collapser.finish(), 0)
         self._feed_text(self._decoder.decode(b"", final=True), 0)
 
     def _feed_text(self, text: str, raw_bytes: int) -> None:
         self.total_bytes += raw_bytes
+        text = self._collapser.feed(text)
         if not text:
             return
         self._newline_count += text.count("\n")
@@ -116,6 +129,16 @@ class StreamCollector:
                     )
                     self._disk_capped = True
             else:
+                remaining = self._disk_cap - self._spilled_bytes
+                if len(text.encode("utf-8")) > remaining:
+                    # Never overshoot the cap: cut at a character boundary.
+                    text = head_cut_to_bytes(text, remaining)
+                    if not self._disk_capped:
+                        log.warning(
+                            f"[stream-output] output artifact {self._path} reached the disk cap "
+                            f"({format_size(self._disk_cap)}); stopping writes, preview continues"
+                        )
+                        self._disk_capped = True
                 try:
                     self._spill.write(text)
                     self._spilled_bytes += len(text.encode("utf-8"))
@@ -131,7 +154,8 @@ class StreamCollector:
     def _open_spill(self) -> None:
         """Open the artifact and write everything captured so far (the
         untrimmed tail); live chunks follow, so every decoded piece lands in
-        the file exactly once."""
+        the file exactly once. The initial write is bounded by the disk cap,
+        like every live write after it."""
         try:
             self._path.parent.mkdir(parents=True, exist_ok=True)
             self._spill = open(self._path, "w", encoding="utf-8")
@@ -139,9 +163,17 @@ class StreamCollector:
             log.warning(f"[stream-output] could not open output artifact {self._path}: {exc}")
             self._spill_failed = True
             return
+        initial = self._tail
+        if len(initial.encode("utf-8")) > self._disk_cap:
+            initial = tail_cut_to_bytes(initial, self._disk_cap)
+            self._disk_capped = True
+            log.warning(
+                f"[stream-output] output artifact {self._path} reached the disk cap "
+                f"({format_size(self._disk_cap)}) at first spill; stopping writes, preview continues"
+            )
         try:
-            self._spill.write(self._tail)
-            self._spilled_bytes = len(self._tail.encode("utf-8"))
+            self._spill.write(initial)
+            self._spilled_bytes = len(initial.encode("utf-8"))
         except OSError as exc:
             log.warning(f"[stream-output] output artifact write failed ({self._path}): {exc}")
             self.close()

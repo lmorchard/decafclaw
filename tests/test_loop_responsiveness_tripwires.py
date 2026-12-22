@@ -27,6 +27,11 @@ deaf while the blocking call ran:
    ``/proc`` reads, ``os.statvfs``, and ``os.listdir`` directly on the
    loop — the watchdog caught ``_read_text`` on ``MainThread`` mid-freeze
    (#2366).
+9. The garden skill's ``tool_vault_link_opportunities`` compiled a giant
+   alternation regex over every agent-page title and ran ``finditer`` plus
+   per-match line counting inline on the loop during scheduled garden runs;
+   the watchdog caught ``pattern.finditer`` on ``MainThread`` mid-freeze
+   (#2747).
 
 The pattern follows ``contrib/skills/scavenger/test_env_exec_event_loop.py``
 (#2216): a ticker task counts event-loop iterations while a fake blocking
@@ -53,6 +58,7 @@ from decafclaw.http_server import create_app
 from decafclaw.media import ToolResult
 from decafclaw.notification_channels import ntfy as ntfy_mod
 from decafclaw.retrieval_telemetry import _retrieval_path, make_retrieval_telemetry_subscriber
+from decafclaw.skills.garden import tools as garden_tools
 from decafclaw.skills.newsletter import tools as newsletter_tools
 from decafclaw.skills.vault import tools as vault_tools
 from decafclaw.web import vault_routes
@@ -1002,4 +1008,47 @@ async def test_api_host_endpoint_offloads_snapshot_off_loop(config, monkeypatch)
     assert sample.get("advanced", 0) >= NEEDED_TICKS, (
         f"event loop was starved: only {sample.get('advanced', 0)} tick(s) advanced during "
         "the /api/host snapshot — collect_static is back inline on the loop (#2366)"
+    )
+
+
+# -- 13. Garden skill tool: link-opportunity regex scan off the loop ---------
+#
+# ``tool_vault_link_opportunities`` collated every agent-page title into one
+# giant alternation regex, compiled it, and ran ``finditer`` plus per-match
+# line counting inline on the event loop during scheduled garden runs; the
+# ``/ping`` canary went deaf while the scan ran (watchdog capture
+# ``freeze-20261220T030318Z.txt`` shows ``pattern.finditer`` on ``MainThread``,
+# #2747). The scan now lives in ``_scan_link_opportunities`` and is run
+# through ``asyncio.to_thread``.
+
+
+@pytest.mark.asyncio
+async def test_vault_link_opportunities_does_not_block_loop_during_title_scan(config, monkeypatch):
+    """``tool_vault_link_opportunities`` must offload its title scan (#2747).
+
+    The scan compiles a regex alternation over every page title and evaluates
+    it across every page body — CPU-bound work that froze the whole server
+    during the nightly garden run. The fake scan only returns once the loop
+    has proven it is still turning; run inline on the loop, the ticker cannot
+    advance and the sample is 0 — exactly the production freeze.
+    """
+    ticks: list = []
+    done = asyncio.Event()
+    sample: dict = {}
+    monkeypatch.setattr(
+        garden_tools,
+        "_scan_link_opportunities",
+        _loop_probe(sample, ticks, result=ToolResult(text="scan complete", data={"opportunities": []})),
+    )
+
+    result = await _run_while_ticking(
+        lambda: garden_tools.tool_vault_link_opportunities(_tool_ctx(config)),
+        ticks,
+        done,
+    )
+
+    assert result.data == {"opportunities": []}
+    assert sample.get("advanced", 0) >= NEEDED_TICKS, (
+        f"event loop was starved: only {sample.get('advanced', 0)} tick(s) advanced during "
+        "the link-opportunity title scan — _scan_link_opportunities is back inline on the loop (#2747)"
     )

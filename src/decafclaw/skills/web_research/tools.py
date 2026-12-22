@@ -22,7 +22,9 @@ Reading and extraction (#2618):
   transformation of the page content into schema-shaped JSON.
 
 Fetch tiers (see ``fetch.py``): direct httpx -> optional Exa ``/contents``
-(``EXA_API_KEY``) -> optional remote-browser endpoint. No API key is required
+(``EXA_API_KEY``) -> optional remote-browser endpoint: either an HTTP
+wrapper (``WEB_RESEARCH_BROWSER_URL``) or a native Chrome DevTools Protocol
+endpoint (``WEB_RESEARCH_BROWSER_CDP_URL``, #2775). No API key is required
 for the direct tier.
 """
 
@@ -87,6 +89,7 @@ class SkillConfig:
         default=20.0, metadata={"env_alias": "WEB_RESEARCH_EXA_LIVECRAWL_TIMEOUT_SEC"}
     )
     exa_include_links: bool = field(default=True, metadata={"env_alias": "WEB_RESEARCH_EXA_INCLUDE_LINKS"})
+    exa_max_links: int = field(default=10, metadata={"env_alias": "WEB_RESEARCH_EXA_MAX_LINKS"})
     exa_subpages: int = field(default=0, metadata={"env_alias": "WEB_RESEARCH_EXA_SUBPAGES"})
     exa_subpage_target: str = field(default="", metadata={"env_alias": "WEB_RESEARCH_EXA_SUBPAGE_TARGET"})
     # Provider order: the first entry is primary; the rest are fallbacks.
@@ -102,6 +105,10 @@ class SkillConfig:
     retry_backoff_sec: float = 0.5
     # Page/PDF fetching.
     browser_endpoint_url: str = field(default="", metadata={"env_alias": "WEB_RESEARCH_BROWSER_URL"})
+    # Tier-3 native CDP endpoint (#2775), e.g. http://mandelbrot3:9222 or
+    # ws://host:9222/devtools/browser/<id>. Takes precedence over
+    # browser_endpoint_url (the HTTP wrapper) when both are set.
+    browser_cdp_url: str = field(default="", metadata={"env_alias": "WEB_RESEARCH_BROWSER_CDP_URL"})
     model_name: str = field(default="", metadata={"env_alias": "WEB_RESEARCH_MODEL"})
     fetch_timeout_sec: float = field(default=30.0, metadata={"env_alias": "WEB_RESEARCH_FETCH_TIMEOUT_SEC"})
     max_bytes: int = field(default=5_000_000, metadata={"env_alias": "WEB_RESEARCH_MAX_BYTES"})
@@ -124,10 +131,11 @@ def init(config: Any, skill_config: SkillConfig) -> None:
     """Store the resolved skill config. Called by the skill loader on activation."""
     _skill_config.init(skill_config)
     log.info(
-        "web_research configured (providers: %s; exa=%s, browser_endpoint=%s, model=%s)",
+        "web_research configured (providers: %s; exa=%s, browser_endpoint=%s, browser_cdp=%s, model=%s)",
         ", ".join(p.name for p in _build_providers(skill_config)) or "none",
         bool(skill_config.exa_api_key),
         skill_config.browser_endpoint_url or "(none)",
+        skill_config.browser_cdp_url or "(none)",
         skill_config.model_name or "(default)",
     )
 
@@ -320,9 +328,11 @@ def _fetch_config() -> FetchConfig:
         exa_max_age_hours=sc.exa_max_age_hours,
         exa_livecrawl_timeout_sec=sc.exa_livecrawl_timeout_sec,
         exa_include_links=sc.exa_include_links,
+        exa_max_links=sc.exa_max_links,
         exa_subpages=sc.exa_subpages,
         exa_subpage_target=sc.exa_subpage_target,
         browser_endpoint_url=sc.browser_endpoint_url,
+        browser_cdp_url=sc.browser_cdp_url,
     )
 
 
