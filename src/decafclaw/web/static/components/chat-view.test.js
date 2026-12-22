@@ -1485,3 +1485,188 @@ describe('chat-view bounded transcript window (#2711)', () => {
     expect(mountedRows(el).length).toBeLessThanOrEqual(40);
   });
 });
+
+describe('chat-view bottom follow survives a streaming burst (#2809)', () => {
+  const originalRO = globalThis.ResizeObserver;
+
+  class TestResizeObserver {
+    constructor(callback) {
+      this.callback = callback;
+    }
+    observe() {}
+    disconnect() {}
+  }
+
+  beforeEach(() => {
+    globalThis.ResizeObserver = TestResizeObserver;
+  });
+
+  afterEach(() => {
+    globalThis.ResizeObserver = originalRO;
+    document.body.innerHTML = '';
+  });
+
+  function nextFrame() {
+    return new Promise((resolve) => requestAnimationFrame(resolve));
+  }
+
+  /** Store with `count` unique messages; timestamps t0..tN-1 so row keys
+   * identify rows deterministically. */
+  function createBurstStore(count = 200) {
+    return Object.assign(new EventTarget(), {
+      currentConvId: 'conv-1',
+      currentMessages: Array.from({ length: count }, (_, i) => ({
+        role: i % 2 === 0 ? 'user' : 'assistant',
+        content: `message ${i}`,
+        timestamp: `t${i}`,
+      })),
+      streamingText: '',
+      streamingThinking: '',
+      streamingProvenance: {},
+      isBusy: true,
+      toolStatus: null,
+      pendingConfirms: [],
+      hasMore: false,
+      historyLoadCount: 0,
+      loadMoreHistory() {},
+    });
+  }
+
+  /**
+   * Emulate browser scroll geometry: a 600px viewport, a writable
+   * scrollHeight the test grows between store changes (the burst's late
+   * height jumps), and a clamping scrollTop setter like a browser's. jsdom
+   * performs no layout, so without this any pin trivially "reaches the
+   * bottom" and the #2809 latch cannot appear.
+   * @param {any} el
+   */
+  function emulateBurstGeometry(el) {
+    Object.defineProperty(el, 'clientHeight', { value: 600, configurable: true });
+    Object.defineProperty(el, 'scrollHeight', { value: 1000, configurable: true, writable: true });
+    let rawScrollTop = 0;
+    Object.defineProperty(el, 'scrollTop', {
+      configurable: true,
+      get: () => rawScrollTop,
+      set: (v) => {
+        rawScrollTop = Math.max(0, Math.min(v, el.scrollHeight - el.clientHeight));
+      },
+    });
+  }
+
+  /** Mount a chat-view with emulated burst geometry and a store attached. */
+  function mountBurst(store) {
+    const el = /** @type {any} */ (document.createElement('chat-view'));
+    emulateBurstGeometry(el);
+    el.store = store;
+    document.body.appendChild(el);
+    return el;
+  }
+
+  /** Bottom distance in px: 0 means the view sits at the content end. */
+  function bottomDistance(el) {
+    return el.scrollHeight - el.scrollTop - el.clientHeight;
+  }
+
+  /** Append `count` messages, growing the emulated geometry by 200px per
+   * change — the shape of a live burst: every chunk outgrows the geometry
+   * the previous pin chased. */
+  function appendBurstMessages(store, el, count) {
+    for (let i = 0; i < count; i++) {
+      store.currentMessages = [
+        ...store.currentMessages,
+        { role: 'assistant', content: `burst ${i}`, timestamp: `t-b${i}` },
+      ];
+      el.scrollHeight += 200;
+      store.dispatchEvent(new Event('change'));
+    }
+  }
+
+  it('keeps following when the tail grows under a pinned view (#2809 latch)', async () => {
+    const store = createBurstStore();
+    const el = mountBurst(store);
+    await nextFrame();
+    await nextFrame();
+    expect(bottomDistance(el)).toBeLessThanOrEqual(1);
+
+    // The tail grows 400px under the view with no scroll event (a late
+    // markdown render, a height jump between burst pins), then a new chunk
+    // arrives.
+    el.scrollHeight += 400;
+    store.currentMessages = [
+      ...store.currentMessages,
+      { role: 'assistant', content: 'burst 0', timestamp: 't-b0' },
+    ];
+    store.dispatchEvent(new Event('change'));
+    await nextFrame();
+    await nextFrame();
+
+    // A following view re-pins to the new tail. Sampling the distance at
+    // store-change time instead latches following off for the rest of the
+    // turn: the grown geometry reads >100px away, the button flips on, and
+    // no later chunk ever pins again.
+    expect(bottomDistance(el)).toBeLessThanOrEqual(1);
+    expect(el._showScrollBtn).toBe(false);
+  });
+
+  it('coalesces a burst of synchronous changes to one pin per frame', async () => {
+    const store = createBurstStore();
+    const el = mountBurst(store);
+    await nextFrame();
+    await nextFrame();
+    expect(bottomDistance(el)).toBeLessThanOrEqual(1);
+
+    // Count scrollTop writes through a setter spy.
+    let writes = 0;
+    let rawScrollTop = el.scrollTop;
+    Object.defineProperty(el, 'scrollTop', {
+      configurable: true,
+      get: () => rawScrollTop,
+      set: (v) => {
+        writes++;
+        rawScrollTop = Math.max(0, Math.min(v, el.scrollHeight - el.clientHeight));
+      },
+    });
+
+    appendBurstMessages(store, el, 10);
+    // The whole burst lands in one synchronous block: no pin may run per
+    // chunk — the follow pin is coalesced to one per frame.
+    expect(writes).toBe(0);
+
+    await nextFrame();
+    await nextFrame();
+    expect(bottomDistance(el)).toBeLessThanOrEqual(1);
+    // One coalesced chase per frame: a handful of writes, not one per chunk.
+    expect(writes).toBeGreaterThan(0);
+    expect(writes).toBeLessThanOrEqual(6);
+
+    // The view keeps following after the burst (no latch).
+    writes = 0;
+    appendBurstMessages(store, el, 1);
+    await nextFrame();
+    await nextFrame();
+    expect(bottomDistance(el)).toBeLessThanOrEqual(1);
+    expect(writes).toBeGreaterThan(0);
+  });
+
+  it('keeps a scrolled-up user\u2019s position through a burst (#2809)', async () => {
+    const store = createBurstStore();
+    const el = mountBurst(store);
+    await nextFrame();
+    await nextFrame();
+
+    // The user scrolls up to read history: following must stop.
+    el.scrollTop = 100;
+    el.dispatchEvent(new Event('scroll'));
+    expect(el._showScrollBtn).toBe(true);
+
+    appendBurstMessages(store, el, 5);
+    await nextFrame();
+    await nextFrame();
+
+    // Their position wins: no pin chases the burst, and the button stays
+    // available for the ride back down.
+    expect(el.scrollTop).toBe(100);
+    expect(el._showScrollBtn).toBe(true);
+    expect(bottomDistance(el)).toBeGreaterThan(100);
+  });
+});

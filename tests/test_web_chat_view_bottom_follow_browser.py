@@ -101,3 +101,188 @@ def test_browser_chat_view_bottom_follow_reaches_true_bottom(built_static, chrom
         }"""
         )
         assert distance <= 1, f"view drifted {distance}px from the bottom after settling"
+
+
+def _mount_follow_store(page, conv_id, view_id):
+    """Mount a real chat-view over a 30-row store in a 600px box and wait
+    for the initial conversation-switch follow to reach the bottom."""
+    page.evaluate(
+        """async ({ convId, viewId }) => {
+        await import('/static/components/chat-view.js');
+        const store = Object.assign(new EventTarget(), {
+            currentConvId: convId,
+            currentMessages: Array.from({ length: 30 }, (_, i) => ({
+                role: i % 2 === 0 ? 'user' : 'assistant',
+                content: `Short message ${i}.`,
+                timestamp: `t${i}`,
+            })),
+            streamingText: '',
+            streamingThinking: '',
+            streamingProvenance: {},
+            isBusy: true,
+            toolStatus: null,
+            pendingConfirms: [],
+            hasMore: false,
+            historyLoadCount: 0,
+            loadMoreHistory() {},
+        });
+        const view = document.createElement('chat-view');
+        view.id = viewId;
+        view.style.height = '600px';
+        view.store = store;
+        window.__followStore = store;
+        document.body.append(view);
+        await view.updateComplete;
+    }""",
+        {"convId": conv_id, "viewId": view_id},
+    )
+    page.wait_for_function(
+        """(viewId) => {
+        const el = document.querySelector('#' + viewId);
+        return el && el.scrollHeight > el.clientHeight
+            && el.scrollHeight - el.scrollTop - el.clientHeight <= 1;
+    }""",
+        arg=view_id,
+    )
+
+
+def _burst_round(page, chunks=10):
+    """Deliver one round of the streaming burst: `chunks` store changes in a
+    single synchronous block (one animation frame), each appending a tall
+    paragraph to the streaming answer."""
+    page.evaluate(
+        """(chunks) => {
+        const store = window.__followStore;
+        for (let i = 0; i < chunks; i++) {
+            store.streamingText += '\\n\\n' + Array.from({ length: 4 }, (_, j) =>
+                `Streamed paragraph ${j} of burst chunk ${i}, tall enough to `
+                + 'outgrow the estimated row height the window math uses.').join(' ');
+            store.dispatchEvent(new Event('change'));
+        }
+    }""",
+        chunks,
+    )
+
+
+def _assert_pinned(page, view_id):
+    """The view sits at the true bottom with no New messages button."""
+    page.wait_for_function(
+        """(viewId) => {
+        const el = document.querySelector('#' + viewId);
+        return el && el.scrollHeight > el.clientHeight
+            && el.scrollHeight - el.scrollTop - el.clientHeight <= 1
+            && !el.querySelector('.scroll-to-bottom');
+    }""",
+        arg=view_id,
+        timeout=10000,
+    )
+
+
+def _burst_flow(page):
+    _mount_follow_store(page, "conv-burst", "burst-follow")
+
+    # Several rounds of 10 changes per frame, each round of tall text:
+    # the view must stay at the bottom at the end of every round.
+    for _round in range(5):
+        _burst_round(page)
+        _assert_pinned(page, "burst-follow")
+
+    # Turn end: the streamed text becomes a row; the view stays pinned
+    # with the newest row mounted.
+    page.evaluate(
+        """() => {
+        const store = window.__followStore;
+        store.currentMessages = [...store.currentMessages, {
+            role: 'assistant', content: store.streamingText, timestamp: 't-burst',
+        }];
+        store.streamingText = '';
+        store.isBusy = false;
+        store.dispatchEvent(new Event('change'));
+    }"""
+    )
+    page.wait_for_function(
+        """() => {
+        const el = document.querySelector('#burst-follow');
+        const rows = [...el.querySelectorAll('chat-message[data-row-key]')];
+        const last = rows[rows.length - 1];
+        return rows.length > 0
+            && last?.getAttribute('data-row-key')?.startsWith('t-burst|')
+            && el.scrollHeight - el.scrollTop - el.clientHeight <= 1;
+    }""",
+        timeout=10000,
+    )
+    # Geometry must stay converged after settling.
+    page.wait_for_timeout(300)
+    distance = page.evaluate(
+        """() => {
+        const el = document.querySelector('#burst-follow');
+        return el.scrollHeight - el.scrollTop - el.clientHeight;
+    }"""
+    )
+    assert distance <= 1, f"view drifted {distance}px from the bottom after settling"
+
+
+def test_browser_chat_view_bottom_follow_survives_streaming_burst(built_static, chromium, config):
+    """A following view keeps the tail through a burst of streamed chunks (#2809).
+
+    Ten store changes per animation frame outgrew the pin chain's shared
+    state: sibling chains stood each other down or declared convergence
+    against geometry a pending chunk had already outgrown, the view fell
+    behind, and the distance-sampled follow latched off for the rest of the
+    turn. Each round here must end with the view at the true bottom.
+    """
+    with browser_scenario(built_static, chromium, config) as scenario:
+        page = scenario.page
+        # The fixture lands on a bare page; load the real app CSS so the
+        # chat-view scroll container and block rows lay out as they do live.
+        page.add_style_tag(url=scenario.base + "/static/vendor/bundle/pico.min.css")
+        page.add_style_tag(url=scenario.base + "/static/style.css")
+        _burst_flow(page)
+
+
+def test_browser_chat_view_bottom_follow_honors_scrolled_up_user_during_burst(built_static, chromium, config):
+    """A user who scrolled up before the burst keeps their position (#2809).
+
+    The follow intent must not become a forced pin: the burst arrives, the
+    view stays where the user left it, and the New messages button is
+    available for the ride back down.
+    """
+    with browser_scenario(built_static, chromium, config) as scenario:
+        page = scenario.page
+        page.add_style_tag(url=scenario.base + "/static/vendor/bundle/pico.min.css")
+        page.add_style_tag(url=scenario.base + "/static/style.css")
+        _mount_follow_store(page, "conv-burst-up", "burst-up-follow")
+
+        # The user scrolls up to read history; the view must stop following.
+        page.evaluate(
+            """() => {
+            const el = document.querySelector('#burst-up-follow');
+            el.scrollTop = 200;
+            el.dispatchEvent(new Event('scroll'));
+        }"""
+        )
+        page.wait_for_function(
+            """() => {
+            const el = document.querySelector('#burst-up-follow');
+            return el && Boolean(el.querySelector('.scroll-to-bottom'));
+        }"""
+        )
+
+        for _round in range(3):
+            _burst_round(page)
+            page.wait_for_timeout(150)
+
+        distance = page.evaluate(
+            """() => {
+            const el = document.querySelector('#burst-up-follow');
+            return el.scrollHeight - el.scrollTop - el.clientHeight;
+        }"""
+        )
+        button = page.evaluate(
+            """() => {
+            const el = document.querySelector('#burst-up-follow');
+            return Boolean(el.querySelector('.scroll-to-bottom'));
+        }"""
+        )
+        assert button, "New messages button disappeared for a scrolled-up user"
+        assert distance > 100, f"scrolled-up user was pulled to the bottom (distance {distance}px)"

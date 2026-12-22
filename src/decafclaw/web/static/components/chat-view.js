@@ -134,18 +134,50 @@ export class ChatView extends LitElement {
   /** True while a bottom-pin chain is converging (#2774): the scroll listener
    * must not flip the button from geometry that is mid-change. */
   #pinning = false;
-  /** Depth of active bottom-pin chains (#2774): while > 0, #syncWindow must
-   * not re-derive the window at the stale scrollTop the convergence is
-   * working around. Mirrors #windowAnchorPending's guard for the load-more
-   * translation; a depth (not a flag) so overlapping chains cannot un-guard
-   * each other. */
-  #tailPinDepth = 0;
+  /** Set while a pin chain is active and a new follow request arrives
+   * (#2809): the running chain re-reads the latest geometry on its next
+   * pass instead of a sibling chain racing it on shared pin state. */
+  #pinRequested = false;
+  /** Follow intent (#2809): true while the view is at (or was just pinned
+   * to) the tail. Store changes re-pin on this intent instead of sampling
+   * the distance against geometry that a burst has already outgrown — the
+   * one-way latch that ended following for the rest of a turn. Only a
+   * user scroll away (or a pin standing down for one) clears it. */
+  #following = true;
+  /** Pending rAF handle for the coalesced follow pin (#2809): a burst of
+   * chunks schedules one pin per frame, not one chain per chunk. */
+  #followRaf = null;
+  /** ResizeObserver watching the streaming widgets' boxes (#2809): text
+   * that lands after the store change (image load, late markdown render)
+   * still pulls a following view down. */
+  #streamRO = null;
+  /** The streaming widgets #streamRO currently observes (#2809). */
+  #streamTargets = [];
   /** scrollHeight at the last pin, so the next pass knows whether the
    * geometry moved under the pin (#2774). */
   #lastPinScrollHeight = 0;
   /** scrollTop at the last pin, so a pass can tell "the user moved the view"
    * (stand down) from "the geometry moved under us" (re-pin) (#2774). */
   #lastPinnedScrollTop = 0;
+  /** scrollHeight seen at the last updated() pass (#2809): a shrink means
+   * the browser is about to clamp scrollTop — the tail-out replacement at
+   * turn end (streaming widget out, tall row still rendering in) does
+   * exactly that. */
+  #shrinkWatchHeight = -1;
+  /** performance.now() deadline until which a scrollTop move may be the
+   * browser's clamp rather than the user's scroll (#2809). */
+  #clampWindowUntil = 0;
+  /** scrollHeight of the latest observed shrink: the browser's clamp lands
+   * at that height minus the viewport, so a scroll event landing there is
+   * the clamp, not a user scroll (#2809). */
+  #clampTargetHeight = Infinity;
+
+  /** Whether the current scroll offset is the browser's clamp of scrollTop
+   * to the shrunken content end (#2809), not a user move. */
+  #isClampMove() {
+    return performance.now() < this.#clampWindowUntil
+      && Math.abs(this.scrollTop - (this.#clampTargetHeight - this.clientHeight)) <= 2;
+  }
 
   /**
    * Memoized transcript rows: the filtered view of `_messages`. The store
@@ -204,6 +236,7 @@ export class ChatView extends LitElement {
         // Conversation switched — scroll to bottom once messages arrive
         this._scrollOnLoad = true;
         this._showScrollBtn = false;
+        this.#following = true;
         this._savedScrollHeight = 0;
         this._loadingMore = false;
         this._loadMoreGen = null;
@@ -275,11 +308,17 @@ export class ChatView extends LitElement {
         // armed for the genuine prepend and fall through to the follow logic.
       }
 
+      // Follow on intent, not on a distance sample (#2809): while the view
+      // is following, every change re-pins through the frame-coalesced
+      // #scheduleFollowPin. Sampling the distance here read geometry a
+      // burst had already outgrown — one miss flipped the button on and
+      // latched following off for the rest of the turn, because nothing
+      // ever re-pinned.
       if (this._scrollOnLoad && this._messages.length > 0) {
         this._scrollOnLoad = false;
-        this.#scrollToBottom();
-      } else if (this.#isNearBottom()) {
-        this.#scrollToBottom();
+        this.#scheduleFollowPin();
+      } else if (this.#following) {
+        this.#scheduleFollowPin();
       } else {
         this._showScrollBtn = true;
       }
@@ -292,7 +331,19 @@ export class ChatView extends LitElement {
       // mid-change; the chain owns the button state instead of letting a
       // transient distance flicker it back on.
       if (this._resumeFollowing === null && !this.#pinning) {
-        this._showScrollBtn = !this.#isNearBottom();
+        // Only a position we did not pin to is user intent (#2809). The
+        // echo of our own pin lands at #lastPinnedScrollTop — but the tail
+        // may have grown under it in the meantime (windowed heights
+        // oscillate, the next chunk already rendered), so sampling the
+        // distance there reads stale and latches following off for the
+        // rest of the turn. A scroll event landing at the clamped content
+        // end is the browser clamping scrollTop after content collapsed
+        // (#2809), not the user; the row observers' pins chase the
+        // regrowth while the clamp window is open.
+        if (this.scrollTop !== this.#lastPinnedScrollTop && !this.#isClampMove()) {
+          this.#following = this.#isNearBottom();
+          this._showScrollBtn = !this.#following;
+        }
       }
       if (this._hasMore && !this._loadingMore && this.scrollTop < 100) {
         this.#handleLoadMore();
@@ -313,8 +364,29 @@ export class ChatView extends LitElement {
       this._resizeObserver.observe(this);
       // Row heights feed the window math: observe mounted rows so a height
       // change (expanded tool result, image load) re-enters the cache
-      // without waiting for the next scroll (#2711).
-      this.#rowObserver = new ResizeObserver(() => this.#scheduleWindowUpdate());
+      // without waiting for the next scroll (#2711). While following, a
+      // height change also owes a pin (#2809): the convergence chain's
+      // passes are bounded, and a tall row whose markdown finishes
+      // rendering after the chain ends would otherwise strand the view
+      // above the tail. Overlapping schedules coalesce through the single
+      // in-flight chain (#pinRequested). The button state gates the pin
+      // the way the host observer's does: a visible button means the user
+      // owns the scroll position.
+      this.#rowObserver = new ResizeObserver(() => {
+        this.#scheduleWindowUpdate();
+        if (this.#following && !this._showScrollBtn) this.#scheduleFollowPin();
+      });
+      // The streaming widgets render after the windowed slice and carry no
+      // row key, so #rowObserver never sees them grow; the host observer
+      // sees no size change because the container's box is fixed (#2809).
+      // Watch their boxes so text that lands after the store change — an
+      // image load, a late markdown render — still pulls a following view
+      // down.
+      this.#streamRO = new ResizeObserver(() => {
+        if (this.#streamTargets.length > 0 && this.#following && !this._showScrollBtn) {
+          this.#scheduleFollowPin();
+        }
+      });
     }
     // Mobile browsers move the scroll offset while the page is hidden or
     // unfocused — screen lock/unlock, app switch, tab restoration, bfcache,
@@ -365,9 +437,16 @@ export class ChatView extends LitElement {
     this._resizeObserver = null;
     this.#rowObserver?.disconnect();
     this.#rowObserver = null;
+    this.#streamRO?.disconnect();
+    this.#streamRO = null;
+    this.#streamTargets = [];
     if (this.#windowRaf !== null) {
       cancelAnimationFrame(this.#windowRaf);
       this.#windowRaf = null;
+    }
+    if (this.#followRaf !== null) {
+      cancelAnimationFrame(this.#followRaf);
+      this.#followRaf = null;
     }
     document.removeEventListener('visibilitychange', this._onVisibilityChange);
     window.removeEventListener('blur', this._onWindowBlur);
@@ -391,6 +470,23 @@ export class ChatView extends LitElement {
     // before the browser paints, so setting _window here re-renders within
     // the same frame — no flash of unwindowed rows.
     this.#syncWindow();
+    // Watch for scrollHeight shrinks (#2809): when content above the
+    // bottom collapses (the tail-out replacement at turn end, window churn
+    // unmounting rows), the browser clamps scrollTop to the shrunken end
+    // and fires a scroll event for it. That event must not read as a user
+    // scroll-up, or following latches off for the rest of the turn.
+    const sh = this.scrollHeight;
+    if (this.#shrinkWatchHeight >= 0 && sh < this.#shrinkWatchHeight) {
+      // Each clamp lands at the latest shrunken height, so track that one
+      // — not the minimum: window churn makes scrollHeight oscillate, and
+      // an early transient dip would mispredict the next clamp's target.
+      this.#clampTargetHeight = sh;
+      this.#clampWindowUntil = performance.now() + 150;
+    }
+    this.#shrinkWatchHeight = sh;
+    // Point the streaming-widget observer at the current streaming row(s)
+    // (#2809).
+    this.#syncStreamingObserver();
   }
 
   /** The transcript rows to window over: the memoized visible-message
@@ -445,8 +541,10 @@ export class ChatView extends LitElement {
     // is momentarily stale; re-deriving now would unmount the anchored rows.
     // The anchor rAF clears the flag and re-syncs at the pinned position.
     // While a bottom-pin chain converges (#2774), the same staleness applies:
-    // the chain owns the window until it settles.
-    if (this.#windowAnchorPending || this.#tailPinDepth > 0) return;
+    // the chain owns the window until it settles. With the single in-flight
+    // chain (#2809) that window is only ever owned for one chase at a time,
+    // so a burst cannot starve this path.
+    if (this.#windowAnchorPending || this.#pinning) return;
     const { list, keys } = this.#visible();
     // Feed measured heights into the cache (#2711).
     this.#measureMountedRows();
@@ -484,17 +582,66 @@ export class ChatView extends LitElement {
     });
   }
 
+  /**
+   * Point the streaming-widget observer at the current streaming row(s)
+   * (#2809). The widgets carry `data-follow-stream`; when the streaming text
+   * empties (turn end) the observation is dropped. The stub-safe
+   * disconnect-then-observe pattern keeps every test ResizeObserver (which
+   * implements only observe/disconnect) working.
+   */
+  #syncStreamingObserver() {
+    if (!this.#streamRO) return;
+    const targets = (this._streamingText || this._streamingThinking)
+      ? Array.from(this.querySelectorAll('[data-follow-stream]'))
+      : [];
+    if (targets.length === this.#streamTargets.length
+      && targets.every((t, i) => t === this.#streamTargets[i])) return;
+    this.#streamRO.disconnect();
+    this.#streamTargets = targets;
+    for (const t of targets) this.#streamRO.observe(t);
+  }
+
   #scrollToBottom() {
     // First pin is synchronous, matching the historical timing: callers
     // (resize handler, resume paths, tests) that read scrollTop immediately
     // after this call see the pin land. The convergence passes that follow
     // refine it as the tail rows measure (#2774).
+    this.#following = true;
+    this.#pinNow();
+  }
+
+  /** The immediate pin: land scrollTop at the current scrollHeight, then
+   * run the bounded convergence passes (#2774). */
+  #pinNow() {
     this.scrollTop = this.scrollHeight;
     this._showScrollBtn = false;
     this.#lastPinnedScrollTop = this.scrollTop;
     this.#lastPinScrollHeight = this.scrollHeight;
     this.#syncWindow();
     this.#pinToBottom(BOTTOM_PIN_PASSES);
+  }
+
+  /**
+   * Frame-coalesced follow pin for store-change-driven following (#2809).
+   * The follow intent updates synchronously; the pin itself runs at most
+   * once per frame, at the post-render scrollHeight, so a burst of chunks
+   * costs one chase per frame instead of one contending chain per chunk.
+   * Sibling chains sharing #lastPinnedScrollTop / #lastPinScrollHeight made
+   * each other stand down or declare "converged" against geometry a pending
+   * chunk had already outgrown — the tail was lost and never regained.
+   */
+  #scheduleFollowPin() {
+    this._showScrollBtn = false;
+    this.#following = true;
+    if (this.#followRaf !== null) return;
+    this.#followRaf = requestAnimationFrame(() => {
+      this.#followRaf = null;
+      // The user scrolled away between scheduling this pin and the frame
+      // landing: their position wins (#2809). The scroll listener keeps
+      // the button state consistent when that happens.
+      if (!this.#following) return;
+      this.#pinNow();
+    });
   }
 
   /**
@@ -507,16 +654,37 @@ export class ChatView extends LitElement {
    * tail rows, waits for them to render, measures them, and re-pins; the loop
    * ends when scrollHeight stops changing, when BOTTOM_PIN_PASSES runs out,
    * or when the user moves the view (their position wins).
+   *
+   * Single in-flight (#2809): a follow request that arrives while a chain is
+   * active only sets #pinRequested, and the running chain re-reads the latest
+   * geometry on its next pass. One chain means the stand-down and convergence
+   * comparisons never read state a sibling chain has overwritten.
    * @param {number} passesLeft Remaining mount→measure→pin passes.
    */
   async #pinToBottom(passesLeft) {
+    if (this.#pinning) {
+      this.#pinRequested = true;
+      return;
+    }
     this.#pinning = true;
-    this.#tailPinDepth++;
     try {
       while (passesLeft > 0) {
+        this.#pinRequested = false;
         // The user moved the view while we were converging: stand down and
         // let their position (and the scroll listener's button state) rule.
-        if (this.scrollTop !== this.#lastPinnedScrollTop) return;
+        // A move landing at the clamped content end is the browser
+        // clamping scrollTop after content collapsed, not the user
+        // (#2809): adopt the clamped position and keep chasing the
+        // regrowth.
+        if (this.scrollTop !== this.#lastPinnedScrollTop) {
+          if (this.#isClampMove()) {
+            this.#lastPinnedScrollTop = this.scrollTop;
+          } else {
+            this.#following = this.#isNearBottom();
+            this._showScrollBtn = !this.#following;
+            return;
+          }
+        }
         // Only chase the tail when there is scrollable overflow to pin
         // through; with none, the scroll-driven windowing rules as before
         // (#2711).
@@ -532,15 +700,15 @@ export class ChatView extends LitElement {
         this._showScrollBtn = false;
         this.#lastPinnedScrollTop = this.scrollTop;
         this.#lastPinScrollHeight = this.scrollHeight;
-        if (this.scrollHeight === previous) {
-          // Geometry settled at the pinned position: converged.
+        if (this.scrollHeight === previous && !this.#pinRequested) {
+          // Geometry settled at the pinned position and nothing new arrived
+          // while we were measuring: converged.
           return;
         }
         passesLeft--;
       }
     } finally {
-      this.#tailPinDepth--;
-      this.#pinning = this.#tailPinDepth > 0;
+      this.#pinning = false;
     }
   }
 
@@ -697,6 +865,7 @@ export class ChatView extends LitElement {
           return html`
             ${hasThinking ? html`
               <chat-message
+                data-follow-stream
                 .role=${'thinking'}
                 .content=${this._streamingThinking}
                 .provenance=${streamingProvenance}
@@ -705,6 +874,7 @@ export class ChatView extends LitElement {
             ` : ''}
             ${hasText ? html`
               <chat-message
+                data-follow-stream
                 .role=${'assistant'}
                 .content=${this._streamingText}
                 .provenance=${hasThinking ? NO_PROVENANCE : streamingProvenance}
