@@ -58,6 +58,15 @@ def find_repo_dir(start_path: Path | None = None) -> Path | None:
     return None
 
 
+def _display_ref(resolved: str, fallback: str) -> str:
+    """Branch name to show in user-facing messages (#2806).
+
+    Uses the resolved symbolic full name (e.g. ``origin/main``) when git
+    produced one, falling back to the raw candidate ref otherwise.
+    """
+    return resolved.strip() or fallback
+
+
 def get_busy_conversations(manager: Any, index: Any | None = None) -> list[str]:
     """Return names/IDs of all conversations with an active turn."""
     if not manager:
@@ -156,7 +165,7 @@ async def perform_self_update(
         )
     # Show the resolved branch name (e.g. origin/main) in user-facing messages
     # instead of the raw @{u} placeholder (#2806).
-    display_ref = resolved.strip() or candidate_ref
+    display_ref = _display_ref(resolved, candidate_ref)
 
     # 5. Check if fast-forwardable
     ret, stdout, stderr = await runner(["git", "merge-base", "--is-ancestor", "HEAD", candidate_ref], target_repo, None)
