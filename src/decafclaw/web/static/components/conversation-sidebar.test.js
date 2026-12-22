@@ -124,6 +124,75 @@ describe('conversation-sidebar section selector', () => {
   });
 });
 
+// Temporary chat (#2799): while an ephemeral conversation is active, the
+// sidebar header carries a persistent, unambiguous marker, so a person never
+// mistakes the chat for a saved one. No new drawer — the existing header
+// region only.
+describe('conversation-sidebar ephemeral marker (#2799)', () => {
+  /** @type {any} */
+  let sidebar;
+
+  afterEach(() => {
+    sidebar?.remove();
+    vi.restoreAllMocks();
+  });
+
+  /** @param {object} [storeOverrides] */
+  async function mountWith(storeOverrides = {}) {
+    const store = Object.assign(new EventTarget(), {
+      currentConvId: 'c1',
+      conversations: [{ conv_id: 'c1', title: 'Trip planning' }],
+      folders: [],
+      archivedConversations: [],
+      archivedFolders: [],
+      systemConversations: [],
+      systemFolders: [],
+      contextUsage: 0,
+      contextLimit: 0,
+      activeModel: '',
+      availableModels: [],
+      defaultModel: '',
+      selectConversation: vi.fn(),
+      listConversations: vi.fn(),
+      listSessions: vi.fn(),
+      listArchivedConversations: vi.fn(),
+      listSystemConversations: vi.fn(),
+      createConversation: vi.fn(),
+      isEphemeral: () => false,
+      ...storeOverrides,
+    });
+    sidebar = /** @type {any} */ (document.createElement('conversation-sidebar'));
+    document.body.append(sidebar);
+    sidebar.store = store;
+    await sidebar.updateComplete;
+    return { sidebar, store };
+  }
+
+  it('marks the header while an ephemeral conversation is active', async () => {
+    const { sidebar } = await mountWith({ isEphemeral: (/** @type {string} */ id) => id === 'c1' });
+    const badge = sidebar.querySelector('.sidebar-header .ephemeral-badge');
+    expect(badge).toBeTruthy();
+    expect(badge?.textContent).toBe('Temporary');
+  });
+
+  it('shows no marker for an ordinary conversation', async () => {
+    const { sidebar } = await mountWith({ isEphemeral: () => false });
+    expect(sidebar.querySelector('.sidebar-header .ephemeral-badge')).toBeFalsy();
+  });
+
+  it('the marker follows the selected conversation', async () => {
+    const { sidebar, store } = await mountWith({
+      currentConvId: '',
+      isEphemeral: (/** @type {string} */ id) => id === 'temp1',
+    });
+    expect(sidebar.querySelector('.sidebar-header .ephemeral-badge')).toBeFalsy();
+    store.currentConvId = 'temp1';
+    store.dispatchEvent(new Event('change'));
+    await sidebar.updateComplete;
+    expect(sidebar.querySelector('.sidebar-header .ephemeral-badge')?.textContent).toBe('Temporary');
+  });
+});
+
 // #1407 — the model picker, context usage meter and inspector live in
 // <conversation-controls>; its behavior is covered by conversation-controls.test.js.
 // #2608 moved the controls element out of the sidebar into #chat-layout so

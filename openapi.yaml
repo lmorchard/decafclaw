@@ -274,6 +274,10 @@ paths:
                   default: ''
                   title: Agent
                   type: string
+                ephemeral:
+                  default: false
+                  title: Ephemeral
+                  type: boolean
               title: ConversationCreateRequest
               type: object
   /api/conversations/home:

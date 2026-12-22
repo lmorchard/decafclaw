@@ -535,6 +535,12 @@ class ConversationCreateRequest(BaseModel):
     #: Specialist profile name (``agents/<name>.md``, ``mode: session|all``)
     #: the new session boots pinned to (#2339); "" for an ordinary session.
     agent: str = ""
+    #: ``true`` asks for a Temporary chat (#2799): the "+ New" menu's
+    #: "Temporary chat" entry sends it through this same create path. The
+    #: persistence behaviour that honours the flag is the sibling backend
+    #: child (#2798); until it lands the handler below ignores the field,
+    #: so an ephemeral create persists exactly like an ordinary one.
+    ephemeral: bool = False
 
 
 class ConversationCreateResponse(TypedDict):

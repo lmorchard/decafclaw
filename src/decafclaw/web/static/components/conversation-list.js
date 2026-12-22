@@ -299,6 +299,19 @@ export class ConversationList extends LitElement {
   }
 
   /**
+   * Create a Temporary (ephemeral) chat (#2799): the same create path as
+   * #handleNew with the ephemeral flag set, so the store tracks the
+   * conversation in memory and the sidebar lists it while the tab is open.
+   * Model parity with #handleNew, but never a folder: folder assignment
+   * writes folder-index state, and a throwaway chat must not leave traces
+   * (the backend lifecycle is sibling #2798).
+   */
+  #handleTemporary() {
+    const model = this.store?.activeModel || this.store?.defaultModel || '';
+    this.store?.createConversation('', model, '', '', true);
+  }
+
+  /**
    * Launch a standalone specialist session (#2339). Mirrors #handleNew's
    * folder/model parity: create in the folder being viewed, on the current
    * model, pinned to the chosen profile (the server persists the binding
@@ -701,10 +714,12 @@ export class ConversationList extends LitElement {
   }
 
   /**
-   * The portaled new-session menu (#2519, #2622): ordinary Chat first, then a
-   * single Specialist row when standalone profiles exist — its flyout lists
-   * one item per profile (#2339). Choosing an item creates the session in the
-   * folder being viewed on the current model and closes the menu.
+   * The portaled new-session menu (#2519, #2622, #2799): ordinary Chat
+   * first, then Temporary chat, then a single Specialist row when standalone
+   * profiles exist — its flyout lists one item per profile (#2339). Choosing
+   * an item creates the session in the folder being viewed on the current
+   * model and closes the menu (Temporary chat excepted: it never takes a
+   * folder, #2799).
    * @returns {import('lit').TemplateResult | typeof nothing}
    */
   #newSessionMenu() {
@@ -725,6 +740,20 @@ export class ConversationList extends LitElement {
         >
           <span class="new-session-menu-item-name">Chat</span>
           <span class="new-session-menu-item-desc">A new ordinary chat</span>
+        </button>
+        <button
+          type="button"
+          role="menuitem"
+          class="new-session-menu-item"
+          title="Start a temporary chat that is not saved to history"
+          @click=${(/** @type {MouseEvent} */ e) => {
+            e.stopPropagation();
+            this._newSessionMenuOpen = false;
+            this.#handleTemporary();
+          }}
+        >
+          <span class="new-session-menu-item-name">Temporary chat</span>
+          <span class="new-session-menu-item-desc">A chat that is not saved to history</span>
         </button>
         ${agents.length ? html`
           <button
@@ -1136,16 +1165,49 @@ export class ConversationList extends LitElement {
   /**
    * Session groups for the active section, read from the store: server-grouped
    * sessions (#1115) when present, else client-side grouping of the flat list.
+   * Temporary chats (#2799) are excluded: they render in their own group from
+   * the store's in-memory set, and the server listing may still carry them
+   * (the backend lifecycle is sibling #2798) — including them here would
+   * double the row.
    * @returns {Array}
    */
   #sessionGroups() {
-    const sessions = this.store?.sessions || [];
+    const ephemeralRoots = new Set(
+      (this.store?.ephemeralConversations || []).map((c) => c.conv_id),
+    );
+    /** @param {string} convId */
+    const isEphemeral = (convId) => ephemeralRoots.has(parentConvIdOf(convId) || convId);
+    const sessions = (this.store?.sessions || []).filter((g) => !isEphemeral(g.session_id));
     if (sessions.length > 0) return sessions;
     // Pinned sessions render in their own section. The flat fallback still
     // contains a top-level pinned root, so drop it to avoid a duplicate row
     // (#2144).
     const pinnedRoots = new Set((this.store?.pinnedSessions || []).map((s) => s.session_id));
-    return this.#groupSessions(this.store?.conversations || []).filter((g) => !pinnedRoots.has(g.session_id));
+    return this.#groupSessions((this.store?.conversations || []).filter((c) => !isEphemeral(c.conv_id)))
+      .filter((g) => !pinnedRoots.has(g.session_id));
+  }
+
+  /**
+   * The Temporary chats created in this tab (#2799): one group above the
+   * pinned section, listed while the tab is open. The rows carry no kebab
+   * menu — an ephemeral conversation is not persisted, so there is nothing
+   * to archive, pin, move, rename, or "restore".
+   * @returns {import('lit').TemplateResult | typeof nothing}
+   */
+  #renderEphemeralSection() {
+    if (this._chatSection !== '') return nothing;
+    const convs = this.store?.ephemeralConversations || [];
+    if (convs.length === 0) return nothing;
+    return html`
+      <div class="conv-ephemeral" aria-label="Temporary chats">
+        <div class="conv-ephemeral-heading">Temporary</div>
+        ${convs.map((c) => html`
+          <div class="conv-session">
+            ${this.#renderConversationItem(c, { isActive: c.conv_id === this.#activeId })}
+          </div>
+        `)}
+      </div>
+    `;
   }
 
   /**
@@ -1609,6 +1671,9 @@ export class ConversationList extends LitElement {
   #sectionEmpty({ conversations, folders }) {
     if (conversations.length > 0 || folders.length > 0) return false;
     if (this._chatSection !== '') return true;
+    // A Temporary group (#2799) is content: the empty-state placeholder must
+    // not render above it.
+    if ((this.store?.ephemeralConversations || []).length > 0) return false;
     return (this.store?.sessions || []).length === 0 && (this.store?.pinnedSessions || []).length === 0;
   }
 
@@ -1674,6 +1739,7 @@ export class ConversationList extends LitElement {
       <div class="conv-list" aria-busy=${this.#sectionLoading ? 'true' : 'false'}>
         ${this.#renderSearchBox()}
         ${this._searchQuery.trim() ? this.#renderSearchResults() : html`
+        ${this.#renderEphemeralSection()}
         ${this.#renderPinnedSection()}
         ${this.#renderChatBreadcrumbs()}
         ${folders.map(f => {

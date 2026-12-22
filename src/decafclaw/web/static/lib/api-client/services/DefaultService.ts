@@ -363,6 +363,7 @@ export class DefaultService {
             folder?: string;
             effort?: string;
             agent?: string;
+            ephemeral?: boolean;
         },
     ): CancelablePromise<ConversationCreateResponse> {
         return __request(OpenAPI, {

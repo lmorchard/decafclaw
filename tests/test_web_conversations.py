@@ -348,6 +348,22 @@ async def test_create_conv_route(authed_client):
 
 
 @pytest.mark.asyncio
+async def test_create_conv_route_accepts_ephemeral_flag(authed_client):
+    """#2799: the "+ New → Temporary chat" entry sends ``ephemeral: true``
+    through this same create path. The route accepts the flag (the OpenAPI
+    request schema declares it); the persistence behaviour that honours it is
+    the sibling backend child (#2798), so until that lands the conversation
+    persists exactly like an ordinary one."""
+    resp = await authed_client.post("/api/conversations", json={"title": "Scratch", "ephemeral": True})
+    assert resp.status_code == 201
+    conv_id = resp.json()["conv_id"]
+    # Contract pin for the interim: the flag does not change persistence yet.
+    resp = await authed_client.get("/api/conversations")
+    assert resp.status_code == 200
+    assert any(c["conv_id"] == conv_id for c in resp.json()["conversations"])
+
+
+@pytest.mark.asyncio
 async def test_list_convs_route(authed_client):
     await authed_client.post("/api/conversations", json={"title": "Chat 1"})
     await authed_client.post("/api/conversations", json={"title": "Chat 2"})
@@ -1570,9 +1586,11 @@ def test_lifecycle_openapi_contracts(app):
     schema = app.openapi()
     create = schema["paths"]["/api/conversations"]["post"]
     body = create["requestBody"]["content"]["application/json"]["schema"]
-    assert set(body["properties"]) == {"title", "model", "folder", "effort", "agent"}
-    for field in body["properties"].values():
-        assert field["type"] == "string"
+    # The Temporary chat flag (#2799) rides the same create request as a
+    # boolean; every other input stays a string.
+    assert set(body["properties"]) == {"title", "model", "folder", "effort", "agent", "ephemeral"}
+    for name, field in body["properties"].items():
+        assert field["type"] == ("boolean" if name == "ephemeral" else "string")
     response = create["responses"]["201"]["content"]["application/json"]["schema"]
     model = schema["components"]["schemas"][response["$ref"].split("/")[-1]]
     assert set(model["required"]) == {"conv_id", "title", "created_at", "updated_at"}
