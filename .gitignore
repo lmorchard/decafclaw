@@ -25,3 +25,8 @@ evals/suggested_prompt/*.jsonl
 # keeps a stray run from dirtying the tree; it does not change where state is
 # written when DECAFCLAW_WORKSPACE is set.
 contrib/skills/*/skill-state/
+
+# The browser extension loads from a platform-specific manifest copied over
+# manifest.json (see contrib/browser-extension/README.md); never commit the
+# copy — which platform it holds is a local load-time choice.
+contrib/browser-extension/manifest.json
