@@ -329,7 +329,9 @@ class ConversationIndex:
         convs.sort(key=lambda c: c.updated_at, reverse=True)
         return convs
 
-    def create(self, user_id: str, title: str = "", agent_profile: str = "", ephemeral: bool = False) -> ConversationMeta:
+    def create(
+        self, user_id: str, title: str = "", agent_profile: str = "", ephemeral: bool = False
+    ) -> ConversationMeta:
         """Create a new conversation. Returns the metadata.
 
         ``agent_profile`` records the specialist badge for standalone

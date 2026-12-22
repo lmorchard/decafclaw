@@ -668,7 +668,9 @@ async def create_conversation(request: Request, username: str) -> JSONResponse:
     from .conversations import ConversationIndex
 
     index = ConversationIndex(config)
-    conv = index.create(username, title=body.get("title", ""), agent_profile=profile.name if profile else "", ephemeral=ephemeral)
+    conv = index.create(
+        username, title=body.get("title", ""), agent_profile=profile.name if profile else "", ephemeral=ephemeral
+    )
     if folder and not ephemeral:
         # Folders organize the persistent sidebar; an ephemeral conversation
         # has no sidebar entry (#2798), so the assignment would be dead

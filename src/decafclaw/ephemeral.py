@@ -11,7 +11,7 @@ everywhere at once:
 - :mod:`decafclaw.inbox` keeps queued turns in memory for ephemeral ids;
 - ``ConversationManager`` marks conversations ephemeral, restores per-turn
   context flags (``ctx.ephemeral``, ``ctx.skip_vault_retrieval``), and
-  enforces the idle TTL (:data:`conversation_manager.EPHEMERAL_IDLE_TTL_SEC`);
+  enforces the idle TTL (:data:`ephemeral_lifecycle.EPHEMERAL_IDLE_TTL_SEC`);
 - ``ConversationIndex`` resolves ephemeral ids in memory so the websocket
   ownership gates keep working without a disk record.
 
