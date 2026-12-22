@@ -10,6 +10,7 @@ import pytest
 from httpx import ASGITransport, AsyncClient
 from pydantic import ValidationError
 
+from decafclaw import ephemeral
 from decafclaw.archive import append_message
 from decafclaw.conversation_paths import conversation_dir
 from decafclaw.events import EventBus
@@ -350,17 +351,19 @@ async def test_create_conv_route(authed_client):
 @pytest.mark.asyncio
 async def test_create_conv_route_accepts_ephemeral_flag(authed_client):
     """#2799: the "+ New → Temporary chat" entry sends ``ephemeral: true``
-    through this same create path. The route accepts the flag (the OpenAPI
-    request schema declares it); the persistence behaviour that honours it is
-    the sibling backend child (#2798), so until that lands the conversation
-    persists exactly like an ordinary one."""
+    through this same create path. The route honours the flag through the
+    process-lifetime registry (#2798): the conversation lives in memory
+    only, so it never reaches the persisted listing."""
     resp = await authed_client.post("/api/conversations", json={"title": "Scratch", "ephemeral": True})
     assert resp.status_code == 201
     conv_id = resp.json()["conv_id"]
-    # Contract pin for the interim: the flag does not change persistence yet.
+    # The flag changes behaviour: the conversation is registered as
+    # ephemeral and stays out of the on-disk index listing.
+    assert ephemeral.is_ephemeral(conv_id)
     resp = await authed_client.get("/api/conversations")
     assert resp.status_code == 200
-    assert any(c["conv_id"] == conv_id for c in resp.json()["conversations"])
+    assert all(c["conv_id"] != conv_id for c in resp.json()["conversations"])
+    ephemeral.unmark_ephemeral(conv_id)
 
 
 @pytest.mark.asyncio

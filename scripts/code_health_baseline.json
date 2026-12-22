@@ -245,8 +245,8 @@
       "_reason": "#2515: adds the Talk to Moka browser scenario (+98 lines) \u2014 the Mise en Place inspector's dispatch buttons are a UI change, and the browser suite is the gate for live DOM wiring: it proves the section/row payloads dispatch, the panel closes on handoff, and Home resolves once through the real endpoint."
     },
     "tests/test_web_conversations.py": {
-      "lines": 2068,
-      "_reason": "#2799: adds the Temporary chat create-route test (+14) and updates the create-request OpenAPI contract test for the new boolean ephemeral field (+4). The route contract is the wire surface the + New menu's Temporary chat entry depends on, so it is pinned here next to the other conversation lifecycle contracts."
+      "lines": 2071,
+      "_reason": "#2799: adds the Temporary chat create-route test and updates the create-request OpenAPI contract test for the new boolean ephemeral field; after merging #2798 the route test was rewritten to pin the real lifecycle behaviour (in-memory registry, absent from the persisted listing) instead of the interim persistence pin (+3). The route contract is the wire surface the + New menu's Temporary chat entry depends on, so it is pinned here next to the other conversation lifecycle contracts."
     }
   }
 }

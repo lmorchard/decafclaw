@@ -35,7 +35,8 @@ The frontend is a zero-build-step ES module application (`src/decafclaw/web/stat
   group above the pinned section while the tab is open, and the sidebar header
   carries a `Temporary` badge so it is never mistaken for a saved chat. A
   reload drops the row — there is no "restore" affordance; the backend
-  persistence behaviour is the sibling child #2798. Home is
+  lifecycle (#2798) keeps the conversation in memory only: no archive, no
+  index entry, dropped on close, idle TTL, or restart. Home is
   not a button: the first Chats render of a page load ensures the store's
   listing includes the Home conversation (`GET /api/conversations/home`), so
   it lists as an ordinary row. See
