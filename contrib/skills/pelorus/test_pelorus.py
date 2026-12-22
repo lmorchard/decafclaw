@@ -47,6 +47,10 @@ LIVE_SCHEMA = {
     "wait": (["seconds"], ["seconds"]),
 }
 
+# Wire-required names the tool always supplies from its own Python default, so
+# the agent schema need not mark them required.
+TOOL_FILLED_DEFAULTS = {"window": frozenset({"action"})}
+
 
 class _FakeResponse:
     def __init__(self, status_code=200, json_body=None, text=None):
@@ -133,11 +137,25 @@ def test_definition_args_match_the_live_api():
         required, allowed = LIVE_SCHEMA[short]
         # Agent-facing names differ from the wire name only where the tool
         # wraps a REST route (look, screenshot) or renames for clarity.
-        wire_to_agent = {"window": "window_id"} if short in ("look", "screenshot", "window") else {}
+        if short in ("look", "screenshot", "window"):
+            wire_to_agent = {"window": "window_id"}
+        elif short == "drag":
+            # The wire field is ``from``; the agent names it ``from_at`` so it
+            # pairs with ``from_ref`` and cannot be confused with a reference.
+            wire_to_agent = {"from": "from_at", "to": "to_at"}
+        else:
+            wire_to_agent = {}
         agent_props = set(props)
         for name in allowed:
             assert wire_to_agent.get(name, name) in agent_props, f"{short} missing {name}"
         for name in required:
+            if name in TOOL_FILLED_DEFAULTS.get(short, frozenset()):
+                # The tool supplies this wire field from its own Python default,
+                # so the live API still receives it when the agent omits it.
+                assert wire_to_agent.get(name, name) in agent_props, (
+                    f"{short}: {name} is a tool-supplied default and must still be a property"
+                )
+                continue
             mapped = wire_to_agent.get(name, name)
             assert mapped in (params.get("required") or []), f"{short}: {name} should be required"
 
@@ -171,10 +189,15 @@ async def test_desktop_renders_windows(monkeypatch):
         "wm": True,
         "focus": 1,
         "windows": [
-            {"id": 1, "app_id": "xfce4-terminal", "title": "Terminal", "rect": [549, 246, 822, 535],
-             "focused": True, "pid": 507},
-            {"id": 2, "app_id": "thunar", "title": "Files", "rect": [10, 20, 400, 300],
-             "minimized": True, "pid": 612},
+            {
+                "id": 1,
+                "app_id": "xfce4-terminal",
+                "title": "Terminal",
+                "rect": [549, 246, 822, 535],
+                "focused": True,
+                "pid": 507,
+            },
+            {"id": 2, "app_id": "thunar", "title": "Files", "rect": [10, 20, 400, 300], "minimized": True, "pid": 612},
         ],
     }
     _install(monkeypatch, get=_FakeResponse(json_body=payload))

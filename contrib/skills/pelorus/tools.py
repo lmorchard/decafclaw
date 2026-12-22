@@ -160,7 +160,7 @@ async def _act(name: str, arguments: dict[str, Any]) -> ToolResult:
 # ---------------------------------------------------------------------------
 
 
-async def pelorus_desktop(ctx: "Context" = None) -> ToolResult:
+async def pelorus_desktop(ctx: "Context | None" = None) -> ToolResult:
     """Return the desktop's outputs, windows with geometry, and shell surfaces.
 
     ``wm`` in the payload says whether the window manager could report geometry.
@@ -196,14 +196,14 @@ async def pelorus_desktop(ctx: "Context" = None) -> ToolResult:
             suffix = f" [{' '.join(flags)}]" if flags else ""
             lines.append(
                 f"#{window.get('id')} {window.get('app_id', '?')} "
-                f"\"{window.get('title', '')}\" @{geometry} pid={window.get('pid')}{suffix}"
+                f'"{window.get("title", "")}" @{geometry} pid={window.get("pid")}{suffix}'
             )
         text = "\n".join(lines)
 
     return ToolResult(text=text, data=payload)
 
 
-async def pelorus_look(ctx: "Context" = None, window_id: int = 0) -> ToolResult:
+async def pelorus_look(ctx: "Context | None" = None, window_id: int = 0) -> ToolResult:
     """Return one window's controls as an outline: a line per control, with the point to click.
 
     Each line carries a control reference such as ``e41`` and a screen point such
@@ -232,7 +232,7 @@ async def pelorus_look(ctx: "Context" = None, window_id: int = 0) -> ToolResult:
     return ToolResult(text=outline)
 
 
-async def pelorus_screenshot(ctx: "Context" = None, window_id: int | None = None) -> ToolResult:
+async def pelorus_screenshot(ctx: "Context | None" = None, window_id: int | None = None) -> ToolResult:
     """Capture the desktop (or one window) as an image for a vision model.
 
     The image rides ``ToolResult.media``, which DecafClaw forwards to vision
@@ -254,7 +254,7 @@ async def pelorus_screenshot(ctx: "Context" = None, window_id: int | None = None
 
 
 async def pelorus_click(
-    ctx: "Context" = None,
+    ctx: "Context | None" = None,
     ref: str = "",
     at: list[int] | None = None,
     button: str = "left",
@@ -277,7 +277,7 @@ async def pelorus_click(
 
 
 async def pelorus_type(
-    ctx: "Context" = None,
+    ctx: "Context | None" = None,
     text: str = "",
     ref: str = "",
     enter: bool = False,
@@ -298,7 +298,7 @@ async def pelorus_type(
     return await _act("type", arguments)
 
 
-async def pelorus_key(ctx: "Context" = None, keys: str = "") -> ToolResult:
+async def pelorus_key(ctx: "Context | None" = None, keys: str = "") -> ToolResult:
     """Press a key or chord, such as ``Return``, ``Escape``, or ``ctrl+a``.
 
     The Pelorus argument is ``keys`` (plural), not ``key``.
@@ -309,7 +309,7 @@ async def pelorus_key(ctx: "Context" = None, keys: str = "") -> ToolResult:
 
 
 async def pelorus_scroll(
-    ctx: "Context" = None,
+    ctx: "Context | None" = None,
     direction: str = "down",
     amount: int = 3,
     ref: str = "",
@@ -327,7 +327,7 @@ async def pelorus_scroll(
 
 
 async def pelorus_drag(
-    ctx: "Context" = None,
+    ctx: "Context | None" = None,
     from_ref: str = "",
     to_ref: str = "",
     from_at: list[int] | None = None,
@@ -353,7 +353,7 @@ async def pelorus_drag(
     return await _act("drag", arguments)
 
 
-async def pelorus_launch(ctx: "Context" = None, app: str = "") -> ToolResult:
+async def pelorus_launch(ctx: "Context | None" = None, app: str = "") -> ToolResult:
     """Launch an installed application by name, or part of its name."""
     if not app:
         return ToolResult(text="[error: pelorus_launch needs an app name]")
@@ -361,7 +361,7 @@ async def pelorus_launch(ctx: "Context" = None, app: str = "") -> ToolResult:
 
 
 async def pelorus_window(
-    ctx: "Context" = None,
+    ctx: "Context | None" = None,
     window_id: int = 0,
     action: str = "activate",
 ) -> ToolResult:
@@ -381,7 +381,7 @@ async def pelorus_window(
     return ToolResult(text=f"Window {window}: {action} requested.", data={"action": action, "window": window})
 
 
-async def pelorus_wait(ctx: "Context" = None, seconds: float = 1) -> ToolResult:
+async def pelorus_wait(ctx: "Context | None" = None, seconds: float = 1) -> ToolResult:
     """Pause briefly for the desktop to catch up. The API caps this at 30 seconds."""
     try:
         delay = float(seconds)
@@ -392,7 +392,7 @@ async def pelorus_wait(ctx: "Context" = None, seconds: float = 1) -> ToolResult:
     return await _act("wait", {"seconds": delay})
 
 
-async def pelorus_apps(ctx: "Context" = None, action: str = "search", app: str = "") -> ToolResult:
+async def pelorus_apps(ctx: "Context | None" = None, action: str = "search", app: str = "") -> ToolResult:
     """Query the desktop's application catalog.
 
     ``action`` is one of search, install, update, remove, or status. ``search``
@@ -406,7 +406,7 @@ async def pelorus_apps(ctx: "Context" = None, action: str = "search", app: str =
     return await _act("apps", arguments)
 
 
-async def pelorus_tool(ctx: "Context" = None, name: str = "", arguments: dict | None = None) -> ToolResult:
+async def pelorus_tool(ctx: "Context | None" = None, name: str = "", arguments: dict | None = None) -> ToolResult:
     """Call any Pelorus agent tool directly — the escape hatch.
 
     Use this for a tool the typed wrappers do not cover, or when a newer Pelorus
