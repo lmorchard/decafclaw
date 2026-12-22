@@ -8,6 +8,7 @@ place that turns a pending segment into a MESSAGE_COMPLETE frame.
 
 import pytest
 
+from decafclaw.config import Config
 from decafclaw.web import websocket as ws_mod
 from decafclaw.web.message_types import WSMessageType
 
@@ -20,7 +21,7 @@ def _make_ctx(sent, conv_id="conv-1"):
         ws_send=ws_send,
         conv_id=conv_id,
         stream=ws_mod._StreamBuffer(),
-        config=None,
+        config=Config(),
         state={},
     )
 
@@ -120,7 +121,7 @@ class TestLastCallPerformance:
         await ws_mod._dispatch_conv_event(ctx, {"type": "message_complete", "conv_id": "conv-1", "text": "hi"})
 
         assert sent[-1]["type"] == WSMessageType.MESSAGE_COMPLETE
-        assert sent[-1]["last_call"] == {"ttft_ms": 320.0, "completion_tps": 45.0, "model": "m"}
+        assert sent[-1]["last_call"] == {"ttft_ms": 320.0, "completion_tps": 45.0, "model": "m", "fallback": False}
 
     @pytest.mark.asyncio
     async def test_the_last_llm_end_of_the_turn_wins(self):
@@ -135,7 +136,29 @@ class TestLastCallPerformance:
         )
         await ws_mod._dispatch_conv_event(ctx, {"type": "message_complete", "conv_id": "conv-1", "text": "hi"})
 
-        assert sent[-1]["last_call"] == {"ttft_ms": 320.0, "completion_tps": 45.0, "model": "late"}
+        assert sent[-1]["last_call"] == {"ttft_ms": 320.0, "completion_tps": 45.0, "model": "late", "fallback": False}
+
+    @pytest.mark.asyncio
+    async def test_fallback_flag_rides_the_message_complete_frame(self):
+        # #2737 — a reply produced by a fallback model is labeled so the
+        # client never presents it as the selected model's answer.
+        sent = []
+        ctx = _make_ctx(sent)
+
+        await ws_mod._dispatch_conv_event(
+            ctx,
+            {
+                "type": "llm_end",
+                "conv_id": "conv-1",
+                "ttft_ms": 320.0,
+                "completion_tps": 45.0,
+                "model": "backup",
+                "fallback": True,
+            },
+        )
+        await ws_mod._dispatch_conv_event(ctx, {"type": "message_complete", "conv_id": "conv-1", "text": "hi"})
+
+        assert sent[-1]["last_call"] == {"ttft_ms": 320.0, "completion_tps": 45.0, "model": "backup", "fallback": True}
 
     @pytest.mark.asyncio
     async def test_turn_start_resets_the_tracker(self):
@@ -195,12 +218,13 @@ class TestConvEventDispatch:
         sent = []
         ctx = _make_ctx(sent)
         await ws_mod._dispatch_conv_event(ctx, {"type": "chunk", "conv_id": "conv-1", "text": "partial"})
-
-        await ws_mod._dispatch_conv_event(ctx, {"type": "llm_start", "conv_id": "conv-1", "iteration": 1})
-        assert [frame["type"] for frame in sent] == [WSMessageType.CHUNK]
+        # #2710 — chunk deltas coalesce into timed frames, so a chunk
+        # event alone emits no frame; the stream buffer still accumulates.
+        assert sent == []
+        assert ctx.stream.pending() is True
 
         await ws_mod._dispatch_conv_event(ctx, {"type": "llm_start", "conv_id": "conv-1", "iteration": 2})
-        assert sent[1] == {
+        assert sent[0] == {
             "type": WSMessageType.MESSAGE_COMPLETE,
             "conv_id": "conv-1",
             "role": "assistant",

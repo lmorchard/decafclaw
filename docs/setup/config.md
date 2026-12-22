@@ -49,7 +49,7 @@ the `ready` lifecycle announcement carries the effective `run_mode`.
 | `max_tool_output_lines` | int | `2000` | `MAX_TOOL_OUTPUT_LINES` | Tool output preview line cap |
 | `max_tool_output_disk_bytes` | int | `10485760` | `MAX_TOOL_OUTPUT_DISK_BYTES` | Disk cap (10 MB) for spilled `tool_outputs/` artifacts |
 | `max_file_share_bytes` | int | `26214400` | `MAX_FILE_SHARE_BYTES` | Max file size (25 MB) for `file_share` |
-| `run_mode` | str | `"auto"` | `DECAFCLAW_RUN_MODE` / `RUN_MODE` | Unattended-work trust dial: `"auto"` (default — schedules dispatch themselves, pipelines may land gated work), `"supervised"` (autonomous planning/coding/testing, operator barrier before landing), or `"manual"` (nothing runs unattended). See [run_mode.py](../../src/decafclaw/run_mode.py) |
+| `run_mode` | str | `"auto"` | `DECAFCLAW_RUN_MODE` / `RUN_MODE` | Unattended-work trust dial: `"auto"` (default — schedules dispatch themselves, pipelines may land gated work), `"supervised"` (autonomous planning/coding/testing, operator barrier before landing), or `"manual"` (nothing runs unattended). Per-pipeline (`run-mode:` in a schedule file's frontmatter) and per-skill (`run-mode:` in a `SKILL.md`) overrides resolve over this default — pipeline first, then the most restrictive skill override — see [Schedules — Run-mode overrides](../behavior/schedules.md#run-mode-overrides--2654). See [run_mode.py](../../src/decafclaw/run_mode.py) |
 
 ## Config groups
 
@@ -123,6 +123,19 @@ Set `MATTERMOST_ENABLED=false` to run the web gateway without connecting to Matt
 | `enable_emoji_confirms` | bool | `true` | `MATTERMOST_ENABLE_EMOJI_CONFIRMS` | |
 | `stream_throttle_ms` | int | `200` | `MATTERMOST_STREAM_THROTTLE_MS` / `LLM_STREAM_THROTTLE_MS` | |
 
+### `linkding`
+
+Connection to the user's self-hosted [Linkding](https://linkding.link/)
+bookmark service, used by the `linkding_save` tool and the sidecar's
+`POST /api/browser/linkding/save` route. See
+[Linkding Save](../behavior/linkding-save.md).
+
+| Field | Type | Default | Env Var | Secret |
+|-------|------|---------|---------|--------|
+| `url` | str | `""` | `LINKDING_URL` | |
+| `token` | str | `""` | `LINKDING_TOKEN` | yes |
+| `timeout_sec` | float | `10.0` | `LINKDING_TIMEOUT_SEC` | |
+
 ### `http` & `terminal`
 
 | Group.Field | Type | Default | Env Var | Secret |
@@ -136,6 +149,8 @@ Set `MATTERMOST_ENABLED=false` to run the web gateway without connecting to Matt
 | `http.max_upload_bytes` | int | `104857600` | `HTTP_MAX_UPLOAD_BYTES` | |
 | `http.max_image_embed_bytes` | int | `5242880` | `HTTP_MAX_IMAGE_EMBED_BYTES` | |
 | `http.image_embed_max_dimension` | int | `2048` | `HTTP_IMAGE_EMBED_MAX_DIMENSION` | |
+| `http.browser_bridge_timeout_sec` | float | `10.0` | `HTTP_BROWSER_BRIDGE_TIMEOUT_SEC` | |
+| `http.stream_frame_interval_ms` | int | `50` | `HTTP_STREAM_FRAME_INTERVAL_MS` | |
 | `terminal.enabled` | bool | `true` | `TERMINAL_ENABLED` | |
 | `terminal.buffer_bytes` | int | `10485760` | `TERMINAL_BUFFER_BYTES` | |
 | `terminal.default_cwd` | str \| null | `null` | `TERMINAL_DEFAULT_CWD` | |
@@ -156,11 +171,16 @@ See [Context Composer](../architecture/context-composer.md), [Conversations](../
 | `compaction.max_tokens` | int | `100000` | `COMPACTION_MAX_TOKENS` | |
 | `compaction.llm_max_tokens` | int | `0` | `COMPACTION_LLM_MAX_TOKENS` | |
 | `compaction.threshold_ratio` | float \| null | `null` | `COMPACTION_THRESHOLD_RATIO` | |
+| `compaction.eager_threshold_ratio` | float \| null | `null` | `COMPACTION_EAGER_THRESHOLD_RATIO` | Eager background compaction watermark (#2662): when a turn settles above `ratio × threshold` (but below the hard threshold), a summary is staged out-of-band and adopted by the next over-threshold `maybe_compact` if the history prefix still matches. Valid range `(0, 1]`; `null` disables |
 | `compaction.preserve_turns` | int | `2` | `COMPACTION_PRESERVE_TURNS` | |
 | `compaction.memory_sweep_enabled` | bool | `true` | `COMPACTION_MEMORY_SWEEP_ENABLED` | |
 | `compaction.memory_sweep_timeout_sec` | float | `60.0` | `COMPACTION_MEMORY_SWEEP_TIMEOUT_SEC` | Bound on the awaited pre-compaction sweep (#2446); `<= 0` disables the bound, a timeout is logged and compaction proceeds |
 | `compaction.decisions_enabled` | bool | `true` | `COMPACTION_DECISIONS_ENABLED` | |
 | `compaction.decisions_max_per_category` | int | `30` | `COMPACTION_DECISIONS_MAX_PER_CATEGORY` | |
+| `compaction.idle_timeout_sec` | float | `0.0` | `COMPACTION_IDLE_TIMEOUT_SEC` | Opt-in idle auto-compaction (#2736): when `> 0`, a background sweep compacts conversations whose last settled turn is older than this and whose size exceeds the floors. `0` disables |
+| `compaction.idle_min_tokens` | int | `0` | `COMPACTION_IDLE_MIN_TOKENS` | Minimum estimated history tokens for idle compaction (`0` = no floor); tiny chats are never compacted just for sitting idle |
+| `compaction.idle_min_messages` | int | `0` | `COMPACTION_IDLE_MIN_MESSAGES` | Minimum message count for idle compaction (`0` = no floor) |
+| `compaction.idle_sweep_interval_sec` | float | `60.0` | `COMPACTION_IDLE_SWEEP_INTERVAL_SEC` | How often the idle sweep scans tracked conversations (clamped to `>= 1`) |
 | `cleanup.enabled` | bool | `true` | `CLEANUP_ENABLED` | |
 | `cleanup.preserve_prompt_cache` | bool | `true` | `CLEANUP_PRESERVE_PROMPT_CACHE` | |
 | `cleanup.min_turn_age` | int | `2` | `CLEANUP_MIN_TURN_AGE` | |
@@ -171,6 +191,7 @@ See [Context Composer](../architecture/context-composer.md), [Conversations](../
 | `cleanup.prune_resolved_same_args_only` | bool | `false` | `CLEANUP_PRUNE_RESOLVED_SAME_ARGS_ONLY` | |
 | `cleanup.prune_superseded_reads` | bool | `true` | `CLEANUP_PRUNE_SUPERSEDED_READS` | |
 | `image_budget.providers` | dict | `{}` | `IMAGE_BUDGET_PROVIDERS` | |
+| `image_budget.tool_result_max_images` | int \| null | `2` | `IMAGE_BUDGET_TOOL_RESULT_MAX_IMAGES` | Rolling retention for tool-result screenshots (#2694); `null` disables, `0` omits all |
 | `notes.enabled` | bool | `true` | `NOTES_ENABLED` | |
 | `notes.max_entry_chars` | int | `1024` | `NOTES_MAX_ENTRY_CHARS` | |
 | `notes.context_max_entries` | int | `20` | `NOTES_CONTEXT_MAX_ENTRIES` | |
@@ -257,9 +278,9 @@ secret names (`.env`, `*.token`, `*.key`, `*.pem`, `.git/config`, `secrets/`,
 `keys/`, `identity.json`, ...) and `secret_policy.refuse_paths` still block
 reads inside an allowed root; mutating commands are not exempt from approval.
 
-### `reflection`, `loop_breaker`, `reminders`, `lifecycle`, `workflow`
+### `reflection`, `loop_breaker`, `reminders`, `lifecycle`, `workflow`, `resume`
 
-See [Self-Reflection](../behavior/reflection.md), [Loop Breaker](../behavior/loop-breaker.md), [Scoped Reminders](../behavior/reminders.md), [Extensions](../architecture/extensions.md), and [Workflow Replay Engine](../behavior/workflows.md).
+See [Self-Reflection](../behavior/reflection.md), [Loop Breaker](../behavior/loop-breaker.md), [Scoped Reminders](../behavior/reminders.md), [Extensions](../architecture/extensions.md), [Workflow Replay Engine](../behavior/workflows.md), and [Background Wake — interrupted-turn resume](../behavior/background-wake.md#interrupted-turn-resume-2664).
 
 Self-reflection is opt-in (#2580): `reflection.enabled` defaults to `false`, and the `reflection` extension is not seeded by default — add an `extensions.reflection` entry to mount the judge hook.
 
@@ -272,6 +293,7 @@ Self-reflection is opt-in (#2580): `reflection.enabled` defaults to `false`, and
 | `reflection.max_retries` | int | `2` | `REFLECTION_MAX_RETRIES` | |
 | `reflection.visibility` | str | `hidden` | `REFLECTION_VISIBILITY` | |
 | `reflection.max_tool_result_len` | int | `2000` | `REFLECTION_MAX_TOOL_RESULT_LEN` | |
+| `reflection.grounding_check` | bool | `false` | `REFLECTION_GROUNDING_CHECK` | |
 | `reflection.pre_write_safety_judge` | bool | `false` | `REFLECTION_PRE_WRITE_SAFETY_JUDGE` | |
 | `loop_breaker.enabled` | bool | `true` | `LOOP_BREAKER_ENABLED` | |
 | `loop_breaker.repeat_threshold` | int | `3` | `LOOP_BREAKER_REPEAT_THRESHOLD` | |
@@ -285,6 +307,9 @@ Self-reflection is opt-in (#2580): `reflection.enabled` defaults to `false`, and
 | `lifecycle.pre_compose_token_ceiling` | int | `300` | `LIFECYCLE_PRE_COMPOSE_TOKEN_CEILING` | |
 | `lifecycle.pre_compaction_timeout` | float | `2.0` | `LIFECYCLE_PRE_COMPACTION_TIMEOUT` | |
 | `workflow.max_resume_attempts` | int | `3` | `WORKFLOW_MAX_RESUME_ATTEMPTS` | |
+| `resume.enabled` | bool | `false` | `RESUME_ENABLED` | |
+| `resume.max_resume_attempts` | int | `3` | `RESUME_MAX_RESUME_ATTEMPTS` | |
+| `resume.max_age_hours` | int | `24` | `RESUME_MAX_AGE_HOURS` | |
 
 ### `schedules`, `pre_script`, `restart`, `background`, `file_watch`
 
@@ -294,6 +319,7 @@ See [Scheduled Tasks](../behavior/schedules.md), [Deployment](deployment.md), an
 |-------------|------|---------|---------|
 | `schedules.enabled` | bool | `true` | `SCHEDULES_ENABLED` |
 | `schedules.max_concurrent_tasks` | int | `2` | `SCHEDULES_MAX_CONCURRENT_TASKS` |
+| `schedules.stage_concurrency` | int | `2` | `SCHEDULES_STAGE_CONCURRENCY` |
 | `pre_script.enabled` | bool | `true` | `PRE_SCRIPT_ENABLED` |
 | `pre_script.timeout_sec` | float | `60.0` | `PRE_SCRIPT_TIMEOUT_SEC` |
 | `restart.on_idle_max_wait_sec` | float | `120.0` | `RESTART_ON_IDLE_MAX_WAIT_SEC` |
@@ -306,6 +332,18 @@ See [Scheduled Tasks](../behavior/schedules.md), [Deployment](deployment.md), an
 | `file_watch.max_timeout_sec` | int | `86400` | `FILE_WATCH_MAX_TIMEOUT_SEC` |
 | `file_watch.max_watches_per_conversation` | int | `16` | `FILE_WATCH_MAX_WATCHES_PER_CONVERSATION` |
 | `file_watch.notify_on_timeout` | bool | `false` | `FILE_WATCH_NOTIFY_ON_TIMEOUT` |
+
+### `triggers`
+
+See [External Triggers](../behavior/triggers.md).
+
+| Group.Field | Type | Default | Env Var |
+|-------------|------|---------|---------|
+| `triggers.enabled` | bool | `true` | `TRIGGERS_ENABLED` |
+| `triggers.poll_interval_sec` | float | `1.0` | `TRIGGERS_POLL_INTERVAL_SEC` |
+| `triggers.max_payload_bytes` | int | `65536` | `TRIGGERS_MAX_PAYLOAD_BYTES` |
+| `triggers.max_attempts` | int | `3` | `TRIGGERS_MAX_ATTEMPTS` |
+| `triggers.max_concurrent_deliveries` | int | `4` | `TRIGGERS_MAX_CONCURRENT_DELIVERIES` |
 
 ### `mise` & `work_items`
 

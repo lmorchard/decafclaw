@@ -14,7 +14,7 @@ import re
 from typing import TYPE_CHECKING, Any
 
 from .archive import LLM_ROLES, latest_background_event_indices
-from .attachments import resolve_attachments
+from .attachments import resolve_attachments, resolve_tool_media
 from .context_messages import _expand_background_event, _reorder_tool_results
 from .context_types import ROLE_REMAP, SourceEntry
 from .events import TurnLifecycle
@@ -501,7 +501,15 @@ def _strip_archive_metadata(message: dict) -> dict:
 
 
 def assemble_provider_history(combined: list, config: Any, ctx: "Context", active_tools: list[dict]):
-    """Filter, remap, reorder, resolve attachments, and apply the image budget."""
+    """Filter, remap, reorder, resolve media, and apply the image budget.
+
+    Two resolution passes build the outbound view without touching archived
+    rows: ``resolve_attachments`` inlines user uploads, and
+    ``resolve_tool_media`` turns tool-result image descriptors (saved by
+    ``process_tool_media``) back into image parts so vision models see tool
+    output (#2694). ``apply_image_budget`` then clamps the whole request,
+    including the rolling retention of the newest tool screenshots.
+    """
     llm_history = []
     # A job's pre-dispatch intent record (#2212) is superseded by the terminal
     # record _finalize_job appends on exit; expanding both would put two
@@ -522,6 +530,7 @@ def assemble_provider_history(combined: list, config: Any, ctx: "Context", activ
     llm_history = _reorder_tool_results(llm_history)
     llm_history_originals = llm_history
     llm_history = [resolve_attachments(config, m) for m in llm_history]
+    llm_history = [resolve_tool_media(config, m) for m in llm_history]
     llm_history, image_report = apply_image_budget(
         config,
         ctx.active_model,

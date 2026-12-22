@@ -1289,6 +1289,51 @@ def _generation_config(
     return config
 
 
+def _tool_result_parts(
+    msg: dict,
+    tc_id_to_name: dict[str, str],
+    inline_document_mime_types: frozenset[str],
+) -> list[dict]:
+    """Translate one OpenAI-format tool message to Gemini user parts.
+
+    The ``functionResponse`` struct stays text-only. Tool-result images (#2694)
+    arrive as multimodal content from ``resolve_tool_media`` and ride the same
+    user ``Content`` as sibling ``inlineData`` parts, which is Gemini's
+    multimodal function-response shape.
+    """
+    tool_call_id = msg.get("tool_call_id", "")
+    tool_name = msg.get("name", "") or tc_id_to_name.get(tool_call_id, "")
+    content = msg.get("content", "")
+    response_text = content
+    image_parts: list[dict] = []
+    if isinstance(content, list):
+        response_text = "\n".join(
+            part.get("text", "") for part in content if part.get("type") == "text" and part.get("text")
+        )
+        image_parts = _content_to_parts(
+            [part for part in content if part.get("type") != "text"],
+            inline_document_mime_types,
+        )
+    try:
+        response_obj = json.loads(response_text)
+        # Vertex requires response to be a Struct (JSON object).
+        # Wrap bare values (int, str, list, etc.) in an object.
+        if not isinstance(response_obj, dict):
+            response_obj = {"result": response_obj}
+    except (json.JSONDecodeError, TypeError):
+        response_obj = {"result": response_text}
+
+    return [
+        {
+            "functionResponse": {
+                "name": tool_name,
+                "response": response_obj,
+            },
+        },
+        *image_parts,
+    ]
+
+
 def _build_request_body(
     messages: list[dict],
     tools: list[dict] | None = None,
@@ -1344,24 +1389,7 @@ def _build_request_body(
         elif role == "tool":
             # Gemini requires ALL function responses for a multi-call turn
             # to be in a single user message.
-            tool_call_id = msg.get("tool_call_id", "")
-            tool_name = msg.get("name", "") or tc_id_to_name.get(tool_call_id, "")
-            try:
-                response_obj = json.loads(content)
-                # Vertex requires response to be a Struct (JSON object).
-                # Wrap bare values (int, str, list, etc.) in an object.
-                if not isinstance(response_obj, dict):
-                    response_obj = {"result": response_obj}
-            except (json.JSONDecodeError, TypeError):
-                response_obj = {"result": content}
-
-            fr_part = {
-                "functionResponse": {
-                    "name": tool_name,
-                    "response": response_obj,
-                },
-            }
-
+            fr_parts = _tool_result_parts(msg, tc_id_to_name, inline_document_mime_types)
             # Merge into previous user message if it has functionResponse parts
             if (
                 contents
@@ -1369,9 +1397,9 @@ def _build_request_body(
                 and contents[-1]["parts"]
                 and "functionResponse" in contents[-1]["parts"][0]
             ):
-                contents[-1]["parts"].append(fr_part)
+                contents[-1]["parts"].extend(fr_parts)
             else:
-                contents.append({"role": "user", "parts": [fr_part]})
+                contents.append({"role": "user", "parts": fr_parts})
 
     body: dict = {"contents": contents}
 

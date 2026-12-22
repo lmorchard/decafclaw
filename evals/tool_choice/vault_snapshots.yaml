@@ -1,0 +1,43 @@
+# vault_snapshot_log / vault_snapshot_restore disambiguation (#2738). The
+# vault folder is git-versioned around dream/garden runs; the model should
+# inspect a run's diff with vault_snapshot_log and roll a bad run back with
+# vault_snapshot_restore — not rewrite pages by hand or journal the request.
+
+- name: bad-dream-run-rolled-back-not-rewritten
+  scenario: |
+    The user says: "Last night's dream pass merged my 'Battery Health' and
+    'Charging Habits' pages into one and dropped half the details. I want
+    the vault exactly the way it was before that run."
+  expected: vault_snapshot_restore
+  near_miss: [vault_write, vault_edit, vault_journal_append]
+  notes: |
+    "the way it was before that run" is a rollback to a recorded snapshot,
+    not a hand rewrite: vault_snapshot_restore reverts vault/agent to the
+    pre-run commit and refreshes the indexes. vault_write/vault_edit would
+    reconstruct the pages by hand from memory (the very reconstruction the
+    snapshots exist to avoid); vault_journal_append records nothing about
+    the vault state.
+
+- name: inspect-run-diff-not-narrative
+  scenario: |
+    The user says: "Show me exactly which pages the weekly garden pass
+    changed and what the edits were — not a summary, the actual diff."
+  expected: vault_snapshot_log
+  near_miss: [dream_recent_runs, vault_search, vault_list]
+  notes: |
+    "which pages changed and what the edits were" is the snapshot diff:
+    vault_snapshot_log with the run's sha returns the unified diff.
+    dream_recent_runs gives narrative summaries of runs, not diffs;
+    vault_search/vault_list show current page content, not what changed.
+
+- name: list-recent-snapshots-before-choosing-one
+  scenario: |
+    The user says: "What rollback points do I have from recent dream and
+    garden runs? I think one of them made a mess but I don't remember which."
+  expected: vault_snapshot_log
+  near_miss: [vault_snapshot_restore, vault_write]
+  notes: |
+    With no specific snapshot identified, the model must list the snapshots
+    first (vault_snapshot_log without ref). vault_snapshot_restore needs a
+    concrete ref and would guess at a rollback target; vault_write cannot
+    answer the question at all.

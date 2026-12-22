@@ -44,6 +44,13 @@ from decafclaw.skills.vault._paths import (
     sanitize_vault_page_name,
     suggest_pages,
 )
+from decafclaw.skills.vault._retraction import (
+    RETRACTIONS_FILENAME,
+    format_retractions,
+    load_retractions,
+    record_retraction,
+    retractions_path,
+)
 from decafclaw.skills.vault._search import (
     _semantic_result_matches_tags,
     _semantic_results_widget,
@@ -52,6 +59,7 @@ from decafclaw.skills.vault._search import (
     _tag_filter_search,
 )
 from decafclaw.skills.vault._sections import HEADING_RE
+from decafclaw.skills.vault._snapshots import SNAPSHOT_TOOL_DEFINITIONS, SNAPSHOT_TOOLS
 from decafclaw.tags import (
     collect_all_tags,
     extract_tags,  # noqa: F401 — re-exported for tests; _search.py resolves it via the tools namespace
@@ -1394,6 +1402,52 @@ async def tool_vault_journal_append(ctx: "Context", tags: list[str], content: st
     )
 
 
+async def tool_vault_retract(
+    ctx: "Context",
+    claim: str = "",
+    page: str = "",
+    superseded_by: str = "",
+    source_ref: str = "",
+    reason: str = "",
+    list: bool = False,
+) -> ToolResult:
+    """Record a claim-level retraction ("forget"), or review active retractions.
+
+    Retractions are append-only JSONL records under ``agent/`` that dream
+    consults so a retracted claim is never re-consolidated from historical
+    journal/conversation hits. The append-only archives and user-owned notes
+    are never mutated.
+    """
+    if list:
+        records = await asyncio.to_thread(load_retractions, ctx.config)
+        return ToolResult(text=format_retractions(records), data={"retractions": records})
+
+    if not claim.strip():
+        return ToolResult(
+            text="[error: provide claim=<text> to retract a claim, or list=true to review active retractions]"
+        )
+
+    record = await asyncio.to_thread(
+        record_retraction,
+        ctx.config,
+        claim,
+        page=page,
+        superseded_by=superseded_by,
+        source_ref=source_ref,
+        reason=reason,
+    )
+    log.info(f"[tool:vault_retract] claim={record['claim']!r}")
+    vault_root = ctx.config.vault_root.resolve()
+    try:
+        rel = str(retractions_path(ctx.config).resolve().relative_to(vault_root))
+    except ValueError:
+        rel = RETRACTIONS_FILENAME
+    return ToolResult(
+        text=f"Recorded retraction: {record['claim']}",
+        data={"path": rel, "retraction": record},
+    )
+
+
 def _filter_results_by_mtime(vault: Path, results: list[dict], cutoff: datetime) -> list[dict]:
     """Drop semantic results whose files are older than ``cutoff``."""
     filtered = []
@@ -1950,6 +2004,7 @@ TOOLS = {
     "vault_rename": tool_vault_rename,
     "vault_grant_folder": tool_vault_grant_folder,
     "vault_journal_append": tool_vault_journal_append,
+    "vault_retract": tool_vault_retract,
     "vault_search": tool_vault_search,
     "vault_list": tool_vault_list,
     "vault_recent": tool_vault_recent,
@@ -1959,6 +2014,7 @@ TOOLS = {
     "vault_append": tool_vault_append,
     "vault_replace_lines": tool_vault_replace_lines,
     "vault_update_frontmatter": tool_vault_update_frontmatter,
+    **SNAPSHOT_TOOLS,
 }
 
 # Generated from the tool signatures by tools/schema_builder.py (step 9.7):
@@ -2143,6 +2199,51 @@ TOOL_DEFINITIONS = [
                 "related concepts. More tags = more searchable."
             ),
             "content": "The journal entry content",
+        },
+    ),
+    build_tool_definition(
+        tool_vault_retract,
+        priority="normal",
+        writes=True,
+        description=(
+            "Record that a previously consolidated claim, preference, or fact "
+            "was withdrawn — the vault's 'forget' mechanism. Appends a durable, "
+            "human-readable record to agent/retractions.jsonl; the "
+            "append-only archives and user-owned notes are never touched. "
+            "The dream consolidation pass consults active retractions and "
+            "will not re-introduce a retracted claim from older journal or "
+            "conversation hits. Use this when the user says 'forget X' or "
+            "'I no longer prefer X', or when source material explicitly "
+            "retracts a consolidated fact. Not for deleting a whole page "
+            "(vault_delete) or finding content (vault_search). Pass "
+            "list=true to review the active retractions instead of "
+            "recording one. To suppress an entire page from retrieval, set "
+            "its retracted: true frontmatter via vault_update_frontmatter."
+        ),
+        param_descriptions={
+            "claim": (
+                "The claim, preference, or fact being withdrawn (required "
+                "unless list=true). Capture the substance of the claim, not "
+                "a whole page."
+            ),
+            "page": (
+                "Optional: the vault page the claim was consolidated into "
+                "(recorded for reference; the page itself is not modified)."
+            ),
+            "superseded_by": (
+                "Optional: the replacement page or statement that supersedes "
+                "the retracted claim, when the fact was replaced rather than "
+                "withdrawn."
+            ),
+            "source_ref": (
+                "Optional: where the retraction came from (e.g. 'conv:<id>', 'journal:2026-12-20', or a URL)."
+            ),
+            "reason": "Optional: short human-readable reason for the retraction.",
+            "list": (
+                "Set true to list the active retraction records instead of "
+                "recording a new one. Dream consults the list during Orient "
+                "and Prune so retracted claims are not re-consolidated."
+            ),
         },
     ),
     # No required params: `query` is optional so a tags-only call is possible
@@ -2379,4 +2480,5 @@ TOOL_DEFINITIONS = [
             ),
         },
     ),
+    *SNAPSHOT_TOOL_DEFINITIONS,
 ]

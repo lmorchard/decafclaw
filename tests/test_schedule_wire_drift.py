@@ -50,6 +50,7 @@ NON_FIELD_WIRE_KEYS = {
     "modified",
     "next_run_iso",
     "last_run_iso",
+    "run_mode_effective",
 }
 
 # Sample values by annotated type. A field with a new type raises
@@ -95,6 +96,12 @@ SAMPLE_OVERRIDES = {
     "server_timeout": 15.0,
     "deadman": "48h",
     "quiet_streak": 7,
+    "run_mode": "manual",
+    # `stages` is a list of canonical stage dicts (all five keys), not a
+    # scalar type in SAMPLES. The sample must be the full canonical form
+    # so the write_overlay → serialize → reparse round-trip reproduces it
+    # exactly (parse fills defaults; a sparse sample would not match).
+    "stages": [{"do": "sample-value", "prompt": "", "with": "", "runtime": "local", "group": 0}],
 }
 # One distinct value per patchable field, used by
 # test_wire_values_match_task_fields below. Distinct *per field* (not
@@ -126,6 +133,16 @@ DISTINCT_VALUES = {
     "trigger": {"distinct-predicate": ">1", "cooldown": "2h"},
     "deadman": "72h",
     "quiet_streak": 21,
+    "run_mode": "manual",
+    "stages": [
+        {
+            "do": "distinct-skill",
+            "prompt": "distinct-prompt",
+            "with": "distinct-model",
+            "runtime": "scavenger",
+            "group": 2,
+        }
+    ],
 }
 
 

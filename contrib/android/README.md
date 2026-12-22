@@ -33,6 +33,8 @@ Designed for screen-on, tap-to-talk voice interactions on the **Google Pixel 10 
    - Exponential backoff reconnect, foreground wake recovery (`AppState`), and a 45s inactivity watchdog that reconnects and reloads the turn from conversation history.
    - No application-level keepalive: RN's `WebSocket.ping()` sends an empty binary frame on Android, which DecafClaw's `receive_text()` rejects by closing the socket. The server's protocol ping/pong keeps the connection alive.
    - Turns spoken while the socket is down are queued and flushed on reconnect.
+   - A server `confirm_request` sets a pending-approval state (#1675): an amber `⚠` status glyph plus a tappable amber banner in the footer, and a one-time spoken "Approval needed" cue that is foreground-gated, so a locked or backgrounded phone cues on the next foreground. Tapping the banner hands off to the web UI (`/?conv=<conv_id>`) — the approval decision always happens in the browser, never natively.
+   - While a confirmation is pending, the 45s inactivity watchdog is paused so the wait is not mistaken for a stalled turn. The pending state clears on the server's `confirmation_response` replay, on turn-resumption traffic (`chunk`, `tool_start`, `turn_complete`), on `error`, on conversation switch, and on cancel. When the request carried a `timeout` and it elapses without a decision, the app speaks "Approval timed out".
    - Server `error` events render as transcript errors instead of hanging on "Thinking...". A `4001` close reports an auth failure and stops reconnecting.
    - Starting to listen cancels the in-flight turn via `cancel_turn` when Server Barge-In is enabled; local TTS stays suppressed until the next turn.
    - The active conversation ID and title persist (`@decafclaw_conv_id`, `@decafclaw_conv_title`) and are restored on launch. With none saved, the app resolves the user's Home Lobby from `/api/conversations/home`.
@@ -45,7 +47,7 @@ Designed for screen-on, tap-to-talk voice interactions on the **Google Pixel 10 
    - A tap starts one-shot listening; the engine auto-sends when you pause (`Listening... Tap to Stop`).
    - A long press (~450ms) gives a 40ms vibrate and starts a continuous session that keeps listening across silences (`Listening... Tap to Finish`). Finalized segments accumulate; tapping again stops the engine and sends the whole monologue as one turn.
    - On Android 13+ the continuous session uses the segmented on-device recognizer; if the engine ends unexpectedly, it restarts up to 3 times into the same buffer.
-   - A status glyph inside the button shows state at a glance: green connected, amber connecting/thinking/tooling, red offline/error, `♪` speaking, white listening.
+   - A status glyph inside the button shows state at a glance: green connected, amber connecting/thinking/tooling, amber `⚠` approval pending, red offline/error, `♪` speaking, white listening.
    - The title bar shows the active session title (or `No session` before one exists), so agent-driven switches are visible without a chat UI.
    - A floating `⌂` button on the left returns to the Home Lobby; the `↗` button on the right opens the current conversation in the web UI (`/?conv=<conv_id>`). The browser keeps its own login; the web client re-selects the linked conversation after sign-in.
    - The active conversation survives app restarts; the transcript itself stays session-local, so use the web link for history.
@@ -81,9 +83,54 @@ The app builds as two side-by-side applications, with separate data and tokens:
 | Production | `com.lmorchard.decafclawvoice` | `npm run android:prod` | no | Daily driver |
 | Development | `com.lmorchard.decafclawvoice.dev` | `npm run android:dev` (or `android:dev:install` + `start:dev`) | yes | Fast Refresh / debugging |
 
-Both are signed with the local debug keystore. That's fine for self-install; if you later move production to a real release key, uninstall it first (signature changes) and re-enter settings.
+The development variant stays on the local debug keystore (self-install only). The production variant signs with a dedicated release keystore when `keystore.properties` is present — see [Release Signing](#release-signing). Without that file, both variants fall back to the template's debug signing, so fresh clones and CI keep building.
 
 Variant switching regenerates the ignored `android/` folder with `expo prebuild --clean`; already-installed APKs are unaffected. `app.config.js` selects the name/package from `APP_VARIANT`.
+
+---
+
+## Release Signing
+
+Production builds are signed with a dedicated key instead of the well-known debug key (#1623). The debug key is per-machine and rejected by Play, so relying on it forces a one-time uninstall (signature change) whenever the key changes. A dedicated key makes successive production builds update in place.
+
+### One-time setup (per machine)
+
+1. Generate the keystore **outside the repo** and back it up off-machine (losing it forces a one-time uninstall that drops AsyncStorage settings/tokens):
+
+   ```bash
+   keytool -genkeypair -v -keystore ~/.android/decafclaw-release.keystore \
+     -alias decafclaw -keyalg RSA -keysize 2048 -validity 10000
+   ```
+
+2. Point the build at it with a gitignored `contrib/android/keystore.properties`:
+
+   ```properties
+   storeFile=/Users/<you>/.android/decafclaw-release.keystore
+   storePassword=<keystore password>
+   keyAlias=decafclaw
+   keyPassword=<key password>
+   ```
+
+   `storeFile` may be absolute, `~`-prefixed, or relative to `contrib/android/`. The file is read by the generated Gradle build at build time; the values are never copied into the repo or the generated `android/` folder.
+
+3. Build as usual: `npm run android:prod`. The config plugin `plugins/with-release-signing.js` re-injects the signing block on every `expo prebuild --clean`, so it survives variant switches.
+
+### Migration from the debug-signed install
+
+Android will not update across signatures: uninstall the old production app once (`adb uninstall com.lmorchard.decafclawvoice`), then `npm run android:prod`. Re-enter host/token in Settings afterwards. Do this once, now, while the loss is cheap.
+
+### versionCode policy
+
+Android installs a production build over a previous one only when its `versionCode` is not lower, so every release needs an increasing integer. `app.config.js` sets it from `ANDROID_VERSION_CODE` when that env var is a positive integer (reproducible builds), and otherwise from wall-clock seconds, which increase with every release on a given machine. No manual bumping needed for self-install; pin `ANDROID_VERSION_CODE` if you want reproducible numbers.
+
+### Verifying a signed build
+
+```bash
+# After npm run android:prod, confirm the installed APK carries the release key:
+"$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --print-certs \
+  android/app/build/outputs/apk/release/app-release.apk
+# signer certificate SHA-256 must match the dedicated key, not androiddebugkey
+```
 
 ---
 
@@ -93,7 +140,11 @@ Variant switching regenerates the ignored `android/` folder with `expo prebuild 
 contrib/android/
 ├── App.tsx                     # Coordinator: transcript, settings, batching, speech tracking
 ├── app.json                    # Base Expo config, permissions, build plugins
-├── app.config.js               # Per-variant name/package (production vs development)
+├── app.config.js               # Per-variant name/package (production vs development) + versionCode policy
+├── app.config.test.js          # versionCode policy & variant defaults (vitest)
+├── plugins/
+│   ├── with-release-signing.js      # Config plugin: release signing from keystore.properties (#1623)
+│   └── with-release-signing.test.js # Plugin unit tests (vitest)
 ├── run-android.sh              # Local build launcher with Java 17 & Android SDK env
 ├── eslint.config.js            # Expo flat ESLint config
 ├── vitest.config.mts           # Unit test config

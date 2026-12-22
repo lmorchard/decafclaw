@@ -109,9 +109,15 @@ See [Background Job Agent Wake](../behavior/background-wake.md).
 
 See [SSH Tools](ssh.md).
 
+## Bookmarks (`tools/bookmark_tools.py`)
+
+| Tool | What it does |
+|------|--------------|
+| `linkding_save` | Saves a URL as a bookmark on the user's Linkding service and immediately ingests warm readability text into a vault source note under `agent/pages/sources/` (indexed for search). Tags auto-suggest from the vault taxonomy when omitted. Sidecar button posts to `POST /api/browser/linkding/save`. See [Linkding Save](../behavior/linkding-save.md). |
+
 ## Vault (`skills/vault/tools.py`, always-loaded)
 
-`vault_read` ✓, `vault_write` ✓, `vault_edit` ✓, `vault_append`, `vault_replace_lines`, `vault_delete`, `vault_rename`, `vault_grant_folder`, `vault_journal_append` ✓, `vault_search` ✓, `vault_list` ✓, `vault_tags`, `vault_backlinks`. See [Vault](../memory/vault.md).
+`vault_read` ✓, `vault_write` ✓, `vault_edit` ✓, `vault_append`, `vault_replace_lines`, `vault_delete`, `vault_rename`, `vault_grant_folder`, `vault_journal_append` ✓, `vault_retract`, `vault_search` ✓, `vault_list` ✓, `vault_tags`, `vault_backlinks`. See [Vault](../memory/vault.md).
 
 ## Notes & Checklist (`tools/notes_tools.py`, `tools/checklist_tools.py`)
 
@@ -152,6 +158,15 @@ See [SSH Tools](ssh.md).
 
 - **`llm_models(provider?, query?)`** — lists configured `model_configs` entries (read-only, no network) with `is_default` / `is_active` flags.
 - **`llm_query(prompt?, messages?, model?, system?, temperature?, top_p?, max_tokens?, stop?, return_schema?, strict?)`** — single or batched (up to 25, concurrency 5, 60s per-item timeout) tool-less LLM completions for extraction/classification/summarization. Unknown `model` fails loudly; `openai-responses` maps `max_tokens` → `max_output_tokens` and rejects `stop`.
+
+## Browser Page Sensing (`tools/browser_tools.py`)
+
+| Tool | Always | What it does |
+|------|:------:|--------------|
+| `browser_get_active_tab` | | Reads the page the user is viewing in their own browser through the companion extension's local sensory bridge: URL, title, description, byline, published date, and a readable-text excerpt. Strictly on-demand — no passive keystroke or form tracking. Returns `[error: ...]` when no extension is connected. |
+| `browser_read_selection` | | Reads the text the user has highlighted in their browser: the selected snippet plus surrounding anchor context and the tab's URL/title. Reports "no selection" (not an error) when nothing is highlighted. |
+
+Wire protocol, auth, timeout config, and the demo client: [Browser Sensory Bridge](../interfaces/browser-bridge.md).
 
 ## Skills, MCP, Search, Health
 

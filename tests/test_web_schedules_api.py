@@ -283,6 +283,67 @@ class TestSchedulesAPI:
         assert "modified" in r.json()
         assert isinstance(r.json()["modified"], (int, float))
 
+    # -- Run-mode override fields (#2654) ------------------------------------
+
+    @pytest.mark.asyncio
+    async def test_list_includes_run_mode_fields(self, client):
+        r = await client.get("/api/schedules")
+        assert r.status_code == 200
+        for s in r.json()["schedules"]:
+            assert "run_mode" in s, f"missing 'run_mode' in schedule {s.get('name')}"
+            assert "run_mode_effective" in s, f"missing 'run_mode_effective' in schedule {s.get('name')}"
+        dream = next(s for s in r.json()["schedules"] if s["name"] == "dream")
+        assert dream["run_mode"] == ""
+        assert dream["run_mode_effective"] == "auto"
+
+    @pytest.mark.asyncio
+    async def test_put_sets_run_mode_override(self, client, http_config):
+        r = await client.put("/api/schedules/dream", json={"run_mode": "manual"})
+        assert r.status_code == 200
+        schedule = r.json()["schedule"]
+        assert schedule["run_mode"] == "manual"
+        assert schedule["run_mode_effective"] == "manual"
+        overlay = http_config.agent_path / "schedules" / "dream.md"
+        assert "run-mode: manual" in overlay.read_text()
+        # The override survives a re-list.
+        listed_r = await client.get("/api/schedules")
+        listed = next(s for s in listed_r.json()["schedules"] if s["name"] == "dream")
+        assert listed["run_mode"] == "manual"
+        assert listed["run_mode_effective"] == "manual"
+
+    @pytest.mark.asyncio
+    async def test_put_empty_run_mode_clears_override(self, client, http_config):
+        await client.put("/api/schedules/dream", json={"run_mode": "manual"})
+        r = await client.put("/api/schedules/dream", json={"run_mode": ""})
+        assert r.status_code == 200
+        assert r.json()["schedule"]["run_mode"] == ""
+        overlay = http_config.agent_path / "schedules" / "dream.md"
+        assert "run-mode" not in overlay.read_text()
+
+    @pytest.mark.asyncio
+    async def test_put_invalid_run_mode_returns_400(self, client, http_config):
+        r = await client.put("/api/schedules/dream", json={"run_mode": "bogus"})
+        assert r.status_code == 400
+        assert "invalid run_mode" in r.json()["error"]
+        overlay = http_config.agent_path / "schedules" / "dream.md"
+        assert not overlay.exists(), "invalid run_mode must not write an overlay"
+
+    @pytest.mark.asyncio
+    async def test_run_mode_effective_reflects_skill_override(self, client, http_config):
+        from pathlib import Path
+
+        from decafclaw.skills import SkillInfo
+
+        http_config.discovered_skills = [
+            SkillInfo(name="vault", description="Vault.", location=Path("/fake"), run_mode="supervised")
+        ]
+        r = await client.get("/api/schedules")
+        assert r.status_code == 200
+        dream = next(s for s in r.json()["schedules"] if s["name"] == "dream")
+        assert "vault" in dream["required_skills"]
+        assert dream["run_mode"] == "", "the skill override is not a pipeline override"
+        assert dream["run_mode_effective"] == "supervised"
+
     # -- Run now (POST /api/schedules/{name}/run) ------------------------------
 
     @pytest.mark.asyncio

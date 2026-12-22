@@ -865,3 +865,623 @@ describe('chat-view inline subagent tree (#2574)', () => {
     expect(el.querySelector('subagent-tree')).toBeNull();
   });
 });
+
+// #2735 — the edit affordance is a conversation-level gate: chat-view feeds
+// every row the store's idle state, so the Edit button disappears the moment
+// a turn starts or a confirmation is pending.
+describe('chat-view edit affordance gating (#2735)', () => {
+  /** @type {any} */
+  let el;
+
+  afterEach(() => {
+    el?.remove();
+    el = null;
+  });
+
+  /** @param {Record<string, unknown>} [overrides] */
+  async function mountStore(overrides = {}) {
+    el = /** @type {any} */ (document.createElement('chat-view'));
+    el.store = Object.assign(new EventTarget(), {
+      currentConvId: 'conv-1',
+      currentMessages: [{ role: 'user', content: 'hello', timestamp: '2026-11-20T03:31:22.123456' }],
+      streamingText: '',
+      streamingThinking: '',
+      streamingProvenance: {},
+      isBusy: false,
+      toolStatus: null,
+      pendingConfirms: [],
+      hasMore: false,
+      getSubagents: () => [],
+      getConversationStatus: (/** @type {string} */ id, /** @type {string} */ fallback) => fallback,
+      selectConversation: () => {},
+      ...overrides,
+    });
+    document.body.appendChild(el);
+    await el.updateComplete;
+    const msg = el.querySelector('chat-message');
+    await msg?.updateComplete;
+    return el;
+  }
+
+  it('offers Edit on user rows while the conversation is idle', async () => {
+    el = await mountStore();
+    expect(el.querySelector('chat-message button.edit-btn')).not.toBeNull();
+  });
+
+  it('hides Edit while a turn is busy', async () => {
+    el = await mountStore({ isBusy: true });
+    expect(el.querySelector('chat-message button.edit-btn')).toBeNull();
+  });
+
+  it('hides Edit while a confirmation is pending', async () => {
+    el = await mountStore({
+      pendingConfirms: [{ confirmation_id: 'c1', message: 'approve?' }],
+    });
+    expect(el.querySelector('chat-message button.edit-btn')).toBeNull();
+  });
+});
+
+describe('chat-view bottom follow reaches the true bottom (#2774)', () => {
+  let fakeROCallbacks = [];
+  /** Height every mounted row reports: taller than ESTIMATED_ROW_HEIGHT, the
+   * geometry that broke the single-pass pin (assistant answers, tool results). */
+  const REAL_ROW_HEIGHT = 200;
+
+  class TestResizeObserver {
+    constructor(callback) {
+      fakeROCallbacks.push(callback);
+    }
+    observe() {}
+    disconnect() {}
+  }
+
+  const originalRO = globalThis.ResizeObserver;
+
+  beforeEach(() => {
+    fakeROCallbacks = [];
+    globalThis.ResizeObserver = TestResizeObserver;
+    // jsdom performs no layout: every element's rect is 0 unless mocked.
+    // Mounted transcript rows report REAL_ROW_HEIGHT so #syncWindow's
+    // measurement cache fills the way it does in a real browser.
+    vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(
+      /** @this {Element} */ function () {
+        const zero = { x: 0, y: 0, width: 0, height: 0, top: 0, right: 0, bottom: 0, left: 0 };
+        if (this.matches('chat-message[data-row-key]')) {
+          return { ...zero, height: REAL_ROW_HEIGHT };
+        }
+        return zero;
+      },
+    );
+  });
+
+  afterEach(() => {
+    globalThis.ResizeObserver = originalRO;
+    document.body.innerHTML = '';
+    vi.restoreAllMocks();
+  });
+
+  function nextFrame() {
+    return new Promise((resolve) => requestAnimationFrame(resolve));
+  }
+
+  /** Store with `count` unique messages; timestamps t0..tN-1 so row keys
+   * identify rows deterministically. */
+  function createFollowStore(count = 200) {
+    return Object.assign(new EventTarget(), {
+      currentConvId: 'conv-1',
+      currentMessages: Array.from({ length: count }, (_, i) => ({
+        role: i % 2 === 0 ? 'user' : 'assistant',
+        content: `message ${i}`,
+        timestamp: `t${i}`,
+      })),
+      streamingText: '',
+      streamingThinking: '',
+      streamingProvenance: {},
+      isBusy: false,
+      toolStatus: null,
+      pendingConfirms: [],
+      hasMore: false,
+      historyLoadCount: 0,
+      loadMoreHistory() {},
+    });
+  }
+
+  /**
+   * Emulate browser scroll geometry on the element, because jsdom performs
+   * no layout: scrollHeight is the windowed DOM's real composition (top
+   * spacer + mounted rows + bottom spacer), and setting scrollTop clamps to
+   * the content end exactly like a browser. Without this, any pin trivially
+   * "reaches the bottom" and the #2774 defect cannot appear.
+   * @param {any} el
+   */
+  function emulateScrollGeometry(el) {
+    Object.defineProperty(el, 'clientHeight', { value: 600, configurable: true });
+    /** @type {number} */
+    let rawScrollTop = 0;
+    Object.defineProperty(el, 'scrollTop', {
+      configurable: true,
+      get: () => rawScrollTop,
+      set: (v) => {
+        rawScrollTop = Math.max(0, Math.min(v, el.scrollHeight - el.clientHeight));
+      },
+    });
+    Object.defineProperty(el, 'scrollHeight', {
+      configurable: true,
+      get: () => {
+        const w = el._window || { topHeight: 0, bottomHeight: 0 };
+        let mounted = 0;
+        for (const _row of el.querySelectorAll('chat-message[data-row-key]')) {
+          mounted += REAL_ROW_HEIGHT;
+        }
+        return w.topHeight + mounted + w.bottomHeight;
+      },
+    });
+  }
+
+  /** Mount a chat-view with emulated geometry and a store attached. */
+  function mountFollow(store) {
+    const el = /** @type {any} */ (document.createElement('chat-view'));
+    emulateScrollGeometry(el);
+    el.store = store;
+    document.body.appendChild(el);
+    return el;
+  }
+
+  function mountedRowKeys(el) {
+    return [...el.querySelectorAll('chat-message[data-row-key]')]
+      .map((row) => /** @type {any} */ (row).getAttribute('data-row-key'));
+  }
+
+  /** Bottom distance in px: 0 means the view sits at the content end. */
+  function bottomDistance(el) {
+    return el.scrollHeight - el.scrollTop - el.clientHeight;
+  }
+
+  it('lands the initial follow at the true bottom when rows exceed the estimate', async () => {
+    const el = mountFollow(createFollowStore(200));
+    // The conversation-switch follow and its pin passes settle within the
+    // frame budget; drain a few frames before asserting.
+    await el.updateComplete;
+    await nextFrame();
+    await el.updateComplete;
+    await nextFrame();
+
+    expect(bottomDistance(el)).toBeLessThanOrEqual(1);
+    const keys = mountedRowKeys(el);
+    expect(keys[keys.length - 1]).toMatch(/^t199\|/);
+  });
+
+  it('stays at the true bottom when a tall message is appended while following', async () => {
+    const store = createFollowStore(200);
+    const el = mountFollow(store);
+    await el.updateComplete;
+    await nextFrame();
+    await el.updateComplete;
+    await nextFrame();
+    expect(bottomDistance(el)).toBeLessThanOrEqual(1);
+
+    // A completed turn appends a tall answer; the estimate stands in for the
+    // new row until the pin mounts and measures it.
+    store.currentMessages = [
+      ...store.currentMessages,
+      { role: 'assistant', content: 'message 200', timestamp: 't200' },
+    ];
+    store.dispatchEvent(new Event('change'));
+    await el.updateComplete;
+    await nextFrame();
+    await el.updateComplete;
+    await nextFrame();
+
+    expect(bottomDistance(el)).toBeLessThanOrEqual(1);
+    const keys = mountedRowKeys(el);
+    expect(keys[keys.length - 1]).toMatch(/^t200\|/);
+  });
+
+  it('keeps the mounted row count bounded while pinned to the bottom', async () => {
+    const el = mountFollow(createFollowStore(2000));
+    await el.updateComplete;
+    await nextFrame();
+    await el.updateComplete;
+    await nextFrame();
+
+    expect(bottomDistance(el)).toBeLessThanOrEqual(1);
+    expect(mountedRowKeys(el).length).toBeLessThanOrEqual(40);
+  });
+});
+
+describe('chat-view streamed-chunk update economy (#2707)', () => {
+  afterEach(() => {
+    document.body.innerHTML = '';
+  });
+
+  /** Fake store with `count` archived rows the test can mutate between changes. */
+  function makeStore(count, overrides = {}) {
+    const currentMessages = [];
+    for (let i = 0; i < count; i++) {
+      currentMessages.push(i % 2 === 0
+        ? { role: 'user', content: `user ${i}`, timestamp: `t${i}` }
+        : { role: 'assistant', content: `assistant ${i}`, timestamp: `t${i}` });
+    }
+    return Object.assign(new EventTarget(), {
+      currentConvId: 'conv-1',
+      currentMessages,
+      streamingText: '',
+      streamingThinking: '',
+      streamingProvenance: {},
+      isBusy: true,
+      toolStatus: null,
+      pendingConfirms: [],
+      hasMore: false,
+      historyLoadCount: 0,
+      loadMoreCalls: 0,
+      loadMoreHistory() { this.loadMoreCalls++; },
+      ...overrides,
+    });
+  }
+
+  /** Mount, then drain update cycles until every chat-message has settled. */
+  async function settle(el) {
+    for (let i = 0; i < 3; i++) {
+      await el.updateComplete;
+      await Promise.all(
+        [...el.querySelectorAll('chat-message')].map((row) => row.updateComplete),
+      );
+    }
+  }
+
+  async function mountStore(store) {
+    const el = /** @type {any} */ (document.createElement('chat-view'));
+    el.store = store;
+    document.body.appendChild(el);
+    await settle(el);
+    return el;
+  }
+
+  /**
+   * Count reactive updates per mounted chat-message by shadowing `updated`
+   * on each instance. Returns a Map keyed by the row element.
+   * @param {Element} el
+   * @returns {Map<Element, () => number>}
+   */
+  function wrapRowUpdates(el) {
+    const counters = new Map();
+    for (const row of el.querySelectorAll('chat-message')) {
+      let count = 0;
+      const original = /** @type {any} */ (row).updated;
+      /** @type {any} */ (row).updated = function (changed) {
+        count++;
+        return original.call(this, changed);
+      };
+      counters.set(row, () => count);
+    }
+    return counters;
+  }
+
+  it('performs no property update on an unchanged row when a chunk lands', async () => {
+    const store = makeStore(20);
+    const el = await mountStore(store);
+    const counters = wrapRowUpdates(el);
+
+    store.streamingText = 'partial answer…';
+    store.dispatchEvent(new Event('change'));
+    await settle(el);
+
+    for (const [row, count] of counters) {
+      expect(count(), `row ${row.content} re-rendered`).toBe(0);
+    }
+  });
+
+  it('updates only the streaming row as chunks accumulate', async () => {
+    const store = makeStore(5);
+    const el = await mountStore(store);
+
+    store.streamingText = 'hello';
+    store.dispatchEvent(new Event('change'));
+    await settle(el);
+
+    const rows = [...el.querySelectorAll('chat-message')];
+    expect(rows).toHaveLength(6); // 5 archived + the streaming row
+    const streaming = /** @type {any} */ (rows[5]);
+    expect(streaming.content).toBe('hello');
+
+    const counters = wrapRowUpdates(el);
+    store.streamingText = 'hello world';
+    store.dispatchEvent(new Event('change'));
+    await settle(el);
+
+    for (const [row, count] of counters) {
+      if (row === rows[5]) {
+        expect(count()).toBe(1); // the streaming row is the only updater
+      } else {
+        expect(count(), `row ${(/** @type {any} */ (row)).content} re-rendered`).toBe(0);
+      }
+    }
+    expect(streaming.content).toBe('hello world');
+  });
+
+  it('renders an appended message without re-rendering existing rows', async () => {
+    const store = makeStore(5);
+    const el = await mountStore(store);
+    const counters = wrapRowUpdates(el);
+
+    store.currentMessages = [
+      ...store.currentMessages,
+      { role: 'user', content: 'new echo', timestamp: 't-new' },
+    ];
+    store.dispatchEvent(new Event('change'));
+    await settle(el);
+
+    const rows = [...el.querySelectorAll('chat-message')];
+    expect(rows).toHaveLength(6);
+    expect(/** @type {any} */ (rows[5]).content).toBe('new echo');
+    for (const [row, count] of counters) {
+      expect(count(), `row ${(/** @type {any} */ (row)).content} re-rendered`).toBe(0);
+    }
+  });
+
+  it('re-renders exactly the row whose message object was replaced', async () => {
+    const store = makeStore(5);
+    const el = await mountStore(store);
+    const rows = [...el.querySelectorAll('chat-message')];
+    const counters = wrapRowUpdates(el);
+
+    // The store replaces the last message object (copy-on-write, as
+    // markUserMessageFailed/replaceToolCall do) instead of mutating it.
+    store.currentMessages = store.currentMessages.map((m, i) =>
+      i === 4 ? { ...m, content: 'updated content' } : m);
+    store.dispatchEvent(new Event('change'));
+    await settle(el);
+
+    expect(/** @type {any} */ (rows[4]).content).toBe('updated content');
+    expect(counters.get(rows[4])()).toBe(1);
+    for (const [row, count] of counters) {
+      if (row !== rows[4]) {
+        expect(count(), `row ${(/** @type {any} */ (row)).content} re-rendered`).toBe(0);
+      }
+    }
+  });
+
+  it('anchors the load-more prepend after a burst of streaming chunks (#2175)', async () => {
+    const store = makeStore(2, { hasMore: true });
+    const el = await mountStore(store);
+    Object.defineProperty(el, 'clientHeight', { value: 500, configurable: true });
+    Object.defineProperty(el, 'scrollHeight', { value: 1000, configurable: true, writable: true });
+    await new Promise((resolve) => requestAnimationFrame(resolve));
+
+    // User sits at the top: load-more arms.
+    el.scrollTop = 0;
+    el.dispatchEvent(new Event('scroll'));
+    expect(store.loadMoreCalls).toBe(1);
+    expect(el._savedScrollHeight).toBe(1000);
+
+    // A burst of chunks must not eat the armed anchor.
+    for (const text of ['a', 'ab', 'abc', 'abcd', 'abcde']) {
+      store.streamingText = text;
+      store.dispatchEvent(new Event('change'));
+    }
+    await settle(el);
+    expect(el._savedScrollHeight).toBe(1000);
+    expect(el._loadingMore).toBe(true);
+
+    // The genuine load-more prepend that follows is still anchored.
+    el.scrollHeight = 1800;
+    store.currentMessages = [
+      { role: 'user', content: 'm0', timestamp: 't-before' },
+      ...store.currentMessages,
+    ];
+    store.dispatchEvent(new Event('change'));
+    await new Promise((resolve) => requestAnimationFrame(resolve));
+
+    // Anchored to the pre-prepend position: 1800 - 1000 saved height.
+    expect(el.scrollTop).toBe(800);
+    expect(el._savedScrollHeight).toBe(0);
+    expect(el._loadingMore).toBe(false);
+  });
+
+  it('renders rows when _messages is assigned directly, without a store (#2707 regression)', async () => {
+    // Browser scenarios mount chat-view by assigning the reactive state
+    // properties directly instead of wiring a store. The streamed-chunk
+    // memoization must not strand rows in that path: the filtered list
+    // recomputes whenever the `_messages` reference changes, however the
+    // reference was assigned.
+    const el = /** @type {any} */ (document.createElement('chat-view'));
+    el._convId = 'conv-1';
+    el._messages = [
+      { role: 'user', content: 'hello' },
+      { role: 'wake_trigger', content: 'hidden metadata' },
+      { role: 'assistant', content: 'hi there' },
+    ];
+    document.body.appendChild(el);
+    await settle(el);
+
+    const rows = [...el.querySelectorAll('chat-message')];
+    expect(rows).toHaveLength(2);
+    expect(/** @type {any} */ (rows[0]).content).toBe('hello');
+    expect(/** @type {any} */ (rows[1]).content).toBe('hi there');
+  });
+});
+
+describe('chat-view bounded transcript window (#2711)', () => {
+  let fakeROCallbacks = [];
+
+  class TestResizeObserver {
+    constructor(callback) {
+      fakeROCallbacks.push(callback);
+    }
+    observe() {}
+    disconnect() {}
+  }
+
+  const originalRO = globalThis.ResizeObserver;
+
+  beforeEach(() => {
+    fakeROCallbacks = [];
+    globalThis.ResizeObserver = TestResizeObserver;
+  });
+
+  afterEach(() => {
+    globalThis.ResizeObserver = originalRO;
+    document.body.innerHTML = '';
+  });
+
+  function nextFrame() {
+    return new Promise((resolve) => requestAnimationFrame(resolve));
+  }
+
+  /** Store with `count` unique messages; timestamps t0..tN-1 so row keys are stable. */
+  function createHugeStore(count = 2000, overrides = {}) {
+    return Object.assign(new EventTarget(), {
+      currentConvId: 'conv-1',
+      currentMessages: Array.from({ length: count }, (_, i) => ({
+        role: i % 2 === 0 ? 'user' : 'assistant',
+        content: `message ${i}`,
+        timestamp: `t${i}`,
+      })),
+      streamingText: '',
+      streamingThinking: '',
+      streamingProvenance: {},
+      isBusy: false,
+      toolStatus: null,
+      pendingConfirms: [],
+      hasMore: true,
+      historyLoadCount: 0,
+      loadMoreCalls: 0,
+      loadMoreHistory() { this.loadMoreCalls++; },
+      ...overrides,
+    });
+  }
+
+  /**
+   * Mount a chat-view with geometry injected before the first render, so the
+   * window is computed from the start (jsdom performs no layout of its own).
+   * @param {any} store
+   * @param {{clientHeight?: number, scrollHeight?: number}} [geometry]
+   */
+  async function mountHuge(store, geometry = {}) {
+    const el = /** @type {any} */ (document.createElement('chat-view'));
+    el.store = store;
+    document.body.appendChild(el);
+    const { clientHeight = 600, scrollHeight } = geometry;
+    if (clientHeight) {
+      Object.defineProperty(el, 'clientHeight', { value: clientHeight, configurable: true });
+    }
+    if (scrollHeight !== undefined) {
+      Object.defineProperty(el, 'scrollHeight', { value: scrollHeight, configurable: true, writable: true });
+    }
+    await el.updateComplete;
+    await el.updateComplete;
+    // Let the initial conversation-switch scroll's deferred rAF re-application
+    // land before the test mutates scrollTop (same pattern as the #2175
+    // tests above), or it clobbers the test's position.
+    await nextFrame();
+    return el;
+  }
+
+  function mountedRows(el) {
+    return [...el.querySelectorAll('chat-message[data-row-key]')];
+  }
+
+  it('mounts a bounded number of rows for a 2,000-message transcript', async () => {
+    const el = await mountHuge(createHugeStore(2000));
+    const mounted = mountedRows(el);
+    // Bound: viewport 600px / 96px estimate ≈ 7 visible rows + 2×8 overscan.
+    // 40 leaves headroom for boundary rows without approaching the old
+    // mount-everything behavior.
+    expect(mounted.length).toBeGreaterThan(0);
+    expect(mounted.length).toBeLessThanOrEqual(40);
+  });
+
+  it('moves the mounted window with scroll and stays bounded', async () => {
+    const el = await mountHuge(createHugeStore(2000));
+    expect(mountedRows(el).some((m) => m.content === 'message 0')).toBe(true);
+
+    // Scroll deep into the transcript: row 1000 starts at 1000×96 = 96,000px.
+    el.scrollTop = 96 * 1000;
+    el.dispatchEvent(new Event('scroll'));
+    await nextFrame();
+    await el.updateComplete;
+
+    const mounted = mountedRows(el);
+    expect(mounted.length).toBeLessThanOrEqual(40);
+    expect(mounted.some((m) => m.content === 'message 1000')).toBe(true);
+    // Rows far above the viewport are no longer mounted.
+    expect(mounted.some((m) => m.content === 'message 0')).toBe(false);
+  });
+
+  it('still loads older messages at the top and keeps the anchored position (#2175)', async () => {
+    const store = createHugeStore(2000);
+    // Content height matches the estimate total (2000 × 96px) so the anchor
+    // math is deterministic in jsdom, which performs no layout.
+    const el = await mountHuge(store, { scrollHeight: 2000 * 96 });
+
+    // User sits at the top: a scroll event arms load-more.
+    el.scrollTop = 50;
+    el.dispatchEvent(new Event('scroll'));
+    expect(store.loadMoreCalls).toBe(1);
+    expect(el._savedScrollHeight).toBe(2000 * 96);
+    // The scroll-driven window update lands on the next frame.
+    await nextFrame();
+    await el.updateComplete;
+
+    const firstRowBefore = mountedRows(el).find((m) => m.content === 'message 0');
+    expect(firstRowBefore).toBeTruthy();
+
+    // The load-more response prepends 50 older rows; the browser reports the
+    // taller content (50 × 96px more).
+    el.scrollHeight = 2000 * 96 + 50 * 96;
+    store.currentMessages = [
+      ...Array.from({ length: 50 }, (_, i) => ({ role: 'user', content: `old ${i}`, timestamp: `old${i}` })),
+      ...store.currentMessages,
+    ];
+    store.historyLoadCount++;
+    store.dispatchEvent(new Event('change'));
+    await nextFrame();
+    await el.updateComplete;
+
+    // Anchored to the pre-prepend position, not yanked to the new top.
+    expect(el.scrollTop).toBe(50 * 96);
+    expect(el._savedScrollHeight).toBe(0);
+    // The same row element survives the window move (repeat moved it, did
+    // not recreate it), so its in-place state is preserved.
+    const firstRowAfter = mountedRows(el).find((m) => m.content === 'message 0');
+    expect(firstRowAfter).toBe(firstRowBefore);
+    expect(mountedRows(el).length).toBeLessThanOrEqual(40);
+  });
+
+  it('keeps an expanded tool result expanded while it stays in the window', async () => {
+    const store = createHugeStore(2000);
+    // Row 2 is an expandable tool result; the rest stay plain rows.
+    store.currentMessages[2] = {
+      role: 'tool',
+      tool: 'shell',
+      content: 'tool output for row 2',
+      timestamp: 't2',
+      tool_call_id: 'call-2',
+    };
+    const el = await mountHuge(store);
+
+    const rowEl = mountedRows(el).find((m) => m.toolCallId === 'call-2');
+    expect(rowEl).toBeTruthy();
+    const toolEl = /** @type {any} */ (rowEl.querySelector('tool-message'));
+    await toolEl.updateComplete;
+    const header = toolEl.querySelector('.tool-result-header');
+    expect(header).toBeTruthy();
+    header.click();
+    await toolEl.updateComplete;
+    expect(toolEl._expanded).toBe(true);
+
+    // Shift the window down three rows: row 2 stays in the window, rows
+    // beyond the old boundary enter it.
+    el.scrollTop = 96 * 3;
+    el.dispatchEvent(new Event('scroll'));
+    await nextFrame();
+    await el.updateComplete;
+
+    expect(el.contains(rowEl)).toBe(true);
+    const stillExpanded = /** @type {any} */ (rowEl.querySelector('tool-message'));
+    expect(stillExpanded).toBe(toolEl);
+    expect(stillExpanded._expanded).toBe(true);
+    expect(mountedRows(el).some((m) => m.content === 'message 17')).toBe(true);
+    expect(mountedRows(el).length).toBeLessThanOrEqual(40);
+  });
+});

@@ -17,16 +17,24 @@ import pytest
 from decafclaw.config import Config, load_config
 from decafclaw.run_mode import (
     DEFAULT_RUN_MODE,
+    MODE_RESTRICTIVENESS,
     VALID_RUN_MODES,
     RunMode,
     RunModeError,
     auto_dispatches,
     global_run_mode,
     landing_requires_confirmation,
+    most_restrictive,
     parse_run_mode,
     record_transition,
+    resolve_run_mode,
+    run_mode_prompt_block,
+    skill_run_mode,
+    task_run_mode,
     transition_path,
 )
+from decafclaw.schedules import ScheduleTask
+from decafclaw.skills import SkillInfo
 
 
 @pytest.fixture(autouse=True)
@@ -262,3 +270,162 @@ class TestTransitionTelemetry:
             record_transition(config, "auto", object(), trigger="test")  # must not raise
         assert caplog.records
         assert not transition_path(config).exists()
+
+
+# -- Per-pipeline / per-skill overrides (#2654) ---------------------------------
+
+
+def _task(run_mode: str = "", name: str = "probe") -> ScheduleTask:
+    from pathlib import Path
+
+    return ScheduleTask(
+        name=name,
+        schedule="0 3 * * *",
+        body="Body.",
+        source="admin",
+        path=Path(f"/fake/{name}.md"),
+        run_mode=run_mode,
+    )
+
+
+def _skill(run_mode: str = "", name: str = "probe-skill") -> SkillInfo:
+    from pathlib import Path
+
+    return SkillInfo(name=name, description="d", location=Path("/fake"), run_mode=run_mode)
+
+
+class TestModeRestrictiveness:
+    def test_manual_beats_supervised_beats_auto(self):
+        assert MODE_RESTRICTIVENESS[RunMode.MANUAL.value] > MODE_RESTRICTIVENESS[RunMode.SUPERVISED.value]
+        assert MODE_RESTRICTIVENESS[RunMode.SUPERVISED.value] > MODE_RESTRICTIVENESS[RunMode.AUTO.value]
+
+    def test_most_restrictive_picks_the_strictest(self):
+        assert most_restrictive(["auto", "supervised"]) == "supervised"
+        assert most_restrictive(["auto", "manual", "supervised"]) == "manual"
+        assert most_restrictive(["supervised", "manual"]) == "manual"
+        assert most_restrictive(["auto"]) == "auto"
+
+    def test_most_restrictive_empty_or_invalid_falls_back_to_default(self):
+        assert most_restrictive([]) == DEFAULT_RUN_MODE
+        assert most_restrictive(["bogus", ""]) == DEFAULT_RUN_MODE
+
+    def test_most_restrictive_accepts_enum_members(self):
+        assert most_restrictive([RunMode.AUTO, RunMode.MANUAL]) == "manual"
+
+
+class TestOverrideAccessors:
+    def test_task_run_mode_normalizes_valid_override(self):
+        assert task_run_mode(Config(), _task("  Supervised ")) == "supervised"
+        assert task_run_mode(Config(), _task("manual")) == "manual"
+
+    def test_task_run_mode_empty_is_inherit(self, caplog):
+        # An unset override is not an error — it must not warn.
+        with caplog.at_level(logging.WARNING, logger="decafclaw.run_mode"):
+            assert task_run_mode(Config(), _task("")) == ""
+        assert not caplog.records
+
+    def test_task_run_mode_invalid_warns_and_inherits(self, caplog):
+        with caplog.at_level(logging.WARNING, logger="decafclaw.run_mode"):
+            assert task_run_mode(Config(), _task("bogus")) == ""
+        assert any("bogus" in rec.getMessage() for rec in caplog.records)
+
+    def test_task_run_mode_names_the_schedule_in_the_warning(self, caplog):
+        with caplog.at_level(logging.WARNING, logger="decafclaw.run_mode"):
+            task_run_mode(Config(), _task("bogus", name="nightly-digest"))
+        assert "nightly-digest" in caplog.records[0].getMessage()
+
+    def test_skill_run_mode_normalizes_valid_override(self):
+        assert skill_run_mode(Config(), _skill("MANUAL")) == "manual"
+
+    def test_skill_run_mode_empty_is_inherit(self):
+        assert skill_run_mode(Config(), _skill("")) == ""
+
+    def test_skill_run_mode_invalid_warns_and_inherits(self, caplog):
+        with caplog.at_level(logging.WARNING, logger="decafclaw.run_mode"):
+            assert skill_run_mode(Config(), _skill("nope")) == ""
+        assert any("nope" in rec.getMessage() for rec in caplog.records)
+
+
+class TestResolveRunMode:
+    def test_no_overrides_resolves_global(self):
+        assert resolve_run_mode(Config(run_mode="supervised")) == "supervised"
+        assert resolve_run_mode(Config()) == "auto"
+
+    def test_global_invalid_falls_back_to_default(self):
+        assert resolve_run_mode(Config(run_mode="bogus")) == DEFAULT_RUN_MODE
+
+    def test_pipeline_override_wins_over_skill_override(self):
+        config = Config(run_mode="auto")
+        task = _task("manual")
+        skill = _skill("supervised")
+        assert resolve_run_mode(config, task=task, skill=skill) == "manual"
+
+    def test_pipeline_override_can_be_stricter_than_global(self):
+        assert resolve_run_mode(Config(), task=_task("manual")) == "manual"
+
+    def test_pipeline_override_can_be_looser_than_global(self):
+        # An explicit pipeline override outranks the global dial in both
+        # directions — precedence, not a ratchet.
+        assert resolve_run_mode(Config(run_mode="manual"), task=_task("auto")) == "auto"
+
+    def test_invalid_pipeline_override_inherits_next_level(self, caplog):
+        with caplog.at_level(logging.WARNING, logger="decafclaw.run_mode"):
+            assert (
+                resolve_run_mode(Config(run_mode="supervised"), task=_task("bogus"), skill=_skill("manual")) == "manual"
+            )
+        assert caplog.records
+
+    def test_skill_override_wins_over_global(self):
+        assert resolve_run_mode(Config(), skill=_skill("supervised")) == "supervised"
+
+    def test_skill_override_can_be_looser_than_global(self):
+        assert resolve_run_mode(Config(run_mode="manual"), skill=_skill("auto")) == "auto"
+
+    def test_invalid_skill_override_inherits_global(self, caplog):
+        with caplog.at_level(logging.WARNING, logger="decafclaw.run_mode"):
+            assert resolve_run_mode(Config(run_mode="manual"), skill=_skill("bogus")) == "manual"
+        assert caplog.records
+
+    def test_multiple_skills_resolve_most_restrictive(self):
+        config = Config()
+        skills = [_skill("auto"), _skill("manual"), _skill("supervised")]
+        assert resolve_run_mode(config, skills=skills) == "manual"
+
+    def test_multiple_skills_without_overrides_resolve_global(self):
+        config = Config(run_mode="supervised")
+        skills = [_skill(""), _skill("")]
+        assert resolve_run_mode(config, skills=skills) == "supervised"
+
+    def test_skill_sequence_form_and_single_skill_agree(self):
+        config = Config()
+        one = _skill("manual")
+        assert resolve_run_mode(config, skill=one) == resolve_run_mode(config, skills=[one])
+
+    def test_pipeline_override_still_wins_over_multiple_skill_overrides(self):
+        config = Config()
+        skills = [_skill("auto"), _skill("auto")]
+        assert resolve_run_mode(config, task=_task("supervised"), skills=skills) == "supervised"
+
+    def test_no_task_no_skill_resolves_global_even_when_skills_list_empty(self):
+        assert resolve_run_mode(Config(run_mode="manual"), skills=[]) == "manual"
+
+
+class TestRunModePromptBlock:
+    def test_silent_for_auto(self):
+        assert run_mode_prompt_block("auto") == ""
+
+    def test_silent_for_unknown_value(self):
+        assert run_mode_prompt_block("bogus") == ""
+        assert run_mode_prompt_block("") == ""
+
+    def test_explicit_for_supervised(self):
+        block = run_mode_prompt_block("supervised")
+        assert "<run_mode>supervised</run_mode>" in block
+
+    def test_explicit_for_manual(self):
+        block = run_mode_prompt_block("manual")
+        assert "<run_mode>manual</run_mode>" in block
+
+    def test_accepts_enum_members(self):
+        assert run_mode_prompt_block(RunMode.AUTO) == ""
+        assert "<run_mode>supervised</run_mode>" in run_mode_prompt_block(RunMode.SUPERVISED)

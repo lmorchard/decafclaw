@@ -20,6 +20,10 @@ Gates:
   unjudged, and publishes no telemetry.
 - ``ctx.skip_reflection`` (child agents), cancelled turns, empty content, and an
   exhausted retry budget skip the judge and deliver as-is.
+- ``reflection.grounding_check`` (#529): on turns that used a retrieval tool
+  (``vault_read``, ``vault_search``, ``workspace_read``, ``workspace_search``),
+  the candidate is judged by the source-grounding prompt instead of the general
+  response prompt (``reflection.judge_for_turn``).
 """
 
 from __future__ import annotations
@@ -168,7 +172,11 @@ class ReflectionExtension(BaseExtension):
         if state.first_response is None:
             state.first_response = candidate.content
 
-        result = await reflection_engine.evaluate_response(
+        # #529: judge_for_turn picks the grounding judge for turns that used
+        # a retrieval tool when reflection.grounding_check is on; every other
+        # turn keeps the general response judge.
+        judge = reflection_engine.judge_for_turn(config, candidate.history, candidate.turn_start_index)
+        result = await judge(
             config,
             judge_user_message,
             judge_agent_response,

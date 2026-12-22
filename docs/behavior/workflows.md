@@ -77,7 +77,7 @@ Example orchestrators: `src/decafclaw/workflow/workflows/interview.py` (`/interv
 ```python
 from decafclaw.workflow.registry import workflow
 
-@workflow("research", model="vertex-gemini-flash", requires_skills=("tabstack",))
+@workflow("research", model="vertex-gemini-flash", requires_skills=("web_research",))
 async def research(wf):
     ...
 ```
@@ -85,6 +85,7 @@ async def research(wf):
 Place orchestrators in `src/decafclaw/workflow/workflows/` and import them in `workflows/__init__.py`.
 
 - **Skill activation:** `run_workflow_turn` activates always-loaded skills (fail-soft) and `requires_skills` (fail-loud with `WorkflowSkillActivationFailed` before running); `wf.subagent` inherits activated tools.
+- **Turn context (#575):** WORKFLOW turns are task kinds — they run on `Context.for_task` semantics (`skip_reflection=True`, `skip_vault_retrieval=True` by default, no per-conv USER state carried in) instead of the USER interactive path. The engine only needs `ctx.config` + `ctx.conv_id`, and its LLM calls bypass the composer entirely. The turn still runs on the user's conversation, so phases stay visible in the timeline and the suspend/resume confirmation reaches a human (`TaskMode.INTERACTIVE`).
 - **Invocation:** Typing `/<workflow>` in Web UI / TUI intercepts in `web/websocket.py`, archives the user message, enqueues `TurnKind.WORKFLOW`, streams `tool_status` progress, and archives the rendered markdown artifact (`# Title\n\nbody`) on `done`.
 - **Auto-resume on startup:** `ConversationManager.startup_scan_workflows()` resumes `status="running"` journals up to `workflow.max_resume_attempts` (default `3`, `WORKFLOW_MAX_RESUME_ATTEMPTS`), flipping to `"error"` if exhausted; `status="suspended"` journals recover via `startup_scan()`'s confirmation scan.
 

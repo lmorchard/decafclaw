@@ -1925,7 +1925,9 @@ def _check_semicolon_rejection(command: str) -> str | None:
     than rewritten with ``&&``, which would change its meaning. Segment text
     comes from the same ANSI-C mask as the scan, so both agree on quoting
     (#2108), and chunks keep compound commands intact, so the suggested
-    rewrite is always valid shell (#2472).
+    rewrite is always valid shell (#2472). The cursor skips each pair's
+    preceding operator by its own length, so two-character operators
+    (``&&``, ``||``) stay whole in the segments (#2776).
     """
     depths = _semicolon_depths(command)
     if not any(depth == 0 for depth in depths):
@@ -1938,8 +1940,15 @@ def _check_semicolon_rejection(command: str) -> str | None:
     depth_iter = iter(depths)
     cursor = 0
     for segment, separator in chain_segments(masked):
+        # ``separator`` is the operator that *precedes* this segment in the
+        # command text, and it is not always one character: ``&&`` and ``||``
+        # span two. Advancing past a fixed ``+ 1`` instead would leave the
+        # cursor on the operator's last character, so the next segment would
+        # absorb a stray ``&``/``|`` and the rewrite would emit unparseable
+        # ``&& &`` / ``|| |`` (#2776). Skip exactly the operator's length.
+        cursor += len(separator)
         pairs.append((command[cursor : cursor + len(segment)], separator))
-        cursor += len(segment) + 1
+        cursor += len(segment)
         if separator == ";":
             # Pair order matches the scan's ``;`` order; empty segments
             # between consecutive ``;`` consume depths without a pair.
@@ -3423,6 +3432,10 @@ async def _execute_command(
                 pass  # expected for cancelled readers; the stream is released below
             except Exception as exc:  # noqa: BLE001 - reader errors are logged in _read
                 log.debug(f"[tool:shell] output reader ended with error: {exc}")
+        # Flush any partially-redrawn trailing line (#2777): a cancelled or
+        # timed-out reader never reached its own finish() call.
+        stdout_collector.finish()
+        stderr_collector.finish()
         stdout_collector.close()
         stderr_collector.close()
         _close_transport(process)

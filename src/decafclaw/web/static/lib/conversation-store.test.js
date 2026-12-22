@@ -8,6 +8,7 @@ import { ConversationStore, parentConvIdOf } from './conversation-store.js';
 import { showToast } from './toast.js';
 import { CHILD_ID_SEPARATOR, SIDE_EFFECT_COMMANDS } from './constants.js';
 import { MESSAGE_TYPES } from './message-types.js';
+import { MAX_RETAINED_CONVS } from './bounded-map.js';
 // The wire-type manifest, not the generated JS constants: the manifest is the
 // only place `direction` is recorded, and reading it directly means a renamed
 // or removed type changes this set instead of silently shrinking it (a
@@ -388,6 +389,83 @@ describe('conversation creation transport', () => {
     ));
     await store.createConversation('', '', 'Work');
     expect(fetchMock.mock.calls[1][0]).toBe('/api/sessions?folder=Work');
+  });
+
+  it('Temporary chat sends the ephemeral flag and tracks the conversation in memory (#2799)', async () => {
+    fetchMock.mockResolvedValueOnce(new Response(JSON.stringify(metadata), { status: 201 }));
+    fetchMock.mockResolvedValueOnce(new Response(
+      JSON.stringify({ folder: '', sessions: [] }),
+      { headers: { 'Content-Type': 'application/json' } },
+    ));
+    await store.createConversation('', 'chosen', '', '', true);
+    // The flag rides the existing create path's body; the folder stays empty
+    // so a throwaway chat never touches folder state.
+    expect(JSON.parse(fetchMock.mock.calls[0][1].body)).toEqual({ title: '', model: 'chosen', ephemeral: true });
+    expect(store.isEphemeral('created')).toBe(true);
+    expect(store.isEphemeral('other')).toBe(false);
+    expect(store.ephemeralConversations).toEqual([metadata]);
+    // The conversation is still selected and listed like any other.
+    expect(store.currentConvId).toBe('created');
+    expect(store.conversations).toEqual([metadata]);
+  });
+
+  it('an ordinary create carries no ephemeral flag and tracks nothing', async () => {
+    fetchMock.mockResolvedValueOnce(new Response(JSON.stringify(metadata), { status: 201 }));
+    fetchMock.mockResolvedValueOnce(new Response(
+      JSON.stringify({ folder: '', sessions: [] }),
+      { headers: { 'Content-Type': 'application/json' } },
+    ));
+    await store.createConversation();
+    expect(JSON.parse(fetchMock.mock.calls[0][1].body)).toEqual({ title: '' });
+    expect(store.isEphemeral('created')).toBe(false);
+    expect(store.ephemeralConversations).toEqual([]);
+  });
+
+  it('a fresh store knows no ephemeral conversations — the reload drops them (#2799)', async () => {
+    // The ephemeral set is per page load: a new store (what a reload builds)
+    // starts empty, so the sidebar lists nothing until the tab creates one.
+    fetchMock.mockResolvedValueOnce(new Response(JSON.stringify(metadata), { status: 201 }));
+    fetchMock.mockResolvedValueOnce(new Response(
+      JSON.stringify({ folder: '', sessions: [] }),
+      { headers: { 'Content-Type': 'application/json' } },
+    ));
+    await store.createConversation('', '', '', '', true);
+    expect(store.isEphemeral('created')).toBe(true);
+    const reloaded = makeStore(new FakeWS());
+    expect(reloaded.isEphemeral('created')).toBe(false);
+    expect(reloaded.ephemeralConversations).toEqual([]);
+  });
+
+  it('keeps ephemeral row metadata fresh when a listing carries an update (#2799)', async () => {
+    fetchMock.mockResolvedValueOnce(new Response(JSON.stringify(metadata), { status: 201 }));
+    fetchMock.mockResolvedValueOnce(new Response(
+      JSON.stringify({ folder: '', sessions: [] }),
+      { headers: { 'Content-Type': 'application/json' } },
+    ));
+    await store.createConversation('', '', '', '', true);
+    expect(store.ephemeralConversations).toEqual([metadata]);
+    // Auto-titling renames the conversation server-side; the next flat-list
+    // refresh must update the Temporary row instead of freezing the old meta.
+    fetchMock.mockResolvedValueOnce(new Response(JSON.stringify({
+      folder: '', folders: [], conversations: [{ ...metadata, title: 'Renamed scratch' }],
+    })));
+    await store.listConversations();
+    expect(store.ephemeralConversations).toEqual([{ ...metadata, title: 'Renamed scratch' }]);
+  });
+
+  it('deleting an ephemeral conversation drops it from the Temporary set (#2799)', async () => {
+    fetchMock.mockResolvedValueOnce(new Response(JSON.stringify(metadata), { status: 201 }));
+    fetchMock.mockResolvedValueOnce(new Response(
+      JSON.stringify({ folder: '', sessions: [] }),
+      { headers: { 'Content-Type': 'application/json' } },
+    ));
+    await store.createConversation('', '', '', '', true);
+    expect(store.isEphemeral('created')).toBe(true);
+    fetchMock.mockResolvedValueOnce(new Response(JSON.stringify({ ok: true }), { status: 200 }));
+    fetchMock.mockResolvedValueOnce(new Response(JSON.stringify({ folder: '', folders: [], conversations: [] })));
+    await store.deleteConversation('created');
+    expect(store.isEphemeral('created')).toBe(false);
+    expect(store.ephemeralConversations).toEqual([]);
   });
 
   it('flushes queued text and uploads attachments after selection, exactly once', async () => {
@@ -2730,5 +2808,152 @@ describe('sendToHome — "Talk to Moka" dispatch (#2515)', () => {
   it('sends nothing for blank text', async () => {
     expect(await store.sendToHome('   ')).toBeNull();
     expect(ws.sent).toEqual([]);
+  });
+});
+
+// #2735 — in-place edit and resend: the store sends the edit frame and, on
+// the server's truncation broadcast, clears the transcript and reloads
+// history from the truncated archive so every tab converges on it.
+describe('ConversationStore in-place edit (#2735)', () => {
+  /** @type {FakeWS} */
+  let ws;
+  /** @type {ConversationStore} */
+  let store;
+
+  beforeEach(() => {
+    ws = new FakeWS();
+    store = makeStore(ws);
+    vi.stubGlobal('fetch', vi.fn(async () => ({
+      ok: true,
+      json: async () => ({ conversations: [], folders: [], folder: '' }),
+    })));
+    vi.mocked(showToast).mockClear();
+  });
+
+  afterEach(() => { vi.unstubAllGlobals(); });
+
+  it('editMessage sends the anchor timestamp and revised text', () => {
+    store.selectConversation('c1');
+    ws.sent = [];
+    store.editMessage('2026-11-20T03:31:22.123456', 'revised text');
+    const frames = ws.sent.filter((m) => /** @type {any} */ (m).type === MESSAGE_TYPES.EDIT_MESSAGE);
+    expect(frames).toHaveLength(1);
+    expect(/** @type {any} */ (frames[0])).toEqual({
+      type: MESSAGE_TYPES.EDIT_MESSAGE,
+      conv_id: 'c1',
+      message_timestamp: '2026-11-20T03:31:22.123456',
+      text: 'revised text',
+    });
+  });
+
+  it('editMessage does nothing without a selection or an anchor', () => {
+    store.editMessage('t1', 'revised');
+    store.selectConversation('c1');
+    store.editMessage('', 'revised');
+    expect(ws.sent.filter((m) => /** @type {any} */ (m).type === MESSAGE_TYPES.EDIT_MESSAGE)).toEqual([]);
+  });
+
+  it('editMessage refuses read-only delegated children', () => {
+    store.selectConversation('web-testuser-c1--child-abcd1234');
+    store.editMessage('t1', 'revised');
+    expect(ws.sent.filter((m) => /** @type {any} */ (m).type === MESSAGE_TYPES.EDIT_MESSAGE)).toEqual([]);
+  });
+
+  it('conversation_truncated clears the transcript, reloads history, and toasts the notice', () => {
+    store.selectConversation('c1');
+    ws.fireMessage({
+      type: MESSAGE_TYPES.CONV_HISTORY,
+      conv_id: 'c1',
+      has_more: false,
+      messages: [{ role: 'user', content: 'old', timestamp: '2026-01-01T00:00:00Z' }],
+    });
+    expect(store.currentMessages.map((m) => m.content)).toEqual(['old']);
+
+    ws.sent = [];
+    ws.fireMessage({
+      type: MESSAGE_TYPES.CONVERSATION_TRUNCATED,
+      conv_id: 'c1',
+      notice: 'side effects remain on disk',
+    });
+
+    expect(store.currentMessages).toEqual([]);
+    const reloads = ws.sent.filter((m) => /** @type {any} */ (m).type === MESSAGE_TYPES.LOAD_HISTORY);
+    expect(reloads).toHaveLength(1);
+    expect(/** @type {any} */ (reloads[0]).conv_id).toBe('c1');
+    expect(showToast).toHaveBeenCalledWith('side effects remain on disk');
+  });
+
+  it('conversation_truncated for another conversation is ignored', () => {
+    store.selectConversation('c1');
+    ws.fireMessage({
+      type: MESSAGE_TYPES.CONV_HISTORY,
+      conv_id: 'c1',
+      has_more: false,
+      messages: [{ role: 'user', content: 'old', timestamp: '2026-01-01T00:00:00Z' }],
+    });
+    ws.sent = [];
+    ws.fireMessage({ type: MESSAGE_TYPES.CONVERSATION_TRUNCATED, conv_id: 'other', notice: 'x' });
+    expect(store.currentMessages.map((m) => m.content)).toEqual(['old']);
+    expect(ws.sent).toEqual([]);
+    expect(showToast).not.toHaveBeenCalled();
+  });
+
+  it('an edit_rejected error toasts the refusal and unwinds busy state', () => {
+    store.selectConversation('c1');
+    ws.fireMessage({ type: MESSAGE_TYPES.TURN_START, conv_id: 'c1' });
+    expect(store.isBusy).toBe(true);
+    ws.fireMessage({
+      type: MESSAGE_TYPES.ERROR,
+      conv_id: 'c1',
+      kind: 'edit_rejected',
+      message: 'Cannot edit while a turn is active',
+    });
+    expect(showToast).toHaveBeenCalledWith('Cannot edit while a turn is active');
+    expect(store.isBusy).toBe(false);
+  });
+});
+
+describe('ConversationStore per-conversation status bound (#2708)', () => {
+  /** @type {FakeWS} */
+  let ws;
+  /** @type {ConversationStore} */
+  let store;
+
+  beforeEach(() => {
+    vi.stubGlobal('fetch', vi.fn(async () => ({
+      ok: true,
+      json: async () => ({ conversations: [], folders: [], folder: '' }),
+    })));
+    ws = new FakeWS();
+    store = makeStore(ws);
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  const pushStatus = (convId, status) =>
+    ws.fireMessage({ type: MESSAGE_TYPES.CONVERSATION_STATUS, conv_id: convId, status });
+
+  it('retains at most MAX_RETAINED_CONVS conversation statuses', () => {
+    for (let i = 0; i < MAX_RETAINED_CONVS + 20; i++) pushStatus(`bound-${i}`, 'busy');
+    expect(store.retainedStatusConvIds().length).toBeLessThanOrEqual(MAX_RETAINED_CONVS);
+    expect(store.retainedStatusConvIds()).toContain(`bound-${MAX_RETAINED_CONVS + 19}`);
+  });
+
+  it('never evicts the selected conversation', () => {
+    store.selectConversation('bound-active');
+    pushStatus('bound-active', 'busy');
+    for (let i = 0; i < MAX_RETAINED_CONVS + 10; i++) pushStatus(`other-${i}`, 'busy');
+    expect(store.retainedStatusConvIds()).toContain('bound-active');
+    expect(store.getConversationStatus('bound-active')).toBe('busy');
+  });
+
+  it('releases the conversation state when the conversation is deleted', async () => {
+    store.selectConversation('bound-gone');
+    pushStatus('bound-gone', 'busy');
+    await store.deleteConversation('bound-gone');
+    expect(store.retainedStatusConvIds()).not.toContain('bound-gone');
+    expect(store.getConversationStatus('bound-gone')).toBe('idle');
   });
 });

@@ -41,6 +41,7 @@ Summarize workspace changes from the last 24 hours.
 | `channel` | no | — | Mattermost channel ID for output (omit for log/inbox only) |
 | `enabled` | no | `true` | Enable/disable flag |
 | `model` | no | — | Named `model_configs` key (`effort` accepted as legacy alias) |
+| `run-mode` | no | — | Per-pipeline run-mode override (`auto`/`supervised`/`manual`; `run_mode` accepted as alias; empty = inherit) ([Run-mode overrides](#run-mode-overrides--2654)) |
 | `allowed-tools` | no | all | Tool allowlist (automatically adds `tool_search` and `activate_skill` escape hatches) |
 | `shell_patterns` | no | derived | Derived from `shell(...)` entries in `allowed-tools`; editable in UI, not a raw frontmatter key |
 | `email-recipients` | no | — | Pre-approved addresses/`@domain` for `send_email` ([Email](email.md)) |
@@ -50,6 +51,7 @@ Summarize workspace changes from the last 24 hours.
 | `requires-capacity` | no | — | Name of a [Mise en Place](mise.md) section whose status gates this task; the task defers unless the section reports `ok`/`ripe` |
 | `deadman` | no | — | Silence-monitoring threshold: a duration (`48h`, `2d`, `1w`, or bare seconds) — the maximum allowed interval between productive (non-quiet) runs ([Silence monitoring](#silence-monitoring--958)) |
 | `quiet-streak` | no | — | Silence-monitoring threshold: alert on the Nth consecutive quiet (`HEARTBEAT_OK`) cycle ([Silence monitoring](#silence-monitoring--958)) |
+| `stages` | no | — | Integer stage grouping: an ordered list of stages tagged with integer `group`s; stages sharing a group run concurrently and the pipeline advances groups only on clean success ([Stage pipelines](#stage-pipelines--2169)) |
 
 \* A file needs `schedule:`, `trigger:`, or both; a file with neither is skipped with a warning.
 
@@ -131,7 +133,7 @@ Every tier can **restrict** tools via `allowed-tools`, but **pre-approvals** (`s
 
 - **Global switch:** `schedules.enabled: false` (`SCHEDULES_ENABLED=false`) disables the schedule timer completely ([Configuration](../setup/config.md#schedules-pre_script-restart-background-file_watch)).
 - **Last-run tracking & overlap:** State persists in `workspace/.schedule_last_run/`; running tasks are skipped on overlap.
-- **Pre-agent scripts (`pre_script`):** Runs via `sys.executable` (no shell, cwd `workspace/`, timeout `pre_script.timeout_sec` default 60s, uncharged against `max_tool_iterations`); stdout up to 8000 chars injects as `<pre_script_output>`. Disabled cleanly with `pre_script.enabled = false`.
+- **Pre-agent scripts (`pre_script`):** Runs via `sys.executable` (no shell, cwd `workspace/`, timeout `pre_script.timeout_sec` default 60s, uncharged against `max_tool_iterations`); stdout up to 8000 chars injects as `<pre_script_output>`. Disabled cleanly with `pre_script.enabled = false`. The child receives `DECAFCLAW_RUN_MODE` set to the task's effective run mode (the same [Run-mode overrides](#run-mode-overrides--2654) resolution the scheduled turn uses), and a pipeline it launches must honor that mode — in a `supervised` run, a green reviewed PR parks at the landing barrier instead of merging. An operator launching a runner by hand sets `GHFLOW_RUN_MODE` or passes the runner's `--run-mode` instead.
 - **Sentinels:** Start-anchored `HEARTBEAT_OK` logs a compact line while keeping the archive narrative; start-anchored `[SILENT]` suppresses notification emission completely (failures are never suppressed).
 - **Structured status (#553):** Scheduled/heartbeat turns prefer the `heartbeat_status` tool (`status="quiet"` or `"action_needed"`) over the text sentinel. The verdict rides on the turn result's `data`, quiet cycles stay normal-priority, `action_needed` raises a high-priority alert, and the notification body uses the tool's `summary` so sentinel text never leaks. `is_heartbeat_ok()` still accepts a leading `HEARTBEAT_OK` as a backwards-compatible fallback.
 
@@ -191,16 +193,107 @@ The timer does not fire every due task the moment its cron slot arrives. Before 
 
 The timer collects the mise snapshot once per tick (only when a capacity-gated task is due) and shares it across every gated task in that tick. A failing collector degrades to "no capacity verifiable" — gated tasks defer rather than launch blind.
 
+## Run-mode overrides (#2654)
+
+A scheduled turn can declare the autonomy it operates under — the
+`auto` / `supervised` / `manual` trust dial ([run_mode.py](../../src/decafclaw/run_mode.py)) —
+at two locations, resolved over the global default in this precedence, highest first:
+
+1. **Pipeline override** — `run-mode:` in the schedule file's frontmatter
+   (stored on `ScheduleTask.run_mode`; editable through the overlay API as
+   `run_mode`, where `""` clears the override).
+2. **Skill override** — `run-mode:` in a `SKILL.md`'s frontmatter (stored on
+   `SkillInfo.run_mode`).
+3. **Global default** — `run_mode` in `config.json` (`DECAFCLAW_RUN_MODE` /
+   `RUN_MODE`), falling back to `auto`.
+
+When a task involves several skills that each carry an override, the most
+restrictive wins: `manual` beats `supervised`, and `supervised` beats `auto`.
+An invalid `run-mode` value logs a warning and behaves as absent — it
+inherits the next level instead of rejecting the schedule or the skill.
+
+The effective mode is declared to the turn in a `<run_mode>` prompt block
+(silent for `auto`, explicit for `supervised` and `manual`) and carried in
+the turn's metadata; a task's `pre_script` child receives it as
+`DECAFCLAW_RUN_MODE` (see Execution features above). `GET /api/schedules` reports it as `run_mode` (the
+override, `""` when inheriting) and `run_mode_effective` (the resolved
+value); the Schedules sidebar badges the effective mode when it is stricter
+than `auto`. Dispatch gating on the resolved mode lands in a later slice —
+today the mode is reported, not enforced.
+
+## Stage pipelines (#2169)
+
+A schedule can express a multi-step pipeline as an ordered list of stages
+tagged with integer `group`s — no DAG syntax, no dependency names. Stages
+sharing group `N` run **concurrently**; the pipeline advances to group
+`N+1` only after **every** stage of group `N` succeeded. Any stage failure
+halts the pipeline: later groups do not run, and the failure context
+(stage, group, error) rides the run's notification.
+
+```markdown
+---
+schedule: "0 3 * * *"
+stages:
+  - do: compile-suite
+    prompt: Run the heavy test suite and report failures.
+    with: gemini-flash
+    runtime: scavenger
+    group: 0
+  - do: review-diff
+    prompt: Review the merged diff for regressions.
+    runtime: local
+    group: 1
+---
+```
+
+| Stage key | Required | Default | Description |
+|---|---|---|---|
+| `do` | yes | — | Skill the stage runs; pre-activated for that stage's turn under the same capability gate as `required-skills` |
+| `prompt` | no | task body | The stage's work instruction; empty falls back to the schedule body |
+| `with` | no | task model | Named `model_configs` key for this stage's turn (`model` accepted as an alias) |
+| `runtime` | no | `local` | `local` runs the stage as a local scheduled turn; `scavenger` dispatches to the LAN scavenger fleet |
+| `group` | no | `0` | Integer stage group; stages sharing a group run concurrently |
+
+Execution semantics:
+
+- Each stage becomes its own scheduled turn (`TurnKind.SCHEDULED_TASK`)
+  carrying the task's tool policy, run-mode block, and channel; the stage
+  identity (`stage_do`, `stage_group`, `stage_runtime`) rides the turn's
+  metadata.
+- Within a group, stages launch concurrently up to
+  `schedules.stage_concurrency` (default 2, `SCHEDULES_STAGE_CONCURRENCY`),
+  independent of the timer-wide `schedules.max_concurrent_tasks` cap.
+- A `runtime: scavenger` stage dispatches through the executor registered
+  for that runtime via `schedule_stages.register_stage_runtime` — the
+  scavenger skill owns the fleet mechanics, exactly as it owns the
+  `scavenger` capacity probe: its tools module registers the executor at
+  load, running the stage's `prompt` as a one-shot fleet job command.
+  While the skill is **not** loaded (no executor registered), the stage
+  fails with an explicit error; it never silently runs locally.
+- An invalid `group`, an unknown `runtime`, or a stage without `do` is
+  skipped with a warning — a typo'd stage never rejects the whole
+  schedule file. Omitting `stages:` (or `stages: []`) keeps the historical
+  single-turn behavior.
+- `pre_script` runs once per pipeline (not per stage); its output rides
+  every stage prompt.
+
+Worktree-diff merging between groups is the stage executor's
+responsibility — the runner gates on group success, not on merge
+mechanics. The Web UI Schedules sidebar does not yet edit stages; edit the
+Markdown file or `PUT /api/schedules/{name}` with a `stages` patch.
+
+Tests: [`tests/test_schedule_stages.py`](../../tests/test_schedule_stages.py).
+
 ## HTTP API & Web UI
 
 All `/api/schedules` endpoints require session cookie auth (`src/decafclaw/web/schedule_routes.py`):
-- `GET /api/schedules` — list discovered schedules (`source_tier`, `has_overlay`, `next_run_iso`, `last_run_iso`, `modified`)
-- `GET /api/schedules/{name}` / `PUT /api/schedules/{name}` — inspect or update (writes admin overlay for skill schedules; edits standalone in place)
+- `GET /api/schedules` — list discovered schedules (`source_tier`, `has_overlay`, `next_run_iso`, `last_run_iso`, `modified`, `run_mode`, `run_mode_effective`, `stages`)
+- `GET /api/schedules/{name}` / `PUT /api/schedules/{name}` — inspect or update (writes admin overlay for skill schedules; edits standalone in place; a `stages` patch replaces the stage pipeline, `[]` clears it)
 - `POST /api/schedules/{name}/run` — immediate background run (returns `202` `{conv_id, task_name, started_at}`)
 - `DELETE /api/schedules/{name}/overlay` — revert admin overlay to skill default
 - `GET /api/models` — available model configs for dropdowns
 
-The Web UI **Schedules** sidebar tab provides toggles, metadata chip editors, Milkdown body editor, **Run now**, **Reset to default**, and `?schedule={name}` deep links ([Web UI](../interfaces/web-ui.md#files-schedules-calendar-tags-bookmarks)).
+The Web UI **Schedules** sidebar tab provides toggles, metadata chip editors, Milkdown body editor, **Run now**, **Reset to default**, `?schedule={name}` deep links, and a badge showing the effective run mode when it is stricter than `auto` ([Web UI](../interfaces/web-ui.md#files-schedules-calendar-tags-bookmarks)).
 
 ## Configuration
 

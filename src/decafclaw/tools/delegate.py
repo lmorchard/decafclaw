@@ -52,6 +52,8 @@ _VAULT_WRITE_TOOLS = frozenset(
         "vault_delete",
         "vault_rename",
         "vault_journal_append",
+        # Appends a durable record to agent/retractions.jsonl (#2663).
+        "vault_retract",
         "vault_edit",
         "vault_append",
         "vault_replace_lines",
@@ -68,6 +70,10 @@ _VAULT_WRITE_TOOLS = frozenset(
         "vault_apply_link_plan",
         # Stamps `last_validated` frontmatter on sampled pages (#377).
         "vault_drift_check",
+        # Rolls vault/agent back to a git snapshot of a prior dream/garden
+        # state (#2738) — a child must not rewrite the vault it was asked to
+        # inspect.
+        "vault_snapshot_restore",
     }
 )
 
@@ -955,6 +961,20 @@ async def tool_delegate_task(
     previous ``delegate_task`` result's ``ToolResult.data`` is the value
     to pass back.
     """
+    if background and getattr(ctx, "ephemeral", False):
+        # Ephemeral conversations (#2798) do not survive a restart, so a
+        # fire-and-forget child outliving the parent's process would orphan
+        # its work. Refuse explicitly rather than silently no-op. Awaited
+        # (background=false) delegation stays available: it resolves inside
+        # this turn and the child is a separate, persistent conversation.
+        return ToolResult(
+            text=(
+                "[error: ephemeral conversations cannot spawn background subagents — "
+                "this conversation is not persisted and will not survive a restart; "
+                "use background=false to await a child instead]"
+            ),
+            data={"error": "ephemeral_not_permitted"},
+        )
     if tasks is not None:
         batch = tasks
     elif isinstance(task, list):

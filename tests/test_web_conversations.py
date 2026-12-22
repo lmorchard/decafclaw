@@ -10,6 +10,7 @@ import pytest
 from httpx import ASGITransport, AsyncClient
 from pydantic import ValidationError
 
+from decafclaw import ephemeral
 from decafclaw.archive import append_message
 from decafclaw.conversation_paths import conversation_dir
 from decafclaw.events import EventBus
@@ -345,6 +346,24 @@ async def test_create_conv_route(authed_client):
     assert resp.status_code == 201
     assert resp.json()["title"] == "My chat"
     assert resp.json()["conv_id"].startswith("web-testuser-")
+
+
+@pytest.mark.asyncio
+async def test_create_conv_route_accepts_ephemeral_flag(authed_client):
+    """#2799: the "+ New → Temporary chat" entry sends ``ephemeral: true``
+    through this same create path. The route honours the flag through the
+    process-lifetime registry (#2798): the conversation lives in memory
+    only, so it never reaches the persisted listing."""
+    resp = await authed_client.post("/api/conversations", json={"title": "Scratch", "ephemeral": True})
+    assert resp.status_code == 201
+    conv_id = resp.json()["conv_id"]
+    # The flag changes behaviour: the conversation is registered as
+    # ephemeral and stays out of the on-disk index listing.
+    assert ephemeral.is_ephemeral(conv_id)
+    resp = await authed_client.get("/api/conversations")
+    assert resp.status_code == 200
+    assert all(c["conv_id"] != conv_id for c in resp.json()["conversations"])
+    ephemeral.unmark_ephemeral(conv_id)
 
 
 @pytest.mark.asyncio
@@ -1570,9 +1589,11 @@ def test_lifecycle_openapi_contracts(app):
     schema = app.openapi()
     create = schema["paths"]["/api/conversations"]["post"]
     body = create["requestBody"]["content"]["application/json"]["schema"]
-    assert set(body["properties"]) == {"title", "model", "folder", "effort", "agent"}
-    for field in body["properties"].values():
-        assert field["type"] == "string"
+    # The Temporary chat flag (#2799) rides the same create request as a
+    # boolean; every other input stays a string.
+    assert set(body["properties"]) == {"title", "model", "folder", "effort", "agent", "ephemeral"}
+    for name, field in body["properties"].items():
+        assert field["type"] == ("boolean" if name == "ephemeral" else "string")
     response = create["responses"]["201"]["content"]["application/json"]["schema"]
     model = schema["components"]["schemas"][response["$ref"].split("/")[-1]]
     assert set(model["required"]) == {"conv_id", "title", "created_at", "updated_at"}

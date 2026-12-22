@@ -214,6 +214,11 @@ class ContextComposer:
             # Lifecycle hook extensions read the mode off the shared composer
             # state; compose() is the single owner of the classification.
             ctx.composer.mode = mode
+            # Record the ephemeral flag on the turn (#2798) so refusal paths
+            # and hooks see it on the composer record without re-reading the
+            # conversation. The manager sets ctx.ephemeral from the ephemeral
+            # registry before composing.
+            ctx.composer.ephemeral = bool(getattr(ctx, "ephemeral", False))
             # Injection helpers advance the cursors before the injected
             # messages reach history and the archive. If composition fails or
             # is cancelled after that, roll the cursors back so the next turn
@@ -519,9 +524,12 @@ class ContextComposer:
                 "image_budget": {
                     "images_included": image_report.images_included,
                     "images_omitted": image_report.images_omitted,
+                    "tool_images_included": image_report.tool_images_included,
+                    "tool_images_omitted": image_report.tool_images_omitted,
                     "inline_bytes": image_report.inline_bytes,
                     "other_bytes": image_report.other_bytes,
                     "max_images": image_report.max_images,
+                    "max_tool_images": image_report.max_tool_images,
                     "max_request_bytes": image_report.max_request_bytes,
                     "provider_type": image_report.provider_type,
                     "vision_unsupported": image_report.vision_unsupported,

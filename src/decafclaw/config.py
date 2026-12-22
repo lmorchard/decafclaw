@@ -32,6 +32,7 @@ from .config_types import (
     ImageBudgetConfig,
     ImportanceConfig,
     LifecycleConfig,
+    LinkdingConfig,
     LlmConfig,
     LoggingConfig,
     LoopBreakerConfig,
@@ -49,12 +50,14 @@ from .config_types import (
     RelevanceConfig,
     RemindersConfig,
     RestartConfig,
+    ResumeConfig,
     SchedulesConfig,
     SecretPolicyConfig,
     ShellConfig,
     StandingModelsConfig,
     TelemetryConfig,
     TerminalConfig,
+    TriggerConfig,
     VaultConfig,
     VaultGuideConfig,
     VaultRetrievalConfig,
@@ -73,6 +76,7 @@ from .model_resolution import (
     effective_context_window,
     effective_default_model,
     resolve_model,  # noqa: F401  (re-exported for `from decafclaw.config import resolve_model`)
+    validate_fallback_chains,
 )
 from .run_mode import DEFAULT_RUN_MODE, RunMode, parse_run_mode
 from .secrets import is_secret_ref, resolve_secret
@@ -505,6 +509,7 @@ class ConfigRuntime:
 class Config:
     llm: LlmConfig = field(default_factory=LlmConfig)
     mattermost: MattermostConfig = field(default_factory=MattermostConfig)
+    linkding: LinkdingConfig = field(default_factory=LinkdingConfig)
     compaction: CompactionConfig = field(default_factory=CompactionConfig)
     cleanup: CleanupConfig = field(default_factory=CleanupConfig)
     image_budget: ImageBudgetConfig = field(default_factory=ImageBudgetConfig)
@@ -580,7 +585,9 @@ class Config:
     email: EmailConfig = field(default_factory=EmailConfig)
     background: BackgroundConfig = field(default_factory=BackgroundConfig)
     file_watch: FileWatchConfig = field(default_factory=FileWatchConfig)
+    triggers: TriggerConfig = field(default_factory=TriggerConfig)
     workflow: WorkflowConfig = field(default_factory=WorkflowConfig)
+    resume: ResumeConfig = field(default_factory=ResumeConfig)
     loop_breaker: LoopBreakerConfig = field(default_factory=LoopBreakerConfig)
     lifecycle: LifecycleConfig = field(default_factory=LifecycleConfig)
     mise: MiseConfig = field(default_factory=MiseConfig)
@@ -787,6 +794,11 @@ def load_config() -> Config:
         env_aliases={"stream_throttle_ms": "LLM_STREAM_THROTTLE_MS"},
     )
 
+    # Linkding bookmark service (#2154): systematic LINKDING_ env vars
+    # (LINKDING_URL, LINKDING_TOKEN, LINKDING_TIMEOUT_SEC) over the
+    # config.json "linkding" block.
+    linkding = load_sub_config(LinkdingConfig, file_data.get("linkding", {}), "LINKDING")
+
     compaction = load_sub_config(
         CompactionConfig,
         file_data.get("compaction", {}),
@@ -955,7 +967,11 @@ def load_config() -> Config:
 
     file_watch = load_sub_config(FileWatchConfig, file_data.get("file_watch", {}), "FILE_WATCH")
 
+    triggers = load_sub_config(TriggerConfig, file_data.get("triggers", {}), "TRIGGERS")
+
     workflow = load_sub_config(WorkflowConfig, file_data.get("workflow", {}), "WORKFLOW")
+
+    resume = load_sub_config(ResumeConfig, file_data.get("resume", {}), "RESUME")
 
     loop_breaker = load_sub_config(LoopBreakerConfig, file_data.get("loop_breaker", {}), "LOOP_BREAKER")
 
@@ -1127,6 +1143,10 @@ def load_config() -> Config:
         config.shell = dataclasses.replace(config.shell, read_only_allowed_roots=[])
 
     _validate_notification_delivery(config)
+
+    # Fallback-chain hygiene (#2737): warn once per load/reload about
+    # unknown fallback names and cycles instead of failing a turn later.
+    validate_fallback_chains(config)
 
     return config
 

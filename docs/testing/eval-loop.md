@@ -7,14 +7,29 @@ DecafClaw includes an eval harness for testing prompts and tools with real LLM c
 ```bash
 make eval                                            # Run all YAML suites (default model)
 make eval-repeat                                     # Repeat the suite under one config (noise floor, #650)
+make eval-matrix MATRIX_MODELS=model-a,model-b       # Run the suite across models; combined report (#350)
 make eval-history                                    # Print pass-rate trend
 make eval-inventory                                  # Print suite inventory table
 make eval-inventory-json                             # Print suite inventory as JSON
 uv run python -m decafclaw.eval evals/memory.yaml    # Run one file
 uv run python -m decafclaw.eval evals/ --model gemini-3.8-flash --verbose --concurrency 1
+uv run python -m decafclaw.eval evals/ --models gemini-3.8-flash,gemini-3-pro
 ```
 
 Results are published through `evals/history.jsonl`; see [Publishing results](#publishing-results-committed-history-and-the-weekly-scheduled-run) for the committed design and the weekly scheduled run.
+
+## Matrix runs (multi-model)
+
+`--models a,b,c` (or `make eval-matrix MATRIX_MODELS=...`) runs the full suite once per model, sequentially, so models that fail differently are visible at a glance (#350). `--models` is mutually exclusive with `--model` and cannot be combined with `--repeat`.
+
+Each model's run writes its own bundle under `evals/results/{timestamp}-matrix/{model}/` (`results.json`, plus `reflections/` when reflection is configured). All model bundles share one timestamp, taken from the first run. Failure reflections are skipped in matrix mode — N models would multiply judge calls, the same reason repeat mode skips them. Each model's run still appends one line to `evals/history.jsonl`.
+
+The combined report lands at the top of the matrix bundle:
+
+- `matrix.md` — per-model pass/fail breakdown (table) plus the cross-model diff: every test whose outcome disagrees between models ("passed on flash but failed on pro" and vice versa).
+- `matrix.json` — the same data machine-readably: `models`, `per_model` summaries (`passed`/`failed`/`total`/`pass_rate`/tokens), and `flips` (`{test, statuses: {model: status}}`).
+
+The run exits 1 if any model had a failure or the waste-rate threshold was exceeded.
 
 ## System prompt
 

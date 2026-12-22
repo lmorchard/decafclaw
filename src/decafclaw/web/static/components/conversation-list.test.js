@@ -452,9 +452,18 @@ describe('conversation-list kebab visibility (#2013)', () => {
   // too, and there Pico's chevron is the only expand affordance.
   it('limits the summary-chevron suppression to labeled summaries', async () => {
     await mountStyled();
+    // The Specialist flyout trigger's chevron (#2622) is a decorative
+    // ::after on a portaled menu row — not a summary, and not an escape
+    // from the kebab suppression — so it is the one allowed exception.
+    const allowedSubmenu = [
+      '.new-session-menu-mount .new-session-submenu-trigger .new-session-menu-item-name::after',
+      '.new-session-menu-mount .new-session-submenu-trigger[aria-expanded="true"] .new-session-menu-item-name::after',
+    ];
     const offenders = styleRules(styleEl.sheet)
       .flatMap((r) => r.selectors)
-      .filter((selector) => selector.endsWith('::after') && !selector.startsWith(REST));
+      .filter((selector) => selector.endsWith('::after')
+        && !selector.startsWith(REST)
+        && !allowedSubmenu.includes(selector));
     expect(offenders).toEqual([]);
   });
 });
@@ -1542,11 +1551,13 @@ describe('conversation-list sidebar navigation on selection (#2358)', () => {
   });
 });
 
-// #2339/#2519 — the Chats action row's two create controls: the new-session
-// menu (ordinary Chat first, then the standalone specialist profiles from
-// GET /api/agents) and + Folder. The menu portals to a body-level mount and
-// anchors to its trigger with `--nsm-*` variables, flipping above it when the
-// space below is too small; specialist rows still badge their profile.
+// #2339/#2519/#2622 — the Chats action row's two create controls: the
+// new-session menu (ordinary Chat first, then a single Specialist row whose
+// flyout lists the standalone specialist profiles from GET /api/agents) and
+// + Folder. The menu portals to a body-level mount and anchors to its
+// trigger with `--nsm-*` variables, flipping above it when the space below is
+// too small; the Specialist flyout anchors beside the popup with `--sfly-*`
+// variables; specialist rows still badge their profile.
 describe('new-session menu (#2519)', () => {
   /** @type {any} */
   let list;
@@ -1569,8 +1580,16 @@ describe('new-session menu (#2519)', () => {
     return /** @type {HTMLElement} */ (document.querySelector('.new-session-menu-mount .new-session-menu'));
   }
 
-  const menuItems = () => [...document.querySelectorAll('.new-session-menu-mount .new-session-menu-item')]
+  /** Top-level popup item names; the flyout's rows are a sibling (#2622). */
+  const menuItems = () => [...document.querySelectorAll('.new-session-menu-mount .new-session-menu:not(.new-session-submenu) .new-session-menu-item')]
     .map((b) => b.querySelector('.new-session-menu-item-name')?.textContent);
+
+  /** Specialist flyout item names (#2622). */
+  const specialistItems = () => [...document.querySelectorAll('.new-session-submenu .new-session-menu-item')]
+    .map((b) => b.querySelector('.new-session-menu-item-name')?.textContent);
+
+  /** The open popup's Specialist row, or null when it is absent (#2622). */
+  const specialistRow = () => document.querySelector('#new-session-specialist-row');
 
   /**
    * Stubs the trigger's viewport rect so anchoring tests control what the
@@ -1599,19 +1618,36 @@ describe('new-session menu (#2519)', () => {
     // With no agents the menu still opens — Chat is always offered.
     const menu = await openMenu();
     expect(menu).toBeTruthy();
-    expect(menuItems()).toEqual(['Chat']);
+    // Chat first, then Temporary chat (#2799); the order is the contract.
+    expect(menuItems()).toEqual(['Chat', 'Temporary chat']);
+    // With no profiles there is no Specialist row and no flyout (#2622).
+    expect(specialistRow()).toBeNull();
+    expect(document.querySelector('.new-session-submenu')).toBeNull();
   });
 
-  it('lists Chat and every specialist profile in the menu', async () => {
+  it('lists Chat, Temporary chat, and a Specialist row at the top level, profiles in the flyout', async () => {
     const mounted = await mountSessionList({ agents });
     list = mounted.list;
     const menu = await openMenu();
     expect(menu).toBeTruthy();
-    expect(menuItems()).toEqual(['Chat', 'worker', 'auditor']);
+    // The top level holds Chat, Temporary chat (#2799), and the single
+    // Specialist entry — the flat per-profile list is gone (#2622).
+    expect(menuItems()).toEqual(['Chat', 'Temporary chat', 'Specialist']);
+    expect(document.querySelector('.new-session-submenu')).toBeNull();
     // Descriptions render when present and stay out of the way when empty.
     expect(menu.querySelector('.new-session-menu-item')?.querySelector('.new-session-menu-item-desc')?.textContent)
       .toBe('A new ordinary chat');
-    expect(document.querySelectorAll('.new-session-menu-mount .new-session-menu-item-desc')).toHaveLength(2);
+    // Opening the Specialist row reveals the flyout with one row per profile,
+    // keeping the per-profile name and description (#2339, #2622).
+    /** @type {HTMLElement} */ (specialistRow()).click();
+    await list.updateComplete;
+    expect(specialistItems()).toEqual(['worker', 'auditor']);
+    const flyoutDescs = [...document.querySelectorAll('.new-session-submenu .new-session-menu-item-desc')]
+      .map((el) => el.textContent);
+    expect(flyoutDescs).toEqual(['generic worker']);
+    // The row announces its expanded state and submenu (#2622).
+    expect(specialistRow()?.getAttribute('aria-expanded')).toBe('true');
+    expect(specialistRow()?.getAttribute('aria-haspopup')).toBe('menu');
   });
 
   it('selecting a specialist creates the session in the current folder on the active model', async () => {
@@ -1623,13 +1659,18 @@ describe('new-session menu (#2519)', () => {
       defaultModel: 'm2',
     });
     list = mounted.list;
-    const menu = await openMenu();
-    const item = [...menu.querySelectorAll('.new-session-menu-item')].find((b) => b.textContent.includes('worker'));
-    item.click();
+    await openMenu();
+    // The profile lives behind the Specialist row's flyout (#2622).
+    /** @type {HTMLElement} */ (specialistRow()).click();
+    await list.updateComplete;
+    const item = [...document.querySelectorAll('.new-session-submenu .new-session-menu-item')]
+      .find((b) => b.textContent.includes('worker'));
+    /** @type {HTMLElement} */ (item).click();
     await list.updateComplete;
     expect(createConversation).toHaveBeenCalledWith('', 'm1', '', 'worker');
-    // Choosing an item closes the menu.
+    // Choosing an item closes the menu — both levels (#2622).
     expect(document.querySelector('.new-session-menu-mount .new-session-menu')).toBeNull();
+    expect(document.querySelector('.new-session-submenu')).toBeNull();
   });
 
   it('selecting Chat creates an ordinary session with no agent', async () => {
@@ -1642,6 +1683,23 @@ describe('new-session menu (#2519)', () => {
     // Exactly the ordinary-chat signature: no agent argument at all.
     expect(createConversation).toHaveBeenCalledWith('', 'm1', '');
     expect(createConversation.mock.calls[0]).toHaveLength(3);
+    expect(document.querySelector('.new-session-menu-mount .new-session-menu')).toBeNull();
+  });
+
+  it('selecting Temporary chat creates an ephemeral session (#2799)', async () => {
+    const createConversation = vi.fn();
+    const mounted = await mountSessionList({ agents, createConversation, activeModel: 'm1', defaultModel: '' });
+    list = mounted.list;
+    const menu = await openMenu();
+    const item = [...menu.querySelectorAll('.new-session-menu-item')]
+      .find((b) => b.querySelector('.new-session-menu-item-name')?.textContent === 'Temporary chat');
+    /** @type {HTMLElement} */ (item).click();
+    await list.updateComplete;
+    // The ephemeral flag rides the existing create path: no agent, no folder
+    // (a throwaway chat must not touch folder state), current model.
+    expect(createConversation).toHaveBeenCalledWith('', 'm1', '', '', true);
+    expect(createConversation.mock.calls[0]).toHaveLength(5);
+    // Choosing the item closes the menu, like every other entry.
     expect(document.querySelector('.new-session-menu-mount .new-session-menu')).toBeNull();
   });
 
@@ -1742,6 +1800,201 @@ describe('new-session menu (#2519)', () => {
     expect(document.querySelector('.new-session-menu-mount .new-session-menu')).toBeNull();
   });
 
+  it('opens the specialist flyout on click and closes it again (#2622)', async () => {
+    const mounted = await mountSessionList({ agents });
+    list = mounted.list;
+    await openMenu();
+    expect(document.querySelector('.new-session-submenu')).toBeNull();
+    /** @type {HTMLElement} */ (specialistRow()).click();
+    await list.updateComplete;
+    expect(specialistItems()).toEqual(['worker', 'auditor']);
+    expect(specialistRow()?.getAttribute('aria-expanded')).toBe('true');
+    // Clicking the row again closes only the flyout; the popup stays open.
+    /** @type {HTMLElement} */ (specialistRow()).click();
+    await list.updateComplete;
+    expect(document.querySelector('.new-session-submenu')).toBeNull();
+    expect(document.querySelector('.new-session-menu-mount .new-session-menu')).toBeTruthy();
+  });
+
+  it('opens the specialist flyout after the 150 ms hover delay (#2622)', async () => {
+    vi.useFakeTimers();
+    try {
+      const mounted = await mountSessionList({ agents });
+      list = mounted.list;
+      await openMenu();
+      /** @type {HTMLElement} */ (specialistRow()).dispatchEvent(new PointerEvent('pointerenter'));
+      vi.advanceTimersByTime(149);
+      await list.updateComplete;
+      expect(document.querySelector('.new-session-submenu')).toBeNull();
+      vi.advanceTimersByTime(1);
+      await list.updateComplete;
+      expect(specialistItems()).toEqual(['worker', 'auditor']);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('closes the flyout 250 ms after the pointer leaves the row (#2622)', async () => {
+    vi.useFakeTimers();
+    try {
+      const mounted = await mountSessionList({ agents });
+      list = mounted.list;
+      await openMenu();
+      /** @type {HTMLElement} */ (specialistRow()).dispatchEvent(new PointerEvent('pointerenter'));
+      vi.advanceTimersByTime(150);
+      await list.updateComplete;
+      expect(specialistItems()).toEqual(['worker', 'auditor']);
+      // Leaving the row starts the close delay; the flyout survives it…
+      /** @type {HTMLElement} */ (specialistRow()).dispatchEvent(new PointerEvent('pointerleave'));
+      vi.advanceTimersByTime(249);
+      await list.updateComplete;
+      expect(document.querySelector('.new-session-submenu')).toBeTruthy();
+      // …and closes when the delay elapses. The popup stays open (#2622).
+      vi.advanceTimersByTime(1);
+      await list.updateComplete;
+      expect(document.querySelector('.new-session-submenu')).toBeNull();
+      expect(document.querySelector('.new-session-menu-mount .new-session-menu')).toBeTruthy();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('cancels a pending hover-open when the pointer leaves the row early (#2729)', async () => {
+    vi.useFakeTimers();
+    try {
+      const mounted = await mountSessionList({ agents });
+      list = mounted.list;
+      await openMenu();
+      // A sweep across the row: leave before the 150 ms hover delay elapses.
+      const row = /** @type {HTMLElement} */ (specialistRow());
+      row.dispatchEvent(new PointerEvent('pointerenter'));
+      vi.advanceTimersByTime(100);
+      row.dispatchEvent(new PointerEvent('pointerleave'));
+      vi.advanceTimersByTime(100);
+      await list.updateComplete;
+      // The pending open was cancelled, so no flyout appears behind the
+      // pointer that already moved on…
+      expect(document.querySelector('.new-session-submenu')).toBeNull();
+      // …and nothing re-opens it later either.
+      vi.advanceTimersByTime(1000);
+      await list.updateComplete;
+      expect(document.querySelector('.new-session-submenu')).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('closes the flyout when the pointer enters the safe-travel corridor and then leaves it (#2729)', async () => {
+    vi.useFakeTimers();
+    try {
+      const mounted = await mountSessionList({ agents });
+      list = mounted.list;
+      await openMenu();
+      // Open by hover, then leave the row: the close delay starts.
+      const row = /** @type {HTMLElement} */ (specialistRow());
+      row.dispatchEvent(new PointerEvent('pointerenter'));
+      vi.advanceTimersByTime(150);
+      await list.updateComplete;
+      expect(document.querySelector('.new-session-submenu')).toBeTruthy();
+      // jsdom reports zero rects; stub the row and flyout boxes with a gap
+      // between them so the corridor check has geometry to work with.
+      const stubRect = (/** @type {HTMLElement} */ el, /** @type {Partial<DOMRect>} */ rect) => {
+        vi.spyOn(el, 'getBoundingClientRect').mockReturnValue(/** @type {DOMRect} */ ({
+          left: 0, top: 0, right: 0, bottom: 0, width: 0, height: 0, x: 0, y: 0,
+          toJSON: () => ({}),
+          ...rect,
+        }));
+      };
+      stubRect(row, { left: 0, top: 0, right: 200, bottom: 30, width: 200, height: 30 });
+      const flyout = /** @type {HTMLElement} */ (document.querySelector('.new-session-submenu'));
+      stubRect(flyout, { left: 208, top: 0, right: 408, bottom: 100, width: 200, height: 100 });
+      row.dispatchEvent(new PointerEvent('pointerleave'));
+      vi.advanceTimersByTime(100);
+      // The pointer is in the gap: the countdown is held, not dropped.
+      document.dispatchEvent(new PointerEvent('pointermove', { clientX: 204, clientY: 10 }));
+      vi.advanceTimersByTime(100);
+      // Then it leaves the corridor entirely without entering the flyout.
+      document.dispatchEvent(new PointerEvent('pointermove', { clientX: 900, clientY: 700 }));
+      vi.advanceTimersByTime(1000);
+      await list.updateComplete;
+      // The flyout closes instead of staying sticky forever (#2729).
+      expect(document.querySelector('.new-session-submenu')).toBeNull();
+      // The top-level popup is unaffected.
+      expect(document.querySelector('.new-session-menu-mount .new-session-menu')).toBeTruthy();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('opens on ArrowRight and focuses the first specialist (#2622)', async () => {
+    const mounted = await mountSessionList({ agents });
+    list = mounted.list;
+    await openMenu();
+    /** @type {HTMLElement} */ (specialistRow()).dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }),
+    );
+    await list.updateComplete;
+    expect(specialistItems()).toEqual(['worker', 'auditor']);
+    await vi.waitFor(() => {
+      expect(document.activeElement?.textContent).toContain('worker');
+    });
+  });
+
+  it('Escape from the flyout returns focus to the Specialist row and keeps the popup open (#2622)', async () => {
+    const mounted = await mountSessionList({ agents });
+    list = mounted.list;
+    await openMenu();
+    /** @type {HTMLElement} */ (specialistRow()).click();
+    await list.updateComplete;
+    expect(document.querySelector('.new-session-submenu')).toBeTruthy();
+    // Escape originates inside the flyout, so only that level closes…
+    /** @type {HTMLElement} */ (document.querySelector('.new-session-submenu .new-session-menu-item'))
+      .dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    await list.updateComplete;
+    expect(document.querySelector('.new-session-submenu')).toBeNull();
+    expect(document.activeElement).toBe(specialistRow());
+    // …while the top-level popup stays open (#2622).
+    expect(document.querySelector('.new-session-menu-mount .new-session-menu')).toBeTruthy();
+  });
+
+  it('keeps the flyout open while the pointer travels from the row into it (#2622)', async () => {
+    vi.useFakeTimers();
+    try {
+      const mounted = await mountSessionList({ agents });
+      list = mounted.list;
+      await openMenu();
+      // Open via hover, then leave the row: the close delay starts…
+      const row = /** @type {HTMLElement} */ (specialistRow());
+      row.dispatchEvent(new PointerEvent('pointerenter'));
+      vi.advanceTimersByTime(150);
+      await list.updateComplete;
+      expect(document.querySelector('.new-session-submenu')).toBeTruthy();
+      // jsdom reports zero rects; stub the row and flyout boxes with a gap
+      // between them so the corridor check has geometry to work with.
+      const stubRect = (/** @type {HTMLElement} */ el, /** @type {Partial<DOMRect>} */ rect) => {
+        vi.spyOn(el, 'getBoundingClientRect').mockReturnValue(/** @type {DOMRect} */ ({
+          left: 0, top: 0, right: 0, bottom: 0, width: 0, height: 0, x: 0, y: 0,
+          toJSON: () => ({}),
+          ...rect,
+        }));
+      };
+      stubRect(row, { left: 0, top: 0, right: 200, bottom: 30, width: 200, height: 30 });
+      const flyout = /** @type {HTMLElement} */ (document.querySelector('.new-session-submenu'));
+      stubRect(flyout, { left: 208, top: 0, right: 408, bottom: 100, width: 200, height: 100 });
+      row.dispatchEvent(new PointerEvent('pointerleave'));
+      vi.advanceTimersByTime(200);
+      // The pointer is in the gap between the boxes — inside both rects grown
+      // by 8px — so the safe-travel corridor cancels the pending close…
+      document.dispatchEvent(new PointerEvent('pointermove', { clientX: 204, clientY: 10 }));
+      vi.advanceTimersByTime(300);
+      await list.updateComplete;
+      // …and the flyout survives the whole travel (#2622).
+      expect(document.querySelector('.new-session-submenu')).toBeTruthy();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('badges specialist session rows with their profile', async () => {
     const specialist = { conv_id: 'web-alice-r9', title: 'Audit session', updated_at: '2026-01-04T00:00:00+00:00', agent_profile: 'worker', status: 'idle' };
     const mounted = await mountSessionList({
@@ -1835,14 +2088,29 @@ describe('specialist kickoff (#2520)', () => {
     return list;
   }
 
-  /** Open the new-session menu and click the item whose label is included in `label`. */
+  /**
+   * Open the new-session menu and click the item whose label is included in
+   * `label`. Top-level items (Chat) click directly; specialist profiles live
+   * in the Specialist row's flyout now (#2622), so that path opens it first.
+   */
   async function pickMenuItem(label) {
     /** @type {HTMLElement} */ (list.querySelector('.new-session-menu-btn')).click();
     await list.updateComplete;
-    const menu = /** @type {HTMLElement} */ (document.querySelector('.new-session-menu-mount .new-session-menu'));
-    const item = [...menu.querySelectorAll('.new-session-menu-item')].find((b) => b.textContent.includes(label));
+    const topItem = [...document.querySelectorAll('.new-session-menu-mount .new-session-menu:not(.new-session-submenu) .new-session-menu-item')]
+      .find((b) => b.textContent.includes(label));
+    if (topItem) {
+      topItem.click();
+      await list.updateComplete;
+      return;
+    }
+    const row = /** @type {HTMLElement} */ (document.querySelector('#new-session-specialist-row'));
+    expect(row, 'the Specialist row').toBeTruthy();
+    row.click();
+    await list.updateComplete;
+    const item = [...document.querySelectorAll('.new-session-submenu .new-session-menu-item')]
+      .find((b) => b.textContent.includes(label));
     expect(item, `menu item ${label}`).toBeTruthy();
-    item.click();
+    /** @type {HTMLElement} */ (item).click();
     await list.updateComplete;
   }
 
@@ -1978,5 +2246,81 @@ describe('conversation-list Home row (#2519)', () => {
     await mountList(store);
     expect(list.querySelector('.home-lobby-btn')).toBeFalsy();
     expect(list.textContent).not.toContain('⌂ Home');
+  });
+});
+
+// Temporary chat (#2799): an ephemeral conversation created in this tab is
+// tracked client-side in memory only. The sidebar lists it in its own group
+// while the tab is open, excludes it from the ordinary session groups (it
+// must never render twice), and drops it on close or reload — a fresh store
+// starts empty, which is the reload half of the lifecycle.
+describe('temporary chat section (#2799)', () => {
+  /** @type {any} */
+  let list;
+
+  afterEach(() => {
+    list?.remove();
+    document.body.replaceChildren();
+    vi.clearAllMocks();
+  });
+
+  const tempMeta = { conv_id: 'web-alice-temp1', title: 'Scratch question', updated_at: '2026-01-03T00:00:00+00:00' };
+
+  it('lists active ephemeral conversations in their own group', async () => {
+    const mounted = await mountSessionList({ ephemeralConversations: [tempMeta] });
+    list = mounted.list;
+    const group = list.querySelector('.conv-ephemeral');
+    expect(group).toBeTruthy();
+    expect(group?.querySelector('.conv-ephemeral-heading')?.textContent).toBe('Temporary');
+    const row = group?.querySelector('.conv-item');
+    expect(row?.querySelector('.conv-title')?.textContent).toBe('Scratch question');
+    // No per-row kebab: an ephemeral conversation is not persisted, so its
+    // row offers no archive/pin/move/rename action — and no "restore"
+    // affordance (#2799).
+    expect(row?.querySelector('details.conv-menu')).toBeFalsy();
+  });
+
+  it('marks the active ephemeral row', async () => {
+    const mounted = await mountSessionList({
+      ephemeralConversations: [tempMeta],
+      currentConvId: tempMeta.conv_id,
+    });
+    list = mounted.list;
+    const row = list.querySelector('.conv-ephemeral .conv-item');
+    expect(row?.classList.contains('active')).toBe(true);
+  });
+
+  it('excludes ephemeral conversations from the ordinary session groups', async () => {
+    // The server listing still carries the created conversation (the backend
+    // lifecycle is sibling #2798), so the sidebar must render it exactly
+    // once — inside the Temporary group, never duplicated in the hierarchy.
+    const mounted = await mountSessionList({
+      ephemeralConversations: [tempMeta],
+      sessions: [{
+        session_id: tempMeta.conv_id,
+        title: tempMeta.title,
+        updated_at: tempMeta.updated_at,
+        status: 'idle',
+        conversations: [{ ...tempMeta, kind: 'parent' }],
+      }],
+    });
+    list = mounted.list;
+    const rows = [...list.querySelectorAll('.conv-item')]
+      .filter((el) => el.querySelector('.conv-title')?.textContent === 'Scratch question');
+    expect(rows).toHaveLength(1);
+    expect(rows[0].closest('.conv-ephemeral')).toBeTruthy();
+  });
+
+  it('keeps the listing usable when only a temporary chat exists', async () => {
+    // With no ordinary rows, the Temporary group replaces the empty-state
+    // placeholder: "No conversations" must not render above it.
+    const mounted = await mountSessionList({
+      ephemeralConversations: [tempMeta],
+      conversations: [],
+      sessions: [],
+    });
+    list = mounted.list;
+    expect(list.querySelector('.conv-ephemeral .conv-item')).toBeTruthy();
+    expect(list.textContent).not.toContain('No conversations');
   });
 });

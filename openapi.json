@@ -356,6 +356,11 @@
                     "default": "",
                     "title": "Agent",
                     "type": "string"
+                  },
+                  "ephemeral": {
+                    "default": false,
+                    "title": "Ephemeral",
+                    "type": "boolean"
                   }
                 },
                 "title": "ConversationCreateRequest",
@@ -3290,6 +3295,17 @@
                     ],
                     "title": "Model"
                   },
+                  "run_mode": {
+                    "anyOf": [
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "title": "Run Mode"
+                  },
                   "allowed_tools": {
                     "anyOf": [
                       {
@@ -3453,6 +3469,20 @@
                       }
                     ],
                     "title": "Quiet Streak"
+                  },
+                  "stages": {
+                    "anyOf": [
+                      {
+                        "items": {
+                          "$ref": "#/components/schemas/JsonValue"
+                        },
+                        "type": "array"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "title": "Stages"
                   }
                 },
                 "title": "ScheduleUpdateRequest",
@@ -4626,7 +4656,7 @@
     "/api/asides/{id}/answer": {
       "post": {
         "summary": "Aside Answer",
-        "description": "Micro-commit: record a 1-line answer, journal it, and close the aside.",
+        "description": "Micro-commit: evaluate the answer, execute any vault/journal action,\njournal the note, and close the aside (#2667).\n\nThe answer runs through the bounded 1-turn evaluator/executor in\n:mod:`decafclaw.aside_actions`: an instruction like *\"Yes, file a stub\ntagged #metaphor\"* creates or updates the appropriate vault page (via the\nstandard vault helpers, so it is indexed), while a plain factual reply \u2014\nor any execution failure \u2014 still journals cleanly. The primary\nconversation's history and ``archive.jsonl`` are never touched.",
         "operationId": "aside_answer_api_asides__id__answer_post",
         "parameters": [
           {
@@ -4687,7 +4717,7 @@
     "/api/asides/{id}/fork": {
       "post": {
         "summary": "Aside Fork",
-        "description": "Fork the aside topic into a fresh dedicated session.\n\nCreates the conversation through the shared :class:`ConversationIndex`\nand queues the aside topic/prompt as its first user turn when a\nConversationManager is available. The primary conversation is untouched;\nthe response carries ``target_conv_id`` so the UI can offer navigation.",
+        "description": "Fork the aside topic into a fresh dedicated session.\n\nCreates the conversation through the shared :class:`ConversationIndex`\nand queues a *framed kickoff* (#2668) as its first user turn when a\nConversationManager is available: the aside topic, the agent's\nobservation attributed as an aside (not verbatim as if the user typed\nit), and a bounded excerpt of the recent exchange from the origin\nconversation. The origin conversation and its ``origin_conv_id`` are\nnever modified; the response carries ``target_conv_id`` so the UI can\noffer navigation.",
         "operationId": "aside_fork_api_asides__id__fork_post",
         "parameters": [
           {
@@ -4731,6 +4761,46 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/AsideForkResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/asides/{id}/stash": {
+      "post": {
+        "summary": "Aside Stash",
+        "description": "Stash an ambient ember (#2153): append the connection to today's\nvault journal, then close the record (``status=\"stashed\"``).\n\nBest-effort journaling mirrors :func:`decafclaw.asides.record_aside_answer`:\na vault write failure is logged, and the record still closes.",
+        "operationId": "aside_stash_api_asides__id__stash_post",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AsideResolveResponse"
                 }
               }
             }
@@ -4997,6 +5067,254 @@
         }
       }
     },
+    "/api/triggers/{trigger_id}/webhook": {
+      "post": {
+        "summary": "Trigger Webhook",
+        "description": "POST /api/triggers/{trigger_id}/webhook \u2014 authenticated trigger delivery.",
+        "operationId": "trigger_webhook_api_triggers__trigger_id__webhook_post",
+        "parameters": [
+          {
+            "name": "trigger_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Trigger Id"
+            }
+          },
+          {
+            "name": "Authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Bearer token from the trigger definition (or use the X-Webhook-Token header)."
+          },
+          {
+            "name": "X-Webhook-Token",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Alternative to Authorization: Bearer for hook runners that cannot set it."
+          }
+        ],
+        "responses": {
+          "202": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TriggerWebhookResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {}
+            },
+            "text/plain": {
+              "schema": {
+                "type": "string"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/browser/tab": {
+      "post": {
+        "summary": "Browser Tab",
+        "description": "Ingest one tab fingerprint; emit an ember when the page resonates.",
+        "operationId": "browser_tab_api_browser_tab_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TabFingerprintRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TabFingerprintResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/browser/linkding/save": {
+      "post": {
+        "summary": "Browser Linkding Save",
+        "description": "Create the Linkding bookmark and ingest the warm text into the vault.",
+        "operationId": "browser_linkding_save_api_browser_linkding_save_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LinkdingSaveRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LinkdingSaveResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/browser/verbs": {
+      "get": {
+        "summary": "List Capture Verbs",
+        "description": "Return the pre-composed chip catalog for the framed Web UI.",
+        "operationId": "list_capture_verbs_api_browser_verbs_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VerbListResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/browser/verbs/{verb}": {
+      "post": {
+        "summary": "Trigger Capture Verb",
+        "description": "Turn one chip tap into one agent turn on the framed conversation.",
+        "operationId": "trigger_capture_verb_api_browser_verbs__verb__post",
+        "parameters": [
+          {
+            "name": "verb",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Verb"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CaptureVerbRequest",
+                "description": "A chip tap: the framed conversation plus the active tab's context.",
+                "properties": {
+                  "conversation_id": {
+                    "default": "",
+                    "title": "Conversation Id",
+                    "type": "string"
+                  },
+                  "url": {
+                    "default": "",
+                    "title": "Url",
+                    "type": "string"
+                  },
+                  "title": {
+                    "default": "",
+                    "title": "Title",
+                    "type": "string"
+                  },
+                  "byline": {
+                    "default": "",
+                    "title": "Byline",
+                    "type": "string"
+                  },
+                  "selection": {
+                    "default": "",
+                    "title": "Selection",
+                    "type": "string"
+                  }
+                },
+                "title": "CaptureVerbRequest",
+                "type": "object"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CaptureVerbResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/": {
       "get": {
         "summary": "Serve Index",
@@ -5247,6 +5565,36 @@
               }
             ],
             "title": "Fork Conv Id"
+          },
+          "kind": {
+            "type": "string",
+            "title": "Kind",
+            "default": ""
+          },
+          "ember_kind": {
+            "type": "string",
+            "title": "Ember Kind",
+            "default": ""
+          },
+          "entity": {
+            "type": "string",
+            "title": "Entity",
+            "default": ""
+          },
+          "source": {
+            "type": "string",
+            "title": "Source",
+            "default": ""
+          },
+          "tab_url": {
+            "type": "string",
+            "title": "Tab Url",
+            "default": ""
+          },
+          "tab_title": {
+            "type": "string",
+            "title": "Tab Title",
+            "default": ""
           }
         },
         "type": "object",
@@ -5797,6 +6145,71 @@
           "data"
         ],
         "title": "CanvasTabResponse"
+      },
+      "CaptureVerbRequest": {
+        "properties": {
+          "conversation_id": {
+            "type": "string",
+            "title": "Conversation Id",
+            "default": ""
+          },
+          "url": {
+            "type": "string",
+            "title": "Url",
+            "default": ""
+          },
+          "title": {
+            "type": "string",
+            "title": "Title",
+            "default": ""
+          },
+          "byline": {
+            "type": "string",
+            "title": "Byline",
+            "default": ""
+          },
+          "selection": {
+            "type": "string",
+            "title": "Selection",
+            "default": ""
+          }
+        },
+        "type": "object",
+        "title": "CaptureVerbRequest",
+        "description": "A chip tap: the framed conversation plus the active tab's context."
+      },
+      "CaptureVerbResponse": {
+        "properties": {
+          "ok": {
+            "type": "boolean",
+            "title": "Ok"
+          },
+          "conv_id": {
+            "type": "string",
+            "title": "Conv Id",
+            "default": ""
+          },
+          "queued": {
+            "type": "boolean",
+            "title": "Queued",
+            "default": false
+          },
+          "rate_limited": {
+            "type": "boolean",
+            "title": "Rate Limited",
+            "default": false
+          },
+          "error": {
+            "type": "string",
+            "title": "Error",
+            "default": ""
+          }
+        },
+        "type": "object",
+        "required": [
+          "ok"
+        ],
+        "title": "CaptureVerbResponse"
       },
       "CatalogModelEntry": {
         "properties": {
@@ -7076,6 +7489,94 @@
         "description": "Capacity and load for the VM DecafClaw runs on.\n\nEvery field is optional: each source degrades independently, so an\nunreadable /proc file nulls its own gauge instead of failing the response."
       },
       "JsonValue": {},
+      "LinkdingSaveRequest": {
+        "properties": {
+          "url": {
+            "type": "string",
+            "title": "Url",
+            "default": ""
+          },
+          "title": {
+            "type": "string",
+            "title": "Title",
+            "default": ""
+          },
+          "description": {
+            "type": "string",
+            "title": "Description",
+            "default": ""
+          },
+          "tags": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Tags"
+          },
+          "unread": {
+            "type": "boolean",
+            "title": "Unread",
+            "default": true
+          },
+          "content": {
+            "type": "string",
+            "title": "Content",
+            "default": ""
+          }
+        },
+        "type": "object",
+        "title": "LinkdingSaveRequest",
+        "description": "The sidecar button's save request \u2014 tab metadata plus warm text."
+      },
+      "LinkdingSaveResponse": {
+        "properties": {
+          "ok": {
+            "type": "boolean",
+            "title": "Ok"
+          },
+          "error": {
+            "type": "string",
+            "title": "Error",
+            "default": ""
+          },
+          "tags": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Tags"
+          },
+          "suggested_tags": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Suggested Tags"
+          },
+          "vault_note": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Vault Note"
+          },
+          "vault_note_error": {
+            "type": "string",
+            "title": "Vault Note Error",
+            "default": ""
+          }
+        },
+        "type": "object",
+        "required": [
+          "ok"
+        ],
+        "title": "LinkdingSaveResponse"
+      },
       "LoginResponse": {
         "properties": {
           "username": {
@@ -7560,6 +8061,16 @@
             "type": "string",
             "title": "Model"
           },
+          "run_mode": {
+            "type": "string",
+            "title": "Run Mode",
+            "default": ""
+          },
+          "run_mode_effective": {
+            "type": "string",
+            "title": "Run Mode Effective",
+            "default": "auto"
+          },
           "allowed_tools": {
             "items": {
               "type": "string"
@@ -7639,6 +8150,14 @@
             "type": "integer",
             "title": "Quiet Streak",
             "default": 0
+          },
+          "stages": {
+            "items": {
+              "$ref": "#/components/schemas/JsonValue"
+            },
+            "type": "array",
+            "title": "Stages",
+            "default": []
           },
           "unknown_keys": {
             "items": {
@@ -8014,6 +8533,94 @@
           "conversations"
         ],
         "title": "SystemConversationListingResponse"
+      },
+      "TabFingerprintRequest": {
+        "properties": {
+          "url": {
+            "type": "string",
+            "title": "Url",
+            "default": ""
+          },
+          "title": {
+            "type": "string",
+            "title": "Title",
+            "default": ""
+          },
+          "description": {
+            "type": "string",
+            "title": "Description",
+            "default": ""
+          }
+        },
+        "type": "object",
+        "title": "TabFingerprintRequest",
+        "description": "The extension's debounced tab navigation fingerprint."
+      },
+      "TabFingerprintResponse": {
+        "properties": {
+          "ok": {
+            "type": "boolean",
+            "title": "Ok"
+          },
+          "disabled": {
+            "type": "boolean",
+            "title": "Disabled",
+            "default": false
+          },
+          "duplicate": {
+            "type": "boolean",
+            "title": "Duplicate",
+            "default": false
+          },
+          "ember": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ember"
+          },
+          "evaporated": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Evaporated",
+            "default": []
+          }
+        },
+        "type": "object",
+        "required": [
+          "ok"
+        ],
+        "title": "TabFingerprintResponse"
+      },
+      "TriggerWebhookResponse": {
+        "properties": {
+          "trigger_id": {
+            "type": "string",
+            "title": "Trigger Id"
+          },
+          "delivery_id": {
+            "type": "string",
+            "title": "Delivery Id"
+          },
+          "conv_id": {
+            "type": "string",
+            "title": "Conv Id"
+          }
+        },
+        "type": "object",
+        "required": [
+          "trigger_id",
+          "delivery_id",
+          "conv_id"
+        ],
+        "title": "TriggerWebhookResponse"
       },
       "UserResponse": {
         "properties": {
@@ -8494,6 +9101,51 @@
           "modified"
         ],
         "title": "VaultWriteResponse"
+      },
+      "VerbChip": {
+        "properties": {
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "label": {
+            "type": "string",
+            "title": "Label"
+          },
+          "question": {
+            "type": "string",
+            "title": "Question"
+          },
+          "needs_tab": {
+            "type": "boolean",
+            "title": "Needs Tab"
+          }
+        },
+        "type": "object",
+        "required": [
+          "name",
+          "label",
+          "question",
+          "needs_tab"
+        ],
+        "title": "VerbChip",
+        "description": "One pre-composed chip rendered in the framed Web UI's idle state.\n\n``needs_tab`` records whether the verb acts on the active tab, so the\nchip row knows when a tap requires tab context relayed by the extension."
+      },
+      "VerbListResponse": {
+        "properties": {
+          "verbs": {
+            "items": {
+              "$ref": "#/components/schemas/VerbChip"
+            },
+            "type": "array",
+            "title": "Verbs"
+          }
+        },
+        "type": "object",
+        "required": [
+          "verbs"
+        ],
+        "title": "VerbListResponse"
       },
       "VirtualConversationFolderEntry": {
         "properties": {

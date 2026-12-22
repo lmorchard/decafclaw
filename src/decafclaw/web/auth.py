@@ -69,12 +69,45 @@ def list_tokens(config) -> list[dict]:
     return [{"token": t, "username": u} for t, u in data.items()]
 
 
-def get_current_user(request, config) -> str | None:
-    """Extract and validate the current user from a request cookie.
+def extract_credential(request) -> str:
+    """Resolve the ``dfc_`` credential carried by a request, or ``""``.
 
-    Returns the username or None if not authenticated.
+    One resolver serves every session-authenticated surface (#2781), in
+    priority order:
+
+    1. ``Authorization: Bearer dfc_…`` header — the framed Web UI
+       (``chrome-extension://`` panel) cannot rely on the cookie: inside
+       the panel the iframe of ``http://127.0.0.1`` is a cross-site
+       subresource, so ``SameSite=Lax`` cookies are not sent and
+       third-party cookie blocking defeats ``SameSite=None``.
+    2. ``?token=dfc_…`` query parameter — the convention ``/ws/browser``
+       already uses (service workers cannot set cookies on a WS handshake);
+       ``/ws/chat`` adopts it so browser WebSocket clients can authenticate
+       without cookies.
+    3. ``decafclaw_session`` cookie — unchanged for ordinary tabs.
+
+    Works for both HTTP ``Request`` and Starlette ``WebSocket`` objects:
+    each exposes ``headers``, ``query_params``, and ``cookies``.
     """
-    token = request.cookies.get("decafclaw_session", "")
+    header = request.headers.get("authorization", "")
+    if header.startswith("Bearer "):
+        token = header[len("Bearer ") :].strip()
+        if token:
+            return token
+    token = request.query_params.get("token", "")
+    if token:
+        return token
+    return request.cookies.get("decafclaw_session", "")
+
+
+def get_current_user(request, config) -> str | None:
+    """Extract and validate the current user from a request.
+
+    Accepts the credential in any carrier :func:`extract_credential`
+    resolves (bearer header, ``?token=``, or session cookie). Returns the
+    username or None if not authenticated.
+    """
+    token = extract_credential(request)
     if not token:
         return None
     return validate_token(config, token)

@@ -145,6 +145,15 @@ class CompactionConfig:
     # (``context_window_size > 0``), the effective threshold is
     # ``int(context_window_size * ratio)`` instead of the fixed cap.
     threshold_ratio: float | None = None
+    # Eager background compaction watermark (#2662). When set to a ratio in
+    # (0, 1], a turn that settles with prompt tokens above
+    # ``ratio * threshold`` (but below the hard threshold) stages a
+    # precomputed summary in memory via an out-of-band task; the next
+    # ``maybe_compact`` over the hard threshold adopts that summary — if
+    # the live history prefix still matches the snapshot — instead of
+    # stalling the turn on the summarizer LLM. ``None`` (default) disables
+    # eager staging. Env: ``COMPACTION_EAGER_THRESHOLD_RATIO``.
+    eager_threshold_ratio: float | None = None
     preserve_turns: int = 2
     memory_sweep_enabled: bool = True
     # Bound on the awaited pre-compaction memory sweep (#2446). The sweep
@@ -157,6 +166,19 @@ class CompactionConfig:
     # so high-signal facts don't decay across iterated summarization.
     decisions_enabled: bool = True
     decisions_max_per_category: int = 30  # FIFO cap per category; 0 = no cap
+    # Idle auto-compaction (#2736). Opt-in: ``idle_timeout_sec > 0`` starts a
+    # background sweep that compacts conversations whose last settled turn is
+    # older than the timeout and whose size exceeds the floors, so returning
+    # to an older thread starts fast instead of paying a compaction stall on
+    # the next prompt. 0 (default) disables the sweep.
+    idle_timeout_sec: float = 0.0
+    # Minimum estimated history tokens for idle compaction (0 = no token
+    # floor); tiny chats are never compacted just for sitting idle.
+    idle_min_tokens: int = 0
+    # Minimum message count for idle compaction (0 = no message floor).
+    idle_min_messages: int = 0
+    # How often the idle sweep scans tracked conversations.
+    idle_sweep_interval_sec: float = 60.0
 
     def resolved(self, config) -> CompactionConfig:
         """Return copy with empty fields filled from config.llm."""
@@ -247,6 +269,11 @@ class SchedulesConfig:
     # burst of staggered cron slots cannot stampede local compute. Values
     # below 1 are clamped to 1 at dispatch time.
     max_concurrent_tasks: int = 2
+    # Cap on stages running at once *within* one stage pipeline group
+    # (#2169). Stages sharing an integer group launch concurrently up to
+    # this limit; the next group starts only after the group succeeded.
+    # Values below 1 are clamped to 1 at run time.
+    stage_concurrency: int = 2
 
 
 @dataclass
@@ -294,6 +321,20 @@ class HttpConfig:
     # same-origin and needs no entry. Env: ``HTTP_ALLOWED_ORIGINS`` (JSON
     # array or comma-separated).
     allowed_origins: list[str] = field(default_factory=list)
+    # How long the browser page-sensing tools (``browser_get_active_tab``,
+    # ``browser_read_selection``, #2152) wait for the browser extension to
+    # answer an on-demand query over the sensory bridge (``/ws/browser``).
+    # Env: ``HTTP_BROWSER_BRIDGE_TIMEOUT_SEC``.
+    browser_bridge_timeout_sec: float = 10.0
+    # Web-transport stream coalescing (#2710): streamed chunk deltas
+    # accumulate in the WebSocket forwarder and flush as one CHUNK frame
+    # every this many milliseconds, so one frame can carry many tokens.
+    # The client re-renders per frame, so a coalesced rate lowers its
+    # total work by the same factor. ``0`` disables coalescing (one frame
+    # per chunk, the legacy behavior). Turn boundaries (tool start,
+    # completion, cancel) always flush immediately. Env:
+    # ``HTTP_STREAM_FRAME_INTERVAL_MS``.
+    stream_frame_interval_ms: int = 50
 
 
 @dataclass
@@ -563,6 +604,14 @@ class ReflectionConfig:
     max_retries: int = 2
     visibility: str = "hidden"  # hidden | visible | debug
     max_tool_result_len: int = 2000  # max chars per tool result shown to judge
+    # Source-grounding judge (#529): opt-in. When true, candidate responses
+    # on turns that used a retrieval tool (vault_read, vault_search,
+    # workspace_read, workspace_search) are judged by a grounding prompt
+    # that verifies factual claims against the retrieved content, instead
+    # of the general response judge. Judge errors fail open. Prompt
+    # template: prompts/REFLECTION_GROUNDING.md (per-agent override:
+    # data/{agent_id}/REFLECTION_GROUNDING.md).
+    grounding_check: bool = False
     # Pre-write edit-safety judge (#530): opt-in. When true, calls to the
     # mutating file tools (workspace_write, workspace_edit, vault_write,
     # vault_edit) are evaluated by a judge model before execution, routed
@@ -580,6 +629,19 @@ class ReflectionConfig:
             model=self.model or config.llm.model,
             api_key=self.api_key or config.llm.api_key,
         )
+
+
+@dataclass
+class LinkdingConfig:
+    """Linkding bookmark-service connection (#2154).
+
+    Resolution: ``LINKDING_URL``/``LINKDING_TOKEN`` env vars (systematic
+    ``LINKDING_`` prefix) > ``config.json`` ``linkding`` block > defaults.
+    """
+
+    url: str = ""
+    token: str = field(default="", metadata={"secret": True})
+    timeout_sec: float = 10.0
 
 
 @dataclass
@@ -802,6 +864,12 @@ class ModelConfig:
     # [-2.0, 2.0], the sampler bound the wire API enforces.
     presence_penalty: float | None = None
     frequency_penalty: float | None = None
+    # Ordered fallback model names (#2737). When this model fails with a
+    # retry-exhausted, quota, or connection error before committing any
+    # output, the agent tries these models in order. Validated at config
+    # load/reload (``validate_fallback_chains``): unknown names and cycles
+    # warn clearly; chain resolution is cycle-safe regardless.
+    fallback_models: list[str] = field(default_factory=list)
 
     def __post_init__(self):
         if self.reasoning_effort is not None and self.reasoning_effort not in REASONING_EFFORT_LEVELS:
@@ -810,6 +878,14 @@ class ModelConfig:
             invalid = [lvl for lvl in self.thinking_levels if not isinstance(lvl, str) or not lvl]
             if invalid:
                 raise ValueError(f"Invalid thinking_levels entries: {invalid!r}")
+        # JSON null behaves like an absent key; anything that is not a list
+        # of non-empty strings fails loudly at config load (#2737).
+        if self.fallback_models is None:
+            self.fallback_models = []
+        elif not isinstance(self.fallback_models, list) or any(
+            not isinstance(entry, str) or not entry.strip() for entry in self.fallback_models
+        ):
+            raise ValueError(f"Invalid fallback_models: {self.fallback_models!r} (expected a list of model names)")
         for name, value in (("presence_penalty", self.presence_penalty), ("frequency_penalty", self.frequency_penalty)):
             if value is None:
                 continue
@@ -882,9 +958,15 @@ class ImageBudgetConfig:
     ``max_images`` and/or ``max_request_bytes``; unset keys fall back to the
     verified defaults in :data:`_VERIFIED_IMAGE_LIMITS`. A provider type with no
     entry and no verified default is unenforced.
+
+    ``tool_result_max_images`` is the rolling retention for tool-result images
+    (browser/desktop screenshots et al., #2694): only the newest N tool frames
+    stay in active context, older ones become omission notices. ``None``
+    disables the policy; ``0`` omits every tool-result image.
     """
 
     providers: dict[str, dict] = field(default_factory=dict)
+    tool_result_max_images: int | None = 2
 
     def resolved(self, provider_type: str | None) -> ResolvedImageLimits:
         """Merge the verified defaults for ``provider_type`` with any override.
@@ -1111,6 +1193,26 @@ class FileWatchConfig:
 
 
 @dataclass
+class TriggerConfig:
+    """Configuration for external triggers (#2734). See docs/behavior/triggers.md.
+
+    ``poll_interval_sec`` bounds the latency between a CLI/webhook delivery
+    landing in the durable queue and the dispatcher claiming it.
+    ``max_payload_bytes`` caps webhook request bodies; a trigger definition
+    with a positive ``max_payload_bytes`` overrides this default.
+    ``max_attempts`` bounds delivery retries before a delivery is failed out
+    of the queue; ``max_concurrent_deliveries`` bounds how many trigger turns
+    may be in flight at once.
+    """
+
+    enabled: bool = True
+    poll_interval_sec: float = 1.0
+    max_payload_bytes: int = 65536
+    max_attempts: int = 3
+    max_concurrent_deliveries: int = 4
+
+
+@dataclass
 class BackgroundConfig:
     """Configuration for background-process tool behavior."""
 
@@ -1135,6 +1237,31 @@ class WorkflowConfig:
     """
 
     max_resume_attempts: int = 3
+
+
+@dataclass
+class ResumeConfig:
+    """Startup recovery of turns interrupted by a daemon restart (#2664).
+
+    Opt-in: while disabled, an in-flight turn killed by a restart is simply
+    lost (the archive keeps whatever rows were appended). When enabled, a
+    per-conversation ``turn_checkpoint.json`` marker written at turn start
+    lets ``ConversationManager.startup_scan`` detect the interruption,
+    reconcile dangling ``tool_calls`` with synthetic interrupted-tool
+    notices, and enqueue a resume turn.
+
+    ``max_resume_attempts`` bounds the crash-restart loop the same way
+    ``WorkflowConfig.max_resume_attempts`` bounds workflow replay: each
+    resume spends one attempt (persisted before the turn is enqueued), and
+    a checkpoint at the cap is cleared instead of resumed. ``0`` disables
+    auto-resume entirely. ``max_age_hours`` is the staleness window: a
+    checkpoint whose turn started longer ago than this is dropped, not
+    resumed (mirrors the confirmation scan's 24h window).
+    """
+
+    enabled: bool = False
+    max_resume_attempts: int = 3
+    max_age_hours: int = 24
 
 
 @dataclass

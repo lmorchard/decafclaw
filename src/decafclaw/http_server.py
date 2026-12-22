@@ -19,20 +19,25 @@ from starlette.routing import BaseRoute, Mount, WebSocketRoute
 from starlette.staticfiles import StaticFiles
 from starlette.types import Receive, Scope, Send
 
+from .browser_bridge import BrowserBridge, set_browser_bridge, ws_browser_endpoint
 from .mattermost_ui import get_token_registry
 from .web.aside_routes import aside_router
 from .web.bookmarks import KINDS_BY_TARGET, BookmarkStore, validate_bookmark_path
+from .web.browser_routes import browser_router
+from .web.browser_verb_routes import browser_verb_router
 from .web.calendar_routes import calendar_router
 from .web.config_routes import config_router
 from .web.conversation_routes import conversation_router
 from .web.deploy_watch_routes import deploy_watch_router
 from .web.http_auth import _authenticated
+from .web.linkding_routes import linkding_router
 from .web.mcp_routes import mcp_router
 from .web.mise_routes import mise_router
 from .web.models_routes import models_router
 from .web.notification_routes import notification_router
 from .web.schedule_routes import schedule_router
 from .web.terminal_routes import terminal_router
+from .web.trigger_routes import trigger_router
 from .web.vault_routes import vault_router
 from .web.widget_routes import widget_router
 from .web.workspace_paths import (
@@ -947,6 +952,17 @@ async def ws_chat(websocket):
     )
 
 
+async def ws_browser(websocket):
+    """WebSocket entry point for the browser extension sensory bridge (#2152).
+
+    Defers to `browser_bridge.ws_browser_endpoint`, which authenticates the
+    extension's token and serves its frame loop against the bridge published
+    on ``app.state.browser_bridge``.
+    """
+    state = websocket.app.state
+    await ws_browser_endpoint(websocket, state.config, state.browser_bridge)
+
+
 # The terminal resource's route lives in web/terminal_routes.py; create_app
 # aggregates it. Its gateway is the same `web/websocket.py` module as ws_chat.
 
@@ -1204,6 +1220,9 @@ def create_app(config, event_bus, app_ctx=None, manager=None) -> FastAPI:
         # in that order.
         *widget_router.routes,
         WebSocketRoute("/ws/chat", ws_chat),
+        # The browser extension sensory bridge (#2152): the extension's
+        # service worker connects here; browser_* tools query it.
+        WebSocketRoute("/ws/browser", ws_browser),
         # The terminal resource's route lives in web/terminal_routes.py; its
         # router registers it in its historical position.
         *terminal_router.routes,
@@ -1219,6 +1238,20 @@ def create_app(config, event_bus, app_ctx=None, manager=None) -> FastAPI:
         # The deploy-watch trigger's routes live in web/deploy_watch_routes.py (#2334).
         # Appended last so existing OpenAPI path order is undisturbed.
         *deploy_watch_router.routes,
+        # The external triggers' webhook route lives in web/trigger_routes.py (#2734).
+        # Appended last so existing OpenAPI path order is undisturbed.
+        *trigger_router.routes,
+        # The browser ambient-ember ingest route lives in web/browser_routes.py
+        # (#2153), and the Linkding save route for the browser sidecar lives in
+        # web/linkding_routes.py (#2154). Both appended last so existing
+        # OpenAPI path order is undisturbed.
+        *browser_router.routes,
+        *linkding_router.routes,
+        # The browser sidecar capture-verb routes live in web/browser_verb_routes.py
+        # (#2155, #2783): the chip catalog and chip-trigger endpoints the framed
+        # Web UI's verb-chip row consumes. Appended last so existing OpenAPI path
+        # order is undisturbed.
+        *browser_verb_router.routes,
     ]
 
     # Static file serving for web UI
@@ -1249,6 +1282,12 @@ def create_app(config, event_bus, app_ctx=None, manager=None) -> FastAPI:
     app.state.event_bus = event_bus
     app.state.manager = manager
     app.state.app_ctx = app_ctx
+    # Sensory bridge for the browser companion extension (#2152). One bridge
+    # per app, published module-wide so tool calls (which only receive a
+    # Context) can find it; the /ws/browser route serves extension clients.
+    browser_bridge = BrowserBridge()
+    app.state.browser_bridge = browser_bridge
+    set_browser_bridge(browser_bridge)
     from .terminals import TerminalRegistry
 
     app.state.terminal_registry = TerminalRegistry(config)

@@ -60,9 +60,29 @@ export class MessageStore {
     this.#hasMore = false;
   }
 
+  /**
+   * Copy-on-write primitives: every content change replaces the array (and,
+   * for row updates, the row object) so a changed `currentMessages` reference
+   * is a sound signal for views — the chat-view listener memoizes its filtered
+   * rows on that reference (#2707).
+   * @param {ChatMessage} msg
+   */
+  #appendMessage(msg) {
+    this.#currentMessages = [...this.#currentMessages, msg];
+  }
+
+  /**
+   * @param {number} idx
+   * @param {ChatMessage} next
+   */
+  #replaceMessage(idx, next) {
+    this.#currentMessages = [...this.#currentMessages];
+    this.#currentMessages[idx] = next;
+  }
+
   /** @param {ChatMessage} msg */
   pushMessage(msg) {
-    this.#currentMessages.push(msg);
+    this.#appendMessage(msg);
   }
 
   /**
@@ -90,21 +110,23 @@ export class MessageStore {
   updateToolCall(/** @type {string} */ toolCallId, /** @type {string} */ content) {
     if (!toolCallId) {
       // Fallback: update the last tool_call message (legacy behavior)
-      const last = this.#currentMessages[this.#currentMessages.length - 1];
-      if (last?.role === 'tool_call') last.content = content;
+      const idx = this.#currentMessages.length - 1;
+      const last = this.#currentMessages[idx];
+      if (last?.role === 'tool_call') {
+        this.#replaceMessage(idx, { ...last, content });
+      }
       return;
     }
-    const msg = this.#currentMessages.find(
+    const idx = this.#currentMessages.findIndex(
       m => m.role === 'tool_call' && m.tool_call_id === toolCallId
     );
-    if (msg) {
-      if (!msg.statusHistory) msg.statusHistory = [];
-      msg.statusHistory.push({ text: content, timestamp: new Date().toISOString() });
+    if (idx >= 0) {
+      const msg = this.#currentMessages[idx];
+      const statusHistory = msg.statusHistory ? [...msg.statusHistory] : [];
+      statusHistory.push({ text: content, timestamp: new Date().toISOString() });
       // Cap history to prevent unbounded growth from long-running tools
-      if (msg.statusHistory.length > 200) {
-        msg.statusHistory = msg.statusHistory.slice(-200);
-      }
-      msg.content = content;
+      const capped = statusHistory.length > 200 ? statusHistory.slice(-200) : statusHistory;
+      this.#replaceMessage(idx, { ...msg, content, statusHistory: capped });
     }
   }
 
@@ -117,12 +139,15 @@ export class MessageStore {
    */
   markToolWidgetSubmitted(toolCallId, response) {
     if (!toolCallId) return;
-    const msg = this.#currentMessages.find(
+    const idx = this.#currentMessages.findIndex(
       m => m.role === 'tool' && m.tool_call_id === toolCallId
     );
-    if (msg) {
-      msg.submitted = true;
-      msg.response = response;
+    if (idx >= 0) {
+      this.#replaceMessage(idx, {
+        ...this.#currentMessages[idx],
+        submitted: true,
+        response,
+      });
     }
   }
 
@@ -135,7 +160,7 @@ export class MessageStore {
       const idx = this.#currentMessages.findLastIndex(m => m.role === 'tool_call');
       if (idx >= 0) {
         const old = this.#currentMessages[idx];
-        this.#currentMessages[idx] = { ...msg, command: old.command, statusHistory: old.statusHistory };
+        this.#replaceMessage(idx, { ...msg, command: old.command, statusHistory: old.statusHistory });
       }
       return;
     }
@@ -148,7 +173,7 @@ export class MessageStore {
         msg.statusHistory = old.statusHistory;
       }
       msg.command = old.command;
-      this.#currentMessages[idx] = msg;
+      this.#replaceMessage(idx, msg);
     }
   }
 
@@ -261,8 +286,19 @@ export class MessageStore {
           };
           if (msg.citations?.length) complete.citations = msg.citations;
           if (thinking) complete.thinking = thinking;
+          // A suppressed cross-session wake is forwarded live so an open tab
+          // shows it without a reload (#2744). Stamp the same fields the
+          // replay path attaches (#2286) — the silent-wake flag plus sender
+          // attribution — so chat-message renders the identical
+          // "Message from <session>" row instead of nothing.
+          if (msg.suppress_user_message) {
+            complete.suppress_user_message = true;
+            if (msg.source) complete.source = msg.source;
+            if (msg.source_conv_id) complete.source_conv_id = msg.source_conv_id;
+            if (msg.source_title) complete.source_title = msg.source_title;
+          }
           for (const row of this.#splitThinking(complete)) {
-            this.#currentMessages.push(row);
+            this.#appendMessage(row);
           }
           this.#streamingText = '';
           this.#streamingThinking = '';
@@ -277,7 +313,7 @@ export class MessageStore {
         // stamped `source` so the transcript can tell a note from speech the
         // user typed, and so turn counting ignores it.
         if (msg.conv_id === currentConvId) {
-          this.#currentMessages.push({
+          this.#appendMessage({
             role: 'user',
             content: msg.content,
             timestamp: msg.timestamp || new Date().toISOString(),
@@ -315,8 +351,7 @@ export class MessageStore {
             // from an older copy that lacked the upload metadata (#2149).
             const existing = this.#currentMessages[dupeIndex];
             if (attachments && !existing.attachments?.length) {
-              this.#currentMessages = [...this.#currentMessages];
-              this.#currentMessages[dupeIndex] = { ...existing, attachments };
+              this.#replaceMessage(dupeIndex, { ...existing, attachments });
             }
           } else {
             /** @type {ChatMessage} */
@@ -326,14 +361,14 @@ export class MessageStore {
               timestamp: new Date().toISOString(),
             };
             if (attachments) row.attachments = attachments;
-            this.#currentMessages.push(row);
+            this.#appendMessage(row);
           }
         }
         return true;
 
       case MESSAGE_TYPES.COMMAND_ACK:
         if (msg.conv_id === currentConvId) {
-          this.#currentMessages.push({
+          this.#appendMessage({
             role: 'command',
             content: `Running skill: ${msg.skill}`,
             timestamp: new Date().toISOString(),
@@ -366,7 +401,7 @@ export class MessageStore {
           } else {
             detail = `Conversation compacted: ${msg.before_messages} → ${msg.after_messages} messages`;
           }
-          this.#currentMessages.push({
+          this.#appendMessage({
             role: 'compaction',
             content: detail,
             record: {
@@ -387,7 +422,7 @@ export class MessageStore {
       case MESSAGE_TYPES.BACKGROUND_EVENT:
         if (msg.conv_id === currentConvId) {
           const record = msg.record || {};
-          this.#currentMessages.push({
+          this.#appendMessage({
             role: 'background_event',
             record,
             content: '',
@@ -402,7 +437,7 @@ export class MessageStore {
         // the timeline (app.js suppresses the toast for this kind); the
         // same record comes back from history on reload.
         if (msg.kind === 'turn_error' && msg.conv_id === currentConvId) {
-          this.#currentMessages.push({
+          this.#appendMessage({
             role: 'turn_error',
             content: msg.message || '',
             timestamp: new Date().toISOString(),

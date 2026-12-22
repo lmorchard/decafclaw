@@ -45,6 +45,18 @@ Fail-open: judge network/parse errors log and treat the candidate as passing.
 
 `reflection_metrics.py` appends metadata-only rows (`outcome` ∈ `passed_first | passed_after_retry | loop_exhausted | errored | skipped_empty`, `retry_count`, `judge_prompt_tokens`, `judge_completion_tokens`, `char_delta`, `overlap_ratio`, `critique_fingerprint`) to `{workspace}/reflection/metrics.jsonl`. The subscriber is wired only when the judge is enabled (#2581): `telemetry.reflection_metrics_enabled` stays the kill switch for the sidecar, but a default run (no `reflection.enabled: true`) mounts no subscriber and writes zero rows. `make reflection-stats` is an opt-in inspection command that aggregates the sidecar of runs where the judge ran.
 
+## Source-grounding judge (#529)
+
+A separate, opt-in judge mode for answers drawn from vault or workspace documents: when `reflection.grounding_check: true` (default `false`) and the turn used a retrieval tool (`vault_read`, `vault_search`, `workspace_read`, `workspace_search`), the candidate response is judged by a grounding prompt instead of the general response prompt (`reflection.judge_for_turn` routes per turn). Turns without retrieval tools keep the general judge; conversational and general-knowledge turns are out of scope.
+
+The judge verifies that the response's factual claims match the retrieved content:
+
+- **Pass:** every specific claim is supported by (or a faithful paraphrase of) the retrieved content — including honest hedges when the documents do not contain the answer.
+- **Fail:** the response invents specifics the retrieved content does not support, or contradicts it. The critique returns to the agent as a retry message, same budget and visibility rules as the general judge.
+- **Judge errors fail open**, mirroring the general judge.
+
+Judge-model routing inherits the shared ladder above (`reflection.verifier_model`, #591). The prompt template is `src/decafclaw/prompts/REFLECTION_GROUNDING.md`, overridable per agent at `data/{agent_id}/REFLECTION_GROUNDING.md` (Python `str.format()` placeholders `{user_message}`, `{tool_results_summary}`, `{agent_response}`, `{retrieved_context}`, `{prior_turn_tools}`; escape literal braces as `{{`/`}}`).
+
 ## Pre-write safety judge (#530)
 
 A separate, opt-in judge that evaluates file writes **before** they execute: `src/decafclaw/pre_write_safety.py`, gated in `tool_execution.py`'s `_execute_single_tool_impl`. It covers the mutating file tools `workspace_write`, `workspace_edit`, `vault_write`, and `vault_edit`; read-only and append-only tools (`notes_append`, `vault_journal_append`) are out of scope.

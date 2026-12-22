@@ -1,8 +1,8 @@
 {
   "token_estimate": {
-    "active_tool_count": 39,
-    "deferred_text_tokens": 1450,
-    "deferred_tool_count": 134,
+    "active_tool_count": 42,
+    "deferred_text_tokens": 1510,
+    "deferred_tool_count": 137,
     "deferred_tools": [
       "admin_append",
       "admin_delete",
@@ -18,6 +18,8 @@
       "agent_review_scan",
       "ask_user_multiple_choice",
       "ask_user_text",
+      "browser_get_active_tab",
+      "browser_read_selection",
       "calendar_cancel",
       "calendar_create",
       "calendar_list",
@@ -39,6 +41,7 @@
       "health_status",
       "host_resources",
       "http_request",
+      "linkding_save",
       "list_attachments",
       "llm_models",
       "llm_query",
@@ -140,9 +143,9 @@
       "workspace_search"
     ],
     "guidance_text_tokens": 176,
-    "system_prompt_tokens": 9118,
-    "tool_definitions_tokens": 11824,
-    "tool_surface_tokens": 13450
+    "system_prompt_tokens": 9236,
+    "tool_definitions_tokens": 12791,
+    "tool_surface_tokens": 14477
   },
   "tools": [
     {
@@ -1050,6 +1053,45 @@
     },
     {
       "function": {
+        "description": "Record that a previously consolidated claim, preference, or fact was withdrawn — the vault's 'forget' mechanism. Appends a durable, human-readable record to agent/retractions.jsonl; the append-only archives and user-owned notes are never touched. The dream consolidation pass consults active retractions and will not re-introduce a retracted claim from older journal or conversation hits. Use this when the user says 'forget X' or 'I no longer prefer X', or when source material explicitly retracts a consolidated fact. Not for deleting a whole page (vault_delete) or finding content (vault_search). Pass list=true to review the active retractions instead of recording one. To suppress an entire page from retrieval, set its retracted: true frontmatter via vault_update_frontmatter.",
+        "name": "vault_retract",
+        "parameters": {
+          "properties": {
+            "claim": {
+              "description": "The claim, preference, or fact being withdrawn (required unless list=true). Capture the substance of the claim, not a whole page.",
+              "type": "string"
+            },
+            "list": {
+              "description": "Set true to list the active retraction records instead of recording a new one. Dream consults the list during Orient and Prune so retracted claims are not re-consolidated.",
+              "type": "boolean"
+            },
+            "page": {
+              "description": "Optional: the vault page the claim was consolidated into (recorded for reference; the page itself is not modified).",
+              "type": "string"
+            },
+            "reason": {
+              "description": "Optional: short human-readable reason for the retraction.",
+              "type": "string"
+            },
+            "source_ref": {
+              "description": "Optional: where the retraction came from (e.g. 'conv:<id>', 'journal:2026-12-20', or a URL).",
+              "type": "string"
+            },
+            "superseded_by": {
+              "description": "Optional: the replacement page or statement that supersedes the retracted claim, when the fact was replaced rather than withdrawn.",
+              "type": "string"
+            }
+          },
+          "required": [],
+          "type": "object"
+        }
+      },
+      "priority": "normal",
+      "type": "function",
+      "writes": true
+    },
+    {
+      "function": {
         "description": "Search the vault — your curated knowledge base of pages, journal entries, and user notes — using semantic or substring matching. **Use this for resolved knowledge: decisions, conclusions, design choices, project facts, and anything you previously wrote down.** Prefer this over conversation_search whenever the user is asking about a settled question, even when phrased as 'what did we decide' or 'we talked about' — decisions live as curated vault pages, not in raw chat history. ALWAYS try this BEFORE web search.\n\nUse natural language queries.\n\n**IMPORTANT:** When this tool returns results, you MUST use them. Do NOT ignore results or claim you have no information when results were returned. Try at least 3 query variations before giving up.",
         "name": "vault_search",
         "parameters": {
@@ -1089,6 +1131,54 @@
       "priority": "critical",
       "type": "function",
       "writes": false
+    },
+    {
+      "function": {
+        "description": "List recent snapshots of the agent's vault folder (vault/agent/), recorded automatically before and after scheduled dream and garden runs. Without ref, returns the newest snapshots (sha, date, subject, run conv_id, changed pages). With ref (a sha or sha prefix from this list), returns that snapshot's unified diff — the exact pages and edits a consolidation or gardening pass made. Use this to inspect what a dream/garden run changed before deciding to roll it back.",
+        "name": "vault_snapshot_log",
+        "parameters": {
+          "properties": {
+            "limit": {
+              "description": "Maximum number of snapshots to list (default 20, newest first).",
+              "type": "integer"
+            },
+            "ref": {
+              "description": "Snapshot sha or sha prefix. When set, returns that snapshot's diff instead of the list.",
+              "type": "string"
+            }
+          },
+          "required": [],
+          "type": "object"
+        }
+      },
+      "priority": "normal",
+      "type": "function",
+      "writes": false
+    },
+    {
+      "function": {
+        "description": "Roll back the agent's vault folder (vault/agent/) to a previous snapshot recorded by a dream or garden run. Ref identifies the snapshot to restore (sha or prefix from vault_snapshot_log). Refuses when vault/agent has uncommitted manual edits or untracked manual files that would be overwritten, so hand-written work is never silently lost; the revert is recorded as a new restore commit and the embedding and backlink indexes are refreshed to match. Use when a consolidation or gardening pass merged the wrong concepts, dropped detail, or made unwanted edits.",
+        "name": "vault_snapshot_restore",
+        "parameters": {
+          "properties": {
+            "reason": {
+              "description": "Optional short note recorded with the restore commit (e.g. 'merged the wrong concepts').",
+              "type": "string"
+            },
+            "ref": {
+              "description": "Snapshot sha or sha prefix to restore (from vault_snapshot_log).",
+              "type": "string"
+            }
+          },
+          "required": [
+            "ref"
+          ],
+          "type": "object"
+        }
+      },
+      "priority": "normal",
+      "type": "function",
+      "writes": true
     },
     {
       "function": {
@@ -1179,7 +1269,7 @@
     },
     {
       "function": {
-        "description": "Fetch raw HTML from a URL via HTTP GET. Use this when you need the original markup or headers. If the tabstack skill is activated, prefer tabstack_extract_markdown for clean readable content.",
+        "description": "Fetch raw HTML from a URL via HTTP GET. Use this when you need the original markup or headers. If the web_research skill is activated, prefer web_extract_markdown for clean readable content.",
         "name": "web_fetch",
         "parameters": {
           "properties": {

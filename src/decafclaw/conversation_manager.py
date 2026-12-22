@@ -12,6 +12,7 @@ from dataclasses import dataclass, field
 from dataclasses import fields as dc_fields
 from datetime import datetime, timedelta, timezone
 from enum import Enum
+from pathlib import Path
 from typing import Any, Callable, Literal
 from uuid import uuid4
 
@@ -25,11 +26,23 @@ from .confirmations import (
 from .context import Context, TaskMode, TokenUsage
 from .context_types import ROLE_REMAP, InjectionCursors
 from .conversation_paths import iter_conversation_archives, iter_conversation_dirs
+from .ephemeral import is_ephemeral, note_activity
+from .ephemeral_lifecycle import EPHEMERAL_SWEEP_INTERVAL_SEC, EphemeralLifecycle
 from .llm import call_llm_streaming, ensure_model_context_window
 from .llm.history import without_provider_data
 from .media import TerminationReason, ToolResult
 from .model_catalog import effective_default_model, effective_turn_model
 from .sentinels import is_background_wake_ok
+from .turn_checkpoint import (
+    RESUME_TURN_PROMPT,
+    TURN_CHECKPOINT_FILENAME,
+    checkpoint_age,
+    clear_turn_checkpoint,
+    new_checkpoint_record,
+    read_turn_checkpoint,
+    reconcile_dangling_tool_calls,
+    write_turn_checkpoint,
+)
 from .workflow.journal import load_journal, save_journal
 from .workflow.paths import workflow_path
 
@@ -190,6 +203,27 @@ def _build_message_complete(
     return payload
 
 
+def _peer_wake_attribution(kind: "TurnKind", metadata: dict | None) -> dict:
+    """Sender fields for a delivered wake's live ``message_complete`` (#2744).
+
+    A suppressed cross-session wake is normally dropped by the transport as a
+    silent end, so a handled delivery was indistinguishable, live, from one
+    that never arrived — the replay path rebuilt the row (#2286/#2342) but the
+    open tab saw nothing. These fields let the transport render the same
+    attributed row the reload builds. ``{}`` for any non-peer wake, so a plain
+    silent wake gains no fabricated sender.
+    """
+    meta = metadata or {}
+    source_conv_id = meta.get("source_conv_id")
+    if kind is not TurnKind.WAKE or not meta.get("session_message") or not source_conv_id:
+        return {}
+    return {
+        "source": "session_wake",
+        "source_conv_id": source_conv_id,
+        "source_title": meta.get("source_title") or "",
+    }
+
+
 def _flatten_side_question_history(raw_history: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Flatten archived conversation rows into provider-safe side-question messages.
 
@@ -202,6 +236,13 @@ def _flatten_side_question_history(raw_history: list[dict[str, Any]]) -> list[di
     through, internal injection roles remap to "user" via ``ROLE_REMAP``, and
     metadata-only archive rows (compaction, model, mode, decision_slice, ...)
     are skipped. (#1354)
+
+    Tool rows carrying a ``media`` descriptor keep their ``tool`` role and the
+    media list through the snapshot: ``resolve_tool_media`` and the
+    tool-result image retention (``image_budget.tool_result_max_images``) key
+    off ``role == "tool"``, so side questions forward tool-result images the
+    same way the main loop does (#2742). ``run_side_question`` converts those
+    rows back to user rows after budgeting, before the provider call.
     """
     snapshot_messages: list[dict[str, Any]] = []
     for m in raw_history:
@@ -228,7 +269,16 @@ def _flatten_side_question_history(raw_history: list[dict[str, Any]]) -> list[di
             prefix = (
                 f"[Tool result: {name}]" if name else (f"[Tool result ({tool_id})]" if tool_id else "[Tool result]")
             )
-            snapshot_messages.append({"role": "user", "content": f"{prefix}: {m.get('content') or ''}"})
+            media = m.get("media")
+            if media:
+                # Keep the tool identity + media for resolve_tool_media and the
+                # image budget (#2742); the wire conversion in run_side_question
+                # turns the row back into a user message afterward.
+                snapshot_messages.append(
+                    {"role": "tool", "content": f"{prefix}: {m.get('content') or ''}", "media": media}
+                )
+            else:
+                snapshot_messages.append({"role": "user", "content": f"{prefix}: {m.get('content') or ''}"})
         elif role in LLM_ROLES:
             content = m.get("content") or ""
             msg_entry: dict[str, Any] = {"role": role, "content": content}
@@ -245,6 +295,39 @@ def _flatten_side_question_history(raw_history: list[dict[str, Any]]) -> list[di
     return snapshot_messages
 
 
+def _resolve_side_question_media(config, messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """``resolve_attachments`` + ``resolve_tool_media`` over a message list.
+
+    Mirrors the main loop's resolution order (``assemble_provider_history``,
+    context_pipeline): user attachments inline first, then tool-result ``media``
+    descriptors, so side questions forward tool-result images the same way
+    (#2742). Runs in a worker thread via ``asyncio.to_thread`` because
+    resolving an over-cap image downscales it with Pillow (#1011).
+    """
+    from .attachments import resolve_attachments_all, resolve_tool_media
+
+    resolved = resolve_attachments_all(config, messages)
+    return [resolve_tool_media(config, m) for m in resolved]
+
+
+def _tool_rows_to_user(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Convert tool-role rows into user rows for the side-question wire (#2742).
+
+    Tool rows keep their ``tool`` role through the image budget so the
+    tool-result retention (``image_budget.tool_result_max_images``) applies;
+    this runs afterwards so the provider never sees an orphan tool row or the
+    archive-only ``media`` descriptor. Multimodal content built by
+    ``resolve_tool_media`` (text + image parts) rides along on the user row.
+    """
+    out: list[dict[str, Any]] = []
+    for m in messages:
+        if m.get("role") != "tool":
+            out.append(m)
+            continue
+        out.append({k: v for k, v in m.items() if k not in ("tool_call_id", "name", "media")} | {"role": "user"})
+    return out
+
+
 class TurnKind(Enum):
     """Classification of agent turn origins."""
 
@@ -259,11 +342,11 @@ class TurnKind(Enum):
     def task_mode_for(cls, kind: "TurnKind") -> TaskMode:
         """The single ``TurnKind`` → ``TaskMode`` mapping (#1355).
 
-        Task kinds take their mode from ``KIND_TASK_MODE``; attended kinds
-        (``USER``, ``WORKFLOW``) are ``TaskMode.INTERACTIVE``. Callers may
-        still pass an explicit ``task_mode`` to ``enqueue_turn`` to override
-        the default. The mode's skip/unattended/watched classification lives
-        in ``context_types.TASK_MODE_TRAITS``.
+        Task kinds take their mode from ``KIND_TASK_MODE``; ``USER`` falls
+        back to ``TaskMode.INTERACTIVE``. Callers may still pass an explicit
+        ``task_mode`` to ``enqueue_turn`` to override the default. The mode's
+        skip/unattended/watched classification lives in
+        ``context_types.TASK_MODE_TRAITS``.
         """
         return KIND_TASK_MODE.get(kind, TaskMode.INTERACTIVE)
 
@@ -274,6 +357,7 @@ TASK_KINDS = {
     TurnKind.SCHEDULED_TASK,
     TurnKind.CHILD_AGENT,
     TurnKind.WAKE,
+    TurnKind.WORKFLOW,  # #575: the engine needs only ctx.config + ctx.conv_id
 }
 
 # Default TaskMode for each task kind (can be overridden by caller).
@@ -282,6 +366,7 @@ KIND_TASK_MODE = {
     TurnKind.SCHEDULED_TASK: TaskMode.SCHEDULED,
     TurnKind.CHILD_AGENT: TaskMode.CHILD_AGENT,
     TurnKind.WAKE: TaskMode.BACKGROUND_WAKE,
+    TurnKind.WORKFLOW: TaskMode.INTERACTIVE,  # #575: attended/watched; skip flags only
 }
 
 
@@ -666,6 +751,18 @@ class ConversationState:
     turn_times: list = field(default_factory=list)
     paused_until: float = 0
 
+    # Idle auto-compaction (#2736): monotonic timestamp of the last settled
+    # turn (any kind that runs through _TurnLifecycle). 0.0 = no turn has
+    # settled since process start; such conversations are never
+    # idle-compacted until one settles.
+    last_settled_at: float = 0.0
+    # The ``last_settled_at`` generation already consumed by an idle
+    # compaction. A new turn settles and advances ``last_settled_at`` past
+    # this, making the conversation eligible again after the next idle
+    # timeout; without it, every sweep tick would re-attempt an
+    # already-compacted transcript.
+    idle_compacted_settled_at: float = -1.0
+
     # Wake rate limiter state (per-conv, prevents wake-storms)
     wake_times: list = field(default_factory=list)
 
@@ -801,6 +898,8 @@ class _TurnLifecycle:
                 provenance=dict(self.ctx.composer.last_provenance),
                 citations=getattr(result, "citations", None),
             )
+            # Live peer-wake attribution (#2744) — see _peer_wake_attribution.
+            msg_complete_payload.update(_peer_wake_attribution(self.kind, self.metadata))
             await self.manager.emit(conv_id, msg_complete_payload)
             if self.kind is TurnKind.WAKE and not suppress and not self.state.subscribers:
                 transport = getattr(self.ctx, "transport", "")
@@ -890,6 +989,11 @@ class _TurnLifecycle:
             if turn_reason == "completed" and not suppress:
                 self.manager._record_turn_recency(conv_id)
             async with self.state.lock:
+                # Idle auto-compaction clock (#2736): every settled turn
+                # (completed, cancelled, or failed) restarts the idle timer,
+                # so a conversation only becomes idle-compaction eligible
+                # once it has genuinely been quiet for the full timeout.
+                self.state.last_settled_at = time.monotonic()
                 # Circuit breaker tracking is USER-only (task turns are
                 # externally rate-limited by the scheduler).
                 if self.kind is TurnKind.USER:
@@ -904,6 +1008,11 @@ class _TurnLifecycle:
                 self.state.partial_assistant_thinking_chunks = []
                 self.state.current_iteration_assistant_chunks = []
                 self.state.current_iteration_thinking_chunks = []
+            # Clear the active-turn marker (#2664). Settle, cancellation,
+            # and handled errors all funnel through this finally block, so a
+            # marker surviving to the next startup means the process died
+            # mid-turn — exactly the case startup_scan resumes from.
+            clear_turn_checkpoint(self.manager.config, conv_id)
             await self.manager.emit(conv_id, {"type": "turn_complete", "reason": turn_reason})
 
             # Resolve the caller's future (if any) before draining pending
@@ -925,7 +1034,7 @@ class _TurnLifecycle:
                     await self.manager._publish_status(conv_id, "finished")
 
 
-class ConversationManager:
+class ConversationManager(EphemeralLifecycle):
     """Central orchestrator for agent loops and conversation state.
 
     Owns agent loop lifecycle, conversation history, confirmation state,
@@ -974,6 +1083,14 @@ class ConversationManager:
         self._recovery_complete = asyncio.Event()
         self._recovery_complete.set()
 
+        # Ephemeral conversation idle-TTL sweep (#2798). The runner starts
+        # the loop with start_ephemeral_sweep(); shutdown() stops it. Lazy
+        # access-point checks (_check_ephemeral_expiry) enforce the same TTL
+        # even when no loop is running (tests, one-off managers).
+        self._ephemeral_sweep_task: asyncio.Task | None = None
+        self._ephemeral_sweep_stopping = asyncio.Event()
+        self._ephemeral_sweep_interval = float(EPHEMERAL_SWEEP_INTERVAL_SEC)
+
         # Circuit breaker config (from Mattermost config for now —
         # these should move to a transport-agnostic config section)
         self._cb_max_turns = getattr(config.mattermost, "circuit_breaker_max", 10)
@@ -997,6 +1114,13 @@ class ConversationManager:
 
         self.calendar = CalendarManager(self.config, self)
 
+        from .idle_compaction import IdleCompactionSweeper
+
+        # Idle auto-compaction sweep (#2736): opt-in via
+        # ``compaction.idle_timeout_sec > 0``. The runner calls ``start()``;
+        # ``shutdown()`` stops it so the task cannot outlive the server.
+        self.idle_compaction = IdleCompactionSweeper(config, self)
+
     def get_busy_conversations(self) -> list[str]:
         """Return IDs of all conversations with an active turn."""
         busy = []
@@ -1013,6 +1137,7 @@ class ConversationManager:
 
     def _get_or_create(self, conv_id: str) -> ConversationState:
         """Get existing conversation state or create a new one."""
+        self._check_ephemeral_expiry(conv_id)
         if conv_id not in self._conversations:
             state = ConversationState(conv_id=conv_id)
             self._conversations[conv_id] = state
@@ -1102,6 +1227,12 @@ class ConversationManager:
         # starts mid-scan could race those reads (#1645). Transports are
         # already listening, so requests wait here instead of blocking boot.
         await self.wait_for_startup_recovery()
+        # Ephemeral TTL (#2798): check expiry before refreshing the activity
+        # clock, so an idle-expired conversation is dropped instead of
+        # resurrected by this turn. note_activity is a no-op for ids that
+        # are not ephemeral.
+        self._check_ephemeral_expiry(conv_id)
+        note_activity(conv_id)
         state = self._get_or_create(conv_id)
         future = TurnFuture()
 
@@ -1782,15 +1913,19 @@ class ConversationManager:
 
         snapshot_messages = _flatten_side_question_history(raw_history)
 
-        from .attachments import resolve_attachments_all
-
         # Keep the pre-resolve list so the image budget can attribute filenames
-        # to omission notices; to_thread keeps the Pillow downscale (#1011) off the loop.
+        # to omission notices; to_thread keeps the Pillow downscale (#1011) off
+        # the loop. Resolution mirrors the main loop's order: user attachments
+        # first, then tool-result media, so side questions forward tool-result
+        # images the same way (#2742).
         snapshot_originals = snapshot_messages
-        snapshot_messages = await asyncio.to_thread(resolve_attachments_all, self.config, snapshot_messages)
+        snapshot_messages = await asyncio.to_thread(_resolve_side_question_media, self.config, snapshot_messages)
 
         # Image / payload budget (#1143): clamp the history's images to the
-        # active provider's count/byte limits. Side questions strip all tools, so
+        # active provider's count/byte limits. Tool-result images still carry
+        # their tool role here, so the rolling retention
+        # (``image_budget.tool_result_max_images``) applies to side questions
+        # just as it does to the main loop. Side questions strip all tools, so
         # none are counted toward the byte budget. Fails open on resolution.
         from .image_budget import apply_image_budget
 
@@ -1800,6 +1935,11 @@ class ConversationManager:
         snapshot_messages, _image_report = apply_image_budget(
             self.config, effective_model, snapshot_messages, originals=snapshot_originals
         )
+
+        # Side questions strip all tools: after budgeting, convert the tool
+        # rows into plain user rows so no orphan tool row or archive-only key
+        # (``media``, ``tool_call_id``, ``name``) reaches the provider (#2742).
+        snapshot_messages = _tool_rows_to_user(snapshot_messages)
 
         messages: list[dict[str, Any]] = [{"role": "system", "content": SIDE_QUESTION_SYSTEM_PROMPT}]
         messages.extend(without_provider_data(snapshot_messages))
@@ -1870,6 +2010,12 @@ class ConversationManager:
         await self.scheduled_wakes.shutdown()
         await self.file_watches.shutdown()
         await self.calendar.shutdown()
+        # Stop the idle compaction sweep so it cannot start a background
+        # summarization mid-shutdown (#2736).
+        await self.idle_compaction.stop()
+        # Stop the ephemeral idle-TTL sweep (#2798) so its task cannot
+        # outlive the server.
+        await self.stop_ephemeral_sweep()
 
         tasks = [s.agent_task for s in self._conversations.values() if s.agent_task and not s.agent_task.done()]
         if tasks:
@@ -1883,6 +2029,7 @@ class ConversationManager:
 
     def get_state(self, conv_id: str) -> ConversationState | None:
         """Get current conversation state, or None if not tracked."""
+        self._check_ephemeral_expiry(conv_id)
         return self._conversations.get(conv_id)
 
     def set_subagent_task(self, conv_id: str, task: str) -> None:
@@ -1898,6 +2045,7 @@ class ConversationManager:
 
     def get_activity_status(self, conv_id: str) -> str:
         """Get current activity status of a conversation ('idle', 'busy', or 'waiting')."""
+        self._check_ephemeral_expiry(conv_id)
         state = self._conversations.get(conv_id)
         if not state:
             return "idle"
@@ -1941,6 +2089,7 @@ class ConversationManager:
         state = self._conversations.get(conv_id)
         if state is None or not state.history:
             return
+        note_activity(conv_id)
         async with state.lock:
             state.history.append(message)
 
@@ -1980,6 +2129,7 @@ class ConversationManager:
         "nobody is" — e.g. the decision-request notification (#2341) fires
         only when the target has no live subscriber.
         """
+        self._check_ephemeral_expiry(conv_id)
         state = self._conversations.get(conv_id)
         return bool(state and state.subscribers)
 
@@ -2013,7 +2163,11 @@ class ConversationManager:
         """Load conversation history from archive.
 
         Returns in-memory history if available, otherwise loads from disk.
+        For ephemeral conversations (#2798) there is no disk archive: the
+        in-memory ``state.history`` is the only source, and an idle-expired
+        conversation reports empty (its state was dropped).
         """
+        self._check_ephemeral_expiry(conv_id)
         state = self._conversations.get(conv_id)
         if state and state.history:
             return state.history
@@ -2440,6 +2594,7 @@ class ConversationManager:
                     "type": "confirmation_response",
                     "confirmation_id": request.confirmation_id,
                     "approved": False,
+                    "timed_out": True,
                 },
             )
         # Note: when ``_promote_next_confirmation_unlocked`` promoted
@@ -2543,6 +2698,12 @@ class ConversationManager:
             state.busy_kind = None
             state.agent_task = None
             raise
+
+        # Active-turn marker (#2664): written once the busy transition is
+        # committed, so a crash mid-turn leaves startup_scan a record of the
+        # in-flight turn. Fail-open: a marker write error must not stop the
+        # turn.
+        self._write_turn_checkpoint(state, kind)
 
         built = await self._build_context(
             state,
@@ -2677,12 +2838,10 @@ class ConversationManager:
             if kind is TurnKind.WAKE:
                 self._restore_per_conv_state(state, ctx)
         else:
-            # USER (and WORKFLOW) turns — full interactive Context with
-            # per-conv state restored. WORKFLOW deliberately reuses this path
-            # for now: the orchestrator only needs ctx.config + ctx.conv_id,
-            # and running on the user conv keeps phases visible in the timeline.
-            # (Revisit after live smoke: WORKFLOW may want Context.for_task
-            # semantics — if so, add it to TASK_KINDS with a KIND_TASK_MODE entry.)
+            # USER turns — full interactive Context with per-conv state
+            # restored. Decision (#575): WORKFLOW deliberately does NOT take
+            # this path; it joined TASK_KINDS for Context.for_task semantics
+            # (the engine only needs ctx.config + ctx.conv_id).
             ctx = Context(config=self.config, event_bus=self.event_bus)
             ctx.extension_manager = self.extension_manager
             ctx.restart_coordinator = self.restart_coordinator
@@ -2805,6 +2964,15 @@ class ConversationManager:
             ctx.terminal_registry = AgentTerminalHandle(self.terminal_registry)
         else:
             ctx.terminal_registry = None
+
+        # Ephemeral conversation wiring (#2798): record the flag on the turn
+        # so the tool layer refuses persistent side effects (scheduling,
+        # calendar events, background subagents) and the composer mirrors it
+        # onto ComposerState. Vault retrieval and scratchpad notes are not
+        # injected into ephemeral conversations — the default for this mode.
+        if is_ephemeral(conv_id):
+            ctx.ephemeral = True
+            ctx.skip_vault_retrieval = True
 
         # Load history — use caller-supplied history if provided, otherwise
         # load from archive for USER/WAKE, default to [] for other task kinds.
@@ -3131,10 +3299,13 @@ class ConversationManager:
         (#1645).
 
         One enumeration covers pending confirmations (archive tail),
-        pending inbox turns, and — when ``recover_workflows`` — running
-        workflow journals. Archive tail reads are limited to archives
-        modified inside the confirmation staleness window, so cost tracks
-        recent activity rather than every conversation ever created.
+        pending inbox turns, running workflow journals (when
+        ``recover_workflows``), and un-cleared ``turn_checkpoint.json``
+        markers left by turns interrupted mid-loop (when
+        ``resume.enabled``, #2664). Archive tail reads are limited to
+        archives modified inside the confirmation staleness window, so
+        cost tracks recent activity rather than every conversation ever
+        created.
 
         Returns the number of recovered confirmations.
         """
@@ -3147,6 +3318,7 @@ class ConversationManager:
         inbox_resumed = 0
         scanned = 0
         workflow_candidates: list[str] = []
+        resume_candidates: list[tuple[str, dict]] = []
 
         from .inbox import _read_inbox
 
@@ -3187,6 +3359,18 @@ class ConversationManager:
 
                 if recover_workflows and (conv_dir / "workflow.json").exists():
                     workflow_candidates.append(conv_id)
+
+                # Interrupted-turn resume (#2664): opt-in. The decision runs
+                # under the recovery gate (direct reads/writes only); the
+                # enqueue happens after the gate opens, below.
+                if self.config.resume.enabled and (conv_dir / TURN_CHECKPOINT_FILENAME).exists():
+                    try:
+                        record = self._scan_turn_checkpoint(conv_id, conv_dir)
+                    except Exception as e:
+                        log.warning("Error scanning turn checkpoint for conv %s: %s", conv_id, e)
+                        record = None
+                    if record is not None:
+                        resume_candidates.append((conv_id, record))
         finally:
             # Recovery's direct reads are done. Turns and confirmation
             # responses can proceed even if a later step fails.
@@ -3197,6 +3381,11 @@ class ConversationManager:
         for conv_id in workflow_candidates:
             resumed_workflows += await self._recover_workflow(conv_id)
 
+        # Interrupted-turn resumes enqueue turns too (#2664), after the gate.
+        resumed_turns = 0
+        for conv_id, record in resume_candidates:
+            resumed_turns += await self._resume_interrupted_turn(conv_id, record)
+
         # Resume pending scheduled wakes (#1103), file watches (#1560), and
         # calendar events (#1896)
         await self.startup_scan_scheduled_wakes()
@@ -3204,12 +3393,13 @@ class ConversationManager:
         await self.startup_scan_calendar()
 
         log.info(
-            "Startup recovery: scanned %d conversation(s) in %.2fs (confirmations=%d, inbox=%d, workflows=%d)",
+            "Startup recovery: scanned %d conversation(s) in %.2fs (confirmations=%d, inbox=%d, workflows=%d, turns=%d)",
             scanned,
             time.monotonic() - started,
             recovered,
             inbox_resumed,
             resumed_workflows,
+            resumed_turns,
         )
         return recovered
 
@@ -3361,6 +3551,141 @@ class ConversationManager:
             # disk, so the crash-safety guarantee still holds.
             log.warning("Failed to enqueue workflow resume for %s: %s", conv_id, exc)
             return 0
+        return 1
+
+    def _write_turn_checkpoint(self, state: ConversationState, kind: TurnKind) -> None:
+        """Best-effort write of the active-turn marker (#2664).
+
+        Child and workflow turns own other durability mechanisms (child
+        turns are ephemeral by design; workflow runs replay from their
+        journal) and are excluded. The resume-attempt counter is carried
+        forward from any existing marker so a resumed turn that is
+        interrupted again cannot reset the scan's cap counter.
+        """
+        if kind in (TurnKind.CHILD_AGENT, TurnKind.WORKFLOW):
+            return
+        conv_id = state.conv_id
+        if is_ephemeral(conv_id):
+            # Ephemeral conversations have no crash-recovery contract (#2798):
+            # a restart drops them by design, so an active-turn marker would
+            # only promise durability that never comes.
+            return
+        try:
+            existing = read_turn_checkpoint(self.config, conv_id) or {}
+            record = new_checkpoint_record(kind.value if hasattr(kind, "value") else str(kind))
+            try:
+                record["resume_attempts"] = int(existing.get("resume_attempts") or 0)
+            except (TypeError, ValueError):
+                log.warning("Ignoring non-numeric resume_attempts in checkpoint for conv %s", conv_id[:8])
+            write_turn_checkpoint(self.config, conv_id, record)
+        except Exception as exc:
+            log.warning("Failed to write turn checkpoint for conv %s: %s", conv_id[:8], exc)
+
+    def _workflow_journal_running(self, conv_id: str) -> bool:
+        """True when a workflow journal exists and is still running (#2664).
+
+        A corrupt or unreadable journal counts as not running: workflow
+        recovery fails open on its own, and a broken journal must not
+        permanently block interrupted-turn resume.
+        """
+        try:
+            journal = load_journal(self.config, conv_id)
+        except Exception as exc:
+            log.warning("Failed to load workflow journal for conv %s: %s", conv_id[:8], exc)
+            return False
+        return journal is not None and journal.status == "running"
+
+    def _scan_turn_checkpoint(self, conv_id: str, conv_dir: Path) -> dict | None:
+        """Decide whether an interrupted turn should resume (#2664).
+
+        Runs inside the startup-recovery gate: direct reads/writes only, no
+        turn dispatch (``enqueue_turn`` waits on the gate itself). Returns
+        the marker record to enqueue when the conversation qualifies;
+        otherwise returns None after clearing the marker (corrupt, stale,
+        or at the attempt cap) or deferring (busy, pending confirmation,
+        active workflow).
+        """
+        record = read_turn_checkpoint(self.config, conv_id)
+        if record is None:
+            # Corrupt marker: drop it so it cannot warn on every startup.
+            clear_turn_checkpoint(self.config, conv_id)
+            return None
+
+        state = self.get_state(conv_id)
+        if state is not None and (state.busy or state.pending_confirmation is not None):
+            # A live turn owns the marker and clears it on settle; a
+            # recovered confirmation resumes through its own handler.
+            return None
+
+        if (conv_dir / "workflow.json").exists() and self._workflow_journal_running(conv_id):
+            # Workflow-managed conversations resume through the journal.
+            return None
+
+        resume_cfg = self.config.resume
+        max_age = timedelta(hours=resume_cfg.max_age_hours) if resume_cfg.max_age_hours > 0 else None
+        started = checkpoint_age(record)
+        if max_age is not None and (started is None or started < datetime.now(timezone.utc) - max_age):
+            log.info("Dropping stale interrupted-turn checkpoint for conv %s", conv_id[:8])
+            clear_turn_checkpoint(self.config, conv_id)
+            return None
+
+        try:
+            attempts = int(record.get("resume_attempts") or 0)
+        except (TypeError, ValueError):
+            log.warning("Ignoring non-numeric resume_attempts in checkpoint for conv %s", conv_id[:8])
+            attempts = 0
+        cap = resume_cfg.max_resume_attempts
+        if attempts >= cap:
+            log.warning(
+                "Interrupted turn for conv %s reached the resume attempt cap (%d); not resuming",
+                conv_id[:8],
+                cap,
+            )
+            clear_turn_checkpoint(self.config, conv_id)
+            return None
+
+        # Spend the attempt before enqueueing (crash-safety, same contract
+        # as workflow resumes): a crash inside enqueue_turn cannot leak
+        # into a retry loop.
+        record = {**record, "resume_attempts": attempts + 1}
+        try:
+            write_turn_checkpoint(self.config, conv_id, record)
+        except Exception as exc:
+            log.warning("Failed to persist resume attempt for conv %s: %s", conv_id[:8], exc)
+
+        try:
+            reconcile_dangling_tool_calls(self.config, conv_id)
+        except Exception as exc:
+            log.warning("Failed to reconcile dangling tool calls for conv %s: %s", conv_id[:8], exc)
+        return record
+
+    async def _resume_interrupted_turn(self, conv_id: str, record: dict) -> int:
+        """Enqueue the resume turn for an interrupted turn (#2664).
+
+        Rides the WAKE kind — it fires on the user's real conversation,
+        loads archived history, and restores per-conv state — with an
+        explicit INTERACTIVE task mode so confirmations still reach a
+        human, and bypasses the wake rate limiter (a resume is not a
+        background nudge). Returns 1 when enqueued, 0 on a per-conversation
+        failure (the attempt is already spent on disk).
+        """
+        try:
+            await self.enqueue_turn(
+                conv_id,
+                kind=TurnKind.WAKE,
+                prompt=RESUME_TURN_PROMPT,
+                task_mode=TaskMode.INTERACTIVE,
+                bypass_wake_rate_limit=True,
+                metadata={"resumed_interrupted_turn": True, "resume_attempt": record.get("resume_attempts")},
+            )
+        except Exception as exc:
+            log.warning("Failed to enqueue interrupted-turn resume for conv %s: %s", conv_id[:8], exc)
+            return 0
+        log.info(
+            "Resumed interrupted turn for conv %s (attempt %s)",
+            conv_id[:8],
+            record.get("resume_attempts"),
+        )
         return 1
 
     def _scan_archive_for_pending(

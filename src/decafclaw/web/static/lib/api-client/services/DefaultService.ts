@@ -21,6 +21,8 @@ import type { CanvasDeleteArtifactResponse } from '../models/CanvasDeleteArtifac
 import type { CanvasMutationResponse } from '../models/CanvasMutationResponse';
 import type { CanvasNewTabResponse } from '../models/CanvasNewTabResponse';
 import type { CanvasStateResponse } from '../models/CanvasStateResponse';
+import type { CaptureVerbRequest } from '../models/CaptureVerbRequest';
+import type { CaptureVerbResponse } from '../models/CaptureVerbResponse';
 import type { ConfigFileEntry } from '../models/ConfigFileEntry';
 import type { ConfigFileResponse } from '../models/ConfigFileResponse';
 import type { ConfigWriteResponse } from '../models/ConfigWriteResponse';
@@ -38,6 +40,8 @@ import type { ConversationSpawnResponse } from '../models/ConversationSpawnRespo
 import type { DeployWatchResponse } from '../models/DeployWatchResponse';
 import type { HostMetricsResponse } from '../models/HostMetricsResponse';
 import type { JsonValue } from '../models/JsonValue';
+import type { LinkdingSaveRequest } from '../models/LinkdingSaveRequest';
+import type { LinkdingSaveResponse } from '../models/LinkdingSaveResponse';
 import type { LoginResponse } from '../models/LoginResponse';
 import type { LogoutResponse } from '../models/LogoutResponse';
 import type { McpServerInfo } from '../models/McpServerInfo';
@@ -58,6 +62,9 @@ import type { SessionPinResponse } from '../models/SessionPinResponse';
 import type { SideQuestionCancelResponse } from '../models/SideQuestionCancelResponse';
 import type { StickyResponse } from '../models/StickyResponse';
 import type { SystemConversationListingResponse } from '../models/SystemConversationListingResponse';
+import type { TabFingerprintRequest } from '../models/TabFingerprintRequest';
+import type { TabFingerprintResponse } from '../models/TabFingerprintResponse';
+import type { TriggerWebhookResponse } from '../models/TriggerWebhookResponse';
 import type { UserResponse } from '../models/UserResponse';
 import type { VaultCreateResponse } from '../models/VaultCreateResponse';
 import type { VaultDeleteResponse } from '../models/VaultDeleteResponse';
@@ -68,6 +75,7 @@ import type { VaultRecentResponse } from '../models/VaultRecentResponse';
 import type { VaultSearchResponse } from '../models/VaultSearchResponse';
 import type { VaultTagsResponse } from '../models/VaultTagsResponse';
 import type { VaultWriteResponse } from '../models/VaultWriteResponse';
+import type { VerbListResponse } from '../models/VerbListResponse';
 import type { WidgetCatalogResponse } from '../models/WidgetCatalogResponse';
 import type { WorkspaceDeleteResponse } from '../models/WorkspaceDeleteResponse';
 import type { WorkspaceListingResponse } from '../models/WorkspaceListingResponse';
@@ -355,6 +363,7 @@ export class DefaultService {
             folder?: string;
             effort?: string;
             agent?: string;
+            ephemeral?: boolean;
         },
     ): CancelablePromise<ConversationCreateResponse> {
         return __request(OpenAPI, {
@@ -1885,6 +1894,7 @@ export class DefaultService {
             schedule?: (string | null);
             channel?: (string | null);
             model?: (string | null);
+            run_mode?: (string | null);
             allowed_tools?: (Array<string> | null);
             disallowed_tools?: (Array<string> | null);
             required_skills?: (Array<string> | null);
@@ -1898,6 +1908,7 @@ export class DefaultService {
             trigger?: (Record<string, string> | null);
             deadman?: (string | null);
             quiet_streak?: (number | null);
+            stages?: (Array<JsonValue> | null);
         },
     ): CancelablePromise<ScheduleUpdateResponse>;
     public static schedulesUpdateApiSchedulesNamePut(
@@ -1910,6 +1921,7 @@ export class DefaultService {
             schedule?: (string | null);
             channel?: (string | null);
             model?: (string | null);
+            run_mode?: (string | null);
             allowed_tools?: (Array<string> | null);
             disallowed_tools?: (Array<string> | null);
             required_skills?: (Array<string> | null);
@@ -1923,6 +1935,7 @@ export class DefaultService {
             trigger?: (Record<string, string> | null);
             deadman?: (string | null);
             quiet_streak?: (number | null);
+            stages?: (Array<JsonValue> | null);
         },
         discardResponse: true,
     ): CancelablePromise<void>;
@@ -1936,6 +1949,7 @@ export class DefaultService {
             schedule?: (string | null);
             channel?: (string | null);
             model?: (string | null);
+            run_mode?: (string | null);
             allowed_tools?: (Array<string> | null);
             disallowed_tools?: (Array<string> | null);
             required_skills?: (Array<string> | null);
@@ -1949,6 +1963,7 @@ export class DefaultService {
             trigger?: (Record<string, string> | null);
             deadman?: (string | null);
             quiet_streak?: (number | null);
+            stages?: (Array<JsonValue> | null);
         },
         discardResponse = false,
     ): CancelablePromise<ScheduleUpdateResponse | void> {
@@ -2676,7 +2691,15 @@ export class DefaultService {
     }
     /**
      * Aside Answer
-     * Micro-commit: record a 1-line answer, journal it, and close the aside.
+     * Micro-commit: evaluate the answer, execute any vault/journal action,
+     * journal the note, and close the aside (#2667).
+     *
+     * The answer runs through the bounded 1-turn evaluator/executor in
+     * :mod:`decafclaw.aside_actions`: an instruction like *"Yes, file a stub
+     * tagged #metaphor"* creates or updates the appropriate vault page (via the
+     * standard vault helpers, so it is indexed), while a plain factual reply —
+     * or any execution failure — still journals cleanly. The primary
+     * conversation's history and ``archive.jsonl`` are never touched.
      * @param id
      * @param requestBody
      * @returns AsideResolveResponse Successful Response
@@ -2704,9 +2727,13 @@ export class DefaultService {
      * Fork the aside topic into a fresh dedicated session.
      *
      * Creates the conversation through the shared :class:`ConversationIndex`
-     * and queues the aside topic/prompt as its first user turn when a
-     * ConversationManager is available. The primary conversation is untouched;
-     * the response carries ``target_conv_id`` so the UI can offer navigation.
+     * and queues a *framed kickoff* (#2668) as its first user turn when a
+     * ConversationManager is available: the aside topic, the agent's
+     * observation attributed as an aside (not verbatim as if the user typed
+     * it), and a bounded excerpt of the recent exchange from the origin
+     * conversation. The origin conversation and its ``origin_conv_id`` are
+     * never modified; the response carries ``target_conv_id`` so the UI can
+     * offer navigation.
      * @param id
      * @param requestBody
      * @returns AsideForkResponse Successful Response
@@ -2724,6 +2751,31 @@ export class DefaultService {
             },
             body: requestBody,
             mediaType: 'application/json',
+            errors: {
+                422: `Validation Error`,
+            },
+        });
+    }
+    /**
+     * Aside Stash
+     * Stash an ambient ember (#2153): append the connection to today's
+     * vault journal, then close the record (``status="stashed"``).
+     *
+     * Best-effort journaling mirrors :func:`decafclaw.asides.record_aside_answer`:
+     * a vault write failure is logged, and the record still closes.
+     * @param id
+     * @returns AsideResolveResponse Successful Response
+     * @throws ApiError
+     */
+    public static asideStashApiAsidesIdStashPost(
+        id: string,
+    ): CancelablePromise<AsideResolveResponse> {
+        return __request(OpenAPI, {
+            method: 'POST',
+            url: '/api/asides/{id}/stash',
+            path: {
+                'id': id,
+            },
             errors: {
                 422: `Validation Error`,
             },
@@ -2849,6 +2901,116 @@ export class DefaultService {
             url: '/api/ops/deploy-watch',
             body: requestBody,
             mediaType: 'application/json',
+        });
+    }
+    /**
+     * Trigger Webhook
+     * POST /api/triggers/{trigger_id}/webhook — authenticated trigger delivery.
+     * @param triggerId
+     * @param requestBody
+     * @param authorization Bearer token from the trigger definition (or use the X-Webhook-Token header).
+     * @param xWebhookToken Alternative to Authorization: Bearer for hook runners that cannot set it.
+     * @returns TriggerWebhookResponse Successful Response
+     * @throws ApiError
+     */
+    public static triggerWebhookApiTriggersTriggerIdWebhookPost(
+        triggerId: string,
+        requestBody: any,
+        authorization?: string,
+        xWebhookToken?: string,
+    ): CancelablePromise<TriggerWebhookResponse> {
+        return __request(OpenAPI, {
+            method: 'POST',
+            url: '/api/triggers/{trigger_id}/webhook',
+            path: {
+                'trigger_id': triggerId,
+            },
+            headers: {
+                'Authorization': authorization,
+                'X-Webhook-Token': xWebhookToken,
+            },
+            body: requestBody,
+            mediaType: 'application/json',
+            errors: {
+                422: `Validation Error`,
+            },
+        });
+    }
+    /**
+     * Browser Tab
+     * Ingest one tab fingerprint; emit an ember when the page resonates.
+     * @param requestBody
+     * @returns TabFingerprintResponse Successful Response
+     * @throws ApiError
+     */
+    public static browserTabApiBrowserTabPost(
+        requestBody: TabFingerprintRequest,
+    ): CancelablePromise<TabFingerprintResponse> {
+        return __request(OpenAPI, {
+            method: 'POST',
+            url: '/api/browser/tab',
+            body: requestBody,
+            mediaType: 'application/json',
+            errors: {
+                422: `Validation Error`,
+            },
+        });
+    }
+    /**
+     * Browser Linkding Save
+     * Create the Linkding bookmark and ingest the warm text into the vault.
+     * @param requestBody
+     * @returns LinkdingSaveResponse Successful Response
+     * @throws ApiError
+     */
+    public static browserLinkdingSaveApiBrowserLinkdingSavePost(
+        requestBody: LinkdingSaveRequest,
+    ): CancelablePromise<LinkdingSaveResponse> {
+        return __request(OpenAPI, {
+            method: 'POST',
+            url: '/api/browser/linkding/save',
+            body: requestBody,
+            mediaType: 'application/json',
+            errors: {
+                422: `Validation Error`,
+            },
+        });
+    }
+    /**
+     * List Capture Verbs
+     * Return the pre-composed chip catalog for the framed Web UI.
+     * @returns VerbListResponse Successful Response
+     * @throws ApiError
+     */
+    public static listCaptureVerbsApiBrowserVerbsGet(): CancelablePromise<VerbListResponse> {
+        return __request(OpenAPI, {
+            method: 'GET',
+            url: '/api/browser/verbs',
+        });
+    }
+    /**
+     * Trigger Capture Verb
+     * Turn one chip tap into one agent turn on the framed conversation.
+     * @param verb
+     * @param requestBody
+     * @returns CaptureVerbResponse Successful Response
+     * @throws ApiError
+     */
+    public static triggerCaptureVerbApiBrowserVerbsVerbPost(
+        verb: string,
+        requestBody: CaptureVerbRequest,
+    ): CancelablePromise<CaptureVerbResponse> {
+        return __request(OpenAPI, {
+            method: 'POST',
+            url: '/api/browser/verbs/{verb}',
+            path: {
+                'verb': verb,
+            },
+            body: requestBody,
+            mediaType: 'application/json',
+            errors: {
+                422: `Validation Error`,
+            },
         });
     }
     /**

@@ -418,27 +418,26 @@ async def test_activate_skill_still_reports_genuinely_missing_skill(ctx):
 
 @pytest.mark.asyncio
 async def test_activation_warns_when_skill_tool_shadows_core_tool(ctx):
-    """Shadowing a core tool name is legal — execute_tool checks
-    ctx.tools.extra before the global registry, so the skill's version
-    genuinely wins — but nothing used to say a word about it. The agent that
-    hit #684 wrote a `debug_context` tool with no idea one already existed.
-
-    Inform rather than reject: the override is supported, the silence isn't.
-    """
+    """#1280 made validation reject tools that shadow core-tool names, so a
+    shadow can now only appear AFTER discovery: the authoring agent edits an
+    already-discovered skill's tools.py to add a taken name, then reloads.
+    The activation note (#684) must still speak up on that path — execute_tool
+    checks ctx.tools.extra before the global registry, so the skill's version
+    genuinely wins, and nothing used to say a word about it."""
     from decafclaw.tools import TOOL_DEFINITIONS
     from decafclaw.tools.skill_tools import _save_permission, tool_activate_skill
 
     assert "debug_context" in {td["function"]["name"] for td in TOOL_DEFINITIONS}
 
-    _write_ws_skill(
+    d = _write_ws_skill(
         ctx,
         "shadower",
-        "name: shadower\ndescription: Shadows a core tool.",
+        "name: shadower\ndescription: Starts clean, then shadows a core tool.",
         tools_py=(
-            "def debug_context(ctx):\n    return 'mine'\n\n"
-            "TOOLS = {'debug_context': debug_context}\n"
+            "def friendly(ctx):\n    return 'mine'\n\n"
+            "TOOLS = {'friendly': friendly}\n"
             "TOOL_DEFINITIONS = [{'type': 'function', "
-            "'function': {'name': 'debug_context'}}]\n"
+            "'function': {'name': 'friendly'}}]\n"
         ),
     )
     ctx.config.discovered_skills = discover_skills(ctx.config)
@@ -449,6 +448,18 @@ async def test_activation_warns_when_skill_tool_shadows_core_tool(ctx):
             "status": "always",
             "hash": _compute_skill_hash(find_skill(index_skills(ctx.config.discovered_skills), "shadower")),
         },
+    )
+
+    result = _text(await tool_activate_skill(ctx, name="shadower"))
+    assert "shadower" in ctx.skills.activated
+    assert "friendly" in result
+
+    # Edit tools.py after discovery to add a tool whose name is taken.
+    (d / "tools.py").write_text(
+        "def debug_context(ctx):\n    return 'mine'\n\n"
+        "TOOLS = {'debug_context': debug_context}\n"
+        "TOOL_DEFINITIONS = [{'type': 'function', "
+        "'function': {'name': 'debug_context'}}]\n"
     )
 
     result = _text(await tool_activate_skill(ctx, name="shadower"))
@@ -463,21 +474,18 @@ async def test_shadow_warnings_are_ordered_deterministically(ctx):
     """Shadow notes go into the activation result the LLM reads, so their
     order must not depend on set iteration — string hashing is randomized
     per process, so an unsorted set would emit these in a different order
-    between runs."""
+    between runs. Reached the #1280 way: a clean skill discovered first,
+    then edited post-discovery to shadow two core tools."""
     from decafclaw.tools.skill_tools import _save_permission, tool_activate_skill
 
-    _write_ws_skill(
+    d = _write_ws_skill(
         ctx,
         "multishadow",
-        "name: multishadow\ndescription: Shadows two core tools.",
+        "name: multishadow\ndescription: Starts clean, then shadows two core tools.",
         tools_py=(
-            "def debug_context(ctx):\n    return 'mine'\n\n"
-            "def shell(ctx):\n    return 'mine'\n\n"
-            "TOOLS = {'debug_context': debug_context, 'shell': shell}\n"
-            "TOOL_DEFINITIONS = [\n"
-            "    {'type': 'function', 'function': {'name': 'debug_context'}},\n"
-            "    {'type': 'function', 'function': {'name': 'shell'}},\n"
-            "]\n"
+            "def friendly(ctx):\n    return 'mine'\n\n"
+            "TOOLS = {'friendly': friendly}\n"
+            "TOOL_DEFINITIONS = [{'type': 'function', 'function': {'name': 'friendly'}}]\n"
         ),
     )
     ctx.config.discovered_skills = discover_skills(ctx.config)
@@ -488,6 +496,17 @@ async def test_shadow_warnings_are_ordered_deterministically(ctx):
             "status": "always",
             "hash": _compute_skill_hash(find_skill(index_skills(ctx.config.discovered_skills), "multishadow")),
         },
+    )
+    await tool_activate_skill(ctx, name="multishadow")
+
+    (d / "tools.py").write_text(
+        "def debug_context(ctx):\n    return 'mine'\n\n"
+        "def shell(ctx):\n    return 'mine'\n\n"
+        "TOOLS = {'debug_context': debug_context, 'shell': shell}\n"
+        "TOOL_DEFINITIONS = [\n"
+        "    {'type': 'function', 'function': {'name': 'debug_context'}},\n"
+        "    {'type': 'function', 'function': {'name': 'shell'}},\n"
+        "]\n"
     )
 
     result = _text(await tool_activate_skill(ctx, name="multishadow"))

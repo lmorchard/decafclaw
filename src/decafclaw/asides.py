@@ -8,8 +8,12 @@ under ``workspace/asides.jsonl`` and are resolved by the user through the
 bounded 1-turn contract:
 
 - **Dismiss** — the aside quietly evaporates (``status="dismissed"``).
-- **Micro-commit** — a one-line answer is recorded (``status="answered"``),
-  written to the agent's daily vault journal, and the aside closes.
+- **Micro-commit** — a one-line answer is recorded (``status="answered"``).
+  The answer runs through the bounded 1-turn evaluator/executor in
+  :mod:`decafclaw.aside_actions` (#2667): an instruction carries out a
+  vault/journal action (indexed via the standard vault helpers), while a
+  plain factual reply — or any execution failure — journals cleanly into the
+  agent's daily vault journal. The aside closes either way.
 - **Fork** — a dedicated session is created (``status="forked"``) with the
   origin context as its kickoff topic, leaving the primary conversation
   untouched.
@@ -44,8 +48,18 @@ ASIDES_FILENAME = "asides.jsonl"
 SNOOZE_FILENAME = "asides_snooze.json"
 EMISSIONS_FILENAME = "asides_emissions.json"
 
-#: Lifecycle states of an aside record.
-ASIDE_STATUSES = ("pending", "dismissed", "answered", "forked")
+#: Lifecycle states of an aside record. ``stashed`` and ``evaporated`` close
+#: ambient ember records (#2153): stashed journals the connection, evaporated
+#: means navigation moved on before the user clicked. Turn-settled asides also
+#: auto-tuck as ``tucked`` when their origin conversation takes enough
+#: subsequent turns without a click, or when they age out (#2669).
+ASIDE_STATUSES = ("pending", "dismissed", "answered", "forked", "stashed", "evaporated", "tucked")
+
+#: Auto-tuck retention defaults (#2669), shared by the observer extension and
+#: the ``GET /api/asides`` fallback sweep so both agree on one policy. ``0``
+#: or less disables the corresponding rule.
+DEFAULT_TUCK_AFTER_TURNS = 2
+DEFAULT_TUCK_AFTER_SECONDS = 86400.0
 
 #: One process can run several conversation turns at once; this lock keeps
 # appends and rewrites from interleaving within the process.
@@ -99,6 +113,8 @@ def new_aside(
     The structured fields the UI needs are ``id``, ``topic``, ``prompt``,
     ``origin_conv_id``, and ``created_at``; resolution fields
     (``status``, ``resolved_at``, ``answer``, ``fork_conv_id``) start empty.
+    ``ignored_turns`` is the persisted auto-tuck counter (#2669): each
+    settled interactive turn in the origin conversation increments it.
     """
     return {
         "id": aside_id or make_aside_id(now),
@@ -110,6 +126,7 @@ def new_aside(
         "resolved_at": None,
         "answer": None,
         "fork_conv_id": None,
+        "ignored_turns": 0,
     }
 
 
@@ -239,6 +256,163 @@ def get_aside(config: Any, aside_id: str, *, path: Path | None = None) -> dict[s
         if record.get("id") == aside_id:
             return record
     return None
+
+
+# -- Auto-tuck of ignored asides (#2669) ------------------------------------------
+
+
+def _observer_option(config: Any, key: str) -> Any:
+    """Read an ``aside_observer`` option from ``config.extensions``.
+
+    Mirrors the ``(cfg.type or name)`` scan of :func:`config._load_extensions`
+    so the REST sweep and the observer share one policy; dict-shaped or
+    missing entries fall through to the module defaults.
+    """
+    extensions = getattr(config, "extensions", None)
+    if not isinstance(extensions, dict):
+        return None
+    for name, entry in extensions.items():
+        if isinstance(entry, dict):
+            entry_type, options = entry.get("type"), entry.get("options")
+        else:
+            entry_type, options = getattr(entry, "type", None), getattr(entry, "options", None)
+        if (entry_type or name) != "aside_observer":
+            continue
+        if isinstance(options, dict) and key in options:
+            return options[key]
+    return None
+
+
+def _coerce_int(value: Any, default: int) -> int:
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return default
+
+
+def _coerce_float(value: Any, default: float) -> float:
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return default
+
+
+def _created_epoch(record: dict[str, Any]) -> float | None:
+    """Parse a record's ``created_at`` to epoch seconds, or ``None``."""
+    raw = record.get("created_at")
+    if not isinstance(raw, str) or not raw.strip():
+        return None
+    try:
+        parsed = datetime.fromisoformat(raw.strip().replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=timezone.utc)
+    return parsed.timestamp()
+
+
+def _age_tuck_due(record: dict[str, Any], epoch: float, tuck_after_seconds: float) -> bool:
+    """True when the record's parseable age reached the retention bound."""
+    if tuck_after_seconds <= 0:
+        return False
+    created = _created_epoch(record)
+    return created is not None and epoch - created >= tuck_after_seconds
+
+
+def _charge_ignored_turn(
+    record: dict[str, Any], conv_id: str | None, interactive: bool, tuck_after_turns: int
+) -> str | None:
+    """Count one settled turn against a pending record (#2669 turn rule).
+
+    Returns ``"turns"`` when the counter reached the threshold, ``"counter"``
+    when only the persisted counter moved, or ``None`` when the record is not
+    this conversation's business (empty ids, other conversation, non-interactive
+    turn, or a disabled rule).
+    """
+    if not interactive or not conv_id or tuck_after_turns <= 0:
+        return None
+    origin = str(record.get("origin_conv_id") or "")
+    if not origin or origin != conv_id:
+        return None
+    record["ignored_turns"] = min(_coerce_int(record.get("ignored_turns"), 0) + 1, tuck_after_turns)
+    return "turns" if record["ignored_turns"] >= tuck_after_turns else "counter"
+
+
+def tuck_ignored_asides(
+    config: Any,
+    *,
+    conv_id: str | None = None,
+    interactive: bool = False,
+    now: float | None = None,
+    path: Path | None = None,
+    tuck_after_turns: int | None = None,
+    tuck_after_seconds: float | None = None,
+) -> list[dict[str, Any]]:
+    """Tuck pending asides the user has moved past (#2669).
+
+    Two independent retention rules; ``0`` or less disables a rule:
+
+    - **Age**: a pending aside at least ``tuck_after_seconds`` old (default
+      24 h) is tucked. Evaluated on every sweep, including the lazy
+      ``GET /api/asides`` fallback that works when no further turns occur or
+      the observer is disabled.
+    - **Turns**: while ``interactive`` and ``conv_id`` equals the aside's
+      non-empty ``origin_conv_id``, each settled turn increments the record's
+      persisted ``ignored_turns`` counter (legacy-missing reads as 0, clamped
+      at the threshold); the aside is tucked when the counter reaches
+      ``tuck_after_turns`` (default 2).
+
+    A manual snooze pauses retention: the sweep is a no-op (returns ``[]``,
+    writes nothing) while the snooze deadline is in the future. Under
+    ``_APPEND_LOCK`` the store is read once and rewritten atomically at most
+    once, only when a counter or status changed. Returns the records that
+    transitioned to ``tucked`` — counter-only changes are persisted but not
+    returned. Never deletes: the JSONL record remains reachable via
+    ``GET /api/asides?status=all``.
+    """
+    if tuck_after_turns is None:
+        tuck_after_turns = _coerce_int(_observer_option(config, "tuck_after_turns"), DEFAULT_TUCK_AFTER_TURNS)
+    if tuck_after_seconds is None:
+        tuck_after_seconds = _coerce_float(_observer_option(config, "tuck_after_seconds"), DEFAULT_TUCK_AFTER_SECONDS)
+    epoch = time.time() if now is None else float(now)
+    if read_snooze(config) > epoch:
+        return []
+    target = Path(path) if path is not None else asides_path(config)
+    stamp = utc_timestamp(datetime.fromtimestamp(epoch, tz=timezone.utc))
+
+    with _APPEND_LOCK:
+        out_lines: list[str] = []
+        transitioned: list[dict[str, Any]] = []
+        changed = False
+        for line in _read_raw_lines(target):
+            try:
+                record = json.loads(line)
+            except json.JSONDecodeError:
+                out_lines.append(line)
+                continue
+            if not isinstance(record, dict) or record.get("status") != "pending":
+                # Malformed, unrelated, or already resolved: byte-for-byte.
+                out_lines.append(line)
+                continue
+            reason = "age" if _age_tuck_due(record, epoch, tuck_after_seconds) else None
+            if reason is None:
+                charged = _charge_ignored_turn(record, conv_id, interactive, tuck_after_turns)
+                if charged is not None:
+                    changed = True
+                    if charged == "turns":
+                        reason = "turns"
+            if reason is None:
+                out_lines.append(json.dumps(record, ensure_ascii=False))
+                continue
+            record["status"] = "tucked"
+            record["resolved_at"] = stamp
+            record["tuck_reason"] = reason
+            changed = True
+            transitioned.append(record)
+            out_lines.append(json.dumps(record, ensure_ascii=False))
+        if changed:
+            _rewrite_atomic(target, out_lines)
+        return transitioned
 
 
 # -- Snooze --------------------------------------------------------------------

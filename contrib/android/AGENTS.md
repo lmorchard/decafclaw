@@ -15,7 +15,7 @@ This document guides autonomous coding agents (Claude Code, OpenCode, Aider, etc
 * **Java**: System default Java on `mordecai` is JDK 27, but **Gradle 9.4 requires JDK 17**. Homebrew's `openjdk@17` is installed at `/opt/homebrew/opt/openjdk@17`.
 * **Android SDK**: Located at `$HOME/Library/Android/sdk` (`platform-tools`, `platforms;android-35`, `build-tools;35.0.0`).
 * **Build Launcher**: **ALWAYS use `./run-android.sh`** (directly or through the npm scripts) to compile native builds. It automatically exports `JAVA_HOME`, `ANDROID_HOME`, and sets up the correct PATH before calling `npx expo run:android`. Never run bare `gradlew` or `npx expo run:android` without these environment variables.
-* **Two variants**: `app.config.js` switches on `APP_VARIANT`. `development` is `com.lmorchard.decafclawvoice.dev` (debug + Metro); anything else is `com.lmorchard.decafclawvoice` (production release). Use `npm run android:dev` / `npm run android:dev:install` + `npm run start:dev`, and `npm run android:prod`. Variant switches run `expo prebuild --clean`, regenerating the ignored `android/` folder; installed APKs stay put. Both currently use the debug keystore (self-install only).
+* **Two variants**: `app.config.js` switches on `APP_VARIANT`. `development` is `com.lmorchard.decafclawvoice.dev` (debug + Metro); anything else is `com.lmorchard.decafclawvoice` (production release). Use `npm run android:dev` / `npm run android:dev:install` + `npm run start:dev`, and `npm run android:prod`. Variant switches run `expo prebuild --clean`, regenerating the ignored `android/` folder; installed APKs stay put. The dev variant uses the debug keystore; production uses the dedicated release keystore described by the gitignored `keystore.properties` (injected by `plugins/with-release-signing.js`, which survives prebuild; without the file both variants fall back to debug signing). `app.config.js` also sets `android.versionCode` (env `ANDROID_VERSION_CODE`, else wall-clock seconds) so successive production builds update in place. See `contrib/android/README.md` § Release Signing.
 
 ---
 
@@ -51,15 +51,17 @@ This document guides autonomous coding agents (Claude Code, OpenCode, Aider, etc
 
 Keep modules small and single-purpose. Do not dump features into `App.tsx`:
 
-* **`App.tsx`**: Top-level coordinator. Wires hooks (`useDecafClawWebSocket`, `useVoiceRecognition`), manages `messages[]` transcript, maintains `settingsRef`, loads/saves preferences (host, token, voice, pitch, rate, TTS, stars, barge-in, lobby) via `AsyncStorage`, batches streamed text, tracks TTS utterances, handles server barge-in (cancel + suppress TTS until the next turn), clears state on conversation switches, and floats the Home/Web buttons above the footer once `convId` exists.
+* **`App.tsx`**: Top-level coordinator. Wires hooks (`useDecafClawWebSocket`, `useVoiceRecognition`), manages `messages[]` transcript, maintains `settingsRef`, loads/saves preferences (host, token, voice, pitch, rate, TTS, stars, barge-in, lobby) via `AsyncStorage`, batches streamed text, tracks TTS utterances, handles server barge-in (cancel + suppress TTS until the next turn), clears state on conversation switches, speaks the pending-approval cue (#1675: "Approval needed" once per confirmation, foreground-gated; "Approval timed out" on expiry), and floats the Home/Web buttons above the footer once `convId` exists.
 * **`app.config.js`**: Reads `app.json` and selects the app name/package for `APP_VARIANT` (`development` → `.dev`).
 * **`src/types.ts`**: TypeScript definitions (`ChatMessage`, `VoiceItem`).
 * **`src/config.ts`**: Default host (`DEFAULT_HOST`); `DEFAULT_TOKEN` must stay empty. The session token is entered in Settings and stored in `AsyncStorage` (`@decafclaw_host`, `@decafclaw_token`, `@decafclaw_conv_id`, `@decafclaw_conv_title`, `@decafclaw_lobby_conv_id`, `@decafclaw_barge_in`).
 * **`src/utils/speech.ts`**: `cleanMarkdownForSpeech()` prose normalizer and `formatVoiceLabel()` Google model formatter.
 * **`src/utils/connection.ts`**: `normalizeHost()` for user-entered server addresses and `conversationWebUrl()` for `/?conv=<conv_id>` deep links.
   * Never put the session token in the URL; the browser authenticates separately and re-selects the linked conversation after login.
+* **`src/utils/approval.ts`**: `parseConfirmRequest()` reduces a `confirm_request` payload to `{ confirmationId, tool, actionType, message, timeoutSec }` (#1675). It deliberately never carries `command` or `action_data` into client state — the phone announces and hands off; it is not the place for a diff.
 * **`src/utils/*.test.ts`**: Vitest coverage for the pure utilities.
 * **`src/hooks/useDecafClawWebSocket.ts`**: Socket lifecycle, identity-guarded handlers, reconnect backoff, AppState foreground recovery, turn watchdog, queued turns, error surfacing, history resync, REST conversation creation, `cancelTurn`, `returnToHome`, and conversation persistence/switch handling (`select_conv`, `switch_conversation`, `@decafclaw_conv_id`, `@decafclaw_conv_title`). Returns both `convId` and `convTitle`.
+  * Pending approvals (#1675): `confirm_request` sets `pendingApproval` and pauses the inactivity watchdog; `confirmation_response` or turn-resumption traffic (`chunk`/`tool_start`/`turn_complete`), `error`, conversation switch, and cancel clear it. A `timeout` that elapses undecided fires `onApprovalTimedOut`. Announce and hand off — never a native approve/deny form.
   * Starting to listen cancels the in-flight server turn when Server Barge-In is enabled; TTS stays suppressed until the next turn is sent.
   * A conversation switch or Home clears the local transcript, speech buffers, and in-flight turn state, and updates the persisted session title. `clearSavedConversation()` drops both conversation keys when host/token changes.
   * `conv_selected` is the authoritative title refresh on restore/reconnect; `switch_conversation` carries the target title for agent-driven switches; `conv_renamed` keeps auto-titled sessions current.
@@ -69,7 +71,7 @@ Keep modules small and single-purpose. Do not dump features into `App.tsx`:
   * Continuous sessions restart up to 3 times on an unexpected engine `end`, keeping the accumulated buffer. `stop()` gets a 1.5s fallback that aborts and finalizes if no `end` arrives.
 * **`src/components/Header.tsx`**: Insets-safe title bar; the subtitle is the active session title (or `No session`).
 * **`src/components/TranscriptView.tsx`**: Memoized IM-style conversation thread with auto-scroll ref.
-* **`src/components/PttFooter.tsx`**: Combined PTT / connection button with tap vs long-press handling, a status glyph (green connected, amber working, red offline/error, `♪` speaking), TTS stop button, and settings hamburger (`☰`).
+* **`src/components/PttFooter.tsx`**: Combined PTT / connection button with tap vs long-press handling, a status glyph (green connected, amber working, amber `⚠` approval pending, red offline/error, `♪` speaking), TTS stop button, settings hamburger (`☰`), and the pending-approval annunciator (#1675): a tappable amber banner that hands off to the web UI, never a native approve/deny form.
 * **`src/components/VoiceSettingsModal.tsx`**: Slide-up sheet with DecafClaw host/token fields, Home Lobby override, server barge-in toggle, TTS toggle, pitch/speed controls, starred favorites, and inline audition `▶` buttons.
 * **`eslint.config.js`**, **`vitest.config.mts`**: Lint and test configuration.
 
@@ -88,11 +90,11 @@ Before completing any task, execute these verification gates:
    ```
    All three must exit 0. The utility tests cover markdown normalization, voice labels, and host normalization.
 2. **Native Config Changes**:
-   `app.json`/`app.config.js` use config plugins (`expo-build-properties` enables Android cleartext so the default `http://` host works in release builds). After changing plugins or variants, regenerate the ignored native folder:
+   `app.json`/`app.config.js` use config plugins (`expo-build-properties` enables Android cleartext so the default `http://` host works in release builds; `plugins/with-release-signing.js` injects release signing from the gitignored `keystore.properties`). After changing plugins or variants, regenerate the ignored native folder:
    ```bash
    npx expo prebuild --platform android --clean --no-install
    ```
-   Verify `android/app/src/main/AndroidManifest.xml` contains `android:usesCleartextTraffic="true"`.
+   Verify `android/app/src/main/AndroidManifest.xml` contains `android:usesCleartextTraffic="true"`. With a complete `keystore.properties`, `android/app/build.gradle` ends with the `decafclaw:release-signing` block; without it, there must be no such block (debug-signing fallback).
 3. **Device Connection Verification**:
    ```bash
    export PATH=$HOME/Library/Android/sdk/platform-tools:/opt/homebrew/bin:$PATH

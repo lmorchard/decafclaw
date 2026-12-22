@@ -15,6 +15,25 @@ const NEW_MENU_MAX_HEIGHT = 320;
 const NEW_MENU_MIN_SPACE = 120;
 
 /**
+ * Hover-intent delays for the Specialist flyout (#2622): the flyout opens
+ * after the pointer rests on the Specialist row for this long, and closes
+ * this long after the pointer leaves the row or the flyout — long enough to
+ * travel the gap between them without dismissing.
+ */
+const SPECIALIST_FLYOUT_OPEN_MS = 150;
+const SPECIALIST_FLYOUT_CLOSE_MS = 250;
+
+/**
+ * The Specialist flyout's width in px (14rem, matching `.new-session-submenu`'s
+ * CSS fallback) used by its flip calculation, and the safe-travel corridor
+ * padding: while the close timer is pending, a pointer inside the row/flyout
+ * rects grown by this much cancels it, so a diagonal move from the row into
+ * the flyout never dismisses (#2622).
+ */
+const SPECIALIST_FLYOUT_WIDTH = 224;
+const SPECIALIST_FLYOUT_CORRIDOR_PAD = 8;
+
+/**
  * The visible kickoff user turn a standalone specialist session receives
  * right after the sidebar creates it (#2520): a freshly created session used
  * to sit idle with nothing to start the agent loop. The kickoff asks the
@@ -73,6 +92,8 @@ export class ConversationList extends LitElement {
     _searchError: { type: String, state: true },
     /** Whether the new-session menu popover is open (#2519). */
     _newSessionMenuOpen: { type: Boolean, state: true },
+    /** Whether the Specialist flyout inside the new-session menu is open (#2622). */
+    _specialistFlyoutOpen: { type: Boolean, state: true },
   };
 
   createRenderRoot() { return this; }
@@ -109,6 +130,8 @@ export class ConversationList extends LitElement {
     this._searchSeq = 0;
     /** Whether the new-session menu is open (#2519) */
     this._newSessionMenuOpen = false;
+    /** Whether the Specialist flyout inside the menu is open (#2622) */
+    this._specialistFlyoutOpen = false;
     /**
      * Body-level mount the new-session menu portals into, so the fixed
      * popover floats over the page instead of being clipped by the sidebar's
@@ -118,12 +141,20 @@ export class ConversationList extends LitElement {
     this._menuMount = null;
     /** Inline `--nsm-*` variables anchoring the menu near the trigger (#2519). */
     this._menuAnchorStyle = '';
+    /** Inline `--sfly-*` variables anchoring the Specialist flyout beside the popup (#2622). */
+    this._flyoutAnchorStyle = '';
     /** @type {((e: MouseEvent) => void)|null} outside-click dismissal while the menu is open */
     this._onMenuDocClick = null;
     /** @type {((e: KeyboardEvent) => void)|null} Escape dismissal while open */
     this._onMenuKeydown = null;
     /** @type {(() => void)|null} viewport re-anchoring while the menu is open */
     this._onMenuViewportChange = null;
+    /** @type {ReturnType<typeof setTimeout>|null} Specialist flyout hover-open timer (#2622) */
+    this._specialistHoverTimer = null;
+    /** @type {ReturnType<typeof setTimeout>|null} Specialist flyout hover-close timer (#2622) */
+    this._specialistCloseTimer = null;
+    /** @type {((e: PointerEvent) => void)|null} safe-travel corridor while a close is pending (#2622) */
+    this._onMenuPointerMove = null;
     /** Whether this page load already resolved the Home conversation (#2519). */
     this._homeChecked = false;
   }
@@ -153,6 +184,7 @@ export class ConversationList extends LitElement {
     this.store?.removeEventListener('change', this._onStoreChange);
     this.store?.removeEventListener('conv-folder', this._onConvFolder);
     this.#cleanupNewSessionMenuListeners();
+    this.#cancelSpecialistTimers();
     if (this._menuMount) {
       render(nothing, this._menuMount);
       this._menuMount.remove();
@@ -267,6 +299,19 @@ export class ConversationList extends LitElement {
   }
 
   /**
+   * Create a Temporary (ephemeral) chat (#2799): the same create path as
+   * #handleNew with the ephemeral flag set, so the store tracks the
+   * conversation in memory and the sidebar lists it while the tab is open.
+   * Model parity with #handleNew, but never a folder: folder assignment
+   * writes folder-index state, and a throwaway chat must not leave traces
+   * (the backend lifecycle is sibling #2798).
+   */
+  #handleTemporary() {
+    const model = this.store?.activeModel || this.store?.defaultModel || '';
+    this.store?.createConversation('', model, '', '', true);
+  }
+
+  /**
    * Launch a standalone specialist session (#2339). Mirrors #handleNew's
    * folder/model parity: create in the folder being viewed, on the current
    * model, pinned to the chosen profile (the server persists the binding
@@ -290,9 +335,10 @@ export class ConversationList extends LitElement {
 
   /**
    * The new-session menu trigger (#2519): one button in the Chats action row
-   * that summons the object-class creator — ordinary Chat first, then every
-   * standalone-capable specialist profile from `GET /api/agents`. The menu
-   * itself portals to a body-level mount and anchors near this trigger with
+   * that summons the object-class creator — ordinary Chat first, then a
+   * single Specialist row whose flyout lists every standalone-capable
+   * specialist profile from `GET /api/agents` (#2622). The menu itself
+   * portals to a body-level mount and anchors near this trigger with
    * `--nsm-*` variables (see #syncNewSessionMenu).
    * @returns {import('lit').TemplateResult}
    */
@@ -327,6 +373,13 @@ export class ConversationList extends LitElement {
       this.#positionNewSessionMenu();
       this._onMenuViewportChange = () => {
         this.#positionNewSessionMenu();
+        if (this._specialistFlyoutOpen) {
+          // Reposition after the popup's new anchor renders, so the flyout
+          // measures the moved popup instead of the stale rect (#2622).
+          void this.updateComplete.then(() => {
+            if (this._specialistFlyoutOpen) this.#positionSpecialistFlyout();
+          });
+        }
         this.requestUpdate();
       };
       window.addEventListener('resize', this._onMenuViewportChange);
@@ -346,8 +399,12 @@ export class ConversationList extends LitElement {
       document.addEventListener('keydown', this._onMenuKeydown);
     } else if (!this._newSessionMenuOpen && this._onMenuDocClick) {
       this.#cleanupNewSessionMenuListeners();
+      // The popup closed by any avenue — outside click, Escape, section
+      // switch, trigger toggle — so its flyout closes with it (#2622).
+      this.#resetSpecialistFlyout();
       this._menuAnchorStyle = '';
     }
+    if (this._specialistFlyoutOpen) this.#positionSpecialistFlyout();
     if (this._menuMount) render(this.#newSessionMenu(), this._menuMount, { host: this });
   }
 
@@ -410,10 +467,259 @@ export class ConversationList extends LitElement {
   }
 
   /**
-   * The portaled new-session menu: ordinary Chat first, then one item per
-   * standalone specialist profile (#2339, #2519). Choosing an item creates
-   * the session in the folder being viewed on the current model and closes
-   * the menu.
+   * The Specialist flyout's anchor (#2622): left edge at the popup's right
+   * edge plus 4px, top aligned to the Specialist row, clamped into the
+   * viewport. When the flyout would clip the viewport's right edge it flips
+   * to the popup's left side (right edge 4px left of the popup's left edge).
+   * Height is capped at the space available and the flyout scrolls.
+   */
+  #positionSpecialistFlyout() {
+    const popup = this._menuMount?.querySelector('.new-session-menu:not(.new-session-submenu)');
+    const row = this._menuMount?.querySelector('#new-session-specialist-row');
+    if (!popup || !row) {
+      this._flyoutAnchorStyle = '';
+      return;
+    }
+    const popupRect = popup.getBoundingClientRect();
+    const rowRect = row.getBoundingClientRect();
+    const viewportWidth = window.innerWidth || 1024;
+    const viewportHeight = window.innerHeight || 768;
+    let left = popupRect.right + 4;
+    if (left + SPECIALIST_FLYOUT_WIDTH + 8 > viewportWidth) {
+      left = popupRect.left - 4 - SPECIALIST_FLYOUT_WIDTH;
+    }
+    left = Math.max(8, Math.min(left, viewportWidth - SPECIALIST_FLYOUT_WIDTH - 8));
+    const top = Math.max(8, Math.min(rowRect.top, viewportHeight - 128));
+    const maxHeight = Math.max(120, Math.min(NEW_MENU_MAX_HEIGHT, viewportHeight - top - 8));
+    this._flyoutAnchorStyle = `--sfly-left:${left}px;--sfly-top:${top}px;`
+      + `--sfly-width:${SPECIALIST_FLYOUT_WIDTH}px;--sfly-max:${maxHeight}px;`;
+  }
+
+  /** Cancel both Specialist hover timers and the safe-travel corridor (#2622). */
+  #cancelSpecialistTimers() {
+    if (this._specialistHoverTimer) {
+      clearTimeout(this._specialistHoverTimer);
+      this._specialistHoverTimer = null;
+    }
+    this.#cancelSpecialistClose();
+  }
+
+  /** Clear the pending close timer and its corridor listener (#2622). */
+  #cancelSpecialistClose() {
+    if (this._specialistCloseTimer) {
+      clearTimeout(this._specialistCloseTimer);
+      this._specialistCloseTimer = null;
+    }
+    if (this._onMenuPointerMove) {
+      document.removeEventListener('pointermove', this._onMenuPointerMove);
+      this._onMenuPointerMove = null;
+    }
+  }
+
+  /**
+   * Hover intent, open half (#2622): a pointer resting on the Specialist row
+   * opens the flyout after 150ms. Re-entry while a close is pending cancels
+   * it instead of racing it.
+   */
+  #scheduleSpecialistOpen() {
+    this.#cancelSpecialistClose();
+    if (this._specialistFlyoutOpen || this._specialistHoverTimer) return;
+    this._specialistHoverTimer = setTimeout(() => {
+      this._specialistHoverTimer = null;
+      this._specialistFlyoutOpen = true;
+    }, SPECIALIST_FLYOUT_OPEN_MS);
+  }
+
+  /**
+   * Hover intent, close half (#2622): leaving the row or the flyout starts a
+   * 250ms close timer. Leaving the row also cancels a still-pending open, so
+   * a brief sweep across the row never opens the flyout behind the pointer
+   * (#2729). While a close is pending, a document pointermove keeps the
+   * listener watching: inside the safe-travel corridor (the row/flyout rects
+   * grown by 8px, covering the gap between them) it holds the countdown, so a
+   * diagonal move into the flyout never dismisses; once the pointer leaves the
+   * corridor without reaching the flyout it re-arms the countdown, so the
+   * flyout cannot stay sticky; and entering the flyout cancels everything
+   * (#2729).
+   */
+  #scheduleSpecialistClose() {
+    this.#cancelSpecialistHover();
+    if (!this._specialistFlyoutOpen) return;
+    this.#armSpecialistClose();
+  }
+
+  /** Clear the pending hover-open timer (#2622, #2729). */
+  #cancelSpecialistHover() {
+    if (this._specialistHoverTimer) {
+      clearTimeout(this._specialistHoverTimer);
+      this._specialistHoverTimer = null;
+    }
+  }
+
+  /**
+   * (Re)start the close countdown and keep the document pointermove watcher
+   * attached until the countdown fires, the pointer reaches the flyout, or the
+   * row takes the pointer back (#2729).
+   */
+  #armSpecialistClose() {
+    clearTimeout(this._specialistCloseTimer);
+    this._specialistCloseTimer = setTimeout(() => {
+      this.#cancelSpecialistTimers();
+      this._specialistFlyoutOpen = false;
+    }, SPECIALIST_FLYOUT_CLOSE_MS);
+    if (!this._onMenuPointerMove) {
+      this._onMenuPointerMove = (/** @type {PointerEvent} */ e) => {
+        if (!this._specialistFlyoutOpen) {
+          this.#cancelSpecialistClose();
+          return;
+        }
+        const flyout = /** @type {HTMLElement|null} */ (this._menuMount?.querySelector('.new-session-submenu'));
+        if (flyout && this.#pointerInsideRect(e, flyout.getBoundingClientRect())) {
+          this.#cancelSpecialistTimers();
+          return;
+        }
+        if (this.#pointerInSpecialistCorridor(e)) {
+          this.#holdSpecialistClose();
+        } else {
+          this.#armSpecialistClose();
+        }
+      };
+      document.addEventListener('pointermove', this._onMenuPointerMove);
+    }
+  }
+
+  /** Park the pending close while the pointer travels the corridor (#2729). */
+  #holdSpecialistClose() {
+    clearTimeout(this._specialistCloseTimer);
+    this._specialistCloseTimer = null;
+  }
+
+  /**
+   * Whether the pointer event lies inside `rect`, optionally grown by `pad`
+   * (#2622).
+   * @param {PointerEvent} e
+   * @param {DOMRect} rect
+   * @param {number} [pad]
+   */
+  #pointerInsideRect(e, rect, pad = 0) {
+    return e.clientX >= rect.left - pad && e.clientX <= rect.right + pad
+      && e.clientY >= rect.top - pad && e.clientY <= rect.bottom + pad;
+  }
+
+  /**
+   * Whether a pointer event lies inside the union of the Specialist row's and
+   * the flyout's rects grown by the corridor pad (#2622).
+   * @param {PointerEvent} e
+   */
+  #pointerInSpecialistCorridor(e) {
+    const row = this._menuMount?.querySelector('#new-session-specialist-row');
+    const flyout = this._menuMount?.querySelector('.new-session-submenu');
+    if (!row || !flyout) return false;
+    const pad = SPECIALIST_FLYOUT_CORRIDOR_PAD;
+    return this.#pointerInsideRect(e, row.getBoundingClientRect(), pad)
+      || this.#pointerInsideRect(e, flyout.getBoundingClientRect(), pad);
+  }
+
+  /**
+   * Open the flyout now, cancelling the hover timers. `focusFirst` moves
+   * focus to the first specialist row once it renders (the keyboard path)
+   * (#2622).
+   * @param {{focusFirst?: boolean}} [options]
+   */
+  async #openSpecialistFlyout({ focusFirst = false } = {}) {
+    this.#cancelSpecialistTimers();
+    this._specialistFlyoutOpen = true;
+    if (focusFirst) {
+      await this.updateComplete;
+      this.#specialistRows()[0]?.focus();
+    }
+  }
+
+  /**
+   * Close the flyout, cancelling the hover timers. `focusRow` returns focus
+   * to the Specialist row (the keyboard path) (#2622).
+   * @param {{focusRow?: boolean}} [options]
+   */
+  #closeSpecialistFlyout({ focusRow = false } = {}) {
+    this.#cancelSpecialistTimers();
+    this._specialistFlyoutOpen = false;
+    if (focusRow) this.#specialistRowEl()?.focus();
+  }
+
+  /** The open popup's Specialist row (portaled into the menu mount), or null (#2622). */
+  #specialistRowEl() {
+    return /** @type {HTMLElement|null} */ (this._menuMount?.querySelector('#new-session-specialist-row'));
+  }
+
+  /** The open flyout's specialist rows, in render order (#2622). */
+  #specialistRows() {
+    const found = this._menuMount?.querySelectorAll('.new-session-submenu .new-session-menu-item');
+    if (!found) return [];
+    return Array.from(found).map((el) => /** @type {HTMLElement} */ (el));
+  }
+
+  /** Reset the flyout whenever the top-level popup closes (#2622). */
+  #resetSpecialistFlyout() {
+    this.#cancelSpecialistTimers();
+    this._specialistFlyoutOpen = false;
+    this._flyoutAnchorStyle = '';
+  }
+
+  /**
+   * Keyboard on the Specialist row (#2622): ArrowRight and Enter open the
+   * flyout and focus its first specialist row. Enter's preventDefault stops
+   * the button's native click activation from toggling the flyout shut again.
+   * @param {KeyboardEvent} e
+   */
+  #handleSpecialistRowKeydown(e) {
+    if (e.key !== 'ArrowRight' && e.key !== 'Enter') return;
+    e.preventDefault();
+    void this.#openSpecialistFlyout({ focusFirst: true });
+  }
+
+  /** Click on the Specialist row toggles the flyout and cancels the timers (#2622). */
+  #toggleSpecialistFlyout() {
+    this.#cancelSpecialistTimers();
+    if (this._specialistFlyoutOpen) {
+      this._specialistFlyoutOpen = false;
+    } else {
+      void this.#openSpecialistFlyout();
+    }
+  }
+
+  /**
+   * Keyboard inside the flyout (#2622): ArrowDown/ArrowUp move between
+   * specialist rows; Escape and ArrowLeft close only the flyout and return
+   * focus to the Specialist row — the top-level popup stays open, so the
+   * handled event never reaches the document-level Escape handler.
+   * @param {KeyboardEvent} e
+   */
+  #handleSpecialistFlyoutKeydown(e) {
+    const rows = this.#specialistRows();
+    if (!rows.length) return;
+    const index = rows.indexOf(/** @type {HTMLElement} */ (document.activeElement));
+    if (e.key === 'ArrowDown') {
+      e.preventDefault();
+      e.stopPropagation();
+      (index < 0 ? rows[0] : rows[(index + 1) % rows.length]).focus();
+    } else if (e.key === 'ArrowUp') {
+      e.preventDefault();
+      e.stopPropagation();
+      (index < 0 ? rows[rows.length - 1] : rows[(index - 1 + rows.length) % rows.length]).focus();
+    } else if (e.key === 'Escape' || e.key === 'ArrowLeft') {
+      e.preventDefault();
+      e.stopPropagation();
+      this.#closeSpecialistFlyout({ focusRow: true });
+    }
+  }
+
+  /**
+   * The portaled new-session menu (#2519, #2622, #2799): ordinary Chat
+   * first, then Temporary chat, then a single Specialist row when standalone
+   * profiles exist — its flyout lists one item per profile (#2339). Choosing
+   * an item creates the session in the folder being viewed on the current
+   * model and closes the menu (Temporary chat excepted: it never takes a
+   * folder, #2799).
    * @returns {import('lit').TemplateResult | typeof nothing}
    */
   #newSessionMenu() {
@@ -435,23 +741,71 @@ export class ConversationList extends LitElement {
           <span class="new-session-menu-item-name">Chat</span>
           <span class="new-session-menu-item-desc">A new ordinary chat</span>
         </button>
-        ${agents.map((a) => html`
+        <button
+          type="button"
+          role="menuitem"
+          class="new-session-menu-item"
+          title="Start a temporary chat that is not saved to history"
+          @click=${(/** @type {MouseEvent} */ e) => {
+            e.stopPropagation();
+            this._newSessionMenuOpen = false;
+            this.#handleTemporary();
+          }}
+        >
+          <span class="new-session-menu-item-name">Temporary chat</span>
+          <span class="new-session-menu-item-desc">A chat that is not saved to history</span>
+        </button>
+        ${agents.length ? html`
           <button
             type="button"
             role="menuitem"
-            class="new-session-menu-item"
-            title=${a.description || a.name}
+            id="new-session-specialist-row"
+            class="new-session-menu-item new-session-submenu-trigger"
+            title="Start a session with a specialist agent"
+            aria-haspopup="menu"
+            aria-expanded=${this._specialistFlyoutOpen ? 'true' : 'false'}
+            @pointerenter=${() => this.#scheduleSpecialistOpen()}
+            @pointerleave=${() => this.#scheduleSpecialistClose()}
+            @keydown=${(/** @type {KeyboardEvent} */ e) => this.#handleSpecialistRowKeydown(e)}
             @click=${(/** @type {MouseEvent} */ e) => {
               e.stopPropagation();
-              this._newSessionMenuOpen = false;
-              void this.#handleSpecialist(a.name);
+              this.#toggleSpecialistFlyout();
             }}
           >
-            <span class="new-session-menu-item-name">${a.name}</span>
-            ${a.description ? html`<span class="new-session-menu-item-desc">${a.description}</span>` : nothing}
+            <span class="new-session-menu-item-name">Specialist</span>
+            <span class="new-session-menu-item-desc">Start a session with a specialist agent</span>
           </button>
-        `)}
+        ` : nothing}
       </div>
+      ${this._specialistFlyoutOpen ? html`
+        <div
+          class="new-session-menu new-session-submenu"
+          role="menu"
+          aria-labelledby="new-session-specialist-row"
+          style=${this._flyoutAnchorStyle}
+          @pointerenter=${() => this.#cancelSpecialistTimers()}
+          @pointerleave=${() => this.#scheduleSpecialistClose()}
+          @keydown=${(/** @type {KeyboardEvent} */ e) => this.#handleSpecialistFlyoutKeydown(e)}
+        >
+          ${agents.map((a) => html`
+            <button
+              type="button"
+              role="menuitem"
+              class="new-session-menu-item"
+              title=${a.description || a.name}
+              @click=${(/** @type {MouseEvent} */ e) => {
+                e.stopPropagation();
+                this._newSessionMenuOpen = false;
+                this.#closeSpecialistFlyout();
+                void this.#handleSpecialist(a.name);
+              }}
+            >
+              <span class="new-session-menu-item-name">${a.name}</span>
+              ${a.description ? html`<span class="new-session-menu-item-desc">${a.description}</span>` : nothing}
+            </button>
+          `)}
+        </div>
+      ` : nothing}
     `;
   }
 
@@ -811,16 +1165,49 @@ export class ConversationList extends LitElement {
   /**
    * Session groups for the active section, read from the store: server-grouped
    * sessions (#1115) when present, else client-side grouping of the flat list.
+   * Temporary chats (#2799) are excluded: they render in their own group from
+   * the store's in-memory set, and the server listing may still carry them
+   * (the backend lifecycle is sibling #2798) — including them here would
+   * double the row.
    * @returns {Array}
    */
   #sessionGroups() {
-    const sessions = this.store?.sessions || [];
+    const ephemeralRoots = new Set(
+      (this.store?.ephemeralConversations || []).map((c) => c.conv_id),
+    );
+    /** @param {string} convId */
+    const isEphemeral = (convId) => ephemeralRoots.has(parentConvIdOf(convId) || convId);
+    const sessions = (this.store?.sessions || []).filter((g) => !isEphemeral(g.session_id));
     if (sessions.length > 0) return sessions;
     // Pinned sessions render in their own section. The flat fallback still
     // contains a top-level pinned root, so drop it to avoid a duplicate row
     // (#2144).
     const pinnedRoots = new Set((this.store?.pinnedSessions || []).map((s) => s.session_id));
-    return this.#groupSessions(this.store?.conversations || []).filter((g) => !pinnedRoots.has(g.session_id));
+    return this.#groupSessions((this.store?.conversations || []).filter((c) => !isEphemeral(c.conv_id)))
+      .filter((g) => !pinnedRoots.has(g.session_id));
+  }
+
+  /**
+   * The Temporary chats created in this tab (#2799): one group above the
+   * pinned section, listed while the tab is open. The rows carry no kebab
+   * menu — an ephemeral conversation is not persisted, so there is nothing
+   * to archive, pin, move, rename, or "restore".
+   * @returns {import('lit').TemplateResult | typeof nothing}
+   */
+  #renderEphemeralSection() {
+    if (this._chatSection !== '') return nothing;
+    const convs = this.store?.ephemeralConversations || [];
+    if (convs.length === 0) return nothing;
+    return html`
+      <div class="conv-ephemeral" aria-label="Temporary chats">
+        <div class="conv-ephemeral-heading">Temporary</div>
+        ${convs.map((c) => html`
+          <div class="conv-session">
+            ${this.#renderConversationItem(c, { isActive: c.conv_id === this.#activeId })}
+          </div>
+        `)}
+      </div>
+    `;
   }
 
   /**
@@ -1284,6 +1671,9 @@ export class ConversationList extends LitElement {
   #sectionEmpty({ conversations, folders }) {
     if (conversations.length > 0 || folders.length > 0) return false;
     if (this._chatSection !== '') return true;
+    // A Temporary group (#2799) is content: the empty-state placeholder must
+    // not render above it.
+    if ((this.store?.ephemeralConversations || []).length > 0) return false;
     return (this.store?.sessions || []).length === 0 && (this.store?.pinnedSessions || []).length === 0;
   }
 
@@ -1349,6 +1739,7 @@ export class ConversationList extends LitElement {
       <div class="conv-list" aria-busy=${this.#sectionLoading ? 'true' : 'false'}>
         ${this.#renderSearchBox()}
         ${this._searchQuery.trim() ? this.#renderSearchResults() : html`
+        ${this.#renderEphemeralSection()}
         ${this.#renderPinnedSection()}
         ${this.#renderChatBreadcrumbs()}
         ${folders.map(f => {

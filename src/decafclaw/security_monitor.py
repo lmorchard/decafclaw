@@ -630,6 +630,11 @@ def _chain_hint(command: str) -> str | None:
     denial a dead end: it named no segment and offered no alternative. Naming
     segment two and spelling out the split lets the agent drop that step or
     re-issue it as its own call instead of rebuilding the batch.
+
+    Pipe stages are the exception (#2778): a pipe feeds stdout into the next
+    stage's stdin, so listing the stages as separate shell calls leaves the
+    consumer without input. The hint says so and offers runnable alternatives
+    instead (an intermediate workspace file or the producer's own flags).
     """
     backgrounded = _backgrounded_segment(command)
     if backgrounded is not None:
@@ -648,6 +653,18 @@ def _chain_hint(command: str) -> str | None:
     if all(separator in ("&&", ";", "\n") for separator in separators):
         split = " && ".join(segments)
         return f"{head}; split it into separate shell calls or join the steps with '&&': `{split}`"
+    if "|" in separators:
+        # A pipe feeds stdout into the next stage's stdin, so listing the
+        # stages as separate shell calls leaves the consumer without input
+        # (#2778). Offer runnable alternatives instead.
+        return (
+            f"{head}; a pipe feeds stdout into the next stage's stdin, so the "
+            "stages cannot run as separate shell calls: the consumer would have "
+            "no input. Redirect the first stage's output to a workspace file and "
+            "inspect that file in a separate call, or use the first command's own "
+            "filtering flags (e.g. `journalctl -g PATTERN`) so each call stays a "
+            "single command."
+        )
     listed = ", then ".join(f"`{segment}`" for segment in segments)
     return f"{head}; run these as separate shell calls: {listed}"
 

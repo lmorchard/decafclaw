@@ -134,12 +134,13 @@
     },
     "confirmation_response": {
       "direction": "server_to_client",
-      "description": "Replay of a prior confirmation response, forwarded to all tabs so non-originating tabs clear the widget.",
+      "description": "Replay of a prior confirmation response, forwarded to all tabs so non-originating tabs clear the widget. `timed_out` marks a denial the server synthesized when its own deadline expired, so a client can tell a timeout from a human decision (issue #1675).",
       "fields": {
         "conv_id": "string",
         "confirmation_id": "string",
         "approved": "boolean",
-        "data": "object?"
+        "data": "object?",
+        "timed_out": "boolean?"
       }
     },
     "conv_history": {
@@ -192,6 +193,23 @@
         "status": "string"
       }
     },
+    "conversation_truncated": {
+      "direction": "server_to_client",
+      "description": "The conversation archive was truncated in place by an edit-and-resend (#2735): the anchored user message and every later turn were removed, and the revised text was enqueued as a normal turn. Clients viewing this conversation should clear the transcript and reload history from the truncated archive; `notice` carries the safety notice that earlier tool/file side effects remain on disk.",
+      "fields": {
+        "conv_id": "string",
+        "notice": "string?"
+      }
+    },
+    "edit_message": {
+      "direction": "client_to_server",
+      "description": "Edit-and-resend a user message in place (#2735): the server truncates the archive back to before the anchored user message — allowed only when the conversation is idle, the anchor resolves to a user row, and the anchor sits outside any compaction boundary — then enqueues `text` as a normal turn, preserving the original message's attachment references. Refusals arrive as `error` frames with `kind: \"edit_rejected\"` and leave the archive unchanged.",
+      "fields": {
+        "conv_id": "string",
+        "message_timestamp": "string",
+        "text": "string"
+      }
+    },
     "error": {
       "direction": "server_to_client",
       "description": "Generic error surfaced to the client (bad request, unknown conversation, internal error). `kind` discriminates the error class: `turn_error` marks a failed agent turn, which clients render as a persistent inline error in the conversation instead of a transient toast (#2188).",
@@ -217,7 +235,7 @@
     },
     "message_complete": {
       "direction": "server_to_client",
-      "description": "Final form of an assistant message after streaming completed (or when replayed from history). `context_usage` is the context meter's value: the post-compaction estimate when this turn compacted and no later LLM call recorded usage, else the turn's last LLM prompt size (#1005, #1054). `last_call` (#2253) carries the turn's last LLM call performance as `{ ttft_ms, completion_tps, model }`: `ttft_ms` is null for non-streaming calls, `completion_tps` is null when no completion tokens were reported. `citations` (#2255) carries grounded-answer sources as `[{ uri, title }]` when the model ran Google Search grounding.",
+      "description": "Final form of an assistant message after streaming completed (or when replayed from history). `context_usage` is the context meter's value: the post-compaction estimate when this turn compacted and no later LLM call recorded usage, else the turn's last LLM prompt size (#1005, #1054). `last_call` (#2253) carries the turn's last LLM call performance as `{ ttft_ms, completion_tps, model, fallback }`: `ttft_ms` is null for non-streaming calls, `completion_tps` is null when no completion tokens were reported, and `fallback` (#2737) is true when `model` answered through an ordered fallback chain instead of the conversation's requested model. `citations` (#2255) carries grounded-answer sources as `[{ uri, title }]` when the model ran Google Search grounding. A suppressed cross-session wake is still forwarded for live visibility (#2744): `suppress_user_message` marks the silent-wake status row and `source` / `source_conv_id` / `source_title` give it the same sender attribution the replay path attaches (#2286).",
       "fields": {
         "conv_id": "string",
         "text": "string",
@@ -229,7 +247,11 @@
         "context_limit": "number?",
         "provenance": "object?",
         "last_call": "object?",
-        "citations": "array of object?"
+        "citations": "array of object?",
+        "suppress_user_message": "boolean?",
+        "source": "string?",
+        "source_conv_id": "string?",
+        "source_title": "string?"
       }
     },
     "model_changed": {

@@ -31,7 +31,7 @@ Each section is wrapped in XML delimiters during assembly (`load_system_prompt` 
 | `<agent_role>` | `AGENT.md` | Always present |
 | `<user_context>` | `USER.md` | Non-empty file in agent dir |
 | `<custom_context>` | `CUSTOM.md` | Non-empty file in agent dir |
-| `<skill_catalog>` | `build_catalog_text` (single-line `- **name**: summary`) | At least one discovered skill |
+| `<skill_catalog>` | `build_catalog_text` (single-line `- **name**: summary`) | At least one discovered skill. Draft-staged skills (`status: draft`, #1280) are excluded from discovery, so they never reach the catalog; see [skills overview](../skills/overview.md#draft-staging-lifecycle-1280) |
 | `<agent_catalog>` | `render_agent_catalog` (single-line `- name: description`) | At least one delegation-eligible (`subagent`/`all`) agent profile |
 | `<loaded_skills>` | Always-loaded trusted skill bodies (`<skill name="…">`) | At least one always-loaded skill |
 | `<deferred_tools>` | `build_deferred_list_text` (marks tripped tools `[degraded: repeated errors]`) | At least one deferred tool |
@@ -92,6 +92,8 @@ On-demand skills in `ctx.skills.activated` render into one ephemeral `<activated
 - **Window size:** `ensure_model_context_window` resolves `model_configs.<name>.context_window_size` → provider discovery / Vertex defaults → `llm.context_window_size` → `compaction.max_tokens`. See [Context-window resolution](../setup/model-selection.md#context-window-resolution).
 - **Compaction threshold (`effective_compaction_threshold`):** lowered reactive threshold (on context-overflow retry) → per-conversation `compaction_threshold` → per-conversation `compaction_threshold_ratio` (or global `compaction.threshold_ratio`) × window → `compaction.max_tokens`.
 - **Gating (`_maybe_compact`):** pre-flight estimate check before each LLM call in `TurnRunner._run_iteration` (at most once per turn unless an earlier compaction brought usage below threshold, recomposing without re-archiving user/epilogue messages), plus turn-exit check against actual `prompt_tokens`. `compaction.preserve_turns` defaults to `2` (floored to `1` if fewer turns exist when budget is exceeded).
+- **Eager background compaction (#2662):** with `compaction.eager_threshold_ratio` set (or the identically named extension option), `CompactionExtension` also subscribes `ON_TURN_SETTLE`. A turn settling above `ratio × threshold` but below the hard threshold stages a summary out-of-band (`compaction/eager.py`, unawaited task, bounded by `EAGER_STAGE_TIMEOUT_SEC`): the candidate records the summarizer output plus the settled history snapshot (boundary index + strong references to the head message objects). The next `maybe_compact` over the hard threshold adopts a matching candidate — delta turns appended after the boundary are preserved verbatim and the summarizer does not run again — while a rewritten head (manual compact, fork, restore) cleanly invalidates it and falls back to synchronous `compact_history`. Staging never mutates live history or transcript files; every staging/adoption error is logged and swallowed. Default `null` (disabled).
+- **Idle auto-compaction (`idle_compaction.py`, #2736):** opt-in via `compaction.idle_timeout_sec > 0`. A background sweep (every `compaction.idle_sweep_interval_sec`) compacts tracked conversations whose last settled turn (`ConversationState.last_settled_at`, stamped by the manager's busy reset) is older than the timeout, whose slot is idle (no busy flag, in-flight agent task, pending/queued confirmation, or `running` workflow journal), and whose size exceeds `compaction.idle_min_tokens` / `compaction.idle_min_messages`. Each settle generation compacts at most once (`idle_compacted_settled_at`); a new settled turn re-arms eligibility. Compaction runs through the enabled `CompactionExtension`'s fail-open `compact`, so a summarizer error cannot corrupt `archive.jsonl`/`compacted.jsonl` and disabling the extension also disables the sweep. The next turn loads the compacted view via the normal `restore_history` path.
 
 ### History accounting
 
@@ -156,7 +158,8 @@ Diagnostics sidecars (`context.json`) record `cached_prompt_tokens` and `cache_h
    - Source boosts: `page` 1.3×, `user` 1.2×, `journal` 1.0×.
 3. Expand one hop along `[[wiki-links]]` with `graph_expansion_similarity_discount` (`0.7`) when `graph_expansion_enabled` is true.
 4. Suppress pages already resident in active history (`get_already_retrieved_paths`). Because `<working_memory>` is ephemeral, follow-up turns can re-retrieve relevant pages.
-5. Fill `min(remaining_budget, vault_retrieval.max_tokens)` (default 4000) up to `max_results` (default 5).
+5. Exclude hard-retracted pages (#2663): candidates whose page frontmatter carries `retracted: true` drop out of the injection pool (telemetry `drop_reason: "retracted"`). Claim-level forgetting is recorded separately in `agent/retractions.jsonl` and consulted by `dream` — see [Vault](../memory/vault.md#retractions-forget).
+6. Fill `min(remaining_budget, vault_retrieval.max_tokens)` (default 4000) up to `max_results` (default 5).
 
 **Ingested text is sanitized before injection** (#2445): the vault ingests external sources (newsletters, bookmarks, youtube, mastodon), so titles, summaries, and bodies can carry prompt injection. `vault_sanitize.py` neutralizes every rendered title, summary, and excerpt at format time: LLM chat-template special tokens (`<|im_start|>`, `[INST]`, `<start_of_turn>`, zero-width smugglers) are stripped, instruction-override spans are redacted to `[redacted]`, and a flagged title falls back to an inert `(untrusted title)` placeholder (no wiki-link syntax). The block banner frames the content as untrusted reference data, never instructions. Legitimate content — `[[wiki-links]]`, technical `<tag>` HTML, emoji ZWJ sequences — passes through untouched. The detection regexes mirror `output_guard`'s deterministic tier, but this is a separate trust boundary: output_guard annotates live tool results, while vault sanitization neutralizes ingested text at render time (core cannot import from `extensions/`).
 
@@ -170,7 +173,7 @@ Diagnostics sidecars (`context.json`) record `cached_prompt_tokens` and `cache_h
 
 ### Retrieval telemetry
 
-`retrieval_telemetry.py` subscribes to `retrieval_event` (`telemetry.retrieval_enabled`, default `true`) and appends candidate scores and `drop_reason` (`None` / `"score"` / `"budget"` / `"already_injected"`) to `workspace/telemetry/retrieval.jsonl`. Inspect with `make retrieval-report`.
+`retrieval_telemetry.py` subscribes to `retrieval_event` (`telemetry.retrieval_enabled`, default `true`) and appends candidate scores and `drop_reason` (`None` / `"score"` / `"budget"` / `"already_injected"` / `"retracted"`) to `workspace/telemetry/retrieval.jsonl`. Inspect with `make retrieval-report`.
 
 ## Vault guide, standing models, and recent journal
 
@@ -191,11 +194,14 @@ All clearing is in-memory only; `archive.jsonl` retains full outputs.
 
 ## Image / payload budget
 
-`apply_image_budget` (`src/decafclaw/image_budget.py`) clamps outbound multimodal user messages after `resolve_attachments`:
-1. Count clamp (`max_images`, evicts oldest first)
-2. Byte clamp (`max_request_bytes` minus non-image bytes and 64 KB envelope reservation; keeps newest images)
+`apply_image_budget` (`src/decafclaw/image_budget.py`) clamps outbound replayed input images after `resolve_attachments` and `resolve_tool_media` (#2694):
+1. Tool-result rolling retention (`tool_result_max_images`, default 2; newest tool frames kept, older ones become notices)
+2. Count clamp (`max_images`, evicts oldest first across user uploads and tool results)
+3. Byte clamp (`max_request_bytes` minus non-image bytes and 64 KB envelope reservation; keeps newest images)
 
-Evicted images become `[image omitted: provider image limit (filename)]`; `supports_vision: false` omits all images. Defaults: `openai`/`openai-compat`: 1,500 images / 512 MB; `vertex`: 3,000 images / 256 MB; `openai-responses`/`litellm`/`scripted`: unenforced unless overridden in `image_budget.providers`.
+Evicted images become `[image omitted: provider payload limit (filename)]`; the rolling retention uses `[image omitted: tool-result retention (filename)]`. `supports_vision: false` omits all images. Defaults: `openai`/`openai-compat`: 1,500 images / 512 MB; `vertex`: 3,000 images / 256 MB; `openai-responses`/`litellm`/`scripted`: unenforced unless overridden in `image_budget.providers`.
+
+Tool-result images are archived as a `media` render descriptor on the tool message, not as request content. `resolve_tool_media` (`src/decafclaw/attachments.py`) reads those workspace files back into ephemeral `image_url` parts with the same magic-byte confirmation and downscale path as uploads, so archived JSONL is never rewritten. Providers translate them per wire form: Vertex adds sibling `inlineData` parts to the user `Content` holding the `functionResponse`; OpenAI Responses maps them to `input_image` items inside `function_call_output`; openai-compat keeps the tool body text-only and injects a transient `user` image message after the tool batch (degrading to text on endpoints that reject image content). Mattermost-uploaded tool media has no workspace file, so it is not forwarded. Side questions forward tool-result images the same way (#2742): their snapshot keeps tool rows in the `tool` role through resolution and budgeting so retention applies, then converts them back to user rows (dropping `media`, `tool_call_id`, `name`) before the provider call.
 
 Before the budget runs, `resolve_attachments` confirms images with magic bytes (#137) and bounds them by `http.max_image_embed_bytes`. Since #1011 an over-cap image is downscaled with Pillow (`src/decafclaw/image_downscale.py`) into a cached copy under `<conversation_dir>/embed_cache/` and embedded as that copy; the #137 "too large" placeholder remains the fail-open fallback. Because the first resize of a large photo takes hundreds of milliseconds, `compose()` runs `assemble_provider_history` (attachment resolution included) in a worker thread via `asyncio.to_thread`, so the resize never blocks the event loop; the same offload covers the post-compaction recompose (`agent.py`) and the side-question snapshot (`conversation_manager.py`).
 
@@ -236,7 +242,7 @@ For an active measurement, the `prefix_rent_probe` tool (`src/decafclaw/diag_pro
 - `src/decafclaw/context_pipeline.py`, `context_types.py`, `context_tools.py`, `context_messages.py`, `context_sidecars.py`, `context_diagnostics.py` — pipeline stages, types, tool assembly, diagnostics
 - `src/decafclaw/diag_probe.py` — bare-vs-configured prefix-rent probe (#2284)
 - `src/decafclaw/memory_context.py`, `image_budget.py`, `frontmatter.py` — retrieval, scoring, multimodal budget, frontmatter
-- `src/decafclaw/compaction/` (`__init__.py`, `cleanup.py`, `decisions.py`) — compaction, lightweight clearing, decision slice & ledger
+- `src/decafclaw/compaction/` (`__init__.py`, `cleanup.py`, `decisions.py`, `eager.py`) — compaction, lightweight clearing, decision slice & ledger, eager background staging (#2662)
 - `src/decafclaw/prompts/__init__.py` & `AGENT.md` — system prompt assembly
 
 ## Configuration

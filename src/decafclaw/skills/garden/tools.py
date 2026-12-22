@@ -489,28 +489,23 @@ def _strip_fenced_code(text: str) -> str:
     return "\n".join(out)
 
 
-async def tool_vault_link_opportunities(
-    ctx: "Context",
-    min_occurrences: int = 1,
-    limit: int = 50,
-) -> ToolResult:
-    """Find unlinked exact mentions of agent-page titles (#1715).
+def _scan_link_opportunities(config, min_occurrences: int, limit: int) -> ToolResult:
+    """Synchronous link-opportunity scan behind ``tool_vault_link_opportunities``.
 
-    Frontmatter, fenced code, and text already inside ``[[...]]`` are
-    excluded. Pure string matching over agent pages; no LLM, embeddings, or
-    network calls. Reports candidates only — selecting edges stays with the
-    model.
+    Title collation, the giant-alternation regex compilation, and the
+    per-page ``finditer`` scan are CPU-bound; callers run this through
+    ``asyncio.to_thread`` so the event loop keeps serving (#2747).
     """
     log.info(f"[tool:vault_link_opportunities] min_occurrences={min_occurrences} limit={limit}")
-    pages = dict(await asyncio.to_thread(_iter_importance_candidates, ctx.config))
+    pages = dict(_iter_importance_candidates(config))
     if not pages:
         return ToolResult(
             text="No link opportunities: no agent pages found.",
             data={"opportunities": [], "counts": {"pages_scanned": 0, "candidates": 0}, "truncated": False},
         )
 
-    vault = ctx.config.vault_root
-    all_pages = await asyncio.to_thread(_sorted_vault_pages, vault)
+    vault = config.vault_root
+    all_pages = _sorted_vault_pages(vault)
     full_lower_map, stem_lower_map = backlinks._build_page_lookup(all_pages, vault)
 
     title_to_rel: dict[str, str | None] = {}
@@ -539,7 +534,7 @@ async def tool_vault_link_opportunities(
     opportunities: list[dict] = []
     for rel, path in sorted(pages.items()):
         try:
-            text = await asyncio.to_thread(path.read_text, encoding="utf-8")
+            text = path.read_text(encoding="utf-8")
         except OSError as exc:
             log.debug("vault_link_opportunities: could not read %s: %s", rel, exc)
             continue
@@ -596,6 +591,21 @@ async def tool_vault_link_opportunities(
             "truncated": total > len(bounded),
         },
     )
+
+
+async def tool_vault_link_opportunities(
+    ctx: "Context",
+    min_occurrences: int = 1,
+    limit: int = 50,
+) -> ToolResult:
+    """Find unlinked exact mentions of agent-page titles (#1715).
+
+    Frontmatter, fenced code, and text already inside ``[[...]]`` are
+    excluded. Pure string matching over agent pages; no LLM, embeddings, or
+    network calls. Reports candidates only — selecting edges stays with the
+    model. The synchronous scan runs off the event loop (#2747).
+    """
+    return await asyncio.to_thread(_scan_link_opportunities, ctx.config, min_occurrences, limit)
 
 
 async def tool_vault_apply_link_plan(

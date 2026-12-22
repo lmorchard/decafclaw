@@ -79,6 +79,11 @@ class ScratchpadNotesExtension(BaseExtension):
             return None
         if not self.is_enabled_for_turn(ctx):
             return None
+        if getattr(ctx, "ephemeral", False):
+            # Ephemeral conversations (#2798) do not inject scratchpad notes:
+            # notes are a persistent per-conversation sidecar, and this mode
+            # keeps no persistent state.
+            return None
 
         notes_cfg = getattr(config, "notes", None)
         limit = self.options.get("context_max_entries", getattr(notes_cfg, "context_max_entries", None))

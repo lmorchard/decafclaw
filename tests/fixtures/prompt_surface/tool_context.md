@@ -16,6 +16,7 @@
 - conversation_search — Search the raw chat history of past conversations.
 - file_share — Share a workspace file as a conversation attachment.
 - get_attachment — Fetch a conversation attachment by filename.
+- linkding_save — Save a URL as a Linkding bookmark and ingest its text into the vault.
 - list_attachments — List files uploaded to this conversation.
 - llm_models — List configured models accepted by llm_query and delegate_task.
 - llm_query — Run a completion on a named model, with no tools.
@@ -69,6 +70,8 @@
 - admin_write — Create or overwrite an agent admin file.
 - ask_user_multiple_choice — Ask the user to pick from a fixed list of options.
 - ask_user_text — Ask the user a free-form question or small form.
+- browser_get_active_tab — Read the page the user is viewing in their browser.
+- browser_read_selection — Read text the user selected in their browser.
 - context_stats — Show token budget statistics for this conversation.
 - debug_context — Dump the current conversation context for debugging.
 - health_status — Show agent health and diagnostic status.

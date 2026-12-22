@@ -12,7 +12,9 @@ turn settles. Endpoints under ``/api/asides`` implement the bounded
 - ``GET  /api/asides`` — list aside records (newest first) plus snooze state.
 - ``POST /api/asides/{id}/dismiss`` — the aside quietly evaporates.
 - ``POST /api/asides/{id}/answer`` — a one-line micro-commit answer is
-  recorded (and journaled); the aside closes.
+  evaluated and, when it carries an instruction, executed as a bounded
+  1-turn vault/journal action (``decafclaw.aside_actions``); the aside
+  closes either way.
 - ``POST /api/asides/{id}/fork`` — branch the topic into a fresh dedicated
   session via the conversation index (and the manager's turn queue), leaving
   the primary conversation untouched.
@@ -25,12 +27,13 @@ update ``workspace/asides.jsonl`` and publish ``aside_resolved``/
 
 import logging
 import time
+from typing import Any
 
 from fastapi import APIRouter, Request
 from pydantic import BaseModel
 from starlette.responses import JSONResponse
 
-from .. import asides
+from .. import archive, aside_actions, asides, embers
 from .http_auth import _authenticated
 
 log = logging.getLogger(__name__)
@@ -49,6 +52,13 @@ class AsideResponse(BaseModel):
     resolved_at: str | None = None
     answer: str | None = None
     fork_conv_id: str | None = None
+    # Ambient ember fields (#2153); empty strings for turn-settled asides.
+    kind: str = ""
+    ember_kind: str = ""
+    entity: str = ""
+    source: str = ""
+    tab_url: str = ""
+    tab_title: str = ""
 
 
 class AsideListResponse(BaseModel):
@@ -89,6 +99,78 @@ class AsideForkResponse(BaseModel):
 # -- Helpers -------------------------------------------------------------------
 
 
+def _origin_context_excerpt(config: Any, conv_id: str, *, max_chars: int = 4000) -> str:
+    """Render a bounded tail of the origin conversation's user/assistant exchange.
+
+    The fork kickoff (#2668) needs a slice of what happened in the originating
+    turn so the new session is grounded in real context instead of the bare
+    aside line. The archive is read-only here — the origin conversation is
+    never written to. Fail-open: a missing or unreadable archive yields ""
+    so the fork still proceeds with topic + observation framing.
+    """
+    conv_id = (conv_id or "").strip()
+    if not conv_id:
+        return ""
+    try:
+        messages = archive.read_archive(config, conv_id)
+    except Exception as exc:  # noqa: BLE001 - context is best-effort, never blocks the fork
+        log.warning("aside fork origin context read failed for %s: %s", conv_id, exc)
+        return ""
+    lines: list[str] = []
+    for message in messages:
+        if not isinstance(message, dict):
+            continue
+        role = message.get("role")
+        if role not in ("user", "assistant"):
+            continue
+        content = message.get("content")
+        if isinstance(content, list):
+            blocks: list[str] = []
+            for block in content:
+                if isinstance(block, str):
+                    blocks.append(block)
+                elif isinstance(block, dict):
+                    text = block.get("text") or block.get("content")
+                    if isinstance(text, str):
+                        blocks.append(text)
+            content = "\n".join(blocks)
+        if not isinstance(content, str):
+            continue
+        text = content.strip()
+        if text:
+            lines.append(f"{role}: {text}")
+    rendered = "\n\n".join(lines)
+    if max_chars > 0 and len(rendered) > max_chars:
+        rendered = "…(earlier messages trimmed)…\n" + rendered[-max_chars:]
+    return rendered
+
+
+def _build_fork_kickoff(aside: dict[str, Any], *, override_prompt: str, origin_excerpt: str) -> str:
+    """Build the framed kickoff prompt for a forked aside session (#2668).
+
+    The aside's ``prompt`` is written *by the agent addressed to the user*, so
+    queueing it verbatim as a USER turn would make the new session see the
+    agent's own observation as if the user typed it. The frame states the
+    aside topic, attributes the observation as the agent's, and includes the
+    bounded origin excerpt. Returns "" when there is nothing substantive to
+    frame (no topic, no prompt, no excerpt), preserving the old behavior of
+    not queueing a kickoff turn.
+    """
+    topic = (aside.get("topic") or "").strip()
+    observation = (override_prompt or aside.get("prompt") or "").strip()
+    if not (topic or observation or origin_excerpt):
+        return ""
+    parts: list[str] = []
+    if topic:
+        parts.append(f'This session was forked to continue an aside about "{topic}".')
+    if observation:
+        parts.append(f'The agent\'s aside observation: "{observation}"')
+    if origin_excerpt:
+        parts.append("Recent exchange from the originating conversation:\n" + origin_excerpt)
+    parts.append("Continue the thread naturally from here; do not repeat the aside verbatim.")
+    return "\n\n".join(parts)
+
+
 def _to_response(record: dict) -> dict:
     return {
         "id": record.get("id", ""),
@@ -100,6 +182,14 @@ def _to_response(record: dict) -> dict:
         "resolved_at": record.get("resolved_at"),
         "answer": record.get("answer"),
         "fork_conv_id": record.get("fork_conv_id"),
+        # Ember contract (#2153): kind distinguishes ambient pills from
+        # turn-settled asides; the entity fields feed the resonance card.
+        "kind": record.get("kind", ""),
+        "ember_kind": record.get("ember_kind", ""),
+        "entity": record.get("entity", ""),
+        "source": record.get("source", ""),
+        "tab_url": record.get("tab_url", ""),
+        "tab_title": record.get("tab_title", ""),
     }
 
 
@@ -110,6 +200,13 @@ def _to_response(record: dict) -> dict:
 async def list_asides(request: Request, username: str) -> JSONResponse:
     """Return aside records newest first, plus whether emission is snoozed."""
     config = request.app.state.config
+    # Age-only auto-tuck fallback (#2669): works when no further turns occur
+    # or the observer is disabled; a snooze pauses it. Each transition is
+    # pushed so open trays clear without a reload.
+    for record in asides.tuck_ignored_asides(config, conv_id=None, interactive=False):
+        await asides.publish_aside_event(
+            request.app.state.event_bus, "aside_resolved", id=record.get("id"), status="tucked"
+        )
     records = asides.read_asides(config)
     status_filter = request.query_params.get("status", "pending")
     if status_filter and status_filter != "all":
@@ -148,7 +245,16 @@ async def aside_dismiss(request: Request, username: str, id: str) -> JSONRespons
 
 @_authenticated
 async def aside_answer(request: Request, username: str, id: str, body: AsideAnswerRequest) -> JSONResponse:
-    """Micro-commit: record a 1-line answer, journal it, and close the aside."""
+    """Micro-commit: evaluate the answer, execute any vault/journal action,
+    journal the note, and close the aside (#2667).
+
+    The answer runs through the bounded 1-turn evaluator/executor in
+    :mod:`decafclaw.aside_actions`: an instruction like *"Yes, file a stub
+    tagged #metaphor"* creates or updates the appropriate vault page (via the
+    standard vault helpers, so it is indexed), while a plain factual reply —
+    or any execution failure — still journals cleanly. The primary
+    conversation's history and ``archive.jsonl`` are never touched.
+    """
     config = request.app.state.config
     answer = (body.answer or "").strip()
     if not answer:
@@ -158,7 +264,14 @@ async def aside_answer(request: Request, username: str, id: str, body: AsideAnsw
         return JSONResponse({"error": "aside not found"}, status_code=404)
     if existing.get("status") != "pending":
         return JSONResponse({"error": f"aside already {existing.get('status')}"}, status_code=409)
-    asides.record_aside_answer(config, existing, answer)
+    outcome = await aside_actions.run_micro_commit(
+        config,
+        existing,
+        answer,
+        event_bus=request.app.state.event_bus,
+    )
+    if not outcome.ok:
+        log.warning("Aside %s micro-commit fell back to plain journal: %s", id, outcome.detail)
     updated = asides.resolve_aside(config, id, "answered", extra={"answer": answer})
     if updated is None:
         return JSONResponse({"error": "aside not found or already resolved"}, status_code=404)
@@ -171,9 +284,13 @@ async def aside_fork(request: Request, username: str, id: str, body: AsideForkRe
     """Fork the aside topic into a fresh dedicated session.
 
     Creates the conversation through the shared :class:`ConversationIndex`
-    and queues the aside topic/prompt as its first user turn when a
-    ConversationManager is available. The primary conversation is untouched;
-    the response carries ``target_conv_id`` so the UI can offer navigation.
+    and queues a *framed kickoff* (#2668) as its first user turn when a
+    ConversationManager is available: the aside topic, the agent's
+    observation attributed as an aside (not verbatim as if the user typed
+    it), and a bounded excerpt of the recent exchange from the origin
+    conversation. The origin conversation and its ``origin_conv_id`` are
+    never modified; the response carries ``target_conv_id`` so the UI can
+    offer navigation.
     """
     config = request.app.state.config
     manager = getattr(request.app.state, "manager", None)
@@ -185,7 +302,12 @@ async def aside_fork(request: Request, username: str, id: str, body: AsideForkRe
 
     from ..web.conversations import ConversationIndex
 
-    kickoff = (body.prompt or existing.get("prompt") or "").strip()
+    origin_excerpt = _origin_context_excerpt(config, existing.get("origin_conv_id") or "")
+    kickoff = _build_fork_kickoff(
+        existing,
+        override_prompt=(body.prompt or "").strip(),
+        origin_excerpt=origin_excerpt,
+    )
     title = (body.title or existing.get("topic") or "").strip() or "Aside discussion"
     index = ConversationIndex(config)
     new_conv = index.create(username, title=title)
@@ -205,7 +327,11 @@ async def aside_fork(request: Request, username: str, id: str, body: AsideForkRe
                 prompt=kickoff,
                 user_id=username,
                 context_setup=context_setup,
-                metadata={"source_conv_id": existing.get("origin_conv_id"), "aside_fork": True},
+                # ``aside_origin_conv_id`` deliberately avoids the
+                # ``source_conv_id`` key, which the agent's session-wake
+                # attribution path reads off turn metadata and would stamp
+                # onto the forked session's replies as a peer message (#2668).
+                metadata={"aside_origin_conv_id": existing.get("origin_conv_id"), "aside_fork": True},
             )
         except Exception as exc:
             log.warning("aside fork kickoff turn failed for %s: %s", new_conv.conv_id, exc)
@@ -223,6 +349,30 @@ async def aside_fork(request: Request, username: str, id: str, body: AsideForkRe
             "error": error or None,
         }
     )
+
+
+@_authenticated
+async def aside_stash(request: Request, username: str, id: str) -> JSONResponse:
+    """Stash an ambient ember (#2153): append the connection to today's
+    vault journal, then close the record (``status="stashed"``).
+
+    Best-effort journaling mirrors :func:`decafclaw.asides.record_aside_answer`:
+    a vault write failure is logged, and the record still closes.
+    """
+    config = request.app.state.config
+    existing = asides.get_aside(config, id)
+    if existing is None:
+        return JSONResponse({"error": "aside not found"}, status_code=404)
+    if existing.get("status") != "pending":
+        if existing.get("status") == "stashed":
+            return JSONResponse({"ok": True, "aside": _to_response(existing)})
+        return JSONResponse({"error": f"aside already {existing.get('status')}"}, status_code=409)
+    embers.stash_ember(config, existing)
+    updated = asides.resolve_aside(config, id, "stashed")
+    if updated is None:
+        return JSONResponse({"error": "aside not found or already resolved"}, status_code=404)
+    await asides.publish_aside_event(request.app.state.event_bus, "aside_resolved", id=id, status="stashed")
+    return JSONResponse({"ok": True, "aside": _to_response(updated)})
 
 
 # -- Router --------------------------------------------------------------------
@@ -276,4 +426,10 @@ aside_router.add_api_route(
             "content": {"application/json": {"schema": AsideForkRequest.model_json_schema()}},
         }
     },
+)
+aside_router.add_api_route(
+    "/api/asides/{id}/stash",
+    aside_stash,
+    methods=["POST"],
+    response_model=AsideResolveResponse,
 )

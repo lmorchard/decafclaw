@@ -362,6 +362,36 @@ def test_autonomous_chain_reason_names_the_segment_and_shows_the_split(tmp_path:
     assert "`uptime && free -m && git status`" in decision.reason
 
 
+def test_autonomous_pipe_chain_hint_does_not_advise_isolated_consumer(tmp_path: Path):
+    """A pipe consumer has no stdin, so the hint must not tell the agent to run
+    it as a separate shell call (#2778)."""
+    cmd = 'journalctl --user -u decafclaw -n 50 --no-pager | grep -iE "starting decafclaw|failed"'
+    decision = evaluate_command(cmd, workspace_path=tmp_path, is_autonomous=True)
+
+    assert decision.status == SecurityStatus.ASK
+    # The denial still names the chained segment...
+    assert '`grep -iE "starting decafclaw|failed"`' in decision.reason
+    # ...but never advises running the consumer on its own: it would have no
+    # stdin and would hang or exit with an error.
+    assert "run these as separate shell calls" not in decision.reason
+    # Runnable alternatives are offered instead: an intermediate workspace file
+    # or the producer's own filtering flags.
+    assert "workspace file" in decision.reason
+    assert "journalctl -g" in decision.reason
+
+
+def test_autonomous_mixed_pipe_chain_hint_does_not_list_stages_as_separate_calls(tmp_path: Path):
+    """A chain that mixes a pipe with other operators must not fall back to
+    listing every stage as its own shell call either (#2778)."""
+    cmd = "cat data.txt | grep -i error && echo done"
+    decision = evaluate_command(cmd, workspace_path=tmp_path, is_autonomous=True)
+
+    assert decision.status == SecurityStatus.ASK
+    assert "`grep -i error`" in decision.reason
+    assert "run these as separate shell calls" not in decision.reason
+    assert "workspace file" in decision.reason
+
+
 @pytest.mark.parametrize(
     "cmd",
     [

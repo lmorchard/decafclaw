@@ -71,7 +71,7 @@ const STATUS_LABELS = /** @type {Record<string, string>} */ ({
   conflict: 'Conflict',
 });
 
-/** @typedef {'/api/vault/'|'/api/config/files/'|'/api/schedules/'} EditorSaveEndpoint */
+/** @typedef {'/api/vault/'|'/api/config/files/'|'/api/schedules/'|'/api/workspace/'} EditorSaveEndpoint */
 
 /** A page's content and mtime, normalized across endpoints. @typedef {{content: string, modified: number}} SavedContent */
 
@@ -121,6 +121,15 @@ export const SAVE_ENDPOINTS = {
     },
     put: (/** @type {string} */ page, /** @type {{content: string, modified?: number}} */ body) =>
       DefaultService.schedulesUpdateApiSchedulesNamePut(page, body),
+    extractModified: (/** @type {any} */ data) => data.modified ?? 0,
+  },
+  '/api/workspace/': {
+    get: async (/** @type {string} */ page) => {
+      const data = await DefaultService.workspaceReadJsonApiWorkspaceFilePathGet(page);
+      return { content: data.content ?? '', modified: data.modified ?? 0 };
+    },
+    put: (/** @type {string} */ page, /** @type {{content: string, modified?: number}} */ body) =>
+      DefaultService.workspaceWriteApiWorkspacePathPut(page, undefined, body),
     extractModified: (/** @type {any} */ data) => data.modified ?? 0,
   },
 };
@@ -499,6 +508,17 @@ export class WikiEditor extends LitElement {
     if (this.#saveTimer != null || this.#inFlight != null || this.#pendingSave) return true;
     if (this._status === 'saving' || this._status === 'conflict') return true;
     return this.#currentMarkdown !== this.#lastSavedContent;
+  }
+
+  /**
+   * Public: the current document markdown, including edits the save loop has
+   * not acknowledged yet. Hosts use this when handing content back to a raw
+   * editor (e.g. file-page switching out of markdown mode, #2699), where the
+   * `content` property alone would be the stale fetch-time bytes.
+   * @returns {string}
+   */
+  getContent() {
+    return this.#currentMarkdown;
   }
 
   /**

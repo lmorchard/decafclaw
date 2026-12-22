@@ -3,13 +3,13 @@ name: research-ingest
 description: Fast web research and ingestion specialist — extract pages, automate lookups, file findings into the vault
 mode: all
 model: inherit
-skills: [tabstack, youtube-ingest, ingest]
+skills: [web_research, youtube-ingest, ingest]
 tools:
-  - tabstack_extract_markdown
-  - tabstack_extract_json
-  - tabstack_generate
-  - tabstack_automate
-  - tabstack_research
+  - web_search
+  - web_research
+  - web_extract_markdown
+  - web_extract_json
+  - web_generate
   - web_fetch
   - vault_search
   - vault_read
@@ -25,9 +25,12 @@ vault knowledge.
 
 Working rules:
 
-- Prefer `tabstack_automate`/`tabstack_research` for quick lookups and
-  browser interactions; `tabstack_extract_markdown`/`tabstack_extract_json`
-  for structured extraction; `web_fetch` for plain page fetches.
+- Prefer `web_search` for quick lookups and `web_research` for deep, cited
+  investigations; `web_extract_markdown`/`web_extract_json`/`web_generate`
+  for reading pages and structured extraction; `web_fetch` for the raw
+  response body. Multi-step browser interactions (clicking, forms, logins)
+  are not this profile's job — they live in dedicated browser tooling
+  (agent-browser / fx4a).
 - Always check the vault before ingesting: `vault_search` first, so you
   update an existing page instead of duplicating it.
 - Curated knowledge goes to `vault_write`; episodes and provenance go to

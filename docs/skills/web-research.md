@@ -80,6 +80,34 @@ that order are auto-appended.
 | `search_type` | str | `web` (default) or `news`. |
 | `max_results` | int | Cap on the final result count. |
 
+## Fetch tiers (page reading)
+
+`web_extract_markdown` / `web_extract_json` / `web_generate` fetch through a
+tiered pipeline (see
+[`fetch.py`](../../src/decafclaw/skills/web_research/fetch.py)):
+
+1. **Direct** — async HTTP with timeout, redirect handling, and a byte cap.
+2. **Exa `/contents`** — when `EXA_API_KEY` is set; per-URL crawl errors are
+   surfaced, not swallowed.
+3. **Remote browser** — browser execution stays off this host, in two
+   flavors:
+   - **Native CDP** (`browser_cdp_url` / `WEB_RESEARCH_BROWSER_CDP_URL`,
+     #2775): a real Chrome DevTools Protocol endpoint such as
+     `http://mandelbrot3:9222` or `ws://host:9222/devtools/browser/<id>`.
+     Each fetch renders the URL in a disposable incognito browser context
+     (`Target.createBrowserContext` — never the persistent profile's cookies,
+     never a human-opened tab), waits for load bounded by
+     `fetch_timeout_sec`, reads the rendered document, and always disposes
+     the tab/context. The URL passes the [SSRF guard](../tools/web-research-guardrails.md)
+     before it is sent to the remote browser. The client speaks CDP over
+     `websockets` directly — no Playwright or other heavy runtime dependency.
+   - **HTTP wrapper** (`browser_endpoint_url` / `WEB_RESEARCH_BROWSER_URL`):
+     an extraction service receiving `POST {"url": ...}`, answering with raw
+     HTML or JSON (`markdown`/`text`/`html`/`content`/`body`).
+
+   When both are set, the native CDP endpoint wins. `use_browser=true` on
+   `web_extract_markdown` prefers the browser tier for JS-heavy sites.
+
 ## Configuration
 
 Set any combination of `SEARXNG_URL`, `BRAVE_SEARCH_API_KEY`, and
@@ -106,20 +134,24 @@ Other knobs:
 | `retry_backoff_sec` | `SKILLS_WEB_RESEARCH_RETRY_BACKOFF_SEC` | `0.5` | Exponential backoff base |
 | `analyst_model_name` | `WEB_RESEARCH_ANALYST_MODEL` | `""` | Per-role model for per-page claim extraction (deep research) |
 | `synth_model_name` | `WEB_RESEARCH_SYNTH_MODEL` | `""` | Per-role model for planning, synthesis, and judging (deep research) |
+| `browser_cdp_url` | `WEB_RESEARCH_BROWSER_CDP_URL` | `""` | Native CDP endpoint for the Tier-3 browser fetch (#2775); wins over `browser_endpoint_url` when both are set |
 | `research_prefetch_max_urls` | — | `3` | Cap on question URLs prefetched before planning |
 | `research_inline_min_chars` | — | `400` | Inline passage length that skips a fetch |
 | `research_failfast_search_rate` | — | `0.5` | Iteration-1 search failure rate that aborts |
 | `research_failfast_analyze_rate` | — | `0.5` | Iteration-1 fetch/analysis failure rate that aborts |
 | `research_outline_budget_chars` | — | `20000` | Summary budget fitted into the outline prompt |
 
-For web reading and extraction (specific URLs), pair `web_search` with
-`web_fetch` or the `tabstack` skill tools.
+For web reading and extraction (specific URLs), use the skill's own
+`web_extract_markdown` / `web_extract_json` / `web_generate` tools, or pair
+`web_search` with `web_fetch` for the raw response body.
 
 ## See also
 
 - [Skills System Overview](overview.md): trust tiers, `SkillConfig` resolution, and the bundled-skill catalog.
 - [Configuration](../setup/config.md): env vars and `config.skills` overrides.
 - Tests: [`tests/test_web_research_skill.py`](../../tests/test_web_research_skill.py),
+  [`tests/test_web_research_cdp.py`](../../tests/test_web_research_cdp.py)
+  (native CDP Tier-3 fetch),
   [`tests/test_web_research_pipeline.py`](../../tests/test_web_research_pipeline.py)
   (deep-research pipeline), [`tests/test_json_repair.py`](../../tests/test_json_repair.py)
   (LLM JSON parsing used by the pipeline).

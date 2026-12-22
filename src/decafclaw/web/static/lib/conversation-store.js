@@ -7,6 +7,7 @@ import {
 
 import { ApiError, DefaultService } from './api-client/index.js';
 import { apiCall, apiErrorMessage } from './api.js';
+import { BoundedMap } from './bounded-map.js';
 
 /** @typedef {import('./api-client/index.js').ConversationListingItem} ConversationMeta */
 /** @typedef {import('./api-client/index.js').SystemConversationListingItem} SystemConversationMeta */
@@ -34,7 +35,7 @@ import { apiCall, apiErrorMessage } from './api.js';
  * @property {boolean} [_merged]
  * @property {Array<{text: string, timestamp: string}>} [statusHistory]
  * @property {{prompt_tokens: number, completion_tokens: number, total_tokens: number}|null} [usage]
- * @property {{ttft_ms: number|null, completion_tps: number|null, model: string}|null} [last_call] last LLM call performance for the turn (#2253)
+ * @property {{ttft_ms: number|null, completion_tps: number|null, model: string, fallback?: boolean}|null} [last_call] last LLM call performance for the turn (#2253); `fallback` marks a reply produced by a fallback model (#2737)
  * @property {Array<{uri: string, title: string}>} [citations] grounded-answer sources (#2255)
  * @property {object} [record]
  * @property {object} [data]
@@ -51,6 +52,7 @@ import { apiCall, apiErrorMessage } from './api.js';
  * @property {string} [source] runtime provenance, e.g. 'session_note' (#2213)
  * @property {string} [source_conv_id] sender conversation for a session note (#2213)
  * @property {string} [source_title] sender title for a session note (#2213)
+ * @property {string} [parent_conv_id] parent conversation for a side-question spawn provenance note (#2318)
  * @property {boolean} [cross_session] note dispatched outside this session tree (#2213)
  * @property {AttachmentResponse[]} [attachments]
  */
@@ -159,6 +161,17 @@ export class ConversationStore extends EventTarget {
    */
   #agents = [];
 
+  // -- Temporary (ephemeral) chats (#2799) --
+  /**
+   * Conversations created through the "+ New → Temporary chat" entry: the
+   * client tracks them in memory only, so the sidebar lists them while the
+   * tab is open and drops them on close or reload — matching the backend's
+   * ephemeral lifecycle (sibling #2798). Never persisted client-side, and
+   * there is no "restore" affordance.
+   * @type {Map<string, ConversationMeta>}
+   */
+  #ephemeralConversations = new Map();
+
   // -- Listing request ordering (#1443) --
   // Each listing can have several requests in flight (folder clicks, mutation
   // refreshes, reconnect). Only the newest request may apply its response.
@@ -197,10 +210,14 @@ export class ConversationStore extends EventTarget {
   #systemLoading = false;
 
   // -- Activity status state --
-  /** @type {Map<string, 'idle' | 'busy' | 'waiting' | 'finished'>} */
-  #conversationStatuses = new Map();
-  /** @type {Map<string, number>} monotonic revision counter per conversation */
-  #statusRevisions = new Map();
+  // Both maps are bounded (#2708): past MAX_RETAINED_CONVS conversations the
+  // least-recently-used entry is evicted; the selected conversation is pinned
+  // and deleting a conversation releases its entries. Every subagent id the
+  // client ever sees no longer adds a permanent entry.
+  /** @type {BoundedMap} */
+  #conversationStatuses = new BoundedMap();
+  /** @type {BoundedMap} monotonic revision counter per conversation */
+  #statusRevisions = new BoundedMap();
   #statusSequence = 0;
   // -- Current conversation state --
   /** @type {string|null} */
@@ -355,6 +372,21 @@ export class ConversationStore extends EventTarget {
   get pinnedSessions() { return this.#pinnedSessions; }
   /** @returns {AgentProfileEntry[]} specialist profiles for standalone sessions (#2339) */
   get agents() { return this.#agents; }
+
+  /**
+   * Temporary (ephemeral) conversations created in this tab, in creation
+   * order (#2799). In-memory only: a reload builds a fresh store and lists
+   * nothing, which is the client half of the ephemeral lifecycle.
+   * @returns {ConversationMeta[]}
+   */
+  get ephemeralConversations() { return [...this.#ephemeralConversations.values()]; }
+
+  /**
+   * Whether a conversation was created as temporary (#2799).
+   * @param {string} convId
+   * @returns {boolean}
+   */
+  isEphemeral(convId) { return this.#ephemeralConversations.has(convId); }
   /** @returns {string} last active-listing failure text ('' when healthy) */
   get conversationsError() { return this.#conversationsError; }
   /** @returns {string} last archived-listing failure text ('' when healthy) */
@@ -384,6 +416,15 @@ export class ConversationStore extends EventTarget {
    */
   getConversationStatus(convId, fallback = 'idle') {
     return this.#conversationStatuses.get(convId) ?? fallback;
+  }
+
+  /**
+   * Conversation ids with retained status state. The observation point for
+   * the #2708 bound tests; not part of the UI surface.
+   * @returns {string[]}
+   */
+  retainedStatusConvIds() {
+    return this.#conversationStatuses.keys();
   }
 
   /**
@@ -573,6 +614,13 @@ export class ConversationStore extends EventTarget {
     this.#conversations = data.conversations || [];
     this.#folders = data.folders || [];
     this.#currentFolder = data.folder || '';
+    // Keep Temporary-chat rows fresh (#2799): the in-memory set stores the
+    // creation-time metadata; when a listing carries one of those
+    // conversations (auto-titling, renames), replace its entry so the row
+    // tracks the server instead of freezing the old title.
+    for (const c of this.#conversations) {
+      if (this.#ephemeralConversations.has(c.conv_id)) this.#ephemeralConversations.set(c.conv_id, c);
+    }
     this.#syncConversationStatuses(this.#conversations, reqSeq);
     this.#emitChange();
   }
@@ -792,17 +840,22 @@ export class ConversationStore extends EventTarget {
    * current ones, so ⌘K matches the new-session menu's Chat item (#1443).
    * `agent` names a specialist profile (``agents/<name>.md``) the new session
    * boots pinned to (#2339); '' keeps the ordinary primary-agent conversation.
-   * Resolves with the created conversation (null on failure) so a caller can
-   * act on the new conversation once it exists and is selected (#2520).
+   * `ephemeral` asks for a Temporary chat (#2799): the flag rides the same
+   * create request, and the conversation is additionally tracked in this
+   * tab's in-memory Temporary set so the sidebar lists it while the tab is
+   * open. Resolves with the created conversation (null on failure) so a caller
+   * can act on the new conversation once it exists and is selected (#2520).
    * @param {string} [title]
    * @param {string} [model]
    * @param {string} [folder]
    * @param {string} [agent]
+   * @param {boolean} [ephemeral]
    * @returns {Promise<ConversationMeta|null>}
    */
-  async createConversation(title = '', model = this.#activeModel || this.#defaultModel, folder = this.#currentFolder, agent = '') {
+  async createConversation(title = '', model = this.#activeModel || this.#defaultModel, folder = this.#currentFolder, agent = '', ephemeral = false) {
     const result = await apiCall(() => DefaultService.createConversationApiConversationsPost({
       title, ...(model ? { model } : {}), ...(folder ? { folder } : {}), ...(agent ? { agent } : {}),
+      ...(ephemeral ? { ephemeral: true } : {}),
     }));
     if (!result.ok) {
       // A failed create used to vanish silently: the new-session menu's Chat
@@ -820,6 +873,9 @@ export class ConversationStore extends EventTarget {
     }
     // Insert into local list and select
     this.#conversations.unshift(conv);
+    // Temporary chats join the in-memory set before the selection emits its
+    // change, so the first render already lists the row (#2799).
+    if (ephemeral) this.#ephemeralConversations.set(conv.conv_id, conv);
     if (conv.model) this.#activeModel = conv.model;
     this.selectConversation(conv.conv_id);
     // Flush any message queued while the conversation was being created
@@ -1018,6 +1074,13 @@ export class ConversationStore extends EventTarget {
       console.error('Failed to delete conversation:', apiErrorMessage(result.error));
       return;
     }
+    // Release the deleted conversation's retained state (#2708): a closed
+    // conversation must not keep occupying a bounded cache slot, and the
+    // pin dies with the entry (delete() releases it).
+    this.#conversationStatuses.delete(convId);
+    this.#statusRevisions.delete(convId);
+    // A deleted Temporary chat leaves the in-memory set with it (#2799).
+    this.#ephemeralConversations.delete(convId);
     // If we're viewing the deleted conversation, deselect it
     if (this.#currentConvId === convId) {
       this.#currentConvId = null;
@@ -1087,6 +1150,15 @@ export class ConversationStore extends EventTarget {
    * @param {string} [title]
    */
   selectConversation(convId, title = '') {
+    // Pin the selected conversation so eviction never takes its status
+    // (#2708); switching away releases the previous conversation's pins.
+    const prevConvId = this.#currentConvId;
+    if (prevConvId && prevConvId !== convId) {
+      this.#conversationStatuses.unpin(prevConvId);
+      this.#statusRevisions.unpin(prevConvId);
+    }
+    this.#conversationStatuses.pin(convId);
+    this.#statusRevisions.pin(convId);
     this.#currentConvId = convId;
     // Never carry the previous conversation's name into the new tab title.
     this.#currentConvTitle = title || this.getConversationTitle(convId);
@@ -1296,6 +1368,32 @@ export class ConversationStore extends EventTarget {
   cancelTurn() {
     if (!this.#currentConvId) return;
     this.#ws.send({ type: MESSAGE_TYPES.CANCEL_TURN, conv_id: this.#currentConvId });
+  }
+
+  /**
+   * In-place edit and resend (#2735): replace a user message — and every
+   * turn after it — with `text`, inside this conversation. The server owns
+   * the guards (idle turn, user-row anchor, compaction boundary) and the
+   * truncate → broadcast → enqueue sequence; a refusal comes back as an
+   * `error` frame tagged `edit_rejected`, and the accepted edit arrives as
+   * a `conversation_truncated` broadcast that reloads every tab from the
+   * truncated archive. No optimistic edit here: the reload is the single
+   * source of truth, so nothing local can drift from the server's decision.
+   * Attachment references ride along server-side from the archived row.
+   * @param {string} timestamp archive timestamp of the user message to edit
+   * @param {string} text revised message text
+   */
+  editMessage(timestamp, text) {
+    if (!this.#currentConvId || !timestamp) return;
+    // Delegated children are read-only (#1115), same guard as sendMessage
+    // and forkConversation: the transcript is inspectable, not promptable.
+    if (parentConvIdOf(this.#currentConvId)) return;
+    this.#ws.send({
+      type: MESSAGE_TYPES.EDIT_MESSAGE,
+      conv_id: this.#currentConvId,
+      message_timestamp: timestamp,
+      text,
+    });
   }
 
   /** @param {string} [before] timestamp cursor */
@@ -1516,6 +1614,20 @@ export class ConversationStore extends EventTarget {
         }
         break;
 
+      case MESSAGE_TYPES.CONVERSATION_TRUNCATED:
+        // In-place edit and resend (#2735): the server truncated the
+        // archive. Clear the transcript and reload from it so this tab —
+        // and every other tab subscribed to the conversation — converges
+        // on the truncated history before the new turn's events land. The
+        // notice says aloud what truncation does not undo: side effects.
+        if (msg.conv_id === this.#currentConvId) {
+          this.#messageStore.clear();
+          this.#toolStatusStore.clearToolStatus();
+          this.#ws.send({ type: MESSAGE_TYPES.LOAD_HISTORY, conv_id: this.#currentConvId, limit: 50 });
+          if (msg.notice) showToast(msg.notice);
+        }
+        break;
+
       case MESSAGE_TYPES.MODEL_CHANGED:
         if (msg.conv_id === this.#currentConvId) {
           this.#activeModel = msg.model || '';
@@ -1549,6 +1661,11 @@ export class ConversationStore extends EventTarget {
 
       case MESSAGE_TYPES.ERROR:
         console.error('Server error:', msg.message);
+        // #2735 — an in-place edit refusal is user-facing: toast the
+        // server's reason instead of leaving it in the console only.
+        if (msg.kind === 'edit_rejected' && (!msg.conv_id || msg.conv_id === this.#currentConvId)) {
+          showToast(msg.message);
+        }
         if (msg.conv_id) {
           this.#setConversationStatus(msg.conv_id, 'idle');
         } else if (this.#currentConvId) {

@@ -21,6 +21,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from ..conversation_paths import sidecar_path
+from ..ephemeral import is_ephemeral
 
 log = logging.getLogger(__name__)
 
@@ -114,7 +115,13 @@ def load_slice(config, conv_id: str) -> DecisionSlice:
 
 
 def save_slice(config, conv_id: str, slice_: DecisionSlice) -> None:
-    """Write the slice atomically. Fail-open on errors."""
+    """Write the slice atomically. Fail-open on errors.
+
+    No-op for ephemeral conversations (#2798): decision slices are
+    persistent sidecar state, and this mode keeps nothing on disk.
+    """
+    if is_ephemeral(conv_id):
+        return
     try:
         path = _slice_path(config, conv_id)
         path.parent.mkdir(parents=True, exist_ok=True)

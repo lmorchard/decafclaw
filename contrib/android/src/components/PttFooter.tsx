@@ -9,11 +9,15 @@ interface PttFooterProps {
   isStarting?: boolean;
   longListening: boolean;
   speaking: boolean;
+  /** A server confirmation is waiting on the user (#1675). */
+  approvalPending?: boolean;
   onToggleListening: () => void;
   onStartLongListening: () => void;
   onReconnect: () => void;
   onStopSpeaking: () => void;
   onOpenSettings: () => void;
+  /** One-tap handoff: open the web UI so the user can approve or deny. */
+  onOpenApproval?: () => void;
 }
 
 interface StatusVisual {
@@ -26,7 +30,8 @@ function getStatusVisual(
   status: string,
   recognizing: boolean,
   isStarting: boolean,
-  speaking: boolean
+  speaking: boolean,
+  approvalPending: boolean
 ): StatusVisual {
   const lower = status.toLowerCase();
 
@@ -57,6 +62,9 @@ function getStatusVisual(
   if (speaking) {
     return { icon: '♪', color: '#7dd3fc' };
   }
+  if (approvalPending) {
+    return { icon: '⚠', color: '#fbbf24' };
+  }
   if (status === 'Error' || status === 'Session failed') {
     return { icon: '!', color: '#fecaca' };
   }
@@ -80,11 +88,13 @@ export function PttFooter({
   isStarting,
   longListening,
   speaking,
+  approvalPending,
   onToggleListening,
   onStartLongListening,
   onReconnect,
   onStopSpeaking,
   onOpenSettings,
+  onOpenApproval,
 }: PttFooterProps) {
   const insets = useSafeAreaInsets();
   const visual = getStatusVisual(
@@ -92,7 +102,8 @@ export function PttFooter({
     status,
     recognizing,
     Boolean(isStarting),
-    speaking
+    speaking,
+    Boolean(approvalPending)
   );
 
   const handleMainButtonPress = () => {
@@ -147,6 +158,23 @@ export function PttFooter({
         },
       ]}
     >
+      {/* Pending-approval annunciator: announce and hand off, never a
+          native approve/deny form (#1675). Tapping opens the web UI. */}
+      {approvalPending && onOpenApproval ? (
+        <TouchableOpacity
+          style={styles.approvalBanner}
+          onPress={onOpenApproval}
+          activeOpacity={0.7}
+          accessibilityRole="button"
+          accessibilityLabel="Approval needed. Tap to open this conversation in the web browser and approve or deny."
+          accessibilityHint="Opens the web UI for this conversation"
+        >
+          <Text style={styles.approvalBannerText} numberOfLines={1}>
+            ⚠ Approval needed — tap to open in browser
+          </Text>
+        </TouchableOpacity>
+      ) : null}
+
       <View style={styles.buttonRow}>
         {/* Unified PTT & Connection Button */}
         <TouchableOpacity
@@ -211,6 +239,20 @@ const styles = StyleSheet.create({
     backgroundColor: '#18181b',
     borderTopWidth: 1,
     borderTopColor: '#27272a',
+  },
+  approvalBanner: {
+    backgroundColor: '#fbbf24',
+    borderRadius: 12,
+    paddingVertical: 10,
+    paddingHorizontal: 14,
+    marginBottom: 12,
+    justifyContent: 'center',
+    alignItems: 'center',
+  },
+  approvalBannerText: {
+    color: '#451a03',
+    fontSize: 14,
+    fontWeight: '700',
   },
   buttonRow: {
     flexDirection: 'row',

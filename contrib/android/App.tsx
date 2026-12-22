@@ -1,6 +1,8 @@
 import React, { useState, useEffect, useRef, useCallback } from 'react';
 import {
   Alert,
+  AppState,
+  type AppStateStatus,
   Linking,
   StyleSheet,
   TouchableOpacity,
@@ -17,6 +19,7 @@ import { ChatMessage, VoiceItem } from './src/types';
 import { DEFAULT_HOST, DEFAULT_TOKEN } from './src/config';
 import { cleanMarkdownForSpeech } from './src/utils/speech';
 import { conversationWebUrl, normalizeHost } from './src/utils/connection';
+import { PendingApproval } from './src/utils/approval';
 import { useDecafClawWebSocket } from './src/hooks/useDecafClawWebSocket';
 import { useVoiceRecognition } from './src/hooks/useVoiceRecognition';
 import { Header } from './src/components/Header';
@@ -256,6 +259,31 @@ function TransceiverScreen() {
     setSpeaking(false);
   }, []);
 
+  // Approval cue (#1675): one short utterance per confirmation, spoken
+  // only while the app is foregrounded — a locked or backgrounded phone
+  // cues on the next foreground instead of swallowing the moment.
+  const approvalCuedRef = useRef<string | null>(null);
+  const pendingApprovalRef = useRef<PendingApproval | null>(null);
+
+  const speakCue = useCallback(
+    (text: string) => {
+      const { voice, pitch: p, rate: r, ttsEnabled: enabled } = settingsRef.current;
+      if (!enabled || suppressSpeechRef.current) return;
+
+      Speech.speak(text, {
+        voice,
+        pitch: p,
+        rate: r,
+        ...trackUtterance(),
+      });
+    },
+    [trackUtterance]
+  );
+
+  const handleApprovalTimedOut = useCallback(() => {
+    speakCue('Approval timed out.');
+  }, [speakCue]);
+
   // Speak sentence chunk using live settingsRef
   const speakChunk = useCallback(
     (rawText: string) => {
@@ -415,6 +443,7 @@ function TransceiverScreen() {
     status,
     convId,
     convTitle,
+    pendingApproval,
     manualReconnect,
     sendTurn,
     cancelTurn,
@@ -429,7 +458,41 @@ function TransceiverScreen() {
     onError: handleError,
     onHistoryRecovered: handleHistoryRecovered,
     onConversationSwitched: handleConversationSwitched,
+    onApprovalTimedOut: handleApprovalTimedOut,
   });
+
+  // Cue a newly arrived approval once, and only in the foreground.
+  useEffect(() => {
+    pendingApprovalRef.current = pendingApproval;
+    if (!pendingApproval) {
+      approvalCuedRef.current = null;
+      return;
+    }
+    if (approvalCuedRef.current === pendingApproval.confirmationId) {
+      return;
+    }
+    if (AppState.currentState === 'active') {
+      approvalCuedRef.current = pendingApproval.confirmationId;
+      speakCue('Approval needed.');
+    }
+  }, [pendingApproval, speakCue]);
+
+  // A confirmation that arrived while backgrounded cues on the next
+  // foreground (acceptance criterion: locked phone, audible cue).
+  useEffect(() => {
+    const subscription = AppState.addEventListener('change', (nextAppState: AppStateStatus) => {
+      if (nextAppState !== 'active') {
+        return;
+      }
+      const pending = pendingApprovalRef.current;
+      if (!pending || approvalCuedRef.current === pending.confirmationId) {
+        return;
+      }
+      approvalCuedRef.current = pending.confirmationId;
+      speakCue('Approval needed.');
+    });
+    return () => subscription.remove();
+  }, [speakCue]);
 
   const handleOpenWebUi = useCallback(() => {
     const url = conversationWebUrl(host, convId);
@@ -572,11 +635,13 @@ function TransceiverScreen() {
         isStarting={isStarting}
         longListening={longListening}
         speaking={speaking}
+        approvalPending={pendingApproval !== null}
         onToggleListening={toggleListening}
         onStartLongListening={startLongListening}
         onReconnect={manualReconnect}
         onStopSpeaking={stopSpeaking}
         onOpenSettings={() => setSettingsVisible(true)}
+        onOpenApproval={handleOpenWebUi}
       />
 
       {/* Slide-Up Voice Settings Sheet */}
