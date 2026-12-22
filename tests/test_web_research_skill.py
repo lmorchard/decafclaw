@@ -342,11 +342,56 @@ class TestExaFallback:
         assert captured["headers"]["x-api-key"] == "secret-key"
         body = captured["body"]
         assert body["urls"] == ["https://example.com/x"]
+        assert body["text"] is True  # /contents needs text to return Markdown (#2773)
         assert body["maxAgeHours"] == 48
         assert body["livecrawlTimeout"] == 15000
-        assert body["extras"] == {"links": True}
+        assert body["extras"] == {"links": 10}  # integer count, not a boolean (#2773)
         assert body["subpages"] == 3
         assert body["subpageTarget"] == "/docs"
+
+    async def test_exa_max_links_configurable(self):
+        captured = {}
+
+        def handler(request):
+            captured["body"] = json.loads(request.content)
+            return httpx.Response(
+                200,
+                json={"results": [{"url": "https://example.com/x", "text": "# content"}]},
+            )
+
+        cfg = FetchConfig(exa_api_key="k", exa_max_links=5, http_transport=make_transport(handler))
+        page = await fetch_page("https://example.com/x", cfg)
+        assert page.source == "exa"
+        assert captured["body"]["extras"] == {"links": 5}
+
+    async def test_exa_include_links_false_omits_extras(self):
+        captured = {}
+
+        def handler(request):
+            captured["body"] = json.loads(request.content)
+            return httpx.Response(
+                200,
+                json={"results": [{"url": "https://example.com/x", "text": "# content"}]},
+            )
+
+        cfg = FetchConfig(exa_api_key="k", exa_include_links=False, http_transport=make_transport(handler))
+        page = await fetch_page("https://example.com/x", cfg)
+        assert page.source == "exa"
+        assert "extras" not in captured["body"]
+        assert captured["body"]["text"] is True
+
+    async def test_exa_http_error_body_surfaced(self):
+        def handler(request):
+            if "exa.ai" not in str(request.url):
+                return httpx.Response(404)  # force fallthrough to the exa tier
+            return httpx.Response(
+                400,
+                json={"error": "extras.links must be an integer, not a boolean"},
+            )
+
+        cfg = FetchConfig(exa_api_key="k", http_transport=make_transport(handler))
+        with pytest.raises(FetchError, match=r"HTTP 400.*integer"):
+            await fetch_page("https://example.com/x", cfg)
 
     async def test_per_url_status_error_raises(self):
         def handler(request):

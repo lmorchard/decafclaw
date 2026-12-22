@@ -4651,7 +4651,7 @@
     "/api/asides/{id}/answer": {
       "post": {
         "summary": "Aside Answer",
-        "description": "Micro-commit: record a 1-line answer, journal it, and close the aside.",
+        "description": "Micro-commit: evaluate the answer, execute any vault/journal action,\njournal the note, and close the aside (#2667).\n\nThe answer runs through the bounded 1-turn evaluator/executor in\n:mod:`decafclaw.aside_actions`: an instruction like *\"Yes, file a stub\ntagged #metaphor\"* creates or updates the appropriate vault page (via the\nstandard vault helpers, so it is indexed), while a plain factual reply \u2014\nor any execution failure \u2014 still journals cleanly. The primary\nconversation's history and ``archive.jsonl`` are never touched.",
         "operationId": "aside_answer_api_asides__id__answer_post",
         "parameters": [
           {
@@ -4712,7 +4712,7 @@
     "/api/asides/{id}/fork": {
       "post": {
         "summary": "Aside Fork",
-        "description": "Fork the aside topic into a fresh dedicated session.\n\nCreates the conversation through the shared :class:`ConversationIndex`\nand queues the aside topic/prompt as its first user turn when a\nConversationManager is available. The primary conversation is untouched;\nthe response carries ``target_conv_id`` so the UI can offer navigation.",
+        "description": "Fork the aside topic into a fresh dedicated session.\n\nCreates the conversation through the shared :class:`ConversationIndex`\nand queues a *framed kickoff* (#2668) as its first user turn when a\nConversationManager is available: the aside topic, the agent's\nobservation attributed as an aside (not verbatim as if the user typed\nit), and a bounded excerpt of the recent exchange from the origin\nconversation. The origin conversation and its ``origin_conv_id`` are\nnever modified; the response carries ``target_conv_id`` so the UI can\noffer navigation.",
         "operationId": "aside_fork_api_asides__id__fork_post",
         "parameters": [
           {
