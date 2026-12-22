@@ -97,6 +97,39 @@ def _install(monkeypatch, *, get=None, post=None):
     return client
 
 
+class _FakeOverlayClient:
+    """Stand-in for the overlay daemon client: records POSTs, succeeds or
+    raises on demand. Installed for every test by the autouse fixture below,
+    so no test can reach the real overlay endpoint on the LAN."""
+
+    def __init__(self, *, fail: Exception | None = None, response=None) -> None:
+        self.calls: list[tuple[str, dict | None]] = []
+        self._fail = fail
+        self._response = response if response is not None else _FakeResponse(json_body={"ok": True, "state": {}})
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, *exc):
+        return False
+
+    async def post(self, path, json=None):
+        self.calls.append((path, json))
+        if self._fail is not None:
+            raise self._fail
+        return self._response
+
+
+@pytest.fixture(autouse=True)
+def overlay_client(monkeypatch):
+    """Keep overlay annotation off the network in every test, and reset the
+    off-flag between tests (``pelorus_overlay(off=True)`` sets module state)."""
+    client = _FakeOverlayClient()
+    monkeypatch.setattr(pelorus, "_overlay_client", lambda timeout=None: client)
+    monkeypatch.setattr(pelorus, "_overlay_disabled", False)
+    return client
+
+
 def _ok(text="Done.", **extra):
     body = {"failed": False, "text": text}
     body.update(extra)
@@ -113,7 +146,7 @@ def test_tools_and_definitions_agree():
     names = sorted(tools)
     defined = sorted(d["function"]["name"] for d in definitions)
     assert names == defined
-    assert len(names) == 13
+    assert len(names) == 14
     for definition in definitions:
         assert definition["type"] == "function"
         assert definition["function"]["description"]
@@ -126,7 +159,9 @@ def test_definition_args_match_the_live_api():
     for definition in definitions:
         fn = definition["function"]["name"]
         short = fn.removeprefix("pelorus_")
-        if short == "tool":
+        if short in ("tool", "overlay"):
+            # Neither is a Pelorus wire tool: `tool` is the escape hatch and
+            # `overlay` talks to the separate overlay daemon (decafclaw #2698).
             continue
         params = definition["function"]["parameters"]
         props = params.get("properties") or {}
@@ -479,3 +514,145 @@ async def test_pelorus_tool_defaults_empty_arguments(monkeypatch):
     client = _install(monkeypatch, post=_ok("ok"))
     await pelorus.pelorus_tool(None, name="apps")
     assert client.calls[0][2]["arguments"] == {}
+
+
+# ---------------------------------------------------------------------------
+# Status overlay (#2698): pelorus_overlay tool + best-effort auto-annotation
+# ---------------------------------------------------------------------------
+
+
+def test_overlay_url_defaults_and_env(monkeypatch):
+    monkeypatch.delenv("PELORUS_OVERLAY_URL", raising=False)
+    assert pelorus._overlay_url() == pelorus.DEFAULT_OVERLAY_URL
+    monkeypatch.setenv("PELORUS_OVERLAY_URL", "http://host:13084/")
+    assert pelorus._overlay_url() == "http://host:13084"
+
+
+async def test_overlay_tool_sends_status_and_ref_highlight(overlay_client):
+    result = await pelorus.pelorus_overlay(None, status="steering", highlight_ref="e41", hold_ms=1200)
+    assert result.status is ToolStatus.SUCCESS
+    path, body = overlay_client.calls[0]
+    assert path == "/overlay"
+    assert body["status"] == "steering"
+    assert body["highlight"] == {"ref": "e41"}
+    assert body["hold_ms"] == 1200
+    assert body["off"] is False
+    assert "steering" in result.text
+
+
+async def test_overlay_tool_sends_point_highlight(overlay_client):
+    result = await pelorus.pelorus_overlay(None, highlight_at=[950, 552], label="opening")
+    _, body = overlay_client.calls[0]
+    assert body["highlight"] == {"at": [950, 552]}
+    assert body["label"] == "opening"
+    assert result.status is ToolStatus.SUCCESS
+
+
+async def test_overlay_tool_off_disables_and_suppresses_annotation(overlay_client):
+    result = await pelorus.pelorus_overlay(None, off=True)
+    assert result.status is ToolStatus.SUCCESS
+    assert overlay_client.calls[0][1]["off"] is True
+    assert pelorus._overlay_disabled is True
+
+    # While off, acting tools must not annotate — off has to mean off.
+    await pelorus.pelorus_click(None, ref="e41")
+    assert len(overlay_client.calls) == 1
+
+    # An explicit overlay call re-enables.
+    await pelorus.pelorus_overlay(None, status="human")
+    await pelorus.pelorus_click(None, ref="e41")
+    assert len(overlay_client.calls) == 3
+    assert overlay_client.calls[2][1]["status"] == "steering"
+
+
+async def test_overlay_tool_rejects_bad_status(overlay_client):
+    result = await pelorus.pelorus_overlay(None, status="purple")
+    assert result.status is ToolStatus.ERROR
+    assert "status" in result.text
+    assert overlay_client.calls == []
+
+
+async def test_overlay_tool_needs_something_to_do(overlay_client):
+    result = await pelorus.pelorus_overlay(None)
+    assert result.status is ToolStatus.ERROR
+    assert "needs status" in result.text
+    assert overlay_client.calls == []
+
+
+async def test_overlay_tool_transport_error(monkeypatch, overlay_client):
+    monkeypatch.setattr(
+        pelorus, "_overlay_client", lambda timeout=None: _FakeOverlayClient(fail=httpx.ConnectError("refused"))
+    )
+    result = await pelorus.pelorus_overlay(None, status="steering")
+    assert result.status is ToolStatus.ERROR
+    assert "overlay" in result.text
+
+
+async def test_overlay_tool_reports_daemon_rejection(monkeypatch, overlay_client):
+    response = _FakeResponse(status_code=400, json_body={"ok": False, "error": "status must be one of steering, human"})
+    monkeypatch.setattr(pelorus, "_overlay_client", lambda timeout=None: _FakeOverlayClient(response=response))
+    result = await pelorus.pelorus_overlay(None, status="steering")
+    assert result.status is ToolStatus.ERROR
+    assert "status must be one of" in result.text
+
+
+async def test_click_annotates_target_before_acting(overlay_client, monkeypatch):
+    client = _install(monkeypatch, post=_ok())
+    result = await pelorus.pelorus_click(None, ref="e41")
+    assert result.status is ToolStatus.SUCCESS
+    # The annotation went to the overlay, and the click still went to Pelorus.
+    assert overlay_client.calls[0][0] == "/overlay"
+    assert overlay_client.calls[0][1] == {"status": "steering", "highlight": {"ref": "e41"}}
+    assert client.calls[0][2]["arguments"]["ref"] == "e41"
+
+
+async def test_click_fail_open_when_overlay_is_down(monkeypatch):
+    monkeypatch.setattr(
+        pelorus, "_overlay_client", lambda timeout=None: _FakeOverlayClient(fail=httpx.ConnectError("refused"))
+    )
+    client = _install(monkeypatch, post=_ok())
+    result = await pelorus.pelorus_click(None, ref="e41")
+    assert result.status is ToolStatus.SUCCESS
+    assert client.calls[0][2]["name"] == "click"
+
+
+async def test_click_point_annotation(overlay_client, monkeypatch):
+    _install(monkeypatch, post=_ok())
+    result = await pelorus.pelorus_click(None, at=[100, 200])
+    assert result.status is ToolStatus.SUCCESS
+    assert overlay_client.calls[0][1]["highlight"] == {"at": [100, 200]}
+
+
+async def test_look_annotates_focused_control(overlay_client, monkeypatch):
+    outline = 'window 1 "Terminal"\nbutton "Close" @1354,270\n  terminal "T" ="$ " [focused] @950,552\n'
+    _install(monkeypatch, get=_FakeResponse(text=outline))
+    result = await pelorus.pelorus_look(None, window_id=1)
+    assert result.status is ToolStatus.SUCCESS
+    assert "@950,552" in result.text
+    assert overlay_client.calls[0][1]["highlight"] == {"at": [950, 552]}
+
+
+async def test_look_without_focused_control_does_not_annotate(overlay_client, monkeypatch):
+    _install(monkeypatch, get=_FakeResponse(text='window 1 "Terminal"\nbutton "Close" @1354,270\n'))
+    result = await pelorus.pelorus_look(None, window_id=1)
+    assert result.status is ToolStatus.SUCCESS
+    assert overlay_client.calls == []
+
+
+async def test_scroll_and_drag_annotate_their_targets(overlay_client, monkeypatch):
+    client = _install(monkeypatch, post=_ok())
+    await pelorus.pelorus_scroll(None, direction="down", ref="e2")
+    await pelorus.pelorus_drag(None, from_ref="e1", to_at=[3, 4])
+    assert overlay_client.calls[0][1]["highlight"] == {"ref": "e2"}
+    assert overlay_client.calls[1][1]["highlight"] == {"ref": "e1"}
+    assert client.calls[0][2]["arguments"]["ref"] == "e2"
+    assert client.calls[1][2]["arguments"]["from_ref"] == "e1"
+
+
+async def test_type_annotates_only_with_ref(overlay_client, monkeypatch):
+    _install(monkeypatch, post=_ok())
+    await pelorus.pelorus_type(None, text="hello")
+    assert overlay_client.calls == []
+    await pelorus.pelorus_type(None, text="hello", ref="e7")
+    assert overlay_client.calls[0][1]["highlight"] == {"ref": "e7"}
+    assert overlay_client.calls[0][1]["status"] == "steering"
