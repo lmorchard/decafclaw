@@ -118,6 +118,14 @@ Fetches recent posts from a Mastodon account and records interesting content to 
 
 **Schedule:** Every 4 hours (`:30`)
 
+### pelorus
+
+Drive a shared Linux desktop (`linuxserver/webtop` on mandelbrot3) through Pelorus, the agentic interface built into Selkies: read a window's controls as text, click by reference, type, press keys, launch apps, screenshot. Acting tools annotate their target on a click-through status overlay so a person watching the desktop sees what the agent is about to do.
+
+**Requires:** A Selkies desktop reachable over the LAN with `PELORUS=true` (`PELORUS_URL`, default `https://mandelbrot3:13083`). For the overlay, run `overlay.py` inside the container (`PELORUS_OVERLAY_URL`, default `http://mandelbrot3:13084`); it needs `python-xlib` (optionally `Pillow`) and degrades to log-only mode without them.
+
+**Tests:** `uv run pytest contrib/skills/pelorus/ -v`
+
 ### rss-ingest
 
 Fetches new items from subscribed RSS/Atom feeds (blogs, YouTube channels, podcast shownotes, newsletters) and records interesting content to the vault under `agent/pages/rss/`. Emits only items newer than the last run (per-feed incremental state, deduped by entry id; first sight of a feed defaults to the last 24h). The agent does all vault integration; the fetch script only produces markdown.
