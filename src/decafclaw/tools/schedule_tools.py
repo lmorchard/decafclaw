@@ -44,6 +44,14 @@ async def tool_schedule_turn(
             text="[error: schedule_turn is only available in interactive user conversations]",
             data={"error": "unattended_or_child_not_permitted"},
         )
+    if getattr(ctx, "ephemeral", False):
+        # Ephemeral conversations (#2798) do not survive a restart, so a
+        # future wake would fire on a conversation that may no longer exist.
+        # Refuse explicitly rather than silently no-op.
+        return ToolResult(
+            text="[error: ephemeral conversations cannot schedule wake turns — this conversation is not persisted and will not survive a restart]",
+            data={"error": "ephemeral_not_permitted"},
+        )
 
     conv_id = ctx.conv_id
     if not conv_id:

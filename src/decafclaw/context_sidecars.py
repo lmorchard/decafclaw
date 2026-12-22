@@ -12,6 +12,7 @@ import logging
 from pathlib import Path
 
 from .conversation_paths import sidecar_path
+from .ephemeral import is_ephemeral
 
 log = logging.getLogger(__name__)
 
@@ -24,7 +25,13 @@ def _context_sidecar_path(config, conv_id: str) -> Path:
 
 
 def write_context_sidecar(config, conv_id: str, diagnostics: dict) -> None:
-    """Write context diagnostics to the sidecar file. Fail-open."""
+    """Write context diagnostics to the sidecar file. Fail-open.
+
+    No-op for ephemeral conversations (#2798): diagnostics are persistent
+    sidecar state, and this mode keeps nothing on disk.
+    """
+    if is_ephemeral(conv_id):
+        return
     try:
         path = _context_sidecar_path(config, conv_id)
         path.parent.mkdir(parents=True, exist_ok=True)

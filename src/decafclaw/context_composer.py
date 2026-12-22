@@ -214,6 +214,11 @@ class ContextComposer:
             # Lifecycle hook extensions read the mode off the shared composer
             # state; compose() is the single owner of the classification.
             ctx.composer.mode = mode
+            # Record the ephemeral flag on the turn (#2798) so refusal paths
+            # and hooks see it on the composer record without re-reading the
+            # conversation. The manager sets ctx.ephemeral from the ephemeral
+            # registry before composing.
+            ctx.composer.ephemeral = bool(getattr(ctx, "ephemeral", False))
             # Injection helpers advance the cursors before the injected
             # messages reach history and the archive. If composition fails or
             # is cancelled after that, roll the cursors back so the next turn
