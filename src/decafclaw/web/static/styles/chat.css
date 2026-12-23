@@ -2,6 +2,12 @@
 chat-view {
   flex: 1;
   overflow-y: auto;
+  /* The app owns the transcript's scroll position (bottom pin #2774/#2809,
+     load-more anchor #2175). Browser scroll anchoring fights the windowed
+     render: unmounting rows above the viewport changes the heights above
+     it, and the browser's stabilizing adjustments move scrollTop under the
+     pin, fire scroll events, and trip the follow latch. #2809. */
+  overflow-anchor: none;
   padding: 1rem;
   display: flex;
   flex-direction: column;
