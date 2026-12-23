@@ -14,12 +14,11 @@ means the agent can redefine a command the user already runs by habit, and
 The split mirrors the schedules fix: frontmatter **restricts** at every tier,
 and only **grants** at a capability tier. A workspace-tier command still runs.
 
-`extra` tier positive controls are load-bearing here. Six contrib skills ship
+`extra` tier positive controls are load-bearing here. Two contrib skills ship
 user-invocable `allowed-tools` containing `shell($SKILL_DIR/fetch.sh*)` —
-`rss-ingest`, `mastodon-ingest`, `linkding-ingest`, `meta-ingest`, `kindle`,
-`blog-develop`. Reusing `schedules._PREAPPROVAL_TIERS` (which excludes
-`extra`) would break every one of them; the probe in this branch's plan
-demonstrates that by construction.
+`rss-ingest` and `meta-ingest`. Reusing `schedules._PREAPPROVAL_TIERS` (which
+excludes `extra`) would break every one of them; the probe in this branch's
+plan demonstrates that by construction.
 """
 
 from pathlib import Path
