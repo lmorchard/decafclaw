@@ -197,4 +197,4 @@ If every source was empty or everything was skipped, start your summary with `HE
 - **All writes go under `agent/pages/`.** Children proposing paths elsewhere are buggy; skip those writes and note them.
 - **Only ingest the user's OWN content.** Don't reproduce other people's posts without attribution.
 - Convert relative dates to absolute (`YYYY-MM-DD`).
-- This skill overlaps `linkding-ingest` and `mastodon-ingest`. While all three are active, expect duplicate analysis of the same bookmarks/posts — the vault-merge logic dedupes, but plan to retire the single-source schedules once this one is validated (see SCHEDULE.md).
+- **Supersedes `linkding-ingest` and `mastodon-ingest`.** Those per-source skills and their schedules have been removed; this skill is the single ingest path for Mastodon and Linkding content. Expect duplicate analysis only if an older deployment still has its own copies of the retired skills installed.

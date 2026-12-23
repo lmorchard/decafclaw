@@ -9,9 +9,8 @@ highest-precedence scan entry, so an agent-planted skill repointed
 unattended turn. Pre-approval means no confirmation and no allow-pattern
 check; the agent writes the executable and it runs (#739).
 
-Four contrib skills ship that exact pattern today (`rss-ingest`,
-`mastodon-ingest`, `linkding-ingest`, `meta-ingest`), and the prerequisite is
-the documented opt-in: copy the contrib SCHEDULE.md to
+Two contrib skills ship that exact pattern today (`rss-ingest`, `meta-ingest`),
+and the prerequisite is the documented opt-in: copy the contrib SCHEDULE.md to
 `data/{agent_id}/schedules/`, which makes its source `admin`.
 
 Two distinct attack shapes are covered, because they need different fixes:
