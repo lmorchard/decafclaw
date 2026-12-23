@@ -27,6 +27,14 @@ const EMPTY_MESSAGES = [];
  */
 const BOTTOM_PIN_PASSES = 3;
 
+/**
+ * How far the offset must move, while the content height is changing, before
+ * the move counts as a person scrolling away from the tail (#2809). A browser
+ * correcting for a grown anchor moves a few pixels; a deliberate scroll moves
+ * much further, and the near-bottom threshold is 100px.
+ */
+const USER_SCROLL_EPS_PX = 32;
+
 /** Shared empty provenance object. One frozen reference means a row without
  * provenance binds the same object across renders, so a streamed chunk never
  * registers as a provenance change on unchanged rows (#2707). */
@@ -341,8 +349,19 @@ export class ChatView extends LitElement {
         // (#2809), not the user; the row observers' pins chase the
         // regrowth while the clamp window is open.
         if (this.scrollTop !== this.#lastPinnedScrollTop && !this.#isClampMove()) {
-          this.#following = this.#isNearBottom();
-          this._showScrollBtn = !this.#following;
+          // The tail also grows while the pin is only scheduled, not running:
+          // on a slow frame the browser moves scrollTop by a few pixels to keep
+          // its scroll anchor before #pinToBottom ever sets #pinning. Those few
+          // pixels read as "the user scrolled up" while the pending chunk had
+          // already pushed the tail 1000px away, and following latched off for
+          // the rest of the turn (#2809). A deliberate scroll moves by much
+          // more than the anchor correction.
+          if (this.#isUserScrollMove()) {
+            this.#following = this.#isNearBottom();
+            this._showScrollBtn = !this.#following;
+          } else if (this.#following) {
+            this.#scheduleFollowPin();
+          }
         }
       }
       if (this._hasMore && !this._loadingMore && this.scrollTop < 100) {
@@ -679,11 +698,14 @@ export class ChatView extends LitElement {
         if (this.scrollTop !== this.#lastPinnedScrollTop) {
           if (this.#isClampMove()) {
             this.#lastPinnedScrollTop = this.scrollTop;
-          } else {
+          } else if (this.#isUserScrollMove()) {
             this.#following = this.#isNearBottom();
             this._showScrollBtn = !this.#following;
             return;
           }
+          // Otherwise the content moved the view while it grew (scroll
+          // anchoring, or the browser following a regrown end): the pass
+          // below re-pins to the new end instead of standing down (#2809).
         }
         // Only chase the tail when there is scrollable overflow to pin
         // through; with none, the scroll-driven windowing rules as before
@@ -710,6 +732,22 @@ export class ChatView extends LitElement {
     } finally {
       this.#pinning = false;
     }
+  }
+
+  /**
+   * Whether the offset moved the way a person scrolls, rather than the way
+   * the browser corrects for content growing under it (#2809).
+   *
+   * A deliberate scroll away from the tail moves by a large distance. The
+   * anchor correction is a few pixels, and it always coincides with the
+   * content height changing; a move with no height change has to be the
+   * user, whatever its size.
+   * @returns {boolean}
+   */
+  #isUserScrollMove() {
+    const movedUp = this.#lastPinnedScrollTop - this.scrollTop;
+    if (this.scrollHeight === this.#lastPinScrollHeight) return true;
+    return movedUp >= USER_SCROLL_EPS_PX;
   }
 
   #isNearBottom() {

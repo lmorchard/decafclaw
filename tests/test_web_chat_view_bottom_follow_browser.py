@@ -322,3 +322,43 @@ def test_browser_chat_view_bottom_follow_honors_scrolled_up_user_during_burst(bu
         )
         assert button, "New messages button disappeared for a scrolled-up user"
         assert distance > 100, f"scrolled-up user was pulled to the bottom (distance {distance}px)"
+
+
+def test_browser_chat_view_bottom_follow_survives_anchor_move_before_pin(built_static, chromium, config):
+    """A layout move between the change and the pin is not a user scroll (#2809).
+
+    On a slow frame the browser adjusts scrollTop by a few pixels to keep its
+    scroll anchor before the frame-coalesced pin has set ``#pinning``. That
+    move left the offset off the pinned position, the follow logic sampled a
+    distance the pending chunk had already outgrown, and following latched off
+    for the rest of the turn. Hosted CI hit it, reporting the view 1122px from
+    the tail with the New messages button showing; a laptop frame was too fast.
+    """
+    with browser_scenario(built_static, chromium, config) as scenario:
+        page = scenario.page
+        page.add_style_tag(url=scenario.base + "/static/vendor/bundle/pico.min.css")
+        page.add_style_tag(url=scenario.base + "/static/style.css")
+        _mount_follow_store(page, "conv-anchor", "anchor-follow")
+
+        # Grow the transcript the way a burst does and, in the same
+        # synchronous block before any frame runs, move the offset the way a
+        # scroll anchor correction does: a few pixels back up. Growth must
+        # exceed the 100px near-bottom threshold and the shift must stay small;
+        # that pair is what the pre-fix stand-down read as a user scrolling up.
+        page.evaluate(
+            """() => {
+            const el = document.querySelector('#anchor-follow');
+            const store = window.__followStore;
+            const before = el.scrollTop;
+            for (let i = 0; i < 10; i++) {
+                store.streamingText += '\\n\\n' + Array.from({ length: 4 }, (_, j) =>
+                    `Anchored paragraph ${j} of burst chunk ${i}, tall enough to `
+                    + 'outgrow the estimated row height the window math uses.').join(' ');
+                store.dispatchEvent(new Event('change'));
+            }
+            el.scrollTop = before - 10;
+            el.dispatchEvent(new Event('scroll'));
+        }"""
+        )
+
+        _assert_pinned(page, "anchor-follow")
