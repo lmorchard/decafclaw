@@ -268,7 +268,11 @@ async def _apply_safe_changes(app_ctx, config, new_config, changed) -> None:
     if "providers" in changed:
         _refresh_providers(config)
     if SKILL_CATALOG_KEYS & set(changed):
-        _rediscover_skills(config)
+        # Full-catalog discovery reads every SKILL.md and AST-parses every
+        # tools.py; run it on a worker thread so the reload never starves the
+        # loop's /ping probes (#2814). Same pattern as the other async
+        # rediscover_skills callers (tool_activate_skill, context_composer).
+        await asyncio.to_thread(_rediscover_skills, config)
     if "model_configs" in changed:
         _reapply_model_catalog(config)
     await app_ctx.event_bus.publish({"type": "config_changed", "requires_restart": False, "keys": changed})
