@@ -69,9 +69,10 @@
       <div id="canvas-resize-handle" class="hidden"></div>
       <!-- Shared right-hand column: one tabbed surface for canvas artifact
            tabs plus client-owned Vault and File tabs (components/
-           canvas-panel.js + lib/right-tabs.js). `canvas-collapsed` shrinks
-           it to a ~2rem rail showing the active tab's label and status dot
-           (#2571); `.hidden` means no tabs at all. -->
+           canvas-panel.js + lib/right-tabs.js). Desktop `canvas-collapsed`
+           shrinks it to a ~2rem rail showing the active tab label and
+           status dot (#2571); mobile collapses it fully off-screen (#2807).
+           `.hidden` means no tabs at all. -->
       <div id="canvas-main" class="hidden">
         <canvas-panel></canvas-panel>
       </div>
