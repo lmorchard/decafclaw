@@ -362,3 +362,55 @@ def test_browser_chat_view_bottom_follow_survives_anchor_move_before_pin(built_s
         )
 
         _assert_pinned(page, "anchor-follow")
+
+
+def test_browser_chat_view_bottom_follow_rearms_when_user_returns_to_tail(built_static, chromium, config):
+    """A touch that ends at the tail must re-arm the follow (#2809).
+
+    The reported behaviour is the transcript no longer keeping up with the
+    tail while a turn streams, with the New messages button up and no
+    deliberate scroll by the user. Once a drag stands the follow down, only
+    a move the guard reads as *away* re-evaluated the position, so the flick
+    back down never restored it and the rest of the turn arrived behind: the
+    distance grew by a chunk every frame (635 -> 1194 -> 1535px in the
+    reproduction). This drives that touch — up 250px, then a flick back down
+    to the tail across frames, as momentum ends there — and requires the
+    follow to take the rest of the stream.
+    """
+    with browser_scenario(built_static, chromium, config) as scenario:
+        page = scenario.page
+        page.set_viewport_size({"width": 393, "height": 877})
+        page.add_style_tag(url=scenario.base + "/static/vendor/bundle/pico.min.css")
+        page.add_style_tag(url=scenario.base + "/static/style.css")
+        _mount_follow_store(page, "conv-rearm", "rearm-follow")
+        observed = page.evaluate(
+            """async () => {
+            const el = document.querySelector('#rearm-follow');
+            const store = window.__followStore;
+            const frame = () => new Promise((r) => requestAnimationFrame(() => r()));
+            const state = () => ({
+                dist: Math.round(el.scrollHeight - el.scrollTop - el.clientHeight),
+                btn: Boolean(el.querySelector('.scroll-to-bottom')),
+            });
+            const out = [];
+            for (let i = 0; i < 40; i++) {
+                store.streamingText += '\\n\\n' + ('Chunk ' + i + ' text long enough '
+                    + 'to outgrow the estimated row height. ').repeat(4);
+                store.dispatchEvent(new Event('change'));
+                if (i === 10) el.scrollTop = el.scrollTop - 250;
+                if (i >= 14 && i <= 18) {
+                    // Momentum down to the clamped end, a few frames after lift.
+                    el.scrollTop = el.scrollHeight;
+                }
+                await frame();
+                out.push(state());
+            }
+            return out;
+        }"""
+        )
+        tail = observed[20:]
+        stuck = [s for s in tail if s["btn"] or s["dist"] > 1]
+        assert not stuck, (
+            f"the follow never re-armed after the touch ended at the tail: "
+            f"{len(stuck)}/{len(tail)} frames behind, first {stuck[:3]}"
+        )
