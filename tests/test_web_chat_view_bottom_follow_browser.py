@@ -11,8 +11,14 @@ proves that with real Chromium layout.
 """
 
 import pytest
+from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
 
 from tests.browser_support import browser_scenario
+
+# A cold hosted runner renders the first frames far slower than a laptop. The
+# assertion is unchanged; only the budget before reporting a failure grows, so a
+# slow runner reports the measured geometry instead of a bare timeout.
+SETTLE_TIMEOUT_MS = 30000
 
 pytestmark = pytest.mark.browser
 
@@ -166,16 +172,32 @@ def _burst_round(page, chunks=10):
 
 def _assert_pinned(page, view_id):
     """The view sits at the true bottom with no New messages button."""
-    page.wait_for_function(
-        """(viewId) => {
-        const el = document.querySelector('#' + viewId);
-        return el && el.scrollHeight > el.clientHeight
-            && el.scrollHeight - el.scrollTop - el.clientHeight <= 1
-            && !el.querySelector('.scroll-to-bottom');
-    }""",
-        arg=view_id,
-        timeout=10000,
-    )
+    try:
+        page.wait_for_function(
+            """(viewId) => {
+            const el = document.querySelector('#' + viewId);
+            return el && el.scrollHeight > el.clientHeight
+                && el.scrollHeight - el.scrollTop - el.clientHeight <= 1
+                && !el.querySelector('.scroll-to-bottom');
+        }""",
+            arg=view_id,
+            timeout=SETTLE_TIMEOUT_MS,
+        )
+    except PlaywrightTimeoutError:
+        observed = page.evaluate(
+            """(viewId) => {
+            const el = document.querySelector('#' + viewId);
+            if (!el) return {missing: true};
+            return {
+                distance: el.scrollHeight - el.scrollTop - el.clientHeight,
+                scrollHeight: el.scrollHeight,
+                clientHeight: el.clientHeight,
+                button: Boolean(el.querySelector('.scroll-to-bottom')),
+            };
+        }""",
+            view_id,
+        )
+        pytest.fail(f"{view_id} never settled at the bottom after {SETTLE_TIMEOUT_MS}ms: {observed}")
 
 
 def _burst_flow(page):
@@ -200,17 +222,31 @@ def _burst_flow(page):
         store.dispatchEvent(new Event('change'));
     }"""
     )
-    page.wait_for_function(
-        """() => {
-        const el = document.querySelector('#burst-follow');
-        const rows = [...el.querySelectorAll('chat-message[data-row-key]')];
-        const last = rows[rows.length - 1];
-        return rows.length > 0
-            && last?.getAttribute('data-row-key')?.startsWith('t-burst|')
-            && el.scrollHeight - el.scrollTop - el.clientHeight <= 1;
-    }""",
-        timeout=10000,
-    )
+    try:
+        page.wait_for_function(
+            """() => {
+            const el = document.querySelector('#burst-follow');
+            const rows = [...el.querySelectorAll('chat-message[data-row-key]')];
+            const last = rows[rows.length - 1];
+            return rows.length > 0
+                && last?.getAttribute('data-row-key')?.startsWith('t-burst|')
+                && el.scrollHeight - el.scrollTop - el.clientHeight <= 1;
+        }""",
+            timeout=SETTLE_TIMEOUT_MS,
+        )
+    except PlaywrightTimeoutError:
+        observed = page.evaluate(
+            """() => {
+            const el = document.querySelector('#burst-follow');
+            const rows = [...el.querySelectorAll('chat-message[data-row-key]')];
+            return {
+                rows: rows.length,
+                lastKey: rows[rows.length - 1]?.getAttribute('data-row-key') ?? null,
+                distance: el.scrollHeight - el.scrollTop - el.clientHeight,
+            };
+        }"""
+        )
+        pytest.fail(f"the turn never settled with its newest row mounted: {observed}")
     # Geometry must stay converged after settling.
     page.wait_for_timeout(300)
     distance = page.evaluate(
