@@ -1,6 +1,6 @@
 # Ingest Skill
 
-User-invokable bundled skill (`src/decafclaw/skills/ingest/SKILL.md`) for one-shot ingestion of a URL, workspace file, or conversation attachment into the [vault](../memory/vault.md) — interactive counterpart to scheduled contrib skills like [`linkding-ingest`](../../contrib/skills/linkding-ingest/SKILL.md) and [`mastodon-ingest`](../../contrib/skills/mastodon-ingest/SKILL.md).
+User-invokable bundled skill (`src/decafclaw/skills/ingest/SKILL.md`) for one-shot ingestion of a URL, workspace file, or conversation attachment into the [vault](../memory/vault.md) — interactive counterpart to the scheduled [`meta-ingest`](../../contrib/skills/meta-ingest/SKILL.md) contrib skill.
 
 ## How it works
 

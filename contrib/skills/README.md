@@ -17,8 +17,7 @@ In `data/{agent_id}/config.json`:
 ```json
 {
   "extra_skill_paths": [
-    "$DECAFCLAW_REPO/contrib/skills/linkding-ingest",
-    "$DECAFCLAW_REPO/contrib/skills/mastodon-ingest"
+    "$DECAFCLAW_REPO/contrib/skills/meta-ingest"
   ]
 }
 ```
@@ -30,8 +29,7 @@ For the very common pattern of pointing at a contrib skill, `$CONTRIB` is auto-p
 ```json
 {
   "extra_skill_paths": [
-    "$CONTRIB/skills/linkding-ingest",
-    "$CONTRIB/skills/mastodon-ingest"
+    "$CONTRIB/skills/meta-ingest"
   ]
 }
 ```
@@ -51,21 +49,16 @@ Each entry points at a single skill directory (one with `SKILL.md` at its root).
 
 (If `data_home` is the default `./data` location inside the repo, a relative `../../contrib/skills/<name>` will also work — but the `$VAR` form is portable across deployment layouts.)
 
-Then download the required binaries (run from the repo root):
+Most contrib skills need no binary download: `meta-ingest` expects the [`me-to-markdown`](https://github.com/lmorchard/me-to-markdown) CLI on `$PATH`, `rss-ingest` resolves its own dependencies via `uv`, and the rest rely on API credentials. Where a skill does need setup, its own section below says so.
 
-```bash
-contrib/skills/linkding-ingest/download-binary.sh
-```
-
-And set the required environment variables (in `.env` or `config.json` `env` section).
+Then set the required environment variables (in `.env` or `config.json` `env` section).
 
 ### Option 2 — Copy (fork for customization)
 
 If you want a fully detached copy you can edit per-deployment, copy the skill directory into your agent's admin-level skills folder:
 
 ```bash
-cp -r contrib/skills/linkding-ingest data/{agent_id}/skills/
-data/{agent_id}/skills/linkding-ingest/download-binary.sh
+cp -r contrib/skills/meta-ingest data/{agent_id}/skills/
 ```
 
 A skill at `data/{agent_id}/skills/<name>/` shadows any same-named entry in `extra_skill_paths`, so you can also start with Option 1 and switch to Option 2 later if you need to customize.
@@ -102,22 +95,6 @@ Syncs highlights and notes from your Kindle library (`read.amazon.com/notebook`)
 
 See [docs/skills/kindle.md](../../docs/skills/kindle.md) for full setup and configuration details.
 
-### linkding-ingest
-
-Fetches bookmarks from a [Linkding](https://github.com/sissbruecker/linkding) instance, reads the bookmarked content via Tabstack, and records insights to the wiki knowledge base. Delegates each bookmark to a child agent for parallel processing.
-
-**Requires:** `LINKDING_URL`, `LINKDING_TOKEN` env vars, `linkding-to-markdown` binary
-
-**Schedule:** Every 4 hours (`:45`)
-
-### mastodon-ingest
-
-Fetches recent posts from a Mastodon account and records interesting content to the wiki knowledge base.
-
-**Requires:** `MASTODON_SERVER`, `MASTODON_ACCESS_TOKEN` env vars, `mastodon-to-markdown` binary
-
-**Schedule:** Every 4 hours (`:30`)
-
 ### pelorus
 
 Drive a shared Linux desktop (`linuxserver/webtop` on mandelbrot3) through Pelorus, the agentic interface built into Selkies: read a window's controls as text, click by reference, type, press keys, launch apps, screenshot. Acting tools annotate their target on a click-through status overlay so a person watching the desktop sees what the agent is about to do.
@@ -140,11 +117,11 @@ Fetches new items from subscribed RSS/Atom feeds (blogs, YouTube channels, podca
 
 ### meta-ingest
 
-Unified successor to `linkding-ingest` + `mastodon-ingest`. Uses the [`me-to-markdown`](https://github.com/lmorchard/me-to-markdown) orchestrator to fetch **all** registered sources (Mastodon, Linkding, GitHub, Spotify, YouTube, Pocket Casts) over one shared time window, then fans out one child agent per source to analyze it and record insights to the vault (heavy content like article text stays in the children, never the parent).
+The unified single-source-of-truth for multi-source ingestion, replacing the retired `linkding-ingest` and `mastodon-ingest` skills. Uses the [`me-to-markdown`](https://github.com/lmorchard/me-to-markdown) orchestrator to fetch **all** registered sources (Mastodon, Linkding, GitHub, Spotify, YouTube, Pocket Casts) over one shared time window, then fans out one child agent per source to analyze it and record insights to the vault (heavy content like article text stays in the children, never the parent).
 
 **Requires:** `me-to-markdown` on `$PATH` (run `me-to-markdown install` + `me-to-markdown auth`). Per-source credentials live in `me-to-markdown`'s own config/env — this skill doesn't read them. No bundled binary / `download-binary.sh`.
 
-**Schedule:** Every 12 hours (`:15`), **disabled by default** (contrib SCHEDULE.md is forced `enabled: false`). Coexists with `linkding-ingest` / `mastodon-ingest`; retire those schedules and enable this one once validated — see the skill's SCHEDULE.md.
+**Schedule:** Every 12 hours (`:15`), **disabled by default** (contrib SCHEDULE.md is forced `enabled: false` — opt in via an overlay at `data/{agent_id}/schedules/meta-ingest.md`). Also runs on demand via `/meta-ingest`.
 
 ### youtube-ingest
 
