@@ -167,6 +167,10 @@ export class ChatView extends LitElement {
   /** scrollTop at the last pin, so a pass can tell "the user moved the view"
    * (stand down) from "the geometry moved under us" (re-pin) (#2774). */
   #lastPinnedScrollTop = 0;
+  /** scrollTop at the previous scroll event (#2809), so the listener can tell
+   * a downward move (toward the tail) from the browser correcting the offset
+   * upward as content above grows. */
+  #lastSeenScrollTop = 0;
   /** scrollHeight seen at the last updated() pass (#2809): a shrink means
    * the browser is about to clamp scrollTop — the tail-out replacement at
    * turn end (streaming widget out, tall row still rendering in) does
@@ -348,6 +352,8 @@ export class ChatView extends LitElement {
         // end is the browser clamping scrollTop after content collapsed
         // (#2809), not the user; the row observers' pins chase the
         // regrowth while the clamp window is open.
+        const movedDown = this.scrollTop > this.#lastSeenScrollTop;
+        this.#lastSeenScrollTop = this.scrollTop;
         if (this.scrollTop !== this.#lastPinnedScrollTop && !this.#isClampMove()) {
           // The tail also grows while the pin is only scheduled, not running:
           // on a slow frame the browser moves scrollTop by a few pixels to keep
@@ -356,12 +362,27 @@ export class ChatView extends LitElement {
           // already pushed the tail 1000px away, and following latched off for
           // the rest of the turn (#2809). A deliberate scroll moves by much
           // more than the anchor correction.
+          const nearTail = this.#isNearBottom();
           if (this.#isUserScrollMove()) {
-            this.#following = this.#isNearBottom();
+            this.#following = nearTail;
             this._showScrollBtn = !this.#following;
-          } else if (this.#following) {
+          } else if (!this.#following && movedDown && this.#isWithinScreenOfTail()) {
+            // Only a deliberate scroll away may clear the follow intent, so a
+            // move that is not one must not leave it cleared (#2809). The
+            // reported symptom is a phone turn that stops keeping up with the
+            // tail with the button up: a drag stands the follow down, the
+            // flick back down is not a deliberate move *away*, and nothing
+            // re-armed it, so every later chunk grew the distance.
+            //
+            // Three conditions keep this from taking a reader's position: the
+            // move must not be a deliberate scroll away, it must be downward,
+            // and it must end within a screenful of the tail. The scroll event
+            // lands a frame after the touch, by which time a chunk has already
+            // pushed the tail past the pin's 100px threshold, so "a screenful"
+            // stands in for "the newest messages".
             this.#scheduleFollowPin();
           }
+          if (this.#following) this.#scheduleFollowPin();
         }
       }
       if (this._hasMore && !this._loadingMore && this.scrollTop < 100) {
@@ -632,6 +653,15 @@ export class ChatView extends LitElement {
   /** The immediate pin: land scrollTop at the current scrollHeight, then
    * run the bounded convergence passes (#2774). */
   #pinNow() {
+    // Nothing to pin through: writing scrollTop = scrollHeight here would
+    // drop the view to the top for this frame and let the scroll listener
+    // read that as the user's position (a #2711 window update then lands at
+    // the wrong offset). The follow intent stays set; the next change pins
+    // once the content outgrows the viewport.
+    if (this.scrollHeight <= this.clientHeight) {
+      this._showScrollBtn = false;
+      return;
+    }
     this.scrollTop = this.scrollHeight;
     this._showScrollBtn = false;
     this.#lastPinnedScrollTop = this.scrollTop;
@@ -685,6 +715,11 @@ export class ChatView extends LitElement {
       this.#pinRequested = true;
       return;
     }
+    // Nothing to pin through: claiming the chain here would hold #pinning
+    // across an await for no reason, and #syncWindow ignores the frame while
+    // #pinning is set -- a scroll-driven window update would be dropped
+    // (a #2711 window never moving under a spurious follow pin).
+    if (this.scrollHeight <= this.clientHeight) return;
     this.#pinning = true;
     try {
       while (passesLeft > 0) {
@@ -753,6 +788,20 @@ export class ChatView extends LitElement {
   #isNearBottom() {
     const threshold = 100;
     return this.scrollHeight - this.scrollTop - this.clientHeight < threshold;
+  }
+
+  /**
+   * Whether the view sits within a screenful of the tail (#2809).
+   *
+   * The follow re-arm reads this instead of {@link isNearBottom}: the scroll
+   * event arrives a frame after the touch, and a streamed chunk grows the
+   * tail in between, so the exact distance at the end of a flick is already
+   * stale. A screenful still means "at the newest messages", and a reader
+   * further up in history is not dragged down.
+   * @returns {boolean}
+   */
+  #isWithinScreenOfTail() {
+    return this.scrollHeight - this.scrollTop - this.clientHeight < this.clientHeight;
   }
 
   #handleLoadMore() {
