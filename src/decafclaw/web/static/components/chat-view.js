@@ -28,12 +28,20 @@ const EMPTY_MESSAGES = [];
 const BOTTOM_PIN_PASSES = 3;
 
 /**
- * How far the offset must move, while the content height is changing, before
- * the move counts as a person scrolling away from the tail (#2809). A browser
- * correcting for a grown anchor moves a few pixels; a deliberate scroll moves
- * much further, and the near-bottom threshold is 100px.
+ * How long after a real scroll gesture — wheel, touch drag, scrollbar press,
+ * or a scroll key — a scroll move still counts as the person's (#2809).
+ * The browser moves the offset on its own too: scroll anchoring as content
+ * grows, and the clamp after content collapses (a thought block closing, the
+ * turn-end swap of the streaming widgets for archived rows). Those moves
+ * carry no gesture and must never end the follow. Touch momentum keeps
+ * scrolling after the finger lifts, so the window outlives the gesture.
  */
-const USER_SCROLL_EPS_PX = 32;
+const USER_SCROLL_INPUT_MS = 1000;
+
+/** Keys a person presses to scroll the focused transcript (#2809). */
+const SCROLL_KEYS = new Set([
+  'ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', 'Home', 'End', ' ', 'Spacebar',
+]);
 
 /** Shared empty provenance object. One frozen reference means a row without
  * provenance binds the same object across renders, so a streamed chunk never
@@ -167,25 +175,19 @@ export class ChatView extends LitElement {
   /** scrollTop at the last pin, so a pass can tell "the user moved the view"
    * (stand down) from "the geometry moved under us" (re-pin) (#2774). */
   #lastPinnedScrollTop = 0;
-  /** scrollHeight seen at the last updated() pass (#2809): a shrink means
-   * the browser is about to clamp scrollTop — the tail-out replacement at
-   * turn end (streaming widget out, tall row still rendering in) does
-   * exactly that. */
-  #shrinkWatchHeight = -1;
-  /** performance.now() deadline until which a scrollTop move may be the
-   * browser's clamp rather than the user's scroll (#2809). */
-  #clampWindowUntil = 0;
-  /** scrollHeight of the latest observed shrink: the browser's clamp lands
-   * at that height minus the viewport, so a scroll event landing there is
-   * the clamp, not a user scroll (#2809). */
-  #clampTargetHeight = Infinity;
-
-  /** Whether the current scroll offset is the browser's clamp of scrollTop
-   * to the shrunken content end (#2809), not a user move. */
-  #isClampMove() {
-    return performance.now() < this.#clampWindowUntil
-      && Math.abs(this.scrollTop - (this.#clampTargetHeight - this.clientHeight)) <= 2;
-  }
+  /** scrollTop at the previous scroll event (#2809), so the listener can tell
+   * a downward move (toward the tail) from the browser correcting the offset
+   * upward as content above grows. */
+  #lastSeenScrollTop = 0;
+  /** performance.now() of the last real scroll gesture — wheel, touch drag,
+   * scrollbar press, or a scroll key (#2809). A move with no recent gesture
+   * is the browser keeping the offset on content that changed under it
+   * (scroll anchoring, the clamp after a collapse), never a person. */
+  #userInputAt = -Infinity;
+  /** True while a pointer is pressed on the transcript (#2809). A scrollbar
+   * drag reports no wheel or touch move, only the pointer that grabbed the
+   * thumb, so the press itself is the gesture for as long as it lasts. */
+  #pointerDown = false;
 
   /**
    * Memoized transcript rows: the filtered view of `_messages`. The store
@@ -215,6 +217,34 @@ export class ChatView extends LitElement {
         this.#scrollToBottom();
       }
     }, true);  // capture phase to catch img loads inside child components
+    // A real scroll gesture is the only thing that ends the follow (#2809).
+    // The browser moves the offset on its own too — scroll anchoring as
+    // content grows, the clamp after a collapse — and those moves must not
+    // read as a person scrolling away. Wheel and touch cover the pointing
+    // devices, window keydown covers the keyboard (skipping editable targets
+    // so typing in the composer never counts), and a pressed pointer covers a
+    // scrollbar drag, which reports no wheel or touch move of its own.
+    this._onUserScrollInput = () => { this.#userInputAt = performance.now(); };
+    this.addEventListener('wheel', this._onUserScrollInput, { passive: true });
+    this.addEventListener('touchmove', this._onUserScrollInput, { passive: true });
+    this._onPointerDown = () => {
+      this.#pointerDown = true;
+      this._onUserScrollInput();
+    };
+    this._onPointerRelease = () => {
+      this.#pointerDown = false;
+      this._onUserScrollInput();
+    };
+    this.addEventListener('pointerdown', this._onPointerDown, { passive: true });
+    window.addEventListener('pointerup', this._onPointerRelease, { passive: true });
+    window.addEventListener('pointercancel', this._onPointerRelease, { passive: true });
+    this._onScrollKey = (/** @type {KeyboardEvent} */ e) => {
+      const target = /** @type {HTMLElement} */ (e.target);
+      if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA'
+        || target.isContentEditable)) return;
+      if (SCROLL_KEYS.has(e.key)) this._onUserScrollInput();
+    };
+    window.addEventListener('keydown', this._onScrollKey, { passive: true });
     this._onStoreChange = () => {
       const prevConvId = this._convId;
       const prevMsgCount = this._messages.length;
@@ -339,29 +369,36 @@ export class ChatView extends LitElement {
       // mid-change; the chain owns the button state instead of letting a
       // transient distance flicker it back on.
       if (this._resumeFollowing === null && !this.#pinning) {
-        // Only a position we did not pin to is user intent (#2809). The
-        // echo of our own pin lands at #lastPinnedScrollTop — but the tail
-        // may have grown under it in the meantime (windowed heights
-        // oscillate, the next chunk already rendered), so sampling the
-        // distance there reads stale and latches following off for the
-        // rest of the turn. A scroll event landing at the clamped content
-        // end is the browser clamping scrollTop after content collapsed
-        // (#2809), not the user; the row observers' pins chase the
-        // regrowth while the clamp window is open.
-        if (this.scrollTop !== this.#lastPinnedScrollTop && !this.#isClampMove()) {
-          // The tail also grows while the pin is only scheduled, not running:
-          // on a slow frame the browser moves scrollTop by a few pixels to keep
-          // its scroll anchor before #pinToBottom ever sets #pinning. Those few
-          // pixels read as "the user scrolled up" while the pending chunk had
-          // already pushed the tail 1000px away, and following latched off for
-          // the rest of the turn (#2809). A deliberate scroll moves by much
-          // more than the anchor correction.
+        // Only a position we did not pin to can be a person's move (#2809).
+        // The echo of our own pin lands at #lastPinnedScrollTop, and the
+        // follow intent — not a distance sampled off mid-change geometry —
+        // decides whether the next frame re-pins. #isUserScrollMove tells a
+        // gesture (and the clamp/anchor moves the browser makes without one)
+        // apart, so a collapsed thought block cannot latch the follow off.
+        const movedDown = this.scrollTop > this.#lastSeenScrollTop;
+        this.#lastSeenScrollTop = this.scrollTop;
+        if (this.scrollTop !== this.#lastPinnedScrollTop) {
+          const nearTail = this.#isNearBottom();
           if (this.#isUserScrollMove()) {
-            this.#following = this.#isNearBottom();
+            this.#following = nearTail;
             this._showScrollBtn = !this.#following;
-          } else if (this.#following) {
+          } else if (!this.#following && movedDown && this.#isWithinScreenOfTail()) {
+            // Only a deliberate scroll away may clear the follow intent, so a
+            // move that is not one must not leave it cleared (#2809). The
+            // reported symptom is a phone turn that stops keeping up with the
+            // tail with the button up: a drag stands the follow down, the
+            // flick back down is not a deliberate move *away*, and nothing
+            // re-armed it, so every later chunk grew the distance.
+            //
+            // Three conditions keep this from taking a reader's position: the
+            // move must not be a deliberate scroll away, it must be downward,
+            // and it must end within a screenful of the tail. The scroll event
+            // lands a frame after the touch, by which time a chunk has already
+            // pushed the tail past the pin's 100px threshold, so "a screenful"
+            // stands in for "the newest messages".
             this.#scheduleFollowPin();
           }
+          if (this.#following) this.#scheduleFollowPin();
         }
       }
       if (this._hasMore && !this._loadingMore && this.scrollTop < 100) {
@@ -467,6 +504,12 @@ export class ChatView extends LitElement {
       cancelAnimationFrame(this.#followRaf);
       this.#followRaf = null;
     }
+    this.removeEventListener('wheel', this._onUserScrollInput);
+    this.removeEventListener('touchmove', this._onUserScrollInput);
+    this.removeEventListener('pointerdown', this._onPointerDown);
+    window.removeEventListener('pointerup', this._onPointerRelease);
+    window.removeEventListener('pointercancel', this._onPointerRelease);
+    window.removeEventListener('keydown', this._onScrollKey);
     document.removeEventListener('visibilitychange', this._onVisibilityChange);
     window.removeEventListener('blur', this._onWindowBlur);
     window.removeEventListener('focus', this._onWindowFocus);
@@ -489,20 +532,6 @@ export class ChatView extends LitElement {
     // before the browser paints, so setting _window here re-renders within
     // the same frame — no flash of unwindowed rows.
     this.#syncWindow();
-    // Watch for scrollHeight shrinks (#2809): when content above the
-    // bottom collapses (the tail-out replacement at turn end, window churn
-    // unmounting rows), the browser clamps scrollTop to the shrunken end
-    // and fires a scroll event for it. That event must not read as a user
-    // scroll-up, or following latches off for the rest of the turn.
-    const sh = this.scrollHeight;
-    if (this.#shrinkWatchHeight >= 0 && sh < this.#shrinkWatchHeight) {
-      // Each clamp lands at the latest shrunken height, so track that one
-      // — not the minimum: window churn makes scrollHeight oscillate, and
-      // an early transient dip would mispredict the next clamp's target.
-      this.#clampTargetHeight = sh;
-      this.#clampWindowUntil = performance.now() + 150;
-    }
-    this.#shrinkWatchHeight = sh;
     // Point the streaming-widget observer at the current streaming row(s)
     // (#2809).
     this.#syncStreamingObserver();
@@ -632,6 +661,15 @@ export class ChatView extends LitElement {
   /** The immediate pin: land scrollTop at the current scrollHeight, then
    * run the bounded convergence passes (#2774). */
   #pinNow() {
+    // Nothing to pin through: writing scrollTop = scrollHeight here would
+    // drop the view to the top for this frame and let the scroll listener
+    // read that as the user's position (a #2711 window update then lands at
+    // the wrong offset). The follow intent stays set; the next change pins
+    // once the content outgrows the viewport.
+    if (this.scrollHeight <= this.clientHeight) {
+      this._showScrollBtn = false;
+      return;
+    }
     this.scrollTop = this.scrollHeight;
     this._showScrollBtn = false;
     this.#lastPinnedScrollTop = this.scrollTop;
@@ -685,27 +723,27 @@ export class ChatView extends LitElement {
       this.#pinRequested = true;
       return;
     }
+    // Nothing to pin through: claiming the chain here would hold #pinning
+    // across an await for no reason, and #syncWindow ignores the frame while
+    // #pinning is set -- a scroll-driven window update would be dropped
+    // (a #2711 window never moving under a spurious follow pin).
+    if (this.scrollHeight <= this.clientHeight) return;
     this.#pinning = true;
     try {
       while (passesLeft > 0) {
         this.#pinRequested = false;
-        // The user moved the view while we were converging: stand down and
-        // let their position (and the scroll listener's button state) rule.
-        // A move landing at the clamped content end is the browser
-        // clamping scrollTop after content collapsed, not the user
-        // (#2809): adopt the clamped position and keep chasing the
-        // regrowth.
+        // A person who moved the view while we were converging wins: stand
+        // down and let their position (and the scroll listener's button
+        // state) rule. Any other move — the browser anchoring or clamping
+        // the offset on content that changed under it — is adopted, and the
+        // pass below re-pins to the new end (#2809).
         if (this.scrollTop !== this.#lastPinnedScrollTop) {
-          if (this.#isClampMove()) {
-            this.#lastPinnedScrollTop = this.scrollTop;
-          } else if (this.#isUserScrollMove()) {
+          if (this.#isUserScrollMove()) {
             this.#following = this.#isNearBottom();
             this._showScrollBtn = !this.#following;
             return;
           }
-          // Otherwise the content moved the view while it grew (scroll
-          // anchoring, or the browser following a regrown end): the pass
-          // below re-pins to the new end instead of standing down (#2809).
+          this.#lastPinnedScrollTop = this.scrollTop;
         }
         // Only chase the tail when there is scrollable overflow to pin
         // through; with none, the scroll-driven windowing rules as before
@@ -736,23 +774,48 @@ export class ChatView extends LitElement {
 
   /**
    * Whether the offset moved the way a person scrolls, rather than the way
-   * the browser corrects for content growing under it (#2809).
+   * the browser keeps it on content that changed under it (#2809).
    *
-   * A deliberate scroll away from the tail moves by a large distance. The
-   * anchor correction is a few pixels, and it always coincides with the
-   * content height changing; a move with no height change has to be the
-   * user, whatever its size.
+   * Two signals say a person moved it:
+   * 1. The content height is unchanged since our last pin. No anchoring or
+   *    clamping is in play then, so whatever moved the offset is a person —
+   *    and a scrollbar drag between chunks produces exactly this.
+   * 2. A real gesture is in progress or recent: a wheel, a touch drag, a
+   *    scroll key, or a pointer pressed on the transcript (a scrollbar
+   *    thumb being held). This is also what re-arms the follow when a touch
+   *    ends at the tail (#2817).
+   *
+   * A move with neither — the browser anchoring the offset as rows mount and
+   * unmount, or clamping it after content collapsed — must never end the
+   * follow: a thought block collapsing as the answer starts otherwise
+   * strands the view for the rest of the turn (#2809). The content height
+   * alone cannot tell those apart, because window churn changes it for
+   * reasons that have nothing to do with the person.
    * @returns {boolean}
    */
   #isUserScrollMove() {
-    const movedUp = this.#lastPinnedScrollTop - this.scrollTop;
     if (this.scrollHeight === this.#lastPinScrollHeight) return true;
-    return movedUp >= USER_SCROLL_EPS_PX;
+    if (this.#pointerDown) return true;
+    return performance.now() - this.#userInputAt < USER_SCROLL_INPUT_MS;
   }
 
   #isNearBottom() {
     const threshold = 100;
     return this.scrollHeight - this.scrollTop - this.clientHeight < threshold;
+  }
+
+  /**
+   * Whether the view sits within a screenful of the tail (#2809).
+   *
+   * The follow re-arm reads this instead of {@link isNearBottom}: the scroll
+   * event arrives a frame after the touch, and a streamed chunk grows the
+   * tail in between, so the exact distance at the end of a flick is already
+   * stale. A screenful still means "at the newest messages", and a reader
+   * further up in history is not dragged down.
+   * @returns {boolean}
+   */
+  #isWithinScreenOfTail() {
+    return this.scrollHeight - this.scrollTop - this.clientHeight < this.clientHeight;
   }
 
   #handleLoadMore() {
