@@ -170,7 +170,7 @@ def _burst_round(page, chunks=10):
     )
 
 
-def _assert_pinned(page, view_id):
+def _assert_pinned(page, view_id, label=""):
     """The view sits at the true bottom with no New messages button."""
     try:
         page.wait_for_function(
@@ -197,7 +197,7 @@ def _assert_pinned(page, view_id):
         }""",
             view_id,
         )
-        pytest.fail(f"{view_id} never settled at the bottom after {SETTLE_TIMEOUT_MS}ms: {observed}")
+        pytest.fail(f"{view_id} never settled at the bottom ({label}) after {SETTLE_TIMEOUT_MS}ms: {observed}")
 
 
 def _burst_flow(page):
@@ -414,3 +414,198 @@ def test_browser_chat_view_bottom_follow_rearms_when_user_returns_to_tail(built_
             f"the follow never re-armed after the touch ended at the tail: "
             f"{len(stuck)}/{len(tail)} frames behind, first {stuck[:3]}"
         )
+
+
+def _think_round(page, chunks=4):
+    """Append a round of streamed thinking: `chunks` store changes in one
+    frame, each growing the open Thought process block."""
+    page.evaluate(
+        """(chunks) => {
+        const store = window.__followStore;
+        for (let i = 0; i < chunks; i++) {
+            store.streamingThinking += '\\n\\n' + Array.from({ length: 4 }, (_, j) =>
+                `Thinking paragraph ${j} of chunk ${i}, long enough to make the `
+                + 'open Thought process block grow far past the viewport.').join(' ');
+            store.dispatchEvent(new Event('change'));
+        }
+    }""",
+        chunks,
+    )
+
+
+def test_browser_chat_view_bottom_follow_survives_thinking_collapse(built_static, chromium, config):
+    """A thinking block that streams open then collapses keeps the tail (#2809).
+
+    Reported live: a Thought process block streams in tall and open, the first
+    answer text collapses it, and the assistant message that follows renders
+    partly off-screen with the view no longer following. Every step — the open
+    block growing, its collapse, the answer streaming under it, and the
+    turn-end swap of the widgets for archived rows — must leave a following
+    view at the true bottom.
+    """
+    with browser_scenario(built_static, chromium, config) as scenario:
+        page = scenario.page
+        page.add_style_tag(url=scenario.base + "/static/vendor/bundle/pico.min.css")
+        page.add_style_tag(url=scenario.base + "/static/style.css")
+        _mount_follow_store(page, "conv-thinking", "thinking-follow")
+
+        # The Thought process block streams open, growing past the viewport.
+        for _round in range(3):
+            _think_round(page)
+            _assert_pinned(page, "thinking-follow", "thinking burst")
+
+        # The first answer text arrives: the thought block collapses to its
+        # summary, the answer starts below it in the same change.
+        page.evaluate(
+            """() => {
+            const store = window.__followStore;
+            store.streamingText = Array.from({ length: 4 }, (_, j) =>
+                `Answer paragraph ${j}, long enough to outgrow the estimated `
+                + 'row height the window math uses.').join(' ');
+            store.dispatchEvent(new Event('change'));
+        }"""
+        )
+        _assert_pinned(page, "thinking-follow", "thought block collapsed")
+
+        # The answer keeps streaming under the collapsed thought block.
+        for _round in range(3):
+            _burst_round(page)
+            _assert_pinned(page, "thinking-follow", "answer streaming")
+
+        # Turn end: the streamed widgets become archived rows (a collapsed
+        # thinking row and the assistant row), and both must land on screen.
+        page.evaluate(
+            """() => {
+            const store = window.__followStore;
+            const thinking = store.streamingThinking;
+            const text = store.streamingText;
+            store.currentMessages = [...store.currentMessages,
+                { role: 'thinking', content: thinking, timestamp: 't-thinking' },
+                { role: 'assistant', content: text, timestamp: 't-answer' },
+            ];
+            store.streamingThinking = '';
+            store.streamingText = '';
+            store.isBusy = false;
+            store.dispatchEvent(new Event('change'));
+        }"""
+        )
+        _assert_pinned(page, "thinking-follow", "turn end")
+        last_key = page.evaluate(
+            """() => {
+            const el = document.querySelector('#thinking-follow');
+            const rows = [...el.querySelectorAll('chat-message[data-row-key]')];
+            return rows[rows.length - 1]?.getAttribute('data-row-key') ?? null;
+        }"""
+        )
+        assert last_key and last_key.startswith("t-answer|"), f"the newest assistant row is not mounted: {last_key}"
+        page.wait_for_timeout(300)
+        distance = page.evaluate(
+            """() => {
+            const el = document.querySelector('#thinking-follow');
+            return el.scrollHeight - el.scrollTop - el.clientHeight;
+        }"""
+        )
+        assert distance <= 1, f"view drifted {distance}px from the bottom after settling"
+
+
+def test_browser_chat_view_bottom_follow_survives_collapse_clamp(built_static, chromium, config):
+    """A clamp move the browser makes on its own is not a user scroll (#2809).
+
+    The open Thought process block collapses while the view is following, the
+    browser clamps scrollTop to the shrunken content end, and the answer
+    regrows before the move is observed — so the offset sits far from the
+    tail with no gesture behind it. Reading that as a person scrolling away
+    is the reported state: the next assistant message partly off-screen with
+    the follow given up for the rest of the turn.
+    """
+    with browser_scenario(built_static, chromium, config) as scenario:
+        page = scenario.page
+        page.add_style_tag(url=scenario.base + "/static/vendor/bundle/pico.min.css")
+        page.add_style_tag(url=scenario.base + "/static/style.css")
+        _mount_follow_store(page, "conv-clamp", "clamp-follow")
+        for _round in range(3):
+            _think_round(page)
+        _assert_pinned(page, "clamp-follow")
+
+        observed = page.evaluate(
+            """async () => {
+            const el = document.querySelector('#clamp-follow');
+            const store = window.__followStore;
+            // The answer starts and the thought block collapses (a real DOM
+            // shrink: the streaming Thinking widget's <details> closes).
+            store.streamingText = 'Yes.';
+            store.dispatchEvent(new Event('change'));
+            await el.updateComplete;
+            // The answer regrows before the clamp's scroll event is seen.
+            store.streamingText += '\\n\\n' + Array.from({ length: 20 }, (_, j) =>
+                `Answer paragraph ${j}, long enough to outgrow the estimated `
+                + 'row height the window math uses.').join(' ');
+            store.dispatchEvent(new Event('change'));
+            await el.updateComplete;
+            // Where a clamp leaves the offset: above the end of the regrown
+            // content, not at it, with no gesture behind the move.
+            el.scrollTop = el.scrollHeight - el.clientHeight - 300;
+            el.dispatchEvent(new Event('scroll'));
+            return {
+                sh: el.scrollHeight,
+                dist: el.scrollHeight - el.scrollTop - el.clientHeight,
+            };
+        }"""
+        )
+        assert observed["dist"] > 100, f"the clamp scenario did not strand the view: {observed}"
+        _assert_pinned(page, "clamp-follow")
+
+
+def test_browser_chat_view_bottom_follow_ends_on_real_wheel_gesture(built_static, chromium, config):
+    """A real wheel gesture still ends the follow mid-stream (#2809).
+
+    Browser-made moves must not end the follow, but the person's own gesture
+    must: wheel up over a streaming transcript, and the position holds while
+    later chunks arrive.
+    """
+    with browser_scenario(built_static, chromium, config) as scenario:
+        page = scenario.page
+        page.set_viewport_size({"width": 900, "height": 700})
+        page.add_style_tag(url=scenario.base + "/static/vendor/bundle/pico.min.css")
+        page.add_style_tag(url=scenario.base + "/static/style.css")
+        _mount_follow_store(page, "conv-wheel", "wheel-follow")
+
+        box = page.evaluate(
+            """() => {
+            // The view mounts below any page content; bring it into the
+            // viewport so the wheel lands on it.
+            const el = document.querySelector('#wheel-follow');
+            el.scrollIntoView({block: 'start'});
+            const r = el.getBoundingClientRect();
+            return {x: r.x + r.width / 2, y: r.y + r.height / 2};
+        }"""
+        )
+        page.mouse.move(box["x"], box["y"])
+        page.mouse.wheel(0, -800)
+        page.wait_for_function(
+            """() => {
+            const el = document.querySelector('#wheel-follow');
+            return el && Boolean(el.querySelector('.scroll-to-bottom'));
+        }""",
+            timeout=SETTLE_TIMEOUT_MS,
+        )
+        held = page.evaluate(
+            """() => {
+            const el = document.querySelector('#wheel-follow');
+            return Math.round(el.scrollTop);
+        }"""
+        )
+        _burst_round(page, chunks=4)
+        page.wait_for_timeout(300)
+        after = page.evaluate(
+            """() => {
+            const el = document.querySelector('#wheel-follow');
+            return {
+                st: Math.round(el.scrollTop),
+                dist: el.scrollHeight - el.scrollTop - el.clientHeight,
+                btn: Boolean(el.querySelector('.scroll-to-bottom')),
+            };
+        }"""
+        )
+        assert after["st"] == held, f"the view chased a scrolled-up user: {held} -> {after}"
+        assert after["btn"] and after["dist"] > 100, after

@@ -1686,6 +1686,54 @@ describe('chat-view bottom follow survives a streaming burst (#2809)', () => {
     expect(el._showScrollBtn).toBe(false);
   });
 
+  it('keeps the follow when the browser clamps after a collapse (#2809)', async () => {
+    const store = createBurstStore();
+    const el = mountBurst(store);
+    await nextFrame();
+    await nextFrame();
+    expect(bottomDistance(el)).toBeLessThanOrEqual(1);
+
+    // A tall thought block collapses as the answer starts: the content
+    // shrinks under the view and the browser clamps scrollTop. The answer
+    // has regrown by the time the scroll event is observed, so the offset
+    // sits far from the tail — with no gesture behind the move. Reading the
+    // distance as a person scrolling away latches the follow off for the
+    // rest of the turn; the report's "next assistant message appears
+    // partially off-screen" state.
+    el.scrollHeight = 800;
+    el.scrollTop = 20;
+    el.dispatchEvent(new Event('scroll'));
+    await nextFrame();
+    await nextFrame();
+
+    expect(el._showScrollBtn).toBe(false);
+    expect(bottomDistance(el)).toBeLessThanOrEqual(1);
+  });
+
+  it('ends the follow on a real scroll gesture mid-stream (#2809)', async () => {
+    const store = createBurstStore();
+    const el = mountBurst(store);
+    await nextFrame();
+    await nextFrame();
+    expect(bottomDistance(el)).toBeLessThanOrEqual(1);
+
+    // A wheel gesture is the person scrolling. The content shrinks under the
+    // drag (a thought block closing) and the tail is far away by the time
+    // the scroll event lands; the gesture, not the geometry, says who moved.
+    el.dispatchEvent(new Event('wheel'));
+    el.scrollHeight = 800;
+    el.scrollTop = 20;
+    el.dispatchEvent(new Event('scroll'));
+    expect(el._showScrollBtn).toBe(true);
+
+    // Their position wins for the rest of the turn.
+    appendBurstMessages(store, el, 1);
+    await nextFrame();
+    await nextFrame();
+    expect(el.scrollTop).toBe(20);
+    expect(el._showScrollBtn).toBe(true);
+  });
+
   it('keeps a scrolled-up user\u2019s position through a burst (#2809)', async () => {
     const store = createBurstStore();
     const el = mountBurst(store);
