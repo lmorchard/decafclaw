@@ -32,6 +32,11 @@ deaf while the blocking call ran:
    per-match line counting inline on the loop during scheduled garden runs;
    the watchdog caught ``pattern.finditer`` on ``MainThread`` mid-freeze
    (#2747).
+10. The config watcher's ``_apply_safe_changes`` ran the full skill-catalog
+    rediscovery (every ``SKILL.md`` read plus a ``tools.py`` AST parse per
+    skill) inline on the main loop when a config edit touched a skill-catalog
+    key; the watchdog caught ``ast.parse`` on ``MainThread`` mid-freeze while
+    ``/ping`` missed three probes (#2814).
 
 The pattern follows ``contrib/skills/scavenger/test_env_exec_event_loop.py``
 (#2216): a ticker task counts event-loop iterations while a fake blocking
@@ -43,6 +48,7 @@ A failing test here means the handler is back to blocking the loop.
 """
 
 import asyncio
+import copy
 import time
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
@@ -1051,4 +1057,65 @@ async def test_vault_link_opportunities_does_not_block_loop_during_title_scan(co
     assert sample.get("advanced", 0) >= NEEDED_TICKS, (
         f"event loop was starved: only {sample.get('advanced', 0)} tick(s) advanced during "
         "the link-opportunity title scan — _scan_link_opportunities is back inline on the loop (#2747)"
+    )
+
+
+# -- 14. Config watcher: skill rediscovery off the loop -----------------------
+#
+# When a config.json edit touched a skill-catalog key, the config watcher ran
+# the full skill rediscovery inline on the main event loop inside
+# ``_apply_safe_changes``: discovery walks every skill root across all tiers,
+# reads each ``SKILL.md`` frontmatter, and AST-parses each ``tools.py`` for
+# name-collision checks. The watchdog capture ``freeze-20261223T033121Z.txt``
+# recorded ``ast.parse`` on ``MainThread`` for over six seconds while ``/ping``
+# missed three probes (#2814). The rediscovery now runs via ``asyncio.to_thread``,
+# matching the other async ``rediscover_skills`` callers.
+
+
+@pytest.mark.asyncio
+async def test_config_watcher_skill_catalog_change_does_not_block_loop(config, monkeypatch):
+    """``_apply_safe_changes`` must offload skill rediscovery (#2814).
+
+    The fake ``rediscover_skills`` (full-catalog discovery: every ``SKILL.md``
+    read plus a ``tools.py`` AST parse per skill) only returns once the loop
+    has proven it is still turning. Run inline on the loop, the ticker cannot
+    advance and the sample is 0 — exactly the production freeze where a config
+    edit silenced the ``/ping`` canary.
+    """
+    from decafclaw import config_watcher
+
+    ticks: list = []
+    done = asyncio.Event()
+    sample: dict = {}
+    calls: list = []
+
+    def fake_rediscover(cfg):
+        calls.append(cfg)
+        _loop_probe(sample, ticks, result=[])()
+        return []
+
+    monkeypatch.setattr("decafclaw.tools.skill_tools.rediscover_skills", fake_rediscover)
+
+    published: list = []
+
+    async def publish(event):
+        published.append(event)
+
+    app_ctx = SimpleNamespace(event_bus=SimpleNamespace(publish=publish))
+    new_config = copy.copy(config)
+    new_config.extra_skill_paths = ["/srv/extra-skills"]
+
+    ticker_task = asyncio.create_task(_ticker(ticks, done))
+    try:
+        await config_watcher._apply_safe_changes(app_ctx, config, new_config, ["extra_skill_paths"])
+    finally:
+        done.set()
+        await ticker_task
+
+    assert calls == [config]
+    assert config.extra_skill_paths == ["/srv/extra-skills"]
+    assert published and published[0]["type"] == "config_changed"
+    assert sample.get("advanced", 0) >= NEEDED_TICKS, (
+        f"event loop was starved: only {sample.get('advanced', 0)} tick(s) advanced during "
+        "skill rediscovery — _rediscover_skills is back inline on the config watcher's loop (#2814)"
     )

@@ -2924,8 +2924,12 @@ def test_browser_subagent_tree_inline(built_static, chromium, config):
         assert "shell" in row_text
 
         # The tree sits under the parent turn: its rows follow every
-        # transcript message row in the chat view.
-        assert page.evaluate(
+        # transcript message row in the chat view. Poll for the invariant
+        # instead of snapshotting once: the tree rides the sessions listing
+        # while message rows mount from the separate history fetch (and
+        # windowed rendering), so a one-shot evaluate can catch the
+        # transient state where the tree is up but no rows are mounted yet.
+        page.wait_for_function(
             """() => {
             const view = document.querySelector('chat-view');
             if (!view) return false;
@@ -2933,7 +2937,8 @@ def test_browser_subagent_tree_inline(built_static, chromium, config):
             const tree = kids.indexOf(view.querySelector('subagent-tree'));
             const msgs = [...view.querySelectorAll('chat-message')].map((m) => kids.indexOf(m));
             return tree > -1 && msgs.length > 0 && msgs.every((i) => i < tree);
-        }"""
+        }""",
+            timeout=15000,
         )
 
         # Collapse, then expand again.
