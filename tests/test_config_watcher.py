@@ -377,6 +377,10 @@ async def test_providers_change_rebuilds_registry(ctx, monkeypatch, tmp_path):
             {"providers": {"p1": {"type": "openai-compat", "url": "http://example.test", "api_key": "k"}}},
         )
         await _wait_for(lambda: "p1" in ctx.config.providers)
+        # The re-scan runs on a worker thread (#2816), so the config value is
+        # visible before discovery finishes. Wait for the effect, not just the
+        # value, or a loaded runner asserts mid-thread.
+        await _wait_for(lambda: calls == [ctx.config])
 
         assert not shutdown_event.is_set()
         assert calls == [ctx.config]
@@ -482,6 +486,7 @@ async def test_skill_catalog_change_rescans(ctx, monkeypatch, tmp_path):
         extra = str(tmp_path / "extra-skills")
         _write_config(tmp_path, {"extra_skill_paths": [extra]})
         await _wait_for(lambda: ctx.config.extra_skill_paths == [extra])
+        await _wait_for(lambda: calls == [ctx.config])
 
         assert not shutdown_event.is_set()
         assert calls == [ctx.config]
@@ -514,6 +519,7 @@ async def test_trusted_workspace_skills_change_rescans(ctx, monkeypatch, tmp_pat
 
         _write_config(tmp_path, {"trusted_workspace_skills": ["people-scout"]})
         await _wait_for(lambda: ctx.config.trusted_workspace_skills == ["people-scout"])
+        await _wait_for(lambda: calls == [ctx.config])
 
         assert not shutdown_event.is_set()
         assert calls == [ctx.config]
@@ -525,6 +531,7 @@ async def test_trusted_workspace_skills_change_rescans(ctx, monkeypatch, tmp_pat
         calls.clear()
         _write_config(tmp_path, {})
         await _wait_for(lambda: ctx.config.trusted_workspace_skills == [])
+        await _wait_for(lambda: calls == [ctx.config])
 
         assert calls == [ctx.config]
     finally:
