@@ -290,9 +290,13 @@ def test_browser_chat_view_bottom_follow_honors_scrolled_up_user_during_burst(bu
         _mount_follow_store(page, "conv-burst-up", "burst-up-follow")
 
         # The user scrolls up to read history; the view must stop following.
+        # Follow intent comes from input (#2825), so the scenario delivers a
+        # real wheel over the transcript first — a bare scrollTop assignment is
+        # the browser moving the offset, which must not count.
         page.evaluate(
             """() => {
             const el = document.querySelector('#burst-up-follow');
+            el.dispatchEvent(new WheelEvent('wheel', { deltaY: -600 }));
             el.scrollTop = 200;
             el.dispatchEvent(new Event('scroll'));
         }"""
@@ -609,3 +613,56 @@ def test_browser_chat_view_bottom_follow_ends_on_real_wheel_gesture(built_static
         )
         assert after["st"] == held, f"the view chased a scrolled-up user: {held} -> {after}"
         assert after["btn"] and after["dist"] > 100, after
+
+
+def test_browser_chat_view_bottom_follow_no_oscillation_on_tall_row(built_static, chromium, config):
+    """A tall approval-sized row must not make the view oscillate (#2825).
+
+    The reopened report: with a shell approval prompt appearing, the view
+    scrolled between two positions rapidly enough that rendering flickered.
+    That is a feedback loop — the old code chose the window from ``scrollTop``
+    and the pin from ``scrollHeight``, and mounting the tall row changed the
+    second, which changed the first. This samples ``scrollTop`` every frame
+    while a 700px row arrives; while following, the offset may only move
+    toward the tail.
+    """
+    with browser_scenario(built_static, chromium, config) as scenario:
+        page = scenario.page
+        page.add_style_tag(url=scenario.base + "/static/vendor/bundle/pico.min.css")
+        page.add_style_tag(url=scenario.base + "/static/style.css")
+        _mount_follow_store(page, "conv-oscillate", "oscillate-follow")
+
+        observed = page.evaluate(
+            """async () => {
+            const el = document.querySelector('#oscillate-follow');
+            const store = window.__followStore;
+            const frame = () => new Promise((r) => requestAnimationFrame(() => r()));
+            const tall = Array.from({ length: 30 }, (_, j) =>
+                `Approval paragraph ${j}: a long command rendering far taller `
+                + 'than the 96px estimate the window math uses.').join('\\n\\n');
+            const out = [{ t: el.scrollTop }];
+            store.currentMessages = [
+                ...store.currentMessages,
+                { role: 'assistant', content: tall, timestamp: 'tall-approval' },
+            ];
+            store.dispatchEvent(new Event('change'));
+            for (let i = 0; i < 8; i++) {
+                await frame();
+                out.push({ t: el.scrollTop });
+            }
+            // The reported trigger: a shell approval prompt appears inside the
+            // scroll container, growing it by another few hundred pixels.
+            store.pendingConfirms = [{ confirmation_id: 'c1', message: tall }];
+            store.dispatchEvent(new Event('change'));
+            for (let i = 0; i < 8; i++) {
+                await frame();
+                out.push({ t: el.scrollTop });
+            }
+            return out;
+        }"""
+        )
+
+        offsets = [s["t"] for s in observed]
+        backward = [i for i in range(1, len(offsets)) if offsets[i] < offsets[i - 1]]
+        assert not backward, f"scrollTop moved backward while following: {offsets}"
+        _assert_pinned(page, "oscillate-follow")

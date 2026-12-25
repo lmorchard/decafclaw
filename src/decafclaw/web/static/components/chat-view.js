@@ -11,9 +11,11 @@ import { parentConvIdOf } from '../lib/conversation-store.js';
 import { provenanceHasItems } from './turn-provenance-row.js';
 import {
   ESTIMATED_ROW_HEIGHT,
+  anchorIndex,
   buildRowKeys,
-  computeTailWindow,
-  computeWindow,
+  rowOffsets,
+  windowAt,
+  windowTail,
 } from '../lib/transcript-window.js';
 
 /** Shared empty message list: a stable reference so "no store" never
@@ -21,27 +23,18 @@ import {
 const EMPTY_MESSAGES = [];
 
 /**
- * Bound on the mount→measure→pin passes #scrollToBottom takes (#2774).
- * Each pass mounts the tail rows, lets them measure, and re-pins; the loop
- * always ends because the budget is finite even if geometry never settles.
+ * Keys that scroll the focused transcript toward older rows (#2825).
+ * A press of one of these is a person leaving the tail, so the layout pass
+ * stops following before the offset moves.
  */
-const BOTTOM_PIN_PASSES = 3;
+const SCROLL_UP_KEYS = new Set(['ArrowUp', 'PageUp', 'Home']);
 
 /**
- * How long after a real scroll gesture — wheel, touch drag, scrollbar press,
- * or a scroll key — a scroll move still counts as the person's (#2809).
- * The browser moves the offset on its own too: scroll anchoring as content
- * grows, and the clamp after content collapses (a thought block closing, the
- * turn-end swap of the streaming widgets for archived rows). Those moves
- * carry no gesture and must never end the follow. Touch momentum keeps
- * scrolling after the finger lifts, so the window outlives the gesture.
+ * Keys that scroll toward the tail (#2825). A press of one of these is a
+ * person asking for the newest messages, so a pass that lands within a
+ * screenful of the tail resumes following.
  */
-const USER_SCROLL_INPUT_MS = 1000;
-
-/** Keys a person presses to scroll the focused transcript (#2809). */
-const SCROLL_KEYS = new Set([
-  'ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', 'Home', 'End', ' ', 'Spacebar',
-]);
+const SCROLL_DOWN_KEYS = new Set(['ArrowDown', 'PageDown', 'End', ' ', 'Spacebar']);
 
 /** Shared empty provenance object. One frozen reference means a row without
  * provenance binds the same object across renders, so a streamed chunk never
@@ -131,7 +124,7 @@ export class ChatView extends LitElement {
     this._resumeFollowing = null;
     this._showContextProvenance = loadShowContextProvenance();
     this._subagents = [];
-    // Empty window until the first #syncWindow: updated() runs before the
+    // Empty window until the first layout: updated() runs before the
     // browser paints, so the first visible frame already mounts only the
     // windowed slice (#2711).
     this._window = { start: 0, end: 0, topHeight: 0, bottomHeight: 0 };
@@ -139,55 +132,46 @@ export class ChatView extends LitElement {
 
   /** Measured row heights in px, keyed by row key (#2711). */
   #rowHeights = new Map();
-  /** Pending rAF handle for a scroll-driven window update (#2711). */
-  #windowRaf = null;
+  /** The one pending layout frame (#2825). Window and scroll offset are
+   * computed and applied together in that single pass, so no second writer
+   * can move the offset under the first. */
+  #layoutRaf = null;
+  /** True while a layout pass is running: a request that arrives mid-pass
+   * sets #layoutAgain instead of starting a second writer (#2825). */
+  #layoutBusy = false;
+  /** A layout request arrived while a pass was running (#2825). */
+  #layoutAgain = false;
   /** Observes mounted rows so height changes re-enter the cache (#2711). */
   #rowObserver = null;
-  /** Set while a load-more prepend is translating the window: blocks
-   * #syncWindow from re-deriving it at the not-yet-adjusted scroll offset
-   * until the anchor rAF lands (#2711). */
+  /** Set while a load-more prepend is translating the window: blocks the
+   * layout pass from re-deriving it at the not-yet-adjusted offset until the
+   * anchor frame lands (#2175). */
   #windowAnchorPending = false;
-  /** True while a bottom-pin chain is converging (#2774): the scroll listener
-   * must not flip the button from geometry that is mid-change. */
-  #pinning = false;
-  /** Set while a pin chain is active and a new follow request arrives
-   * (#2809): the running chain re-reads the latest geometry on its next
-   * pass instead of a sibling chain racing it on shared pin state. */
-  #pinRequested = false;
-  /** Follow intent (#2809): true while the view is at (or was just pinned
-   * to) the tail. Store changes re-pin on this intent instead of sampling
-   * the distance against geometry that a burst has already outgrown — the
-   * one-way latch that ended following for the rest of a turn. Only a
-   * user scroll away (or a pin standing down for one) clears it. */
+  /** Follow intent (#2825): true while the view should track the tail. Only
+   * an input gesture away from the tail clears it, and only an input gesture
+   * that lands at the tail restores it; the offset itself never changes it,
+   * so a browser-made move or a re-window cannot strand the view. */
   #following = true;
-  /** Pending rAF handle for the coalesced follow pin (#2809): a burst of
-   * chunks schedules one pin per frame, not one chain per chunk. */
-  #followRaf = null;
+  /** Set by an input gesture toward the tail (#2825): the next layout pass
+   * that lands within a screenful of the tail resumes following. */
+  #rearmPending = false;
+  /** True while a pointer is pressed on the transcript (#2825): a scrollbar
+   * drag reports no wheel or touch move, only the pointer on the thumb. */
+  #pointerHeld = false;
+  /** scrollTop the last layout pass settled on (#2825). Input handlers
+   * compare a held scrollbar drag against it to learn the direction; it is
+   * never read from a scroll event to change state. */
+  #lastScrollTop = 0;
+  /** The anchor the current pass must restore: the row at the viewport's top
+   * edge, resolved before the mount re-renders (#2825). Null while following,
+   * where the target is the tail rather than a row. */
+  #pendingAnchor = null;
   /** ResizeObserver watching the streaming widgets' boxes (#2809): text
    * that lands after the store change (image load, late markdown render)
    * still pulls a following view down. */
   #streamRO = null;
   /** The streaming widgets #streamRO currently observes (#2809). */
   #streamTargets = [];
-  /** scrollHeight at the last pin, so the next pass knows whether the
-   * geometry moved under the pin (#2774). */
-  #lastPinScrollHeight = 0;
-  /** scrollTop at the last pin, so a pass can tell "the user moved the view"
-   * (stand down) from "the geometry moved under us" (re-pin) (#2774). */
-  #lastPinnedScrollTop = 0;
-  /** scrollTop at the previous scroll event (#2809), so the listener can tell
-   * a downward move (toward the tail) from the browser correcting the offset
-   * upward as content above grows. */
-  #lastSeenScrollTop = 0;
-  /** performance.now() of the last real scroll gesture — wheel, touch drag,
-   * scrollbar press, or a scroll key (#2809). A move with no recent gesture
-   * is the browser keeping the offset on content that changed under it
-   * (scroll anchoring, the clamp after a collapse), never a person. */
-  #userInputAt = -Infinity;
-  /** True while a pointer is pressed on the transcript (#2809). A scrollbar
-   * drag reports no wheel or touch move, only the pointer that grabbed the
-   * thumb, so the press itself is the gesture for as long as it lasts. */
-  #pointerDown = false;
 
   /**
    * Memoized transcript rows: the filtered view of `_messages`. The store
@@ -217,24 +201,40 @@ export class ChatView extends LitElement {
         this.#scrollToBottom();
       }
     }, true);  // capture phase to catch img loads inside child components
-    // A real scroll gesture is the only thing that ends the follow (#2809).
-    // The browser moves the offset on its own too — scroll anchoring as
-    // content grows, the clamp after a collapse — and those moves must not
-    // read as a person scrolling away. Wheel and touch cover the pointing
-    // devices, window keydown covers the keyboard (skipping editable targets
-    // so typing in the composer never counts), and a pressed pointer covers a
-    // scrollbar drag, which reports no wheel or touch move of its own.
-    this._onUserScrollInput = () => { this.#userInputAt = performance.now(); };
-    this.addEventListener('wheel', this._onUserScrollInput, { passive: true });
-    this.addEventListener('touchmove', this._onUserScrollInput, { passive: true });
-    this._onPointerDown = () => {
-      this.#pointerDown = true;
-      this._onUserScrollInput();
+    // Follow intent comes from input, never from the offset (#2825). The
+    // browser moves the offset on its own — scroll anchoring as content
+    // grows, the clamp after a collapse, a window change — and those moves
+    // must not read as a person leaving the tail. A gesture toward older rows
+    // stands the follow down; a gesture toward the tail only asks to resume,
+    // and the layout pass grants it once the view is within a screenful of
+    // the newest messages, because only that pass knows the geometry.
+    this._onWheel = (/** @type {WheelEvent} */ e) => {
+      if (e.deltaY < 0) this.#standDown();
+      else if (e.deltaY > 0) this.#requestRearm();
     };
-    this._onPointerRelease = () => {
-      this.#pointerDown = false;
-      this._onUserScrollInput();
+    this.addEventListener('wheel', this._onWheel, { passive: true });
+    /** Finger position at the previous touchmove, in client px (#2825). */
+    this._touchY = null;
+    this._onTouchStart = (/** @type {TouchEvent} */ e) => {
+      this._touchY = e.touches[0]?.clientY ?? null;
     };
+    this._onTouchMove = (/** @type {TouchEvent} */ e) => {
+      const y = e.touches[0]?.clientY;
+      if (y == null || this._touchY == null) { this._touchY = y ?? null; return; }
+      // A finger moving down the screen pushes content up, which scrolls
+      // toward older rows; moving up asks for the newest.
+      if (y > this._touchY + 4) this.#standDown();
+      else if (y < this._touchY - 4) this.#requestRearm();
+      this._touchY = y;
+    };
+    this._onTouchEnd = () => { this._touchY = null; };
+    this.addEventListener('touchstart', this._onTouchStart, { passive: true });
+    this.addEventListener('touchmove', this._onTouchMove, { passive: true });
+    this.addEventListener('touchend', this._onTouchEnd, { passive: true });
+    // A scrollbar drag reports no wheel or touch move, only the pointer that
+    // grabbed the thumb (#2825).
+    this._onPointerDown = () => { this.#pointerHeld = true; };
+    this._onPointerRelease = () => { this.#pointerHeld = false; };
     this.addEventListener('pointerdown', this._onPointerDown, { passive: true });
     window.addEventListener('pointerup', this._onPointerRelease, { passive: true });
     window.addEventListener('pointercancel', this._onPointerRelease, { passive: true });
@@ -242,7 +242,8 @@ export class ChatView extends LitElement {
       const target = /** @type {HTMLElement} */ (e.target);
       if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA'
         || target.isContentEditable)) return;
-      if (SCROLL_KEYS.has(e.key)) this._onUserScrollInput();
+      if (SCROLL_UP_KEYS.has(e.key)) this.#standDown();
+      else if (SCROLL_DOWN_KEYS.has(e.key)) this.#requestRearm();
     };
     window.addEventListener('keydown', this._onScrollKey, { passive: true });
     this._onStoreChange = () => {
@@ -315,7 +316,7 @@ export class ChatView extends LitElement {
             // repeat() then moves those elements (preserving their state)
             // instead of recreating them (#2711). The anchor rAF below
             // re-pins the scroll offset and recomputes the exact window;
-            // until it lands, #windowAnchorPending keeps #syncWindow from
+            // until it lands, #windowAnchorPending keeps the layout pass from
             // re-deriving the window at the not-yet-adjusted scroll offset.
             const delta = this._messages.length - prevMsgCount;
             const win = this._window;
@@ -336,7 +337,7 @@ export class ChatView extends LitElement {
               // above the viewport (their height lives in the top spacer),
               // and the rows the user was looking at shift by the prepended
               // height (#2175 anchor; window math, #2711).
-              this.#syncWindow();
+              this.#scheduleLayout();
             });
             return;
           }
@@ -346,102 +347,58 @@ export class ChatView extends LitElement {
         // armed for the genuine prepend and fall through to the follow logic.
       }
 
-      // Follow on intent, not on a distance sample (#2809): while the view
-      // is following, every change re-pins through the frame-coalesced
-      // #scheduleFollowPin. Sampling the distance here read geometry a
-      // burst had already outgrown — one miss flipped the button on and
-      // latched following off for the rest of the turn, because nothing
-      // ever re-pinned.
+      // Every change re-runs the one layout pass (#2825). A following view
+      // re-pins to the tail there; a reading view re-restores its anchor. The
+      // pass is the only writer, so a burst of chunks costs one pass per
+      // frame and nothing can be sampled mid-change.
       if (this._scrollOnLoad && this._messages.length > 0) {
         this._scrollOnLoad = false;
-        this.#scheduleFollowPin();
-      } else if (this.#following) {
-        this.#scheduleFollowPin();
-      } else {
-        this._showScrollBtn = true;
+        this.#following = true;
       }
+      if (!this.#following) this._showScrollBtn = true;
+      this.#scheduleLayout();
     };
-    // Track scroll position + auto-load older messages
+    // The scroll listener never decides follow intent and never schedules a
+    // pin (#2825): both read the offset mid-change and fed the per-frame loop
+    // that made the view oscillate. It re-windows after a real move, stands a
+    // held scrollbar drag down when it moved toward older rows, and triggers
+    // load-more near the top.
     this.addEventListener('scroll', () => {
-      // A scroll event while suspended is the browser moving the offset, not
-      // the user: keep the captured follow intent from being overwritten.
-      // While a bottom-pin chain is converging (#2774) the geometry is
-      // mid-change; the chain owns the button state instead of letting a
-      // transient distance flicker it back on.
-      if (this._resumeFollowing === null && !this.#pinning) {
-        // Only a position we did not pin to can be a person's move (#2809).
-        // The echo of our own pin lands at #lastPinnedScrollTop, and the
-        // follow intent — not a distance sampled off mid-change geometry —
-        // decides whether the next frame re-pins. #isUserScrollMove tells a
-        // gesture (and the clamp/anchor moves the browser makes without one)
-        // apart, so a collapsed thought block cannot latch the follow off.
-        const movedDown = this.scrollTop > this.#lastSeenScrollTop;
-        this.#lastSeenScrollTop = this.scrollTop;
-        if (this.scrollTop !== this.#lastPinnedScrollTop) {
-          const nearTail = this.#isNearBottom();
-          if (this.#isUserScrollMove()) {
-            this.#following = nearTail;
-            this._showScrollBtn = !this.#following;
-          } else if (!this.#following && movedDown && this.#isWithinScreenOfTail()) {
-            // Only a deliberate scroll away may clear the follow intent, so a
-            // move that is not one must not leave it cleared (#2809). The
-            // reported symptom is a phone turn that stops keeping up with the
-            // tail with the button up: a drag stands the follow down, the
-            // flick back down is not a deliberate move *away*, and nothing
-            // re-armed it, so every later chunk grew the distance.
-            //
-            // Three conditions keep this from taking a reader's position: the
-            // move must not be a deliberate scroll away, it must be downward,
-            // and it must end within a screenful of the tail. The scroll event
-            // lands a frame after the touch, by which time a chunk has already
-            // pushed the tail past the pin's 100px threshold, so "a screenful"
-            // stands in for "the newest messages".
-            this.#scheduleFollowPin();
-          }
-          if (this.#following) this.#scheduleFollowPin();
-        }
+      if (this._resumeFollowing === null) {
+        if (this.#pointerHeld && this.scrollTop < this.#lastScrollTop) this.#standDown();
+        this.#scheduleLayout();
       }
       if (this._hasMore && !this._loadingMore && this.scrollTop < 100) {
         this.#handleLoadMore();
       }
-      // Move the mounted window to the new scroll position (#2711).
-      this.#scheduleWindowUpdate();
     });
     if (typeof ResizeObserver !== 'undefined') {
       this._resizeObserver = new ResizeObserver(() => {
         if (!this._showScrollBtn) {
           this.#scrollToBottom();
         }
-        // A size change alters the visible slice: re-window at the current
-        // scroll position (also the path that windows a transcript that was
-        // mounted whole while its element was hidden) (#2711).
-        this.#scheduleWindowUpdate();
+        // A size change alters the visible slice: re-window (also the path
+        // that windows a transcript mounted whole while its element was
+        // hidden) (#2711).
+        this.#scheduleLayout();
       });
       this._resizeObserver.observe(this);
       // Row heights feed the window math: observe mounted rows so a height
-      // change (expanded tool result, image load) re-enters the cache
-      // without waiting for the next scroll (#2711). While following, a
-      // height change also owes a pin (#2809): the convergence chain's
-      // passes are bounded, and a tall row whose markdown finishes
-      // rendering after the chain ends would otherwise strand the view
-      // above the tail. Overlapping schedules coalesce through the single
-      // in-flight chain (#pinRequested). The button state gates the pin
-      // the way the host observer's does: a visible button means the user
-      // owns the scroll position.
+      // change (expanded tool result, image load) re-enters the cache without
+      // waiting for the next scroll (#2711). A following view re-pins to the
+      // new tail in the same pass (#2825): measured heights are what the pass
+      // reads, so a tall row whose markdown lands late pulls the view down
+      // without a separate chase.
       this.#rowObserver = new ResizeObserver(() => {
-        this.#scheduleWindowUpdate();
-        if (this.#following && !this._showScrollBtn) this.#scheduleFollowPin();
+        this.#scheduleLayout();
       });
       // The streaming widgets render after the windowed slice and carry no
-      // row key, so #rowObserver never sees them grow; the host observer
-      // sees no size change because the container's box is fixed (#2809).
-      // Watch their boxes so text that lands after the store change — an
-      // image load, a late markdown render — still pulls a following view
-      // down.
+      // row key, so #rowObserver never sees them grow; the host observer sees
+      // no size change because the container's box is fixed (#2809). Watch
+      // their boxes so text that lands after the store change — an image
+      // load, a late markdown render — still pulls a following view down.
       this.#streamRO = new ResizeObserver(() => {
-        if (this.#streamTargets.length > 0 && this.#following && !this._showScrollBtn) {
-          this.#scheduleFollowPin();
-        }
+        if (this.#streamTargets.length > 0) this.#scheduleLayout();
       });
     }
     // Mobile browsers move the scroll offset while the page is hidden or
@@ -496,16 +453,14 @@ export class ChatView extends LitElement {
     this.#streamRO?.disconnect();
     this.#streamRO = null;
     this.#streamTargets = [];
-    if (this.#windowRaf !== null) {
-      cancelAnimationFrame(this.#windowRaf);
-      this.#windowRaf = null;
+    if (this.#layoutRaf !== null) {
+      cancelAnimationFrame(this.#layoutRaf);
+      this.#layoutRaf = null;
     }
-    if (this.#followRaf !== null) {
-      cancelAnimationFrame(this.#followRaf);
-      this.#followRaf = null;
-    }
-    this.removeEventListener('wheel', this._onUserScrollInput);
-    this.removeEventListener('touchmove', this._onUserScrollInput);
+    this.removeEventListener('wheel', this._onWheel);
+    this.removeEventListener('touchstart', this._onTouchStart);
+    this.removeEventListener('touchmove', this._onTouchMove);
+    this.removeEventListener('touchend', this._onTouchEnd);
     this.removeEventListener('pointerdown', this._onPointerDown);
     window.removeEventListener('pointerup', this._onPointerRelease);
     window.removeEventListener('pointercancel', this._onPointerRelease);
@@ -527,11 +482,10 @@ export class ChatView extends LitElement {
         this._onStoreChange();
       }
     }
-    // Keep the mounted window aligned with the current scroll geometry and
-    // feed measured row heights back into the cache (#2711). updated() runs
-    // before the browser paints, so setting _window here re-renders within
-    // the same frame — no flash of unwindowed rows.
-    this.#syncWindow();
+    // Choose the window here, before the browser paints, so the first frame
+    // after a change is already windowed (#2825). The offset is written by
+    // the layout pass, which needs the mounted heights.
+    this.#applyWindowForLayout();
     // Point the streaming-widget observer at the current streaming row(s)
     // (#2809).
     this.#syncStreamingObserver();
@@ -580,54 +534,129 @@ export class ChatView extends LitElement {
   }
 
   /**
-   * Measure mounted rows, then point the window at the current scroll
-   * position (#2711). Setting _window to a changed value re-renders; when
-   * nothing moved, the state is left untouched so updates converge.
+   * Request a layout pass (#2825). Every trigger — a store change, a resize,
+   * a scroll, a measured row growing, a resume — funnels here, and at most
+   * one pass runs per frame.
    */
-  #syncWindow() {
-    // While a load-more prepend is translating the window, the scroll offset
-    // is momentarily stale; re-deriving now would unmount the anchored rows.
-    // The anchor rAF clears the flag and re-syncs at the pinned position.
-    // While a bottom-pin chain converges (#2774), the same staleness applies:
-    // the chain owns the window until it settles. With the single in-flight
-    // chain (#2809) that window is only ever owned for one chase at a time,
-    // so a burst cannot starve this path.
-    if (this.#windowAnchorPending || this.#pinning) return;
-    const { list, keys } = this.#visible();
-    // Feed measured heights into the cache (#2711).
-    this.#measureMountedRows();
-    const w = computeWindow({
-      count: list.length,
-      heightAt: (i) => this.#rowHeights.get(keys[i]) ?? 0,
-      scrollTop: this.scrollTop,
-      viewportHeight: this.clientHeight,
+  #scheduleLayout() {
+    if (this.#layoutRaf !== null) return;
+    this.#layoutRaf = requestAnimationFrame(() => {
+      this.#layoutRaf = null;
+      void this.#runLayout();
     });
-    this.#applyWindow(w);
   }
 
   /**
-   * Mount the tail rows so their real heights enter the cache and the bottom
-   * spacer disappears (#2774). The caller measures the mounted rows and pins
-   * scrollTop; repeating until scrollHeight stabilizes converges on the true
-   * geometry, because unmounted rows only stand in at ESTIMATED_ROW_HEIGHT.
+   * Run layout passes until no request arrives while one is in flight
+   * (#2825). One pass at a time means one writer: nothing can move the offset
+   * between this pass's measure and its write.
    */
-  #mountTail() {
-    const { list, keys } = this.#visible();
-    if (list.length === 0) return;
-    this.#applyWindow(computeTailWindow({
-      count: list.length,
-      heightAt: (i) => this.#rowHeights.get(keys[i]) ?? 0,
-      viewportHeight: this.clientHeight,
-    }));
+  async #runLayout() {
+    if (this.#layoutBusy) { this.#layoutAgain = true; return; }
+    this.#layoutBusy = true;
+    try {
+      do {
+        this.#layoutAgain = false;
+        await this.#layoutPass();
+      } while (this.#layoutAgain);
+    } finally {
+      this.#layoutBusy = false;
+    }
   }
 
-  /** Coalesce scroll-driven window updates to one per frame (#2711). */
-  #scheduleWindowUpdate() {
-    if (this.#windowRaf !== null) return;
-    this.#windowRaf = requestAnimationFrame(() => {
-      this.#windowRaf = null;
-      this.#syncWindow();
-    });
+  /** Running offsets for the current row list (#2825): measured heights with
+   * the estimate standing in for rows that are not mounted.
+   * @param {string[]} keys Row keys, positionally parallel to the rows.
+   */
+  #offsetsFor(keys) {
+    return rowOffsets({ count: keys.length, heightAt: (i) => this.#rowHeights.get(keys[i]) ?? 0 });
+  }
+
+  /**
+   * Choose and apply the window for the current geometry, synchronously
+   * (#2825). updated() calls this before paint, so the first frame after a
+   * change is already windowed and no unwindowed slice flashes.
+   *
+   * Following: the tail. Reading: the rows around the anchor row, the one at
+   * the viewport's top edge. The anchor is remembered for the pass's offset
+   * write, because it must be resolved from the geometry the reader was
+   * looking at, not from the geometry after the mount.
+   */
+  #applyWindowForLayout() {
+    if (this.#windowAnchorPending) return;
+    const { keys } = this.#visible();
+    const count = keys.length;
+    if (count === 0) {
+      this.#applyWindow({ start: 0, end: 0, topHeight: 0, bottomHeight: 0 });
+      return;
+    }
+    const vh = this.clientHeight;
+    const { offsets } = this.#offsetsFor(keys);
+
+    // A gesture toward the tail resumes following once the view is within a
+    // screenful of it (#2825). The pass owns the geometry, so the decision is
+    // made here, against the element's own scrollHeight, never in an input
+    // handler. A screenful rather than the exact end because a chunk can
+    // land between the gesture and this pass.
+    const distance = this.scrollHeight - this.scrollTop - vh;
+    if (this.#rearmPending && vh > 0 && distance <= vh) {
+      this.#following = true;
+      this.#rearmPending = false;
+    }
+
+    if (this.#following) {
+      this.#pendingAnchor = null;
+      this.#applyWindow(windowTail({ offsets, viewportHeight: vh }));
+    } else {
+      const { index, within } = anchorIndex(offsets, this.scrollTop);
+      this.#pendingAnchor = { index, within };
+      this.#applyWindow(windowAt({ offsets, index, within, viewportHeight: vh }));
+    }
+  }
+
+  /**
+   * The one place that moves the offset (#2825).
+   *
+   * Following: pin to the bottom of the rendered box. The tail is fully
+   * mounted and measured, so nothing is left below the viewport and one pass
+   * lands exactly — the old convergence loop existed only to chase an
+   * estimate.
+   *
+   * Reading: restore the anchor row's screen position from the offsets
+   * recomputed with the freshly measured heights. Mounting cannot change
+   * which rows are mounted, so a tall row entering or leaving the window
+   * cannot move the reader, and the window cannot chase the offset.
+   */
+  async #layoutPass() {
+    // A load-more prepend owns the frame until its anchor lands (#2175).
+    if (this.#windowAnchorPending) return;
+    this.#applyWindowForLayout();
+    const { keys } = this.#visible();
+    const count = keys.length;
+    if (count === 0) return;
+    await this.updateComplete;
+    this.#measureMountedRows();
+    const vh = this.clientHeight;
+
+    if (this.#following) {
+      // The browser's own geometry is the truth here: the tail is mounted, so
+      // scrollHeight includes every row below the viewport at its real height.
+      // Computed offsets would land short whenever a row measures differently
+      // from the estimate.
+      this.scrollTop = this.scrollHeight;
+    } else {
+      // Leave a reader's offset alone while a gesture is in flight: writing
+      // scrollTop mid-drag cancels momentum and fights the input (#2825).
+      const anchor = this.#pendingAnchor;
+      const touching = this.#pointerHeld || this._touchY != null;
+      if (!touching && anchor) {
+        const fresh = this.#offsetsFor(keys);
+        const base = fresh.offsets[Math.min(anchor.index, count - 1)] ?? 0;
+        this.scrollTop = Math.max(0, base + anchor.within);
+      }
+    }
+    this.#lastScrollTop = this.scrollTop;
+    this._showScrollBtn = !this.#following;
   }
 
   /**
@@ -649,173 +678,34 @@ export class ChatView extends LitElement {
     for (const t of targets) this.#streamRO.observe(t);
   }
 
+  /** Follow the tail and land there now (#2825). The write is synchronous so
+   * callers that read scrollTop immediately — the resize handler, resume
+   * paths, tests — see it; the layout pass then measures the mounted tail and
+   * corrects the offset against the real heights. */
   #scrollToBottom() {
-    // First pin is synchronous, matching the historical timing: callers
-    // (resize handler, resume paths, tests) that read scrollTop immediately
-    // after this call see the pin land. The convergence passes that follow
-    // refine it as the tail rows measure (#2774).
     this.#following = true;
-    this.#pinNow();
-  }
-
-  /** The immediate pin: land scrollTop at the current scrollHeight, then
-   * run the bounded convergence passes (#2774). */
-  #pinNow() {
-    // Nothing to pin through: writing scrollTop = scrollHeight here would
-    // drop the view to the top for this frame and let the scroll listener
-    // read that as the user's position (a #2711 window update then lands at
-    // the wrong offset). The follow intent stays set; the next change pins
-    // once the content outgrows the viewport.
-    if (this.scrollHeight <= this.clientHeight) {
-      this._showScrollBtn = false;
-      return;
-    }
-    this.scrollTop = this.scrollHeight;
+    this.#rearmPending = false;
     this._showScrollBtn = false;
-    this.#lastPinnedScrollTop = this.scrollTop;
-    this.#lastPinScrollHeight = this.scrollHeight;
-    this.#syncWindow();
-    this.#pinToBottom(BOTTOM_PIN_PASSES);
-  }
-
-  /**
-   * Frame-coalesced follow pin for store-change-driven following (#2809).
-   * The follow intent updates synchronously; the pin itself runs at most
-   * once per frame, at the post-render scrollHeight, so a burst of chunks
-   * costs one chase per frame instead of one contending chain per chunk.
-   * Sibling chains sharing #lastPinnedScrollTop / #lastPinScrollHeight made
-   * each other stand down or declare "converged" against geometry a pending
-   * chunk had already outgrown — the tail was lost and never regained.
-   */
-  #scheduleFollowPin() {
-    this._showScrollBtn = false;
-    this.#following = true;
-    if (this.#followRaf !== null) return;
-    this.#followRaf = requestAnimationFrame(() => {
-      this.#followRaf = null;
-      // The user scrolled away between scheduling this pin and the frame
-      // landing: their position wins (#2809). The scroll listener keeps
-      // the button state consistent when that happens.
-      if (!this.#following) return;
-      this.#pinNow();
-    });
-  }
-
-  /**
-   * Converge the bottom pin (#2774).
-   *
-   * With windowing, scrollHeight only reflects mounted rows: unmounted rows
-   * stand in at ESTIMATED_ROW_HEIGHT, and real rows are often taller. A
-   * single `scrollTop = scrollHeight` therefore lands above the true bottom —
-   * the reported "scrolling resets back into history". Each pass mounts the
-   * tail rows, waits for them to render, measures them, and re-pins; the loop
-   * ends when scrollHeight stops changing, when BOTTOM_PIN_PASSES runs out,
-   * or when the user moves the view (their position wins).
-   *
-   * Single in-flight (#2809): a follow request that arrives while a chain is
-   * active only sets #pinRequested, and the running chain re-reads the latest
-   * geometry on its next pass. One chain means the stand-down and convergence
-   * comparisons never read state a sibling chain has overwritten.
-   * @param {number} passesLeft Remaining mount→measure→pin passes.
-   */
-  async #pinToBottom(passesLeft) {
-    if (this.#pinning) {
-      this.#pinRequested = true;
-      return;
+    if (this.scrollHeight > this.clientHeight) {
+      this.scrollTop = this.scrollHeight;
+      this.#lastScrollTop = this.scrollTop;
     }
-    // Nothing to pin through: claiming the chain here would hold #pinning
-    // across an await for no reason, and #syncWindow ignores the frame while
-    // #pinning is set -- a scroll-driven window update would be dropped
-    // (a #2711 window never moving under a spurious follow pin).
-    if (this.scrollHeight <= this.clientHeight) return;
-    this.#pinning = true;
-    try {
-      while (passesLeft > 0) {
-        this.#pinRequested = false;
-        // A person who moved the view while we were converging wins: stand
-        // down and let their position (and the scroll listener's button
-        // state) rule. Any other move — the browser anchoring or clamping
-        // the offset on content that changed under it — is adopted, and the
-        // pass below re-pins to the new end (#2809).
-        if (this.scrollTop !== this.#lastPinnedScrollTop) {
-          if (this.#isUserScrollMove()) {
-            this.#following = this.#isNearBottom();
-            this._showScrollBtn = !this.#following;
-            return;
-          }
-          this.#lastPinnedScrollTop = this.scrollTop;
-        }
-        // Only chase the tail when there is scrollable overflow to pin
-        // through; with none, the scroll-driven windowing rules as before
-        // (#2711).
-        if (this.scrollHeight <= this.clientHeight) return;
-        this.#mountTail();
-        // Let the mounted rows render before measuring them: reading a rect
-        // forces layout in a browser, and in jsdom the rows exist by the time
-        // updateComplete settles.
-        await this.updateComplete;
-        this.#measureMountedRows();
-        const previous = this.#lastPinScrollHeight;
-        this.scrollTop = this.scrollHeight;
-        this._showScrollBtn = false;
-        this.#lastPinnedScrollTop = this.scrollTop;
-        this.#lastPinScrollHeight = this.scrollHeight;
-        if (this.scrollHeight === previous && !this.#pinRequested) {
-          // Geometry settled at the pinned position and nothing new arrived
-          // while we were measuring: converged.
-          return;
-        }
-        passesLeft--;
-      }
-    } finally {
-      this.#pinning = false;
-    }
+    this.#scheduleLayout();
   }
 
-  /**
-   * Whether the offset moved the way a person scrolls, rather than the way
-   * the browser keeps it on content that changed under it (#2809).
-   *
-   * Two signals say a person moved it:
-   * 1. The content height is unchanged since our last pin. No anchoring or
-   *    clamping is in play then, so whatever moved the offset is a person —
-   *    and a scrollbar drag between chunks produces exactly this.
-   * 2. A real gesture is in progress or recent: a wheel, a touch drag, a
-   *    scroll key, or a pointer pressed on the transcript (a scrollbar
-   *    thumb being held). This is also what re-arms the follow when a touch
-   *    ends at the tail (#2817).
-   *
-   * A move with neither — the browser anchoring the offset as rows mount and
-   * unmount, or clamping it after content collapsed — must never end the
-   * follow: a thought block collapsing as the answer starts otherwise
-   * strands the view for the rest of the turn (#2809). The content height
-   * alone cannot tell those apart, because window churn changes it for
-   * reasons that have nothing to do with the person.
-   * @returns {boolean}
-   */
-  #isUserScrollMove() {
-    if (this.scrollHeight === this.#lastPinScrollHeight) return true;
-    if (this.#pointerDown) return true;
-    return performance.now() - this.#userInputAt < USER_SCROLL_INPUT_MS;
+  /** Stop following the tail: a person is reading older rows (#2825). */
+  #standDown() {
+    this.#following = false;
+    this.#rearmPending = false;
+    this._showScrollBtn = true;
   }
 
-  #isNearBottom() {
-    const threshold = 100;
-    return this.scrollHeight - this.scrollTop - this.clientHeight < threshold;
-  }
-
-  /**
-   * Whether the view sits within a screenful of the tail (#2809).
-   *
-   * The follow re-arm reads this instead of {@link isNearBottom}: the scroll
-   * event arrives a frame after the touch, and a streamed chunk grows the
-   * tail in between, so the exact distance at the end of a flick is already
-   * stale. A screenful still means "at the newest messages", and a reader
-   * further up in history is not dragged down.
-   * @returns {boolean}
-   */
-  #isWithinScreenOfTail() {
-    return this.scrollHeight - this.scrollTop - this.clientHeight < this.clientHeight;
+  /** Ask the next layout pass to resume following if it lands within a
+   * screenful of the tail (#2825). Nothing here reads geometry; the pass
+   * decides once, at the settled offset. */
+  #requestRearm() {
+    this.#rearmPending = true;
+    this.#scheduleLayout();
   }
 
   #handleLoadMore() {
