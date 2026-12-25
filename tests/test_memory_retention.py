@@ -34,9 +34,11 @@ SESSION_CHURN = 2_000
 
 #: Composed turns for the ContextComposer churn. The issue's "multi-thousand
 #: iteration" acceptance bar applies to the session and event-bus churn above
-#: (cheap structures); composition is ~25 ms/turn under tracemalloc, so this
-#: stays in the hundreds to keep the suite fast on the 4-core CI box.
-COMPOSE_TURNS = 500
+#: (cheap structures). Composition is the expensive churn, and a single test
+#: cannot be split across CI shards, so its runtime sets a floor under every
+#: shard job — 200 turns keeps the retention signal (per-turn weakref release
+#: plus the heap-delta backstop) off the critical path.
+COMPOSE_TURNS = 200
 
 #: Warmup passes absorb one-time costs (imports, dict growth, interning) so
 #: the measured delta reflects steady-state retention, not first-run costs.

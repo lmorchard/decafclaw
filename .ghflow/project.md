@@ -31,7 +31,7 @@ worktree:
 
 ## Gates
 - `make fmt` before every commit. `make check` = `install-js check-npm-policy check-message-types check-skill-annotations fmt-check lint typecheck check-js check-browser-assets`; `make test` = `uv run pytest tests/ contrib/skills/`; `make check-tests` = `uv run pytest -m "not integration and not browser" tests/ contrib/skills/` (CI's full non-browser corpus; `check` does not run the suite).
-- CI required: `lint-and-test` (`make check`, then pytest `-m "not integration and not browser"`; locally `make check-tests`) and `js-test` (`make test-js`). Separate jobs: `browser-test` (Playwright chromium, pytest `-m "browser and not integration"`) and `check-tui` (`make check-tui test-tui`). Required checks also run on the merge queue's `merge_group`.
+- CI required: `lint-and-test` and `js-test` (`make test-js`). `lint-and-test` is an aggregator over `make-check` (`make check`) plus `pytest-shard-{1,2,3}`, which split the pytest corpus (`-m "not integration and not browser"`; locally `make check-tests`) three ways via `scripts/ci_shard.py` weighted LPT packing (`scripts/ci_shard_weights.json`). Separate jobs: `browser-test` (Playwright chromium, pytest `-m "browser and not integration"`) and `check-tui` (`make check-tui test-tui`). Required checks also run on the merge queue's `merge_group`.
 - npm policy (#930): direct deps exact-pinned; every Makefile npm install runs `--ignore-scripts` (allowlisted scripts via `npm rebuild`); `make check-npm-policy` gates it. `make install-js` uses `npm ci`; do not `npm install` in `src/decafclaw/web/static/` — dependency changes go through `make vendor`.
 
 ## Generated files
