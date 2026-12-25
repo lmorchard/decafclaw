@@ -352,9 +352,21 @@ def test_browser_mobile_two_detent_sheet(built_static, chromium, config, viewpor
     with browser_scenario(built_static, chromium, config, viewport=viewport) as scenario:
         page = scenario.page
         _goto_chat(page, scenario, conv_id)
+        # #2821: the deck's pills and tiles are <button>s, and Pico gives them
+        # a 0.2s background-color transition. Under CI load a late style flip
+        # (or a resting mouse position landing on a tile) can leave a tile
+        # mid-transition when the color assertions sample it — the computed
+        # value then reads as an interpolated rgba (observed:
+        # rgba(255, 255, 255, 0.992) vs rgb(255, 255, 255)). Disable
+        # transitions for this page so computed styles are final at sample
+        # time, and move the mouse off the deck so no hover state persists.
+        # The assertions still compare final colors, so a real chrome
+        # regression (#2648) still fails them.
+        page.add_style_tag(content="* { transition: none !important; }")
 
         # The single lower-left trigger opens the sheet — no popover exists.
         page.click("chat-input .conversation-actions-btn")
+        page.mouse.move(0, 0)
         page.wait_for_function("() => document.querySelector('conversation-sidebar').hasAttribute('mobile-open')")
         assert page.evaluate("() => document.querySelector('.conversation-menu') === null")
 
