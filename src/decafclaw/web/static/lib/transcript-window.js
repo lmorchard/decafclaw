@@ -1,11 +1,19 @@
 /**
- * Windowed transcript rendering helpers (#2711).
+ * Windowed transcript rendering helpers (#2711, reworked #2825).
  *
  * A long conversation keeps every loaded message in the store but must not
  * keep every row in the DOM. These pure functions compute which rows are
- * mounted (a window around the viewport plus overscan) and how tall the
- * top/bottom spacer elements must be so the browser's scroll geometry —
- * and the #2175 load-more anchor — stays correct while rows come and go.
+ * mounted and how tall the top/bottom spacer elements must be so the
+ * browser's scroll geometry — and the #2175 load-more anchor — stays correct
+ * while rows come and go.
+ *
+ * Every function here derives from one array of running offsets
+ * ({@link rowOffsets}) and takes a row anchor rather than a pixel offset
+ * (#2825). That is deliberate: when the window is chosen from `scrollTop`,
+ * mounting a taller row changes `scrollHeight`, which changes the window,
+ * which changes the offset — a per-frame feedback loop that made the view
+ * oscillate between two positions when a tall approval prompt entered the
+ * window. Keyed to a row, mounting cannot change which rows are mounted.
  *
  * No DOM access here: the component feeds measured row heights in through
  * `heightAt` and renders the returned slice with Lit's `repeat` keyed by
@@ -19,123 +27,126 @@ export const ESTIMATED_ROW_HEIGHT = 96;
 /** Rows mounted above and below the viewport so fast scrolling never exposes a gap. */
 export const OVERSCAN_ROWS = 8;
 
+/** A window with nothing mounted. */
+const EMPTY_WINDOW = { start: 0, end: 0, topHeight: 0, bottomHeight: 0 };
+
 /**
- * Compute the mounted window for a transcript list of `count` rows.
+ * Running offsets for a transcript list, one entry per row boundary (#2825).
  *
- * Heights come from `heightAt(index)`: a measured height in px, or 0 (or any
- * non-positive value) for a row whose height is unknown, in which case
- * `estimate` stands in. Offsets are the running sums of those heights, so
- * the spacers always agree with the window math: whatever is not mounted is
- * represented by spacer height, and the total stays consistent as the window
- * moves.
+ * `offsets[i]` is the content-space top of row i and `offsets[count]` is the
+ * total height, so `offsets[i + 1] - offsets[i]` is row i's height. Unknown
+ * rows stand in at `estimate`. The window math and the scroll anchor share
+ * this one array: an anchor is a row index plus an offset into it, and
+ * restoring it is `offsets[i] + within` from the same computation that chose
+ * the window. Deriving both from one array is what keeps the window and the
+ * scroll offset from disagreeing (#2825).
  *
  * @param {object} opts
  * @param {number} opts.count Number of rows in the list.
  * @param {(index: number) => number} opts.heightAt Measured height in px; 0 when unknown.
- * @param {number} opts.scrollTop Current scroll offset of the container.
- * @param {number} opts.viewportHeight Container client height; ≤0 disables windowing.
- * @param {number} [opts.overscan] Rows mounted above/below the viewport.
  * @param {number} [opts.estimate] Height assumed for unknown rows.
- * @returns {{start: number, end: number, topHeight: number, bottomHeight: number}}
- *   `start`/`end` are the half-open index range to mount; `topHeight` and
- *   `bottomHeight` are the spacer heights standing in for the unmounted
- *   rows above and below.
+ * @returns {{offsets: number[], total: number}}
  */
-export function computeWindow({ count, heightAt, scrollTop, viewportHeight, overscan = OVERSCAN_ROWS, estimate = ESTIMATED_ROW_HEIGHT }) {
-  if (count <= 0) return { start: 0, end: 0, topHeight: 0, bottomHeight: 0 };
-
-  /** Height of row i, estimate standing in for unknown rows. @param {number} i */
-  const hOf = (i) => {
-    const h = heightAt(i);
-    return h > 0 ? h : estimate;
-  };
-
+export function rowOffsets({ count, heightAt, estimate = ESTIMATED_ROW_HEIGHT }) {
   /** @type {number[]} */
   const offsets = new Array(count + 1);
   let total = 0;
   for (let i = 0; i < count; i++) {
     offsets[i] = total;
-    total += hOf(i);
+    const h = heightAt(i);
+    total += h > 0 ? h : estimate;
   }
   offsets[count] = total;
+  return { offsets, total };
+}
+
+/**
+ * The row at the viewport's top edge, and how far into it the viewport starts
+ * (#2825). The window is chosen from this row instead of from `scrollTop`, so
+ * mounting a taller row above the viewport cannot change which rows are
+ * mounted: the anchor row stays the anchor row and its screen position is
+ * restored after the mount.
+ *
+ * @param {number[]} offsets Offsets from {@link rowOffsets}.
+ * @param {number} scrollTop Current scroll offset.
+ * @returns {{index: number, within: number}} Row index and the offset into it.
+ */
+export function anchorIndex(offsets, scrollTop) {
+  const count = offsets.length - 1;
+  if (count <= 0) return { index: 0, within: 0 };
+  const top = Math.max(0, Math.min(scrollTop || 0, offsets[count]));
+  let index = 0;
+  while (index < count - 1 && offsets[index + 1] <= top) index++;
+  return { index, within: top - offsets[index] };
+}
+
+/**
+ * The window covering an anchored row: from `overscan` rows above it down to
+ * the row that reaches the bottom of the viewport, plus `overscan` below
+ * (#2825).
+ *
+ * The spacers come straight from `offsets`, so the mounted slice and the
+ * scroll geometry always agree. Because the input is a row index and an
+ * offset into it, the same inputs produce the same window no matter how tall
+ * the mounted rows turn out to be — the property that stops the window and
+ * the scroll offset from chasing each other.
+ *
+ * @param {object} opts
+ * @param {number[]} opts.offsets Offsets from {@link rowOffsets}.
+ * @param {number} opts.index Anchor row (the row at the viewport's top edge).
+ * @param {number} opts.within Offset into the anchor row.
+ * @param {number} opts.viewportHeight Container client height; ≤0 disables windowing.
+ * @param {number} [opts.overscan] Rows mounted above/below the viewport.
+ * @returns {{start: number, end: number, topHeight: number, bottomHeight: number}}
+ */
+export function windowAt({ offsets, index, within, viewportHeight, overscan = OVERSCAN_ROWS }) {
+  const count = offsets.length - 1;
+  if (count <= 0) return EMPTY_WINDOW;
 
   // No measurable viewport (hidden element, jsdom): mount everything, exactly
   // the pre-windowing behavior.
-  if (viewportHeight <= 0) {
-    return { start: 0, end: count, topHeight: 0, bottomHeight: 0 };
-  }
+  if (!(viewportHeight > 0)) return { start: 0, end: count, topHeight: 0, bottomHeight: 0 };
 
-  const pad = overscan * estimate;
-  const top = Math.max(0, scrollTop || 0);
-  const lo = top - pad;
-  const hi = top + viewportHeight + pad;
-
-  // Rows are contiguous, so "entirely above lo" is a prefix and "starting at
-  // or after hi" is a suffix; both boundaries are found with a linear scan
-  // (O(count) integer adds — negligible against the render it gates).
-  let start = 0;
-  while (start < count && offsets[start] + hOf(start) <= lo) start++;
-  let end = start;
-  while (end < count && offsets[end] < hi) end++;
+  const anchor = Math.max(0, Math.min(index, count - 1));
+  const top = offsets[anchor] + Math.max(0, within);
+  const bottom = top + viewportHeight;
+  const start = Math.max(0, anchor - overscan);
+  let end = anchor;
+  while (end < count && offsets[end] < bottom) end++;
+  end = Math.min(count, end + overscan);
 
   return {
     start,
     end,
     topHeight: offsets[start],
-    bottomHeight: total - offsets[end],
+    bottomHeight: offsets[count] - offsets[end],
   };
 }
 
 /**
- * Tail-anchored window for pinning to the true bottom (#2774).
+ * The tail window: the last rows, covering the viewport plus one overscan
+ * pad, with no bottom spacer (#2825).
  *
- * `computeWindow` derives the window from the current scrollTop, which is
- * only as accurate as the geometry behind it: unmounted rows stand in at
- * `estimate`, and real rows (assistant answers, tool results) are often much
- * taller. Pinning `scrollTop = scrollHeight` to that geometry lands above
- * the true bottom — the "resets back into history" report. This function
- * instead mounts the last rows, so their real heights enter the measurement
- * cache and the bottom spacer disappears (`end === count`,
- * `bottomHeight: 0`). The caller measures the mounted rows and pins;
- * repeating until scrollHeight stabilizes converges on the real geometry.
+ * Mounting the tail is what makes a following view's pin exact: every row
+ * below the viewport is mounted and measured, so the bottom of the rendered
+ * box is the true tail and one pass suffices. The old convergence loop
+ * existed only because a window derived from `scrollTop` could leave
+ * estimated rows below the viewport.
  *
  * @param {object} opts
- * @param {number} opts.count Number of rows in the list.
- * @param {(index: number) => number} opts.heightAt Measured height in px; 0 when unknown.
+ * @param {number[]} opts.offsets Offsets from {@link rowOffsets}.
  * @param {number} opts.viewportHeight Container client height; ≤0 disables windowing.
  * @param {number} [opts.overscan] Rows of estimated height to mount above the viewport.
- * @param {number} [opts.estimate] Height assumed for unknown rows.
  * @returns {{start: number, end: number, topHeight: number, bottomHeight: number}}
  *   Window ending at the last row (`end === count`, `bottomHeight: 0`).
  */
-export function computeTailWindow({ count, heightAt, viewportHeight, overscan = OVERSCAN_ROWS, estimate = ESTIMATED_ROW_HEIGHT }) {
-  if (count <= 0) return { start: 0, end: 0, topHeight: 0, bottomHeight: 0 };
+export function windowTail({ offsets, viewportHeight, overscan = OVERSCAN_ROWS }) {
+  const count = offsets.length - 1;
+  if (count <= 0) return EMPTY_WINDOW;
+  if (!(viewportHeight > 0)) return { start: 0, end: count, topHeight: 0, bottomHeight: 0 };
 
-  /** Height of row i, estimate standing in for unknown rows. @param {number} i */
-  const hOf = (i) => {
-    const h = heightAt(i);
-    return h > 0 ? h : estimate;
-  };
-
-  /** @type {number[]} */
-  const offsets = new Array(count + 1);
-  let total = 0;
-  for (let i = 0; i < count; i++) {
-    offsets[i] = total;
-    total += hOf(i);
-  }
-  offsets[count] = total;
-
-  // No measurable viewport (hidden element, jsdom): mount everything,
-  // exactly the pre-windowing behavior.
-  if (viewportHeight <= 0) {
-    return { start: 0, end: count, topHeight: 0, bottomHeight: 0 };
-  }
-
-  // Mount from the tail until the mounted span covers the viewport plus one
-  // overscan pad. Measured heights replace estimates as they land, so later
-  // passes mount fewer (taller) or more (shorter) rows and converge.
-  const target = viewportHeight + overscan * estimate;
+  const total = offsets[count];
+  const target = viewportHeight + overscan * ESTIMATED_ROW_HEIGHT;
   let start = count - 1;
   while (start > 0 && total - offsets[start] < target) start--;
 

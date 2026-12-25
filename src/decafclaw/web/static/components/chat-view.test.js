@@ -256,8 +256,21 @@ describe('chat-view load-more scroll anchoring (#2175)', () => {
     return { store, el };
   }
 
+  /** A person's gesture toward older rows (#2825). The component takes follow
+   * intent from input, so a test that means "the user scrolled" dispatches the
+   * gesture a browser would deliver before the offset moves. */
+  function gestureUp(el) {
+    el.dispatchEvent(new WheelEvent('wheel', { deltaY: -100 }));
+  }
+
+  /** A person's gesture back toward the tail (#2825). */
+  function gestureDown(el) {
+    el.dispatchEvent(new WheelEvent('wheel', { deltaY: 100 }));
+  }
+
   /** User sits at the top of the transcript; a scroll event arms load-more. */
   function triggerLoadMore(el) {
+    gestureUp(el);
     el.scrollTop = 0;
     el.dispatchEvent(new Event('scroll'));
   }
@@ -1087,6 +1100,84 @@ describe('chat-view bottom follow reaches the true bottom (#2774)', () => {
     expect(bottomDistance(el)).toBeLessThanOrEqual(1);
     expect(mountedRowKeys(el).length).toBeLessThanOrEqual(40);
   });
+
+  it('never moves the offset backward while following a tall row (#2825)', async () => {
+    // The reported flicker was two stable positions alternating per frame
+    // when a tall approval prompt entered the mounted window: the old code
+    // derived the window from scrollTop and the pin from scrollHeight, so
+    // mounting the tall row and re-windowing fed each other. Content only
+    // grows here, so any backward step in scrollTop is that loop.
+    const store = createFollowStore(200);
+    const el = mountFollow(store);
+    await el.updateComplete;
+    await nextFrame();
+    await el.updateComplete;
+    await nextFrame();
+    expect(bottomDistance(el)).toBeLessThanOrEqual(1);
+
+    const before = el.scrollTop;
+    store.currentMessages = [
+      ...store.currentMessages,
+      { role: 'assistant', content: 'Approve this command?', timestamp: 'tall' },
+    ];
+    store.dispatchEvent(new Event('change'));
+
+    /** @type {number[]} */
+    const samples = [before];
+    for (let i = 0; i < 6; i++) {
+      await nextFrame();
+      await el.updateComplete;
+      samples.push(el.scrollTop);
+    }
+
+    for (let i = 1; i < samples.length; i++) {
+      expect(samples[i]).toBeGreaterThanOrEqual(samples[i - 1]);
+    }
+    expect(bottomDistance(el)).toBeLessThanOrEqual(1);
+  });
+
+  it('does not move a reader when tall rows stream in below (#2825)', async () => {
+    const store = createFollowStore(200);
+    const el = mountFollow(store);
+    await el.updateComplete;
+    await nextFrame();
+    await el.updateComplete;
+    await nextFrame();
+
+    // A person scrolls up into history: the follow stands down.
+    el.dispatchEvent(new WheelEvent('wheel', { deltaY: -100 }));
+    el.scrollTop = 1200;
+    el.dispatchEvent(new Event('scroll'));
+    await nextFrame();
+    await el.updateComplete;
+    await nextFrame();
+
+    const parked = el.scrollTop;
+    const parkedKeys = mountedRowKeys(el);
+
+    // A turn streams tall rows below the reader. Nothing they are looking at
+    // changes, so their offset and their mounted rows must not either.
+    store.currentMessages = [
+      ...store.currentMessages,
+      { role: 'assistant', content: 'streamed answer', timestamp: 'stream-1' },
+      { role: 'assistant', content: 'another streamed answer', timestamp: 'stream-2' },
+    ];
+    store.dispatchEvent(new Event('change'));
+    await nextFrame();
+    await el.updateComplete;
+    await nextFrame();
+    await el.updateComplete;
+
+    expect(el.scrollTop).toBe(parked);
+    expect(el._showScrollBtn).toBe(true);
+    // The row in the middle of what the reader was looking at is still
+    // mounted, and the window stayed bounded. Overscan rows at the edges may
+    // differ: a row measured taller than the estimate refines its own
+    // boundary, which is invisible above and below the viewport.
+    const middle = parkedKeys[Math.floor(parkedKeys.length / 2)];
+    expect(mountedRowKeys(el)).toContain(middle);
+    expect(mountedRowKeys(el).length).toBeLessThanOrEqual(40);
+  });
 });
 
 describe('chat-view streamed-chunk update economy (#2707)', () => {
@@ -1328,6 +1419,18 @@ describe('chat-view bounded transcript window (#2711)', () => {
     return new Promise((resolve) => requestAnimationFrame(resolve));
   }
 
+  /** A person's gesture toward older rows (#2825): the component takes follow
+   * intent from input, so a test meaning "the user scrolled" dispatches the
+   * gesture a browser would deliver before the offset moves. */
+  function gestureUp(el) {
+    el.dispatchEvent(new WheelEvent('wheel', { deltaY: -100 }));
+  }
+
+  /** A person's gesture back toward the tail (#2825). */
+  function gestureDown(el) {
+    el.dispatchEvent(new WheelEvent('wheel', { deltaY: 100 }));
+  }
+
   /** Store with `count` unique messages; timestamps t0..tN-1 so row keys are stable. */
   function createHugeStore(count = 2000, overrides = {}) {
     return Object.assign(new EventTarget(), {
@@ -1393,9 +1496,13 @@ describe('chat-view bounded transcript window (#2711)', () => {
 
   it('moves the mounted window with scroll and stays bounded', async () => {
     const el = await mountHuge(createHugeStore(2000));
-    expect(mountedRows(el).some((m) => m.content === 'message 0')).toBe(true);
+    // A chat opens at the newest message, so the first window is the tail.
+    expect(mountedRows(el).some((m) => m.content === 'message 1999')).toBe(true);
 
-    // Scroll deep into the transcript: row 1000 starts at 1000×96 = 96,000px.
+    // A person scrolls deep into the transcript: row 1000 starts at
+    // 1000×96 = 96,000px. The gesture is what stands the follow down, so the
+    // window re-derives around the anchor instead of re-pinning the tail.
+    gestureUp(el);
     el.scrollTop = 96 * 1000;
     el.dispatchEvent(new Event('scroll'));
     await nextFrame();
@@ -1414,7 +1521,9 @@ describe('chat-view bounded transcript window (#2711)', () => {
     // math is deterministic in jsdom, which performs no layout.
     const el = await mountHuge(store, { scrollHeight: 2000 * 96 });
 
-    // User sits at the top: a scroll event arms load-more.
+    // User sits at the top: a gesture stands the follow down, then a scroll
+    // event arms load-more.
+    gestureUp(el);
     el.scrollTop = 50;
     el.dispatchEvent(new Event('scroll'));
     expect(store.loadMoreCalls).toBe(1);
@@ -1459,6 +1568,14 @@ describe('chat-view bounded transcript window (#2711)', () => {
       tool_call_id: 'call-2',
     };
     const el = await mountHuge(store);
+
+    // A chat opens at the tail, so row 2 is unmounted until the reader
+    // scrolls up to it.
+    gestureUp(el);
+    el.scrollTop = 0;
+    el.dispatchEvent(new Event('scroll'));
+    await nextFrame();
+    await el.updateComplete;
 
     const rowEl = mountedRows(el).find((m) => m.toolCallId === 'call-2');
     expect(rowEl).toBeTruthy();
@@ -1508,6 +1625,18 @@ describe('chat-view bottom follow survives a streaming burst (#2809)', () => {
 
   function nextFrame() {
     return new Promise((resolve) => requestAnimationFrame(resolve));
+  }
+
+  /** A person's gesture toward older rows (#2825): the component takes follow
+   * intent from input, so a test meaning "the user scrolled" dispatches the
+   * gesture a browser would deliver before the offset moves. */
+  function gestureUp(el) {
+    el.dispatchEvent(new WheelEvent('wheel', { deltaY: -100 }));
+  }
+
+  /** A person's gesture back toward the tail (#2825). */
+  function gestureDown(el) {
+    el.dispatchEvent(new WheelEvent('wheel', { deltaY: 100 }));
   }
 
   /** Store with `count` unique messages; timestamps t0..tN-1 so row keys
@@ -1656,6 +1785,7 @@ describe('chat-view bottom follow survives a streaming burst (#2809)', () => {
 
     // A drag up stands the follow down mid-turn -- the phone case in the
     // reopened report.
+    gestureUp(el);
     el.scrollTop = 100;
     el.dispatchEvent(new Event('scroll'));
     expect(el._showScrollBtn).toBe(true);
@@ -1668,6 +1798,7 @@ describe('chat-view bottom follow survives a streaming burst (#2809)', () => {
     await nextFrame();
 
     // The flick back down: a downward move that ends at the tail.
+    gestureDown(el);
     el.scrollTop = el.scrollHeight;
     el.dispatchEvent(new Event('scroll'));
     await nextFrame();
@@ -1720,7 +1851,7 @@ describe('chat-view bottom follow survives a streaming burst (#2809)', () => {
     // A wheel gesture is the person scrolling. The content shrinks under the
     // drag (a thought block closing) and the tail is far away by the time
     // the scroll event lands; the gesture, not the geometry, says who moved.
-    el.dispatchEvent(new Event('wheel'));
+    gestureUp(el);
     el.scrollHeight = 800;
     el.scrollTop = 20;
     el.dispatchEvent(new Event('scroll'));
@@ -1741,6 +1872,7 @@ describe('chat-view bottom follow survives a streaming burst (#2809)', () => {
     await nextFrame();
 
     // The user scrolls up to read history: following must stop.
+    gestureUp(el);
     el.scrollTop = 100;
     el.dispatchEvent(new Event('scroll'));
     expect(el._showScrollBtn).toBe(true);
