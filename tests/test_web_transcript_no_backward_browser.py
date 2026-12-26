@@ -1,18 +1,17 @@
 """Browser scenario for #2825: what a bottom-following transcript guarantees.
 
-Samples the gap between the view and the bottom on every animation frame
-across a realistic hostile sequence — a tall streaming answer, an approval
-prompt appearing and being answered, and a finished turn.
+Samples the gap between the view and the bottom **after paint** on every
+animation frame across a realistic hostile sequence — a tall streaming
+answer, an approval prompt appearing and being answered, and a finished turn.
 
-Measured, on the same scenario:
+The sample is taken in a `setTimeout(0)` scheduled from the frame callback,
+because everything that runs inside that callback happens before paint. An
+earlier version sampled at callback entry and measured 2173px in one version
+and 1317px in the next; both were the sampler reading before the layout pass
+wrote, in the same frame, so neither was ever painted (#2827).
 
-* before #2825, the view fell 2173px behind the bottom at one frame;
-* after #2825, 1317px at one frame, then pinned.
-
-Both recover on the following frame, so the guarantee this scenario asserts
-is bounded recovery plus a pinned end state — not an absence of transient.
-Removing the transient needs the offset owned by something other than a
-per-frame JS write; see the issue that records the measurement.
+The guarantee is therefore the strong one: a following transcript is never
+painted behind the bottom, not even for a single frame.
 """
 
 import pytest
@@ -31,15 +30,19 @@ def _start_trace(page, view_id):
         const el = document.querySelector('#' + viewId);
         window.__trace = [];
         window.__stopTrace = false;
+        // Everything in a frame callback runs before paint, so read in a
+        // timer: that observes the frame the person actually saw (#2827).
         const sample = () => {
-            const box = document.querySelector('#' + viewId);
-            if (box) {
-                window.__trace.push({
-                    top: box.scrollTop,
-                    h: box.scrollHeight,
-                    gap: box.scrollHeight - box.scrollTop - box.clientHeight,
-                });
-            }
+            setTimeout(() => {
+                const box = document.querySelector('#' + viewId);
+                if (box) {
+                    window.__trace.push({
+                        top: box.scrollTop,
+                        h: box.scrollHeight,
+                        gap: box.scrollHeight - box.scrollTop - box.clientHeight,
+                    });
+                }
+            }, 0);
             if (!window.__stopTrace) requestAnimationFrame(sample);
         };
         requestAnimationFrame(sample);
@@ -162,10 +165,11 @@ def test_browser_transcript_never_steps_backwards(built_static, chromium, config
             };
         }"""
         )
-    # The view may be behind the bottom for at most one painted frame while a
-    # row's async content grows; it must never stay there.
-    assert report["stale"] <= 1, (
-        f"view was behind the bottom for {report['stale']} frames, worst "
+    # A following transcript must never be painted behind the bottom, not even
+    # for one frame. The sample is taken after paint, so a stale sample here is
+    # a frame a person could have seen.
+    assert report["stale"] == 0, (
+        f"view was painted behind the bottom for {report['stale']} frames, worst "
         f"{report['worstGap']}px at frame {report['at']} of {report['frames']}; "
         f"tail={report['tail']}"
     )
