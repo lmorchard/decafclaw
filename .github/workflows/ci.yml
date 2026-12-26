@@ -16,9 +16,19 @@ on:
 # status check is preserved by the aggregator job at the bottom: rulesets
 # match required checks by exact job name, and a matrix would report names
 # like `pytest-shard (1)` that the ruleset cannot require.
+#
+# Every job sets `timeout-minutes` (#2824). Without it the only backstop is
+# GitHub's 6-hour default, so a hang holds a required check -- and the runner
+# -- for hours without ever naming the test; `pytest-shard-2` did exactly that
+# for 28 minutes on 2026-12-25 while its siblings finished in ~2. Limits are
+# sized at 5-10x the observed wall time on a green run so a cold dependency
+# cache still fits: make-check 63s, shards 121/125/145s, browser-test 86s,
+# js-test 67s, check-tui 15s, lint-and-test 2s. Per-test bounds come from
+# pytest-timeout in pyproject.toml; this is the whole-job backstop.
 jobs:
   make-check:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v6
 
@@ -60,6 +70,7 @@ jobs:
   # dots-style progress is more readable.
   pytest-shard-1:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v6
 
@@ -90,6 +101,7 @@ jobs:
 
   pytest-shard-2:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v6
 
@@ -114,6 +126,7 @@ jobs:
 
   pytest-shard-3:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v6
 
@@ -146,6 +159,7 @@ jobs:
     if: ${{ !cancelled() }}
     needs: [make-check, pytest-shard-1, pytest-shard-2, pytest-shard-3]
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     steps:
       - name: Verify dependencies succeeded
         if: >-
@@ -170,6 +184,7 @@ jobs:
   # Playwright version bump does not re-download Chromium.
   browser-test:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v6
 
@@ -200,6 +215,7 @@ jobs:
 
   js-test:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v6
 
@@ -219,6 +235,7 @@ jobs:
   # once rather than per target.
   check-tui:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v6
 

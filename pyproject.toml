@@ -71,6 +71,7 @@ dev = [
     "pyright>=1.1.408",
     "pytest>=9.0.2",
     "pytest-asyncio>=1.3.0",
+    "pytest-timeout>=2.3.1",
     "pytest-xdist>=3.6.0",
     "pyyaml>=6.0.3",
     "ruff>=0.11.0",
@@ -107,7 +108,21 @@ filterwarnings = [
 #     default suite. They cost money, hit rate limits, and aren't run in CI.
 #     Run them explicitly via `make test-integration` (which overrides the
 #     marker filter and disables parallelism to avoid concurrent API calls).
-addopts = "-n auto --dist=worksteal -m 'not integration'"
+#   - `--timeout=120 --timeout-method=signal` bounds a single test (#2824).
+#     Without it a hang is indistinguishable from a slow test and the only
+#     backstop is GitHub's 6-hour job limit, which holds a required check all
+#     that time without ever naming the test. `signal` raises inside the
+#     blocked test, so the traceback points at it and the rest of the shard
+#     still runs; `thread` dumps every thread's stack and then `os._exit`s,
+#     which discards the session report. Both were measured against the
+#     #2823 shape (a `time.sleep` behind `asyncio.to_thread`): `signal`
+#     reported the test in the final summary but the session then spent
+#     asyncio's 300s executor-join before exiting (5m00s at `--timeout=5`),
+#     while `thread` exited in 5s with only a stack dump. The join tail is
+#     why the CI jobs also carry `timeout-minutes`: 120s + 300s still fits
+#     inside a 15-minute shard. Drop the bound for a debugging session with
+#     `--timeout=0`.
+addopts = "-n auto --dist=worksteal -m 'not integration' --timeout=120 --timeout-method=signal"
 markers = [
     "integration: marks tests that hit real LLM APIs (opt in with: -m integration)",
     "browser: marks tests that launch Playwright browsers; CI runs them in a separate job (make test-browser)",
