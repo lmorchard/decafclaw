@@ -407,6 +407,19 @@ def test_browser_mobile_two_detent_sheet(built_static, chromium, config, viewpor
         }"""
         )
 
+        # #2821: the tiles fade in, and a computed style sampled mid-transition
+        # reports the blended color (`rgba(253, 254, 255, 0.992)`). Wait for
+        # every animation in the sidebar to settle before reading the colors,
+        # so the assertion compares the final values.
+        page.wait_for_function(
+            """() => {
+            const sidebar = document.querySelector('conversation-sidebar');
+            return sidebar !== null
+                && sidebar.getAnimations({ subtree: true })
+                    .every((animation) => animation.playState !== 'running');
+        }"""
+        )
+
         # #2648: pills and tiles render as the design's card tiles — card
         # background, 1px muted border — not Pico's default button chrome.
         card = page.evaluate(
