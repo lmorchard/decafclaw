@@ -114,6 +114,17 @@ addopts = "-n auto --dist=worksteal -m 'not integration'"
 # modular suite runs in ~3 minutes total, so no single test legitimately
 # needs five minutes.
 timeout = 300
+# Diagnostic bound (#2824): dump every thread's stack to stderr once one test
+# has run this long. pytest-timeout's signal method cannot interrupt a wait
+# that ignores task cancellation — `asyncio.to_thread` in the config watcher is
+# one — which is why a shard on 2026-12-27 held its check for 20m30s and then
+# reported nothing. 180s is nearly five times the slowest test file (37.9s) and
+# fires before `timeout` above, so the dump lands while the test is still stuck.
+# The dump goes to the real stderr fd rather than pytest's capture, so it
+# reaches the job log and survives the job being cancelled afterwards.
+# Exit-on-timeout stays off here because `make test-integration` makes real
+# LLM calls that can legitimately outrun 180s; CI turns it on per run.
+faulthandler_timeout = 180
 markers = [
     "integration: marks tests that hit real LLM APIs (opt in with: -m integration)",
     "browser: marks tests that launch Playwright browsers; CI runs them in a separate job (make test-browser)",
