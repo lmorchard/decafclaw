@@ -79,6 +79,49 @@ def test_pytest_has_a_per_test_timeout():
     )
 
 
+def test_pytest_dumps_stacks_before_the_test_timeout():
+    """A hang must leave a traceback in the log, not just a timeout.
+
+    pytest-timeout cannot interrupt a wait that ignores task cancellation, so
+    the failing test on 2026-12-27 produced no stack at all. faulthandler's
+    timer is independent of the test's own execution, so its dump is the only
+    artefact that survives a stuck shard.
+    """
+    ini = tomllib.loads(PYPROJECT.read_text(encoding="utf-8")).get("tool", {}).get("pytest", {}).get("ini_options", {})
+    dump = ini.get("faulthandler_timeout")
+    assert dump is not None, (
+        "pyproject.toml has no faulthandler_timeout; a hang that pytest-timeout "
+        "cannot interrupt would leave no traceback in the job log"
+    )
+    assert isinstance(dump, int) and not isinstance(dump, bool) and dump > 0, (
+        f"faulthandler_timeout must be a positive integer of seconds, got {dump!r}"
+    )
+    assert dump < ini["timeout"], (
+        f"faulthandler_timeout ({dump}s) must fire before timeout ({ini['timeout']}s), or the dump never lands"
+    )
+
+
+@pytest.mark.parametrize("job_name", ["pytest-shard-1", "pytest-shard-2", "pytest-shard-3"])
+def test_ci_fails_a_shard_when_a_test_hangs(job_name: str):
+    """A hung test must fail its shard quickly, not merely be recorded.
+
+    The dump alone leaves the shard waiting for pytest-timeout, which cannot
+    interrupt an uninterruptible wait; exit-on-timeout ends the process at
+    faulthandler_timeout instead. It is enabled in CI only, because real
+    integration runs locally can legitimately outlast the diagnostic bound.
+    """
+    job = _jobs().get(job_name)
+    assert job is not None, f"{job_name} is missing from ci.yml"
+    commands = [step.get("run", "") for step in job.get("steps", [])]
+    test_steps = [c for c in commands if "pytest" in c]
+    assert test_steps, f"{job_name} runs no pytest step"
+    assert any("faulthandler_exit_on_timeout=true" in c for c in test_steps), (
+        f"{job_name} does not pass faulthandler_exit_on_timeout=true, so a hang "
+        "holds the required check until the job timeout instead of exiting at "
+        "faulthandler_timeout"
+    )
+
+
 @pytest.mark.parametrize("job_name", ["lint-and-test"])
 def test_required_check_job_is_bounded(job_name: str):
     """The aggregator is the required status check; it must not be open-ended."""
