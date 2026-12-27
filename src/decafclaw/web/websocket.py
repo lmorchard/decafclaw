@@ -2357,7 +2357,12 @@ async def websocket_terminal(websocket: WebSocket, config, registry) -> None:
                 ctrl = json.loads(text)
                 mtype = ctrl.get("type")
                 if mtype == "input":
-                    await registry.write_input(session, ctrl["data"].encode("utf-8"))
+                    # One writer per PTY (#2841): every viewer after the first is
+                    # read-only, and a refusal is reported back rather than
+                    # silently dropping the keystrokes.
+                    result = await registry.write_input(session, send_bytes, ctrl["data"].encode("utf-8"))
+                    if result != "ok":
+                        await websocket.send_json({"type": "input_refused", "reason": result})
                 elif mtype == "resize":
                     await registry.set_viewport(session, id(websocket), int(ctrl["cols"]), int(ctrl["rows"]))
                     size = registry._min_viewport(session)

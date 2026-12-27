@@ -20,6 +20,13 @@ log = logging.getLogger(__name__)
 
 _READ_CHUNK = 64 * 1024
 
+# Outcomes of TerminalRegistry.write_input (#2841). A string rather than a bool
+# so the route can tell "you are a read-only viewer" apart from "the write
+# failed", and say so, instead of both reading as a failure.
+WRITE_OK = "ok"
+WRITE_REFUSED = "refused"
+WRITE_FAILED = "failed"
+
 # Stable tab id for the visor terminal pane (issue #2172): the Quake-style
 # drop-down shell in the web UI connects to /ws/terminal/{conv_id}/visor and
 # the registry get-or-spawns the session behind it, so hide/reveal toggles
@@ -51,6 +58,14 @@ class TerminalSession:
     # window is stored per session because the dataclass has no config.
     last_output_at: float | None = None
     working_window: float = 2.0
+    # One writer per PTY (#2841). Several viewers may attach — two browser tabs,
+    # the visor plus a canvas tab — but only `owner` may type: two input streams
+    # into one shell interleave, and nothing would be able to refuse the second.
+    # `attach_order` records when each viewer attached so ownership can pass to
+    # the longest-attached one when the owner leaves.
+    owner: object | None = None
+    attach_order: dict = field(default_factory=dict)
+    attach_seq: int = 0
 
     @property
     def stopped(self) -> bool:
@@ -218,7 +233,28 @@ class TerminalRegistry:
             await sink(chunk)
         except Exception as exc:  # slow/broken client — drop it, never stall others
             log.debug("terminal sink drop conv=%s: %s", session.conv_id, exc)
-            session.attached.discard(sink)
+            self._drop_viewer(session, sink)
+
+    def _drop_viewer(self, session, sink):
+        """Forget one viewer everywhere, passing the pen if it held it (#2841).
+
+        Called from three places — an explicit detach, a failed replay, and a
+        failing live send — so ownership cannot leak to a viewer that is gone.
+        """
+        session.attached.discard(sink)
+        session.attach_order.pop(id(sink), None)
+        self._json_sinks.get(id(session), {}).pop(id(sink), None)
+        if session.owner is not sink:
+            return
+        session.owner = None
+        remaining = [s for s in session.attached if id(s) in session.attach_order]
+        if remaining:
+            session.owner = min(remaining, key=lambda s: session.attach_order[id(s)])
+            log.debug(
+                "terminal owner passed conv=%s tab=%s to the longest-attached viewer",
+                session.conv_id,
+                session.tab_id,
+            )
 
     async def _on_eof(self, session):
         loop = asyncio.get_running_loop()
@@ -321,14 +357,18 @@ class TerminalRegistry:
             return  # idempotent: a re-attaching sink gets no second replay
         replay = bytes(session.buffer)
         session.attached.add(send_bytes)
+        session.attach_seq += 1
+        session.attach_order[id(send_bytes)] = session.attach_seq
         self._json_sinks.setdefault(id(session), {})[id(send_bytes)] = send_json
+        if session.owner is None:
+            # First attacher types; every later one is read-only (#2841).
+            session.owner = send_bytes
         if replay:
             try:
                 await send_bytes(replay)
             except Exception as exc:  # same rule as _send: drop the one viewer
                 log.debug("terminal replay drop conv=%s: %s", session.conv_id, exc)
-                session.attached.discard(send_bytes)
-                self._json_sinks.get(id(session), {}).pop(id(send_bytes), None)
+                self._drop_viewer(session, send_bytes)
                 return
         if session.stopped:
             # The retained output is now on screen; tell the viewer the shell
@@ -346,15 +386,29 @@ class TerminalRegistry:
                 log.debug("terminal stopped-notify drop conv=%s: %s", session.conv_id, exc)
 
     async def detach(self, session, send_bytes):
-        session.attached.discard(send_bytes)
-        self._json_sinks.get(id(session), {}).pop(id(send_bytes), None)
+        self._drop_viewer(session, send_bytes)
 
     # -- input / resize ------------------------------------------------------
-    async def write_input(self, session, data: bytes):
+    async def write_input(self, session, sender, data: bytes) -> str:
+        """Write input, but only from the session's owner (#2841).
+
+        Returns one of WRITE_OK, WRITE_REFUSED (this viewer is read-only) or
+        WRITE_FAILED (the fd write raised). The caller reports the outcome, so a
+        second viewer learns it is read-only instead of silently losing keys.
+        """
+        if session.owner is not sender:
+            log.debug(
+                "terminal input refused conv=%s tab=%s: not the writer",
+                session.conv_id,
+                session.tab_id,
+            )
+            return WRITE_REFUSED
         try:
             self._os.write(session.fd, data)
         except OSError as exc:
             log.debug("terminal write drop conv=%s: %s", session.conv_id, exc)
+            return WRITE_FAILED
+        return WRITE_OK
 
     def _min_viewport(self, session):
         if not session.viewports:

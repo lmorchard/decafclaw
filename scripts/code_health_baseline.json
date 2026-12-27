@@ -221,9 +221,9 @@
       "cc": 31
     },
     "src/decafclaw/web/websocket.py": {
-      "lines": 2371,
+      "lines": 2376,
       "cc": 69,
-      "_reason": "#2744: `_forward_message_complete` must stop dropping a suppressed cross-session wake (10 lines: the suppressed-peer check and the sender fields it forwards) so an open tab shows a handled delivery instead of nothing. 2206 -> 2219. #2710: streamed chunk deltas coalesce into timed frames (chunk delta state on _ConvEventContext plus the cancel/flush/drop/timer helpers and the boundary calls that resolve them), 2219 -> 2307. #2735: in-place edit-and-resend adds the `_handle_edit_message` transport handler (guards, error frames) and the `conversation_truncated` forwarder in the dispatch tables this file owns, 2307 -> 2367. #2840: the terminal route sends `terminal_state` on attach, 2367 -> 2371."
+      "_reason": "#2744: `_forward_message_complete` must stop dropping a suppressed cross-session wake (10 lines: the suppressed-peer check and the sender fields it forwards) so an open tab shows a handled delivery instead of nothing. 2206 -> 2219. #2710: streamed chunk deltas coalesce into timed frames (chunk delta state on _ConvEventContext plus the cancel/flush/drop/timer helpers and the boundary calls that resolve them), 2219 -> 2307. #2735: in-place edit-and-resend adds the `_handle_edit_message` transport handler (guards, error frames) and the `conversation_truncated` forwarder in the dispatch tables this file owns, 2307 -> 2367. #2841: the terminal route reports a refused keystroke from a read-only viewer instead of dropping it, 2367 -> 2371 for `terminal_state` on attach (#2840), then -> 2376 for the read-only refusal branch (#2841)."
     },
     "src/decafclaw/widgets.py": {
       "cc": 32
