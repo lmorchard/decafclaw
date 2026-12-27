@@ -666,3 +666,109 @@ def test_browser_chat_view_bottom_follow_no_oscillation_on_tall_row(built_static
         backward = [i for i in range(1, len(offsets)) if offsets[i] < offsets[i - 1]]
         assert not backward, f"scrollTop moved backward while following: {offsets}"
         _assert_pinned(page, "oscillate-follow")
+
+
+def _distance(page, view_id):
+    """Distance in px between the view's bottom edge and the content end."""
+    return page.evaluate(
+        """(viewId) => {
+        const el = document.querySelector('#' + viewId);
+        return el ? el.scrollHeight - el.scrollTop - el.clientHeight : null;
+    }""",
+        view_id,
+    )
+
+
+def test_browser_chat_view_bottom_follow_rests_within_the_last_page(built_static, chromium, config):
+    """The three scroll positions near the end of the transcript (#2845).
+
+    Reported live: at the end of a conversation the view jumped sharply over
+    the last page, with no position in between — it snapped either to the
+    bottom or to a full page above. The cause was the re-arm threshold: a
+    downward gesture resumed following from anywhere within a *screenful* of
+    the tail, so the last page had no resting position. Passing a screenful
+    then stood the follow down, and the reading pass restored the anchor row at
+    the viewport's top edge, which is a page up.
+
+    A slop instead of a screenful gives the last page resting positions: only a
+    gesture that actually ends at the tail resumes following. The three
+    positions below are the whole contract, so each is asserted in order —
+    partway up, at the tail, and more than a screenful up.
+    """
+    with browser_scenario(built_static, chromium, config) as scenario:
+        page = scenario.page
+        page.add_style_tag(url=scenario.base + "/static/vendor/bundle/pico.min.css")
+        page.add_style_tag(url=scenario.base + "/static/style.css")
+        _mount_follow_store(page, "conv-rest", "rest-follow")
+
+        geometry = page.evaluate(
+            """() => {
+            const el = document.querySelector('#rest-follow');
+            return { scrollHeight: el.scrollHeight, clientHeight: el.clientHeight };
+        }"""
+        )
+        vh = geometry["clientHeight"]
+        assert geometry["scrollHeight"] > vh * 2, (
+            f"the transcript must be taller than two viewports for the last-page positions to exist: {geometry}"
+        )
+
+        # 1. A drag that ends partway through the last page rests there. The
+        #    downward gesture in the same block is what used to snap it to the
+        #    bottom.
+        page.evaluate(
+            """() => {
+            const el = document.querySelector('#rest-follow');
+            el.dispatchEvent(new WheelEvent('wheel', { deltaY: -120 }));
+            el.scrollTop = el.scrollHeight - el.clientHeight - 200;
+            el.dispatchEvent(new Event('scroll'));
+            el.dispatchEvent(new WheelEvent('wheel', { deltaY: 30 }));
+            el.dispatchEvent(new Event('scroll'));
+        }"""
+        )
+        page.wait_for_timeout(400)
+        partway = _distance(page, "rest-follow")
+        assert 24 < partway < vh, (
+            f"a position {partway}px from the tail did not hold: a downward "
+            f"gesture partway up the last page must not resume following"
+        )
+
+        # 2. A gesture that ends at the tail resumes following and pins there.
+        page.evaluate(
+            """() => {
+            const el = document.querySelector('#rest-follow');
+            el.scrollTop = el.scrollHeight;
+            el.dispatchEvent(new Event('scroll'));
+            el.dispatchEvent(new WheelEvent('wheel', { deltaY: 12 }));
+        }"""
+        )
+        _assert_pinned(page, "rest-follow", "gesture at the tail")
+
+        # 3. More than a screenful up, the view holds its position and offers
+        #    the ride back down. A chunk arriving must not drag it to the tail.
+        page.evaluate(
+            """() => {
+            const el = document.querySelector('#rest-follow');
+            el.dispatchEvent(new WheelEvent('wheel', { deltaY: -1200 }));
+            el.scrollTop = 150;
+            el.dispatchEvent(new Event('scroll'));
+            el.dispatchEvent(new WheelEvent('wheel', { deltaY: -20 }));
+        }"""
+        )
+        page.wait_for_function(
+            """() => {
+            const el = document.querySelector('#rest-follow');
+            return el && Boolean(el.querySelector('.scroll-to-bottom'));
+        }"""
+        )
+        _burst_round(page)
+        page.wait_for_timeout(400)
+        held = page.evaluate(
+            """() => {
+            const el = document.querySelector('#rest-follow');
+            return { scrollTop: el.scrollTop, distance: el.scrollHeight - el.scrollTop - el.clientHeight };
+        }"""
+        )
+        assert abs(held["scrollTop"] - 150) <= 40, (
+            f"a reader 150px down the history was moved to {held['scrollTop']}px when a chunk arrived: {held}"
+        )
+        assert held["distance"] > vh, f"a reader more than a screenful up was pulled toward the tail: {held}"
