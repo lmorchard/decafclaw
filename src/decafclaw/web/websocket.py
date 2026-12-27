@@ -2326,7 +2326,9 @@ async def websocket_terminal(websocket: WebSocket, config, registry) -> None:
         # registry is in-memory only, so a server restart leaves every
         # terminal tab pointing at nothing. reason="no_session" tells the
         # widget this is a tombstone to close, not a shell that just exited.
-        await websocket.send_json({"type": "session_ended", "reason": "no_session", "exit_status": None})
+        await websocket.send_json(
+            {"type": "session_ended", "reason": "no_session", "exit_status": None, "state": "stopped"}
+        )
         await websocket.close()
         return
 
@@ -2341,6 +2343,8 @@ async def websocket_terminal(websocket: WebSocket, config, registry) -> None:
     # here. The marker still lands after the replay.
     await registry.attach(session, send_bytes, send_json)
     await websocket.send_json({"type": "buffer_replay_done"})
+    # Progress state (#2840): working / running / stopped, sent on attach.
+    await websocket.send_json({"type": "terminal_state", "state": session.state()})
     try:
         while True:
             msg = await websocket.receive()

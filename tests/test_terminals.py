@@ -1,6 +1,7 @@
 import asyncio
 import dataclasses
 import os
+import time
 
 import pytest
 
@@ -146,7 +147,7 @@ async def test_eof_notify_reports_exited_reason():
     # the reason field is what this test is about.
     await reg._on_eof(s)
 
-    assert seen == [{"type": "session_ended", "reason": "exited", "exit_status": -1}]
+    assert seen == [{"type": "session_ended", "reason": "exited", "exit_status": -1, "state": "stopped"}]
 
 
 def test_viewport_min_computation():
@@ -337,7 +338,7 @@ async def test_stopped_shell_replays_final_output_and_reports_exit():
 
     await reg.attach(s, sink, send_json)
     assert bytes(out) == b"\r\n"  # PTY translates the newline to CRLF
-    assert ended == [{"type": "session_ended", "reason": "exited", "exit_status": 0}]
+    assert ended == [{"type": "session_ended", "reason": "exited", "exit_status": 0, "state": "stopped"}]
 
 
 @pytest.mark.asyncio
@@ -503,3 +504,67 @@ def test_agent_terminal_handle_exposes_no_pty_access():
             exposed.append(method_name)
 
     assert not exposed, f"Agent terminal handle must NOT expose PTY-access methods, but found: {exposed}"
+
+
+# ---------------------------------------------------------------------------
+# Progress state (issue #2840)
+# ---------------------------------------------------------------------------
+
+
+def test_state_is_pure_over_recorded_progress():
+    """working / running / stopped from last_output_at, with the boundary
+    exact: a chunk exactly `working_window` old is no longer working."""
+    s = _session(working_window=2.0, last_output_at=100.0)
+    assert s.state(now=100.0) == "working"
+    assert s.state(now=101.9) == "working"
+    assert s.state(now=102.0) == "running"  # boundary: elapsed == window
+    assert s.state(now=500.0) == "running"
+    # exit_status wins over any recent output
+    s.exit_status = 0
+    assert s.state(now=100.0) == "stopped"
+
+
+def test_state_without_any_output_is_running():
+    """A session that never produced a byte is alive and quiet, not working."""
+    s = _session()
+    assert s.last_output_at is None
+    assert s.state(now=1e9) == "running"
+
+
+def test_state_reads_the_wall_clock_by_default():
+    """No injected clock: the method uses time.monotonic, so a chunk stamped
+    now is working and one stamped long ago is not."""
+    s = _session(working_window=60.0, last_output_at=time.monotonic())
+    assert s.state() == "working"
+    s.last_output_at = time.monotonic() - 3600.0
+    assert s.state() == "running"
+
+
+def test_working_window_default_comes_from_config_and_dataclass():
+    """The documented key exists with the documented default, and the session
+    default matches it so a hand-built session behaves like a spawned one."""
+    assert load_config().terminal.working_window_seconds == 2.0
+    cfg = dataclasses.replace(
+        load_config(),
+        terminal=dataclasses.replace(load_config().terminal, working_window_seconds=7.5),
+    )
+    assert cfg.terminal.working_window_seconds == 7.5
+    assert _session().working_window == 2.0
+
+
+@pytest.mark.asyncio
+@pytest.mark.filterwarnings("ignore:.*use of forkpty.*:DeprecationWarning")
+async def test_spawned_session_records_output_progress():
+    """End to end through spawn: a fresh session has no progress, and once the
+    PTY delivers a byte last_output_at is set."""
+    reg = TerminalRegistry(load_config())
+    s = await reg.spawn("c1", "canvas_1", "s1", cwd="/tmp", shell="/bin/echo")
+    assert s.last_output_at is None
+    for _ in range(200):
+        if s.last_output_at is not None or s.exit_status is not None:
+            break
+        await asyncio.sleep(0.01)
+    assert s.last_output_at is not None
+    # The process may already have exited, which is "stopped" and also correct;
+    # the claim under test is that output was recorded.
+    assert s.state() in {"working", "stopped"}

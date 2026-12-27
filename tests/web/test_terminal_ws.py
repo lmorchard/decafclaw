@@ -61,7 +61,12 @@ def test_terminal_ws_session_not_found_sends_ended(authed_client):
     """
     with authed_client.websocket_connect("/ws/terminal/c1/canvas_1") as ws:
         msg = ws.receive_json()
-        assert msg == {"type": "session_ended", "reason": "no_session", "exit_status": None}
+        assert msg == {
+            "type": "session_ended",
+            "reason": "no_session",
+            "exit_status": None,
+            "state": "stopped",
+        }
 
 
 # ---------------------------------------------------------------------------
@@ -116,6 +121,7 @@ def test_terminal_ws_visor_tab_get_or_spawns(app, http_config, authed_client, st
     with authed_client.websocket_connect("/ws/terminal/c1/visor") as ws:
         assert ws.receive_bytes() == b"hello\n"
         assert ws.receive_json()["type"] == "buffer_replay_done"
+        assert ws.receive_json() == {"type": "terminal_state", "state": "running"}
 
     stub_registry.ensure.assert_awaited_once()
     conv_id, tab_id, cwd, shell = stub_registry.ensure.await_args.args
@@ -144,7 +150,12 @@ def test_terminal_ws_visor_spawn_failure_sends_no_session(app, http_config, auth
 
     with authed_client.websocket_connect("/ws/terminal/c1/visor") as ws:
         msg = ws.receive_json()
-        assert msg == {"type": "session_ended", "reason": "no_session", "exit_status": None}
+        assert msg == {
+            "type": "session_ended",
+            "reason": "no_session",
+            "exit_status": None,
+            "state": "stopped",
+        }
 
 
 def test_terminal_ws_non_visor_tab_never_ensures(app, http_config, authed_client, stub_registry):
@@ -165,6 +176,7 @@ def test_terminal_ws_replays_buffer_then_done(authed_client_with_session):
     with client.websocket_connect("/ws/terminal/c1/canvas_1") as ws:
         assert ws.receive_bytes() == b"hello\n"
         assert ws.receive_json()["type"] == "buffer_replay_done"
+        assert ws.receive_json() == {"type": "terminal_state", "state": "running"}
 
 
 def test_terminal_ws_tolerates_malformed_control_frames(authed_client_with_session):
@@ -174,6 +186,7 @@ def test_terminal_ws_tolerates_malformed_control_frames(authed_client_with_sessi
     client = authed_client_with_session(buffer=b"")
     with client.websocket_connect("/ws/terminal/c1/canvas_1") as ws:
         assert ws.receive_json()["type"] == "buffer_replay_done"
+        assert ws.receive_json()["type"] == "terminal_state"
 
         # Non-JSON text frame.
         ws.send_text("not json{{{")

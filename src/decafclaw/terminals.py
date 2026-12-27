@@ -12,6 +12,7 @@ import pty
 import signal
 import struct
 import termios
+import time
 import uuid
 from dataclasses import dataclass, field
 
@@ -45,10 +46,33 @@ class TerminalSession:
     # terminal.stopped_retention_seconds elapses.
     ended_at: float | None = None
     expiry: asyncio.TimerHandle | None = None
+    # Progress (#2840): monotonic time of the last byte the PTY delivered, and
+    # the window inside which such a byte makes the session "working". The
+    # window is stored per session because the dataclass has no config.
+    last_output_at: float | None = None
+    working_window: float = 2.0
 
     @property
     def stopped(self) -> bool:
         return self.exit_status is not None
+
+    def state(self, now: float | None = None) -> str:
+        """`working`, `running` or `stopped`, from recorded progress (#2840).
+
+        `working` means the PTY delivered bytes within `working_window`, which
+        is the only progress signal we have: nothing here reads the child's CPU
+        or process tree, so a command that is alive and quiet reads as
+        `running` exactly like a bare prompt does. `now` is injected so tests
+        can drive the boundary without sleeping.
+        """
+        if self.exit_status is not None:
+            return "stopped"
+        at = self.last_output_at
+        if at is not None:
+            current = time.monotonic() if now is None else now
+            if current - at < self.working_window:
+                return "working"
+        return "running"
 
 
 class TerminalRegistry:
@@ -113,6 +137,7 @@ class TerminalRegistry:
             shell=shell,
             pid=pid,
             fd=fd,
+            working_window=float(self._config.terminal.working_window_seconds),
         )
         self._sessions[(conv_id, tab_id)] = session
         self._json_sinks[id(session)] = {}
@@ -178,6 +203,9 @@ class TerminalRegistry:
         self._handle_output(session, chunk)
 
     def _handle_output(self, session, chunk: bytes):
+        # Record progress before forwarding (#2840): a viewer that reads the
+        # state right after this chunk must already see "working".
+        session.last_output_at = time.monotonic()
         session.buffer.extend(chunk)
         cap = self._config.terminal.buffer_bytes
         if len(session.buffer) > cap:
@@ -218,7 +246,14 @@ class TerminalRegistry:
         # tombstone the client closes on sight.
         for send_json in list(self._json_sinks.get(id(session), {}).values()):
             try:
-                await send_json({"type": "session_ended", "reason": "exited", "exit_status": session.exit_status})
+                await send_json(
+                    {
+                        "type": "session_ended",
+                        "reason": "exited",
+                        "exit_status": session.exit_status,
+                        "state": session.state(),
+                    }
+                )
             except Exception as exc:
                 log.debug("terminal ended-notify drop: %s", exc)
         try:
@@ -299,7 +334,14 @@ class TerminalRegistry:
             # The retained output is now on screen; tell the viewer the shell
             # is gone and with what status, so it can offer a restart (#2839).
             try:
-                await send_json({"type": "session_ended", "reason": "exited", "exit_status": session.exit_status})
+                await send_json(
+                    {
+                        "type": "session_ended",
+                        "reason": "exited",
+                        "exit_status": session.exit_status,
+                        "state": session.state(),
+                    }
+                )
             except Exception as exc:
                 log.debug("terminal stopped-notify drop conv=%s: %s", session.conv_id, exc)
 
