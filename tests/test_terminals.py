@@ -301,11 +301,92 @@ async def test_real_pty_echo_and_cleanup():
     await reg.attach(s, sink, lambda m: asyncio.sleep(0))
     # echo with no args prints a newline then exits → reader hits EOF
     for _ in range(200):
-        if reg.get("c1", "canvas_1") is None:
+        if s.exit_status is not None:
             break
         await asyncio.sleep(0.01)
-    assert reg.get("c1", "canvas_1") is None  # cleaned up on EOF
     assert s.exit_status == 0
+    # Retained after exit so a reconnecting viewer can read the output
+    # (#2839); the entry is dropped when the retention window lapses.
+    assert reg.get("c1", "canvas_1") is s
+    assert s.expiry is not None
+    await reg.kill_sessions_for_conv("c1")
+
+
+@pytest.mark.asyncio
+@pytest.mark.filterwarnings("ignore:.*use of forkpty.*:DeprecationWarning")
+async def test_stopped_shell_replays_final_output_and_reports_exit():
+    """#2839: after the shell exits, a reconnecting viewer gets the retained
+    output and then a `session_ended` frame carrying the exit status."""
+    reg = TerminalRegistry(load_config())
+    s = await reg.spawn("c1", "canvas_1", "s1", cwd="/tmp", shell="/bin/echo")
+    for _ in range(200):
+        if s.exit_status is not None:
+            break
+        await asyncio.sleep(0.01)
+    assert s.exit_status == 0
+    assert reg.get("c1", "canvas_1") is s  # retained, not dropped
+
+    out = bytearray()
+    ended = []
+
+    async def sink(chunk):
+        out.extend(chunk)
+
+    async def send_json(msg):
+        ended.append(msg)
+
+    await reg.attach(s, sink, send_json)
+    assert bytes(out) == b"\r\n"  # PTY translates the newline to CRLF
+    assert ended == [{"type": "session_ended", "reason": "exited", "exit_status": 0}]
+
+
+@pytest.mark.asyncio
+@pytest.mark.filterwarnings("ignore:.*use of forkpty.*:DeprecationWarning")
+async def test_restart_replaces_a_stopped_session():
+    """#2839: restart hands back a fresh PTY under the same key."""
+    reg = TerminalRegistry(load_config())
+    old = await reg.spawn("c1", "canvas_1", "s1", cwd="/tmp", shell="/bin/echo")
+    for _ in range(200):
+        if old.exit_status is not None:
+            break
+        await asyncio.sleep(0.01)
+
+    new = await reg.restart("c1", "canvas_1", "/tmp", "/bin/sh")
+    assert new is not old
+    assert new.pid != old.pid
+    assert new.exit_status is None
+    assert reg.get("c1", "canvas_1") is new
+    await reg.kill(new, grace=0.1)
+
+
+@pytest.mark.asyncio
+async def test_retention_expiry_discards_the_entry_and_its_timer():
+    """#2839: a retained session is dropped once the window lapses."""
+    cfg = dataclasses.replace(load_config())
+    cfg = dataclasses.replace(cfg, terminal=dataclasses.replace(cfg.terminal, stopped_retention_seconds=0.05))
+    reg = TerminalRegistry(cfg)
+    s = _session(exit_status=0)
+    reg._sessions[("c1", "canvas_1")] = s
+    reg._schedule_expiry(s)
+    assert s.expiry is not None
+
+    await asyncio.sleep(0.2)
+    assert reg.get("c1", "canvas_1") is None
+    assert s.expiry is None
+
+
+@pytest.mark.asyncio
+async def test_kill_sessions_for_conv_cancels_the_retention_timer():
+    """#2839: closing a chat must not leave a timer behind."""
+    reg = TerminalRegistry(load_config())
+    s = _session(exit_status=0)
+    reg._sessions[("c1", "canvas_1")] = s
+    reg._schedule_expiry(s)
+    handle = s.expiry
+
+    await reg.kill_sessions_for_conv("c1")
+    assert reg.get("c1", "canvas_1") is None
+    assert handle.cancelled()
 
 
 @pytest.mark.asyncio
