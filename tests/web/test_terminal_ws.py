@@ -76,8 +76,16 @@ def stub_registry(app):
     portal loop — these tests pin the route's wiring, not the fork itself
     (tests/test_terminals.py covers real spawns)."""
     registry = MagicMock()
+
     # The route awaits these; a plain MagicMock would raise TypeError.
-    registry.attach = AsyncMock()
+    # attach() owns the replay (#2838), so the stub must model that contract
+    # or the route's "replay arrives before buffer_replay_done" guarantee is
+    # not exercised at all.
+    async def _attach(session, send_bytes, send_json):
+        if session.buffer:
+            await send_bytes(bytes(session.buffer))
+
+    registry.attach = AsyncMock(side_effect=_attach)
     registry.detach = AsyncMock()
     registry.drop_viewport = AsyncMock()
     app.state.terminal_registry = registry

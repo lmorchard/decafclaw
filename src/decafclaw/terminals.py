@@ -199,8 +199,27 @@ class TerminalRegistry:
 
     # -- attach / detach -----------------------------------------------------
     async def attach(self, session, send_bytes, send_json):
+        """Register a viewer and replay the retained output (#2838).
+
+        The snapshot and the registration happen in one synchronous block: the
+        PTY reader is a selector callback, so it cannot append between them.
+        Registering first and snapshotting later — what the WS route did before
+        this — let a chunk that arrived in that gap reach the client twice,
+        once as a live chunk and again inside the replay.
+        """
+        if send_bytes in session.attached:
+            return  # idempotent: a re-attaching sink gets no second replay
+        replay = bytes(session.buffer)
         session.attached.add(send_bytes)
         self._json_sinks.setdefault(id(session), {})[id(send_bytes)] = send_json
+        if not replay:
+            return
+        try:
+            await send_bytes(replay)
+        except Exception as exc:  # same rule as _send: drop the one viewer
+            log.debug("terminal replay drop conv=%s: %s", session.conv_id, exc)
+            session.attached.discard(send_bytes)
+            self._json_sinks.get(id(session), {}).pop(id(send_bytes), None)
 
     async def detach(self, session, send_bytes):
         session.attached.discard(send_bytes)
