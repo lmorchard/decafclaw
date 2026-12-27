@@ -6,7 +6,14 @@ import time
 import pytest
 
 from decafclaw.config import load_config
-from decafclaw.terminals import TerminalRegistry, TerminalSession, default_terminal_target
+from decafclaw.terminals import (
+    WRITE_FAILED,
+    WRITE_OK,
+    WRITE_REFUSED,
+    TerminalRegistry,
+    TerminalSession,
+    default_terminal_target,
+)
 
 
 def _session(**kw) -> TerminalSession:
@@ -568,3 +575,111 @@ async def test_spawned_session_records_output_progress():
     # The process may already have exited, which is "stopped" and also correct;
     # the claim under test is that output was recorded.
     assert s.state() in {"working", "stopped"}
+
+
+# ---------------------------------------------------------------------------
+# One writer per PTY (issue #2841)
+# ---------------------------------------------------------------------------
+
+
+class _FdDouble:
+    """Records writes so a refusal can be told apart from a real write."""
+
+    def __init__(self, fail=False):
+        self.writes = []
+        self.fail = fail
+
+    def write(self, fd, data):
+        if self.fail:
+            raise OSError("boom")
+        self.writes.append(bytes(data))
+        return len(data)
+
+
+def _writer():
+    async def _bytes(_chunk):  # noqa: ARG001
+        return None
+
+    async def _json(_msg):  # noqa: ARG001
+        return None
+
+    return _bytes, _json
+
+
+@pytest.mark.asyncio
+async def test_second_viewer_cannot_write_to_the_pty():
+    """The first attacher owns input; a later one is read-only, and its bytes
+    never reach the fd."""
+    fd = _FdDouble()
+    reg = TerminalRegistry(load_config(), os_module=fd)
+    s = _session()
+    first_b, first_j = _writer()
+    second_b, second_j = _writer()
+    await reg.attach(s, first_b, first_j)
+    await reg.attach(s, second_b, second_j)
+
+    assert await reg.write_input(s, second_b, b"stolen\n") == WRITE_REFUSED
+    assert fd.writes == []
+    # ...while the owner's input goes through.
+    assert await reg.write_input(s, first_b, b"mine\n") == WRITE_OK
+    assert fd.writes == [b"mine\n"]
+
+
+@pytest.mark.asyncio
+async def test_owner_handover_promotes_the_longest_attached_viewer():
+    """When the owner detaches, the viewer that has been attached longest takes
+    the pen; a viewer that attached later still cannot write."""
+    fd = _FdDouble()
+    reg = TerminalRegistry(load_config(), os_module=fd)
+    s = _session()
+    owner_b, owner_j = _writer()
+    second_b, second_j = _writer()
+    third_b, third_j = _writer()
+    await reg.attach(s, owner_b, owner_j)
+    await reg.attach(s, second_b, second_j)
+    await reg.attach(s, third_b, third_j)
+
+    await reg.detach(s, owner_b)
+
+    assert s.owner is second_b
+    assert await reg.write_input(s, third_b, b"later\n") == WRITE_REFUSED
+    assert await reg.write_input(s, second_b, b"promoted\n") == WRITE_OK
+    assert fd.writes == [b"promoted\n"]
+
+
+@pytest.mark.asyncio
+async def test_no_owner_means_no_writer():
+    """A session nobody has attached to accepts no input: there is no writer,
+    so every sender is refused rather than silently writing."""
+    fd = _FdDouble()
+    reg = TerminalRegistry(load_config(), os_module=fd)
+    b, j = _writer()
+    assert await reg.write_input(_session(), b, b"x") == WRITE_REFUSED
+    assert fd.writes == []
+
+
+@pytest.mark.asyncio
+async def test_dropped_owner_passes_the_pen_and_failed_write_is_reported():
+    """A failing live send drops the viewer through the same path as detach, so
+    ownership cannot leak; and an fd error is WRITE_FAILED, not a refusal."""
+    reg = TerminalRegistry(load_config())
+    s = _session()
+    bad_b, bad_j = _writer()
+    good_b, good_j = _writer()
+
+    async def failing(_chunk):
+        raise RuntimeError("socket gone")
+
+    await reg.attach(s, failing, bad_j)
+    await reg.attach(s, good_b, good_j)
+    assert s.owner is failing
+    await reg._send(s, failing, b"chunk")
+    assert s.owner is good_b  # pen followed the surviving viewer
+    assert failing not in s.attached
+
+    fd = _FdDouble(fail=True)
+    reg2 = TerminalRegistry(load_config(), os_module=fd)
+    s2 = _session()
+    b2, j2 = _writer()
+    await reg2.attach(s2, b2, j2)
+    assert await reg2.write_input(s2, b2, b"x") == WRITE_FAILED

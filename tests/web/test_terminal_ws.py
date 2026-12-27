@@ -224,7 +224,16 @@ async def test_ws_handler_serves_real_spawned_session(http_config):
     # when the handler connects — unlike a one-shot command that exits first.
     session = await registry.spawn("c1", "canvas_1", "s1", cwd="/tmp", shell="/bin/cat")
     try:
-        await registry.write_input(session, b"ping-42\n")
+        # Input is only accepted from the attached writer (#2841), so attach a
+        # viewer first — the same order the route uses.
+        async def _sink(chunk: bytes) -> None:  # noqa: ARG001 - not asserted here
+            return None
+
+        async def _noop_json(msg: dict) -> None:  # noqa: ARG001
+            return None
+
+        await registry.attach(session, _sink, _noop_json)
+        assert await registry.write_input(session, _sink, b"ping-42\n") == "ok"
         # Wait on the real signal (buffer fills), not a fixed sleep.
         for _ in range(200):
             if b"ping-42" in bytes(session.buffer):
