@@ -2336,10 +2336,10 @@ async def websocket_terminal(websocket: WebSocket, config, registry) -> None:
     async def send_json(obj: dict) -> None:
         await websocket.send_json(obj)
 
+    # attach() replays the retained tail before returning (#2838), so the
+    # replay and the live stream are ordered by one owner instead of racing
+    # here. The marker still lands after the replay.
     await registry.attach(session, send_bytes, send_json)
-    # Replay ring buffer, then signal done.
-    if session.buffer:
-        await websocket.send_bytes(bytes(session.buffer))
     await websocket.send_json({"type": "buffer_replay_done"})
     try:
         while True:

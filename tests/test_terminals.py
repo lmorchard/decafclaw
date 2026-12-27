@@ -56,6 +56,70 @@ async def test_broadcast_fans_out_and_drops_failing_sink():
 
 
 @pytest.mark.asyncio
+async def test_attach_replays_retained_output():
+    reg = TerminalRegistry(load_config())
+    s = _session(buffer=bytearray(b"earlier output\n"))
+    got = []
+
+    async def sink(chunk):
+        got.append(chunk)
+
+    await reg.attach(s, sink, lambda m: asyncio.sleep(0))
+    assert got == [b"earlier output\n"]
+
+
+@pytest.mark.asyncio
+async def test_attach_replay_is_exactly_once_when_a_chunk_arrives_mid_send():
+    """The bug in #2838: the route attached, then read the buffer. A chunk
+    arriving in that gap went out as a live chunk *and* inside the replay, so
+    the client rendered it twice. The chunk here is emitted from inside the
+    replay send, which is the same window."""
+    reg = TerminalRegistry(load_config())
+    s = _session(buffer=bytearray(b"old"))
+    got = []
+
+    async def sink(chunk):
+        got.append(chunk)
+        await asyncio.sleep(0)
+        if len(got) == 1:
+            reg._handle_output(s, b"new")  # PTY reader fires during the replay
+
+    await reg.attach(s, sink, lambda m: asyncio.sleep(0))
+    for _ in range(50):
+        if b"".join(got) == b"oldnew":
+            break
+        await asyncio.sleep(0.01)
+    assert b"".join(got) == b"oldnew"
+
+
+@pytest.mark.asyncio
+async def test_attach_twice_from_the_same_sink_does_not_replay_twice():
+    reg = TerminalRegistry(load_config())
+    s = _session(buffer=bytearray(b"once"))
+    got = []
+
+    async def sink(chunk):
+        got.append(chunk)
+
+    await reg.attach(s, sink, lambda m: asyncio.sleep(0))
+    await reg.attach(s, sink, lambda m: asyncio.sleep(0))
+    assert got == [b"once"]
+
+
+@pytest.mark.asyncio
+async def test_attach_replay_failure_drops_only_that_viewer():
+    reg = TerminalRegistry(load_config())
+    s = _session(buffer=bytearray(b"tail"))
+
+    async def failing(chunk):
+        raise RuntimeError("socket already closed")
+
+    await reg.attach(s, failing, lambda m: asyncio.sleep(0))
+    assert failing not in s.attached
+    assert id(failing) not in reg._json_sinks.get(id(s), {})
+
+
+@pytest.mark.asyncio
 async def test_eof_notify_reports_exited_reason():
     """EOF on the PTY means the shell itself exited — `reason: "exited"`.
 
