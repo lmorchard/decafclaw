@@ -483,6 +483,12 @@ class TerminalConfig:
     # output so a reconnecting viewer can read it (#2839). 0 disables
     # retention: the session is dropped as soon as the shell exits.
     stopped_retention_seconds: float = 900.0
+    # A session counts as "working" while the PTY delivered bytes within this
+    # many seconds (#2840). This is the only progress signal available: nothing
+    # reads the child's CPU or process tree, so a quiet-but-alive command reads
+    # as "running" the same way a bare prompt does. 0 disables the working
+    # state, making every live session "running".
+    working_window_seconds: float = 2.0
 
 
 @dataclass
