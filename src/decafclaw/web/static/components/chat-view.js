@@ -31,10 +31,21 @@ const SCROLL_UP_KEYS = new Set(['ArrowUp', 'PageUp', 'Home']);
 
 /**
  * Keys that scroll toward the tail (#2825). A press of one of these is a
- * person asking for the newest messages, so a pass that lands within a
- * screenful of the tail resumes following.
+ * person asking for the newest messages, so a pass that lands at the tail
+ * resumes following.
  */
 const SCROLL_DOWN_KEYS = new Set(['ArrowDown', 'PageDown', 'End', ' ', 'Spacebar']);
+
+/**
+ * How close to the tail a gesture must end to resume following (#2845).
+ *
+ * A slop, not a screenful. The pass measures after the mount has absorbed the
+ * chunk that landed between the gesture and the pass, so absorbing a chunk no
+ * longer requires the decision to cover a screenful — and a screenful left the
+ * last page with no resting position, so the view snapped either to the bottom
+ * or to the row above it.
+ */
+const REARM_SLOP_PX = 24;
 
 /** Shared empty provenance object. One frozen reference means a row without
  * provenance binds the same object across renders, so a streamed chunk never
@@ -153,7 +164,7 @@ export class ChatView extends LitElement {
    * so a browser-made move or a re-window cannot strand the view. */
   #following = true;
   /** Set by an input gesture toward the tail (#2825): the next layout pass
-   * that lands within a screenful of the tail resumes following. */
+   * that lands at the tail, within REARM_SLOP_PX, resumes following (#2845). */
   #rearmPending = false;
   /** True while a pointer is pressed on the transcript (#2825): a scrollbar
    * drag reports no wheel or touch move, only the pointer on the thumb. */
@@ -206,8 +217,8 @@ export class ChatView extends LitElement {
     // grows, the clamp after a collapse, a window change — and those moves
     // must not read as a person leaving the tail. A gesture toward older rows
     // stands the follow down; a gesture toward the tail only asks to resume,
-    // and the layout pass grants it once the view is within a screenful of
-    // the newest messages, because only that pass knows the geometry.
+    // and the layout pass grants it once the view has landed at the newest
+    // messages, because only that pass knows the geometry.
     this._onWheel = (/** @type {WheelEvent} */ e) => {
       if (e.deltaY < 0) this.#standDown();
       else if (e.deltaY > 0) this.#requestRearm();
@@ -593,13 +604,14 @@ export class ChatView extends LitElement {
     const vh = this.clientHeight;
     const { offsets } = this.#offsetsFor(keys);
 
-    // A gesture toward the tail resumes following once the view is within a
-    // screenful of it (#2825). The pass owns the geometry, so the decision is
-    // made here, against the element's own scrollHeight, never in an input
-    // handler. A screenful rather than the exact end because a chunk can
-    // land between the gesture and this pass.
+    // A gesture toward the tail resumes following once the view is near it
+    // (#2825, #2845). The pass owns the geometry, so the decision is made
+    // here, against the element's own scrollHeight, never in an input
+    // handler. The mount below has absorbed any chunk that landed between the
+    // gesture and this pass, so the threshold is a slop rather than a
+    // screenful: a screenful left the last page with no resting position.
     const distance = this.scrollHeight - this.scrollTop - vh;
-    if (this.#rearmPending && vh > 0 && distance <= vh) {
+    if (this.#rearmPending && vh > 0 && distance <= REARM_SLOP_PX) {
       this.#following = true;
       this.#rearmPending = false;
     }
@@ -700,9 +712,9 @@ export class ChatView extends LitElement {
     this._showScrollBtn = true;
   }
 
-  /** Ask the next layout pass to resume following if it lands within a
-   * screenful of the tail (#2825). Nothing here reads geometry; the pass
-   * decides once, at the settled offset. */
+  /** Ask the next layout pass to resume following if it lands at the tail
+   * (#2825, #2845). Nothing here reads geometry; the pass decides once, at
+   * the settled offset. */
   #requestRearm() {
     this.#rearmPending = true;
     this.#scheduleLayout();
