@@ -40,6 +40,15 @@ class TerminalSession:
     attached: set = field(default_factory=set)
     viewports: dict = field(default_factory=dict)
     exit_status: int | None = None
+    # Stopped-but-retained state (#2839): ended_at is set when the shell
+    # exits, and expiry holds the loop handle that discards the entry once
+    # terminal.stopped_retention_seconds elapses.
+    ended_at: float | None = None
+    expiry: asyncio.TimerHandle | None = None
+
+    @property
+    def stopped(self) -> bool:
+        return self.exit_status is not None
 
 
 class TerminalRegistry:
@@ -122,6 +131,22 @@ class TerminalRegistry:
         """
         async with self._lock:
             session = self._sessions.get((conv_id, tab_id))
+            if session is not None and session.stopped:
+                # A retained stopped shell is replaced rather than handed
+                # back: the caller is a fresh connection expecting a live
+                # PTY, and mixing two transcripts would be a lie (#2839).
+                if session.expiry is not None:
+                    session.expiry.cancel()
+                    session.expiry = None
+                self._sessions.pop((conv_id, tab_id), None)
+                self._json_sinks.pop(id(session), None)
+                log.info(
+                    "terminal ensure replacing stopped conv=%s tab=%s exit=%s",
+                    conv_id,
+                    tab_id,
+                    session.exit_status,
+                )
+                session = None
             if session is not None:
                 return session
             if self.count_for_conv(conv_id) >= self._config.terminal.max_sessions_per_conv:
@@ -179,6 +204,13 @@ class TerminalRegistry:
         except (ChildProcessError, OSError):
             if session.exit_status is None:
                 session.exit_status = -1
+        # Retention state is completed before the exit is announced: a viewer
+        # that attaches in response to `session_ended` must already find the
+        # entry stopped *and* scheduled, or it would miss the announcement
+        # (#2839).
+        session.ended_at = loop.time()
+        self._schedule_expiry(session)
+
         # reason="exited": the shell itself is gone, but its final output is
         # still on the client's screen and worth reading — the widget keeps
         # the canvas tab open. Contrast the WS route's "no_session", which
@@ -193,9 +225,52 @@ class TerminalRegistry:
             self._os.close(session.fd)
         except OSError:
             pass
-        self._sessions.pop((session.conv_id, session.tab_id), None)
-        self._json_sinks.pop(id(session), None)
         log.info("terminal exited conv=%s tab=%s exit=%s", session.conv_id, session.tab_id, session.exit_status)
+
+    def _schedule_expiry(self, session):
+        """Discard a retained session after ``stopped_retention_seconds``."""
+        if session.expiry is not None:
+            session.expiry.cancel()
+            session.expiry = None
+        delay = self._config.terminal.stopped_retention_seconds
+        if delay <= 0:
+            self._discard_stopped(session)
+            return
+        loop = asyncio.get_running_loop()
+        session.expiry = loop.call_later(delay, self._discard_stopped, session)
+
+    def _discard_stopped(self, session):
+        session.expiry = None
+        key = (session.conv_id, session.tab_id)
+        if self._sessions.get(key) is session:
+            self._sessions.pop(key, None)
+        self._json_sinks.pop(id(session), None)
+        log.info(
+            "terminal retention expired conv=%s tab=%s exit=%s",
+            session.conv_id,
+            session.tab_id,
+            session.exit_status,
+        )
+
+    async def restart(self, conv_id, tab_id, cwd, shell):
+        """Replace a stopped session with a fresh shell under the same key.
+
+        The old PTY is already closed and its output stays readable only
+        until the retention window ends, so this clears the entry rather
+        than mixing two transcripts (#2839).
+        """
+        async with self._lock:
+            old = self._sessions.get((conv_id, tab_id))
+            if old is not None:
+                if not old.stopped:
+                    return old  # live shell: nothing to restart
+                if old.expiry is not None:
+                    old.expiry.cancel()
+                    old.expiry = None
+                self._sessions.pop((conv_id, tab_id), None)
+                self._json_sinks.pop(id(old), None)
+                log.info("terminal restart conv=%s tab=%s replacing exit=%s", conv_id, tab_id, old.exit_status)
+            return await self.spawn(conv_id, tab_id, uuid.uuid4().hex, cwd, shell)
 
     # -- attach / detach -----------------------------------------------------
     async def attach(self, session, send_bytes, send_json):
@@ -212,14 +287,21 @@ class TerminalRegistry:
         replay = bytes(session.buffer)
         session.attached.add(send_bytes)
         self._json_sinks.setdefault(id(session), {})[id(send_bytes)] = send_json
-        if not replay:
-            return
-        try:
-            await send_bytes(replay)
-        except Exception as exc:  # same rule as _send: drop the one viewer
-            log.debug("terminal replay drop conv=%s: %s", session.conv_id, exc)
-            session.attached.discard(send_bytes)
-            self._json_sinks.get(id(session), {}).pop(id(send_bytes), None)
+        if replay:
+            try:
+                await send_bytes(replay)
+            except Exception as exc:  # same rule as _send: drop the one viewer
+                log.debug("terminal replay drop conv=%s: %s", session.conv_id, exc)
+                session.attached.discard(send_bytes)
+                self._json_sinks.get(id(session), {}).pop(id(send_bytes), None)
+                return
+        if session.stopped:
+            # The retained output is now on screen; tell the viewer the shell
+            # is gone and with what status, so it can offer a restart (#2839).
+            try:
+                await send_json({"type": "session_ended", "reason": "exited", "exit_status": session.exit_status})
+            except Exception as exc:
+                log.debug("terminal stopped-notify drop conv=%s: %s", session.conv_id, exc)
 
     async def detach(self, session, send_bytes):
         session.attached.discard(send_bytes)
@@ -270,16 +352,25 @@ class TerminalRegistry:
         except (OSError, ProcessLookupError):
             pass
 
+    def _cancel_expiry(self, session):
+        if session.expiry is not None:
+            session.expiry.cancel()
+            session.expiry = None
+
     async def shutdown_all(self):
         for session in list(self._sessions.values()):
-            await self.kill(session, grace=0.2)
+            self._cancel_expiry(session)
+            if not session.stopped:
+                await self.kill(session, grace=0.2)
         self._sessions.clear()
         self._json_sinks.clear()
 
     async def kill_sessions_for_conv(self, conv_id):
         for key, session in list(self._sessions.items()):
             if key[0] == conv_id:
-                await self.kill(session, grace=0.2)
+                self._cancel_expiry(session)
+                if not session.stopped:
+                    await self.kill(session, grace=0.2)
                 self._sessions.pop(key, None)
                 self._json_sinks.pop(id(session), None)
 

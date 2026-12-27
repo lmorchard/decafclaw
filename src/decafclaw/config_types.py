@@ -479,6 +479,10 @@ class TerminalConfig:
     allowed_cwd_roots: list[str] = field(default_factory=list)  # empty → [workspace, $HOME]
     shell_override: str | None = None  # falls back to $SHELL or /bin/sh
     max_sessions_per_conv: int = 8
+    # How long a stopped shell (exited, not restarted) keeps its retained
+    # output so a reconnecting viewer can read it (#2839). 0 disables
+    # retention: the session is dropped as soon as the shell exits.
+    stopped_retention_seconds: float = 900.0
 
 
 @dataclass
