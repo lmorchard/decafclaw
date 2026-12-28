@@ -162,6 +162,44 @@ async def test_execute_command_without_prefix_still_uses_sh_c(ctx, monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_execute_command_does_not_leak_the_daemon_virtualenv(ctx, monkeypatch):
+    """The child must not inherit the daemon's virtualenv (#2849).
+
+    ``uv run`` in a workspace project warns on every invocation when the
+    inherited ``VIRTUAL_ENV`` disagrees with the project's ``.venv``, and the
+    warning lands in the tool output the agent has to read.
+    """
+    captured = {}
+
+    class _FakeProc:
+        returncode = 0
+
+        def __init__(self):
+            self.stdout = None
+            self.stderr = None
+
+        async def wait(self):
+            return 0
+
+    async def _fake_exec(*args, **kwargs):
+        captured["kwargs"] = kwargs
+        return _FakeProc()
+
+    monkeypatch.setattr("asyncio.create_subprocess_exec", _fake_exec)
+    monkeypatch.setattr("decafclaw.tools.shell_tools.shell_cap_prefix", lambda config, label="shell": [])
+    monkeypatch.setenv("VIRTUAL_ENV", "/home/user/decafclaw/.venv")
+    monkeypatch.setenv("VIRTUAL_ENV_PROMPT", "decafclaw")
+
+    await _execute_command(ctx, "echo hi")
+
+    env = captured["kwargs"]["env"]
+    assert "VIRTUAL_ENV" not in env
+    assert "VIRTUAL_ENV_PROMPT" not in env
+    # The workspace marker is the reason this env is built at all; it survives.
+    assert env["DECAFCLAW_WORKSPACE"] == str(ctx.config.workspace_path)
+
+
+@pytest.mark.asyncio
 async def test_execute_command_reports_cap_kill(ctx, monkeypatch):
     class _FakeProc:
         returncode = -9

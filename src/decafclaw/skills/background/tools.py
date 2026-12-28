@@ -18,6 +18,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Awaitable, Callable
 from uuid import uuid4
 
+from decafclaw.child_env import child_environ
 from decafclaw.media import ToolResult, ToolStatus, WidgetRequest
 from decafclaw.progress_tracker import progress_payload, progress_step
 from decafclaw.skills.background._registry import (  # noqa: F401 — re-exported; the registry itself lives in _registry (#2271)
@@ -1308,10 +1309,8 @@ class BackgroundJobManager:
         # through DECAFCLAW_SHELL_CMD + execl instead of sitting on argv:
         # systemd < 256 unescapes "$$" to "$" and expands "$VAR" in ExecStart.
         cap_prefix = shell_cap_prefix(config, label="background command")
-        if env is None:
-            child_env = os.environ.copy()
-        else:
-            child_env = env.copy()
+        # An explicit env is the caller's decision; only an inherited one is sanitized (#2849).
+        child_env = child_environ() if env is None else env.copy()
 
         if cap_prefix:
             child_env["DECAFCLAW_SHELL_CMD"] = command
