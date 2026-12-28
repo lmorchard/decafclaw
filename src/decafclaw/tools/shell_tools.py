@@ -41,6 +41,7 @@ from decafclaw.tool_outputs import CAPPED, COMPLETE, format_handle, record_artif
 
 from ..media import ToolResult, ToolStatus
 from .confirmation import publish_approval_event, request_confirmation
+from .shell_env import shell_child_env
 
 if TYPE_CHECKING:
     from decafclaw.context import Context
@@ -3305,7 +3306,7 @@ async def _execute_command(
     # workspace (see docs/skills/overview.md), but a named env var is unambiguous and
     # survives manual/out-of-cwd invocation. Sits alongside DECAFCLAW_REPO /
     # CONTRIB, which the skill loader sets the same way.
-    env = {**os.environ, "DECAFCLAW_WORKSPACE": str(ctx.config.workspace_path)}
+    env = shell_child_env(ctx.config.workspace_path)
     max_bytes = ctx.config.max_tool_output_bytes
     if max_bytes is None:  # collection bounding is a safety property, not a display preference
         max_bytes = 51200
@@ -3534,7 +3535,7 @@ async def _execute_command_with_handoff(ctx: "Context", command: str, cwd: str |
     # runtime limit (#1838). max_runtime_sec bounds the blocking path only.
     default_lifetime = ctx.config.background.default_max_lifetime_sec
     max_lifetime = math.inf if default_lifetime == 0 else default_lifetime
-    env = {**os.environ, "DECAFCLAW_WORKSPACE": str(ctx.config.workspace_path)}
+    env = shell_child_env(ctx.config.workspace_path)
 
     manager = _get_job_manager(ctx)
     try:

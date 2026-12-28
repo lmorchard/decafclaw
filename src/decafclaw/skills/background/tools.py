@@ -32,6 +32,7 @@ from decafclaw.skills.background.parsers import (
     parse_progress_preset,
 )
 from decafclaw.subprocess_limits import describe_kill
+from decafclaw.tools.shell_env import sanitize_runtime_env
 from decafclaw.tools.shell_tools import _resolve_shell_cwd, shell_cap_prefix
 
 if TYPE_CHECKING:
@@ -1308,10 +1309,9 @@ class BackgroundJobManager:
         # through DECAFCLAW_SHELL_CMD + execl instead of sitting on argv:
         # systemd < 256 unescapes "$$" to "$" and expands "$VAR" in ExecStart.
         cap_prefix = shell_cap_prefix(config, label="background command")
-        if env is None:
-            child_env = os.environ.copy()
-        else:
-            child_env = env.copy()
+        # Sanitized inherited base, then the caller's overrides win: the daemon's
+        # own venv must not leak, but an explicit VIRTUAL_ENV is intentional (#2849).
+        child_env = {**sanitize_runtime_env(os.environ), **(env or {})}
 
         if cap_prefix:
             child_env["DECAFCLAW_SHELL_CMD"] = command
