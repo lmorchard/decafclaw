@@ -665,6 +665,57 @@ async def test_tool_shell_semicolon_suggestion_keeps_compound_intact(ctx):
     mock_exec.assert_not_called()
 
 
+def test_semicolon_suggestion_keeps_command_substitution_intact():
+    """A ``$(...)`` argument must survive into the suggested rewrite (#2850):
+    the chunk was rebuilt by joining tokens with spaces, which turned
+    ``$(hostname -f)`` into the invalid ``$ ( hostname -f )``."""
+    import re
+    import subprocess
+
+    from decafclaw.tools.shell_tools import _check_semicolon_rejection
+
+    message = _check_semicolon_rejection("echo x; curl $(hostname -f)/x")
+    assert message is not None
+    assert "$ ( " not in message
+    assert "curl $(hostname -f)/x" in message
+    for fragment in re.findall(r"`([^`]+)`", message):
+        if fragment == "';'":
+            continue
+        proc = subprocess.run(["sh", "-n"], input=fragment, capture_output=True, text=True)
+        assert proc.returncode == 0, f"not valid shell: {fragment!r}\n{proc.stderr}"
+
+
+def test_semicolon_suggestion_never_emits_a_cut_command():
+    """A segment longer than the display bound must not be sliced mid-token
+    into a runnable-looking command (#2850): the old ``[:limit]`` cut left an
+    unclosed quote, and running the suggestion failed with a syntax error."""
+    from decafclaw.tools.shell_tools import _check_semicolon_rejection
+
+    long_call = (
+        'gh api /repos/o/r/runs --jq \'.workflow_runs[] | select(.conclusion=="success") | '
+        '"\\(.run_number) \\(.head_sha) \\(.workflow_id)"\' --paginate '
+        '--header "Accept: application/vnd.github+json" --header "X-GitHub-Api-Version: 2022-11-28"'
+    )
+    assert len(long_call) > 200
+    message = _check_semicolon_rejection(f"echo start; {long_call}")
+    assert message is not None
+    assert "&&" not in message
+    assert "(shortened)" in message
+    # The cut marker makes the elision visible instead of silently closing a quote.
+    assert "…" in message
+
+
+def test_semicolon_suggestion_folds_echo_headers_into_the_next_call():
+    """A cosmetic ``echo`` header must not be listed as its own shell call
+    (#2850): agents burned a turn per header on output styling."""
+    from decafclaw.tools.shell_tools import _check_semicolon_rejection
+
+    message = _check_semicolon_rejection('echo "=== a ==="; ls scripts || true; echo "=== b ==="; ls more')
+    assert message is not None
+    assert '`echo "=== a ==="`' not in message
+    assert '`echo "=== a ===" && ls scripts || true`' in message
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     "cmd",
