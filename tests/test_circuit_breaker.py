@@ -16,7 +16,13 @@ import time
 
 import pytest
 
-from decafclaw.circuit_breaker import ToolCircuitBreaker, clear_breakers, get_breaker
+from decafclaw.circuit_breaker import (
+    ToolCircuitBreaker,
+    clear_breakers,
+    forget_breaker,
+    get_breaker,
+    reset_for_user_turn,
+)
 from decafclaw.conversation_manager import ConversationManager, ConversationState
 from decafclaw.events import EventBus
 from decafclaw.media import ToolResult, ToolStatus
@@ -231,6 +237,19 @@ def test_clear_breakers_drops_state():
     get_breaker("conv-a").record_failure("search")
     clear_breakers()
     assert get_breaker("conv-a").count("search") == 0
+
+
+def test_forget_breaker_clears_counts_and_cooldown():
+    """A forgotten conversation starts with no count and no cooldown in force
+    (#2851)."""
+    breaker = get_breaker("conv-forget")
+    for _ in range(3):
+        breaker.record_failure("kindle_sync_all")
+    assert breaker.is_open("kindle_sync_all", 3, cooldown=60, now=1000.0)
+    forget_breaker("conv-forget")
+    fresh = get_breaker("conv-forget")
+    assert fresh.count("kindle_sync_all") == 0
+    assert not fresh.is_open("kindle_sync_all", 3, cooldown=60, now=1000.0)
 
 
 # -- Integration through the agent-loop execution path ----------------------
