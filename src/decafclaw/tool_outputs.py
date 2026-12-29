@@ -162,6 +162,10 @@ def capture(
 
     Persistence failure is recorded, not raised: the handle stays valid, and a
     later read reports ``failed`` instead of a silently empty body.
+
+    Synchronous: the scrub is CPU-bound regex work over the whole body and the
+    write is disk I/O, so an async caller offloads it with ``asyncio.to_thread``
+    (#2829) rather than awaiting it inline.
     """
     filename = f"{tool_call_id}.txt"
     handle = format_handle(conv_id, filename)
