@@ -1889,28 +1889,37 @@ def _semicolon_depths(command: str) -> list[int]:
 _SEMICOLON_SAFE_JOINERS = frozenset({";", "\n", "&&"})
 
 
-def _semicolon_chunks(pairs: list[tuple[str, str]], splits: list[bool]) -> list[str]:
+def _semicolon_chunk_spans(spans: list[tuple[int, int]], splits: list[bool]) -> list[tuple[int, int]]:
     """Group chain segments at top-level ``;`` boundaries, keeping pipes and
     compound-internal ``;`` inside a group.
 
-    ``splits`` aligns with ``pairs``: True marks the segment that follows a
-    top-level ``;`` (a new chunk). A ``;`` inside a compound command keeps
-    its segment in the current chunk, so the chunk stays one valid command
-    and the suggested rewrite remains valid shell (#2472).
+    ``splits`` aligns with ``spans``: True marks the segment that follows a
+    top-level ``;`` (a new chunk). A ``;`` inside a compound command keeps its
+    segment in the current chunk, so the chunk stays one valid command and the
+    suggested rewrite stays valid shell (#2472). Chunks are source ranges, so
+    operators between segments keep their exact spelling instead of being
+    rejoined with spaces (#2850).
     """
-    if not pairs:
+    if not spans:
         return []
-    chunks = [pairs[0][0].strip()]
-    for (segment, separator), split in zip(pairs[1:], splits[1:]):
-        if separator == ";" and split:
-            chunks.append(segment.strip())
-        elif separator == ";":
-            chunks[-1] = f"{chunks[-1]}; {segment.strip()}"
-        elif separator:
-            chunks[-1] = f"{chunks[-1]} {separator} {segment.strip()}"
+    chunks = [list(spans[0])]
+    for (start, end), split in zip(spans[1:], splits[1:]):
+        if split:
+            chunks.append([start, end])
         else:
-            chunks[-1] = f"{chunks[-1]} {segment.strip()}"
-    return chunks
+            chunks[-1][1] = end
+    return [(start, end) for start, end in chunks]
+
+
+def _bounded(text: str, limit: int = 200) -> tuple[str, bool]:
+    """Collapse to one line and bound it, reporting whether it was cut (#2850)."""
+    collapsed = " ".join(str(text or "").split())
+    if len(collapsed) <= limit:
+        return collapsed, False
+    return collapsed[: limit - 1] + "…", True
+
+
+_COSMETIC_HEADER_RE = re.compile(r"^(?:echo|printf)\b[^|&<>;]*$")
 
 
 def _check_semicolon_rejection(command: str) -> str | None:
@@ -1936,8 +1945,9 @@ def _check_semicolon_rejection(command: str) -> str | None:
     # Blanking keeps length, so each masked segment maps back to the command
     # text the user wrote, even where the splitter cannot read the quoting.
     masked = _blank_ansi_c_quotes(mask_heredoc_bodies(command))
-    pairs: list[tuple[str, str]] = []
-    splits: list[bool] = []  # aligned with pairs: True = new chunk after a top-level ';'
+    spans: list[tuple[int, int]] = []  # source offset of each segment's text
+    seps: list[str] = []  # operator before each segment
+    splits: list[bool] = []  # True = new chunk after a top-level ';'
     depth_iter = iter(depths)
     cursor = 0
     for segment, separator in chain_segments(masked):
@@ -1948,33 +1958,43 @@ def _check_semicolon_rejection(command: str) -> str | None:
         # absorb a stray ``&``/``|`` and the rewrite would emit unparseable
         # ``&& &`` / ``|| |`` (#2776). Skip exactly the operator's length.
         cursor += len(separator)
-        pairs.append((command[cursor : cursor + len(segment)], separator))
+        seps.append(separator)
+        spans.append((cursor, cursor + len(segment)))
         cursor += len(segment)
-        if separator == ";":
-            # Pair order matches the scan's ``;`` order; empty segments
-            # between consecutive ``;`` consume depths without a pair.
-            splits.append(next(depth_iter, 0) == 0)
-        else:
-            splits.append(False)
-    separators = [separator for _, separator in pairs[1:]]
+        # Scan order matches the ``;`` order; empty segments consume a depth.
+        splits.append(separator == ";" and next(depth_iter, 0) == 0)
+    separators = seps[1:]
 
-    chunks = _semicolon_chunks(pairs, splits)
+    # Chunk text comes from the source range, so a ``$(...)`` or a quoted
+    # argument keeps its exact spelling (#2850).
+    chunks = [command[start:end].strip() for start, end in _semicolon_chunk_spans(spans, splits)]
     message = "Shell commands must not use ';' chaining: a later command runs even when an earlier one fails. "
-    offending = next(
-        (segment.strip() for (segment, separator), split in zip(pairs[1:], splits[1:]) if separator == ";" and split),
-        "",
-    )
-    if offending:
-        message += f"The segment after ';' is `{_single_line(offending, limit=200)}`. "
+    if len(chunks) > 1:
+        text, cut = _bounded(chunks[1])
+        message += f"The segment after ';' is `{text}`{' (shortened)' if cut else ''}. "
+    bounded = [_bounded(chunk) for chunk in chunks]
+    if any(cut for _, cut in bounded):
+        # Restating it would cut mid-token, and a cut command cannot be pasted.
+        return message + "Split it into separate shell calls."
     if len(chunks) > 1 and all(separator in _SEMICOLON_SAFE_JOINERS for separator in separators):
-        split = " && ".join(_single_line(chunk, limit=200) for chunk in chunks)
+        split = " && ".join(text for text, _ in bounded)
         return (
             message + "Split it into separate shell calls, or join the steps with '&&' "
             f"if each should run only after the previous succeeds: `{split}`."
         )
-    listed = ", then ".join(f"`{_single_line(chunk, limit=200)}`" for chunk in chunks)
-    if len(chunks) > 1:
+    # An ``echo`` header styles the next call's output; listing it as its own
+    # call burns a turn on cosmetics (#2850).
+    grouped: list[str] = []
+    for text, _ in bounded:
+        if grouped and _COSMETIC_HEADER_RE.match(grouped[-1]):
+            grouped[-1] = f"{grouped[-1]} && {text}"
+        else:
+            grouped.append(text)
+    if len(grouped) > 1:
+        listed = ", then ".join(f"`{text}`" for text in grouped)
         return message + f"Run these as separate shell calls: {listed}."
+    if len(grouped) == 1 and len(chunks) > 1:
+        return message + f"Run it as one call: `{grouped[0]}`."
     return message + "Remove the trailing ';' or run separate shell calls."
 
 
