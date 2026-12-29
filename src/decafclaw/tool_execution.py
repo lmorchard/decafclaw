@@ -581,7 +581,12 @@ async def _execute_single_tool_impl(call_ctx, tc, semaphore):
                 # Stable handle (#1128): the pointer names an address that
                 # survives compaction and reload, not a filesystem path. The
                 # artifact keeps the full body (the preview is what got capped).
-                captured = capture(
+                # Off the loop (#2829): `capture` scrubs the whole body with
+                # several secret regexes and then writes it, both blocking. Run
+                # inline it held the GIL on MainThread long enough for three
+                # /ping probes to miss and the watchdog to declare a freeze.
+                captured = await asyncio.to_thread(
+                    capture,
                     call_ctx.config,
                     call_ctx.conv_id,
                     tool_call_id,

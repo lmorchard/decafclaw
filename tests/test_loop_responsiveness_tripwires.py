@@ -56,7 +56,16 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 from httpx import ASGITransport, AsyncClient
 
-from decafclaw import backlinks, host_metrics, memory_context, reflection_metrics, retrieval_telemetry, tool_telemetry
+from decafclaw import (
+    backlinks,
+    host_metrics,
+    memory_context,
+    reflection_metrics,
+    retrieval_telemetry,
+    tool_execution,
+    tool_telemetry,
+)
+from decafclaw.context import Context
 from decafclaw.conversation_manager import ConversationManager
 from decafclaw.events import EventBus
 from decafclaw.extensions.vault_retrieval import VaultRetrievalExtension
@@ -76,6 +85,7 @@ from decafclaw.web.websocket import _handle_load_history
 # so a healthy loop reaches this in ~25 ms while a blocked loop never does.
 NEEDED_TICKS = 5
 PROBE_TIMEOUT_SEC = 2.0
+MAX_TOOL_OUTPUT_BYTES = 200
 
 
 async def _ticker(ticks: list, done: asyncio.Event) -> None:
@@ -1119,3 +1129,80 @@ async def test_config_watcher_skill_catalog_change_does_not_block_loop(config, m
         f"event loop was starved: only {sample.get('advanced', 0)} tick(s) advanced during "
         "skill rediscovery — _rediscover_skills is back inline on the config watcher's loop (#2814)"
     )
+
+
+# -- 15. Oversized tool output: the spill capture must be off the loop ------
+
+
+def _exec_ctx(config):
+    """Context shaped for ``execute_single_tool`` with its own conversation."""
+    bus = EventBus()
+    ctx = Context(config=config, event_bus=bus)
+    ctx.conv_id = "conv-2829"
+    ctx.channel_id = "conv-2829"
+    ctx.user_id = "tripwire"
+    return ctx
+
+
+def _register_bulky_tool(ctx, name: str) -> None:
+    """Register a tool whose output exceeds ``max_tool_output_bytes``."""
+
+    async def bulky(_ctx):
+        return "x" * (MAX_TOOL_OUTPUT_BYTES * 4)
+
+    ctx.tools.extra[name] = bulky
+    ctx.tools.extra_definitions.append(
+        {
+            "type": "function",
+            "function": {
+                "name": name,
+                "description": "Fake bulky tool",
+                "parameters": {"type": "object", "properties": {}},
+            },
+        }
+    )
+
+
+@pytest.mark.asyncio
+async def test_oversized_tool_output_capture_does_not_block_loop(config, monkeypatch):
+    """``capture`` must be offloaded, not awaited inline (#2829).
+
+    ``capture`` scrubs the whole body with several secret regexes and then
+    writes it. Inline on the turn's loop it held the GIL on MainThread long
+    enough for three ``/ping`` probes to miss, which the watchdog reported as a
+    freeze (``scrub_text`` in the captured stack at 2026-12-25T20:00:59Z).
+    """
+    from decafclaw.tool_outputs import CaptureResult
+
+    ticks: list = []
+    done = asyncio.Event()
+    sample: dict = {}
+    ctx = _exec_ctx(config)
+    ctx.config.max_tool_output_bytes = MAX_TOOL_OUTPUT_BYTES
+    _register_bulky_tool(ctx, "bulky")
+
+    captured = CaptureResult(
+        handle="toolout://conv-2829/tc-bulky.txt",
+        state="complete",
+        path=None,
+        stored_bytes=MAX_TOOL_OUTPUT_BYTES * 4,
+        total_bytes=MAX_TOOL_OUTPUT_BYTES * 4,
+    )
+    monkeypatch.setattr(tool_execution, "capture", _loop_probe(sample, ticks, result=captured))
+
+    ticker_task = asyncio.create_task(_ticker(ticks, done))
+    try:
+        tool_msg, _ = await tool_execution.execute_single_tool(
+            ctx.fork_for_tool_call("tc-bulky"),
+            {"id": "tc-bulky", "function": {"name": "bulky", "arguments": "{}"}},
+            asyncio.Semaphore(1),
+        )
+    finally:
+        done.set()
+        await ticker_task
+
+    assert sample.get("advanced", 0) >= NEEDED_TICKS, (
+        f"event loop was starved: only {sample.get('advanced', 0)} tick(s) advanced during "
+        "the oversized-output capture — capture is back inline on the loop (#2829)"
+    )
+    assert captured.handle in tool_msg["content"], "the capture handle note must still reach the tool message"
