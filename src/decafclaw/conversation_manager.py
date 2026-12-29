@@ -17,6 +17,7 @@ from typing import Any, Callable, Literal
 from uuid import uuid4
 
 from .archive import LLM_ROLES, append_message
+from .circuit_breaker import reset_for_user_turn
 from .confirmations import (
     ConfirmationAction,
     ConfirmationRegistry,
@@ -2719,6 +2720,10 @@ class ConversationManager(EphemeralLifecycle):
         ctx = built.ctx
         user_id = built.user_id
         history = built.history
+
+        # New human intent clears the tool budget; other kinds keep it (#2851).
+        if kind is TurnKind.USER:
+            reset_for_user_turn(ctx)
 
         # Emit turn_start
         await self.emit(conv_id, {"type": "turn_start"})

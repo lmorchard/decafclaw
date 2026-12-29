@@ -26,8 +26,10 @@ This is distinct from the two other breakers that sound similar:
   single turn.
 
 State is per-conversation and in-memory only (keyed by ``Context.key()``): it
-survives across turns of a conversation but is never persisted to disk and is
-lost on process restart.
+survives across non-user turns of a conversation but is never persisted to disk
+and is lost on process restart. A **user** turn forgets it, so a tool that
+tripped on an external precondition is retryable once the person reports the fix
+(#2851).
 
 See https://github.com/lmorchard/decafclaw/issues/325.
 """
@@ -144,6 +146,35 @@ def get_breaker(conv_key: str) -> ToolCircuitBreaker:
         breaker = ToolCircuitBreaker()
         _BREAKERS[conv_key] = breaker
     return breaker
+
+
+def forget_breaker(conv_key: str) -> None:
+    """Drop ``conv_key``'s breaker state entirely.
+
+    Used at the start of a user turn (#2851): the failure budget exists to stop
+    an *agent* retry loop, so new human input must be able to clear it. Dropping
+    the entry rather than zeroing the counts also releases the half-open
+    timestamps, so a fresh turn starts with no cooldown in force.
+    """
+    _BREAKERS.pop(conv_key, None)
+
+
+def reset_for_user_turn(ctx) -> None:
+    """Forget the breaker for ``ctx``'s conversation at the start of a user turn.
+
+    The budget exists to stop an *agent* retry loop. Without this, a tool that
+    tripped on an external precondition (network partition, expired login) still
+    fast-fails on the first call after the person reports it fixed, and the agent
+    burns the turn sleeping out the cooldown (#2851). Non-user kinds do not call
+    this, so an unattended retry loop cannot launder its own failures by
+    starting a turn.
+
+    Takes the context rather than a key so the reset uses the same
+    ``Context.key()`` derivation as the tool call site — one definition of which
+    state belongs to a conversation, so a reset cannot miss the entry a call
+    would read.
+    """
+    forget_breaker(ctx.key())
 
 
 def clear_breakers() -> None:

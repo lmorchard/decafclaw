@@ -13,6 +13,7 @@ from unittest.mock import MagicMock
 import pytest
 
 from decafclaw.archive import read_archive
+from decafclaw.circuit_breaker import clear_breakers, get_breaker
 from decafclaw.context import TaskMode, TokenUsage
 from decafclaw.context_types import InjectionCursors
 from decafclaw.conversation_manager import (
@@ -738,6 +739,60 @@ async def test_turn_aborted_latch_resets_between_failing_turns(
     ], f"expected a marker after each failing turn; got roles={roles}"
     assert messages[1]["content"] == TURN_ABORTED_MARKER_TEXT
     assert messages[4]["content"] == TURN_ABORTED_MARKER_TEXT
+
+
+# -- Tool circuit breaker across turns (#2851) --------------------------------
+
+
+def _trip_breaker(conv_id: str) -> None:
+    breaker = get_breaker(conv_id)
+    for _ in range(3):
+        breaker.record_failure("kindle_sync_all")
+
+
+@pytest.mark.asyncio
+async def test_user_turn_forgets_tool_breaker_state(manager, monkeypatch):
+    """A user turn clears the per-tool budget, so a tool that tripped on an
+    external precondition is retryable once the person reports the fix (#2851).
+    """
+    import decafclaw.conversation_manager as cm
+
+    clear_breakers()
+    state = _prepare_state(manager, "c-breaker-user")
+    _trip_breaker("c-breaker-user")
+    assert get_breaker("c-breaker-user").is_open("kindle_sync_all", 3, cooldown=60)
+
+    async def no_run(self):
+        return None
+
+    monkeypatch.setattr(cm._TurnLifecycle, "run", no_run)
+    await manager._start_turn(state, "I logged back into Amazon", kind=TurnKind.USER)
+
+    breaker = get_breaker("c-breaker-user")
+    assert breaker.count("kindle_sync_all") == 0
+    assert not breaker.is_open("kindle_sync_all", 3, cooldown=60)
+
+
+@pytest.mark.asyncio
+async def test_non_user_turn_keeps_tool_breaker_state(manager, monkeypatch):
+    """Only user turns clear the budget: an unattended retry loop must not
+    launder its own failures by starting a turn (#2851).
+    """
+    import decafclaw.conversation_manager as cm
+
+    clear_breakers()
+    state = _prepare_state(manager, "c-breaker-wake")
+    _trip_breaker("c-breaker-wake")
+
+    async def no_run(self):
+        return None
+
+    monkeypatch.setattr(cm._TurnLifecycle, "run", no_run)
+    await manager._start_turn(state, "wake payload", kind=TurnKind.WAKE)
+
+    breaker = get_breaker("c-breaker-wake")
+    assert breaker.count("kindle_sync_all") == 3
+    assert breaker.is_open("kindle_sync_all", 3, cooldown=60)
 
 
 # -- Turn start rollback-------------------------------------------------------
