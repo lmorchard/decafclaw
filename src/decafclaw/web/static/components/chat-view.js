@@ -176,7 +176,6 @@ export class ChatView extends LitElement {
   /** The anchor the current pass must restore: the row at the viewport's top
    * edge, resolved before the mount re-renders (#2825). Null while following,
    * where the target is the tail rather than a row. */
-  #pendingAnchor = null;
   /** The anchor row's real screen position, captured before a reading mount
    * (#2845). Cached row heights are estimates for rows that were never
    * mounted, so restoring the offset from them lands the view hundreds of
@@ -608,6 +607,26 @@ export class ChatView extends LitElement {
   }
 
   /**
+   * Content-space extent of the rows that are actually mounted (#2845).
+   *
+   * Read from the DOM, not from the offsets: the spacer's height and the
+   * mounted boxes are the geometry the browser is drawing, and for rows that
+   * were never mounted the offsets hold only an estimate. Null when nothing
+   * is mounted.
+   */
+  #mountedBand() {
+    const rows = Array.from(this.querySelectorAll('chat-message[data-row-key]'));
+    if (rows.length === 0) return null;
+    const box = this.getBoundingClientRect();
+    const first = rows[0].getBoundingClientRect();
+    const last = rows[rows.length - 1].getBoundingClientRect();
+    return {
+      top: this.scrollTop + (first.top - box.top),
+      bottom: this.scrollTop + (last.bottom - box.top),
+    };
+  }
+
+  /**
    * The first mounted row whose bottom edge is inside the viewport, with its
    * top edge relative to the container (#2845).
    *
@@ -662,16 +681,73 @@ export class ChatView extends LitElement {
     }
 
     if (this.#following) {
-      this.#pendingAnchor = null;
       this.#pendingAnchorScreen = null;
       this.#applyWindow(windowTail({ offsets, viewportHeight: vh }));
     } else {
-      const { index, within } = anchorIndex(offsets, this.scrollTop);
-      this.#pendingAnchor = { index, within };
-      // Record where the row the person is looking at sits before the mount
-      // changes what is mounted (#2845). The offsets above may be estimates
-      // for rows that were never rendered; this box is not.
+      // Reading (#2845). The window is re-derived from cached heights on
+      // every pass, and rows that were never mounted contribute only an
+      // estimate — 96px against real rows of several thousand. Re-deriving
+      // moved the spacer by screens on a single wheel notch, so the view
+      // jumped from the bottom to the wrong part of the history.
       //
+      // The mounted rows are the only geometry that cannot be wrong. While
+      // the viewport sits inside them, change nothing at all: the browser's
+      // own scroll already moved the person exactly as far as they asked.
+      const band = this.#mountedBand();
+      // An environment with no layout (jsdom, a hidden element) reports every
+      // row at zero height, so the band has no extent and cannot locate
+      // anyone. There the offsets are exact by construction; use them.
+      const bandLive = band && band.bottom - band.top > 0;
+      const inside = bandLive && this.scrollTop >= band.top - 1
+        && this.scrollTop + vh <= band.bottom + 1;
+      if (inside) {
+        this.#pendingAnchorScreen = null;
+        return;
+      }
+      const cur = this._window;
+      // Extend even while a gesture is in flight: nothing here writes
+      // scrollTop, so a drag is not fought, and deferring would show empty
+      // space past the band edge mid-drag.
+      if (bandLive && cur && cur.end > cur.start) {
+        // Extend from the band edge. The old window's rows keep their
+        // positions, and the first visible row stays mounted across the
+        // change, so its measured displacement is an exact correction — no
+        // estimate enters the offset.
+        this.#pendingAnchorScreen = this.#firstVisibleRow();
+        if (this.scrollTop < band.top - 1) {
+          const need = band.top - this.scrollTop + Math.ceil(vh / 2);
+          let start = cur.start;
+          let acc = 0;
+          while (start > 0 && acc < need) {
+            start -= 1;
+            acc += this.#rowHeights.get(keys[start]) ?? ESTIMATED_ROW_HEIGHT;
+          }
+          this.#applyWindow({
+            start,
+            end: cur.end,
+            topHeight: Math.max(0, band.top - acc),
+            bottomHeight: cur.bottomHeight,
+          });
+        } else {
+          const need = this.scrollTop + vh - band.bottom + Math.ceil(vh / 2);
+          let end = cur.end;
+          let acc = 0;
+          while (end < count && acc < need) {
+            acc += this.#rowHeights.get(keys[end]) ?? ESTIMATED_ROW_HEIGHT;
+            end += 1;
+          }
+          // Nothing above the viewport moves, so no correction is needed.
+          this.#pendingAnchorScreen = null;
+          this.#applyWindow({
+            start: Math.min(cur.start, count),
+            end: Math.min(end, count),
+            topHeight: cur.topHeight,
+            bottomHeight: Math.max(0, offsets[count] - offsets[Math.min(end, count)]),
+          });
+        }
+        return;
+      }
+      const { index, within } = anchorIndex(offsets, this.scrollTop);
       // First capture wins: one pass can call this twice (once from the
       // change, once from the pass itself), and a second capture would record
       // the row's position *after* the mount shifted it, making the correction
@@ -714,28 +790,32 @@ export class ChatView extends LitElement {
       // from the estimate.
       this.scrollTop = this.scrollHeight;
     } else {
-      // Leave a reader's offset alone while a gesture is in flight: writing
-      // scrollTop mid-drag cancels momentum and fights the input (#2825).
-      const anchor = this.#pendingAnchor;
-      const touching = this.#pointerHeld || this._touchY != null;
-      if (!touching && anchor) {
-        // Correct only by what a mounted row actually did on screen (#2845).
-        //
-        // Writing the offset from the cached offsets was a yank: rows that
-        // were never mounted have only an estimate, and when the estimate is
-        // wrong the write lands the reader hundreds of pixels from where they
-        // were — the jump reported when scrolling up from the bottom. A
-        // mounted row's box cannot be wrong, so its displacement is the only
-        // correction applied. With no mounted anchor the offset is left alone:
-        // the browser already kept the reader where they were, and the next
-        // pass will have a measured row to work from.
-        const screen = this.#pendingAnchorScreen;
-        const now = screen ? this.#screenOffsetOf(screen.key) : null;
-        if (screen && now != null) {
-          this.scrollTop = Math.max(0, this.scrollTop + (now - screen.top));
+      // Correct only by what a mounted row actually did on screen (#2845).
+      //
+      // A mounted row's box cannot be wrong, so its displacement is the
+      // exact amount the content moved. Adjust the spacer by that amount
+      // instead of writing scrollTop: the spacer is the only thing that moved
+      // the content, the reader's offset stays where the browser put it, and a
+      // wheel or drag already in flight is not fought. When the spacer cannot
+      // absorb it — the newly mounted rows are taller than everything it stood
+      // in for — fall back to moving the offset, which keeps the screen right
+      // even though the top of the history is now known to be shorter than the
+      // estimates claimed.
+      const screen = this.#pendingAnchorScreen;
+      const now = screen ? this.#screenOffsetOf(screen.key) : null;
+      if (screen && now != null) {
+        const drift = now - screen.top;
+        const w = this._window;
+        if (w && Math.abs(drift) >= 1) {
+          const topHeight = w.topHeight - drift;
+          if (topHeight >= 0) {
+            this._window = { ...w, topHeight };
+          } else {
+            this.scrollTop = Math.max(0, this.scrollTop + drift);
+          }
         }
-        this.#pendingAnchorScreen = null;
       }
+      this.#pendingAnchorScreen = null;
     }
     this.#lastScrollTop = this.scrollTop;
     this._showScrollBtn = !this.#following;
