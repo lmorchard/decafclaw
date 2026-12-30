@@ -177,6 +177,12 @@ export class ChatView extends LitElement {
    * edge, resolved before the mount re-renders (#2825). Null while following,
    * where the target is the tail rather than a row. */
   #pendingAnchor = null;
+  /** The anchor row's real screen position, captured before a reading mount
+   * (#2845). Cached row heights are estimates for rows that were never
+   * mounted, so restoring the offset from them lands the view hundreds of
+   * pixels away from where the reader left it. A mounted row's own box is
+   * exact, so the pass prefers it and keeps the cache math as a fallback. */
+  #pendingAnchorScreen = null;
   /** ResizeObserver watching the streaming widgets' boxes (#2809): text
    * that lands after the store change (image load, late markdown render)
    * still pulls a following view down. */
@@ -584,6 +590,45 @@ export class ChatView extends LitElement {
   }
 
   /**
+   * The row's top edge relative to the scroll container's top, or null when
+   * the row is not mounted (#2845).
+   *
+   * The window math works from cached heights, and a row that was never
+   * mounted has only an estimate. A mounted row's own box is exact, so the
+   * pass anchors on this rather than on the estimate whenever it can.
+   */
+  #screenOffsetOf(key) {
+    if (!key) return null;
+    for (const row of Array.from(this.querySelectorAll('chat-message[data-row-key]'))) {
+      if (row.getAttribute('data-row-key') !== key) continue;
+      const box = this.getBoundingClientRect();
+      return row.getBoundingClientRect().top - box.top;
+    }
+    return null;
+  }
+
+  /**
+   * The first mounted row whose bottom edge is inside the viewport, with its
+   * top edge relative to the container (#2845).
+   *
+   * This is the row a person is actually looking at. The window math picks an
+   * anchor from cached heights, and for rows that were never mounted those are
+   * estimates; when they are wrong the chosen row can sit more than a
+   * screenful above the viewport, so its displacement says nothing about what
+   * moved on screen. The visible row's own box cannot be wrong.
+   */
+  #firstVisibleRow() {
+    const box = this.getBoundingClientRect();
+    for (const row of Array.from(this.querySelectorAll('chat-message[data-row-key]'))) {
+      const key = row.getAttribute('data-row-key');
+      const rect = row.getBoundingClientRect();
+      if (!key || rect.bottom <= box.top) continue;
+      return { key, top: rect.top - box.top };
+    }
+    return null;
+  }
+
+  /**
    * Choose and apply the window for the current geometry, synchronously
    * (#2825). updated() calls this before paint, so the first frame after a
    * change is already windowed and no unwindowed slice flashes.
@@ -618,10 +663,22 @@ export class ChatView extends LitElement {
 
     if (this.#following) {
       this.#pendingAnchor = null;
+      this.#pendingAnchorScreen = null;
       this.#applyWindow(windowTail({ offsets, viewportHeight: vh }));
     } else {
       const { index, within } = anchorIndex(offsets, this.scrollTop);
       this.#pendingAnchor = { index, within };
+      // Record where the row the person is looking at sits before the mount
+      // changes what is mounted (#2845). The offsets above may be estimates
+      // for rows that were never rendered; this box is not.
+      //
+      // First capture wins: one pass can call this twice (once from the
+      // change, once from the pass itself), and a second capture would record
+      // the row's position *after* the mount shifted it, making the correction
+      // compute a delta of zero and leaving the jump in place.
+      if (!this.#pendingAnchorScreen) {
+        this.#pendingAnchorScreen = this.#firstVisibleRow();
+      }
       this.#applyWindow(windowAt({ offsets, index, within, viewportHeight: vh }));
     }
   }
@@ -662,9 +719,22 @@ export class ChatView extends LitElement {
       const anchor = this.#pendingAnchor;
       const touching = this.#pointerHeld || this._touchY != null;
       if (!touching && anchor) {
-        const fresh = this.#offsetsFor(keys);
-        const base = fresh.offsets[Math.min(anchor.index, count - 1)] ?? 0;
-        this.scrollTop = Math.max(0, base + anchor.within);
+        // Correct only by what a mounted row actually did on screen (#2845).
+        //
+        // Writing the offset from the cached offsets was a yank: rows that
+        // were never mounted have only an estimate, and when the estimate is
+        // wrong the write lands the reader hundreds of pixels from where they
+        // were — the jump reported when scrolling up from the bottom. A
+        // mounted row's box cannot be wrong, so its displacement is the only
+        // correction applied. With no mounted anchor the offset is left alone:
+        // the browser already kept the reader where they were, and the next
+        // pass will have a measured row to work from.
+        const screen = this.#pendingAnchorScreen;
+        const now = screen ? this.#screenOffsetOf(screen.key) : null;
+        if (screen && now != null) {
+          this.scrollTop = Math.max(0, this.scrollTop + (now - screen.top));
+        }
+        this.#pendingAnchorScreen = null;
       }
     }
     this.#lastScrollTop = this.scrollTop;

@@ -772,3 +772,99 @@ def test_browser_chat_view_bottom_follow_rests_within_the_last_page(built_static
             f"a reader 150px down the history was moved to {held['scrollTop']}px when a chunk arrived: {held}"
         )
         assert held["distance"] > vh, f"a reader more than a screenful up was pulled toward the tail: {held}"
+
+
+def test_browser_chat_view_bottom_follow_no_jump_when_leaving_the_tail(built_static, chromium, config):
+    """One wheel detent up from the bottom moves the view one detent (#2845).
+
+    Leaving the tail swaps a window built from measured rows for one built
+    from estimates for rows that were never mounted. Restoring the offset from
+    those estimates yanked the view several screens up the first time a reader
+    scrolled up from the bottom. The correction now moves by a mounted row's
+    own displacement, so the view moves by what the wheel asked for.
+    """
+    with browser_scenario(built_static, chromium, config) as scenario:
+        page = scenario.page
+        page.add_style_tag(url=scenario.base + "/static/vendor/bundle/pico.min.css")
+        page.add_style_tag(url=scenario.base + "/static/style.css")
+        # A tall row, like a long assistant answer: its real height is far more
+        # than the 96px estimate used while it is unmounted. With only short
+        # rows the estimates happen to be close and the defect does not appear;
+        # this is the geometry that made it visible live.
+        page.evaluate(
+            """async () => {
+            await import('/static/components/chat-view.js');
+            const tall = Array.from({ length: 40 }, (_, i) =>
+                `Paragraph ${i} of the long answer.`).join('\\n\\n');
+            const store = Object.assign(new EventTarget(), {
+                currentConvId: 'conv-leave-tail',
+                currentMessages: Array.from({ length: 30 }, (_, i) => ({
+                    role: i % 2 === 0 ? 'user' : 'assistant',
+                    content: i === 24 ? tall : `Short message ${i}.`,
+                    timestamp: `t${i}`,
+                })),
+                streamingText: '', streamingThinking: '', streamingProvenance: {},
+                isBusy: true, toolStatus: null, pendingConfirms: [],
+                hasMore: false, historyLoadCount: 0, loadMoreHistory() {},
+            });
+            const view = document.createElement('chat-view');
+            view.id = 'leave-tail';
+            view.style.height = '600px';
+            view.store = store;
+            window.__followStore = store;
+            document.body.append(view);
+            await view.updateComplete;
+        }"""
+        )
+        page.wait_for_function(
+            """() => {
+            const el = document.querySelector('#leave-tail');
+            return el && el.scrollHeight > el.clientHeight
+                && el.scrollHeight - el.scrollTop - el.clientHeight <= 1;
+        }"""
+        )
+
+        def visible_row():
+            return page.evaluate(
+                """() => {
+                const el = document.querySelector('#leave-tail');
+                const box = el.getBoundingClientRect();
+                for (const row of el.querySelectorAll('chat-message[data-row-key]')) {
+                    const rect = row.getBoundingClientRect();
+                    if (rect.bottom > box.top + 1) {
+                        return { key: row.getAttribute('data-row-key'), top: rect.top - box.top };
+                    }
+                }
+                return null;
+            }"""
+            )
+
+        anchor = visible_row()
+        assert anchor, "no row was visible at the tail"
+
+        # One detent: the wheel says what the person did, then the browser
+        # moves the offset the way a real wheel does.
+        before = page.evaluate(
+            """() => {
+            const el = document.querySelector('#leave-tail');
+            const start = el.scrollTop;
+            el.dispatchEvent(new WheelEvent('wheel', { deltaY: -120 }));
+            el.scrollTop = start - 120;
+            el.dispatchEvent(new Event('scroll'));
+            return start;
+        }"""
+        )
+        page.wait_for_timeout(400)
+        settled = page.evaluate("() => document.querySelector('#leave-tail').scrollTop")
+        moved = before - settled
+        assert 0 < moved <= 260, (
+            f"one detent moved the view {moved}px up the history "
+            f"(from {before} to {settled}); the wheel asked for 120px"
+        )
+
+        after = visible_row()
+        if after and after["key"] == anchor["key"]:
+            # Scrolling up by `moved` carries rows down the screen by the same
+            # amount, so the row must land `moved` below where it started.
+            drift = abs(after["top"] - (anchor["top"] + moved))
+            assert drift <= 40, f"the row under the reader moved {drift}px beyond the wheel's {moved}px"
