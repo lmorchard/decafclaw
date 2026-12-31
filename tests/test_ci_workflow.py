@@ -128,3 +128,72 @@ def test_required_check_job_is_bounded(job_name: str):
     job = _jobs().get(job_name)
     assert job is not None, f"{job_name} is missing from ci.yml"
     assert job.get("timeout-minutes"), f"{job_name} has no positive timeout"
+
+
+# --- Hang-dump wiring (#2824) ------------------------------------------------
+#
+# The bounds above stop a hang from holding a check open; they do not explain
+# it. A hung job publishes no log while it runs, and a cancelled job's log
+# comes back empty, so the only surviving evidence is a file the job uploads
+# with `if: always()`. These tests pin that wiring, because losing it silently
+# returns us to eight attempts with nothing to read.
+
+SHARDS = ("pytest-shard-1", "pytest-shard-2", "pytest-shard-3")
+
+
+def test_shards_arm_the_hang_watchdog():
+    missing = [name for name in SHARDS if "CI_HANG_DUMP" not in (_jobs()[name].get("env") or {})]
+    assert not missing, f"shards with no CI_HANG_DUMP, so no dump is written: {missing}"
+
+
+def test_job_env_uses_no_runner_context():
+    """`runner.*` is unavailable at job-level `env`.
+
+    Using it there does not fail the step, it invalidates the whole workflow
+    file: GitHub reports a run with zero jobs and no log, so the first symptom
+    is every check silently missing.
+    """
+    offenders = []
+    for name, job in _jobs().items():
+        for key, value in (job.get("env") or {}).items():
+            if isinstance(value, str) and "runner." in value:
+                offenders.append(f"{name}.{key}={value}")
+    assert not offenders, f"job-level env referencing runner.*: {offenders}"
+
+
+def test_shards_upload_the_dump_even_when_cancelled():
+    offenders = []
+    for name in SHARDS:
+        steps = _jobs()[name].get("steps") or []
+        uploads = [
+            step
+            for step in steps
+            if "upload-artifact" in str(step.get("uses", "")) and "hang" in str(step.get("with", {}))
+        ]
+        if not uploads:
+            offenders.append(f"{name}: no hang-dump upload step")
+            continue
+        if uploads[-1].get("if") != "always()":
+            offenders.append(f"{name}: upload runs only on success, so a cancelled shard uploads nothing")
+    assert not offenders, offenders
+
+
+def test_shard_upload_names_are_unique():
+    """upload-artifact v4 fails the run when two jobs use one artifact name."""
+    names = []
+    for name in SHARDS:
+        for step in _jobs()[name].get("steps") or []:
+            if "hang" in str(step.get("with", {})):
+                names.append(step["with"].get("name"))
+    assert len(names) == len(set(names)), f"duplicate artifact names: {names}"
+
+
+def test_ci_does_not_arm_pytests_stderr_timer():
+    """Only one faulthandler timer can be armed, so CI must pick the file one."""
+    for name in SHARDS:
+        step = _jobs()[name]["steps"][-2]
+        command = str(step.get("run", ""))
+        assert "faulthandler_timeout=0" in command, (
+            f"{name} would leave pytest's stderr timer armed, which displaces the "
+            "file watchdog because faulthandler supports one timer per process"
+        )

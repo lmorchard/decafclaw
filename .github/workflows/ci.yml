@@ -62,6 +62,12 @@ jobs:
   pytest-shard-1:
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    env:
+      # Arm the file watchdog (conftest.pytest_configure) so a hung
+      # shard leaves a readable dump. GitHub publishes no log while a
+      # job runs and returns an empty log for a cancelled one (#2824).
+      CI_HANG_DUMP: /tmp/hang.txt
+      CI_HANG_INTERVAL: "180"
     steps:
       - uses: actions/checkout@v6
 
@@ -89,11 +95,29 @@ jobs:
         run: |
           files="$(uv run python scripts/ci_shard.py --shard 1 --of 3)"
           uv run pytest -m "not integration and not browser" \
-            -o faulthandler_exit_on_timeout=true $files
+            -o faulthandler_timeout=0 -o faulthandler_exit_on_timeout=true \
+            $files
+      # Runs even when the job is cancelled, the only way a hung
+      # shard's stacks reach anyone (#2824).
+      - name: Upload hang dump
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: hang-dump-shard-1
+          path: /tmp/hang-*.txt
+          if-no-files-found: ignore
+          retention-days: 7
+
 
   pytest-shard-2:
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    env:
+      # Arm the file watchdog (conftest.pytest_configure) so a hung
+      # shard leaves a readable dump. GitHub publishes no log while a
+      # job runs and returns an empty log for a cancelled one (#2824).
+      CI_HANG_DUMP: /tmp/hang.txt
+      CI_HANG_INTERVAL: "180"
     steps:
       - uses: actions/checkout@v6
 
@@ -115,11 +139,29 @@ jobs:
         run: |
           files="$(uv run python scripts/ci_shard.py --shard 2 --of 3)"
           uv run pytest -m "not integration and not browser" \
-            -o faulthandler_exit_on_timeout=true $files
+            -o faulthandler_timeout=0 -o faulthandler_exit_on_timeout=true \
+            $files
+      # Runs even when the job is cancelled, the only way a hung
+      # shard's stacks reach anyone (#2824).
+      - name: Upload hang dump
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: hang-dump-shard-2
+          path: /tmp/hang-*.txt
+          if-no-files-found: ignore
+          retention-days: 7
+
 
   pytest-shard-3:
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    env:
+      # Arm the file watchdog (conftest.pytest_configure) so a hung
+      # shard leaves a readable dump. GitHub publishes no log while a
+      # job runs and returns an empty log for a cancelled one (#2824).
+      CI_HANG_DUMP: /tmp/hang.txt
+      CI_HANG_INTERVAL: "180"
     steps:
       - uses: actions/checkout@v6
 
@@ -141,7 +183,19 @@ jobs:
         run: |
           files="$(uv run python scripts/ci_shard.py --shard 3 --of 3)"
           uv run pytest -m "not integration and not browser" \
-            -o faulthandler_exit_on_timeout=true $files
+            -o faulthandler_timeout=0 -o faulthandler_exit_on_timeout=true \
+            $files
+      # Runs even when the job is cancelled, the only way a hung
+      # shard's stacks reach anyone (#2824).
+      - name: Upload hang dump
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: hang-dump-shard-3
+          path: /tmp/hang-*.txt
+          if-no-files-found: ignore
+          retention-days: 7
+
 
   # Required status check. Fails if any dependency did not succeed. The
   # condition must be `!cancelled()` rather than nothing: a failed dependency
