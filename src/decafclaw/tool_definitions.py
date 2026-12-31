@@ -354,8 +354,13 @@ def _strip_catalogue_metadata(tool_defs: list) -> list:
     ``summary`` feeds the deferred catalogue; it is not part of the
     function-calling schema. Copies keep the deferred pool's definitions
     (and their summaries) intact.
+
+    ``loop_mutates``/``loop_reads`` are loop-breaker policy read by the runner
+    from the definitions (#2860). They are not schema either, and must not ride
+    along into the provider payload.
     """
-    return [{k: v for k, v in td.items() if k != "summary"} for td in tool_defs]
+    strip = ("summary", "loop_mutates", "loop_reads")
+    return [{k: v for k, v in td.items() if k not in strip} for td in tool_defs]
 
 
 def build_tool_list(ctx: "Context", *, all_defs: list | None = None) -> tuple[list, str | None, str | None]:

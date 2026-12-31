@@ -3882,6 +3882,8 @@ SHELL_TOOL_DEFINITIONS = [
         "priority": "critical",
         "timeout": None,
         "writes": True,
+        "loop_reads": "local",
+        "loop_mutates": "local",
         "function": {
             "name": "shell",
             "description": (

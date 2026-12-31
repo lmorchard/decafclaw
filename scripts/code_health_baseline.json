@@ -193,8 +193,9 @@
       "cc": 37
     },
     "src/decafclaw/tools/shell_tools.py": {
-      "lines": 3965,
-      "cc": 36
+      "lines": 3967,
+      "cc": 36,
+      "_reason": "#2860: the loop-breaker's mutation reset needs `loop_reads`/`loop_mutates` on the shell definition; ruff format lays the two dict keys on their own lines. 3965 -> 3967."
     },
     "src/decafclaw/tools/skill_tools.py": {
       "cc": 26

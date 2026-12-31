@@ -3,6 +3,7 @@ from decafclaw.loop_breaker import (
     CallSignature,
     LoopBreaker,
     LoopVerdict,
+    ToolPolicy,
     _render_args,
     fingerprint,
     summarize_args,
@@ -356,4 +357,132 @@ def test_exempt_tools_configurable():
         lb.record([CallSignature("wait", fp_wait, False)])
         assert lb.verdict() is LoopVerdict.NONE
     lb.record([CallSignature("wait", fp_wait, False)])
+    assert lb.verdict() is LoopVerdict.NUDGE
+
+
+# --- State-moving tools (#2860) ---------------------------------------------
+# A sync/copy/remote-exec call's args name a location or command, while the
+# changing payload lives in a file edited between calls. A successful mutation
+# of the bucket a tool reads must clear that tool's repeats.
+
+LOCAL = "local"
+REMOTE = "remote"
+_EDIT = ToolPolicy(mutates=LOCAL)
+_SYNC = ToolPolicy(mutates=REMOTE, reads=LOCAL)
+_EXEC = ToolPolicy(mutates=REMOTE, reads=REMOTE)
+_POLICIES = {
+    "workspace_edit": _EDIT,
+    "shell": _EDIT,
+    "scavenger_env_sync": _SYNC,
+    "scavenger_env_exec": _EXEC,
+    "workspace_read": ToolPolicy(),
+}
+
+
+def _call(name, args):
+    return CallSignature(name, fingerprint(name, args), False)
+
+
+def test_edit_sync_exec_iterates_without_tripping():
+    lb = _lb(repeat_threshold=3)
+    for i in range(6):
+        # Distinct edits: each changes the payload the sync carries.
+        lb.record([_call("workspace_edit", {"path": "a.py", "content": f"v{i}"})], _POLICIES)
+        assert lb.verdict() is LoopVerdict.NONE
+        lb.record([_call("scavenger_env_sync", {"env_id": "e1", "direction": "up"})], _POLICIES)
+        assert lb.verdict() is LoopVerdict.NONE
+        lb.record([_call("scavenger_env_exec", {"env_id": "e1", "command": "pytest"})], _POLICIES)
+        assert lb.verdict() is LoopVerdict.NONE
+
+
+def test_unchanged_sync_repeats_still_trip():
+    lb = _lb(repeat_threshold=3)
+    call = _call("scavenger_env_sync", {"env_id": "e1", "direction": "up"})
+    lb.record([call], _POLICIES)
+    assert lb.verdict() is LoopVerdict.NONE
+    lb.record([_call("workspace_read", {"path": "a.py"})], _POLICIES)
+    assert lb.verdict() is LoopVerdict.NONE
+    lb.record([call], _POLICIES)
+    assert lb.verdict() is LoopVerdict.NONE
+    lb.record([call], _POLICIES)
+    assert lb.verdict() is LoopVerdict.NUDGE
+
+
+def test_unchanged_exec_repeats_still_trip():
+    lb = _lb(repeat_threshold=3)
+    call = _call("scavenger_env_exec", {"env_id": "e1", "command": "pytest"})
+    for i in range(2):
+        lb.record([call], _POLICIES)
+        assert lb.verdict() is LoopVerdict.NONE
+    lb.record([call], _POLICIES)
+    assert lb.verdict() is LoopVerdict.NUDGE
+
+
+def test_read_never_resets():
+    lb = _lb(repeat_threshold=3)
+    call = _call("scavenger_env_sync", {"env_id": "e1"})
+    lb.record([call], _POLICIES)
+    lb.verdict()
+    for i in range(3):
+        # Distinct reads: identical reads repeating is itself a real trip.
+        lb.record([_call("workspace_read", {"path": f"a{i}.py"})], _POLICIES)
+        lb.verdict()
+    lb.record([call], _POLICIES)
+    lb.verdict()
+    lb.record([call], _POLICIES)
+    assert lb.verdict() is LoopVerdict.NUDGE
+
+
+def test_failed_mutation_never_resets():
+    lb = _lb(repeat_threshold=3)
+    call = _call("scavenger_env_sync", {"env_id": "e1"})
+    lb.record([call], _POLICIES)
+    lb.verdict()
+    # An erroring edit changes nothing, so it must not clear the sync's count.
+    lb.record([CallSignature("workspace_edit", fingerprint("workspace_edit", {"path": "a"}), True)], _POLICIES)
+    lb.verdict()
+    lb.record([call], _POLICIES)
+    lb.verdict()
+    lb.record([call], _POLICIES)
+    assert lb.verdict() is LoopVerdict.NUDGE
+
+
+def test_alternating_sync_and_exec_still_trips():
+    # Neither reads the bucket the other mutates... except exec reads remote,
+    # so sync would reset it. The repeating-mutation limit is what stops the
+    # ping-pong: once exec is itself repeating it stops clearing sync.
+    lb = _lb(repeat_threshold=3)
+    sync = _call("scavenger_env_sync", {"env_id": "e1"})
+    ex = _call("scavenger_env_exec", {"env_id": "e1", "command": "pytest"})
+    verdicts = []
+    for _ in range(4):
+        lb.record([sync], _POLICIES)
+        verdicts.append(lb.verdict())
+        lb.record([ex], _POLICIES)
+        verdicts.append(lb.verdict())
+    assert any(v is not LoopVerdict.NONE for v in verdicts)
+
+
+def test_reset_restores_a_tripped_fingerprint():
+    # After a reset a fingerprint may trip again: the watermark goes with the
+    # count, or a tripped entry would stay silently exempt for the turn.
+    lb = _lb(repeat_threshold=2)
+    call = _call("scavenger_env_sync", {"env_id": "e1"})
+    lb.record([call], _POLICIES)
+    lb.record([call], _POLICIES)
+    assert lb.verdict() is LoopVerdict.NUDGE
+    lb.record([_call("workspace_edit", {"path": "a", "content": "v"})], _POLICIES)
+    lb.verdict()
+    lb.record([call], _POLICIES)
+    lb.record([call], _POLICIES)
+    assert lb.verdict() is LoopVerdict.REDIRECT
+
+
+def test_no_policies_preserves_old_behaviour():
+    lb = _lb(repeat_threshold=3)
+    call = _call("scavenger_env_sync", {"env_id": "e1"})
+    for _ in range(2):
+        lb.record([call])
+        assert lb.verdict() is LoopVerdict.NONE
+    lb.record([call])
     assert lb.verdict() is LoopVerdict.NUDGE

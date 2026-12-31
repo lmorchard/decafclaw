@@ -1289,6 +1289,7 @@ ADMIN_TOOL_DEFINITIONS = [
         "priority": "low",
         "timeout": None,
         "writes": True,
+        "loop_mutates": "local",
         "summary": "Create or overwrite an agent admin file.",
         "function": {
             "name": "admin_write",
@@ -1388,6 +1389,7 @@ ADMIN_TOOL_DEFINITIONS = [
         "priority": "low",
         "timeout": None,
         "writes": True,
+        "loop_mutates": "local",
         "summary": "Replace exact text matches in an agent admin file.",
         "function": {
             "name": "admin_edit",

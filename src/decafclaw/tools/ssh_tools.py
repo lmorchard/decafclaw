@@ -518,6 +518,8 @@ SSH_TOOL_DEFINITIONS = [
         "priority": "normal",
         "writes": True,
         "timeout": None,
+        "loop_reads": "remote",
+        "loop_mutates": "remote",
         "summary": "Run a command on an SSH host alias.",
         "function": {
             "name": "ssh_exec",
@@ -546,6 +548,8 @@ SSH_TOOL_DEFINITIONS = [
         "priority": "normal",
         "writes": True,
         "timeout": None,
+        "loop_reads": "local",
+        "loop_mutates": "remote",
         "summary": "Copy a file to or from an SSH host alias.",
         "function": {
             "name": "ssh_copy",

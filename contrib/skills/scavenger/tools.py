@@ -1470,6 +1470,8 @@ TOOL_DEFINITIONS = [
     },
     {
         "type": "function",
+        "loop_reads": "remote",
+        "loop_mutates": "remote",
         "function": {
             "name": "scavenger_env_exec",
             "description": "Run a command inside an active reserved environment. Supports synchronous and asynchronous background execution with optional wake triggers.",
@@ -1622,6 +1624,8 @@ TOOL_DEFINITIONS = [
     },
     {
         "type": "function",
+        "loop_reads": "local",
+        "loop_mutates": "remote",
         "function": {
             "name": "scavenger_env_sync",
             "description": "Sync files up to or down from an active reserved environment.",

@@ -26,6 +26,7 @@ from .circuit_breaker import get_breaker
 from .conversation_paths import conversation_dir
 from .events import TurnLifecycle
 from .json_repair import JSONRepairError, repair_json
+from .loop_breaker import ToolPolicy
 from .media import EndTurnConfirm, ToolResult, ToolStatus, WidgetInputPause, derive_tool_status, media_render_kind
 from .pre_write_safety import ABORT, PRE_WRITE_TOOLS, evaluate_pre_write_safety, latest_user_message
 from .telemetry import get_tracer
@@ -635,6 +636,47 @@ async def _execute_single_tool_impl(call_ctx, tc, semaphore):
     return tool_msg, result.end_turn
 
 
+def _definition_sources(ctx: "Context") -> list[list]:
+    """Tool-definition sources in ``execute_tool`` dispatch order.
+
+    Skill-provided extras first, then the global registry, then MCP (or the MCP
+    registry). Shared by execution-policy and loop-breaker resolution so both
+    honour the same precedence (#1124, #2860).
+    """
+    sources: list[list] = [list(ctx.tools.extra_definitions or []), list(TOOL_DEFINITIONS)]
+    if ctx.tools.mcp_definitions is not None:
+        sources.append(list(ctx.tools.mcp_definitions))
+    else:
+        from .mcp_client import get_registry
+
+        registry = get_registry()
+        sources.append(list(registry.get_tool_definitions()) if registry else [])
+    return sources
+
+
+def resolve_loop_policies(ctx: "Context", names) -> dict[str, ToolPolicy]:
+    """Loop-breaker state metadata for ``names``, read from their tool definitions.
+
+    A tool opts in by declaring ``loop_mutates`` (the state bucket its success
+    changes) and/or ``loop_reads`` (the bucket whose change makes a same-args
+    repeat meaningful). Contrib skills declare it on their own entries, so core
+    never names a skill tool (#2860). First resolvable definition wins, matching
+    ``_resolve_execution_policy``.
+    """
+    wanted = set(names)
+    found: dict[str, ToolPolicy] = {}
+    for source in _definition_sources(ctx):
+        for td in source:
+            name = (td.get("function") or {}).get("name")
+            if not isinstance(name, str) or name not in wanted or name in found:
+                continue
+            mutates = str(td.get("loop_mutates") or "").strip()
+            reads = str(td.get("loop_reads") or "").strip()
+            if mutates or reads:
+                found[name] = ToolPolicy(mutates=mutates, reads=reads)
+    return found
+
+
 def _resolve_execution_policy(ctx: "Context", fn_name: str) -> str | None:
     """Resolve the batch execution policy for one tool call (issue #1124).
 
@@ -652,17 +694,7 @@ def _resolve_execution_policy(ctx: "Context", fn_name: str) -> str | None:
     An unresolvable name returns ``None``; the batch runner treats that as a
     policy-resolution failure and falls back to serial execution.
     """
-    sources: list[list] = []
-    sources.append(list(ctx.tools.extra_definitions or []))
-    sources.append(list(TOOL_DEFINITIONS))
-    if ctx.tools.mcp_definitions is not None:
-        sources.append(list(ctx.tools.mcp_definitions))
-    else:
-        from .mcp_client import get_registry
-
-        registry = get_registry()
-        sources.append(list(registry.get_tool_definitions()) if registry else [])
-    for source in sources:
+    for source in _definition_sources(ctx):
         for td in source:
             fn = td.get("function") or {}
             if fn.get("name") != fn_name:
