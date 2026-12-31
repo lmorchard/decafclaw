@@ -63,7 +63,7 @@ from .reminders import reminder_message
 from .skills import activate_always_loaded
 from .telemetry import get_tracer
 from .tool_definitions import build_tool_list, reconcile_mcp_tools, refresh_dynamic_tools
-from .tool_execution import execute_tool_calls
+from .tool_execution import execute_tool_calls, resolve_loop_policies
 from .tools.heartbeat_tools import heartbeat_result_data
 from .wake_replay import silent_wake_body
 
@@ -1349,7 +1349,11 @@ class TurnRunner:
         # is extracted or recorded, not just the verdict skipped.
         if self.loop_breaker.enabled:
             sigs = extract_call_signatures(tool_calls, self.messages)
-            self.loop_breaker.record(sigs)
+            # Resolve each tool's state metadata so a successful mutation can
+            # clear repeats it invalidated — an `edit -> sync -> exec` loop is
+            # productive iteration, not thrash (#2860).
+            policies = resolve_loop_policies(self.ctx, {sig.tool_name for sig in sigs})
+            self.loop_breaker.record(sigs, policies)
             verdict = self.loop_breaker.verdict()
             if verdict is LoopVerdict.NUDGE:
                 # Role "user", not "system": models weight user-role directives

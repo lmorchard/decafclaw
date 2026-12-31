@@ -1547,6 +1547,7 @@ WORKSPACE_TOOL_DEFINITIONS = [
         "prompt_guidelines": ["Use workspace_write for new files or full rewrites only."],
         "execution": "shared",
         "writes": True,
+        "loop_mutates": "local",
         "function": {
             "name": "workspace_write",
             "description": "Write content to a file in your workspace filesystem. Use this for blog posts, code, configs, scripts, and any project files. NOT for vault knowledge pages (use vault_write for those). NOT for HTML/CSS/JS demos the user wants to SEE — when the user asks you to 'show', 'display', 'render', or 'demo' interactive web content, use canvas_new_tab with widget_type='iframe_sandbox' so it renders directly in their UI instead of forcing them to open a saved file. Creates parent directories as needed. Paths are relative to the workspace root — do NOT prefix with 'workspace/' (use 'blog/post.md' not 'workspace/blog/post.md').",
@@ -1612,6 +1613,7 @@ WORKSPACE_TOOL_DEFINITIONS = [
         ],
         "execution": "shared",
         "writes": True,
+        "loop_mutates": "local",
         "function": {
             "name": "workspace_edit",
             "description": (
@@ -1670,6 +1672,7 @@ WORKSPACE_TOOL_DEFINITIONS = [
         "prompt_guidelines": ["Use workspace_insert for insertions by line number."],
         "execution": "shared",
         "writes": True,
+        "loop_mutates": "local",
         "summary": "Insert text at a line number in a workspace file.",
         "function": {
             "name": "workspace_insert",
@@ -1702,6 +1705,7 @@ WORKSPACE_TOOL_DEFINITIONS = [
         ],
         "execution": "shared",
         "writes": True,
+        "loop_mutates": "local",
         "summary": "Replace a line range in a workspace file.",
         "function": {
             "name": "workspace_replace_lines",
@@ -1736,6 +1740,7 @@ WORKSPACE_TOOL_DEFINITIONS = [
         "prompt_guidelines": ["Use workspace_move and workspace_delete to rename or remove files."],
         "execution": "shared",
         "writes": True,
+        "loop_mutates": "local",
         "summary": "Move or rename a workspace file.",
         "function": {
             "name": "workspace_move",
@@ -1782,6 +1787,7 @@ WORKSPACE_TOOL_DEFINITIONS = [
         "priority": "normal",
         "execution": "shared",
         "writes": True,
+        "loop_mutates": "local",
         "summary": "Copy a file within the workspace.",
         "function": {
             "name": "workspace_copy",
@@ -1808,6 +1814,7 @@ WORKSPACE_TOOL_DEFINITIONS = [
         "prompt_guidelines": ["Use workspace_move and workspace_delete to rename or remove files."],
         "execution": "shared",
         "writes": True,
+        "loop_mutates": "local",
         "summary": "Delete a file or directory from the workspace.",
         "function": {
             "name": "workspace_delete",

@@ -6,6 +6,23 @@ Per-turn mechanical backstop (`src/decafclaw/loop_breaker.py`) against autonomou
 
 `TurnRunner` creates one `LoopBreaker` per turn (state never persists across turns). After each tool batch, calls are recorded as `CallSignature(tool_name, fingerprint, is_error, args_text, error_text)` using canonical JSON (`_render_args()`, `summarize_args` capped at 400 chars preserving whitespace, `summarize_error` flattened at 300 chars).
 
+### Mutation reset (`loop_mutates` / `loop_reads`)
+
+A fingerprint is tool name plus arguments, so for a tool whose arguments name a **location or command** — `scavenger_env_sync`, `scavenger_env_exec`, `ssh_copy`, `ssh_exec`, `shell` — an identical-args repeat is often the correct next step: the payload that changed lives in a file edited between calls, not in the arguments (#2860).
+
+Tools therefore opt into state metadata on their own `TOOL_DEFINITIONS` entry, resolved by `resolve_loop_policies` from the active definitions (same sources and precedence as the batch execution policy):
+
+- **`loop_mutates`** — the state bucket a successful call changes (`local` or `remote`).
+- **`loop_reads`** — the bucket whose change makes this tool's repeat meaningful. A sync reads `local` and mutates `remote`; a remote exec reads and mutates `remote`.
+
+After recording a batch, a successful call that mutates bucket B clears every counted entry whose tool reads B — except its own fingerprint, and except when it is itself repeating (`count >= repeat_threshold`). Three consequences keep the guardrails:
+
+- **Reads and erroring calls never reset.** `workspace_read` declares no buckets, and a failed mutation changes nothing.
+- **Same-args repeats of one tool still trip.** A tool never clears its own counter, so `scavenger_env_exec` called 3× with no intervening mutation escalates exactly as before.
+- **An alternating loop still trips.** Once a mutating call is itself repeating it stops clearing others, so ping-ponging two unchanged calls cannot hold both at count 1 forever.
+
+Declaring the metadata on contributing skill tools keeps core from naming a skill (no `scavenger` in `LoopBreakerConfig`).
+
 ### Watermarked trip conditions
 
 Two signals fire only on a **fresh** offense past the last trip's watermark:

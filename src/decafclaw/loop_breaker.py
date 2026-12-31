@@ -78,6 +78,22 @@ def summarize_error(text: str) -> str:
     return _truncate(_flatten(text), _MAX_ERROR_CHARS)
 
 
+@dataclasses.dataclass(frozen=True)
+class ToolPolicy:
+    """Loop-breaker state metadata for one tool, resolved from its definition.
+
+    `mutates` names the state bucket a successful call changes; `reads` names the
+    bucket whose change makes an identical-args repeat meaningful again. A sync or
+    remote-exec call's args name a *location or command*, while the payload that
+    changes between calls lives in a file — so for those tools a same-args repeat
+    is often the correct next step, not thrash (#2860). Bucket names are opaque
+    here: the loop breaker only compares them, so it stays pure and I/O-free.
+    """
+
+    mutates: str = ""
+    reads: str = ""
+
+
 class CallSignature(NamedTuple):
     """One tool call's loop-relevant record.
 
@@ -199,10 +215,13 @@ class LoopBreaker:
     def enabled(self) -> bool:
         return self._cfg.enabled
 
-    def record(self, calls) -> None:
+    def record(self, calls, policies=None) -> None:
         """Record one iteration's tool calls.
 
         calls: iterable of CallSignature.
+        policies: optional mapping of tool name to ToolPolicy, resolved from the
+            active tool definitions. Absent policy metadata disables only the
+            mutation reset — counting and the ladder are unchanged.
         """
         exempt_tools = getattr(self._cfg, "exempt_tools", ())
         for sig in calls:
@@ -229,6 +248,48 @@ class LoopBreaker:
         window = self._cfg.error_window
         if len(self._recent_errors) > window:
             self._recent_errors = self._recent_errors[-window:]
+        self._reset_after_mutations(calls, policies or {})
+
+    def _reset_after_mutations(self, calls, policies) -> None:
+        """Clear repeats of tools whose target state a successful mutation changed.
+
+        Without this, an `edit -> sync -> exec` loop trips on the 3rd iteration
+        because each repeat counts toward one per-turn ladder: the edit between
+        calls changes exactly the state that makes the repeat meaningful (#2860).
+
+        Three deliberate limits keep the real guardrails:
+
+        - Reads and erroring calls never reset (`workspace_read` after a failure
+          must still let the repeat trip).
+        - A tool never resets its own fingerprint — same-args repeats of *that*
+          tool are what the guard exists to catch.
+        - A mutation that is itself already repeating (`count >= repeat_threshold`)
+          stops resetting, so an alternating sync/exec loop with unchanged args
+          still trips instead of ping-ponging forever at count 1.
+        """
+        threshold = self._cfg.repeat_threshold
+        for sig in calls:
+            if sig.is_error:
+                continue
+            policy = policies.get(sig.tool_name)
+            bucket = getattr(policy, "mutates", "") if policy else ""
+            if not bucket:
+                continue
+            own = self._counts.get(sig.fingerprint)
+            if own is None or own.count >= threshold:
+                continue
+            for fp, entry in self._counts.items():
+                if fp == sig.fingerprint:
+                    continue
+                other = policies.get(entry.tool_name)
+                if not other or getattr(other, "reads", "") != bucket:
+                    continue
+                if entry.count or entry.last_tripped_count:
+                    entry.count = 0
+                    # The watermark goes too: otherwise a fingerprint that had
+                    # already tripped could never reach `count > watermark` again
+                    # and would stay silently exempt for the rest of the turn.
+                    entry.last_tripped_count = 0
 
     def _fresh_repeat_offenders(self) -> "list[_Offender]":
         """Every fingerprint at/over threshold that has grown since it last

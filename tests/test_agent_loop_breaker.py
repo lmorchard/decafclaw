@@ -773,3 +773,65 @@ async def test_stop_message_on_failing_repeat_trip_keeps_failures_wording(ctx):
 
     assert "Stopped after repeated failures" in result.text
     assert "The error each time:" in result.text
+
+
+# -- State-moving tools: policy resolution and wiring (#2860) ----------------
+
+
+def test_loop_policy_resolves_core_write_tools(ctx):
+    """The resolver reads `loop_mutates`/`loop_reads` off real tool definitions.
+
+    Nov-Dec telemetry showed repeats of the *same* edit->sync->exec cycle being
+    counted as thrash; the policy metadata is what lets a successful mutation
+    clear the repeats it invalidated (#2860).
+    """
+    from decafclaw.tool_execution import resolve_loop_policies
+
+    found = resolve_loop_policies(ctx, {"workspace_write", "shell", "workspace_read"})
+    assert found["workspace_write"].mutates == "local"
+    # `shell` both reads and changes the local tree: the same `pytest` command
+    # after an edit is iteration, not thrash.
+    assert found["shell"].reads == "local"
+    assert found["shell"].mutates == "local"
+    # Reads declare nothing, so they can never reset a counter.
+    assert "workspace_read" not in found
+
+
+def test_loop_policy_is_empty_for_unknown_names(ctx):
+    from decafclaw.tool_execution import resolve_loop_policies
+
+    assert resolve_loop_policies(ctx, {"not_a_real_tool"}) == {}
+
+
+@pytest.mark.asyncio
+async def test_turn_runner_passes_resolved_policies_to_record(ctx):
+    """The wiring half: TurnRunner resolves policies from the active tool defs
+    and hands them to the breaker — a resolver that exists but is never called
+    would leave the defect in place."""
+    ctx.config.llm.streaming = False
+    ctx.config.agent.max_tool_iterations = 10
+    ctx.config.loop_breaker.repeat_threshold = 3
+
+    response = _mock_llm_response(
+        content="done",
+        tool_calls=[
+            {"id": "tc1", "function": {"name": "workspace_write", "arguments": '{"path":"a.py","content":"x"}'}}
+        ],
+    )
+    seen = {}
+
+    with patch("decafclaw.agent.call_llm", new_callable=AsyncMock) as mock_llm:
+        mock_llm.side_effect = [response]
+        from decafclaw.loop_breaker import LoopBreaker
+
+        real_record = LoopBreaker.record
+
+        def spy(self, calls, policies=None):
+            seen["policies"] = policies
+            return real_record(self, calls, policies)
+
+        with patch.object(LoopBreaker, "record", spy):
+            await run_agent_turn(ctx, "write a file", [])
+
+    assert seen.get("policies"), "TurnRunner must pass resolved policies to record()"
+    assert seen["policies"]["workspace_write"].mutates == "local"

@@ -35,7 +35,9 @@ _PRIORITY_RANK = {
 
 
 # Top-level keys that never reach the provider as part of the tool schema.
-_SCHEMA_EXCLUDED_KEYS = ("prompt_guidelines", "summary")
+# Runner-only keys: `loop_mutates`/`loop_reads` drive the loop-breaker's
+# mutation reset (#2860) and never reach the provider, so they cost no tokens.
+_SCHEMA_EXCLUDED_KEYS = ("prompt_guidelines", "summary", "loop_mutates", "loop_reads")
 
 # Catalogue label appended to a degraded tool's deferred entry (#326). The
 # circuit breaker (#325) trips on repeated failures; the notice tells the
