@@ -66,7 +66,7 @@ jobs:
       # Arm the file watchdog (conftest.pytest_configure) so a hung
       # shard leaves a readable dump. GitHub publishes no log while a
       # job runs and returns an empty log for a cancelled one (#2824).
-      CI_HANG_DUMP: ${{ runner.temp }}/hang.txt
+      CI_HANG_DUMP: /tmp/hang.txt
       CI_HANG_INTERVAL: "180"
     steps:
       - uses: actions/checkout@v6
@@ -104,7 +104,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: hang-dump-shard-1
-          path: ${{ runner.temp }}/hang-*.txt
+          path: /tmp/hang-*.txt
           if-no-files-found: ignore
           retention-days: 7
 
@@ -116,7 +116,7 @@ jobs:
       # Arm the file watchdog (conftest.pytest_configure) so a hung
       # shard leaves a readable dump. GitHub publishes no log while a
       # job runs and returns an empty log for a cancelled one (#2824).
-      CI_HANG_DUMP: ${{ runner.temp }}/hang.txt
+      CI_HANG_DUMP: /tmp/hang.txt
       CI_HANG_INTERVAL: "180"
     steps:
       - uses: actions/checkout@v6
@@ -148,7 +148,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: hang-dump-shard-2
-          path: ${{ runner.temp }}/hang-*.txt
+          path: /tmp/hang-*.txt
           if-no-files-found: ignore
           retention-days: 7
 
@@ -160,7 +160,7 @@ jobs:
       # Arm the file watchdog (conftest.pytest_configure) so a hung
       # shard leaves a readable dump. GitHub publishes no log while a
       # job runs and returns an empty log for a cancelled one (#2824).
-      CI_HANG_DUMP: ${{ runner.temp }}/hang.txt
+      CI_HANG_DUMP: /tmp/hang.txt
       CI_HANG_INTERVAL: "180"
     steps:
       - uses: actions/checkout@v6
@@ -192,7 +192,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: hang-dump-shard-3
-          path: ${{ runner.temp }}/hang-*.txt
+          path: /tmp/hang-*.txt
           if-no-files-found: ignore
           retention-days: 7
 

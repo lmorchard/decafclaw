@@ -146,6 +146,21 @@ def test_shards_arm_the_hang_watchdog():
     assert not missing, f"shards with no CI_HANG_DUMP, so no dump is written: {missing}"
 
 
+def test_job_env_uses_no_runner_context():
+    """`runner.*` is unavailable at job-level `env`.
+
+    Using it there does not fail the step, it invalidates the whole workflow
+    file: GitHub reports a run with zero jobs and no log, so the first symptom
+    is every check silently missing.
+    """
+    offenders = []
+    for name, job in _jobs().items():
+        for key, value in (job.get("env") or {}).items():
+            if isinstance(value, str) and "runner." in value:
+                offenders.append(f"{name}.{key}={value}")
+    assert not offenders, f"job-level env referencing runner.*: {offenders}"
+
+
 def test_shards_upload_the_dump_even_when_cancelled():
     offenders = []
     for name in SHARDS:
