@@ -34,6 +34,7 @@ AI agent testbed with Mattermost, web, and terminal clients. Multi-provider LLMs
 - Tests use `pytest-xdist -n auto`. Never use fixed `asyncio.sleep(X)` waits. Await the task/event or patch the clock.
 - Tests running a real scheduler/timer must patch the work function. Patch `decafclaw.schedules.run_schedule_task` even for “no tasks” cases: bundled `dream`/`garden` schedules can be due on fresh data.
 - Inspect `pytest --durations=25` when adding tests. Investigate new tests in the top 25 for missing mocks or fixed sleeps.
+- **Operation-count regressions get a counting contract, not a timing test.** When a fix must keep a scan/read/frame count flat or linear as input grows, pin it with `tests/perf_contracts.py` at N and 10N ([Testing → operation-count contracts](docs/testing/testing.md#operation-count-performance-contracts-testsperf_contractspy)). Never assert elapsed time.
 - Collection is explicitly `testpaths = ["tests", "contrib"]`. Put new tests under those roots. Do not restore root-directory collection: it would collect agent-authored tests under live `data/`. `tests/test_pytest_collection.py` enforces this boundary.
 
 ### Evals

@@ -647,29 +647,32 @@ class TestExpandGraphLinks:
         assert expanded == []
 
     def test_scans_vault_once_for_many_dangling_links(self, config, tmp_path, monkeypatch):
-        """One page map per expansion pass, not one rglob per unresolved link (#2324)."""
+        """One page map per expansion pass, not one rglob per unresolved link (#2324).
+
+        Operation-count contract (#2835): the vault scan count must not grow
+        with the number of dangling links — one index build per pass at N=3
+        links and at 10N=30 links alike. Guards #2324.
+        """
         from pathlib import Path
 
-        vault_dir = tmp_path / "vault"
-        vault_dir.mkdir()
-        source = vault_dir / "source.md"
-        source.write_text("See [[missing-one]], [[missing-two]], and [[missing-three]].")
-        config.vault.vault_path = str(vault_dir)
+        from tests.perf_contracts import counting_seam, scale_invariant
 
-        real_rglob = Path.rglob
-        calls: list[str] = []
+        seam, calls = counting_seam(Path.rglob, matches=lambda self, pattern: pattern == "*.md")
+        monkeypatch.setattr(Path, "rglob", seam)
 
-        def counting_rglob(self, pattern):
-            if pattern == "*.md":
-                calls.append(str(self))
-            return real_rglob(self, pattern)
+        def run(scale):
+            vault_dir = tmp_path / f"vault-{scale}"
+            vault_dir.mkdir()
+            links = ", ".join(f"[[missing-{i}]]" for i in range(3 * scale))
+            (vault_dir / "source.md").write_text(f"See {links}.")
+            config.vault.vault_path = str(vault_dir)
+            results = [{"entry_text": "source", "file_path": "source.md", "similarity": 0.8, "source_type": "page"}]
+            before = len(calls)
+            expanded = _expand_graph_links(config, results)
+            assert len(expanded) == 1  # dangling links add nothing
+            return len(calls) - before
 
-        monkeypatch.setattr(Path, "rglob", counting_rglob)
-        results = [{"entry_text": "source", "file_path": "source.md", "similarity": 0.8, "source_type": "page"}]
-        expanded = _expand_graph_links(config, results)
-
-        assert len(expanded) == 1  # dangling links add nothing
-        assert len(calls) == 1, f"vault scanned {len(calls)} times for three links; expected one index build"
+        scale_invariant(run, issue=2324, seam='Path.rglob("*.md")')
 
     def test_skips_oversized_and_newline_links(self, config, tmp_path):
         vault_dir = tmp_path / "vault"
