@@ -1,6 +1,6 @@
 import { LitElement, html, nothing } from 'lit';
 import { unsafeHTML } from 'lit/directives/unsafe-html.js';
-import { renderMarkdown } from '../../lib/markdown.js';
+import { createIncrementalMarkdownRenderer } from '../../lib/markdown.js';
 import { formatTime, copyToClipboard } from '../../lib/utils.js';
 import hljs from 'hljs';
 import '../turn-provenance-row.js';
@@ -18,6 +18,15 @@ export class AssistantMessage extends LitElement {
    * @type {Array<{key: string, node: HTMLElement}>}
    */
   #decoratedBlocks = [];
+
+  /**
+   * Renders `content` to sanitized HTML, parsing only the part that changed
+   * since the last render (#2862). A streaming reply re-rendered per chunk
+   * would otherwise parse its whole accumulating text every time, which grows
+   * with the reply and blocks the main thread.
+   * @type {(text: string) => string}
+   */
+  #renderContent = createIncrementalMarkdownRenderer();
 
   static properties = {
     content: { type: String },
@@ -196,7 +205,7 @@ export class AssistantMessage extends LitElement {
         <div class="role">assistant</div>
         <turn-provenance-row .provenance=${this.provenance || {}}></turn-provenance-row>
         <div class="content">
-          ${unsafeHTML(renderMarkdown(this.content))}
+          ${unsafeHTML(this.#renderContent(this.content))}
           ${this.streaming ? html`<span class="streaming-indicator"></span>` : nothing}
         </div>
         ${this.#renderCitations(this.citations)}
