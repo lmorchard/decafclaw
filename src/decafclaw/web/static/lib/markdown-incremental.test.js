@@ -49,6 +49,18 @@ const CORPUS = [
     text: 'Before.\n\n<!-- a comment\n\nstill the comment -->\n\nAfter.\n',
   },
   {
+    name: 'reference definition arriving after the reference',
+    text: 'See [click][ref].\n\n[ref]: http://example.com\n',
+  },
+  {
+    name: 'reference definition arriving before the reference',
+    text: '[ref]: http://example.com\n\nSee [click][ref].\n',
+  },
+  {
+    name: 'reference definition with a label and title',
+    text: 'Read [the docs][docs] for details.\n\n[docs]: http://example.com/docs "Documentation"\n',
+  },
+  {
     name: 'indented code after a blank',
     text: 'Text.\n\n    indented code line\n\n    second indented line\n\nTail.\n',
   },
@@ -99,10 +111,12 @@ function chunkings(text) {
  *
  * Concatenating fragments cannot reproduce the separators `marked` emits
  * between blocks when a block sanitizes away to nothing — an HTML comment is
- * the case here. The difference is therefore limited to whitespace between
- * block elements, which does not affect layout. Every other character, and its
- * order, must match exactly, so a lost space inside a paragraph, a missing
- * element, or a changed nesting still fails.
+ * the case here. Stripping whitespace therefore hides only differences in the
+ * amount of whitespace between block elements, which does not affect layout.
+ * Every non-whitespace character, and its order, must match exactly, so a
+ * missing element or a changed nesting still fails. Whitespace inside a block
+ * is not compared here; the code-block cases are checked byte-for-byte
+ * separately.
  * @param {string} html
  * @returns {string}
  */
@@ -122,6 +136,23 @@ describe('createIncrementalMarkdownRenderer', () => {
             .toBe(shape(renderMarkdown(seen)));
         }
         expect(shape(render(text))).toBe(shape(renderMarkdown(text)));
+      }
+    });
+  }
+
+  const CODE_CORPUS = CORPUS.filter(({ name }) => /code|fence/i.test(name));
+
+  for (const { name, text } of CODE_CORPUS) {
+    it(`matches a full render byte-for-byte at every chunk boundary: ${name}`, () => {
+      for (const parts of chunkings(text)) {
+        const render = createIncrementalMarkdownRenderer();
+        let seen = '';
+        for (const part of parts) {
+          seen += part;
+          expect(render(seen), `prefix ${JSON.stringify(seen.slice(-24))}`)
+            .toBe(renderMarkdown(seen));
+        }
+        expect(render(text)).toBe(renderMarkdown(text));
       }
     });
   }

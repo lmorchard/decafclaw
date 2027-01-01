@@ -212,6 +212,14 @@ class BlockBoundaryScanner {
   /** True inside an unterminated HTML comment. @type {boolean} */
   htmlComment = false;
 
+  /**
+   * Reference-definition lines seen so far, in order. marked resolves a
+   * `[label][ref]` against definitions anywhere in the document, so these are
+   * hoisted into every fragment render rather than cached as ordinary blocks.
+   * @type {string[]}
+   */
+  definitions = [];
+
   /** Return to the start of the document. */
   reset() {
     this.scanned = 0;
@@ -219,6 +227,7 @@ class BlockBoundaryScanner {
     this.boundary = 0;
     this.fence = null;
     this.htmlComment = false;
+    this.definitions = [];
   }
 
   /**
@@ -246,14 +255,17 @@ class BlockBoundaryScanner {
         if (line.includes('-->')) this.htmlComment = false;
       } else if (blank) {
         this.pendingBlank = newline + 1;
-      } else {
-        if (this.pendingBlank) {
-          // A list item on the line after a blank continues the same list, and
-          // makes it loose, so that blank line is not a boundary.
-          const continuesList = /^[-*+]/.test(line) || /^\d+[.)]\s/.test(line);
-          if (!/^[ \t]/.test(line) && !continuesList) this.boundary = this.pendingBlank;
-          this.pendingBlank = 0;
-        }
+        } else {
+          // A reference definition is document-wide state, not an ordinary
+          // block: record it so the renderer can hoist it into every fragment.
+          if (/^\s{0,3}\[[^\]]+\]:/.test(line)) this.definitions.push(line);
+          if (this.pendingBlank) {
+            // A list item on the line after a blank continues the same list, and
+            // makes it loose, so that blank line is not a boundary.
+            const continuesList = /^[-*+]/.test(line) || /^\d+[.)]\s/.test(line);
+            if (!/^[ \t]/.test(line) && !continuesList) this.boundary = this.pendingBlank;
+            this.pendingBlank = 0;
+          }
         const fenceOpen = /^\s{0,3}(`{3,}|~{3,})/.exec(line);
         if (fenceOpen) {
           this.fence = { char: fenceOpen[1][0], length: fenceOpen[1].length };
@@ -288,25 +300,39 @@ export function createIncrementalMarkdownRenderer() {
   const scanner = new BlockBoundaryScanner();
   let cachedText = '';
   let cachedHtml = '';
+  let cachedDefCount = 0;
+
+  const dropCache = () => {
+    cachedText = '';
+    cachedHtml = '';
+  };
 
   return function renderIncremental(text) {
     if (!text) {
       scanner.reset();
-      cachedText = '';
-      cachedHtml = '';
+      dropCache();
+      cachedDefCount = 0;
       return '';
     }
     if (!text.startsWith(cachedText) || text.length < scanner.scanned) {
       scanner.reset();
-      cachedText = '';
-      cachedHtml = '';
+      dropCache();
+      cachedDefCount = 0;
     }
     const boundary = scanner.scan(text);
+    // A reference definition resolves document-wide, so a fragment cached
+    // before its definition arrived would render the reference literally.
+    // A new definition invalidates the cache; the next render hoists it.
+    if (scanner.definitions.length !== cachedDefCount) {
+      cachedDefCount = scanner.definitions.length;
+      dropCache();
+    }
+    const defs = scanner.definitions.length ? scanner.definitions.join('\n') + '\n\n' : '';
     if (boundary > cachedText.length) {
-      cachedHtml += renderMarkdown(text.slice(cachedText.length, boundary));
+      cachedHtml += renderMarkdown(defs + text.slice(cachedText.length, boundary));
       cachedText = text.slice(0, boundary);
     }
     if (cachedText.length === text.length) return cachedHtml;
-    return cachedHtml + renderMarkdown(text.slice(cachedText.length));
+    return cachedHtml + renderMarkdown(defs + text.slice(cachedText.length));
   };
 }
