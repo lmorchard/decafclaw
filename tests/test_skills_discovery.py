@@ -100,6 +100,43 @@ def test_discover_from_single_dir(tmp_path, config):
     assert "beta" in names
 
 
+def test_reads_each_skill_md_once_at_two_scales(tmp_path, config, monkeypatch):
+    """Each staged SKILL.md is read exactly once per discovery at N and 10N (#2835).
+
+    Operation-count contract guarding #2814: the catalog scan must not read a
+    skill's SKILL.md more than once per discovery pass. The read count grows
+    linearly with the number of staged skills (one read per file), so the
+    contract is a ceiling — at 10N skills the scan records at most 10N reads,
+    i.e. never more than one per file. Discovery still has to succeed at both
+    scales, which rules out under-reading (an unread file cannot be discovered).
+    """
+    from pathlib import Path
+
+    from tests.perf_contracts import counting_seam, scale_invariant
+
+    skills_dir = config.workspace_path / "skills"
+    staged_prefix = str(skills_dir) + "/"
+
+    seam, calls = counting_seam(
+        Path.read_text,
+        matches=lambda self, *a, **k: self.name == "SKILL.md" and str(self).startswith(staged_prefix),
+    )
+    monkeypatch.setattr(Path, "read_text", seam)
+
+    def run(scale):
+        n = 5 * scale
+        for i in range(n):
+            _write_skill(skills_dir / f"contract-{i}", f"name: contract-{i}\ndescription: D{i}.")
+        before = len(calls)
+        skills = discover_skills(config)
+        names = {s.name for s in skills}
+        assert all(f"contract-{i}" in names for i in range(n)), "every staged skill must be discovered"
+        return len(calls) - before
+
+    # 10N = 50 staged skills; a correct scan reads each once → 50 reads.
+    scale_invariant(run, issue=2814, seam="Path.read_text(SKILL.md)", ceiling=50)
+
+
 def test_discover_priority_ordering(tmp_path, config):
     """Workspace skill shadows agent-level skill with same name."""
     # Create same-named skill in both locations

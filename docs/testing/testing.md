@@ -128,3 +128,66 @@ files: `uv run python scripts/check_code_health.py path/to/file.py`.
 After renaming or moving a baselined file, its stale key lingers in the
 manifest until a no-args `--update-baseline` run cleans it up. Unused keys
 are harmless (they never exempt anything); they are just clutter.
+
+## Operation-count performance contracts (`tests/perf_contracts.py`)
+
+Some regressions are not wrong answers but operation counts that grow with
+input size: one scan per item instead of one scan, one frame per token
+instead of one frame, one read per call instead of one read per file. The
+behavioral unit tests still pass — the output is correct — while the host
+pays for the growth. Wall-clock timing tests catch growth too, but they are
+flaky in CI: machine load moves the needle without any code change.
+
+A **counting contract** asserts the operation count at two input sizes, `N`
+and `10N`, through a counting seam. It is deterministic and runs in ordinary
+unit-test time, so nothing can deselect or time it out.
+
+### When to write one
+
+Write a counting contract instead of (or beside) a behavioral unit test when
+a fix must keep an operation count flat or linear as input grows — for
+example, "the vault is scanned once per expansion pass regardless of how many
+dangling links a page has" (#2324), or "one coalesced frame per flush however
+many tokens are buffered" (#2710). If the thing you are guarding is a count,
+time cannot measure it reliably; a count can.
+
+### How
+
+```python
+from pathlib import Path
+
+from tests.perf_contracts import counting_seam, scale_invariant
+
+seam, calls = counting_seam(Path.rglob, matches=lambda self, pattern: pattern == "*.md")
+monkeypatch.setattr(Path, "rglob", seam)
+
+def run(scale):
+    stage_items(3 * scale)
+    before = len(calls)
+    run_target()
+    return len(calls) - before
+
+scale_invariant(run, issue=2324, seam='Path.rglob("*.md")')
+```
+
+- `counting_seam(original, matches=None)` wraps a callable seam and records
+  every call in `calls` without changing its behavior. `matches` narrows the
+  count to a kind of call (a file name, a frame type) while everything still
+  passes through. Sync and `async def` seams both work.
+- `scale_invariant(run, issue=…, seam=…)` calls `run(1)` then `run(10)` and
+  asserts the counts are **identical** — the count must not grow with input.
+  Pass `ceiling=<count at 10N>` when the count legitimately grows linearly
+  (one read per staged file); the 10N count must then be at most `ceiling`.
+- Use `async_scale_invariant` for awaitable targets.
+
+### Rules
+
+- **Name the regression and its issue.** Put the issue number in the test
+  docstring and in the driver's `issue=` argument, which carries both into
+  the failure message along with the seam that grew.
+- **Assert a count at two sizes, never elapsed time.** A timing assertion is
+  the flakiness these contracts exist to replace.
+- **Keep each contract beside its subject's existing tests**, not in a
+  per-subject file, so it travels with the behavior it guards.
+- **Prove it bites.** Break the guarded behavior in a throwaway edit and
+  confirm the contract fails with the message you wrote, then revert.

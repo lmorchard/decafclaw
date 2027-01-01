@@ -130,6 +130,38 @@ class TestChunkCoalescing:
         assert [f["text"] for f in chunk_frames] == ["a", "b"]
         assert ctx.chunk_task is None
 
+    @pytest.mark.asyncio
+    async def test_one_chunk_frame_per_flush_at_two_scales(self):
+        """One CHUNK frame per flush at N=12 and 10N=120 deltas (#2835).
+
+        Operation-count contract guarding #2710: the frame count must not
+        grow with the number of deltas — one flush sends one frame whether
+        twelve or a hundred twenty tokens are buffered.
+        """
+        from tests.perf_contracts import async_scale_invariant, counting_seam
+
+        async def base_send(payload):
+            pass
+
+        seam, calls = counting_seam(base_send, matches=lambda payload: payload.get("type") == WSMessageType.CHUNK)
+
+        async def run(scale):
+            n = 12 * scale
+            ctx = ws_mod._ConvEventContext(
+                ws_send=seam,
+                conv_id="conv-1",
+                stream=ws_mod._StreamBuffer(),
+                config=_make_config(interval_ms=60_000),
+                state={},
+            )
+            before = len(calls)
+            for i in range(n):
+                await ws_mod._dispatch_conv_event(ctx, _chunk_event(text=f"tok{i} "))
+            await ws_mod._flush_chunk_deltas(ctx)
+            return len(calls) - before
+
+        await async_scale_invariant(run, issue=2710, seam="ws_send CHUNK frames")
+
 
 class TestChunkCoalescingBoundaries:
     @pytest.mark.asyncio
