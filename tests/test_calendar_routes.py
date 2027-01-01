@@ -61,12 +61,30 @@ async def client(app, http_config):
         yield c
 
 
+def _anchor(hour: int = 9, day_offset: int = 1) -> datetime:
+    """A datetime on a strictly-later day, so it is always in the future.
+
+    Pinning a fixed calendar date made these tests lapse once that date passed
+    (the #2864 class of bug). Every date in this file is derived from an anchor
+    computed relative to the current time, so the suite never depends on a
+    particular calendar date.
+    """
+    return (datetime.now(timezone.utc) + timedelta(days=day_offset)).replace(
+        hour=hour, minute=0, second=0, microsecond=0
+    )
+
+
+def _anchor_date(day_offset: int = 1) -> str:
+    """ISO date (YYYY-MM-DD) `day_offset` days from now; always in the future."""
+    return (datetime.now(timezone.utc) + timedelta(days=day_offset)).date().isoformat()
+
+
 def _body(**overrides):
     body = {
         "conv_id": "conv-1",
         "title": "Dentist",
         "reason": "Call the dentist",
-        "fire_at": "2027-01-01T09:00:00+00:00",
+        "fire_at": _anchor().isoformat(),
         "timezone": "UTC",
         "recurrence": "",
     }
@@ -194,23 +212,33 @@ async def test_cross_user_isolation(client, http_config):
 async def test_occurrences_expand_a_daily_series(client):
     created = await client.post(
         "/api/calendar/events",
-        json=_body(fire_at="2027-01-01T09:00:00+00:00", recurrence="FREQ=DAILY", timezone="UTC"),
+        json=_body(recurrence="FREQ=DAILY", timezone="UTC"),
     )
     assert created.status_code == 201, created.text
-    response = await client.get("/api/calendar/occurrences?from=2027-01-01T00:00:00Z&to=2027-01-04T00:00:00Z")
+    response = await client.get(
+        f"/api/calendar/occurrences?from={_anchor_date(1)}T00:00:00Z&to={_anchor_date(4)}T00:00:00Z"
+    )
     assert response.status_code == 200, response.text
     occurrences = response.json()["occurrences"]
-    assert [o["occurrence_at"][:10] for o in occurrences] == ["2027-01-01", "2027-01-02", "2027-01-03"]
+    assert [o["occurrence_at"][:10] for o in occurrences] == [
+        _anchor_date(1),
+        _anchor_date(2),
+        _anchor_date(3),
+    ]
     assert all(o["recurrence"] is True for o in occurrences)
 
 
 @pytest.mark.asyncio
 async def test_occurrences_one_shot_and_boundaries(client):
-    await client.post("/api/calendar/events", json=_body(fire_at="2027-01-02T09:00:00+00:00"))
-    response = await client.get("/api/calendar/occurrences?from=2027-01-02T09:00:00Z&to=2027-01-02T09:00:00Z")
+    fire_at = _anchor(day_offset=2)
+    await client.post("/api/calendar/events", json=_body(fire_at=fire_at.isoformat()))
+    instant = fire_at.isoformat().replace("+00:00", "Z")
+    response = await client.get(f"/api/calendar/occurrences?from={instant}&to={instant}")
     assert response.status_code == 200
     assert len(response.json()["occurrences"]) == 1
-    outside = await client.get("/api/calendar/occurrences?from=2027-01-03T00:00:00Z&to=2027-01-04T00:00:00Z")
+    outside = await client.get(
+        f"/api/calendar/occurrences?from={_anchor_date(3)}T00:00:00Z&to={_anchor_date(4)}T00:00:00Z"
+    )
     assert outside.json()["occurrences"] == []
 
 
@@ -219,19 +247,22 @@ async def test_occurrences_until_and_cancelled(client):
     created = await client.post(
         "/api/calendar/events",
         json=_body(
-            fire_at="2027-01-01T09:00:00+00:00",
             recurrence="FREQ=DAILY",
             timezone="UTC",
-            recurrence_until="2027-01-02T09:00:00+00:00",
+            recurrence_until=_anchor(day_offset=2).isoformat(),
         ),
     )
     assert created.status_code == 201
-    response = await client.get("/api/calendar/occurrences?from=2027-01-01T00:00:00Z&to=2027-01-05T00:00:00Z")
+    response = await client.get(
+        f"/api/calendar/occurrences?from={_anchor_date(1)}T00:00:00Z&to={_anchor_date(5)}T00:00:00Z"
+    )
     assert len(response.json()["occurrences"]) == 2
 
     event_id = created.json()["event"]["event_id"]
     await client.delete(f"/api/calendar/events/{event_id}")
-    after = await client.get("/api/calendar/occurrences?from=2027-01-01T00:00:00Z&to=2027-01-05T00:00:00Z")
+    after = await client.get(
+        f"/api/calendar/occurrences?from={_anchor_date(1)}T00:00:00Z&to={_anchor_date(5)}T00:00:00Z"
+    )
     assert after.json()["occurrences"] == []
 
 
@@ -242,11 +273,13 @@ async def test_occurrences_conv_filter_and_fired(client, http_config):
 
     ConversationIndex(http_config).get_or_create("conv-2", "testuser", "Second conversation")
 
-    await client.post("/api/calendar/events", json=_body(fire_at="2027-01-02T09:00:00+00:00"))
-    await client.post("/api/calendar/events", json=_body(conv_id="conv-2", fire_at="2027-01-02T10:00:00+00:00"))
+    await client.post("/api/calendar/events", json=_body(fire_at=_anchor(day_offset=2).isoformat()))
+    await client.post(
+        "/api/calendar/events", json=_body(conv_id="conv-2", fire_at=_anchor(hour=10, day_offset=2).isoformat())
+    )
 
     filtered = await client.get(
-        "/api/calendar/occurrences?from=2027-01-02T00:00:00Z&to=2027-01-03T00:00:00Z&conv_id=conv-2"
+        f"/api/calendar/occurrences?from={_anchor_date(2)}T00:00:00Z&to={_anchor_date(3)}T00:00:00Z&conv_id=conv-2"
     )
     assert len(filtered.json()["occurrences"]) == 1
 
@@ -257,8 +290,8 @@ async def test_occurrences_conv_filter_and_fired(client, http_config):
         session_mode="current",
         title="Fired",
         reason="Already ran",
-        fire_at="2027-01-02T11:00:00+00:00",
-        fire_at_ts=datetime.fromisoformat("2027-01-02T11:00:00+00:00").timestamp(),
+        fire_at=_anchor(hour=11, day_offset=2).isoformat(),
+        fire_at_ts=_anchor(hour=11, day_offset=2).timestamp(),
         created_at="",
         updated_at="",
         user_id="testuser",
@@ -266,11 +299,11 @@ async def test_occurrences_conv_filter_and_fired(client, http_config):
     )
     save_calendar_events(http_config, "conv-1", [fired])
     without = await client.get(
-        "/api/calendar/occurrences?from=2027-01-02T00:00:00Z&to=2027-01-03T00:00:00Z&conv_id=conv-1"
+        f"/api/calendar/occurrences?from={_anchor_date(2)}T00:00:00Z&to={_anchor_date(3)}T00:00:00Z&conv_id=conv-1"
     )
     assert all(o["event_id"] != "cal_fired" for o in without.json()["occurrences"])
     with_fired = await client.get(
-        "/api/calendar/occurrences?from=2027-01-02T00:00:00Z&to=2027-01-03T00:00:00Z&conv_id=conv-1&include_fired=true"
+        f"/api/calendar/occurrences?from={_anchor_date(2)}T00:00:00Z&to={_anchor_date(3)}T00:00:00Z&conv_id=conv-1&include_fired=true"
     )
     assert any(o["event_id"] == "cal_fired" for o in with_fired.json()["occurrences"])
 
@@ -334,7 +367,7 @@ async def test_update_accepts_the_editors_full_form(client):
         json={
             "title": "Dentist (moved)",
             "reason": "Call the dentist",
-            "fire_at": "2027-01-02T09:00:00.000Z",
+            "fire_at": _anchor(day_offset=2).isoformat(),
             "timezone": "America/Los_Angeles",
             "recurrence": "",
             "recurrence_until": "",
@@ -404,20 +437,20 @@ def new_epoch_iso() -> str:
 async def test_reschedule_moves_the_series_anchor(client):
     created = await client.post(
         "/api/calendar/events",
-        json=_body(fire_at="2027-01-01T09:00:00+00:00", recurrence="FREQ=DAILY", timezone="UTC"),
+        json=_body(fire_at=_anchor().isoformat(), recurrence="FREQ=DAILY", timezone="UTC"),
     )
     assert created.status_code == 201, created.text
     event_id = created.json()["event"]["event_id"]
-    assert created.json()["event"]["recurrence_start"].startswith("2027-01-01T09:00")
+    assert created.json()["event"]["recurrence_start"].startswith(_anchor().isoformat()[:16])
 
     updated = await client.put(
         f"/api/calendar/events/{event_id}",
-        json={"fire_at": "2027-01-01T11:00:00+00:00"},
+        json={"fire_at": _anchor(hour=11).isoformat()},
     )
     assert updated.status_code == 200, updated.text
     event = updated.json()["event"]
-    assert event["recurrence_start"].startswith("2027-01-01T11:00")
-    assert event["occurrence_at"].startswith("2027-01-01T11:00")
+    assert event["recurrence_start"].startswith(_anchor(hour=11).isoformat()[:16])
+    assert event["occurrence_at"].startswith(_anchor(hour=11).isoformat()[:16])
 
 
 # -- bounded expansion (#1953) ------------------------------------------------
@@ -427,10 +460,10 @@ async def test_reschedule_moves_the_series_anchor(client):
 async def test_occurrences_rejects_an_absurd_span(client):
     created = await client.post(
         "/api/calendar/events",
-        json=_body(fire_at="2027-01-01T09:00:00+00:00", recurrence="FREQ=DAILY", timezone="UTC"),
+        json=_body(fire_at=_anchor().isoformat(), recurrence="FREQ=DAILY", timezone="UTC"),
     )
     assert created.status_code == 201, created.text
-    response = await client.get("/api/calendar/occurrences?from=2027-01-01T00:00:00Z&to=2040-01-01T00:00:00Z")
+    response = await client.get(f"/api/calendar/occurrences?from={_anchor_date(1)}T00:00:00Z&to=2040-01-01T00:00:00Z")
     assert response.status_code == 400
     assert "range too large" in response.json()["error"]
 
@@ -443,10 +476,12 @@ async def test_occurrences_cap_is_reported(client, monkeypatch):
     monkeypatch.setattr(calendar_routes, "MAX_OCCURRENCES", 5)
     created = await client.post(
         "/api/calendar/events",
-        json=_body(fire_at="2027-01-01T09:00:00+00:00", recurrence="FREQ=DAILY", timezone="UTC"),
+        json=_body(fire_at=_anchor().isoformat(), recurrence="FREQ=DAILY", timezone="UTC"),
     )
     assert created.status_code == 201, created.text
-    response = await client.get("/api/calendar/occurrences?from=2027-01-01T00:00:00Z&to=2027-02-01T00:00:00Z")
+    response = await client.get(
+        f"/api/calendar/occurrences?from={_anchor_date(1)}T00:00:00Z&to={_anchor_date(32)}T00:00:00Z"
+    )
     assert response.status_code == 200, response.text
     body = response.json()
     assert len(body["occurrences"]) == 5
@@ -460,7 +495,7 @@ async def test_occurrences_read_the_conversation_index_once(client, monkeypatch)
 
     created = await client.post(
         "/api/calendar/events",
-        json=_body(fire_at="2027-01-01T09:00:00+00:00", recurrence="FREQ=DAILY", timezone="UTC"),
+        json=_body(fire_at=_anchor().isoformat(), recurrence="FREQ=DAILY", timezone="UTC"),
     )
     assert created.status_code == 201, created.text
 
@@ -472,7 +507,9 @@ async def test_occurrences_read_the_conversation_index_once(client, monkeypatch)
         return original(self)
 
     monkeypatch.setattr(convmod.ConversationIndex, "_load", counting_load)
-    response = await client.get("/api/calendar/occurrences?from=2027-01-01T00:00:00Z&to=2027-01-31T00:00:00Z")
+    response = await client.get(
+        f"/api/calendar/occurrences?from={_anchor_date(1)}T00:00:00Z&to={_anchor_date(31)}T00:00:00Z"
+    )
     assert response.status_code == 200, response.text
     assert len(response.json()["occurrences"]) >= 30
     # One load per ConversationIndex.get inside _title would be 30+. Allow a

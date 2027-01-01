@@ -2718,7 +2718,11 @@ def test_browser_calendar_tab(built_static, chromium, config):
         page.wait_for_selector("#browser-calendar-page form")
         page.fill("#browser-calendar-page input[name=title]", "Browser event")
         page.fill("#browser-calendar-page textarea[name=reason]", "Created in browser")
-        page.fill("#browser-calendar-page input[name=fire_at]", "2027-01-01T09:00")
+        # A datetime-local value is local time; compute one in the future so the
+        # create is not rejected. Pinning a fixed date made this lapse once the
+        # date passed (#2864 class).
+        future_local = (datetime.now() + timedelta(hours=2)).strftime("%Y-%m-%dT%H:%M")
+        page.fill("#browser-calendar-page input[name=fire_at]", future_local)
         page.click("#browser-calendar-page form button[type=submit]")
         page.wait_for_function("document.querySelector('#browser-calendar-page')?._event?.event_id")
         assert any(request.method == "POST" and request.path == "/api/calendar/events" for request in scenario.requests)
