@@ -18,6 +18,53 @@ import './chat-view.js';
 describe.runIf(process.env.CHAT_VIEW_BENCH === '1')(
   'chat-view streamed-chunk benchmark (#2707)',
   () => {
+    /**
+     * Times 300 chunk renders against 50 messages and records the first-half
+     * against second-half mean, plus the worst single chunk.
+     * @param {(store: any) => void} append
+     * @param {string} label
+     */
+    async function recordStream(append, label) {
+      const store = makeStore(50);
+      const el = /** @type {any} */ (document.createElement('chat-view'));
+      el.store = store;
+      document.body.appendChild(el);
+      await el.updateComplete;
+
+      store.streamingText = 'warmup';
+      store.dispatchEvent(new Event('change'));
+      await el.updateComplete;
+      const rows = [...el.querySelectorAll('chat-message')];
+      const streaming = /** @type {any} */ (rows[rows.length - 1]);
+      await streaming.updateComplete;
+
+      const halves = [[], []];
+      let max = 0;
+      const chunks = 300;
+      for (let i = 0; i < chunks; i++) {
+        append(store);
+        store.dispatchEvent(new Event('change'));
+        const t0 = performance.now();
+        await el.updateComplete;
+        await streaming.updateComplete;
+        const dt = performance.now() - t0;
+        max = Math.max(max, dt);
+        halves[i < chunks / 2 ? 0 : 1].push(dt);
+      }
+      const mean = (xs) => xs.reduce((a, b) => a + b, 0) / xs.length;
+      const first = mean(halves[0]);
+      const second = mean(halves[1]);
+      writeFileSync(
+        join(tmpdir(), 'chat-view-bench.txt'),
+        `#2862 ${label}: first-half ${first.toFixed(3)} ms/chunk, `
+        + `second-half ${second.toFixed(3)} ms/chunk, `
+        + `growth ${(second / first).toFixed(2)}x, max ${max.toFixed(1)} ms\n`,
+        { flag: 'a' },
+      );
+      el.remove();
+      expect(Number.isFinite(second)).toBe(true);
+    }
+
     /** @param {number} count */
     function makeStore(count) {
       const currentMessages = [];
@@ -78,5 +125,32 @@ describe.runIf(process.env.CHAT_VIEW_BENCH === '1')(
       expect(results[0].count).toBe(50);
       expect(results[1].count).toBe(500);
     });
+
+    /**
+     * Streams the shape a real agent turn produces: markdown with a fenced
+     * code block. The plain filler case above re-parses markdown that costs
+     * almost nothing, which is why it never showed this (#2862).
+     *
+     * The output splits the first half of the stream against the second half.
+     * A flat split means per-chunk work is bounded; a growing split means each
+     * chunk re-does work proportional to everything streamed so far, which is
+     * quadratic and shows up as ever-longer main-thread blocks.
+     */
+    it('records per-chunk cost as code-block markdown accumulates', async () => {
+      await recordStream((store) => {
+        store.streamingText += '\n\ntext **bold** `code`\n\n```js\nconst a = 1;\n```\n';
+      }, 'code-markdown');
+    }, 120_000);
+
+    /**
+     * The same stream with the code fence removed, to split the cost between
+     * markdown parsing and hljs. Highlighting adds a constant factor; if this
+     * case grows as much as the fenced one, parsing is what worsens.
+     */
+    it('records per-chunk cost for the same stream without code fences', async () => {
+      await recordStream((store) => {
+        store.streamingText += '\n\ntext **bold** `code` and more words here\n\n';
+      }, 'prose-only');
+    }, 120_000);
   },
 );
