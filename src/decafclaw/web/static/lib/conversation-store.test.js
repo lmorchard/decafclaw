@@ -2957,3 +2957,57 @@ describe('ConversationStore per-conversation status bound (#2708)', () => {
     expect(store.getConversationStatus('bound-gone')).toBe('idle');
   });
 });
+
+describe('streamed chunk coalescing (#2862)', () => {
+  let ws;
+  let store;
+  let changes;
+
+  beforeEach(() => {
+    ws = new FakeWS();
+    store = makeStore(ws);
+    store.selectConversation('c1');
+    changes = 0;
+    store.addEventListener('change', () => { changes++; });
+  });
+
+  it('coalesces a burst of chunks into one change per frame', async () => {
+    for (let i = 0; i < 20; i++) {
+      ws.fireMessage({ type: MESSAGE_TYPES.CHUNK, conv_id: 'c1', text: `chunk ${i} ` });
+    }
+    // The text is readable immediately; the notification is not.
+    expect(store.streamingText).toBe('chunk 0 chunk 1 chunk 2 chunk 3 chunk 4 chunk 5 chunk 6 chunk 7 chunk 8 chunk 9 chunk 10 chunk 11 chunk 12 chunk 13 chunk 14 chunk 15 chunk 16 chunk 17 chunk 18 chunk 19 ');
+    expect(changes).toBe(0);
+
+    await new Promise((resolve) => requestAnimationFrame(() => resolve()));
+    expect(changes).toBe(1);
+
+    // The next burst coalesces separately.
+    ws.fireMessage({ type: MESSAGE_TYPES.CHUNK, conv_id: 'c1', text: 'tail' });
+    expect(changes).toBe(1);
+    await new Promise((resolve) => requestAnimationFrame(() => resolve()));
+    expect(changes).toBe(2);
+  });
+
+  it('still notifies synchronously for non-chunk messages', () => {
+    // MODELS_AVAILABLE is handled by the switch without an internal emit,
+    // so exactly one synchronous notification arrives.
+    ws.fireMessage({ type: MESSAGE_TYPES.MODELS_AVAILABLE, available_models: ['m1'] });
+    expect(changes).toBe(1);
+    expect(store.availableModels).toEqual(['m1']);
+  });
+
+  it('renders the latest text once after a burst (one render per frame)', async () => {
+    // The coalesced notification must see the final text, not a middle
+    // chunk: streamingText is read when the change handler runs.
+    let seen = null;
+    const observer = () => { seen = store.streamingText; };
+    store.addEventListener('change', observer);
+    for (let i = 0; i < 5; i++) {
+      ws.fireMessage({ type: MESSAGE_TYPES.CHUNK, conv_id: 'c1', text: `t${i}` });
+    }
+    await new Promise((resolve) => requestAnimationFrame(() => resolve()));
+    store.removeEventListener('change', observer);
+    expect(seen).toBe('t0t1t2t3t4');
+  });
+});

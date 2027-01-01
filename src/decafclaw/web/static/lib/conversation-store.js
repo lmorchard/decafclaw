@@ -107,6 +107,8 @@ export function parentConvIdOf(convId) {
 export class ConversationStore extends EventTarget {
   /** @type {WebSocketClient} */
   #ws;
+  /** True while a coalesced chunk notification is pending (#2862). */
+  #streamChangePending = false;
   /** @type {MessageStore} */
   #messageStore;
   /** @type {ToolStatusStore} */
@@ -1487,7 +1489,10 @@ export class ConversationStore extends EventTarget {
         this.#busy = false;
         this.#toolStatusStore.clearToolStatus();
       }
-      this.#emitChange();
+      // A streamed chunk coalesces into one notification per frame (#2862);
+      // every other delegated message still notifies synchronously.
+      if (msg.type === MESSAGE_TYPES.CHUNK) this.#emitChangeSoon();
+      else this.#emitChange();
       return;
     }
 
@@ -1688,5 +1693,25 @@ export class ConversationStore extends EventTarget {
 
   #emitChange() {
     this.dispatchEvent(new CustomEvent('change'));
+  }
+
+  /**
+   * Coalesce a burst of streamed chunks into one change notification per
+   * animation frame (#2862). Chunks arrive faster than frames; notifying per
+   * chunk renders the streaming row once per chunk, which blocks the main
+   * thread in ever-lengthening slices during a long turn. With coalescing,
+   * every chunk within a frame produces exactly one render that sees the
+   * latest text. Non-chunk events keep their synchronous notification.
+   */
+  #emitChangeSoon() {
+    if (this.#streamChangePending) return;
+    this.#streamChangePending = true;
+    const schedule = typeof requestAnimationFrame === 'function'
+      ? /** @type {(cb: () => void) => void} */ (requestAnimationFrame)
+      : /** @type {(cb: () => void) => void} */ ((cb) => setTimeout(cb, 0));
+    schedule(() => {
+      this.#streamChangePending = false;
+      this.#emitChange();
+    });
   }
 }
